@@ -164,24 +164,34 @@ pub fn worth(old: &str, new: &Value, now: u64) -> bool {
 // ---- reading the CLIs ----
 
 async fn run(cmd: &Path, args: &[&str], limit: Duration) -> Option<(i32, String, String)> { run_unset(cmd, args, limit, &[]).await }
+fn unshim_cmd(cmd: &Path) -> (std::path::PathBuf, Vec<String>) {
+    if cfg!(windows) {
+        if let Some((prog, pre)) = crate::agents::proc::unshim(cmd, &|| crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", true)) {
+            return (prog, pre);
+        }
+    }
+    (cmd.to_path_buf(), vec![])
+}
 /// [`run`] with `unset` taken out of the CLI's environment (agy's sign-in store: agy_cli.rs `storage_unset`).
 async fn run_unset(cmd: &Path, args: &[&str], limit: Duration, unset: &[&str]) -> Option<(i32, String, String)> {
-    let mut c = proc::tokio_cmd(Kind::Agent, cmd);
+    let (prog, pre) = unshim_cmd(cmd);
+    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     for k in unset { c.env_remove(k); }
     if let Some(p) = Cli::from_env().child_path() { c.env("PATH", p); }
     // a read in its own scratch folder, so nothing the CLI writes beside its working folder lands in a project
     let tmp = std::env::temp_dir(); c.current_dir(&tmp);
-    c.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    c.args(&pre).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(limit, c.output()).await.ok()?.ok()?;
     Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 fn last_line(e: &str) -> String { e.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").chars().take(160).collect() }
 /// JSON-RPC over stdio: each request sent once the answer to the one before it came (an ACP agent reads its `initialize` first); the last answer's `result`.
 async fn rpc(cmd: &Path, args: &[&str], reqs: &[Value], limit: Duration) -> Result<Value, String> {
-    let mut c = proc::tokio_cmd(Kind::Agent, cmd);
+    let (prog, pre) = unshim_cmd(cmd);
+    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     if let Some(p) = Cli::from_env().child_path() { c.env("PATH", p); }
     c.current_dir(std::env::temp_dir());
-    c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    c.args(&pre).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     let mut child = c.spawn().map_err(|_| "it did not start".to_string())?;
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("it did not start".into()) };
     let r = tokio::time::timeout(limit, async {

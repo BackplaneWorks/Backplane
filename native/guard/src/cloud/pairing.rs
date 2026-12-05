@@ -87,6 +87,7 @@ pub async fn pair_desktop(p: DesktopPair<'_>) -> anyhow::Result<String> {
     let code = code.context("the remote hub did not answer the pairing request within 90 seconds. Is it online (`backplane cloud status`)? Its image may predate pairing")?;
 
     let mut cmd = tokio::process::Command::new(p.backplane_bin);
+    crate::sys::no_window_tokio(&mut cmd);
     cmd.arg("pair").arg("--join").arg(format!("http://{}", p.door)).arg(code.expose());
     if p.over_link {
         cmd.arg("--over-link");

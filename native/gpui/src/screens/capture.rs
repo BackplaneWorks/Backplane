@@ -77,7 +77,9 @@ pub fn is_webm(path: &Path) -> bool {
 pub fn shot(xid: u32, out: &Path) -> Result<Vec<u8>, String> {
     let (bin, disp) = (ffmpeg()?, display()?);
     let _ = std::fs::remove_file(out);
-    /* i18n-ok: English here, in the catalog for where improvements.rs draws it */ let status = Command::new(bin).args(shot_args(xid, &disp, out)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|_| "ffmpeg did not start.".to_string())?;
+    let mut cmd = Command::new(bin);
+    crate::launch::no_window(&mut cmd);
+    /* i18n-ok: English here, in the catalog for where improvements.rs draws it */ let status = cmd.args(shot_args(xid, &disp, out)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|_| "ffmpeg did not start.".to_string())?;
     let bytes = std::fs::read(out).unwrap_or_default();
     /* i18n-ok: English here, in the catalog for where improvements.rs draws it */ if !status.success() || !is_png(&bytes) { let _ = std::fs::remove_file(out); return Err("The window could not be captured. Capture again or choose an image.".into()); }
     Ok(bytes)
@@ -90,7 +92,9 @@ impl Recording {
         let (bin, disp) = (ffmpeg()?, display()?);
         let _ = std::fs::remove_file(out);
         let log = std::fs::File::create(out.with_extension("log")).map_or_else(|_| Stdio::null(), Stdio::from);
-        /* i18n-ok: English here, in the catalog for where improvements.rs draws it */ let child = Command::new(bin).args(record_args(xid, &disp, out)).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log).spawn().map_err(|_| "ffmpeg did not start.".to_string())?;
+        let mut cmd = Command::new(bin);
+        crate::launch::no_window(&mut cmd);
+        /* i18n-ok: English here, in the catalog for where improvements.rs draws it */ let child = cmd.args(record_args(xid, &disp, out)).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(log).spawn().map_err(|_| "ffmpeg did not start.".to_string())?;
         Ok(Self { child, path: out.to_path_buf(), started: Instant::now() })
     }
     pub fn elapsed(&self) -> Duration { self.started.elapsed() }

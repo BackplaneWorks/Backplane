@@ -172,7 +172,10 @@ impl Guard {
     fn start_janitor(&mut self, j: &Path, left: &str) {
         let log = self.b.as_ref().map(|b| b.0.join("janitor.log")).unwrap_or_else(|| self.d.path("janitor.log"));
         let out = || OpenOptions::new().create(true).append(true).open(&log).map_or(Stdio::null(), Stdio::from);
-        match Command::new(j).arg("--apply").env_remove("BACKPLANE_AGENT_OWNER").stdin(Stdio::null()).stdout(out()).stderr(out()).spawn() {
+        let mut c = Command::new(j);
+        c.arg("--apply").env_remove("BACKPLANE_AGENT_OWNER").stdin(Stdio::null()).stdout(out()).stderr(out());
+        sys::no_window(&mut c);
+        match c.spawn() {
             Ok(c) => { say(&format!("low on {left}: the janitor runs first ({}; {})", j.display(), log.display())); self.sweep = Some((c, Instant::now())) }
             Err(e) => say(&format!("low on {left}: the janitor {} would not start: {e}", j.display())),
         }
@@ -242,6 +245,7 @@ impl Guard {
         if !self.port_free() { return Err(End::Machine(format!("port {} is held by another program", self.o.port))) }
         let _ = fs::remove_file(self.d.path("phase"));
         let mut c = Command::new(&exe);
+        sys::no_window(&mut c);
         c.args(["--home", &self.o.home.to_string_lossy(), "--port", &self.o.port.to_string(), "--host", &self.o.host]).args(&self.o.hub_args)
             .env_remove("BACKPLANE_AGENT_OWNER").env("BACKPLANE_GUARD", "1").env("BACKPLANE_BUILD", &self.build).env("BACKPLANE_PREV_END", if self.crashed { "crash" } else { "" }).stdin(Stdio::null()).stdout(self.open_log()).stderr(self.open_log());
         // a turn the crash cut should not start again on a hub that is about to crash: the hub waits for this many seconds of life before it carries on

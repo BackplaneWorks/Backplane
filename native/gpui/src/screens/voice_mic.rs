@@ -24,7 +24,9 @@ impl Win {
         let Some(t) = self.screens.attacher.target.clone() else { return false };
         if hub_here(&format!("ws://{}", t.addr)) { return false }
         let Some(bin) = helper() else { return false };
-        let Ok(mut child) = Command::new(bin).args(["record", "--rate", "16000"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return false };
+        let mut cmd = Command::new(bin);
+        crate::launch::no_window(&mut cmd);
+        let Ok(mut child) = cmd.args(["record", "--rate", "16000"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return false };
         let Some(mut out) = child.stdout.take() else { return false };
         let (tx, rx) = mpsc::channel::<String>(); let (addr, token) = (t.addr.clone(), t.token.clone());
         std::thread::spawn(move || {

@@ -40,7 +40,9 @@ pub fn show(f: &Value) {
     let (prog, args) = command(f);
     eprintln!("GPUI_LOG {}", json!({"notify": f["kind"], "thread": f["thread"]}));
     let key = f["key"].as_str().unwrap_or("").to_string();
-    let _ = std::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|c| {
+    let mut cmd = std::process::Command::new(prog);
+    crate::launch::no_window(&mut cmd);
+    let _ = cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|c| {
         std::thread::spawn(move || {
             let Ok(o) = c.wait_with_output() else { return };
             let id = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -63,7 +65,9 @@ pub fn clear(f: &Value) {
     let id = { let mut v = SHOWN.lock().unwrap(); let i = v.iter().position(|(k, _)| k == key); i.map(|i| v.remove(i).1) };
     eprintln!("GPUI_LOG {}", json!({"notify_clear": key, "shown": id.is_some()}));
     let Some((prog, args)) = id.as_deref().and_then(|id| close_command(key, id)).or_else(|| std::env::var("BACKPLANE_GPUI_NOTIFY_CMD").ok().map(|p| (p, vec!["--close".into(), key.to_string()]))) else { return };
-    let _ = std::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| { std::thread::spawn(move || { let _ = c.wait(); }); });
+    let mut cmd = std::process::Command::new(prog);
+    crate::launch::no_window(&mut cmd);
+    let _ = cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|mut c| { std::thread::spawn(move || { let _ = c.wait(); }); });
 }
 
 #[cfg(test)] mod tests { use super::*;

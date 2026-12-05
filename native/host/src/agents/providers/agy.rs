@@ -418,6 +418,48 @@ pub fn info(out: &str) -> Info {
     }
     a
 }
+/// Platform tag in the `uname -s`-`uname -m` shape that [`RELS`] matches, without spawning a shell.
+pub fn platform_tag_for(os: &str, arch: &str) -> String {
+    match (os, arch) {
+        ("linux", "x86_64") => "Linux-x86_64".into(),
+        ("linux", "aarch64") => "Linux-aarch64".into(),
+        ("macos", "aarch64") => "Darwin-arm64".into(),
+        ("macos", "x86_64") => "Darwin-x86_64".into(),
+        _ => format!("{os}-{arch}"),
+    }
+}
+/// Local equivalent of [`probe_sh`] + [`info`]: inspects `<home>/antigravity` directly via `std::fs` with no shell subprocess
+/// (avoids spawning `bp-sh` / Git Bash every 15 minutes on Windows, #2017).
+pub fn probe_dir(root: &std::path::Path) -> Info {
+    probe_dir_with(root, platform_tag_for(std::env::consts::OS, std::env::consts::ARCH))
+}
+fn probe_dir_with(root: &std::path::Path, plat: String) -> Info {
+    let mut a = Info { plat, ..Default::default() };
+    if root.join(VERSION).join(".ok").is_file() { a.have = VERSION.into(); }
+    if let Ok(rd) = std::fs::read_dir(root) {
+        let mut dirs: Vec<String> = rd.flatten().filter_map(|e| {
+            let p = e.path();
+            p.join(".ok").is_file().then(|| e.file_name().to_string_lossy().into_owned())
+        }).collect();
+        dirs.sort();
+        for v in dirs { if v != VERSION { a.old = v; } }
+    }
+    if let Ok(rd) = std::fs::read_dir(root.join("profiles")) {
+        let mut profs: Vec<(String, bool)> = rd.flatten().filter_map(|e| {
+            let p = e.path();
+            p.is_dir().then(|| (e.file_name().to_string_lossy().into_owned(), p.join("antigravity-acp").join("acp_token.json").is_file()))
+        }).collect();
+        profs.sort_by(|x, y| x.0.cmp(&y.0));
+        for (name, signed) in profs {
+            if signed { a.signed.push(name.clone()); }
+            a.accts.push(name);
+        }
+    }
+    if let Ok(raw) = std::fs::read_to_string(root.join("models.json")) {
+        a.cache = raw.replace(['\r', '\n'], "");
+    }
+    a
+}
 /// Agy.info.json: the "agy" object in the models info.
 pub fn info_json(a: &Info) -> Value { json!({"pin":VERSION,"have":a.have,"old":a.old,"plat":RELS.iter().any(|r| r.0 == a.plat),"accts":a.accts,"signed":a.signed,"cli":a.cli}) }
 /// Agy.info.models: the models a client lists (none until the agent is installed).
@@ -638,6 +680,30 @@ mod tests {
         assert!(!AgyDriver::new().on_cli(), "a pinned agent is never passed over for the CLI");
     }
     #[test] fn install_answers() { assert_eq!(install_err("working\nok\n"), ""); assert_eq!(install_err("x\nthe download failed\n"), "the download failed"); assert_eq!(install_err(""), "the install failed"); }
+    #[test] fn probe_dir_matches_probe_sh_without_spawning_a_shell() {
+        let d = super::super::muse::e2e::dir("agy-probe-dir");
+        let root = d.join("antigravity");
+        assert_eq!(probe_dir_with(&root, "Linux-x86_64".into()), Info { plat: "Linux-x86_64".into(), ..Default::default() });
+        std::fs::create_dir_all(root.join(VERSION)).unwrap();
+        std::fs::write(root.join(VERSION).join(".ok"), "").unwrap();
+        std::fs::create_dir_all(root.join("1.2.0")).unwrap();
+        std::fs::write(root.join("1.2.0").join(".ok"), "").unwrap();
+        std::fs::create_dir_all(root.join("profiles/alpha/antigravity-acp")).unwrap();
+        std::fs::write(root.join("profiles/alpha/antigravity-acp/acp_token.json"), "{}").unwrap();
+        std::fs::create_dir_all(root.join("profiles/beta")).unwrap();
+        std::fs::write(root.join("models.json"), "{\n\"models\":[]\n}\n").unwrap();
+        let got = probe_dir_with(&root, "Darwin-arm64".into());
+        assert_eq!(got.have, VERSION);
+        assert_eq!(got.old, "1.2.0");
+        assert_eq!(got.plat, "Darwin-arm64");
+        assert_eq!(got.accts, vec!["alpha", "beta"]);
+        assert_eq!(got.signed, vec!["alpha"]);
+        assert_eq!(got.cache, "{\"models\":[]}");
+        assert_eq!(platform_tag_for("linux", "x86_64"), "Linux-x86_64");
+        assert_eq!(platform_tag_for("macos", "aarch64"), "Darwin-arm64");
+        assert_eq!(platform_tag_for("windows", "x86_64"), "windows-x86_64");
+        assert!(!info_json(&probe_dir_with(&root, platform_tag_for("windows", "x86_64")))["plat"].as_bool().unwrap());
+    }
     #[test] fn the_driver() {
         let mut d = AgyDriver::new(); let a = TurnIn { thread: "t".into(), home: "/nonexistent-home".into(), cwd: "/tmp".into(), runtime: "approval-required".into(), settings: vec![("agy.auth".into(), "oauth-personal".into())], ..Default::default() };
         let s = d.start(&a); assert!(s[0].contains("\"initialize\"")); assert_eq!(d.turn.method, "oauth-personal");

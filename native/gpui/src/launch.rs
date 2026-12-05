@@ -122,6 +122,12 @@ fn moved_to(me: &Path, prefix: &Path, current: &str, exists: impl Fn(&Path) -> b
     exists(&app).then_some(app)
 }
 
+/// Windows: prevent a console window from flashing when the GUI app starts a console helper.
+pub(crate) fn no_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x0800_0000); }
+    #[cfg(not(windows))] { let _ = cmd; }
+}
+
 pub(crate) fn detached(cmd: &mut std::process::Command) {
     #[cfg(unix)] { use std::os::unix::process::CommandExt; cmd.process_group(0); }
     // the guard and the hub start with every signal unblocked and SIGCHLD at its default: this runs on a background thread (GCD's on macOS,
@@ -340,5 +346,70 @@ mod tests {
         drop(lock);
         assert!(!guard_running(&d));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Windows (#2017): every non-test `Command::new(` in `native/gpui/src/` that runs on Windows must either use
+    /// `launch::no_window` / `launch::detached` / `CREATE_NO_WINDOW` (`0x0800_0000`) or be an allowlisted GUI app relaunch.
+    #[test] fn every_gpui_background_command_hides_windows_console() {
+        fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) }
+            }
+        }
+        fn non_test(text: &str) -> Vec<&str> {
+            let mut out = vec![];
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, &l) in lines.iter().enumerate() {
+                let t = l.trim();
+                if t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test") {
+                    let same = t.contains("mod ") && t.contains('{');
+                    let next = lines.get(i + 1).map(|s| s.trim()).unwrap_or("");
+                    if same || (next.starts_with("mod ") && !next.contains(';')) { break }
+                }
+                out.push(l);
+            }
+            out
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![];
+        walk(&src, &mut files);
+        let mut bad = vec![];
+        for f in files {
+            let name = f.to_string_lossy().replace('\\', "/");
+            if name.ends_with("tests.rs") { continue }
+            let text = std::fs::read_to_string(&f).unwrap();
+            let lines = non_test(&text);
+            for (i, &l) in lines.iter().enumerate() {
+                let t = l.trim_start();
+                if t.starts_with("//") || !t.contains("Command::new(") { continue }
+                let before = lines[i.saturating_sub(10)..=i].join("\n");
+                // Unix/macOS-only platform commands never compile on Windows.
+                if before.contains("target_os = \"linux\"")
+                    || before.contains("target_os = \"macos\"")
+                    || before.contains("not(target_os = \"windows\")")
+                    || before.contains("cfg(unix)")
+                {
+                    continue;
+                }
+                // Intentional GUI app relaunches (backplane-gpui.exe has windows_subsystem = "windows").
+                if (name.ends_with("/main.rs") && t.contains("Command::new(&app)"))
+                    || (name.ends_with("/pairing.rs") && t.contains("Command::new(exe)"))
+                    || (name.ends_with("/install.rs") && t.contains("Command::new(&app)"))
+                    || (name.ends_with("/screens/onboard.rs") && t.contains("Command::new(me)"))
+                    || (name.ends_with("/launch.rs") && t.contains("scopeprobe::probe"))
+                {
+                    continue;
+                }
+                // `selfupdate.rs` calls `crate::launch::detached(&mut c)` on the Windows branch a few lines below `Command::new`.
+                let after = lines[i..(i + 20).min(lines.len())].join("\n");
+                let guarded = after.contains("no_window(")
+                    || after.contains("detached(")
+                    || after.contains("0x0800_0000")
+                    || after.contains("0x08000000");
+                if !guarded { bad.push(format!("{name}:{}", i + 1)); }
+            }
+        }
+        assert!(bad.is_empty(), "unguarded Command::new without launch::no_window / launch::detached: {bad:?}");
     }
 }

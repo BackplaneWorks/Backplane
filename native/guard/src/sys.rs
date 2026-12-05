@@ -56,6 +56,8 @@ use std::{path::Path, process::{Child, Command, ExitStatus}};
         (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64, s.f_blocks as u64 * s.f_frsize as u64))
     }
     pub fn detach(c: &mut std::process::Command) { use std::os::unix::process::CommandExt; unsafe { c.pre_exec(|| { libc::setsid(); Ok(()) }); } }
+    pub fn no_window(_c: &mut std::process::Command) {}
+    pub fn no_window_tokio(_c: &mut tokio::process::Command) {}
     pub fn signal_of(s: &std::process::ExitStatus) -> Option<i32> { use std::os::unix::process::ExitStatusExt; s.signal() }
     /// Monotonic awake seconds since first call (pauses while macOS/Linux sleeps).
     pub fn awake_s() -> u64 {
@@ -136,10 +138,12 @@ use std::{path::Path, process::{Child, Command, ExitStatus}};
     /// DETACHED_PROCESS left it none, so every console program the hub ran opened a console window of its own.
     pub fn detach(c: &mut std::process::Command) { use std::os::windows::process::CommandExt; c.creation_flags(NO_WINDOW | 0x0000_0200); }
     const NO_WINDOW: u32 = 0x0800_0000;
-    fn quiet(name: &str) -> std::process::Command { use std::os::windows::process::CommandExt; let mut c = std::process::Command::new(name); c.creation_flags(NO_WINDOW); c }
+    pub fn no_window(c: &mut std::process::Command) { use std::os::windows::process::CommandExt; c.creation_flags(NO_WINDOW); }
+    pub fn no_window_tokio(c: &mut tokio::process::Command) { c.creation_flags(NO_WINDOW); }
+    fn quiet(name: &str) -> std::process::Command { let mut c = std::process::Command::new(name); no_window(&mut c); c }
     pub fn signal_of(_: &std::process::ExitStatus) -> Option<i32> { None }
 }
-pub use os::{abort, alive, awake_s, clean_signals, detach, file_nlink, kill, same_file, signal_of, space, stop_asked, term, watch_stop};
+pub use os::{abort, alive, awake_s, clean_signals, detach, file_nlink, kill, no_window, no_window_tokio, same_file, signal_of, space, stop_asked, term, watch_stop};
 pub fn free_bytes(p: &Path) -> Option<u64> { space(p).map(|s| s.0) }
 
 fn trim_end_seps(p: &Path) -> String {
@@ -246,6 +250,7 @@ pub fn notify(title: &str, body: &str) {
     let mut c = if cfg!(target_os = "macos") { let mut c = Command::new("osascript"); c.args(["-e", &format!("display notification {:?} with title {:?}", body, title)]); c }
         else if cfg!(windows) { let mut c = Command::new("msg"); c.args(["*", &format!("{title}: {body}")]); c }
         else { let mut c = Command::new("notify-send"); c.args(["-a", "Backplane", title, body]); c };
+    no_window(&mut c);
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     if let Ok(mut ch) = c.spawn() { std::thread::spawn(move || { let _ = ch.wait(); }); }
 }
@@ -355,5 +360,57 @@ mod tests {
         assert!(!is_guard_for_home(child.id(), &d));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// Windows (#2017): every non-test `Command::new(` in `native/guard/src/` must suppress Windows console windows
+    /// (`sys::no_window`, `sys::no_window_tokio`, `sys::detach`, or `NO_WINDOW`) unless explicitly allowlisted (GUI app launch / Unix-only).
+    #[test]
+    fn every_guard_command_hides_windows_console() {
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) }
+            }
+        }
+        fn non_test(text: &str) -> Vec<&str> {
+            let mut out = vec![];
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, &l) in lines.iter().enumerate() {
+                let t = l.trim();
+                if t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test") {
+                    let same = t.contains("mod ") && t.contains('{');
+                    let next = lines.get(i + 1).map(|s| s.trim()).unwrap_or("");
+                    if same || (next.starts_with("mod ") && !next.contains(';')) { break }
+                }
+                out.push(l);
+            }
+            out
+        }
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![];
+        walk(&src, &mut files);
+        let mut bad = vec![];
+        for f in files {
+            let name = f.to_string_lossy().replace('\\', "/");
+            if name.ends_with("scripts.rs") || name.ends_with("tmp.rs") || name.ends_with("tests.rs") { continue }
+            let text = std::fs::read_to_string(&f).unwrap();
+            let lines = non_test(&text);
+            for (i, &l) in lines.iter().enumerate() {
+                let t = l.trim_start();
+                if t.starts_with("//") || !t.contains("Command::new(") { continue }
+                // Allowlisted intentional non-background spawns:
+                // - main.rs `open_app`: launches the GUI desktop app (`backplane-gpui.exe`)
+                // - main.rs `scopeprobe`: Linux-only `systemd-run` probe
+                if name.ends_with("/main.rs") && (t.contains("Command::new(&app)") || t.contains("scopeprobe::")) { continue }
+                let window = lines[i..(i + 8).min(lines.len())].join("\n");
+                let guarded = window.contains("no_window(")
+                    || window.contains("no_window_tokio(")
+                    || window.contains("detach(")
+                    || window.contains("NO_WINDOW")
+                    || window.contains("0x0800_0000");
+                if !guarded { bad.push(format!("{name}:{}", i + 1)); }
+            }
+        }
+        assert!(bad.is_empty(), "unguarded Command::new without sys::no_window / sys::detach: {bad:?}");
     }
 }

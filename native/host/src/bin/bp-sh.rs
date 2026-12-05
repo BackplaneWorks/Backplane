@@ -22,6 +22,18 @@ fn failed(prog: &str, e: &str) -> String {
     format!("bp-sh: {prog}: {e}")
 }
 
+/// Windows `CREATE_NO_WINDOW`: prevents spawning a visible console window when bp-sh runs a background shell.
+#[allow(dead_code)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Set by `pty_windows.rs` when bp-sh runs inside a ConPTY so the shell stays attached to the pseudo console.
+#[allow(dead_code)]
+const KEEP_CONSOLE_ENV: &str = "BP_SH_KEEP_CONSOLE";
+/// Whether `bp-sh` should pass `CREATE_NO_WINDOW` to its child shell (true unless explicitly kept for a ConPTY).
+#[allow(dead_code)]
+fn no_window_for(keep_console: Option<&std::ffi::OsStr>) -> bool {
+    !matches!(keep_console.and_then(|v| v.to_str()), Some(s) if !s.is_empty() && s != "0")
+}
+
 #[cfg(windows)]
 mod win {
     use std::os::windows::process::CommandExt;
@@ -38,6 +50,10 @@ mod win {
             }
         }
         let mut c = std::process::Command::new(&prog);
+        c.env_remove(super::KEEP_CONSOLE_ENV);
+        if super::no_window_for(std::env::var_os(super::KEEP_CONSOLE_ENV).as_deref()) {
+            c.creation_flags(super::CREATE_NO_WINDOW);
+        }
         for x in a { c.raw_arg(super::quote(&x.to_string_lossy())); }
         match c.status() { Ok(s) => s.code().unwrap_or(1), Err(e) => { eprintln!("{}", super::failed(&prog.to_string_lossy(), &e.to_string())); 127 } }
     }
@@ -55,5 +71,12 @@ mod tests {
         assert_eq!(super::quote(r#"[\\/] "q""#), r#""[\\\\/] \"q\"""#);
         assert_eq!(super::quote(""), r#""""#);
         assert_eq!(super::quote(r"C:\x y"), r#""C:\\x y""#);
+    }
+    #[test] fn background_shells_pass_create_no_window_unless_conpty_keeps_console() {
+        use std::ffi::OsStr;
+        assert!(super::no_window_for(None));
+        assert!(super::no_window_for(Some(OsStr::new(""))));
+        assert!(super::no_window_for(Some(OsStr::new("0"))));
+        assert!(!super::no_window_for(Some(OsStr::new("1"))));
     }
 }

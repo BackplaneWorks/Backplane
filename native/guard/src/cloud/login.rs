@@ -269,8 +269,9 @@ fn open_in_browser(link: &str) -> bool {
     } else {
         ("xdg-open", vec![link])
     };
-    std::process::Command::new(cmd)
-        .args(args)
+    let mut c = std::process::Command::new(cmd);
+    crate::sys::no_window(&mut c);
+    c.args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
