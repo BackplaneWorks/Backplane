@@ -14,15 +14,15 @@ class DataActivity : ComponentActivity() {
         // the system's language (a change of it makes the activity anew): Automatic follows it (Tr.kt)
         Tr.system = resources.configuration.locales[0].language
         EnterpriseAuth.init(this)
+        // a check without hands (debug builds): --es thread <id> --es vtab 3D opens that thread's viewer on that tab
+        if (BuildConfig.DEBUG) DataClient.openViewerTab = intent?.getStringExtra("vtab")
+        DataClient.openFromIntent = intent?.getStringExtra("thread")?.ifEmpty { null }
         DataClient.init(this)
         DataClient.channels()
         intent?.data?.let { route(it) }
         handleShare(intent)
         // alerts are not asked for at start: AlertsBanner says why first, and its Allow alerts shows the system's question (Android 13+); after its Not now, a week later
         DataClient.alertsAsk = android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED && alertsDue(System.currentTimeMillis(), AppSettings.alertsLaterAt())
-        // a check without hands (debug builds): --es thread <id> --es vtab 3D opens that thread's viewer on that tab
-        if (BuildConfig.DEBUG) DataClient.openViewerTab = intent?.getStringExtra("vtab")
-        DataClient.openFromIntent = intent?.getStringExtra("thread")?.ifEmpty { null }
         linked(intent)
         // a check without a hub (debug builds): --es mdpreview /data/local/tmp/x.md [--ez stream true] draws that file as a message
         val preview = if (BuildConfig.DEBUG) intent?.getStringExtra("mdpreview") else null

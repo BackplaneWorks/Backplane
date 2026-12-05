@@ -118,7 +118,30 @@ private sealed interface Page { object Improve : Page; data class Room(val room:
 
 @Composable
 fun DataRoot() {
-    var page by remember { mutableStateOf<Page>(DataClient.openFromIntent?.let { if (DataClient.openViewerTab != null) Page.Viewer(it) else Page.Thread(it) } ?: Page.Home) }
+    var page by remember {
+        mutableStateOf<Page>(
+            DataClient.openFromIntent?.let { if (DataClient.openViewerTab != null) Page.Viewer(it) else Page.Thread(it) }
+                ?: DataClient.activeRoute.takeIf { it.kind == "thread" && it.threadId.isNotEmpty() }?.let { Page.Thread(it.threadId) }
+                ?: Page.Home,
+        )
+    }
+    // Persist active top-level route (Home vs Thread) so cold launch restores the last open conversation with zero flash.
+    LaunchedEffect(page) {
+        when (val p = page) {
+            is Page.Thread -> DataClient.setActiveRoute("thread", p.id, DataClient.activeRoute.homeTab)
+            Page.Home -> DataClient.setActiveRoute("home", "", DataClient.activeRoute.homeTab)
+            else -> {}
+        }
+    }
+    // If the active thread was deleted while offline (in either shell.sync or thread.open reply order), return cleanly to Home.
+    LaunchedEffect(DataClient.closedDeletedThread) {
+        val gone = DataClient.closedDeletedThread ?: return@LaunchedEffect
+        DataClient.closedDeletedThread = null
+        val cur = page
+        if ((cur is Page.Thread && cur.id == gone) || (cur is Page.Viewer && cur.id == gone) || (cur is Page.Sub && cur.id == gone)) {
+            page = Page.Home
+        }
+    }
     // an expired sign-in's alert: that account, its sign-in started
     LaunchedEffect(DataClient.openAccount) { DataClient.openAccount?.let { page = Page.Account(it, true); DataClient.openAccount = null } }
     LaunchedEffect(DataClient.openAccounts) { if (DataClient.openAccounts) { DataClient.openAccounts = false; page = Page.Accounts } }
@@ -574,6 +597,11 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
         kotlinx.coroutines.delay(150)
         rowOf[id]?.let { listState.animateScrollToItem(it) }
         kotlinx.coroutines.delay(2500); if (flash == id) flash = ""
+    }
+    if (DataClient.listsLoaded || DataClient.sections.isNotEmpty() || DataClient.projects.isNotEmpty() || DataClient.threads.isNotEmpty()) {
+        SideEffect {
+            DataClient.markFirstCachedPaint("home", DataClient.sections.size + DataClient.threads.size + DataClient.projects.size)
+        }
     }
     Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
         DBar(DataClient.hubName.ifEmpty { "Backplane" }, null, { dismiss ->
@@ -1177,10 +1205,46 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     val list = remember(all, queue) { if (queue.isEmpty()) all else { val q = queue.map { it.msg }.toSet(); all.filter { it.id !in q && (it.clientId == null || it.clientId !in q) } } }
     val running = thread?.state == "working" || thread?.state == "asking"
     val rows = remember(list, running) { DataFold.rows(list, running) }
-    val state = rememberLazyListState()
+    val hasOlderHeader = DataClient.older[id] != null
+    val initialAnchor = remember(id) { DataClient.scrollAnchor(id) }
+    val initialPos = remember(id) {
+        SnapshotCache.resolveScrollAnchorIndex(initialAnchor, rows, hasOlderHeader)
+            ?: if (rows.isNotEmpty()) ((rows.size - 1 + if (hasOlderHeader) 1 else 0) to 0) else (0 to 0)
+    }
+    val state = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialPos.first.coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = initialPos.second.coerceAtLeast(0),
+    )
+    if (rows.isNotEmpty()) {
+        SideEffect { DataClient.markFirstCachedPaint("thread:$id", rows.size) }
+    }
     // the reader's place: the list follows the newest row only while they are at the end of it
-    var stick by remember(id) { mutableStateOf(true) }
-    LaunchedEffect(state) { snapshotFlow { state.isScrollInProgress to state.canScrollForward }.collect { (moving, more) -> if (moving) stick = !more } }
+    var stick by remember(id) { mutableStateOf(initialAnchor?.stick ?: true) }
+    var anchoredEntryId by remember(id) { mutableStateOf(initialAnchor?.entryId ?: "") }
+    var anchoredOffsetPx by remember(id) { mutableStateOf(initialAnchor?.offsetPx ?: 0) }
+    val latestRows by rememberUpdatedState(rows)
+    val latestHasOlder by rememberUpdatedState(hasOlderHeader)
+    LaunchedEffect(state, id) {
+        snapshotFlow { Triple(state.isScrollInProgress, state.canScrollForward, state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset) }
+            .collect { (moving, more, pos) ->
+                if (moving) {
+                    stick = !more
+                    DataClient.markFirstLocalAction("thread_scroll")
+                }
+                val entryId = SnapshotCache.captureAnchorEntryId(pos.first, latestRows, latestHasOlder)
+                if (entryId.isNotEmpty()) {
+                    anchoredEntryId = entryId
+                    anchoredOffsetPx = pos.second
+                    if (!moving) DataClient.updateScrollAnchor(id, entryId, pos.second, stick)
+                }
+            }
+    }
+    DisposableEffect(id) {
+        onDispose {
+            val entryId = SnapshotCache.captureAnchorEntryId(state.firstVisibleItemIndex, latestRows, latestHasOlder).ifEmpty { anchoredEntryId }
+            if (entryId.isNotEmpty()) DataClient.updateScrollAnchor(id, entryId, state.firstVisibleItemScrollOffset, stick)
+        }
+    }
     // auto-load earlier pages when scrolling near the top (matching Web & GPUI)
     LaunchedEffect(state, id) {
         snapshotFlow { state.firstVisibleItemIndex to (DataClient.older[id] != null) }
@@ -1188,18 +1252,14 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 if (!stick && hasOlder && firstIdx <= 2) DataClient.loadOlder(id)
             }
     }
-    // preserve scroll anchor when older rows prepend at the top while scrolled up
-    var prevFirstRowId by remember(id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(rows.firstOrNull()?.id, rows.size) {
-        val currentFirst = rows.firstOrNull()?.id
-        val prev = prevFirstRowId
-        if (!stick && prev != null && currentFirst != null && prev != currentFirst) {
-            val anchorIdx = computePrependAnchorIndex(prev, rows.map { it.id }, DataClient.older[id] != null)
-            if (anchorIdx != null) {
-                state.scrollToItem(anchorIdx, state.firstVisibleItemScrollOffset)
+    // preserve scroll anchor by stable entry ID + pixel offset whenever rows change (older prepend OR reconnect delta) while scrolled up
+    LaunchedEffect(rows.firstOrNull()?.id, rows.size, hasOlderHeader) {
+        if (!stick && anchoredEntryId.isNotEmpty()) {
+            val resolved = SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(anchoredEntryId, anchoredOffsetPx, stick = false), rows, hasOlderHeader)
+            if (resolved != null && (state.firstVisibleItemIndex != resolved.first || state.firstVisibleItemScrollOffset != resolved.second)) {
+                state.scrollToItem(resolved.first, resolved.second)
             }
         }
-        prevFirstRowId = currentFirst
     }
     suspend fun toEnd() { if (state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) }
     LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, thread?.state) { if (stick) toEnd() }
@@ -1246,10 +1306,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     // the review bar (#1305): asked again when the thread's entries or turn change (a review starts with a turn; a press anywhere logs a line)
     var review by remember(id) { mutableStateOf<DReviewBar?>(null) }; var reviewing by remember(id) { mutableStateOf(false) }
     LaunchedEffect(id, list.size, thread?.state, DataClient.conn) { if (DataClient.has("reviewmode")) runCatching { DataClient.review(id) }.onSuccess { review = it } }
-    LaunchedEffect(id, all.size, thread?.state, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.loadQueue(id) } }
-    // Buy it: the hub's button for this thread (a KiCad project or fab files ready to order), asked again when the turn ends
-    var buy by remember(id) { mutableStateOf<DataClient.Buy?>(null) }; var buying by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id, thread?.state, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE && thread?.state != "working") runCatching { DataClient.buyOf(id) }.onSuccess { buy = it } }
+    LaunchedEffect(id, all.size, thread?.state, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE && !DataClient.has("open")) runCatching { DataClient.loadQueue(id) } }
+    // Buy it: the hub's button for this thread (bundled in thread.open when `open` feature is present; fetched separately only on older hubs)
+    var buy by remember(id) { mutableStateOf<DataClient.Buy?>(DataClient.threadBuys[id]) }; var buying by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id, DataClient.threadBuys[id]) { DataClient.threadBuys[id]?.let { buy = it } }
+    LaunchedEffect(id, thread?.state, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE && !DataClient.has("open") && thread?.state != "working") runCatching { DataClient.buyOf(id) }.onSuccess { buy = it } }
     val startBuy: () -> Unit = { if (!buying) { buying = true; scope.launch { try { val t = DataClient.buy(id); if (t.isNotEmpty()) go(t) } catch (e: Exception) { notice = e.message ?: Msg.android_buy_failed } finally { buying = false } } } }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Choose a file (a datasheet, a CSV): sent to the hub at once, as the desktop's paperclip does; a chip with its name until the message goes
