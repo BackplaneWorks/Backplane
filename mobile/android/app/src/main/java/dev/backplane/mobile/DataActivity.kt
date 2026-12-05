@@ -84,5 +84,5 @@ class DataActivity : ComponentActivity() {
         else DataClient.askLink = u.toString()
     }
     override fun onResume() { super.onResume(); DataClient.foreground = true; DataClient.foreground(); DataVoice.background(false) }
-    override fun onPause() { super.onPause(); DataClient.foreground = false; DataVoice.background(true) }
+    override fun onPause() { super.onPause(); DataClient.background(); DataVoice.background(true) }
 }

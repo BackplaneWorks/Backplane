@@ -136,6 +136,7 @@ export interface EnterpriseStatus {
 export interface SettingsCallbacks {
   onLoadDevices: () => Promise<SettingsRow[]>;
   onDevicesAct: (action: string, value: string) => Promise<void>;
+  onOpenChange?: (open: boolean) => void;
   onLogout: () => Promise<void>;
   onGetHome?: () => HomeInfo | null;
   /** The name of the machine this browser talks to (the hub's own). */
@@ -525,6 +526,7 @@ export class SettingsModal {
 
   public async open(page?: SettingsPageId): Promise<void> {
     this.openState = true;
+    this.cb.onOpenChange?.(true);
     if (page) this.activePage = page;
     this.backdrop.classList.remove("bp-hidden");
     this.render();
@@ -556,6 +558,7 @@ export class SettingsModal {
 
   public close(): void {
     this.openState = false;
+    this.cb.onOpenChange?.(false);
     this.accountsPanel?.dispose();
     this.forceProviders = false;
     this.query = "";

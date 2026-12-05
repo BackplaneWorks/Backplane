@@ -69,8 +69,9 @@ struct DataRoot: View {
             #endif
         }
         .onChange(of: phase) { _, p in
-            if p == .background { client.terms.pause(); client.voice.background(true) }
-            if p == .active { client.terms.resume(); client.foreground(); client.voice.background(false) }
+            if p == .background { client.setForeground(false); client.terms.pause(); client.voice.background(true) }
+            if p == .inactive { client.setForeground(false) }
+            if p == .active { client.setForeground(true); client.terms.resume(); client.foreground(); client.voice.background(false) }
         }
         .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { TermFullView(client: client, route: $0) }
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }

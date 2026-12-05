@@ -47,6 +47,10 @@ pub struct Facts {
     pub last: HashMap<String, (String, String)>,
     /// visible thread status (`done`, `monitoring`, `needs`, `limit`, `failed`, `running`, `idle`) for threads in `report`
     pub status: HashMap<String, String>,
+    /// threads currently shown on any attached, focused client (GPUI, Web, iOS, Android) within `alerts::WINDOW_S`
+    pub viewed: std::collections::HashSet<String>,
+    /// newest assistant message id (`autosettle.output.<thread>` or newest assistant row id) for threads in `report`
+    pub last_output: HashMap<String, String>,
 }
 
 /// Run.cap: the most runs a bot's mailroom starts in a minute.
@@ -112,6 +116,16 @@ impl<'a> Ctx<'a> {
         *self.over.delta.entry(bot.into()).or_default() += 1;
     }
     pub fn id(&self, prefix: &str) -> String { crate::agents::lines::hub_id(prefix, self.now, self.seq) }
+    /// Whether any attached foreground client is actively viewing `thread` right now.
+    pub fn is_actively_viewed(&self, thread: &str) -> bool { !thread.is_empty() && self.f.viewed.contains(thread) }
+    /// Mark a local thread's newest assistant reply read (`autosettle.read.<thread>`) so an actively viewed turn-end
+    /// does not linger unread in Recently finished / Unread either.
+    pub fn mark_thread_read(&self, thread: &str) -> Vec<Value> {
+        if thread.is_empty() || crate::net::far::is(thread) { return vec![] }
+        let out = self.f.last_output.get(thread).map(String::as_str).unwrap_or("");
+        if out.is_empty() || self.setting(&format!("autosettle.read.{thread}"), "") == out { return vec![] }
+        vec![json!({"$":"SettingSet","key":format!("autosettle.read.{thread}"),"value":out,"at":self.now})]
+    }
 
     // ---- Triage.*, Runs.*, Owner.* ----
     /// Triage.owner

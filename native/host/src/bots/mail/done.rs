@@ -464,6 +464,21 @@ impl<'a> Ctx<'a> {
         let turn_tok = self.thread_turn_token(&thread);
         let mut cs = self.owner_claim(&m.id);
 
+        if self.is_actively_viewed(&thread) {
+            cs.push(set(item_key(&m.id), "viewed", self.now));
+            if !turn_tok.is_empty() {
+                cs.push(set(told_at_key(bot, &thread), &format!("{}:{turn_tok}", self.now), self.now));
+            }
+            if !m.conv.is_empty() {
+                let seen = self.w.mail.conv(&m.conv).last.max(m.at);
+                cs.push(json!({"$":"MailMarked","bot":bot,"conv":m.conv,"status":"done","seen":seen,"until":0,"at":self.now}));
+            }
+            cs.extend(self.drop_done_for_thread(bot, &thread));
+            cs.extend(self.mark_thread_read(&thread));
+            self.replay(&cs);
+            return Some(Step { cs, outs: vec![] });
+        }
+
         let Some(card) = synthesize(&thread, &title, state, reply, error, thread_status) else {
             cs.push(set(item_key(&m.id), "quiet", self.now));
             self.replay(&cs);
@@ -618,6 +633,41 @@ impl<'a> Ctx<'a> {
         }
         true
     }
+    /// Remove any stale `mail.private.done.batch` / `done.pending` entries for `thread` when the person is actively viewing it.
+    pub(super) fn drop_done_for_thread(&self, bot: &str, thread: &str) -> Vec<Value> {
+        if bot.is_empty() || thread.is_empty() { return vec![] }
+        let mut cs = vec![];
+        let mut batch = items(&self.setting(&batch_key(bot), "[]"));
+        let blen = batch.len();
+        batch.retain(|i| {
+            let hit = i["thread"].as_str() == Some(thread);
+            if hit {
+                if let Some(inp) = i["input"].as_str().filter(|s| !s.is_empty()) {
+                    cs.push(set(item_key(inp), "viewed", self.now));
+                }
+            }
+            !hit
+        });
+        if batch.len() != blen {
+            cs.push(set(batch_key(bot), &jshow(json!(batch)), self.now));
+            if batch.is_empty() { cs.push(set(due_key(bot), "", self.now)); }
+        }
+        let mut pend = items(&self.setting(&pending_key(bot), "[]"));
+        let plen = pend.len();
+        pend.retain(|i| {
+            let hit = i["thread"].as_str() == Some(thread);
+            if hit {
+                if let Some(inp) = i["input"].as_str().filter(|s| !s.is_empty()) {
+                    cs.push(set(item_key(inp), "viewed", self.now));
+                }
+            }
+            !hit
+        });
+        if pend.len() != plen {
+            cs.push(set(pending_key(bot), &jshow(json!(pend)), self.now));
+        }
+        cs
+    }
     /// Done.flush: a batch whose window is over becomes one private lane (Private.spawn) that owes one tell_person
     pub fn done_flush(&mut self, bot: &str) -> Step { self.done_flush_inner(bot, false) }
     /// Flush any queued finishes immediately (used when a running mailcoord lane ends while completions arrived).
@@ -632,6 +682,32 @@ impl<'a> Ctx<'a> {
         if force && xs.is_empty() { return Step::none() }
         let mut cs = vec![set(batch_key(bot), "[]", self.now), set(due_key(bot), "", self.now)];
         if xs.is_empty() || self.w.triage_thread().is_empty() { self.replay(&cs); return Step { cs, outs: vec![] } }
+        let mut viewed_threads: Vec<String> = vec![];
+        xs.retain(|i| {
+            let th = i["thread"].as_str().unwrap_or("");
+            if !self.is_actively_viewed(th) { return true }
+            if let Some(inp) = i["input"].as_str().filter(|s| !s.is_empty()) {
+                cs.push(set(item_key(inp), "viewed", self.now));
+            }
+            let tok = i["turn"].as_str().filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| self.thread_turn_token(th));
+            if !tok.is_empty() {
+                cs.push(set(told_at_key(bot, th), &format!("{}:{tok}", self.now), self.now));
+            }
+            if !viewed_threads.iter().any(|x| x == th) {
+                viewed_threads.push(th.to_string());
+                cs.extend(self.mark_thread_read(th));
+            }
+            false
+        });
+        if !viewed_threads.is_empty() {
+            let mut pend = items(&self.setting(&pending_key(bot), "[]"));
+            let plen = pend.len();
+            pend.retain(|p| !viewed_threads.iter().any(|th| p["thread"].as_str() == Some(th.as_str())));
+            if pend.len() != plen {
+                cs.push(set(pending_key(bot), &jshow(json!(pend)), self.now));
+            }
+        }
+        if xs.is_empty() { self.replay(&cs); return Step { cs, outs: vec![] } }
         for i in &mut xs {
             if let Some(th) = i["thread"].as_str().filter(|t| !t.is_empty()).map(str::to_string) {
                 let th_title = self.th(&th).title;
@@ -824,6 +900,17 @@ impl<'a> Ctx<'a> {
             let source = i["source"].as_str().unwrap_or("");
             let input = i["input"].as_str().unwrap_or("");
             if thread.is_empty() { continue }
+            if self.is_actively_viewed(thread) {
+                let mut mark = self.mark_thread_read(thread);
+                if !input.is_empty() { mark.push(set(item_key(input), "viewed", self.now)); }
+                let tok = self.thread_turn_token(thread);
+                if !tok.is_empty() { mark.push(set(told_at_key(bot, thread), &format!("{}:{tok}", self.now), self.now)); }
+                if !mark.is_empty() {
+                    self.replay(&mark);
+                    st = st.cat(Step { cs: mark, outs: vec![] });
+                }
+                continue;
+            }
             if source == "triage-end" && self.told_recently(bot, thread) { continue }
             let th_title = self.th(thread).title;
             let title = if !th_title.trim().is_empty() { th_title } else { i["title"].as_str().unwrap_or("").to_string() };

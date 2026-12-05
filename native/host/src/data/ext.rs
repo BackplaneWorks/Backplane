@@ -216,7 +216,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             }
         }
         "chats.list" => chats(hub, p).await,
-        "device.register" | "device.drop" | "device.prefs" | "push.seen" => rpc(hub, c, m, p.clone()).await.map(|_| json!({})),
+        "device.register" | "device.drop" | "device.prefs" | "push.seen" | "desk.look" => rpc(hub, c, m, p.clone()).await.map(|_| json!({})),
         "push.state" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
         "push.prefs" => {
             for k in [crate::push::QUIET, crate::push::QUIET_URGENT] { if let Some(v) = p[k].as_str() { if let Err(e) = rpc(hub, c, "setting.set", json!({"key":k,"value":v})).await { return Some(Err(e)) } } }

@@ -243,6 +243,15 @@ impl<'a> Ctx<'a> {
         let cur_tok = self.thread_turn_token(th);
         if state == "completed" || state == "failed" {
             let ub = self.w.uber_bot();
+            if self.is_actively_viewed(th) {
+                let mut cs = self.drop_done_for_thread(&ub, th);
+                if !cur_tok.is_empty() {
+                    cs.push(set(format!("triage.end.last.{th}"), &format!("{}:{cur_tok}", self.now), self.now));
+                }
+                cs.extend(self.mark_thread_read(th));
+                if !cs.is_empty() { self.replay(&cs); }
+                return Step { cs, outs: vec![] };
+            }
             let in_list = |key: &str| {
                 serde_json::from_str::<Value>(&self.setting(key, "[]")).ok()
                     .and_then(|v| v.as_array().cloned())

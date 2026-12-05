@@ -33,24 +33,37 @@ impl Router for MailRouter {
 
 impl Bots {
     /// The facts a step reads from the hub model: threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error
-    pub(crate) async fn facts(&self, w: &World, report: &[String]) -> Facts {
+    pub(crate) async fn facts(&self, w: &World, report: &[String], now: u64) -> Facts {
         let names = self.names_for(w).await; let ub = w.uber_bot();
         let th = w.bots.get(&ub).map(|b| b.thread.clone()).unwrap_or_default();
+        let viewed = self.hub.viewed_threads(now);
         let mut set = std::collections::HashMap::new();
         let mut keys: Vec<String> = vec!["notify.needs".into(), "notify.settled".into()];
         keys.extend(w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty()).map(|b| format!("alert.{}", b.thread)));
         if !th.is_empty() { keys.push(format!("effort.{th}")); for p in ["claude", "codex"] { keys.push(format!("account.thread.{th}.{p}")) } }
+        for t in report {
+            if viewed.contains(t) && !crate::net::far::is(t) {
+                keys.push(format!("autosettle.output.{t}"));
+                keys.push(format!("autosettle.read.{t}"));
+            }
+        }
         for k in keys { if let Some(v) = self.hub.setting(&k).await { set.insert(k, v); } }
         let m = self.hub.model().await;
         let threads = m.threads.iter().map(|(k, t)| (k.clone(), Th { title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(), model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(), last_entry: t.last_entry.clone(), activity: t.activity })).collect();
         let roots = m.projects.iter().map(|(k, p)| (k.clone(), p.root.clone())).collect();
         let recent = if th.is_empty() { vec![] } else { m.page(&self.hub.store, &th, 0, 32).map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| r.text).collect()).unwrap_or_default() };
         let mut last = std::collections::HashMap::new();
+        let mut last_output = std::collections::HashMap::new();
         let mut status = std::collections::HashMap::new();
         let mut need_local_state: Vec<String> = vec![];
         for t in report {
             let rows = m.page(&self.hub.store, t, 0, 32).map(|p| p.rows).unwrap_or_default();
-            let reply = rows.iter().find(|r| r.kind == "msg" && r.role == "assistant").map(|r| r.text.clone()).unwrap_or_default();
+            let reply_row = rows.iter().find(|r| r.kind == "msg" && r.role == "assistant");
+            let reply = reply_row.map(|r| r.text.clone()).unwrap_or_default();
+            let reply_id = set.get(&format!("autosettle.output.{t}")).filter(|s| !s.is_empty()).cloned()
+                .or_else(|| reply_row.map(|r| r.id.clone()).filter(|s| !s.is_empty()))
+                .unwrap_or_default();
+            if !reply_id.is_empty() { last_output.insert(t.clone(), reply_id); }
             let error = rows.iter().find(|r| r.kind != "msg" && r.role == "error").map(|r| r.text.clone()).unwrap_or_default();
             last.insert(t.clone(), (reply, error));
             if crate::net::far::is(t) {
@@ -95,7 +108,7 @@ impl Bots {
                 }
             }
         }
-        Facts { names, threads, roots, recent, set, last, status }
+        Facts { names, threads, roots, recent, set, last, status, viewed, last_output }
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
@@ -107,7 +120,7 @@ impl Bots {
         self.decide_acc_at(report, accounts, now_s(), f).await
     }
     async fn decide_acc_at<T>(self: &Arc<Self>, report: &[String], accounts: bool, now: u64, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
-        let w = self.world().await; let facts = self.facts(&w, report).await;
+        let w = self.world().await; let facts = self.facts(&w, report, now).await;
         let seq = self.hub.store.len() as u64;
         let mut ctx = Ctx::new(&w, &facts, now, seq); let (t, st) = f(&mut ctx);
         let cs = if accounts { self.accounts_created(st.cs).await } else { st.cs }; // Accounts.created: a run's thread starts on the default account

@@ -429,12 +429,43 @@ final class DataClient {
         calls = [:]
         listSub = 0; threadSub = 0
         mgmtAsked = ""
+        lastLookKey = ""
+        lookBeat?.cancel(); lookBeat = nil
         terms.disconnected()
+    }
+    @ObservationIgnored private var isForeground = true
+    @ObservationIgnored private var lastLookKey = ""
+    @ObservationIgnored private var lastLookAt = Date.distantPast
+    @ObservationIgnored private var lookBeat: Task<Void, Never>?
+    func setForeground(_ active: Bool) {
+        isForeground = active
+        sendDeskLook(force: false)
+        if active { startLookBeat() } else { lookBeat?.cancel(); lookBeat = nil }
+    }
+    private func startLookBeat() {
+        lookBeat?.cancel()
+        lookBeat = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard let self, self.isForeground else { return }
+                self.sendDeskLook(force: false)
+            }
+        }
+    }
+    private func sendDeskLook(force: Bool = false) {
+        guard conn == .online, has("look") else { return }
+        let thread = open ?? ""
+        let focused = isForeground
+        let key = "\(focused ? "1" : "0") \(thread)"
+        let now = Date()
+        if !force, lastLookKey == key, (!focused || now.timeIntervalSince(lastLookAt) < 60) { return }
+        lastLookKey = key; lastLookAt = now
+        Task { _ = try? await self.call("desk.look", ["thread": thread, "focused": focused], as: DEmpty.self) }
     }
     // the app came back to the front: a socket that died while suspended is replaced at once
     func foreground() {
         guard link != nil else { return }
-        if conn != .online || Date().timeIntervalSince(heard) > 20 { connect() } else { Task { await syncPush() } }
+        if conn != .online || Date().timeIntervalSince(heard) > 20 { connect() } else { sendDeskLook(force: false); Task { await syncPush() } }
     }
     private func receive(_ t: URLSessionWebSocketTask, _ g: Int) {
         t.receive { [weak self] r in
@@ -719,6 +750,8 @@ final class DataClient {
                 if has("open") { await openThreadBundled(open, g) }
                 else { try await subscribeThread(open, g); await refreshThread(open) }
             }
+            sendDeskLook(force: true)
+            if isForeground { startLookBeat() }
             if let r = subOpen { subSub = 0; await readSub(r, g) }
         } catch { if g == gen { failure = error.localizedDescription } }
     }
@@ -896,6 +929,7 @@ final class DataClient {
     // opening a thread: what the cache has shows now; the hub's newest page replaces it
     func openThread(_ id: String) {
         open = id
+        sendDeskLook(force: false)
         guard conn == .online else { return }
         let g = gen
         if has("push") { Task { _ = try? await self.call("push.seen", ["thread": id], as: DEmpty.self); await self.syncPush() } }
@@ -985,6 +1019,7 @@ final class DataClient {
     }
     func closeThread(_ id: String) {
         if open == id { open = nil }
+        sendDeskLook(force: false)
         let sub = threadSub; threadSub = 0
         if sub != 0, conn == .online { Task { _ = try? await call("unsubscribe", ["sub": sub], as: DEmpty.self) } }
     }

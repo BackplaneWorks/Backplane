@@ -22,6 +22,10 @@ impl Look {
 }
 /// Desk.seen over every desk.
 pub fn seen(desks: &[(u64, Look)], thread: &str, now: u64) -> bool { desks.iter().any(|(_, l)| l.sees(thread, now)) }
+/// All threads currently viewed on any focused client within `WINDOW_S`.
+pub fn viewed(desks: &[(u64, Look)], now: u64) -> std::collections::HashSet<String> {
+    desks.iter().filter(|(_, l)| l.focused && !l.thread.is_empty() && now < l.at + WINDOW_S).map(|(_, l)| l.thread.clone()).collect()
+}
 /// What a phone says of an alert (0.14's Push.alert.body): the record's own text (an ask, a merge, a note), else the last reply's first line, "Finished" when there is
 /// none, "Failed" for a failure.
 pub fn phone_body(kind: &str, text: &str, last: &str) -> String {
@@ -90,10 +94,11 @@ impl Desks {
     /// The looks of desks still connected.
     pub fn live(&self, hub: &Hub) -> Vec<(u64, Look)> { let mut m = self.looks.lock().unwrap(); m.retain(|c, _| hub.is_attached(*c)); let mut v: Vec<_> = m.iter().map(|(c, l)| (*c, l.clone())).collect(); v.sort_by_key(|(c, _)| *c); v }
     pub fn say(&self, client: u64, thread: &str, focused: bool, at: u64) { self.looks.lock().unwrap().insert(client, Look { thread: thread.chars().take(200).collect(), focused, at }); }
+    pub fn forget(&self, client: u64) { self.looks.lock().unwrap().remove(&client); }
 }
 
 pub fn start(hub: &Arc<Hub>) -> Arc<Desks> {
-    let d = Desks::new();
+    let d = hub.desks.clone();
     hub.register_rpc(Arc::new(DeskRpc(d.clone())));
     hub.register_observer(Arc::new(Alerts(d.clone())));
     d
@@ -104,11 +109,22 @@ impl RpcHandler for DeskRpc {
     fn methods(&self) -> &'static [&'static str] { &["desk.look"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
-            let (thread, focused) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("focused").and_then(Value::as_bool).unwrap_or(false));
-            self.0.say(who.client, thread, focused, now_ms() / 1000);
+            let raw = p.get("thread").and_then(Value::as_str).unwrap_or("");
+            let thread = raw.rsplit('|').next().unwrap_or(raw);
+            let focused = p.get("focused").and_then(Value::as_bool).unwrap_or(false);
+            let now = now_ms() / 1000;
+            self.0.say(who.client, thread, focused, now);
             // a focused desk showing a thread has seen it, as a phone opening it has (push.seen): its items leave the phones' badge. Without this, everything read
             // only on the desktop stayed in the book for a week (Nov 10: a badge of 138).
-            if focused && !thread.is_empty() { if let Some(h) = hub.rpc_for("push.seen") { let _ = h.call(hub, who, &Value::Null, "push.seen", &json!({"thread":thread})).await; } }
+            if focused && !thread.is_empty() {
+                if let Some(h) = hub.rpc_for("push.seen") { let _ = h.call(hub, who, &Value::Null, "push.seen", &json!({"thread":thread})).await; }
+                if !hub.far().map_or(false, |f| f.has(thread)) {
+                    if let Some(pol) = crate::statehost::policies() {
+                        let evs = pol.read(thread, now).await;
+                        if !evs.is_empty() { let _ = hub.commit_many(&evs).await; }
+                    }
+                }
+            }
             vec![json!({"t":"reply","id":id,"ok":true})]
         })
     }
@@ -183,6 +199,8 @@ mod tests {
         assert!(!l("t1", true, 100).sees("t1", 280), "stale after the window");
         assert!(!l("t1", true, 100).sees("t2", 110));
         assert!(!l("t1", false, 100).sees("t1", 110), "no focus");
+        let v = viewed(&[(1, l("t1", true, 100)), (2, l("t2", false, 150)), (3, l("", true, 150)), (4, l("t3", true, 10))], 200);
+        assert!(v.contains("t1") && !v.contains("t2") && !v.contains("t3") && v.len() == 1, "{v:?}");
     }
     #[test] fn an_answered_need_clears_its_notification_once_the_thread_has_no_other_ask() {
         let mut n = Needs::default();

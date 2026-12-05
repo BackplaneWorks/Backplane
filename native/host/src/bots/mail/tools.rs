@@ -150,8 +150,12 @@ impl Bots {
                     }
                     Err(why) => return (false, json!({"ok":false,"told":false,"error":why})),
                 } };
+                let report: Vec<String> = match &proof {
+                    Some((super::gate::Ref::Thread { id }, _)) => vec![id.clone()],
+                    _ => vec![],
+                };
                 let mut due = 0;
-                let (r, outs) = self.decide_with(&[], |c| {
+                let (r, outs) = self.decide_with(&report, |c| {
                     let allowed = c.w.private_is(thread) && c.th(thread).turn == "running" && private_args(a);
                     if !allowed { return ((false, json!({"ok":false,"scope":"Explicit publication to this private coordinator's original conversation only; no approval or source work changed"})), Step::none()) }
                     match c.tell_gate(thread, gs(a, "text").trim(), gs(a, "key").trim(), gs(a, "kind"), &proof) {

@@ -953,3 +953,152 @@ const QUIET: [&str; 10] = ["Nothing landed, and your build is unchanged. PR #136
     assert_eq!(posted[0]["push"]["items"][0]["ref"], format!("thread:{expected_th}"));
     assert_eq!(posted[0]["push"]["items"][0]["source"], "Remote enclosure");
 }
+
+#[tokio::test] async fn actively_viewed_thread_suppresses_instant_push_marks_read_and_resumes_on_switch_away() {
+    let (hub, bots, _rec, bub, chat) = uber("active-view-suppress").await;
+    let _desks = crate::settings::alerts::start(&hub);
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p_chat","title":"Workspace","root":"/w/app","at":1}),
+        json!({"$":"ThreadCreated","id":"t-active","project":"p_chat","title":"Quick Q&A","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+        json!({"$":"ThreadCreated","id":"t-other","project":"p_chat","title":"Other work","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+    ]).await.unwrap();
+
+    // Foreground client actively views t-active via desk.look.
+    let (mut c, _) = hub.connect(false);
+    let _out = hub.attach(c.client);
+    let r = hub.request(&mut c, &json!({"id":1,"m":"desk.look","p":{"thread":"p_chat|t-active","focused":true}})).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    assert!(hub.viewed_threads(now_s()).contains("t-active"));
+
+    // 1. User chats in t-active and assistant finishes its reply while t-active is actively viewed -> NO push card!
+    hub.commit(&json!({"$":"TurnChanged","thread":"t-active","state":"running","at":now_s()})).await.unwrap();
+    hub.commit_many(&[
+        json!({"$":"MessagePosted","thread":"t-active","msg":"m-live-1","role":"assistant","text":"No, nothing rigid — keep it flexible.","at":now_s()}),
+        json!({"$":"TurnChanged","thread":"t-active","state":"completed","at":now_s()}),
+    ]).await.unwrap();
+    settle(&bots).await;
+    assert!(shown_lines(&hub, &chat).is_empty(), "actively viewed thread must NOT emit a push card to Uberbot");
+    assert!(!log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"].as_str().unwrap_or("").starts_with("triage-end:t-active")), "no triage-end mail filed for actively viewed thread");
+    assert_eq!(setting_of(&hub, "autosettle.read.t-active"), "m-live-1", "actively viewed reply marked read");
+
+    // 2. Launched completion report for t-active while still actively viewed -> NO push card and Mailroom conv marked done!
+    let lnote = crate::agents::launch::note("t-active", "Quick Q&A", "completed", "Landed a1b2c3d on main.");
+    report(&bots, &chat, "t-active", "launch", &lnote).await;
+    settle(&bots).await;
+    assert!(shown_lines(&hub, &chat).is_empty(), "launched report for actively viewed thread must NOT emit a push card");
+    assert!(log(&hub).iter().any(|e| e["$"] == "MailMarked" && e["bot"] == bub.as_str() && e["status"] == "done"), "mailroom conv marked done/read");
+
+    // 3. User switches away to t-other, and a NEW turn finishes in t-active -> push card IS delivered in < 1s!
+    let r2 = hub.request(&mut c, &json!({"id":2,"m":"desk.look","p":{"thread":"t-other","focused":true}})).await;
+    assert_eq!(r2[0]["ok"], true, "{r2:?}");
+    let t0 = std::time::Instant::now();
+    hub.commit(&json!({"$":"TurnChanged","thread":"t-active","state":"running","at":now_s()})).await.unwrap();
+    hub.commit_many(&[
+        json!({"$":"MessagePosted","thread":"t-active","msg":"m-live-2","role":"assistant","text":"Exported rev-2 schematic PDF cleanly.","at":now_s()}),
+        json!({"$":"TurnChanged","thread":"t-active","state":"completed","at":now_s()}),
+    ]).await.unwrap();
+    until(&hub, |l| l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:"))).await;
+    let elapsed = t0.elapsed();
+    settle(&bots).await;
+    assert!(elapsed < std::time::Duration::from_secs(1), "push after switching away must arrive in < 1s (took {elapsed:?})");
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 1, "one push card after navigating away: {shown:?}");
+    assert!(shown[0].contains("Exported rev-2 schematic PDF cleanly."), "{shown:?}");
+}
+
+#[tokio::test] async fn unfocused_backgrounded_stale_or_disconnected_client_still_receives_instant_push() {
+    let (hub, bots, _rec, _bub, chat) = uber("active-view-away").await;
+    let _desks = crate::settings::alerts::start(&hub);
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p_away","title":"Work","root":"/w/work","at":1}),
+        json!({"$":"ThreadCreated","id":"t-bg","project":"p_away","title":"Backgrounded","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+        json!({"$":"ThreadCreated","id":"t-disc","project":"p_away","title":"Disconnected","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+        json!({"$":"ThreadCreated","id":"t-stale","project":"p_away","title":"Stale","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+    ]).await.unwrap();
+
+    // 1. Backgrounded / unfocused client looking at t-bg -> push card IS delivered in < 1s.
+    let (mut c1, _) = hub.connect(false);
+    let _o1 = hub.attach(c1.client);
+    hub.request(&mut c1, &json!({"id":1,"m":"desk.look","p":{"thread":"t-bg","focused":false}})).await;
+    let t0 = std::time::Instant::now();
+    turn_said(&hub, "t-bg", "completed", "Finished backgrounded build cleanly.").await;
+    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 1).await;
+    assert!(t0.elapsed() < std::time::Duration::from_secs(1));
+    settle(&bots).await;
+
+    // 2. Client was focused on t-disc, then disconnected -> push card IS delivered in < 1s.
+    let (mut c2, _) = hub.connect(false);
+    let _o2 = hub.attach(c2.client);
+    hub.request(&mut c2, &json!({"id":1,"m":"desk.look","p":{"thread":"t-disc","focused":true}})).await;
+    assert!(hub.viewed_threads(now_s()).contains("t-disc"));
+    hub.detach(c2.client);
+    assert!(!hub.viewed_threads(now_s()).contains("t-disc"), "detached client cleared immediately");
+    let t1 = std::time::Instant::now();
+    turn_said(&hub, "t-disc", "completed", "Finished disconnected build cleanly.").await;
+    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 2).await;
+    assert!(t1.elapsed() < std::time::Duration::from_secs(1));
+    settle(&bots).await;
+
+    // 3. Stale look older than WINDOW_S -> push card IS delivered in < 1s.
+    hub.desks.say(c1.client, "t-stale", true, now_s().saturating_sub(crate::settings::alerts::WINDOW_S + 5));
+    let t2 = std::time::Instant::now();
+    turn_said(&hub, "t-stale", "completed", "Finished stale-window build cleanly.").await;
+    until(&hub, |l| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["msg"].as_str().unwrap_or("").starts_with("tell:")).count() >= 3).await;
+    assert!(t2.elapsed() < std::time::Duration::from_secs(1));
+    settle(&bots).await;
+
+    let shown = shown_lines(&hub, &chat);
+    assert_eq!(shown.len(), 3, "all three non-active scenarios pushed: {shown:?}");
+}
+
+#[tokio::test] async fn mail_private_done_paths_suppress_viewed_threads_while_real_asks_still_escalate() {
+    let (hub, bots, _rec, bub, chat) = uber("active-view-done-and-asks").await;
+    let _desks = crate::settings::alerts::start(&hub);
+    let now = now_s();
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p_mix","title":"Mix","root":"/w/mix","at":1}),
+        json!({"$":"ThreadCreated","id":"t-v","project":"p_mix","title":"Viewed batch","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+        json!({"$":"MessagePosted","thread":"t-v","msg":"m-v1","role":"assistant","text":"Built local artifact.","at":2}),
+        json!({"$":"TurnChanged","thread":"t-v","state":"completed","at":2}),
+        json!({"$":"ThreadCreated","id":"t-fb","project":"p_mix","title":"Viewed fallback","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+        json!({"$":"MessagePosted","thread":"t-fb","msg":"m-fb1","role":"assistant","text":"Fallback artifact.","at":2}),
+        json!({"$":"TurnChanged","thread":"t-fb","state":"completed","at":2}),
+    ]).await.unwrap();
+    settle(&bots).await;
+
+    let (mut c, _) = hub.connect(false);
+    let _o = hub.attach(c.client);
+    hub.request(&mut c, &json!({"id":1,"m":"desk.look","p":{"thread":"t-v","focused":true}})).await;
+
+    // 1. Seed mail.private.done.batch with t-v -> done_tick drops it without spawning a mailcoord lane and marks it read.
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":crate::bots::mail::done::batch_key(&bub),"value":serde_json::to_string(&json!([{"input":"inp-v","conv":"c1","thread":"t-v","title":"Viewed batch","summary":"Built local artifact.","source":"launch","turn":"m-v1","at":now}])).unwrap(),"at":now}),
+        json!({"$":"SettingSet","key":crate::bots::mail::done::due_key(&bub),"value":now.to_string(),"at":now}),
+    ]).await.unwrap();
+    bots.done_tick_at(now + 1).await;
+    settle(&bots).await;
+    assert!(lanes(&hub, &bub).is_empty(), "viewed done.batch item must not spawn a mailcoord lane");
+    assert_eq!(setting_of(&hub, "autosettle.read.t-v"), "m-v1", "done.batch suppression marks thread read");
+
+    // 2. Seed mail.private.done.pending with an expired entry for t-fb while actively viewed -> done_fallback_flush skips it.
+    let tells_before = shown_lines(&hub, &chat).len();
+    hub.request(&mut c, &json!({"id":2,"m":"desk.look","p":{"thread":"t-fb","focused":true}})).await;
+    hub.commit(&json!({"$":"SettingSet","key":crate::bots::mail::done::pending_key(&bub),"value":serde_json::to_string(&json!([{"input":"inp-fb","thread":"t-fb","title":"Viewed fallback","summary":"Fallback artifact.","source":"launch","at":now,"due_at":now,"lane":""}])).unwrap(),"at":now})).await.unwrap();
+    bots.done_tick_at(now + 1).await;
+    settle(&bots).await;
+    assert_eq!(shown_lines(&hub, &chat).len(), tells_before, "viewed done.pending fallback must not push to Uberbot");
+    assert_eq!(setting_of(&hub, "autosettle.read.t-fb"), "m-fb1", "done.pending suppression marks thread read");
+
+    // 3. tell_person(completed) for an actively viewed completed thread is suppressed quietly, while
+    // real approvals (AskOpened) and needs_you escalations STILL route & deliver even while the thread is viewed!
+    let lane = open_escalation_lane(&hub, &bots, &bub, "r-real-ask").await;
+    let r_comp = bots.mail_tool(&lane, "tell_person", &json!({"text":"Fallback artifact finished.","key":"k-comp-viewed","kind":"completed","ref":"thread:t-fb"})).await;
+    assert!(r_comp.0 && r_comp.1["told"] == "already", "completed tell_person for actively viewed thread is suppressed quietly: {}", r_comp.1);
+    assert_eq!(shown_lines(&hub, &chat).len(), tells_before, "no push card emitted for viewed completed tell_person");
+
+    hub.commit(&json!({"$":"AskOpened","id":"q-real","thread":"t-fb","kind":"approval","tool":"Bash","detail":"rm -rf dist","options":"","at":now + 2})).await.unwrap();
+    settle(&bots).await;
+    assert!(runs(&hub).iter().any(|r| r["mail"] == "triage-ask:q-real"), "real approval still routes to triage");
+    let r_ask = bots.mail_tool(&lane, "tell_person", &json!({"text":"Approve deleting dist/? Your call.","key":"k-real-ask","kind":"needs_you","ref":"ask:q-real"})).await;
+    assert!(r_ask.0 && r_ask.1["told"] == "now", "needs_you ask escalation still delivers immediately: {}", r_ask.1);
+}

@@ -1315,12 +1315,38 @@ function mountApp(): void {
       await hub.rpc("limits.set", { key, value });
     },
     onOpenThread: (id) => { void openThread(id); },
+    onOpenChange: () => { sendDeskLook(); },
     onLogout: () => signOut(() => {
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       hub.disconnect();
       window.location.replace("/");
     }),
   });
+  const DESK_LOOK_BEAT_MS = 60_000;
+  let lastDeskLookKey = "";
+  let lastDeskLookAt = 0;
+
+  function activeViewedThread(): string {
+    if (homeProjectId || selectedSwarmId || settings.isOpen()) return "";
+    return selectedThreadId;
+  }
+
+  function sendDeskLook(force = false): void {
+    if (hub.getState() !== "connected" || !hub.hasFeature("look")) return;
+    const thread = activeViewedThread();
+    const focused = document.visibilityState === "visible" && document.hasFocus();
+    const key = `${focused ? "1" : "0"} ${thread}`;
+    const now = Date.now();
+    if (!force && lastDeskLookKey === key && (!focused || now < lastDeskLookAt + DESK_LOOK_BEAT_MS)) return;
+    lastDeskLookKey = key;
+    lastDeskLookAt = now;
+    void hub.rpc("desk.look", { thread, focused }).catch(() => {});
+  }
+
+  document.addEventListener("visibilitychange", () => sendDeskLook());
+  window.addEventListener("focus", () => sendDeskLook());
+  window.addEventListener("blur", () => sendDeskLook());
+  window.setInterval(() => sendDeskLook(), DESK_LOOK_BEAT_MS);
   function applyNoProvider(next: NoProviderNotice | null): void {
     noProvider = next;
     chat.setNoProvider(next);
@@ -1563,6 +1589,7 @@ function mountApp(): void {
       : (th ? (th.title || "Untitled thread") : "");
 
     const pm = effectivePlanMode(th);
+    sendDeskLook();
     composer.setPlanMode(pm);
     if (!pm || pm.phase === "off") {
       planTopBadge.classList.add("bp-hidden");
@@ -2671,6 +2698,7 @@ function mountApp(): void {
       applyNoProvider(parseNoProvider(hello.noProvider));
       if (settings.isOpen()) void settings.refresh();
       renderConnStatus(state);
+      sendDeskLook(true);
       // back after a crash (hello.hubBack): said once, for a few seconds
       const back = typeof (hello as { hubBack?: unknown }).hubBack === "string" ? String((hello as { hubBack?: unknown }).hubBack) : "";
       if (back) { try { const b = JSON.parse(back) as { reason?: string; text?: string }; if (b.reason === "crash") { sidebar.setConnStatus(t("hub.back.crash", b.text ?? ""), "bp-warn"); window.setTimeout(() => renderConnStatus(hub.getState()), 6000); } } catch { /* nothing to say */ } }
@@ -2685,6 +2713,7 @@ function mountApp(): void {
       // a clone's pushes may have been missed while the socket was down
       addProject.reconcile();
     } else {
+      lastDeskLookKey = "";
       if (state === "revoked") {
         try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       }
