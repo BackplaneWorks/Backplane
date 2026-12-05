@@ -1,10 +1,12 @@
 import XCTest
 
-// `$skill` pills on the iOS simulator (feature `skillrefs`, docs/PHONE-DATA.md, Skill pills), through real taps and typing, against a private hub whose
+// Reference pills on the iOS simulator (feature `skillrefs`, docs/PHONE-DATA.md, Pills), through real taps and typing, against a private hub whose
 // project has the skill `pdf-tools` (skill-hub.mjs, run by skill-pills.sh). Thread t5 holds a message naming `$pdf-tools` (the agent loads it),
-// `$house-notes` (read from its file), `$made-up-skill` (no skill) and `$HOME` (no word of the hub's). What a pill is cannot be read from the text
-// view's value, which stays the text as written; it is read from what the keyboard does to it: one Backspace after a pill takes the whole word.
-// The pictures (sent-light, card-*, composer-light, selected, dark, composer-dark, landscape) are for a person's eye.
+// `$house-notes` (read from its file), `$made-up-skill` (no skill) and `$HOME` (no word of the hub's), and one naming a thread (`>fix-the-lag`), the
+// project (`%rocket-lab`), a bot (`@pip`), a room (`#bringup`), a model (`&claude/opus`) and `@ghost` (nothing). What a pill is cannot be read from the
+// text view's value, which stays the text as written; it is read from what the keyboard does to it: one Backspace after a pill takes the whole word.
+// The pictures (sent-light, card-*, opened-*, composer-light, composer-kinds-light, selected, dark, composer-dark, composer-kinds-dark,
+// sent-kinds-dark, landscape) are for a person's eye.
 final class SkillPillRows: XCTestCase {
     var d: Driver!
     override func setUp() { continueAfterFailure = true }
@@ -26,6 +28,13 @@ final class SkillPillRows: XCTestCase {
         let msg = d.label("Skill pdf-tools first")
         d.step("the message's skill words are pills", timeout: 40, act: {}, expect: { msg.exists && msg.label == said })
         if msg.exists && msg.label != said { d.note("the message says: \(msg.label)") }
+        // the other sigils: a thread, a project, a bot, a room and a model are pills too, each said as its kind and name; @ghost names nothing and stays text
+        let msg2 = d.label("See Thread Fix the lag")
+        func saidKinds(_ l: String) -> Bool {
+            l.hasPrefix("See Thread Fix the lag in Project Rocket lab, ask Bot Pip in Room bringup with Model ") && l.hasSuffix(", not @ghost. Use Skill pdf-tools.") && !l.contains("&claude")
+        }
+        d.step("the other sigils' words are pills, each said as its kind and name", timeout: 20, act: {}, expect: { msg2.exists && saidKinds(msg2.label) })
+        if msg2.exists && !saidKinds(msg2.label) { d.note("the second message says: \(msg2.label)") }
         d.shot("sent-light")
 
         // a tap on a pill: its card, with how the agent has the skill and its description
@@ -54,6 +63,59 @@ final class SkillPillRows: XCTestCase {
         d.step("a long-press still offers the message's menu", timeout: 10, act: { msg.press(forDuration: 1.2) }, expect: { d.app.buttons["Copy"].exists })
         d.shot("menu")
         d.tap(d.app.buttons["Copy"])
+
+        // the other kinds' cards: the name, what it is and the hub's line; Open for a thread, a project, a bot and a room, none for a model
+        let open = d.el("data.pill.open")
+        var at: [String: CGVector] = [:], opens: [String: Bool] = [:], says: [String: String] = [:]
+        for y in stride(from: CGFloat(10), to: msg2.frame.height, by: 21) {
+            for x in stride(from: CGFloat(20), to: msg2.frame.width - 6, by: 30) {
+                if at.count == 5 { break }
+                msg2.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y)).tap()
+                guard card.waitForExistence(timeout: 0.8) else { continue }
+                let l = card.label
+                if let kind = ["thread", "project", "bot", "room", "model"].first(where: { l.contains(", " + $0) }), at[kind] == nil {
+                    at[kind] = CGVector(dx: x, dy: y); opens[kind] = open.exists; says[kind] = l; d.shot("card-" + kind)
+                }
+                d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                _ = card.waitForNonExistence(timeout: 3)
+            }
+        }
+        d.step("every other kind's pill has a card", timeout: 1, act: {}, expect: { at.keys.sorted() == ["bot", "model", "project", "room", "thread"] })
+        d.step("the cards say the name, the kind and the hub's line", timeout: 1, act: {}, expect: {
+            (says["thread"] ?? "").hasPrefix("Fix the lag, thread") && (says["thread"] ?? "").contains("Rocket lab") && (says["project"] ?? "").hasPrefix("Rocket lab, project")
+                && (says["bot"] ?? "").hasPrefix("Pip, bot") && (says["room"] ?? "").hasPrefix("bringup, room") && (says["model"] ?? "").contains(", model")
+        })
+        d.step("Open is on the thread's, the project's, the bot's and the room's card, not on the model's", timeout: 1, act: {}, expect: {
+            opens["thread"] == true && opens["project"] == true && opens["bot"] == true && opens["room"] == true && opens["model"] == false
+        })
+        d.note("cards: \(says.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: " | "))")
+        // Open goes where the word points, as a link to it does; Back is this thread again
+        func openCard(_ kind: String) {
+            guard let v = at[kind] else { return }
+            msg2.coordinate(withNormalizedOffset: .zero).withOffset(v).tap()
+            if open.waitForExistence(timeout: 4) { open.tap() }
+        }
+        func backHere() { d.tap(d.app.navigationBars.buttons.element(boundBy: 0)); _ = composer.waitForExistence(timeout: 8); sleep(1) }
+        d.step("Open on the thread's card lands in that thread", timeout: 15, act: { openCard("thread") }, expect: { d.label("zqlag the list scrolls slowly").exists && !card.exists })
+        sleep(1)
+        d.shot("opened-thread")
+        backHere()
+        d.step("Back is the thread the pill was in", timeout: 10, act: {}, expect: { msg2.exists })
+        d.step("Open on the bot's card lands in its chat", timeout: 15, act: { openCard("bot") }, expect: { d.label("zqpip here").exists })
+        sleep(1)
+        d.shot("opened-bot")
+        backHere()
+        d.step("Open on the room's card lands in the room", timeout: 15, act: { openCard("room") }, expect: { d.label("zqroom is open").exists })
+        sleep(1)
+        d.shot("opened-room")
+        backHere()
+        // (a project opens as its link does: its page over the list, the thread left; the app is started on the thread again after it)
+        d.step("Open on the project's card lands on the project's page", timeout: 15, act: { openCard("project") }, expect: { !composer.exists && d.el("data.project.page.path").exists })
+        sleep(2)
+        d.shot("opened-project")
+        d.app.terminate(); d.app.launch()
+        _ = composer.waitForExistence(timeout: 40)
+        d.step("the thread is open again", timeout: 20, act: {}, expect: { msg2.exists })
 
         // the composer: a word being typed is text; once ended (and the hub has answered) it is a pill, and Backspace takes it whole
         d.tap(composer)
@@ -130,6 +192,38 @@ final class SkillPillRows: XCTestCase {
         composer.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0)).withOffset(CGVector(dx: -8, dy: 12)).tap(); sleep(1)
         clear()
 
+        // the other sigils in the composer, by the same rules: the word being typed is text, an ended word the hub knows is a pill, one that names nothing stays text
+        d.type(composer, "see >fix-the-lag in %rocket-lab then @pi")
+        sleep(2)
+        d.step("Backspace in a bot's word being typed takes one letter", timeout: 5, act: { back() }, expect: { draft() == "see >fix-the-lag in %rocket-lab then @p" })
+        d.step("back to the project's pill: the letters before it go one by one", timeout: 5, act: { back(8) }, expect: { draft() == "see >fix-the-lag in %rocket-lab" })
+        d.step("Backspace after the project's pill takes the whole pill", timeout: 5, act: { back() }, expect: { draft() == "see >fix-the-lag in " })
+        d.step("back to the thread's pill", timeout: 5, act: { back(4) }, expect: { draft() == "see >fix-the-lag" })
+        d.step("Backspace after the thread's pill takes the whole pill", timeout: 5, act: { back() }, expect: { draft() == "see " })
+        d.type(composer, "@ghost and ")
+        sleep(2)
+        d.step("a word that names nothing stays text: Backspace takes its letters one by one", timeout: 5, act: { back(6) }, expect: { draft() == "see @ghos" })
+        clear()
+        // a pick of a thread from the mention bar is a pill at once
+        d.type(composer, ">fix")
+        let pickThread = d.app.buttons.matching(NSPredicate(format: "label CONTAINS %@", ">Fix the lag")).firstMatch
+        d.step("the bar offers the thread", timeout: 15, act: {}, expect: { pickThread.exists })
+        d.step("a pick puts the thread's word in the draft", timeout: 10, act: { d.tap(pickThread) }, expect: { draft() == ">fix-the-lag " })
+        d.step("the picked word is a pill: after the space, one Backspace takes it whole", timeout: 5, act: { back(2) }, expect: { draft().isEmpty || draft() == "Message" })
+        clear()
+        // every kind side by side with a skill's pill: a picture; then a bot's and a room's and a model's pill go whole too
+        let kinds = "see >fix-the-lag %rocket-lab @pip #bringup &claude/opus $pdf-tools @ghost"
+        d.type(composer, kinds + " ")
+        sleep(3)
+        d.step("the draft with every kind is kept as written", timeout: 5, act: {}, expect: { draft() == kinds + " " })
+        d.shot("composer-kinds-light")
+        d.step("back over @ghost letter by letter and the skill's pill whole", timeout: 5, act: { back(9) }, expect: { draft() == "see >fix-the-lag %rocket-lab @pip #bringup &claude/opus " })
+        d.step("Backspace after the model's pill takes the whole pill", timeout: 5, act: { back(2) }, expect: { draft() == "see >fix-the-lag %rocket-lab @pip #bringup " })
+        d.step("and the room's", timeout: 5, act: { back(2) }, expect: { draft() == "see >fix-the-lag %rocket-lab @pip " })
+        d.step("and the bot's", timeout: 5, act: { back(2) }, expect: { draft() == "see >fix-the-lag %rocket-lab " })
+        clear()
+        d.step("the box is empty after the other sigils", timeout: 5, act: {}, expect: { draft().isEmpty || draft() == "Message" })
+
         // sent: the message shows its pills at once (the composer hands what it knows to the message it sends), then as the hub has them
         d.type(composer, "use $pdf-tools and $made-up-skill then $pdf-to")
         sleep(2)
@@ -171,5 +265,19 @@ final class SkillPillRows: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         sleep(2)
         d.shot("portrait-again")
+        // dark, larger text: every kind in the box beside a skill's pill, then sent (the message shows them at once, then as the hub has them)
+        // (the Q above may sit anywhere in the draft: the caret to the text's end first, so Backspace takes all of it)
+        for _ in 0..<3 where !(draft().isEmpty || draft() == "Message") {
+            composer.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -8, dy: -10)).tap(); sleep(1)
+            clear()
+        }
+        d.type(composer, kinds)
+        sleep(3)
+        d.step("the draft with every kind, dark", timeout: 5, act: {}, expect: { draft() == kinds })
+        d.shot("composer-kinds-dark")
+        d.step("sent, every kind is a pill in the message", timeout: 30, act: { d.tap(d.el("thread.send")) },
+               expect: { d.label("see Thread Fix the lag Project Rocket lab Bot Pip Room bringup Model").exists })
+        sleep(2)
+        d.shot("sent-kinds-dark")
     }
 }

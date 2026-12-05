@@ -1,15 +1,16 @@
 import Foundation
 
-// `$skill` words drawn as pills, in a sent message and in the draft. The text keeps its characters (`$name`), so what is
-// copied, sent and undone is the text as written; these functions only say which words are pills and how the caret treats one.
+// Reference words drawn as pills, in a sent message and in the draft: `@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`
+// and `$skill`. The text keeps its characters, so what is copied, sent and undone is the text as written; these functions only say
+// which words are pills and how the caret treats one.
 // The same rules as web/src/skill-pills.ts (this is its port), the desktop client (native/gpui/src/screens/pills.rs), the hub
-// (agents/skills.rs `mention_tokens`) and the Android app; test/fixtures/skill_pills.json holds the cases all of them pass
-// (mobile/ios/Tests/SkillPillsTests.swift). Offsets are UTF-16 units, as NSString and UITextView count.
+// (agents/skills.rs `mention_tokens`, session/mention.rs `sigil_words`) and the Android app; test/fixtures/skill_pills.json holds
+// the cases all of them pass (mobile/ios/Tests/SkillPillsTests.swift). Offsets are UTF-16 units, as NSString and UITextView count.
 
 struct PillToken: Equatable {
     var start: Int
     var end: Int
-    /// The word as written, with its `$`.
+    /// The word as written, with its sigil.
     var word: String
 }
 
@@ -65,13 +66,74 @@ enum SkillPills {
         return ranges(u).map { PillToken(start: $0.start, end: $0.end, word: word(u, $0)) }
     }
 
+    // @ > % # & ~
+    private static func isRefSigil(_ c: unichar) -> Bool { c == 0x40 || c == 0x3E || c == 0x25 || c == 0x23 || c == 0x26 || c == 0x7E }
+    // . , : ; ! ? ) " ' `
+    private static func isRefTail(_ c: unichar) -> Bool {
+        c == 0x2E || c == 0x2C || c == 0x3A || c == 0x3B || c == 0x21 || c == 0x3F || c == 0x29 || c == 0x22 || c == 0x27 || c == 0x60
+    }
+    private static func isSigil(_ c: unichar) -> Bool { c == 0x24 || isRefSigil(c) }
+
+    /// The other sigils' words of a text given as its UTF-16 units.
+    static func refRanges(_ u: [unichar]) -> [PillRange] {
+        var out: [PillRange] = []
+        var i = 0
+        while i < u.count {
+            if isSpace(u[i]) { i += 1; continue }
+            var stop = i
+            while stop < u.count && !isSpace(u[stop]) { stop += 1 }
+            var start = i
+            while start < stop && isOpen(u[start]) { start += 1 }
+            var end = stop
+            while end > start {
+                if isRefTail(u[end - 1]) { end -= 1; continue }
+                if u[end - 1] == 0x5D {   // a `]` no `[` opens
+                    var open = 0, shut = 0
+                    for k in start..<end { if u[k] == 0x5B { open += 1 } else if u[k] == 0x5D { shut += 1 } }
+                    if shut > open { end -= 1; continue }
+                }
+                break
+            }
+            if end - start > 1 && isRefSigil(u[start]) { out.append(PillRange(start, end)) }
+            i = stop
+        }
+        return out
+    }
+
+    /// The other reference words of `text` (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`), as the hub cuts them
+    /// (session/mention.rs `sigil_words`): a run with no white space, its opening brackets and quotes off the front, its
+    /// punctuation (and a `]` no `[` opens) off the end, that starts with a sigil and has something after it.
+    static func refTokens(_ text: String) -> [PillToken] {
+        let u = Array(text.utf16)
+        guard u.contains(where: isRefSigil) else { return [] }
+        return refRanges(u).map { PillToken(start: $0.start, end: $0.end, word: word(u, $0)) }
+    }
+
+    /// Every reference word of a text given as its UTF-16 units, in order: its `$skill` words and the words of the other sigils.
+    static func allRanges(_ u: [unichar]) -> [PillRange] {
+        let refs = refRanges(u)
+        guard u.contains(0x24) else { return refs }
+        let skills = ranges(u)
+        if refs.isEmpty { return skills }
+        // (a stable sort by the start, the skills first, as the web client's)
+        return (skills + refs).enumerated().sorted { $0.element.start != $1.element.start ? $0.element.start < $1.element.start : $0.offset < $1.offset }.map(\.element)
+    }
+
+    /// Every reference word of `text`, in order.
+    static func pillTokens(_ text: String) -> [PillToken] {
+        let u = Array(text.utf16)
+        guard u.contains(where: isSigil) else { return [] }
+        return allRanges(u).map { PillToken(start: $0.start, end: $0.end, word: word(u, $0)) }
+    }
+
     /// The word being typed (its start), which stays plain text until the caret leaves it: `prev` is the one before this change.
     /// A change that types inside a word (no white space, not the whole word at once) makes that word live; a deletion keeps the
     /// live word live; anything else (a paste of a whole word, a pick, the caret going elsewhere) ends it.
     static func nextLive(_ prev: Int?, _ oldText: String, _ newText: String, _ caret: Int) -> Int? {
-        guard newText.utf8.contains(0x24) else { return nil }   // no word at all
-        let new = Array(newText.utf16), old = Array(oldText.utf16)
-        let tokens = ranges(new)
+        let new = Array(newText.utf16)
+        guard new.contains(where: isSigil) else { return nil }   // no word at all
+        let old = Array(oldText.utf16)
+        let tokens = allRanges(new)
         func holds(_ t: PillRange?) -> Bool { guard let t else { return false }; return caret > t.start && caret <= t.end }
         func kept() -> Int? {
             guard let prev, let t = tokens.first(where: { $0.start == prev }), holds(t) else { return nil }
@@ -92,7 +154,7 @@ enum SkillPills {
 
     /// The words drawn as pills: those the hub has a word about (`known`), but for the one being typed.
     static func pillRanges(_ text: String, known: (String) -> Bool, live: Int?) -> [PillRange] {
-        skillTokens(text).filter { $0.start != live && known($0.word) }.map { PillRange($0.start, $0.end) }
+        pillTokens(text).filter { $0.start != live && known($0.word) }.map { PillRange($0.start, $0.end) }
     }
 
     private static func inside(_ pills: [PillRange], _ at: Int) -> PillRange? { pills.first { at > $0.start && at < $0.end } }
@@ -131,10 +193,10 @@ enum SkillPills {
 
     // MARK: what the phone adds for its own drawing (not in the shared rules)
 
-    /// The `$name` words of a draft the composer has no answer for yet, each once, in the order written: what `mentions.resolve` is asked.
+    /// The reference words of a draft the composer has no answer for yet, each once, in the order written: what `mentions.resolve` is asked.
     static func unknown(_ text: String, known: (String) -> Bool) -> [String] {
         var out: [String] = []
-        for t in skillTokens(text) where !known(t.word) && !out.contains(t.word) { out.append(t.word) }
+        for t in pillTokens(text) where !known(t.word) && !out.contains(t.word) { out.append(t.word) }
         return out
     }
 
@@ -145,7 +207,7 @@ enum SkillPills {
         func cut(_ a: Int, _ b: Int) -> String { String(utf16CodeUnits: Array(u[a..<b]), count: b - a) }
         var out: [Piece] = []
         var at = 0
-        for t in skillTokens(text) where known(t.word) {
+        for t in pillTokens(text) where t.start >= at && known(t.word) {
             if t.start > at { out.append(Piece(text: cut(at, t.start), pill: false, start: at)) }
             out.append(Piece(text: t.word, pill: true, start: t.start))
             at = t.end

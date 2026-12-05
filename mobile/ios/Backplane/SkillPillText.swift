@@ -2,13 +2,14 @@ import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 
-// A `$skill` word drawn as a pill in the word's place (docs/PHONE-DATA.md, Skill pills): in the composer's text view (UIKitField.swift) and in a
-// sent message (DSkillText, below). The characters `$name` stay in the text; a pill is attributes on them (the `$` in the accent colour, the
-// room at its two ends) and a rounded tint with a border that the layout manager draws behind them, so it wraps and scrolls with the text.
+// A reference word (`@bot`, `>thread`, `%project`, `#room`, `&model`, `~machine`, `$skill`) drawn as a pill in the word's place (docs/PHONE-DATA.md,
+// Pills): in the composer's text view (UIKitField.swift) and in a sent message (DSkillText, below). The characters stay in the text; a pill is
+// attributes on them (the sigil in the accent colour, the room at its two ends) and a rounded tint with a border that the layout manager draws
+// behind them, so it wraps and scrolls with the text. Every kind is drawn the same; only a word that names no skill is dim and dashed.
 // Which words are pills and how the caret treats one is SkillPills.swift.
 
 extension NSAttributedString.Key {
-    /// On a pill's characters: 0 a skill the thread has, 1 a word that names none.
+    /// On a pill's characters: 0 a word that names something (of any kind), 1 a `$` word that names no skill.
     static let skillPill = NSAttributedString.Key("backplane.skill.pill")
     /// On the character before a pill: it carries the room for the pill's left edge.
     static let skillPillLead = NSAttributedString.Key("backplane.skill.pill.lead")
@@ -27,7 +28,7 @@ enum SkillPillStyle {
     static var faint: UIColor { UIColor(BackplaneDesign.faint) }
     static var line: UIColor { UIColor(BackplaneDesign.line) }
 
-    /// The `$` of a pill: the text's size, semibold.
+    /// The sigil of a pill: the text's size, semibold.
     static func sigil(_ font: UIFont) -> UIFont { .systemFont(ofSize: font.pointSize, weight: .semibold) }
 
     private static func isBreak(_ c: unichar) -> Bool { c == 0x0A || c == 0x0D || c == 0x2028 || c == 0x2029 }
@@ -38,7 +39,7 @@ enum SkillPillStyle {
         return isBreak((s.string as NSString).character(at: pill.location - 1)) ? nil : NSRange(location: pill.location - 1, length: 1)
     }
 
-    /// Makes `pill` (a whole `$name` word of `s`) a pill: `font` is the text's.
+    /// Makes `pill` (a whole reference word of `s`, its sigil first) a pill: `font` is the text's.
     static func apply(_ s: NSMutableAttributedString, _ pill: NSRange, missing: Bool, font: UIFont) {
         guard pill.length > 1, NSMaxRange(pill) <= s.length else { return }
         s.addAttributes([.skillPill: NSNumber(value: missing ? 1 : 0), .font: font, .foregroundColor: missing ? dim : text], range: pill)
@@ -94,7 +95,7 @@ class SkillPillLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     /// One line's part of a pill, in the text container's coordinates: `first` and `last` say which of its ends are the pill's own.
     struct Part { var rect: CGRect; var first: Bool; var last: Bool }
 
-    // no line break inside a pill (`$skill-creator` would break after its dash)
+    // no line break inside a pill (`$skill-creator` would break after its dash, `&claude/opus` after its slash)
     func layoutManager(_ layoutManager: NSLayoutManager, shouldBreakLineByWordBeforeCharacterAt charIndex: Int) -> Bool {
         guard let s = textStorage, charIndex > 0, charIndex < s.length else { return true }
         return s.attribute(.skillPill, at: charIndex, effectiveRange: nil) == nil || s.attribute(.skillPill, at: charIndex - 1, effectiveRange: nil) == nil
@@ -222,8 +223,8 @@ final class SkillTouchWatch: UIGestureRecognizer {
 
 // MARK: a sent message
 
-/// A person's message whose `$skill` words are pills: the text of DLinkText (its links too), drawn by TextKit so each pill sits in its word's
-/// place and wraps with the line. A tap on a pill says what the skill is.
+/// A person's message whose reference words are pills: the text of DLinkText (its links too), drawn by TextKit so each pill sits in its word's
+/// place and wraps with the line. A tap on a pill says what the word points at.
 final class SkillTextUIView: UIView {
     /// Room at the left and right for a pill's edge at a line's start and end; DSkillText takes it back, so the words line up with the bubble's other text.
     static let inset: CGFloat = 6
@@ -314,13 +315,13 @@ final class SkillTextUIView: UIView {
 private struct SkillTextRep: UIViewRepresentable {
     let text: String
     let size: CGFloat
-    let skills: [String: DWordRef]
+    let refs: [String: DWordRef]
     let lang: String
     let onPill: (DWordRef, CGRect) -> Void
     let onLink: (URL) -> Void
 
-    /// The message as DLinkText draws it (the system face, links in the accent colour and underlined), its skills' words as pills.
-    static func attributed(_ text: String, size: CGFloat, skills: [String: DWordRef]) -> NSAttributedString {
+    /// The message as DLinkText draws it (the system face, links in the accent colour and underlined), its reference words as pills.
+    static func attributed(_ text: String, size: CGFloat, refs: [String: DWordRef]) -> NSAttributedString {
         let font = UIFont.systemFont(ofSize: size)
         let out = NSMutableAttributedString()
         for run in dLinkRuns(text) {
@@ -328,8 +329,11 @@ private struct SkillTextRep: UIViewRepresentable {
             if let u = run.url { a[.skillTextLink] = u; a[.foregroundColor] = SkillPillStyle.accent; a[.underlineStyle] = NSUnderlineStyle.single.rawValue }
             out.append(NSAttributedString(string: run.text, attributes: a))
         }
-        for t in SkillPills.skillTokens(out.string) {
-            if let r = skills[t.word] { SkillPillStyle.apply(out, NSRange(location: t.start, length: t.end - t.start), missing: r.missing, font: font) }
+        var at = 0   // (never one pill inside another)
+        for t in SkillPills.pillTokens(out.string) where t.start >= at {
+            guard let r = refs[t.word] else { continue }
+            SkillPillStyle.apply(out, NSRange(location: t.start, length: t.end - t.start), missing: r.missing, font: font)
+            at = t.end
         }
         return out
     }
@@ -340,18 +344,17 @@ private struct SkillTextRep: UIViewRepresentable {
         return v
     }
     func updateUIView(_ v: SkillTextUIView, context: Context) {
-        v.set(Self.attributed(text, size: size, skills: skills))
+        v.set(Self.attributed(text, size: size, refs: refs))
         v.onLink = onLink
-        v.onPill = { word, rect in if let r = skills[word] { onPill(r, rect) } }
-        // VoiceOver: the message with each pill said as "Skill name", and an action a skill that opens its card
-        v.accessibilityLabel = SkillPills.pieces(text, known: { skills[$0] != nil }).map { p in
-            p.pill ? Tr.skill_pill_label(name: skills[p.text]?.shown ?? p.text) : p.text
-        }.joined()
+        v.onPill = { word, rect in if let r = refs[word] { onPill(r, rect) } }
+        // VoiceOver: the message with each pill said as its kind and name ("Thread Fix the lag", "Skill pdf"), and an action a pill that opens its card
+        let pieces = SkillPills.pieces(text, known: { refs[$0] != nil })
+        v.accessibilityLabel = pieces.map { p in p.pill ? (refs[p.text]?.said ?? p.text) : p.text }.joined()
         var said: [String] = []
-        v.accessibilityCustomActions = SkillPills.skillTokens(text).compactMap { t in
-            guard let r = skills[t.word], !said.contains(t.word) else { return nil }
-            said.append(t.word)
-            return UIAccessibilityCustomAction(name: Tr.skill_pill_label(name: r.shown)) { [weak v] _ in
+        v.accessibilityCustomActions = pieces.compactMap { p in
+            guard p.pill, let r = refs[p.text], !said.contains(p.text) else { return nil }
+            said.append(p.text)
+            return UIAccessibilityCustomAction(name: r.said) { [weak v] _ in
                 guard let v, let rect = v.firstPill(r.word) else { return false }
                 onPill(r, rect); return true
             }
@@ -363,50 +366,104 @@ private struct SkillTextRep: UIViewRepresentable {
     }
 }
 
-/// A person's message with `$skill` words (`skills`, by the word as written): DLinkText with each of them a pill. A tap on a pill shows its card.
+extension DWordRef {
+    /// What VoiceOver says for the pill: the kind and the name ("Bot Bub", "Skill pdf"); a kind this app has no word for is said as written.
+    var said: String {
+        switch kind {
+        case "skill": Tr.skill_pill_label(name: shown)
+        case "bot": Tr.pill_label_bot(name: shown)
+        case "thread": Tr.pill_label_thread(name: shown)
+        case "project": Tr.pill_label_project(name: shown)
+        case "room": Tr.pill_label_room(name: shown)
+        case "model": Tr.pill_label_model(name: shown)
+        case "machine": Tr.pill_label_machine(name: shown)
+        default: word
+        }
+    }
+    /// The lower-case word for what it is, on its card ("thread", "skill"); "" for a kind this app has no word for.
+    var kindWord: String {
+        switch kind {
+        case "skill": Tr.k("skill.pill.kind")
+        case "bot": Tr.k("pill.kind.bot")
+        case "thread": Tr.k("pill.kind.thread")
+        case "project": Tr.k("pill.kind.project")
+        case "room": Tr.k("pill.kind.room")
+        case "model": Tr.k("pill.kind.model")
+        case "machine": Tr.k("pill.kind.machine")
+        default: ""
+        }
+    }
+}
+
+/// A person's message with reference words (`refs`, by the word as written): DLinkText with each of them a pill. A tap on a pill shows its card;
+/// `open` goes to what a card's Open names (a thread, a project, a bot's chat, a room).
 struct DSkillText: View {
     let text: String
-    let skills: [String: DWordRef]
+    let refs: [String: DWordRef]
     var thread = ""
+    var open: (DWordRef) -> Void = { _ in }
     var body: some View {
-        DSkillTextBody(text: text, skills: skills)
+        DSkillTextBody(text: text, refs: refs, open: open)
             .environment(\.openURL, OpenURLAction { url in dMdOpen(url, thread: thread) })
     }
 }
 
 private struct DSkillTextBody: View {
     let text: String
-    let skills: [String: DWordRef]
+    let refs: [String: DWordRef]
+    let open: (DWordRef) -> Void
     @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 15
     @Environment(\.openURL) private var openURL
     @State private var shown = false
     @State private var card: DWordRef?   // the pill tapped last: kept while its card closes
     @State private var at = CGRect.zero
+    @State private var going: DWordRef?   // Open was pressed on its card: gone to once the card is off the screen
     var body: some View {
-        SkillTextRep(text: text, size: size, skills: skills, lang: Tr.lang, onPill: { r, rect in at = rect; card = r; shown = true }, onLink: { openURL($0) })
+        SkillTextRep(text: text, size: size, refs: refs, lang: Tr.lang, onPill: { r, rect in at = rect; card = r; shown = true }, onLink: { openURL($0) })
             .popover(isPresented: $shown, attachmentAnchor: .rect(.rect(at)), arrowEdge: .bottom) {
-                if let r = card { DSkillCard(ref: r).presentationCompactAdaptation(.popover).presentationBackground(BackplaneDesign.panel) }
+                if let r = card {
+                    // Open: the card goes first, and the screen it names is shown once the card is gone (a project's page replaces this thread's,
+                    // which the card hangs from: while the card was still closing that left an empty page)
+                    DSkillCard(ref: r, open: r.opens ? { going = r; shown = false } : nil)
+                        .onDisappear { if let g = going { going = nil; DispatchQueue.main.async { open(g) } } }
+                        .presentationCompactAdaptation(.popover).presentationBackground(BackplaneDesign.panel)
+                }
             }
             .padding(.horizontal, -SkillTextUIView.inset)
     }
 }
 
-/// What a tap on a pill says: the skill's name, how the thread's agent has it, and its description.
+/// What a tap on a pill says: the name of what the word points at and what kind of thing it is; a skill's how the thread's agent has it; the hub's
+/// line about it; and Open for a thread, a project, a bot or a room.
 struct DSkillCard: View {
     let ref: DWordRef
+    var open: (() -> Void)? = nil
     private var state: String { Tr.k(ref.missing ? "skill.pill.missing" : ref.state == "file" ? "skill.pill.file" : "skill.pill.ok") }
+    private var title: Text {
+        ref.isSkill
+            ? Text(verbatim: "$").foregroundStyle(ref.missing ? BackplaneDesign.faint : BackplaneDesign.accent) + Text(verbatim: ref.shown).foregroundStyle(ref.missing ? BackplaneDesign.dim : BackplaneDesign.text)
+            : Text(verbatim: ref.shown).foregroundStyle(BackplaneDesign.text)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                (Text(verbatim: "$").foregroundStyle(ref.missing ? BackplaneDesign.faint : BackplaneDesign.accent) + Text(verbatim: ref.shown).foregroundStyle(ref.missing ? BackplaneDesign.dim : BackplaneDesign.text))
-                    .dui(15, weight: .semibold).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Text(Tr.k("skill.pill.kind")).dmono(11).foregroundStyle(BackplaneDesign.faint)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    title.dui(15, weight: .semibold).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Text(ref.kindWord).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                }
+                if ref.isSkill { Text(state).dui(13).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+                if !ref.desc.isEmpty { Text(verbatim: ref.desc).dui(13).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true) }
             }
-            Text(state).dui(13).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-            if !ref.desc.isEmpty { Text(verbatim: ref.desc).dui(13).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true) }
+            .accessibilityElement(children: .combine).accessibilityIdentifier("data.skill.card")
+            if let open {
+                Button(action: open) {
+                    Text(Tr.k("pill.open")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.accent)
+                        .frame(maxWidth: .infinity, minHeight: 36).dbox(radius: DRadius.control)
+                }
+                .buttonStyle(.plain).padding(.top, 4).accessibilityIdentifier("data.pill.open")
+            }
         }
         .padding(12).frame(width: 280, alignment: .leading)
-        .accessibilityElement(children: .combine).accessibilityIdentifier("data.skill.card")
     }
 }

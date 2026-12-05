@@ -72,17 +72,32 @@ check(buy.leadDays == 5 && buy.estimateWarnings == "fragile", "DBuy decodes lead
 let pcard = try! JSONDecoder().decode(DProjectCard.self, from: Data(#"{"goal":"Desk lamp","boards":["main"],"lead_days":7,"estimate_warnings":"warn1"}"#.utf8))
 check(pcard.leadDays == 7 && pcard.estimateWarnings == "warn1", "DProjectCard decodes lead_days & estimate_warnings", pcard)
 
-// a person's message with resolved words (data/1 `refs`, feature skillrefs): the `$skill` ones by the word as written, a model's left out of them
+// a person's message with resolved words (data/1 `refs`, feature skillrefs): every kind by the word as written (docs/PHONE-DATA.md, Pills)
 let said = WireJSON.decode(frame(#"{"e":{"id":"m1","kind":"user","text":"use $pdf, $made-up and &x","at":1,"refs":[{"word":"&x","kind":"model","id":"","label":"X"},{"word":"$pdf","kind":"skill","id":"","label":"pdf","name":"pk:pdf","note":"","state":"ok","desc":"Reads PDF files","path":"/home/user/.claude/skills/pdf/SKILL.md"},{"word":"$made-up","kind":"skill","id":"","label":"made-up","name":"made-up","note":"no such skill here","state":"missing","desc":"","path":""}]}}"#)["e"], as: DEntry.self)
-check(said?.refs.count == 3 && said?.skills.keys.sorted() == ["$made-up", "$pdf"], "an entry's refs decode, its skills by word", String(describing: said?.refs))
-check(said?.skills["$pdf"]?.shown == "pk:pdf" && said?.skills["$pdf"]?.desc == "Reads PDF files" && said?.skills["$pdf"]?.missing == false, "a skill ref's name, description and state", "")
-check(said?.skills["$made-up"]?.missing == true, "a missing skill", "")
-check(WireJSON.decode(frame(#"{"e":{"id":"m2","kind":"user","text":"plain","at":1}}"#)["e"], as: DEntry.self)?.skills.isEmpty == true, "no refs: no skills", "")
+check(said?.refs.count == 3 && said?.pills.keys.sorted() == ["$made-up", "$pdf", "&x"], "an entry's refs decode, by word", String(describing: said?.refs))
+check(said?.pills["$pdf"]?.shown == "pk:pdf" && said?.pills["$pdf"]?.desc == "Reads PDF files" && said?.pills["$pdf"]?.missing == false && said?.pills["$pdf"]?.isSkill == true, "a skill ref's name, description and state", "")
+check(said?.pills["$made-up"]?.missing == true, "a missing skill", "")
+check(said?.pills["&x"]?.shown == "X" && said?.pills["&x"]?.opens == false && said?.pills["&x"]?.isSkill == false, "a model ref: its label, nothing to open", "")
+check(WireJSON.decode(frame(#"{"e":{"id":"m2","kind":"user","text":"plain","at":1}}"#)["e"], as: DEntry.self)?.pills.isEmpty == true, "no refs: no pills", "")
 check(WireJSON.decode(frame(#"{"e":{"id":"m3","kind":"user","text":"x","at":1,"refs":"no"}}"#)["e"], as: DEntry.self)?.refs.isEmpty == true, "refs that are no list: none", "")
+// the other kinds: `{word, kind, id, label, desc}`; a thread, a project, a bot and a room with an id open from their card, a model and a machine never
+let kinds = WireJSON.decode(frame(##"{"e":{"id":"m4","kind":"user","text":"ask @bub in #ops about >fix-the-lag of %rocket-lab on ~desk with &claude/opus, @bub","at":1,"refs":[{"word":"@bub","kind":"bot","id":"b1","label":"Bub","desc":"The uberbot"},{"word":"#ops","kind":"room","id":"r1","label":"ops","desc":""},{"word":">fix-the-lag","kind":"thread","id":"t9","label":"Fix the lag","desc":"rocket lab"},{"word":"%rocket-lab","kind":"project","id":"p1","label":"Rocket lab","desc":"/home/user/rocket"},{"word":"~desk","kind":"machine","id":"","label":"desk","desc":""},{"word":"&claude/opus","kind":"model","id":"","label":"Opus","desc":""}]}}"##)["e"], as: DEntry.self)
+let byWord = kinds?.pills ?? [:]
+check(byWord.count == 6 && kinds?.refs.map(\.kind) == ["bot", "room", "thread", "project", "machine", "model"], "every kind decodes, each word once", String(describing: kinds?.refs))
+check(byWord[">fix-the-lag"]?.id == "t9" && byWord[">fix-the-lag"]?.shown == "Fix the lag" && byWord[">fix-the-lag"]?.desc == "rocket lab", "a thread ref's id, label and line", "")
+check(["@bub", "#ops", ">fix-the-lag", "%rocket-lab"].allSatisfy { byWord[$0]?.opens == true } && ["~desk", "&claude/opus"].allSatisfy { byWord[$0]?.opens == false }, "which kinds open", "")
+check(byWord.values.allSatisfy { !$0.missing && !$0.isSkill && $0.sigil == String($0.word.prefix(1)) }, "no other kind is missing or a skill", "")
+check(DWordRef(word: ">gone", kind: "thread", label: "Gone").opens == false && DWordRef(word: "@x", kind: "bot").shown == "x", "a ref without an id does not open; without a label it is its word", "")
+check(DWordRef(word: "$odd", kind: "thread", id: "t1", state: "missing").missing == false, "only a skill is ever missing", "")
+check(["@", ">", "%", "#", "&", "~", "$", "!"].map(DWordRef.kind(sigil:)) == ["bot", "thread", "project", "room", "model", "machine", "skill", ""], "the kind a sigil names", "")
 // the entry as the phone keeps it (its cache) carries the refs
 let kept = said.flatMap { try? JSONEncoder().encode($0) }.flatMap { try? JSONDecoder().decode(DEntry.self, from: $0) }
 check(kept?.refs == said?.refs && kept?.refs.isEmpty == false, "refs survive the cache", "")
 check(WireJSON.decode(frame(#"{"refs":[{"word":"$pdf","kind":"skill","state":"file"},{"word":"","kind":"skill"}]}"#), as: DWordRefs.self)?.refs.map(\.word) == ["$pdf"], "mentions.resolve's reply", "")
+check(WireJSON.decode(frame(#"{"refs":[{"word":">a","kind":"thread","id":"t1","label":"A","desc":""},{"word":"$pdf","kind":"skill","state":"ok"}]}"#), as: DWordRefs.self)?.refs.map(\.id) == ["t1", ""], "mentions.resolve's reply holds every kind", "")
+// a row of the mention bar: the word a pick puts in the draft
+let rows = WireJSON.decode(frame(#"{"items":[{"sigil":">","id":"t9","label":"Fix the lag","detail":"rocket lab","word":">fix-the-lag"},{"sigil":"@","id":"b1","label":"Bub","detail":"bot"},{"sigil":"%","id":"p1","label":"Rocket lab","detail":""}]}"#), as: DMentions.self)?.items ?? []
+check(rows.map(\.written) == [">fix-the-lag", "@Bub", "%p1"], "the word a pick writes: the hub's, else as an older hub's rows were written", rows.map(\.written))
 
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
