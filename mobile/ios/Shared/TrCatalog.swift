@@ -4655,7 +4655,8 @@ android.hub.setup.top.homeaway	Your projects, KiCad and hardware stay on this co
 android.hub.setup.top.alone	Everything runs on this computer, while it is on. Add a Cloud VM or another computer of yours below to keep Uberbot, bots, reminders and phone alerts running while this one sleeps.	すべてこのコンピューターで、電源が入っている間だけ動きます。下でクラウド VM か別のコンピューターを追加すると、スリープ中も Uberbot、ボット、リマインダー、スマホへの通知が動き続けます。	Todo se ejecuta en este ordenador, mientras está encendido. Añade abajo una VM en la nube u otro ordenador tuyo para que Uberbot, los bots, los recordatorios y las alertas del teléfono sigan funcionando mientras este duerme.
 android.hub.setup.top.here	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run here too, so they stop when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知もここで動くため、このコンピューターがスリープすると止まります。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono también se ejecutan aquí, así que se detienen cuando este ordenador duerme.
 android.hub.setup.setup	Set up {name}	{name} をセットアップ	Configura {name}
-android.hub.setup.setup.note	{name} is a {what} of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.	{name} はあなたの{what}です。あと 2 つの手順で、このコンピューターのスリープ中もエージェントと Uberbot を動かせます。	{name} es tu {what}. Dos pasos y ejecutará tus agentes y tu Uberbot mientras este ordenador duerme.
+android.hub.setup.setup.note	{name} is a computer of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.	{name} はあなたのコンピューターです。あと 2 つの手順で、このコンピューターのスリープ中もエージェントと Uberbot を動かせます。	{name} es tu ordenador. Dos pasos y ejecutará tus agentes y tu Uberbot mientras este ordenador duerme.
+android.hub.setup.setup.note.cloud	{name} is a Cloud VM of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.	{name} はあなたのクラウド VM です。あと 2 つの手順で、このコンピューターのスリープ中もエージェントと Uberbot を動かせます。	{name} es tu Cloud VM. Dos pasos y ejecutará tus agentes y tu Uberbot mientras este ordenador duerme.
 android.hub.setup.what.computer	computer	コンピューター	ordenador
 android.hub.setup.kind.computer	Computer	コンピューター	Ordenador
 android.hub.setup.step.paired	1. Paired with {name}	1. {name} とペアリング済み	1. Vinculado con {name}
@@ -8591,8 +8592,11 @@ pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
     /// android.hub.setup.setup = Set up {name}
     static func android_hub_setup_setup(name: String) -> String { f("android.hub.setup.setup", ["name": name]) }
 
-    /// android.hub.setup.setup.note = {name} is a {what} of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.
-    static func android_hub_setup_setup_note(name: String, what: String) -> String { f("android.hub.setup.setup.note", ["name": name, "what": what]) }
+    /// android.hub.setup.setup.note = {name} is a computer of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.
+    static func android_hub_setup_setup_note(name: String) -> String { f("android.hub.setup.setup.note", ["name": name]) }
+
+    /// android.hub.setup.setup.note.cloud = {name} is a Cloud VM of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.
+    static func android_hub_setup_setup_note_cloud(name: String) -> String { f("android.hub.setup.setup.note.cloud", ["name": name]) }
 
     /// android.hub.setup.step.paired = 1. Paired with {name}
     static func android_hub_setup_step_paired(name: String) -> String { f("android.hub.setup.step.paired", ["name": name]) }

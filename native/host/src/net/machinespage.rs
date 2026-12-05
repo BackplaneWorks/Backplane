@@ -591,6 +591,16 @@ mod tests {
         }
     }
     #[test]
+    fn the_set_up_sentence_names_the_kind_of_machine_in_a_catalog_line_of_its_own() {
+        // (a kind passed as a value stayed English inside the translated sentence: "hub-b はあなたのcomputerです")
+        let en = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../i18n/en.msg")).unwrap();
+        let line = |k: &str| en.lines().find_map(|l| l.strip_prefix(&format!("{k} = "))).unwrap().replace("{name}", "cloud-vm");
+        let note = |info: &Value| { let d = paired(); s(&page(&facts(&d, info, ""), &|_| String::new())[1], "note").to_string() };
+        assert_eq!(note(&inf(json!({}))), line("android.hub.setup.setup.note.cloud"));
+        assert_eq!(note(&json!({})), line("android.hub.setup.setup.note"));
+        assert!(!en.contains("is a {what} of yours"));
+    }
+    #[test]
     fn a_browser_gets_the_steps_and_the_machines_as_words_alone() {
         let (d, info) = (paired(), inf(json!({})));
         let rs = page(&facts(&d, &info, ""), &|_| String::new());
