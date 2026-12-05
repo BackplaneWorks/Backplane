@@ -416,15 +416,26 @@ impl Mcp {
         } else {
             ("approval", perm_detail(&input), String::new())
         };
+        let (session_allowed, thread_project) = {
+            let w = ag.world().await;
+            let s_ok = w.sessions.contains(&(thread.to_string(), tool.clone()));
+            let proj = w
+                .threads
+                .get(thread)
+                .map(|t| t.project.clone())
+                .filter(|s| !s.trim().is_empty());
+            (s_ok, proj)
+        };
         if kind == "approval"
-            && (ag.world().await.sessions.contains(&(thread.to_string(), tool.clone()))
+            && (session_allowed
                 || crate::present::bot_tasks::has_active_timebox_grant(
                     &ag.hub.cfg.home,
                     thread,
+                    thread_project.as_deref(),
                     &tool,
                     crate::hub::now_ms(),
                 ))
-        { // Perm.session_ok: allowed for this session or active time-boxed grant
+        { // Perm.session_ok: allowed for this session or active time-boxed/project grant
             return Some(result(id, perm_text(&perm_allow(&input)))) }
         let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":kind,"tool":tool,"detail":detail,"options":options,"at":now});
         let pend = ag.pending_ev(thread, 1, "", now).await;

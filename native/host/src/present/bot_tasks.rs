@@ -49,6 +49,13 @@ pub const ALL_BOT_TASK_LABEL_KEYS: &[&str] = &[
     "task.action.open.result",
     "task.action.check.result",
     "task.action.run.again",
+    "task.title.thread.launch",
+    "task.title.thread.launch.generic",
+    "task.title.thread.send",
+    "task.title.thread.interrupt",
+    "task.title.thread.update",
+    "task.title.thread.settle",
+    "task.title.other",
     "task.predispatch",
     "task.predispatch.no.revision",
 ];
@@ -57,6 +64,7 @@ pub const ALL_BOT_TASK_LABEL_KEYS: &[&str] = &[
 pub const ALL_APPROVAL_CARD_LABEL_KEYS: &[&str] = &[
     "approval.bot.action",
     "approval.bot.action.unattended",
+    "approval.thread.action",
     "approval.bot.migrate",
     "approval.bot.migrate.unattended",
     "approval.bot.secret",
@@ -76,6 +84,7 @@ pub const ALL_APPROVAL_CARD_LABEL_KEYS: &[&str] = &[
     "approval.status.approved.project",
     "approval.status.denied",
     "approval.status.expired",
+    "approval.stale",
 ];
 
 fn arg_str(k: &str, v: impl Into<String>) -> FleetArg {
@@ -130,6 +139,9 @@ pub struct TaskRowView {
     pub bot_id: String,
     pub state: ActionState,
     pub label_key: String,
+    pub title_key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub title_args: Vec<FleetArg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason_code: Option<String>,
     pub args: Vec<FleetArg>,
@@ -167,8 +179,21 @@ fn task_state_tone(state: ActionState) -> &'static str {
 ///
 /// Strictly preserves the `outcome_unknown` invariant: `run_again` / `retry` is NEVER emitted when
 /// `receipt.state == ActionState::OutcomeUnknown`; only `check_result` is offered until reconciled.
-pub fn task_row_of(receipt: &Receipt, task_title: Option<&str>) -> TaskRowView {
+pub fn task_row_of(receipt: &Receipt) -> TaskRowView {
     let label_key = task_state_key(receipt.state).to_string();
+    let title_key = if receipt.title_key.trim().is_empty() {
+        "task.title.other".to_string()
+    } else {
+        catalog_key(receipt.title_key.trim())
+    };
+    let mut title_args: Vec<FleetArg> = receipt
+        .title_args
+        .iter()
+        .map(|(k, v)| arg_str(k, v))
+        .collect();
+    if title_key == "task.title.other" && title_args.is_empty() {
+        title_args.push(arg_str("tool", &receipt.key.action_id));
+    }
     let reason_code = receipt.reason_code.as_deref().map(catalog_key);
     let tone = task_state_tone(receipt.state).to_string();
 
@@ -178,15 +203,6 @@ pub fn task_row_of(receipt: &Receipt, task_title: Option<&str>) -> TaskRowView {
             args.push(arg_str("machine", m.name.trim()));
         }
     }
-    let effective_title = task_title
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            let t = receipt.title.trim();
-            if t.is_empty() { None } else { Some(t) }
-        })
-        .unwrap_or(receipt.key.action_id.as_str());
-    args.push(arg_str("title", effective_title));
 
     let mut allowed_actions = Vec::new();
     for act in &receipt.allowed_actions {
@@ -217,6 +233,8 @@ pub fn task_row_of(receipt: &Receipt, task_title: Option<&str>) -> TaskRowView {
         "bot_id": receipt.key.bot_id.as_str(),
         "state": &receipt.state,
         "label_key": &label_key,
+        "title_key": &title_key,
+        "title_args": &title_args,
         "reason_code": &reason_code,
         "args": &args,
         "tone": &tone,
@@ -230,6 +248,8 @@ pub fn task_row_of(receipt: &Receipt, task_title: Option<&str>) -> TaskRowView {
         bot_id: receipt.key.bot_id.as_str().to_string(),
         state: receipt.state,
         label_key,
+        title_key,
+        title_args,
         reason_code,
         args,
         tone,
@@ -240,12 +260,15 @@ pub fn task_row_of(receipt: &Receipt, task_title: Option<&str>) -> TaskRowView {
     }
 }
 
-/// Live helper: project every receipt in `ActionStore` belonging to `bot_id` (newest first).
+/// Live helper: project every visible (job, non-lookup) receipt in `ActionStore` belonging to
+/// `bot_id` (newest first). Read-only lookups (`visible == false`) are excluded so they never
+/// clutter task rows.
 pub fn task_rows_for_store(store: &ActionStore, bot_id: &BotId) -> Vec<TaskRowView> {
     store
         .list_for_bot(bot_id)
         .iter()
-        .map(|receipt| task_row_of(receipt, None))
+        .filter(|receipt| receipt.visible)
+        .map(task_row_of)
         .collect()
 }
 
@@ -280,7 +303,7 @@ pub fn apply_task_action(
     let receipt = match action_id {
         "cancel" => store.cancel(key, crate::bots::action::ActionReason::CancelledByUser, now_ms)?,
         "request_stop" => store.request_stop(key, now_ms)?,
-        "check_result" => store.get(key).ok_or(ActionError::NotFound)?,
+        "check_result" | "open_result" => store.get(key).ok_or(ActionError::NotFound)?,
         "run_again" | "retry" => {
             let cur = store.get(key).ok_or(ActionError::NotFound)?;
             if cur.state == ActionState::OutcomeUnknown {
@@ -290,7 +313,7 @@ pub fn apply_task_action(
         }
         _ => return Err(ActionError::NotFound),
     };
-    Ok(task_row_of(&receipt, None))
+    Ok(task_row_of(&receipt))
 }
 
 /// Live hub gatherer for the pre-dispatch sentence: resolves `target_mid` to its paired peer name
@@ -410,6 +433,10 @@ pub struct ApprovalCardFacts {
     pub approval_id: String,
     pub gate_kind: ApprovalGateKind,
     pub status: ApprovalCardStatus,
+    /// When `false`, the request originated in a normal thread rather than a named bot thread,
+    /// so `approval_card_of` emits `"approval.thread.action"` with `{k: "thread"}` instead of
+    /// naming the thread as if it were a bot.
+    pub is_bot_thread: bool,
     pub bot_name: String,
     pub on_behalf_of_name: Option<String>,
     /// For `BotAction`: human action name (e.g. `"run DRC"`).
@@ -491,6 +518,20 @@ pub fn approval_card_of(facts: &ApprovalCardFacts) -> ApprovalCardView {
         .filter(|s| !s.is_empty());
 
     let (label_key, mut args) = match facts.gate_kind {
+        ApprovalGateKind::BotAction if !facts.is_bot_thread => {
+            let mut a = vec![
+                arg_str("thread", facts.bot_name.trim()),
+                arg_str(
+                    "action",
+                    facts.action.as_deref().unwrap_or("run action").trim(),
+                ),
+                arg_str("machine", facts.machine_name.trim()),
+            ];
+            if let Some(p) = person {
+                a.push(arg_str("person", p));
+            }
+            ("approval.thread.action".to_string(), a)
+        }
         ApprovalGateKind::BotAction => {
             let key = if person.is_some() {
                 "approval.bot.action"
@@ -783,8 +824,18 @@ pub fn save_timebox_grant(home: &Path, grant: &PersonalApprovalGrant) -> std::io
 }
 
 /// Check whether an active (non-revoked, non-expired) personal time-boxed or project grant covers
-/// `(thread, tool)` at `now_ms`. Called live by `agents::mcp::Mcp::permit`.
-pub fn has_active_timebox_grant(home: &Path, thread: &str, tool: &str, now_ms: u64) -> bool {
+/// `(thread, project, tool)` at `now_ms`. Called live by `agents::mcp::Mcp::permit`.
+///
+/// - `ApprovalScopeKind::ThisProject`: matches any thread in the same `project` for `tool`.
+/// - `ApprovalScopeKind::UntilTime`: matches `(thread, tool)` while `now_ms < expires_at_ms`.
+/// - Never admits tool Y when the grant is for tool X.
+pub fn has_active_timebox_grant(
+    home: &Path,
+    thread: &str,
+    project: Option<&str>,
+    tool: &str,
+    now_ms: u64,
+) -> bool {
     use std::io::{BufRead, BufReader};
     let path = approval_grants_path(home);
     let Ok(f) = std::fs::File::open(&path) else {
@@ -801,15 +852,55 @@ pub fn has_active_timebox_grant(home: &Path, thread: &str, tool: &str, now_ms: u
             latest_by_id.insert(g.id.clone(), g);
         }
     }
+    let project_norm = project.map(str::trim).filter(|s| !s.is_empty());
     latest_by_id.values().any(|g| {
-        !g.revoked
-            && g.thread == thread
-            && g.tool == tool
-            && match g.expires_at_ms {
-                Some(exp) => now_ms < exp,
-                None => g.scope == ApprovalScopeKind::ThisProject,
+        if g.revoked || g.tool != tool {
+            return false;
+        }
+        match g.scope {
+            ApprovalScopeKind::ThisProject => {
+                let g_proj = g.project.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                g_proj.is_some() && g_proj == project_norm
             }
+            ApprovalScopeKind::UntilTime => {
+                g.thread == thread && g.expires_at_ms.is_some_and(|exp| now_ms < exp)
+            }
+            ApprovalScopeKind::Once | ApprovalScopeKind::Session => false,
+        }
     })
+}
+
+/// Resolve whether `thread_id` belongs to a named bot (returning `Some(bot_name)`), by scanning
+/// `BotSet` / `BotDeleted` events in `hub.store`.
+fn bot_name_for_thread(hub: &Arc<Hub>, thread_id: &str) -> Option<String> {
+    let mut bot_by_id: std::collections::HashMap<String, (String, String)> =
+        std::collections::HashMap::new();
+    let total = hub.store.len();
+    for idx in 0..total {
+        let Ok(line) = hub.store.get(idx) else { continue };
+        let Ok(ev) = serde_json::from_str::<Value>(&line) else { continue };
+        match ev.get("$").and_then(Value::as_str).unwrap_or("") {
+            "BotSet" => {
+                let id = ev.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = ev.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let th = ev.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
+                if !id.is_empty() && !th.is_empty() {
+                    bot_by_id.insert(id, (th, name));
+                }
+            }
+            "BotDeleted" => {
+                if let Some(id) = ev.get("id").and_then(Value::as_str) {
+                    bot_by_id.remove(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    bot_by_id
+        .into_values()
+        .find(|(th, _)| th == thread_id)
+        .map(|(_, name)| name)
+        .filter(|n| !n.trim().is_empty())
 }
 
 struct OpenApprovalAsk {
@@ -850,6 +941,21 @@ fn open_approval_asks(hub: &Arc<Hub>) -> Vec<OpenApprovalAsk> {
     open.into_values().collect()
 }
 
+/// Structured result of `apply_approval` (zero hub prose on stale requests).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ApplyApprovalOutcome {
+    Decided {
+        stale: bool,
+        card: ApprovalCardView,
+    },
+    Stale {
+        stale: bool,
+        label_key: String,
+        cards: Vec<ApprovalCardView>,
+    },
+}
+
 /// Live hub gatherer: project every open `kind == "approval"` ask in `hub.store` into a keyed
 /// `ApprovalCardView` with bounded time-box scope choices.
 pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
@@ -863,10 +969,14 @@ pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
     asks.into_iter()
         .map(|ask| {
             let thread_meta = model.threads.get(&ask.thread);
-            let bot_name = thread_meta
-                .map(|t| t.title.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| ask.thread.clone());
+            let maybe_bot = bot_name_for_thread(hub, &ask.thread);
+            let is_bot_thread = maybe_bot.is_some();
+            let subject_name = maybe_bot.unwrap_or_else(|| {
+                thread_meta
+                    .map(|t| t.title.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| ask.thread.clone())
+            });
             let project_name = thread_meta
                 .and_then(|t| model.projects.get(&t.project))
                 .map(|p| p.title.clone())
@@ -883,7 +993,8 @@ pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
                 approval_id: ask.id,
                 gate_kind: ApprovalGateKind::BotAction,
                 status: ApprovalCardStatus::Pending,
-                bot_name,
+                is_bot_thread,
+                bot_name: subject_name,
                 on_behalf_of_name: None,
                 action: Some(ask.tool),
                 secret_name: None,
@@ -906,10 +1017,12 @@ pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
 }
 
 /// Live hub applier for a cross-machine/personal approval card press:
-/// - Persists a bounded time-box (`UntilTime`, clamped to `MAX_GRANT_HOURS`) or project grant to
-///   `<home>/bots/approval_grants.jsonl` so `Mcp::permit` skips re-asking inside the window.
-/// - Commits `AskAnswered` into `hub.store` so the pending ask closes immediately.
-/// - Returns the updated `ApprovalCardView` (`Approved` or `Denied`).
+/// - When `ask_id` is no longer pending, returns `ApplyApprovalOutcome::Stale` with
+///   `{stale: true, label_key: "approval.stale", cards: <fresh>}` (zero hub prose).
+/// - Persists a bounded time-box (`UntilTime`, clamped to `MAX_GRANT_HOURS`) or project grant
+///   (keyed by `project_id` so every thread in that project is covered!) to
+///   `<home>/bots/approval_grants.jsonl`.
+/// - Commits `AskAnswered` into `hub.store` and returns `ApplyApprovalOutcome::Decided`.
 pub async fn apply_approval(
     hub: &Arc<Hub>,
     ask_id: &str,
@@ -918,24 +1031,35 @@ pub async fn apply_approval(
     deny: bool,
     approver_name: &str,
     now_ms: u64,
-) -> Result<ApprovalCardView, String> {
-    let ask = open_approval_asks(hub)
-        .into_iter()
-        .find(|a| a.id == ask_id)
-        .ok_or_else(|| "approval request is no longer pending".to_string())?;
+) -> Result<ApplyApprovalOutcome, String> {
+    let Some(ask) = open_approval_asks(hub).into_iter().find(|a| a.id == ask_id) else {
+        let cards = approval_cards_now(hub).await;
+        return Ok(ApplyApprovalOutcome::Stale {
+            stale: true,
+            label_key: "approval.stale".to_string(),
+            cards,
+        });
+    };
 
-    let (bot_name, project_name) = {
+    let maybe_bot = bot_name_for_thread(hub, &ask.thread);
+    let is_bot_thread = maybe_bot.is_some();
+    let (subject_name, project_id, project_name) = {
         let model = hub.model().await;
         let thread_meta = model.threads.get(&ask.thread);
-        let b = thread_meta
-            .map(|t| t.title.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| ask.thread.clone());
-        let p = thread_meta
+        let subj = maybe_bot.unwrap_or_else(|| {
+            thread_meta
+                .map(|t| t.title.clone())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| ask.thread.clone())
+        });
+        let pid = thread_meta
+            .map(|t| t.project.clone())
+            .filter(|s| !s.trim().is_empty());
+        let pname = thread_meta
             .and_then(|t| model.projects.get(&t.project))
             .map(|p| p.title.clone())
             .filter(|s| !s.trim().is_empty());
-        (b, p)
+        (subj, pid, pname)
     };
 
     let clamped_until = if !deny && scope == ApprovalScopeKind::UntilTime {
@@ -951,7 +1075,7 @@ pub async fn apply_approval(
             id: format!("pgr-{ask_id}"),
             thread: ask.thread.clone(),
             tool: ask.tool.clone(),
-            project: project_name.clone(),
+            project: project_id.clone(),
             scope,
             created_at_ms: now_ms,
             expires_at_ms: clamped_until,
@@ -976,7 +1100,7 @@ pub async fn apply_approval(
     });
     hub.commit(&ev).await.map_err(|e| e.to_string())?;
 
-    Ok(approval_card_of(&ApprovalCardFacts {
+    let card = approval_card_of(&ApprovalCardFacts {
         approval_id: ask.id,
         gate_kind: ApprovalGateKind::BotAction,
         status: if deny {
@@ -984,7 +1108,8 @@ pub async fn apply_approval(
         } else {
             ApprovalCardStatus::Approved
         },
-        bot_name,
+        is_bot_thread,
+        bot_name: subject_name,
         on_behalf_of_name: None,
         action: Some(ask.tool),
         secret_name: None,
@@ -1001,7 +1126,128 @@ pub async fn apply_approval(
             scope,
             grant_expires_at_ms: clamped_until,
         }),
-    }))
+    });
+    Ok(ApplyApprovalOutcome::Decided { stale: false, card })
+}
+
+// ---------------------------------------------------------------------------
+// 4. Hub RPC Registration (`bot.tasks.*` & `approval.cards.*`)
+// ---------------------------------------------------------------------------
+
+/// RPC methods registered by `install_rpcs`:
+/// - `bot.tasks.get` (read-only): `{bot_id}` -> `{tasks: TaskRowView[]}`
+/// - `bot.tasks.act` (mutating): `{realm?, bot_id, action_id, action}` -> `TaskRowView`
+/// - `approval.cards.get` (read-only): `{}` -> `{cards: ApprovalCardView[]}`
+/// - `approval.cards.act` (mutating): `{id, scope?, until_ms?, deny?, approver?}` -> `ApplyApprovalOutcome`
+pub const BOT_TASK_RPC_METHODS: &[&str] = &[
+    "bot.tasks.get",
+    "bot.tasks.act",
+    "approval.cards.get",
+    "approval.cards.act",
+];
+
+struct BotTasksRpc;
+
+impl crate::api::RpcHandler for BotTasksRpc {
+    fn methods(&self) -> &'static [&'static str] {
+        BOT_TASK_RPC_METHODS
+    }
+
+    fn call<'a>(
+        &'a self,
+        hub: &'a Arc<Hub>,
+        _who: &'a crate::api::Caller,
+        id: &'a Value,
+        method: &'a str,
+        params: &'a Value,
+    ) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let reply = |ok: bool, r: Value| {
+                vec![json!({
+                    "id": id,
+                    "ok": ok,
+                    "r": r,
+                })]
+            };
+            match method {
+                "bot.tasks.get" => {
+                    let bot_id = params.get("bot_id").and_then(Value::as_str).unwrap_or("");
+                    if bot_id.is_empty() {
+                        return reply(false, json!({"code": "bad_request"}));
+                    }
+                    let rows = bot_tasks_now(hub, &BotId::new(bot_id));
+                    reply(true, json!({"tasks": rows}))
+                }
+                "bot.tasks.act" => {
+                    let realm = params
+                        .get("realm")
+                        .and_then(Value::as_str)
+                        .unwrap_or("personal");
+                    let bot_id = params.get("bot_id").and_then(Value::as_str).unwrap_or("");
+                    let action_id = params.get("action_id").and_then(Value::as_str).unwrap_or("");
+                    let action = params.get("action").and_then(Value::as_str).unwrap_or("");
+                    if bot_id.is_empty() || action_id.is_empty() || action.is_empty() {
+                        return reply(false, json!({"code": "bad_request"}));
+                    }
+                    let key = ActionKey {
+                        realm: realm.to_string(),
+                        bot_id: BotId::new(bot_id),
+                        action_id: action_id.to_string(),
+                    };
+                    match apply_task_action(hub, &key, action, crate::hub::now_ms()) {
+                        Ok(row) => reply(true, serde_json::to_value(row).unwrap_or(Value::Null)),
+                        Err(ActionError::OutcomeUnknownNoAutoRetry { receipt }) => reply(
+                            false,
+                            json!({"code": "outcome_unknown", "receipt": receipt}),
+                        ),
+                        Err(_) => reply(false, json!({"code": "not_found"})),
+                    }
+                }
+                "approval.cards.get" => {
+                    let cards = approval_cards_now(hub).await;
+                    reply(true, json!({"cards": cards}))
+                }
+                "approval.cards.act" => {
+                    let ask_id = params.get("id").and_then(Value::as_str).unwrap_or("");
+                    if ask_id.is_empty() {
+                        return reply(false, json!({"code": "bad_request"}));
+                    }
+                    let deny = params.get("deny").and_then(Value::as_bool).unwrap_or(false);
+                    let scope = match params.get("scope").and_then(Value::as_str).unwrap_or("once") {
+                        "session" => ApprovalScopeKind::Session,
+                        "until_time" => ApprovalScopeKind::UntilTime,
+                        "this_project" => ApprovalScopeKind::ThisProject,
+                        _ => ApprovalScopeKind::Once,
+                    };
+                    let until_ms = params.get("until_ms").and_then(Value::as_u64);
+                    let approver = params
+                        .get("approver")
+                        .and_then(Value::as_str)
+                        .unwrap_or("you");
+                    match apply_approval(
+                        hub,
+                        ask_id,
+                        scope,
+                        until_ms,
+                        deny,
+                        approver,
+                        crate::hub::now_ms(),
+                    )
+                    .await
+                    {
+                        Ok(out) => reply(true, serde_json::to_value(out).unwrap_or(Value::Null)),
+                        Err(_) => reply(false, json!({"code": "internal"})),
+                    }
+                }
+                _ => reply(false, json!({"code": "unknown_method"})),
+            }
+        })
+    }
+}
+
+/// Register `bot.tasks.get`, `bot.tasks.act`, `approval.cards.get`, and `approval.cards.act` on `hub`.
+pub fn install_rpcs(hub: &Arc<Hub>) {
+    hub.register_rpc(Arc::new(BotTasksRpc));
 }
 
 #[cfg(test)]
@@ -1039,7 +1285,9 @@ mod tests {
                 action_id: "act-42".to_string(),
             },
             term: 3,
-            title: "Run DRC".to_string(),
+            title_key: "task.title.thread.send".to_string(),
+            title_args: Vec::new(),
+            visible: true,
             input_digest: "deadbeef".to_string(),
             state: ActionState::OutcomeUnknown,
             label_key: "action.state.outcome_unknown".to_string(),
@@ -1055,8 +1303,9 @@ mod tests {
             ],
         };
 
-        let row = task_row_of(&receipt, Some("Run DRC"));
+        let row = task_row_of(&receipt);
         assert_eq!(row.label_key, "task.state.outcome.unknown");
+        assert_eq!(row.title_key, "task.title.thread.send");
         assert_eq!(row.reason_code.as_deref(), Some("action.reason.timeout"));
         assert_eq!(row.tone, "attention");
         assert_eq!(row.allowed_actions.len(), 1);
@@ -1116,6 +1365,55 @@ mod tests {
     }
 
     #[test]
+    fn three_reads_and_one_send_yields_one_visible_task_row() {
+        let mut store = ActionStore::in_memory();
+        let bot = BotId::new("bot-bub");
+        for i in 0..3 {
+            let k = ActionKey {
+                realm: "personal".to_string(),
+                bot_id: bot.clone(),
+                action_id: format!("read-{i}"),
+            };
+            store
+                .reserve_keyed(
+                    k,
+                    1,
+                    "task.title.other",
+                    vec![("tool".into(), "thread_list".into())],
+                    false, // read-only lookup -> not a visible task row
+                    false,
+                    format!("r-{i}"),
+                    Some(sample_machine()),
+                    1000 + i,
+                )
+                .unwrap();
+        }
+        let k_send = ActionKey {
+            realm: "personal".to_string(),
+            bot_id: bot.clone(),
+            action_id: "send-1".to_string(),
+        };
+        store
+            .reserve_keyed(
+                k_send,
+                1,
+                "task.title.thread.send",
+                Vec::new(),
+                true,
+                true,
+                "s-1",
+                Some(sample_machine()),
+                2000,
+            )
+            .unwrap();
+
+        let rows = task_rows_for_store(&store, &bot);
+        assert_eq!(rows.len(), 1, "read-only lookups must never bury visible jobs");
+        assert_eq!(rows[0].action_id, "send-1");
+        assert_eq!(rows[0].title_key, "task.title.thread.send");
+    }
+
+    #[test]
     fn pre_dispatch_sentence_includes_machine_project_and_revision() {
         let pd = pre_dispatch_of(sample_machine(), "acme/psu", Some("rev-b-9f2a"));
         assert_eq!(pd.label_key, "task.predispatch");
@@ -1139,6 +1437,7 @@ mod tests {
             approval_id: "apr-54".to_string(),
             gate_kind: ApprovalGateKind::BotAction,
             status: ApprovalCardStatus::Pending,
+            is_bot_thread: true,
             bot_name: "Release Bot".to_string(),
             on_behalf_of_name: Some("Kelly".to_string()),
             action: Some("run DRC".to_string()),
@@ -1191,6 +1490,7 @@ mod tests {
             approval_id: "apr-53".to_string(),
             gate_kind: ApprovalGateKind::BotMigrate,
             status: ApprovalCardStatus::Approved,
+            is_bot_thread: true,
             bot_name: "DFM Review".to_string(),
             on_behalf_of_name: Some("Liam Ortiz".to_string()),
             action: None,
@@ -1302,14 +1602,37 @@ mod tests {
 
         let n = node_extra("approval-live", false, false, None).await;
         let hub = n.hub.clone();
+        install_rpcs(&hub);
         let now_ms = 1_764_900_000_000;
-        let thread = "t-approval-1";
-        let ask_id = "q-approval-1";
+        let thread_a = "t-approval-a";
+        let thread_b = "t-approval-b";
+        let proj_psu = "proj-psu";
+        let ask_id_1 = "q-approval-1";
+        let ask_id_2 = "q-approval-2";
 
+        // Create a project and a normal (non-bot) thread "Fix DRC errors"
+        hub.commit(&json!({
+            "$": "ProjectCreated",
+            "id": proj_psu,
+            "title": "acme/psu",
+            "root": "/tmp/acme-psu",
+            "at": now_ms / 1000,
+        }))
+        .await
+        .unwrap();
+        hub.commit(&json!({
+            "$": "ThreadCreated",
+            "id": thread_a,
+            "project": proj_psu,
+            "title": "Fix DRC errors",
+            "at": now_ms / 1000,
+        }))
+        .await
+        .unwrap();
         hub.commit(&json!({
             "$": "AskOpened",
-            "id": ask_id,
-            "thread": thread,
+            "id": ask_id_1,
+            "thread": thread_a,
             "kind": "approval",
             "tool": "Bash",
             "detail": "kicad-cli pcb drc",
@@ -1321,15 +1644,125 @@ mod tests {
 
         let cards = approval_cards_now(&hub).await;
         assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].approval_id, ask_id);
+        assert_eq!(cards[0].approval_id, ask_id_1);
         assert_eq!(cards[0].status, ApprovalCardStatus::Pending);
-        assert!(cards[0].scopes.iter().any(|s| s.scope == ApprovalScopeKind::UntilTime));
+        // Non-bot thread must use thread-worded key, NOT name the thread as a bot!
+        assert_eq!(cards[0].label_key, "approval.thread.action");
+        assert!(cards[0]
+            .args
+            .iter()
+            .any(|a| a.k == "thread" && a.v == "Fix DRC errors"));
+        assert!(cards[0]
+            .scopes
+            .iter()
+            .any(|s| s.scope == ApprovalScopeKind::ThisProject));
 
-        // Grant for 7 days via apply_approval
-        let until_ms = now_ms + 7 * 86_400_000;
-        let decided = apply_approval(
+        // 1. Grant `ThisProject` on thread A -> covers thread B in the same project, NEVER tool Y or another project!
+        let decided_proj = apply_approval(
             &hub,
-            ask_id,
+            ask_id_1,
+            ApprovalScopeKind::ThisProject,
+            None,
+            false,
+            "Maya Chen",
+            now_ms,
+        )
+        .await
+        .unwrap();
+        match decided_proj {
+            ApplyApprovalOutcome::Decided { stale, card } => {
+                assert!(!stale);
+                assert_eq!(card.status, ApprovalCardStatus::Approved);
+                assert_eq!(
+                    card.outcome_label_key.as_deref(),
+                    Some("approval.status.approved.project")
+                );
+            }
+            other => panic!("expected Decided, got {other:?}"),
+        }
+        assert!(has_active_timebox_grant(
+            &hub.cfg.home,
+            thread_b,
+            Some(proj_psu),
+            "Bash",
+            now_ms + 3_600_000
+        ));
+        assert!(!has_active_timebox_grant(
+            &hub.cfg.home,
+            thread_b,
+            Some(proj_psu),
+            "Write",
+            now_ms + 3_600_000
+        ));
+        assert!(!has_active_timebox_grant(
+            &hub.cfg.home,
+            thread_b,
+            Some("proj-other"),
+            "Bash",
+            now_ms + 3_600_000
+        ));
+
+        // 2. Stale approval press returns structured `{stale: true, label_key: "approval.stale", cards}` (zero hub prose)
+        let stale_out = apply_approval(
+            &hub,
+            ask_id_1,
+            ApprovalScopeKind::Once,
+            None,
+            false,
+            "Maya Chen",
+            now_ms + 1000,
+        )
+        .await
+        .unwrap();
+        match stale_out {
+            ApplyApprovalOutcome::Stale {
+                stale,
+                label_key,
+                cards,
+            } => {
+                assert!(stale);
+                assert_eq!(label_key, "approval.stale");
+                assert!(cards.is_empty());
+            }
+            other => panic!("expected Stale, got {other:?}"),
+        }
+
+        // 3. Grant `UntilTime` (7 days) on a bot thread -> uses `approval.bot.action`, expires after 7d, refuses tool Y
+        let bot_thread = "t-bot-release";
+        hub.commit(&json!({
+            "$": "BotSet",
+            "id": "b-rel",
+            "name": "Release Bot",
+            "thread": bot_thread,
+            "at": now_ms / 1000,
+        }))
+        .await
+        .unwrap();
+        hub.commit(&json!({
+            "$": "AskOpened",
+            "id": ask_id_2,
+            "thread": bot_thread,
+            "kind": "approval",
+            "tool": "kicad_edit",
+            "detail": "update silkscreen",
+            "options": "",
+            "at": now_ms / 1000,
+        }))
+        .await
+        .unwrap();
+
+        let bot_cards = approval_cards_now(&hub).await;
+        assert_eq!(bot_cards.len(), 1);
+        assert_eq!(bot_cards[0].label_key, "approval.bot.action.unattended");
+        assert!(bot_cards[0]
+            .args
+            .iter()
+            .any(|a| a.k == "bot" && a.v == "Release Bot"));
+
+        let until_ms = now_ms + 7 * 86_400_000;
+        let _ = apply_approval(
+            &hub,
+            ask_id_2,
             ApprovalScopeKind::UntilTime,
             Some(until_ms),
             false,
@@ -1338,17 +1771,27 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(decided.status, ApprovalCardStatus::Approved);
-        assert_eq!(
-            decided.outcome_label_key.as_deref(),
-            Some("approval.status.approved.until")
-        );
-
-        // Queue is now empty (AskAnswered committed)
-        assert!(approval_cards_now(&hub).await.is_empty());
-        // Live Mcp::permit check sees active grant inside the 7d window and rejects after expiry
-        assert!(has_active_timebox_grant(&hub.cfg.home, thread, "Bash", now_ms + 3_600_000));
-        assert!(!has_active_timebox_grant(&hub.cfg.home, thread, "Bash", until_ms + 1));
+        assert!(has_active_timebox_grant(
+            &hub.cfg.home,
+            bot_thread,
+            None,
+            "kicad_edit",
+            now_ms + 3_600_000
+        ));
+        assert!(!has_active_timebox_grant(
+            &hub.cfg.home,
+            bot_thread,
+            None,
+            "kicad_edit",
+            until_ms + 1
+        ));
+        assert!(!has_active_timebox_grant(
+            &hub.cfg.home,
+            bot_thread,
+            None,
+            "Bash",
+            now_ms + 3_600_000
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1410,20 +1853,22 @@ mod tests {
         let thread = "t-bub-home";
         let bot = BotId::new(thread);
 
-        // 1. Live far_route call (thread_list on peer B) succeeds and records titled row on hub A
-        let res = ag_a
-            .far_route(thread, "thread_list", &json!({"machine": &link_id}))
-            .await
-            .unwrap();
-        assert!(res.0, "expected far_route thread_list to succeed: {:?}", res.1);
+        // 1. Live far_route read-only calls (3x thread_list on peer B) succeed but stay hidden
+        // from visible task rows (`bot_tasks_now` returns 0 rows, never burying real jobs).
+        for _ in 0..3 {
+            let res = ag_a
+                .far_route(thread, "thread_list", &json!({"machine": &link_id}))
+                .await
+                .unwrap();
+            assert!(res.0, "expected far_route thread_list to succeed: {:?}", res.1);
+        }
+        assert!(
+            bot_tasks_now(&a.hub, &bot).is_empty(),
+            "read-only thread_list calls must not clutter visible task rows"
+        );
 
-        let rows = bot_tasks_now(&a.hub, &bot);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].label_key, "task.state.succeeded");
-        assert!(rows[0].machine.as_ref().map(|m| m.mid.as_str()) == Some(link_id.as_str()));
-        assert!(rows[0].args.iter().any(|arg| arg.k == "title" && arg.v == "List threads"));
-
-        // 2. Drop B mid-run and issue a side-effecting far_route call -> OutcomeUnknown with ONLY check_result
+        // 2. Drop B mid-run and issue a side-effecting far_route call -> 1 visible row in
+        // OutcomeUnknown with dot-spelled `title_key` and ONLY `check_result`.
         srv.abort();
         conn.abort();
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1438,10 +1883,10 @@ mod tests {
         assert!(!res_drop.0);
 
         let rows2 = bot_tasks_now(&a.hub, &bot);
-        assert_eq!(rows2.len(), 2);
+        assert_eq!(rows2.len(), 1);
         assert_eq!(rows2[0].label_key, "task.state.outcome.unknown");
+        assert_eq!(rows2[0].title_key, "task.title.thread.send");
         assert!(rows2[0].machine.as_ref().map(|m| m.mid.as_str()) == Some(link_id.as_str()));
-        assert!(rows2[0].args.iter().any(|arg| arg.k == "title" && arg.v == "Send message"));
         assert_eq!(rows2[0].allowed_actions.len(), 1);
         assert_eq!(rows2[0].allowed_actions[0].id, "check_result");
     }
