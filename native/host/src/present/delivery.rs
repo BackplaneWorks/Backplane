@@ -22,6 +22,9 @@ pub const ALL_DELIVERY_LABEL_KEYS: &[&str] = &[
     "delivery.home.asleep",
     "delivery.target.asleep",
     "delivery.failed.send",
+    "delivery.failed.too.large",
+    "delivery.failed.not.allowed",
+    "delivery.failed.bot.removed",
     "delivery.received",
     "delivery.seen",
     "delivery.action.edit",
@@ -31,13 +34,41 @@ pub const ALL_DELIVERY_LABEL_KEYS: &[&str] = &[
     "delivery.action.choose.machine",
 ];
 
+/// Closed enum of message send failure reason codes (never open strings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeliveryFailCode {
+    TooLarge,
+    NotAllowed,
+    BotRemoved,
+    Rejected,
+}
+
+impl DeliveryFailCode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TooLarge => "delivery.failed.too_large",
+            Self::NotAllowed => "delivery.failed.not_allowed",
+            Self::BotRemoved => "delivery.failed.bot_removed",
+            Self::Rejected => "delivery.failed.send",
+        }
+    }
+}
+
+/// Complete exported list of delivery failure reason codes for i18n catalog parity checks.
+pub const ALL_DELIVERY_FAIL_CODES: &[&str] = &[
+    DeliveryFailCode::TooLarge.as_str(),
+    DeliveryFailCode::NotAllowed.as_str(),
+    DeliveryFailCode::BotRemoved.as_str(),
+    DeliveryFailCode::Rejected.as_str(),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DeliveryStage {
     /// `device`: `"phone"` | `"computer"` | `"browser"`
     QueuedOnDevice { device: String },
     HomeAsleep { home_name: String },
     TargetAsleep { target_name: String, has_alternates: bool },
-    FailedToSend { reason_code: String },
+    FailedToSend { reason: DeliveryFailCode },
     ReceivedByBot { received_at_ms: u64, seen_by_bot: bool },
 }
 
@@ -126,21 +157,20 @@ pub fn delivery_of(facts: &DeliveryFacts) -> DeliveryView {
                 actions,
             )
         }
-        DeliveryStage::FailedToSend { reason_code } => (
-            "failed_to_send",
-            if reason_code.is_empty() {
-                "delivery.failed.send".to_string()
-            } else {
-                catalog_key(reason_code)
-            },
-            (!reason_code.is_empty()).then(|| reason_code.clone()),
-            vec![arg_str("bot", &facts.bot_name)],
-            "attention",
-            vec![
-                act("edit", "delivery.action.edit"),
-                act("remove", "delivery.action.remove"),
-            ],
-        ),
+        DeliveryStage::FailedToSend { reason } => {
+            let rc = reason.as_str();
+            (
+                "failed_to_send",
+                catalog_key(rc),
+                Some(rc.to_string()),
+                vec![arg_str("bot", &facts.bot_name)],
+                "attention",
+                vec![
+                    act("edit", "delivery.action.edit"),
+                    act("remove", "delivery.action.remove"),
+                ],
+            )
+        }
         DeliveryStage::ReceivedByBot {
             received_at_ms,
             seen_by_bot,
@@ -195,7 +225,7 @@ pub async fn delivery_now(
     target_link: Option<&str>,
     delivered_at_ms: Option<u64>,
     seen_by_bot: bool,
-    failed_reason: Option<&str>,
+    failed_reason: Option<DeliveryFailCode>,
     device: &str,
 ) -> DeliveryView {
     let m = hub.mirrors();
@@ -208,10 +238,8 @@ pub async fn delivery_now(
             .unwrap_or_else(|| link.to_string())
     };
 
-    let stage = if let Some(rc) = failed_reason.filter(|s| !s.is_empty()) {
-        DeliveryStage::FailedToSend {
-            reason_code: rc.to_string(),
-        }
+    let stage = if let Some(reason) = failed_reason {
+        DeliveryStage::FailedToSend { reason }
     } else if let Some(at) = delivered_at_ms {
         DeliveryStage::ReceivedByBot {
             received_at_ms: at,
@@ -287,16 +315,20 @@ mod tests {
         let ta_no_ids: Vec<&str> = ta_no_alt.allowed_actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ta_no_ids, vec!["wait", "cancel"]);
 
-        // Failed to send rung offers Edit/Remove with attention tone.
+        // Failed to send rung offers Edit/Remove with attention tone and closed DeliveryFailCode.
         let failed = delivery_of(&DeliveryFacts {
             message_id: "m5".into(),
             bot_name: "Bub".into(),
-            stage: DeliveryStage::FailedToSend { reason_code: "delivery.failed.send".into() },
+            stage: DeliveryStage::FailedToSend { reason: DeliveryFailCode::TooLarge },
         });
-        assert_eq!(failed.label_key, "delivery.failed.send");
+        assert_eq!(failed.reason_code.as_deref(), Some("delivery.failed.too_large"));
+        assert_eq!(failed.label_key, "delivery.failed.too.large");
         assert_eq!(failed.tone, "attention");
         let f_ids: Vec<&str> = failed.allowed_actions.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(f_ids, vec!["edit", "remove"]);
+        for code in ALL_DELIVERY_FAIL_CODES {
+            assert!(ALL_DELIVERY_LABEL_KEYS.contains(&catalog_key(code).as_str()));
+        }
 
         // Received vs seen by bot.
         let rec = delivery_of(&DeliveryFacts {
