@@ -20,7 +20,7 @@ cp "$ROOT/mobile/ios/Tests/OutboxTests.swift" "$W/Tests/OutboxTests/"
 cat > "$W/Package.swift" <<'EOF'
 // swift-tools-version:5.9
 import PackageDescription
-let package = Package(name: "OutboxKit", targets: [.target(name: "OutboxKit"), .testTarget(name: "OutboxTests", dependencies: ["OutboxKit"])])
+let package = Package(name: "OutboxKit", platforms: [.macOS(.v14)], targets: [.target(name: "OutboxKit"), .testTarget(name: "OutboxTests", dependencies: ["OutboxKit"])])
 EOF
 cd "$W"; r=0; swift test > "$W/log" 2>&1 || r=$?
 grep -vE "^(Building|Compiling|Build complete|Write|\[[0-9]+/[0-9]+\])" "$W/log"; exit $r
