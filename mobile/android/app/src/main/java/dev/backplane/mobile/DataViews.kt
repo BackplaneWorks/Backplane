@@ -1154,10 +1154,12 @@ private fun planModeTint(pm: DPlanMode?): Color = when (pm?.phase) {
 }
 
 @Composable
-private fun StateStrip(t: DThread) {
+private fun StateStrip(t: DThread, hub: () -> Unit = {}) {
     val pm = effectivePlanMode(t)
+    val offline = DataClient.conn == DataClient.Conn.OFFLINE && DataClient.restartText == null
+    val connecting = DataClient.conn == DataClient.Conn.CONNECTING && DataClient.restartText == null
     Column(Modifier.background(dcs.surfaceVariant)) {
-        Row(Modifier.fillMaxWidth().height(32.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(32.dp).padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             DMono(Msg.android_state_head, dfaint); Spacer(Modifier.width(8.dp)); StatusDot(t, 6); Spacer(Modifier.width(6.dp)); DMono(statusLabel(dStatusWord(t)), dcs.onSurface, modifier = Modifier.testTag("thread.state"))
             if (pm != null && pm.isActive) {
                 val ptint = planModeTint(pm)
@@ -1171,6 +1173,26 @@ private fun StateStrip(t: DThread) {
                 )
             }
             Spacer(Modifier.weight(1f))
+            if (offline || connecting) {
+                Row(
+                    Modifier
+                        .padding(end = if (DataClient.has("actions")) 6.dp else 0.dp)
+                        .testTag(if (connecting) "conn.reconnecting" else "conn.strip"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DDot(if (connecting) dwarn else dcs.error, 6)
+                    Spacer(Modifier.width(5.dp))
+                    DMono(
+                        if (connecting) Msg.mobile_conn_reconnecting else Msg.android_offline_word,
+                        dcs.onSurfaceVariant,
+                        10,
+                    )
+                    if (offline) {
+                        Spacer(Modifier.width(6.dp))
+                        DMono(Msg.android_hub, dcs.primary, 10, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 4.dp, vertical = 4.dp), bold = true)
+                    }
+                }
+            }
             if (DataClient.has("actions")) {
                 StripCell(if (t.pinned) Msg.menu_unpin else Msg.menu_pin, t.pinned) { DataClient.threadAct(t.id, if (t.pinned) "unpin" else "pin") }
                 StripCell(if (t.settled) Msg.android_unsettle else Msg.menu_settle, t.settled) { DataClient.threadAct(t.id, if (t.settled) "unsettle" else "settle") }
@@ -1394,7 +1416,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (thread != null && DataClient.has("viewers")) IconButton(onClick = viewer, modifier = Modifier.testTag("thread.viewer")) { Icon(Icons.Default.Dashboard, Msg.thread_viewer, tint = dcs.onSurfaceVariant) }
         }
         ConnBanner(hub, settings)
-        thread?.let { StateStrip(it) }
+        thread?.let { StateStrip(it, hub) }
         thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
         if (finding && DataClient.has("find")) FindBar(id, { finding = false; jumping?.cancel(); found = "" }) { if (it.isEmpty()) { jumping?.cancel(); found = "" } else jump(it, false) }
         DataClient.work[id]?.takeIf { it.rows.isNotEmpty() }?.let { WorkPanel(id, it) }
@@ -1402,22 +1424,19 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
         }
         PushBar(id, all)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(Modifier.fillMaxSize().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
-                if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
-                items(rows, key = { it.id }) { r ->
-                    Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
-                    when (r) {
-                        // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
-                        is DRow.Entry -> if (r.entry.folds) ThoughtRow(id, r.entry, r.entry.id in openRuns) { openRuns = if (r.entry.id in openRuns) openRuns - r.entry.id else openRuns + r.entry.id } else EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
-                        is DRow.Fold -> FoldRow(r.fold, r.fold.id in openRuns) { openRuns = if (r.fold.id in openRuns) openRuns - r.fold.id else openRuns + r.fold.id }
-                    }
-                    }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
+            if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
+            items(rows, key = { it.id }) { r ->
+                Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
+                when (r) {
+                    // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
+                    is DRow.Entry -> if (r.entry.folds) ThoughtRow(id, r.entry, r.entry.id in openRuns) { openRuns = if (r.entry.id in openRuns) openRuns - r.entry.id else openRuns + r.entry.id } else EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
+                    is DRow.Fold -> FoldRow(r.fold, r.fold.id in openRuns) { openRuns = if (r.fold.id in openRuns) openRuns - r.fold.id else openRuns + r.fold.id }
                 }
-                if (list.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
-                if (thread?.state == "working") item("working") { WorkingRow() }
+                }
             }
-            ConnOverlayPill(hub)
+            if (list.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
+            if (thread?.state == "working") item("working") { WorkingRow() }
         }
         DLine()
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
