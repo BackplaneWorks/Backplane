@@ -1,7 +1,7 @@
 //! The timeline's text: Markdown blocks drawn as styled, wrapped, selectable text (selection runs across blocks and
 //! messages), links, code blocks with Copy and light highlighting, tables, and images. What to draw comes from the hub's
 //! nodes (screens::md); this file only lays them out and answers the pointer. The pure rules are in md.rs and select.rs.
-use super::{images::Slot, md::{self, Align, Block, Dim, Img, Inline, Link, ModelChip, SkillChip, Span, Tok, UserSeg}, select::{self, More, Pos, Selection, Text}};
+use super::{images::Slot, md::{self, Align, Block, Dim, Img, Inline, Link, RefChip, Span, Tok, UserSeg}, select::{self, More, Pos, Selection, Text}};
 use crate::{art, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
@@ -568,12 +568,13 @@ impl BlockLayout {
 #[derive(Clone)]
 pub enum FlowItem {
     Text { x: Pixels, text_y: Pixels, range: Range<usize>, shaped: ShapedLine },
-    Chip { rect: Bounds<Pixels>, range: Range<usize>, amp: ShapedLine, label: ShapedLine, kind: ShapedLine, amp_x: Pixels, label_x: Pixels, kind_x: Pixels, paint: ChipPaint },
+    Chip { rect: Bounds<Pixels>, range: Range<usize>, amp: ShapedLine, label: ShapedLine, amp_x: Pixels, label_x: Pixels, paint: ChipPaint },
 }
 
-/// How a chip's box is drawn, and what pointing at it says (a `$skill` pill: its name over its description).
+/// How a pill's box is drawn, what pointing at it says (its name over its description and what it is), and what a click on it opens (a bot, thread,
+/// project or room: its kind and id; a skill's SKILL.md is a link over the pill instead).
 #[derive(Clone)]
-pub struct ChipPaint { pub bg: Hsla, pub border: Hsla, pub dashed: bool, pub tip: Option<Rc<(String, String)>> }
+pub struct ChipPaint { pub bg: Hsla, pub border: Hsla, pub dashed: bool, pub tip: Option<Rc<(String, String)>>, pub open: Option<(String, String)> }
 
 #[derive(Clone)]
 pub struct FlowLine {
@@ -710,12 +711,9 @@ fn wrap_flow_lines(atoms: &[WrapAtom], wrap_w: Option<f32>) -> Vec<(Range<usize>
 #[derive(Clone)]
 enum RawPiece {
     Span { text: String, style: md::Style, range: Range<usize> },
-    Chip { label: String, range: Range<usize>, look: ChipLook },
+    /// A reference word's pill: its sigil, the rest of the word as written, whether it is a `$word` that names no skill, its tip and what it opens.
+    Chip { mark: String, label: String, range: Range<usize>, missing: bool, tip: Rc<(String, String)>, open: Option<(String, String)> },
 }
-
-/// What a chip stands for: a resolved `&provider/model` (`& label model`), or a `$skill` word (`$name` on the accent's tint; dim and dashed when it names no skill).
-#[derive(Clone)]
-enum ChipLook { Model, Skill { missing: bool, tip: Rc<(String, String)> } }
 
 #[derive(Clone)]
 struct HardLine {
@@ -726,7 +724,7 @@ struct HardLine {
 #[derive(Clone)]
 enum AtomKind {
     Text { text: String, style: md::Style, shaped: ShapedLine },
-    Chip { amp: ShapedLine, label: ShapedLine, kind: ShapedLine, width: Pixels, height: Pixels, pad_x: Pixels, gap: Pixels, paint: ChipPaint },
+    Chip { amp: ShapedLine, label: ShapedLine, width: Pixels, height: Pixels, pad_x: Pixels, gap: Pixels, paint: ChipPaint },
 }
 
 #[derive(Clone)]
@@ -742,7 +740,7 @@ struct MeasuredAtom {
 #[derive(Clone)]
 enum BuiltItem {
     Text { x: Pixels, range: Range<usize>, shaped: ShapedLine },
-    Chip { x: Pixels, w: Pixels, h: Pixels, pad_x: Pixels, gap: Pixels, range: Range<usize>, amp: ShapedLine, label: ShapedLine, kind: ShapedLine, paint: ChipPaint },
+    Chip { x: Pixels, w: Pixels, h: Pixels, pad_x: Pixels, gap: Pixels, range: Range<usize>, amp: ShapedLine, label: ShapedLine, paint: ChipPaint },
 }
 
 #[derive(Clone)]
@@ -821,14 +819,9 @@ fn split_hard_lines(segs: &[UserSeg]) -> Vec<HardLine> {
     let mut line_start = 0usize;
     for seg in segs {
         match seg {
-            UserSeg::Model(m) => {
-                let len = m.word.len();
-                cur.push(RawPiece::Chip { label: m.label.clone(), range: byte_at..byte_at + len, look: ChipLook::Model });
-                byte_at += len;
-            }
-            UserSeg::Skill(k) => {
-                let len = k.word.len();
-                cur.push(RawPiece::Chip { label: k.word[1..].to_string(), range: byte_at..byte_at + len, look: ChipLook::Skill { missing: k.missing(), tip: Rc::new(k.tip()) } });
+            UserSeg::Pill(k) => {
+                let len = k.word.len(); let cut = k.word.chars().next().map_or(0, char::len_utf8);
+                cur.push(RawPiece::Chip { mark: k.word[..cut].to_string(), label: k.word[cut..].to_string(), range: byte_at..byte_at + len, missing: k.missing(), tip: Rc::new(k.tip()), open: k.opens() });
                 byte_at += len;
             }
             UserSeg::Span(sp) => {
@@ -905,9 +898,8 @@ impl FlowText {
                     if !sp.text.is_empty() && (sp.style.code || sp.style.kbd || button) { shaded.push(at..at + sp.text.len()); }
                     at += sp.text.len();
                 }
-                UserSeg::Model(m) => { at += m.word.len(); }
                 // a skill's pill opens its SKILL.md, as a link to that file does (a word that names no skill opens nothing)
-                UserSeg::Skill(k) => { if !k.missing() && !k.path.is_empty() { links.push((at..at + k.word.len(), Link { href: k.path.clone(), file: true })); } at += k.word.len(); }
+                UserSeg::Pill(k) => { if k.kind == "skill" && !k.missing() && !k.path.is_empty() { links.push((at..at + k.word.len(), Link { href: k.path.clone(), file: true })); } at += k.word.len(); }
             }
         }
         let entry = r.entry;
@@ -924,14 +916,12 @@ impl FlowText {
         let font_size = style.font_size.to_pixels(window.rem_size());
         let lh = style.line_height.to_pixels(font_size.into(), window.rem_size());
         let base_font = style.font();
-        let chip_fs = crate::scale::tpx(12.);
-        let kind_fs = crate::scale::tpx(10.);
-        let pad_x = px(6. * sc);
-        let gap = px(5. * sc);
-        let chip_h = lh.max(crate::scale::tpx(19.));
-        let chip_line_h = lh + px(4. * sc);
-        let max_label_w = wrap_w.map_or(px(220. * sc), |w| px((w - 72. * sc).max(40. * sc)).min(px(220. * sc)));
-        let kind_word = crate::i18n::trs("model");
+        // a pill is its word in a box: the text's own size, the line's own height (a row with one is no taller)
+        let pad_x = px(4. * sc);
+        let gap = px(1. * sc);
+        let chip_h = lh - px(2. * sc);
+        let chip_line_h = lh;
+        let max_label_w = wrap_w.map_or(px(260. * sc), |w| px((w - 40. * sc).max(40. * sc)));
 
         let mut built_lines = Vec::new();
         let mut y = px(0.);
@@ -946,31 +936,25 @@ impl FlowText {
             let mut atoms: Vec<MeasuredAtom> = Vec::new();
             for p in &hl.pieces {
                 match p {
-                    RawPiece::Chip { label, range, look } => {
-                        let (mark, mark_c, label_c, kind_text, mark_gap, paint) = match look {
-                            ChipLook::Model => ("&", c("ok"), c("text"), kind_word.clone(), gap, ChipPaint { bg: c("panel").into(), border: c("line").into(), dashed: false, tip: None }),
-                            ChipLook::Skill { missing: true, tip } => ("$", c("faint"), c("dim"), String::new(), px(1. * sc), ChipPaint { bg: gpui::transparent_black(), border: c("faint").into(), dashed: true, tip: Some(tip.clone()) }),
-                            ChipLook::Skill { tip, .. } => { let a: Hsla = c("accent").into(); ("$", c("accent"), c("text"), String::new(), px(1. * sc), ChipPaint { bg: a.opacity(0.12), border: a.opacity(0.45), dashed: false, tip: Some(tip.clone()) }) }
-                        };
+                    RawPiece::Chip { mark, label, range, missing, tip, open } => {
+                        // every kind the same: the sigil in the accent and the word on the accent's tint; a `$word` that names no skill is dim and dashed
+                        let a: Hsla = c("accent").into();
+                        let (mark_c, label_c, paint) = if *missing { (c("faint"), c("dim"), ChipPaint { bg: gpui::transparent_black(), border: c("faint").into(), dashed: true, tip: Some(tip.clone()), open: None }) }
+                            else { (c("accent"), c("text"), ChipPaint { bg: a.opacity(0.12), border: a.opacity(0.45), dashed: false, tip: Some(tip.clone()), open: open.clone() }) };
                         let mut amp_font = base_font.clone();
                         amp_font.weight = FontWeight::BOLD;
-                        // a skill's pill is the word itself in a box: the text's own size, as the box draws it in the draft; a model's chip is a size smaller
-                        let chip_fs = if matches!(look, ChipLook::Skill { .. }) { font_size } else { chip_fs };
-                        let amp = window.text_system().shape_line(mark.into(), chip_fs, &[TextRun { len: 1, font: amp_font, color: mark_c.into(), background_color: None, underline: None, strikethrough: None }], None);
+                        let amp = window.text_system().shape_line(SharedString::from(mark.clone()), font_size, &[TextRun { len: mark.len(), font: amp_font, color: mark_c.into(), background_color: None, underline: None, strikethrough: None }], None);
                         let masked_label = crate::streamer::shown(label);
-                        let lbl = shape_truncated_label(&masked_label, max_label_w, &base_font, chip_fs, label_c, window);
-                        let kind = window.text_system().shape_line(SharedString::from(kind_text.clone()), kind_fs, &[TextRun { len: kind_text.len(), font: base_font.clone(), color: c("faint").into(), background_color: None, underline: None, strikethrough: None }], None);
-                        let is_skill = matches!(look, ChipLook::Skill { .. });
-                        let w = (if is_skill { px(4. * sc) } else { pad_x }) * 2. + amp.width + mark_gap + lbl.width + if kind_text.is_empty() { px(0.) } else { gap + kind.width };
+                        let lbl = shape_truncated_label(&masked_label, max_label_w, &base_font, font_size, label_c, window);
+                        let w = pad_x * 2. + amp.width + gap + lbl.width;
                         let glue_prev = atoms.last().is_some_and(|prev| !prev.is_space);
                         atoms.push(MeasuredAtom {
                             range: range.clone(),
                             width: f32::from(w),
                             is_space: false,
-                            // a skill's pill fits the line's own height (a row with one is no taller); a model's chip has a taller row
-                            is_chip: !is_skill,
+                            is_chip: false,
                             glue_prev,
-                            kind: AtomKind::Chip { amp, label: lbl, kind, width: w, height: if is_skill { lh - px(2. * sc) } else { chip_h }, pad_x: if is_skill { px(4. * sc) } else { pad_x }, gap: mark_gap, paint },
+                            kind: AtomKind::Chip { amp, label: lbl, width: w, height: chip_h, pad_x, gap, paint },
                         });
                     }
                     RawPiece::Span { text, style: sp_style, range } => {
@@ -1056,9 +1040,9 @@ impl FlowText {
                                 pending = Some((text.clone(), st.clone(), a.range.clone()));
                             }
                         }
-                        AtomKind::Chip { amp, label, kind, width, height, pad_x, gap, paint } => {
+                        AtomKind::Chip { amp, label, width, height, pad_x, gap, paint } => {
                             flush_pending(&mut pending, &mut x, &mut merged);
-                            merged.push(BuiltItem::Chip { x, w: *width, h: *height, pad_x: *pad_x, gap: *gap, range: a.range.clone(), amp: amp.clone(), label: label.clone(), kind: kind.clone(), paint: paint.clone() });
+                            merged.push(BuiltItem::Chip { x, w: *width, h: *height, pad_x: *pad_x, gap: *gap, range: a.range.clone(), amp: amp.clone(), label: label.clone(), paint: paint.clone() });
                             x += *width;
                         }
                     }
@@ -1118,13 +1102,12 @@ impl Element for FlowText {
             let top = bounds.top() + vl.top;
             let items = vl.items.into_iter().map(|it| match it {
                 BuiltItem::Text { x, range, shaped } => FlowItem::Text { x: bounds.left() + x, text_y: vl.text_y, range, shaped },
-                BuiltItem::Chip { x, w, h, pad_x, gap, range, amp, label, kind, paint } => {
+                BuiltItem::Chip { x, w, h, pad_x, gap, range, amp, label, paint } => {
                     let chip_y = top + (vl.height - h) / 2.;
                     let rect = Bounds::new(point(bounds.left() + x, chip_y), size(w, h));
                     let amp_x = rect.left() + pad_x;
                     let label_x = amp_x + amp.width + gap;
-                    let kind_x = rect.right() - pad_x - kind.width;
-                    FlowItem::Chip { rect, range, amp, label, kind, amp_x, label_x, kind_x, paint }
+                    FlowItem::Chip { rect, range, amp, label, amp_x, label_x, paint }
                 }
             }).collect();
             FlowLine { top, height: vl.height, text_y: vl.text_y, range: vl.range, has_chip: vl.has_chip, items }
@@ -1145,6 +1128,8 @@ impl Element for FlowText {
                 out.push((window.insert_hitbox(rect, HitboxBehavior::Normal), CursorStyle::PointingHand));
             }
         }
+        // a pill that opens what it names (a bot, a thread, a project, a room) is pressed like a link
+        for vl in &layout.lines { for it in &vl.items { if let FlowItem::Chip { rect, paint, .. } = it { if paint.open.is_some() { out.push((window.insert_hitbox(*rect, HitboxBehavior::Normal), CursorStyle::PointingHand)); } } } }
         self.layout = Some(layout);
         out
     }
@@ -1174,12 +1159,11 @@ impl Element for FlowText {
                     FlowItem::Text { x, text_y, shaped, .. } => {
                         let _ = shaped.paint(point(*x, vl.top + *text_y), layout.line_height, window, cx);
                     }
-                    FlowItem::Chip { rect, amp, label, kind, amp_x, label_x, kind_x, .. } => {
+                    FlowItem::Chip { rect, amp, label, amp_x, label_x, .. } => {
                         let h = rect.size.height;
                         let y = rect.top();
                         let _ = amp.paint(point(*amp_x, y), h, window, cx);
                         let _ = label.paint(point(*label_x, y), h, window, cx);
-                        let _ = kind.paint(point(*kind_x, y), h, window, cx);
                     }
                 }
             }
@@ -1209,9 +1193,9 @@ pub fn bubble_full_width(text: &str, attachments: &Value) -> bool {
     text.lines().any(|l| l.chars().count() > 60) || !split_attachments(attachments).0.is_empty()
 }
 
-/// [`bubble_full_width`] with a lower threshold when inline model chips add extra width beyond their raw `@`/`&` slug length.
-pub fn bubble_full_width_with_chips(text: &str, attachments: &Value, has_model_chips: bool) -> bool {
-    bubble_full_width(text, attachments) || (has_model_chips && text.lines().any(|l| l.chars().count() > 40))
+/// [`bubble_full_width`] with a lower threshold when the message has pills (each is a little wider than its word).
+pub fn bubble_full_width_with_chips(text: &str, attachments: &Value, has_chips: bool) -> bool {
+    bubble_full_width(text, attachments) || (has_chips && text.lines().any(|l| l.chars().count() > 40))
 }
 
 /// A user's message text.
@@ -1221,37 +1205,15 @@ pub fn user_text_scoped(reg: &Reg, light: bool, s: &str, refs: &[String], allow_
     text(reg, light, md::chips(md::linkify_scoped(s, allow_relative), refs), Kind::Body)
 }
 
-/// A user's message text with resolved `&provider/model` references embedded inline as chips, plus the set of model ref words embedded inline.
-pub fn user_text_with_models(reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip]) -> (AnyElement, std::collections::HashSet<String>) {
-    user_text_with_models_scoped(reg, light, s, other_refs, models, true)
-}
-
-pub fn user_text_with_models_scoped(reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip], allow_relative: bool) -> (AnyElement, std::collections::HashSet<String>) {
-    if models.is_empty() { return (user_text_scoped(reg, light, s, other_refs, allow_relative), Default::default()) }
-    let segs = md::user_segments_scoped(s, other_refs, models, allow_relative);
-    let inline_words: std::collections::HashSet<String> = segs.iter().filter_map(|seg| match seg {
-        UserSeg::Model(m) => Some(m.word.clone()),
-        _ => None,
-    }).collect();
-    if inline_words.is_empty() {
-        return (user_text_scoped(reg, light, s, other_refs, allow_relative), inline_words);
-    }
-    (FlowText::new(reg, s, segs, light).into_any_element(), inline_words)
-}
-
-/// Cached variant of [`user_text_with_models_scoped`], with the message's `$skill` words as pills too: avoids re-running `linkify`, `word_ranges` and `chips`
-/// on every scroll/tick frame. Answers the words drawn inline (model references and skill words): no card is drawn under the message for those.
-pub fn user_text_with_models_cached(cache: &mut ParseCache, id: &str, reg: &Reg, light: bool, s: &str, other_refs: &[String], models: &[ModelChip], skills: &[SkillChip], allow_relative: bool) -> (AnyElement, std::collections::HashSet<String>) {
-    let segs = cache.get_user_segments(id, s, other_refs, models, skills, allow_relative);
-    let mut inline_words = std::collections::HashSet::new();
-    for seg in segs.iter() {
-        match seg { UserSeg::Model(m) => { inline_words.insert(m.word.clone()); } UserSeg::Skill(k) => { inline_words.insert(k.word.clone()); } UserSeg::Span(_) => {} }
-    }
-    if inline_words.is_empty() {
+/// A user's message text with a pill in the place of each of its reference words (`pills`: the hub's refs), from the cache: `linkify` and the cut into
+/// words run only when the message or its refs change. Answers whether a pill was drawn.
+pub fn user_text_with_pills_cached(cache: &mut ParseCache, id: &str, reg: &Reg, light: bool, s: &str, pills: &[RefChip], allow_relative: bool) -> (AnyElement, bool) {
+    let segs = cache.get_user_segments(id, s, pills, allow_relative);
+    if !segs.iter().any(UserSeg::is_chip) {
         let spans: Vec<Span> = segs.iter().filter_map(|seg| match seg { UserSeg::Span(sp) => Some(sp.clone()), _ => None }).collect();
-        return (text(reg, light, spans, Kind::Body), inline_words);
+        return (text(reg, light, spans, Kind::Body), false);
     }
-    (FlowText::new(reg, s, (*segs).clone(), light).into_any_element(), inline_words)
+    (FlowText::new(reg, s, (*segs).clone(), light).into_any_element(), true)
 }
 
 /// An invisible overlay that records where its parent was painted, for the check harness's control rectangles.
@@ -1366,13 +1328,11 @@ fn fingerprint(text: &str, nodes: &[Value], extra: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); nodes.len().hash(&mut h); extra.hash(&mut h); h.finish()
 }
-fn user_fingerprint(text: &str, other_refs: &[String], models: &[ModelChip], skills: &[SkillChip], allow_relative: bool) -> u64 {
+fn user_fingerprint(text: &str, pills: &[RefChip], allow_relative: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
-    other_refs.hash(&mut h);
-    for m in models { m.word.hash(&mut h); m.label.hash(&mut h); }
-    for k in skills { k.word.hash(&mut h); k.name.hash(&mut h); k.state.hash(&mut h); k.desc.hash(&mut h); k.path.hash(&mut h); }
+    for k in pills { k.word.hash(&mut h); k.kind.hash(&mut h); k.id.hash(&mut h); k.name.hash(&mut h); k.state.hash(&mut h); k.desc.hash(&mut h); k.path.hash(&mut h); }
     allow_relative.hash(&mut h);
     h.finish()
 }
@@ -1401,15 +1361,15 @@ impl ParseCache {
         self.items.insert(id.to_string(), (f, now, b.clone()));
         b
     }
-    pub fn get_user_segments(&mut self, id: &str, text: &str, other_refs: &[String], models: &[ModelChip], skills: &[SkillChip], allow_relative: bool) -> Rc<Vec<UserSeg>> {
-        let f = user_fingerprint(text, other_refs, models, skills, allow_relative);
+    pub fn get_user_segments(&mut self, id: &str, text: &str, pills: &[RefChip], allow_relative: bool) -> Rc<Vec<UserSeg>> {
+        let f = user_fingerprint(text, pills, allow_relative);
         self.tick = self.tick.wrapping_add(1);
         let now = self.tick;
         if let Some((g, t, segs)) = self.user_items.get_mut(id) {
             if *g == f { *t = now; return segs.clone(); }
         }
         if self.user_items.len() >= PARSE_KEEP { evict_oldest_half(&mut self.user_items); }
-        let segs = Rc::new(md::user_segments_with(text, other_refs, models, skills, allow_relative));
+        let segs = Rc::new(md::user_segments(text, pills, allow_relative));
         self.user_items.insert(id.to_string(), (f, now, segs.clone()));
         segs
     }
@@ -1901,6 +1861,14 @@ impl Backplane {
         // a click without a drag on a link opens it
         let (collapsed, pos) = { let r = self.screens.reg.borrow(); (r.sel.collapsed(), self.scoped_pos(e.position, rows_only)) };
         let link = pos.filter(|_| collapsed).and_then(|p| self.screens.reg.borrow().link_under(p, e.position).cloned());
+        // a pill that opens what it names: its bot, thread, project or room, as the card under the message did
+        let opens = pos.filter(|_| collapsed && link.is_none()).and_then(|p| self.screens.reg.borrow().chip_at(p, e.position).and_then(|(_, _, paint)| paint.open.clone()));
+        if let Some((kind, id)) = opens {
+            { let mut r = self.screens.reg.borrow_mut(); r.hover.clear(); r.tip = None; }
+            self.open_ref(&kind, id, window, cx);
+            cx.notify();
+            return;
+        }
         if let Some(l) = link {
             { let mut r = self.screens.reg.borrow_mut(); r.hover.clear(); r.tip = None; }
             // the row the link was pressed in: its `files` decide (the same path may be a link in another row too)
@@ -1975,6 +1943,15 @@ impl Backplane {
             Claim::ComposerDrops => self.input.update(cx, |c, cx| c.drop_selection(cx)),
             Claim::Root => window.focus(&self.screens.root_focus),
             Claim::Stay => {}
+        }
+    }
+    /// What a reference's pill opens: a bot's conversation, a room, a project's page, or a thread (`id` is the hub-qualified id of the hub's `refs`).
+    pub(crate) fn open_ref(&mut self, kind: &str, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            "bot" => self.go("bot", id, cx),
+            "room" => self.go("room", id, cx),
+            "project" => { self.open_project(id.rsplit('|').next().unwrap_or(&id).to_string(), cx); }
+            _ => { self.select(id, window, cx); }
         }
     }
     /// Open a link of the timeline or a document: a file in the viewer, a web address in the browser, a document's `#anchor` scrolled to.
@@ -2581,12 +2558,12 @@ mod tests {
         assert!(Rc::ptr_eq(&hot_before, &hot_after), "recently accessed entry survived LRU eviction");
 
         // User-message segments cache hit and invalidation
-        let models = vec![ModelChip { word: "&claude/opus".into(), label: "Opus".into() }];
-        let refs = vec!["@bot".to_string()];
-        let u1 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, &[], true);
-        let u2 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &refs, &models, &[], true);
+        let pills = vec![RefChip { word: "&claude/opus".into(), kind: "model".into(), name: "Opus".into(), ..Default::default() }, RefChip { word: "@bot".into(), kind: "bot".into(), id: "h|b1".into(), name: "Bot".into(), ..Default::default() }];
+        let u1 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &pills, true);
+        let u2 = cache.get_user_segments("u1", "hi @bot &claude/opus https://example.com", &pills, true);
         assert!(Rc::ptr_eq(&u1, &u2), "user segments reused on identical inputs");
-        let u3 = cache.get_user_segments("u1", "changed text", &refs, &models, &[], true);
+        assert_eq!(u1.iter().filter(|s| s.is_chip()).count(), 2);
+        let u3 = cache.get_user_segments("u1", "changed text", &pills, true);
         assert!(!Rc::ptr_eq(&u1, &u3), "user segments invalidated on text change");
     }
 
@@ -2658,8 +2635,7 @@ mod tests {
             {"tag":"p","kids":[{"text":"Check "},{"tag":"code","kids":[{"text":"native/gpui/src/ui.rs"}]},{"text":" and https://example.com/docs"}]},
             {"tag":"pre","kids":[{"text":"fn fast(x: usize) -> usize { // comment\n  let s = \"ok\";\n  x * 2 + 42\n}\n"}]}
         ]"#).unwrap();
-        let models = vec![ModelChip { word: "&claude/opus".into(), label: "Opus".into() }];
-        let refs = vec!["@bot".to_string()];
+        let pills = vec![RefChip { word: "&claude/opus".into(), kind: "model".into(), name: "Opus".into(), ..Default::default() }, RefChip { word: "@bot".into(), kind: "bot".into(), id: "h|b1".into(), name: "Bot".into(), ..Default::default() }];
 
         let mut old_map: std::collections::HashMap<String, (u64, Rc<Vec<Block>>)> = Default::default();
         let t_old_cache = Instant::now();
@@ -2673,7 +2649,7 @@ mod tests {
                 }
             }
             for _i in 0..400 {
-                let _ = md::user_segments_scoped("Please check /home/user/src/main.rs with @bot and &claude/opus", &refs, &models, true);
+                let _ = md::user_segments("Please check /home/user/src/main.rs with @bot and &claude/opus", &pills, true);
             }
         }
         let cache_before_ms = t_old_cache.elapsed().as_secs_f64() * 1000.0;
@@ -2685,7 +2661,7 @@ mod tests {
                 let _ = cache.get(&format!("a{i}"), "body", &nodes);
             }
             for i in 0..400 {
-                let _ = cache.get_user_segments(&format!("u{i}"), "Please check /home/user/src/main.rs with @bot and &claude/opus", &refs, &models, &[], true);
+                let _ = cache.get_user_segments(&format!("u{i}"), "Please check /home/user/src/main.rs with @bot and &claude/opus", &pills, true);
             }
         }
         let cache_after_ms = t_new_cache.elapsed().as_secs_f64() * 1000.0;

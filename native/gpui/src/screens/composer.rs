@@ -60,23 +60,22 @@ pub enum ComposerEvent {
     Recall(i32),
 }
 
-/// Reference words drawn as chips in the draft (the colours are the accent over its own tint), and its `$skill` pills: each one's place in the text and
-/// the colours of its `$` and its name (the pill's box is painted behind the text, `pill_quads`).
+/// The draft's pills (its reference words: `@bot`, `>thread`, `$skill`...): each one's place in the text and the colours of its sigil and of the rest of
+/// the word (the pill's box is painted behind the text, in prepaint).
 #[derive(Clone, Default)]
-pub struct Chips { pub words: Vec<String>, pub fg: gpui::Hsla, pub bg: gpui::Hsla, pub pills: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> }
-/// The runs of one logical line that starts at `start` of the text: a pill's `$` and name in their colours, a reference word as a chip, the rest as `base`.
-/// Colours only: the layout measures the same line with no chips and must find the same widths.
+pub struct Chips { pub pills: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> }
+/// The runs of one logical line that starts at `start` of the text: a pill's sigil and the rest of its word in their colours, everything else as `base`.
+/// Colours only: the layout measures the same line with no pills and must find the same widths.
 fn chip_runs(line: &str, start: usize, base: &TextRun, chips: &Chips) -> Vec<TextRun> {
-    let mut spans: Vec<(usize, usize, gpui::Hsla, Option<gpui::Hsla>)> = vec![];
+    let mut spans: Vec<(usize, usize, gpui::Hsla)> = vec![];
     for (r, mark, name) in &chips.pills {
-        if r.start >= start && r.end <= start + line.len() && r.len() > 1 { let a = r.start - start; spans.push((a, a + 1, *mark, None)); spans.push((a + 1, r.end - start, *name, None)); }
+        if r.start >= start && r.end <= start + line.len() && r.len() > 1 { let a = r.start - start; let cut = line[a..].chars().next().map_or(1, char::len_utf8); spans.push((a, a + cut, *mark)); spans.push((a + cut, r.end - start, *name)); }
     }
-    for (i, e) in super::md::word_ranges(line, &chips.words) { if !spans.iter().any(|s| i < s.1 && s.0 < e) { spans.push((i, e, chips.fg, Some(chips.bg))); } }
     spans.sort_by_key(|s| s.0);
     let (mut runs, mut at) = (vec![], 0);
-    for (i, e, color, bg) in spans {
+    for (i, e, color) in spans {
         if i > at { runs.push(TextRun { len: i - at, ..base.clone() }); }
-        runs.push(TextRun { len: e - i, color, background_color: bg, ..base.clone() }); at = e;
+        runs.push(TextRun { len: e - i, color, ..base.clone() }); at = e;
     }
     if at < line.len() { runs.push(TextRun { len: line.len() - at, ..base.clone() }); }
     if runs.is_empty() { runs.push(TextRun { len: line.len(), ..base.clone() }); }
@@ -102,7 +101,7 @@ fn shape_rows(window: &mut Window, text: &str, base: &TextRun, marked: Option<&R
     for l in text.split('\n') {
         let line = if l.is_empty() { None } else {
             let m = marked.and_then(|m| { let (a, b) = (m.start.max(start), m.end.min(start + l.len())); (a < b).then(|| a - start..b - start) });
-            let runs = if m.is_none() && !(chips.words.is_empty() && chips.pills.is_empty()) { chip_runs(l, start, base, chips) } else { runs_for(l.len(), base, m.as_ref()) };
+            let runs = if m.is_none() && !chips.pills.is_empty() { chip_runs(l, start, base, chips) } else { runs_for(l.len(), base, m.as_ref()) };
             window.text_system().shape_text(SharedString::from(l.to_string()), font_size, &runs, width, None).ok().and_then(|v| v.into_iter().next())
         };
         let row = Row { start, len: l.len(), top, line };
@@ -117,9 +116,7 @@ pub struct Composer {
     pub content: SharedString,
     /// Set by the window each frame: the suggestion popup is showing, so Up/Down/Tab drive it.
     pub popup_open: bool,
-    /// Words the hub knows as references (`&claude/opus`...): painted as chips.
-    pub chips: Vec<String>,
-    /// The draft's `$skill` words the hub has a word about and the word being typed (screens/pills.rs): each but that one is drawn as a pill and is one thing to the caret.
+    /// The draft's reference words the hub has a word about (`@bot`, `>thread`, `$skill`...) and the word being typed (screens/pills.rs): each but that one is drawn as a pill and is one thing to the caret.
     pills: super::pills::Draft,
     placeholder: SharedString,
     rows: Vec<Row>,
@@ -159,11 +156,11 @@ impl Composer {
     /* i18n-ok: key contexts */ pub fn new(cx: &mut Context<Self>) -> Self { Self::with_context(cx, "Composer") }
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
-        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, chips: vec![], pills: Default::default(), placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
+        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
             rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None }
     }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.pills.live = None; self.sync(cx); }
-    /// The draft's `$skill` words as the hub knows them (word, names no skill): the box draws each as a pill. True when that changed what is drawn.
+    /// The draft's reference words as the hub knows them (word, a `$word` that names no skill): the box draws each as a pill. True when that changed what is drawn.
     pub fn set_skills(&mut self, known: Vec<(String, bool)>, cx: &mut Context<Self>) -> bool { if self.pills.known == known { return false } self.pills.known = known; cx.notify(); true }
     /// The pills of the draft as drawn now: each one's place and whether it names no skill.
     pub fn pill_marks(&self) -> Vec<(Range<usize>, bool)> { if self.masked { vec![] } else { self.pills.marks(self.ed.text()) } }
@@ -477,10 +474,9 @@ impl gpui::Element for Element_ {
         let base = TextRun { len: text.len(), font: style.font(), color, background_color: None, underline: None, strikethrough: None };
         let marked = if empty { None } else { input.ed.marked.clone() };
         let marks = if empty || marked.is_some() { vec![] } else { input.pill_marks() };
-        let chips = if empty || input.masked { Chips::default() } else { let a = theme::color(light, "accent"); let mut bg: gpui::Hsla = a.into(); bg.a = 0.18;
-            // a pill: `$` in the accent and the name as the text around it; one that names no skill is dim
-            let pills = marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect();
-            Chips { words: input.chips.clone(), fg: a.into(), bg, pills } };
+        // a pill: its sigil in the accent and the rest of the word as the text around it; a `$word` that names no skill is dim
+        let chips = if empty || input.masked { Chips::default() } else { let a = theme::color(light, "accent");
+            Chips { pills: marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect() } };
         let rows = shape_rows(window, &text, &base, marked.as_ref(), font_size, wrap_width_for(input.max_lines, Some(bounds.size.width)), lh, &chips);
         let total = rows.last().map_or(lh, |r| r.top + r.height(lh));
         // keep the caret in view, but only when the text, the caret or the box changed since the last frame: otherwise a wheel scroll would be pulled back
