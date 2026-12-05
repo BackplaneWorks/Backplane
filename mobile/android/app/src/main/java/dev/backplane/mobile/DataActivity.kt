@@ -9,6 +9,8 @@ import androidx.activity.enableEdgeToEdge
 class DataActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Skip Android 12+ 250ms splash exit reveal animation so cached frame 0 is immediately visible and touchable.
+        if (android.os.Build.VERSION.SDK_INT >= 31) splashScreen.setOnExitAnimationListener { it.remove() }
         enableEdgeToEdge()
         AppSettings.init(this)
         // the system's language (a change of it makes the activity anew): Automatic follows it (Tr.kt)
