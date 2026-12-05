@@ -131,7 +131,7 @@ if [ "$MODE" = builds ]; then
   exec "$M" hs-mac-mini "python3 ~/bp-gpui-ios/asc_builds.py $*"
 fi
 
-RSYNC_RSH="$M" rsync -a --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ hs-mac-mini:bp-gpui-ios/ios/
+RSYNC_RSH="$M" rsync -rlpgoD --checksum --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ hs-mac-mini:bp-gpui-ios/ios/
 
 "$M" hs-mac-mini "lockf -k /tmp/bp-mac-heavy.lockf sh -s -- $MODE $VER" <<'REMOTE'
 set -u
@@ -148,11 +148,13 @@ log=$(mktemp build/ios-archive.XXXXXX)
 trap 'rm -f "$log"' EXIT
 case "$MODE" in
 check)
+  s=$(date +%s)
   xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
-    -derivedDataPath build/ddc CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="$VER" SWIFT_ACTIVE_COMPILATION_CONDITIONS="GPUI_NATIVE DATA_APP" build </dev/null >"$log" 2>&1
+    -derivedDataPath build/ddc CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
+    MARKETING_VERSION="$VER" SWIFT_ACTIVE_COMPILATION_CONDITIONS="GPUI_NATIVE DATA_APP" build </dev/null >"$log" 2>&1
   rc=$?
   tail -40 "$log"
-  [ "$rc" -eq 0 ] && echo "check done (version $VER)"
+  [ "$rc" -eq 0 ] && echo "check done (version $VER, $(( $(date +%s) - s ))s)"
   exit "$rc"
   ;;
 upload)

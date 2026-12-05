@@ -73,5 +73,11 @@ JSON
   mv "$OUT" "$PREPARED"
 fi
 
+DEST_KEY=$(printf '%s' "$DEST" | (shasum -a 256 2>/dev/null || sha256sum) | awk '{print $1}')
+STAGED_STAMP="$CACHE/staged-${DEST_KEY}.ready"
+if [ -f "$DEST/manifest.json" ] && [ "$(cat "$STAGED_STAMP" 2>/dev/null || true)" = "$SHA256" ]; then
+  exit 0
+fi
 rsync -a --delete --exclude .ready "$PREPARED/" "$DEST/"
+printf '%s\n' "$SHA256" > "$STAGED_STAMP"
 du -sh "$DEST"

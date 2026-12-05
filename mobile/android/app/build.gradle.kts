@@ -22,10 +22,12 @@ val releaseConfigured = !releaseVersion.isNullOrBlank() && releaseCode != null &
     !releaseStorePath.isNullOrBlank() && !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() && !releaseKeyPassword.isNullOrBlank()
 
+val projectPath = project.path
+val releaseStoreFile = releaseStorePath?.let { file(it) }
 gradle.taskGraph.whenReady {
-    if (allTasks.any { it.project.path == project.path && it.name.contains("Release") }) {
+    if (allTasks.any { it.project.path == projectPath && it.name.contains("Release") }) {
         require(releaseConfigured) { "Release requires explicit version, counter and configured signing inputs" }
-        require(file(releaseStorePath!!).isFile) { "Configured release keystore file is unavailable" }
+        require(releaseStoreFile?.isFile == true) { "Configured release keystore file is unavailable" }
     }
 }
 
@@ -85,10 +87,22 @@ android {
 // bare English reaches the screen (scripts/check-android-i18n.py), so a stale catalog or a hard-coded label fails here, in CI and on a desktop alike.
 val i18nCheck = tasks.register<Exec>("i18nCheck") {
     val root = rootProject.projectDir.parentFile.parentFile
-    inputs.files(fileTree(root.resolve("i18n")), fileTree(projectDir.resolve("src/main/java")), root.resolve("mobile/android/i18n-allow.txt"))
-    outputs.upToDateWhen { false }
+    val stamp = layout.buildDirectory.file("intermediates/i18nCheck.stamp")
+    inputs.files(
+        fileTree(root.resolve("i18n")),
+        fileTree(projectDir.resolve("src/main/java")),
+        root.resolve("mobile/android/i18n-allow.txt"),
+        root.resolve("scripts/i18n-check.py"),
+        root.resolve("scripts/i18n-android.py"),
+        root.resolve("scripts/check-android-i18n.py"),
+    )
+    outputs.file(stamp)
     workingDir = root
-    commandLine("sh", "-c", "python3 scripts/i18n-check.py && python3 scripts/i18n-android.py --check && python3 scripts/check-android-i18n.py")
+    val stampPath = stamp.get().asFile.absolutePath
+    commandLine(
+        "sh", "-c",
+        "python3 scripts/i18n-check.py && python3 scripts/i18n-android.py --check && python3 scripts/check-android-i18n.py && mkdir -p \"\$(dirname '$stampPath')\" && touch '$stampPath'"
+    )
 }
 tasks.named("preBuild") { dependsOn(i18nCheck) }
 
