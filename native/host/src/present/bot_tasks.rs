@@ -1203,14 +1203,36 @@ pub async fn apply_approval(
     } else {
         "accept"
     };
-    let ev = json!({
-        "$": "AskAnswered",
-        "id": ask.id,
-        "thread": ask.thread,
-        "answer": answer,
-        "at": now_ms / 1000,
-    });
-    hub.commit(&ev).await.map_err(|e| e.to_string())?;
+    // Wake the live permission_prompt waiter via `ask.answer` when Agents is registered;
+    // fall back to committing `AskAnswered` directly for standalone unit-test hubs.
+    let mut c = crate::hub::Conn {
+        local_view_socket: false,
+        sent: vec![],
+        client: 0,
+        gen: String::new(),
+        view_id: String::new(),
+        target: Value::Null,
+        cbor: false,
+        lastrev: 0,
+    };
+    let answered_live = hub
+        .request_here(
+            &mut c,
+            &json!({"id": 0, "m": "ask.answer", "p": {"id": ask.id, "answer": answer}}),
+        )
+        .await
+        .into_iter()
+        .any(|v| v["t"] == "reply" && v["ok"] == true);
+    if !answered_live {
+        let ev = json!({
+            "$": "AskAnswered",
+            "id": ask.id,
+            "thread": ask.thread,
+            "answer": answer,
+            "at": now_ms / 1000,
+        });
+        hub.commit(&ev).await.map_err(|e| e.to_string())?;
+    }
 
     let card = approval_card_of(&ApprovalCardFacts {
         approval_id: ask.id,

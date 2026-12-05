@@ -11,12 +11,20 @@ import { splitUserRefs, type MessageRef } from "./user-refs";
 import { makeRefPill, type SkillPillOptions } from "./skill-pill-view";
 import { DeleteAsk, entryDeletable } from "./message-delete";
 import {
-  formatKeyedLine,
   renderTaskList,
   type PreDispatchView,
   type TaskRowView,
 } from "./bot-tasks";
-import type { ApprovalDecideParams } from "./approval-cards";
+import {
+  changeLinkLabel,
+  longerButtonLabel,
+  longerPresetLabel,
+  longerProjectLabel,
+  resolvedGrantNotice,
+  sessionButtonLabel,
+  toolNameFromHead,
+  type ApprovalDecideParams,
+} from "./approval-cards";
 import "./bot-tasks.css";
 
 export interface EntryTool { name: string; summary?: string; state?: string; }
@@ -128,6 +136,8 @@ export interface ChatCallbacks {
   onDeleteEntry?: (entry: EntryItem) => void;
   /** Time-boxed / project-scoped approval decision (`approval.cards.act`). */
   onDecideApproval?: (params: ApprovalDecideParams) => void | Promise<void>;
+  /** Open Settings › Permissions from a resolved approval grant banner (`Change`). */
+  onOpenPermissions?: () => void;
   /** Remote bot task row button press (`bot.tasks.act`). */
   onBotTaskAction?: (row: TaskRowView, actionId: string) => void | Promise<void>;
   canDeleteEntries?: () => boolean;
@@ -1423,8 +1433,120 @@ export class ChatView {
         const showOther = !hasOptions || ask.allowOther === true;
         const selected = new Set<string>();
         let otherInput: HTMLInputElement | null = null;
+        let longerMenu: HTMLElement | null = null;
 
-        if (hasOptions && ask.options) {
+        if (ask.kind === "approval" && hasOptions && ask.options) {
+          const tool = toolNameFromHead(ask.head || ask.question || "");
+          const projectName = this.thread?.project || "";
+          const nonDeny = ask.options.filter((o) => o.id !== "decline");
+          const denyOpts = ask.options.filter((o) => o.id === "decline");
+          for (const opt of nonDeny) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "bp-ask-opt-btn";
+            const lbl = document.createElement("span");
+            lbl.className = "bp-ask-opt-label";
+            lbl.textContent = opt.id === "session" ? sessionButtonLabel(tool) : opt.label;
+            btn.appendChild(lbl);
+            btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
+            opts.appendChild(btn);
+          }
+          if (this.cb.onDecideApproval) {
+            const longerBtn = document.createElement("button");
+            longerBtn.type = "button";
+            longerBtn.className = "bp-ask-opt-btn";
+            longerBtn.setAttribute("aria-expanded", "false");
+            longerBtn.textContent = longerButtonLabel(false);
+
+            const menu = document.createElement("div");
+            menu.className = "bp-ask-longer-menu";
+            menu.style.display = "none";
+            menu.style.flexDirection = "column";
+            menu.style.border = "1px solid var(--line, #2a2f3a)";
+            menu.style.background = "var(--view, #0d1016)";
+            menu.style.marginTop = "6px";
+
+            const applyChoice = (
+              params: ApprovalDecideParams,
+              noticeText: string,
+            ) => {
+              void this.cb.onDecideApproval?.(params);
+              card.replaceChildren();
+              const resolvedRow = document.createElement("div");
+              resolvedRow.style.display = "flex";
+              resolvedRow.style.alignItems = "center";
+              resolvedRow.style.justifyContent = "space-between";
+              resolvedRow.style.gap = "12px";
+              const msg = document.createElement("span");
+              msg.className = "bp-approval-outcome";
+              msg.textContent = noticeText;
+              resolvedRow.appendChild(msg);
+              const changeBtn = document.createElement("button");
+              changeBtn.type = "button";
+              changeBtn.className = "bp-task-btn";
+              changeBtn.textContent = changeLinkLabel();
+              changeBtn.addEventListener("click", () => this.cb.onOpenPermissions?.());
+              resolvedRow.appendChild(changeBtn);
+              card.appendChild(resolvedRow);
+            };
+
+            const nowMs = Date.now();
+            for (const hours of [24, 168, 720]) {
+              const untilMs = nowMs + hours * 3_600_000;
+              const item = document.createElement("button");
+              item.type = "button";
+              item.className = "bp-ask-opt-btn";
+              item.style.width = "100%";
+              item.style.textAlign = "left";
+              item.style.border = "0";
+              item.style.borderBottom = "1px solid var(--line, #2a2f3a)";
+              item.textContent = longerPresetLabel(tool, hours, untilMs);
+              item.addEventListener("click", () =>
+                applyChoice(
+                  { id: ask.id, scope: "until_time", until_ms: untilMs, deny: false },
+                  resolvedGrantNotice(tool, "until_time", hours, untilMs),
+                ),
+              );
+              menu.appendChild(item);
+            }
+            if (projectName) {
+              const projItem = document.createElement("button");
+              projItem.type = "button";
+              projItem.className = "bp-ask-opt-btn";
+              projItem.style.width = "100%";
+              projItem.style.textAlign = "left";
+              projItem.style.border = "0";
+              projItem.textContent = longerProjectLabel(tool, projectName);
+              projItem.addEventListener("click", () =>
+                applyChoice(
+                  { id: ask.id, scope: "this_project", deny: false },
+                  resolvedGrantNotice(tool, "this_project", undefined, undefined, projectName),
+                ),
+              );
+              menu.appendChild(projItem);
+            }
+
+            longerBtn.addEventListener("click", () => {
+              const open = menu.style.display === "none";
+              menu.style.display = open ? "flex" : "none";
+              longerBtn.setAttribute("aria-expanded", open ? "true" : "false");
+              longerBtn.textContent = longerButtonLabel(open);
+            });
+            opts.appendChild(longerBtn);
+            longerMenu = menu;
+          }
+          for (const opt of denyOpts) {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "bp-ask-opt-btn";
+            const lbl = document.createElement("span");
+            lbl.className = "bp-ask-opt-label";
+            lbl.textContent = opt.label;
+            btn.appendChild(lbl);
+            btn.addEventListener("click", () => this.cb.onAnswerAsk(ask.id, opt.id));
+            opts.appendChild(btn);
+          }
+        } else if (hasOptions && ask.options) {
           for (const opt of ask.options) {
             const btn = document.createElement("button");
             btn.type = "button";
@@ -1460,29 +1582,8 @@ export class ChatView {
             opts.appendChild(btn);
           }
         }
-        // Extend the existing Allow / Allow for session / Deny card with bounded time-box choices.
-        if (ask.kind === "approval" && this.cb.onDecideApproval) {
-          const untilMs = Date.now() + 7 * 86_400_000;
-          const untilLbl = formatKeyedLine("approval.action.allow.until", [
-            { k: "until", v: untilMs, as: "datetime" },
-          ]);
-          if (untilLbl) {
-            const untilBtn = document.createElement("button");
-            untilBtn.type = "button";
-            untilBtn.className = "bp-ask-opt-btn";
-            untilBtn.textContent = untilLbl;
-            untilBtn.addEventListener("click", () =>
-              void this.cb.onDecideApproval?.({
-                id: ask.id,
-                scope: "until_time",
-                until_ms: untilMs,
-                deny: false,
-              }),
-            );
-            opts.appendChild(untilBtn);
-          }
-        }
         if (opts.childNodes.length > 0) card.appendChild(opts);
+        if (longerMenu) card.appendChild(longerMenu);
 
         const submitMulti = () => {
           const parts: string[] = [];
