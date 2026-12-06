@@ -569,6 +569,20 @@ pub fn connected(home: &Path, link: &str) -> bool {
         .contains_key(&(home.to_path_buf(), link.to_string()))
 }
 
+/// Test-only: gracefully close an active `/far/ws` session via `shutdown_tx` so `run_session` runs its real disconnect cleanup.
+#[cfg(test)]
+pub fn disconnect(home: &Path, link: &str) {
+    if let Some(h) = reg()
+        .lock()
+        .unwrap()
+        .peers
+        .get(&(home.to_path_buf(), link.to_string()))
+        .cloned()
+    {
+        let _ = h.shutdown_tx.send(true);
+    }
+}
+
 /// Test-only: remove a peer's WS handle immediately after aborting its task so callers observe disconnect without waiting REQ_TIMEOUT.
 #[cfg(test)]
 pub fn disconnect_for_test(home: &Path, link: &str) {
@@ -1043,6 +1057,11 @@ where
                     Frame::Json(v) => match v["k"].as_str().unwrap_or("") {
                         "hello" => {
                             super::peerver::record_json(&hub.cfg.home, &link, &v);
+                            super::farblob_cache::invalidate_link(&hub.cfg.home, &link);
+                            super::farfiles::invalidate_link(&link);
+                            super::farwatch::on_peer_connected(&hub.cfg.home, &link);
+                            super::farview::on_peer_connected(&hub, &link);
+                            hub.far_peer_connected(&link);
                             if super::farprefetch::supports_delta(&hub.cfg.home, &link) {
                                 let _ = super::farprefetch::request_sync_now(&hub.cfg.home, &sync.store, &link);
                             }
@@ -1090,6 +1109,7 @@ where
                             let th = v["thread"].as_str().unwrap_or("");
                             if !th.is_empty() && sync.own(&link) {
                                 super::farblob_cache::invalidate_thread(&hub.cfg.home, &link, th);
+                                super::farfiles::invalidate_thread(&link, th);
                                 let _ = hub.live_end(&far::id(&link, th)).await;
                             }
                         }
@@ -1122,17 +1142,31 @@ where
                     },
                     Frame::VRaw(sub, bytes) => {
                         if sync.own(&link) {
-                            hub.push_raw(sub, bytes);
+                            if hub.is_attached(sub) && hub.far_watching(sub, &link) {
+                                hub.push_raw(sub, bytes);
+                            } else {
+                                let (h2, l2) = (hub.clone(), link.clone());
+                                tokio::spawn(async move {
+                                    let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                });
+                            }
                         }
                     }
                     Frame::VJson(sub, mut j) => {
                         if sync.own(&link) {
-                            if j["t"] == "term" {
-                                if let Some(t) = j["thread"].as_str().filter(|t| !far::is(t)).map(|t| far::id(&link, t)) {
-                                    j["thread"] = Value::String(t);
+                            if hub.is_attached(sub) && hub.far_watching(sub, &link) {
+                                if j["t"] == "term" {
+                                    if let Some(t) = j["thread"].as_str().filter(|t| !far::is(t)).map(|t| far::id(&link, t)) {
+                                        j["thread"] = Value::String(t);
+                                    }
                                 }
+                                hub.push(sub, j);
+                            } else {
+                                let (h2, l2) = (hub.clone(), link.clone());
+                                tokio::spawn(async move {
+                                    let _ = h2.far_raw(&l2, "viewer.drop", &json!({"sub": sub})).await;
+                                });
                             }
-                            hub.push(sub, j);
                         }
                     }
                     Frame::Blob {
@@ -1238,15 +1272,21 @@ where
 
     writer.abort();
     // Only remove our own handle (a newer reconnect may have already replaced it).
-    {
+    let removed_active = {
         let mut r = reg().lock().unwrap();
         if r.peers.get(&key).is_some_and(|p| Arc::ptr_eq(p, &handle)) {
             r.peers.remove(&key);
+            true
+        } else {
+            false
         }
-    }
+    };
     // Fail any in-flight callers immediately so they can retry/fallback cleanly.
     pending.lock().unwrap().clear();
     pending_blob.lock().unwrap().clear();
+    if removed_active {
+        hub.far_peer_disconnected(&link);
+    }
     let _ = RECONNECT_MAX;
 }
 
