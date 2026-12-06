@@ -725,20 +725,6 @@ final class PlotCanvas: MTKView {
             g.delegate = self
             addGestureRecognizer(g)
         }
-        #if DEBUG
-        let center = CFNotificationCenterGetDarwinNotifyCenter()
-        let observer = Unmanaged.passUnretained(self).toOpaque()
-        CFNotificationCenterAddObserver(center, observer, { _, obs, _, _, _ in
-            guard let obs else { return }
-            let canvas = Unmanaged<PlotCanvas>.fromOpaque(obs).takeUnretainedValue()
-            DispatchQueue.main.async { canvas.debugRunTwoFingerPan() }
-        }, "dev.backplane.debug.pan2" as CFString, nil, .deliverImmediately)
-        CFNotificationCenterAddObserver(center, observer, { _, obs, _, _, _ in
-            guard let obs else { return }
-            let canvas = Unmanaged<PlotCanvas>.fromOpaque(obs).takeUnretainedValue()
-            DispatchQueue.main.async { canvas.debugRunLiftOff2To1() }
-        }, "dev.backplane.debug.liftoff2to1" as CFString, nil, .deliverImmediately)
-        #endif
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -759,12 +745,8 @@ final class PlotCanvas: MTKView {
     override var canBecomeFirstResponder: Bool { true }
     override var keyCommands: [UIKeyCommand]? {
         let arrows = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
-        var cmds = arrows.flatMap { input in [UIKeyCommand(input: input, modifierFlags: [], action: #selector(keyPressed(_:))), UIKeyCommand(input: input, modifierFlags: .shift, action: #selector(keyPressed(_:)))] }
+        return arrows.flatMap { input in [UIKeyCommand(input: input, modifierFlags: [], action: #selector(keyPressed(_:))), UIKeyCommand(input: input, modifierFlags: .shift, action: #selector(keyPressed(_:)))] }
             + ["+", "-", "=", "f"].map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(keyPressed(_:))) }
-        #if DEBUG
-        cmds += ["p", "l"].map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(keyPressed(_:))) }
-        #endif
-        return cmds
     }
     @objc private func keyPressed(_ key: UIKeyCommand) {
         let delta: SIMD2<Float>
@@ -776,10 +758,6 @@ final class PlotCanvas: MTKView {
         case "+", "=": zoom(by: 1.15, at: CGPoint(x: bounds.midX, y: bounds.midY)); setNeedsDisplay(); return
         case "-": zoom(by: 1 / 1.15, at: CGPoint(x: bounds.midX, y: bounds.midY)); setNeedsDisplay(); return
         case "f": fitCurrent(animated: true); return
-        #if DEBUG
-        case "p": debugRunTwoFingerPan(); return
-        case "l": debugRunLiftOff2To1(); return
-        #endif
         default: return
         }
         if three {
@@ -1067,6 +1045,9 @@ final class PlotCanvas: MTKView {
             guard let s = gestureEngine.pinch(scale: rawScale, touches: g.numberOfTouches) else { return }
             zoom(by: s, at: g.location(in: self))
             cameraController?.onUserOrbit?()
+            #if DEBUG
+            NSLog("[BP3DCAM] pinch touches=%ld scale=%.3f dist=%.0f pan=%.0f,%.0f", g.numberOfTouches, s, renderer.orbit.dist, renderer.orbit.pan.x, renderer.orbit.pan.y)
+            #endif
             setNeedsDisplay()
             return
         }
@@ -1106,8 +1087,17 @@ final class PlotCanvas: MTKView {
             let dt = Float(max(now - lastPanTime, 1.0 / 240.0))
             lastPanTime = now
             let m = SIMD2(Float(t.x), Float(t.y))
+            let prevTouches = gestureEngine.activeTouches
+            let beforeF = renderer.orbit.f
             switch gestureEngine.pan(delta: m, touches: g.numberOfTouches, dt: dt, now: now) {
             case .none:
+                #if DEBUG
+                if prevTouches >= 2 && g.numberOfTouches == 1 {
+                    let cosA = min(max(simd_dot(beforeF, renderer.orbit.f), -1), 1)
+                    lastLiftJumpDeg = acos(cosA) * 180 / .pi
+                    NSLog("[BP3DCAM] liftoff 2->1 rawDelta=%.1f,%.1f jumpDeg=%.4f dist=%.0f pan=%.0f,%.0f", m.x, m.y, lastLiftJumpDeg, renderer.orbit.dist, renderer.orbit.pan.x, renderer.orbit.pan.y)
+                }
+                #endif
                 break
             case .orbit(let d):
                 var o = renderer.orbit
@@ -1115,12 +1105,18 @@ final class PlotCanvas: MTKView {
                 renderer.orbit = o
                 cameraController?.onUserOrbit?()
                 notifyTriad()
+                #if DEBUG
+                NSLog("[BP3DCAM] orbit touches=%ld delta=%.1f,%.1f f=%.3f,%.3f,%.3f", g.numberOfTouches, d.x, d.y, o.f.x, o.f.y, o.f.z)
+                #endif
                 setNeedsDisplay()
             case .pan(let d):
                 var o = renderer.orbit
                 o.move(d, o.unit(Float(bounds.height)))
                 renderer.orbit = o
                 cameraController?.onUserOrbit?()
+                #if DEBUG
+                NSLog("[BP3DCAM] pan2 touches=%ld delta=%.1f,%.1f pan=%.0f,%.0f dist=%.0f", g.numberOfTouches, d.x, d.y, o.pan.x, o.pan.y, o.dist)
+                #endif
                 setNeedsDisplay()
             }
             return
@@ -1324,46 +1320,7 @@ final class PlotCanvas: MTKView {
         }
     }
 
-    #if DEBUG
-    private func debugRunTwoFingerPan() {
-        guard three else { return }
-        var eng = OrbitGestureEngine()
-        eng.begin(touches: 2, now: CACurrentMediaTime())
-        if case .pan(let d) = eng.pan(delta: SIMD2(72, -38), touches: 2, dt: 0.016, now: CACurrentMediaTime()) {
-            var o = renderer.orbit
-            o.move(d, o.unit(Float(bounds.height)))
-            renderer.orbit = o
-            cameraController?.onUserOrbit?()
-            setNeedsDisplay()
-        }
-    }
-
-    private func debugRunLiftOff2To1() {
-        guard three else { return }
-        var eng = OrbitGestureEngine()
-        let t0 = CACurrentMediaTime()
-        eng.begin(touches: 2, now: t0)
-        _ = eng.pan(delta: SIMD2(12, -8), touches: 2, dt: 0.016, now: t0 + 0.016)
-        let beforeLift = renderer.orbit.f
-        if case .orbit(let d) = eng.pan(delta: SIMD2(140, -110), touches: 1, dt: 0.016, now: t0 + 0.032) {
-            renderer.orbit.spin(d, Self.orbitSensitivity)
-        }
-        let afterLift = renderer.orbit.f
-        let cosA = min(max(simd_dot(beforeLift, afterLift), -1), 1)
-        lastLiftJumpDeg = acos(cosA) * 180 / .pi
-        if case .orbit(let d) = eng.pan(delta: SIMD2(46, -18), touches: 1, dt: 0.016, now: t0 + 0.048) {
-            renderer.orbit.spin(d, Self.orbitSensitivity)
-        }
-        cameraController?.onUserOrbit?()
-        notifyTriad()
-        setNeedsDisplay()
-    }
-    #endif
-
     override func removeFromSuperview() {
-        #if DEBUG
-        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
-        #endif
         savePose()
         link?.invalidate()
         link = nil
