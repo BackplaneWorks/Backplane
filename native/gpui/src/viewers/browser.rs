@@ -68,7 +68,7 @@ fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::syn
         while !flag.load(Ordering::Relaxed) {
             if !vis.load(Ordering::Relaxed) { let _ = wake_rx.recv_timeout(Duration::from_millis(POLL_MS)); continue } // another tab is shown: no requests
             let fetch_at = Instant::now();
-            let out = match get_bytes(&url, &token, Duration::from_secs(3), MAX_JPEG) {
+            let out = match get_bytes(&url, &token, Duration::from_secs(6), MAX_JPEG) {
                 Ok((200, body)) => {
                     if fnv(&body) == last { if failing { failing = false; Some(Ok(None)) } else { None } } // the same frame: nothing to draw (but a recovery clears the status)
                     /* i18n-ok: the status is kept in English (the e2e report reads it) and drawn through trs */ else { last = fnv(&body); failing = false; Some(decode_jpeg(&body).map(Some).ok_or_else(|| "frame is not a JPEG".to_string())) }
@@ -79,7 +79,7 @@ fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::syn
                         let _ = hub_open.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(serde_json::json!({"bot": owner, "op": "open"})), "browser")); }
                     /* i18n-ok: compared below, drawn through trs */ Some(Err("Opening the browser…".into()))
                 }
-                /* i18n-ok: drawn through trs */ Ok((502 | 503 | 504, _)) => Some(Err("Remote hub offline — reconnecting…".into())),
+                /* i18n-ok: drawn through trs */ Ok((502 | 503 | 504, _)) => Some(Err("Remote hub offline — reconnecting… Controls paused.".into())),
                 /* i18n-ok: drawn through trs */ Ok((c, _)) => Some(Err(format!("hub answered {c}"))),
                 /* i18n-ok: drawn through trs */ Err(e) => Some(Err(format!("hub unreachable: {e}"))),
             };
@@ -229,7 +229,14 @@ impl BrowserPage {
         if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx); }
         cx.spawn(async move |weak, cx| {
             while let Ok(msg) = rx.recv().await {
-                if weak.update(cx, |this, cx| { match msg { Ok(Some(i)) => { if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); this.open_error = None; } Ok(None) => { this.status.clear(); this.open_error = None; } Err(e) => this.status = e } cx.notify(); }).is_err() { break }
+                if weak.update(cx, |this, cx| {
+                    match msg {
+                        Ok(Some(i)) => { if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); this.open_error = None; this.bar.offline = false; }
+                        Ok(None) => { this.status.clear(); this.open_error = None; this.bar.offline = false; }
+                        Err(e) => { this.bar.offline = this.image.is_some(); this.status = e; }
+                    }
+                    cx.notify();
+                }).is_err() { break }
             }
         }).detach();
         #[cfg(feature = "cef")]
@@ -422,20 +429,21 @@ pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
 /// The normal browser chrome over the hub's frames: back, forward, reload, an address field, tabs (select, close, new) and the person's mouse, wheel and keys on the page.
 /// Everything goes to the hub as `bots.browser` (the toolbar commands and the person's input; the first one takes the page over from the agent, and "Hand back"
 /// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
-pub struct Bar { hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, url: String, text: String, edit: bool, taken: bool, fresh: bool,
+pub struct Bar { hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, url: String, text: String, edit: bool, taken: bool, offline: bool, fresh: bool,
     dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
     focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32, u16), sent_at: Option<Instant> }
 impl Bar {
     fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>) -> Self {
-        Bar { hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
+        Bar { hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, offline: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
     fn rpc(&self, p: serde_json::Value) { self.rpc_tag(p, "browser"); }
     fn rpc_tag(&self, p: serde_json::Value, tag: &'static str) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), tag)); let _ = self.wake.try_send(()); }
     fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
+        if self.offline { return }
         let mut p = serde_json::json!({"bot": self.owner, "op": "toolbar", "command": command}); if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } }
         self.taken = true; self.rpc(p);
     }
-    fn input(&mut self, p: serde_json::Value) { if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
+    fn input(&mut self, p: serde_json::Value) { if self.offline { return } if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); } let mut p = p; p["bot"] = self.owner.clone().into(); self.rpc(p); }
     pub fn set_tabs(&mut self, text: &str) {
         eprintln!("GPUI_LOG {{\"browser_tabs\":{}}}", serde_json::Value::String(text.chars().take(600).collect()));
         let Ok(v) = serde_json::from_str::<serde_json::Value>(text) else { self.tabs.clear(); return };
@@ -450,6 +458,7 @@ impl Bar {
         (x >= 0.0 && y >= 0.0 && x <= w && y <= h).then(|| ((x / w * 1000.0) as u32, (y / h * 1000.0) as u32))
     }
     fn act(&mut self, a: chrome::Act, window: &mut Window) {
+        if self.offline { return }
         use chrome::Act::*;
         match a {
             Back => self.toolbar("back", serde_json::json!({})), Forward => self.toolbar("forward", serde_json::json!({})), Reload => self.toolbar("reload", serde_json::json!({})),
@@ -465,6 +474,7 @@ impl Bar {
         self.toolbar("navigate", serde_json::json!({"url": t})); self.edit = false;
     }
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<BrowserPage>) {
+        if self.offline { cx.stop_propagation(); return }
         let k = &e.keystroke; let m = &k.modifiers;
         if self.bar_focus.is_focused(window) {
             // the address is selected when the field is entered: the first thing typed replaces it
@@ -520,7 +530,7 @@ impl Bar {
         let focused = self.bar_focus.is_focused(window); let bounds = self.bounds.clone();
         let tabs: Vec<chrome::TabView> = self.tabs.iter().map(|(id, title, url, on)| chrome::TabView { id: id.clone(), title: title.clone(), url: url.clone(), active: *on }).collect();
         let value = if focused && self.edit { self.text.clone() } else { self.url.clone() };
-        let (strip, chrome) = chrome::render(owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken, have: !self.tabs.is_empty(), loading: false, can_back: true, can_forward: true, bar_focus: &self.bar_focus }, cx,
+        let (strip, chrome) = chrome::render(owner, &tabs, chrome::NavIn { light, value, focused, taken: self.taken && !self.offline, have: !self.tabs.is_empty(), loading: false, can_back: !self.offline, can_forward: !self.offline, bar_focus: &self.bar_focus }, cx,
             |this: &mut BrowserPage, a, w, cx| { this.bar.act(a, w); cx.notify(); }, |this, e, w, cx| { this.bar.key(e, w, cx); cx.notify(); });
         let view = div().id("browser-frame").flex_1().relative().overflow_hidden().track_focus(&self.focus).key_context("BrowserView")
             .child(canvas(move |b, _, _| { *bounds.lock().unwrap() = Some(b); b }, |_, _, _, _| {}).absolute().size_full())
