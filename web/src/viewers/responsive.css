@@ -722,8 +722,9 @@ html.light .bp-v-overlay {
 .bp-browser-tab {
   display: flex;
   align-items: center;
-  max-width: 180px;
-  padding: 4px 8px;
+  gap: 4px;
+  max-width: 200px;
+  padding: 2px 4px 2px 8px;
   font-size: 11px;
   color: var(--muted);
   background: var(--bg);
@@ -732,7 +733,6 @@ html.light .bp-v-overlay {
   border-radius: 0;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .bp-browser-tab.is-active {
@@ -742,8 +742,46 @@ html.light .bp-v-overlay {
 }
 
 .bp-browser-tab-title {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 2px 0;
+  cursor: pointer;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: left;
+}
+
+.bp-browser-tab-close,
+.bp-browser-tab-new {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.bp-browser-tab-close:hover,
+.bp-browser-tab-new:hover {
+  color: var(--text);
+}
+
+.bp-browser-tab-new {
+  border: 1px solid var(--line);
+  border-bottom: none;
+  background: var(--bg);
+  padding: 2px 8px;
+}
+
+.bp-browser-hint.is-offline {
+  color: #f06a6a;
 }
 
 .bp-browser-download {

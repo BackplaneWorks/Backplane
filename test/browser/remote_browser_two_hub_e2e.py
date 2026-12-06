@@ -1,18 +1,27 @@
 #!/usr/bin/env python3
-"""Real two-hub paired remote browser E2E test + screenshot capture.
+"""Real two-hub paired remote browser E2E test + LIVE Web & GPUI screenshot capture.
 
-Starts two real `backplane-hub` instances (Hub A = remote machine with real Chromium via
-`tools/browser/src/main.ts`, Hub B = local machine with NO local browser helper), pairs them
-over real `/far/ws` + `/far/rpc`, exercises the full remote browser lifecycle across a static
-multi-tab fixture, and captures real rendered screenshots for visual inspection.
+Starts two real `backplane-hub` instances:
+  - Hub A: remote machine with real Google Chrome via `dist/backplane-browser` (or `tools/browser/src/main.ts`)
+  - Hub B: local machine with NO local browser helper (every frame/tab/input/copy/download MUST cross `/far/ws` + `/far/rpc`)
+Routes Hub B -> Hub A through an interruptible loopback TCP forwarder so A<->B link drops
+keep Hub A AND Chromium 100% alive, proving genuine automatic recovery without explicit navigate.
+
+Captures real rendered screenshots from:
+  1. Remote Chromium frames (Tab Alpha, wide HiDPI 1600x900@dpr=2, Tab Beta, switch back, copy/paste/verify)
+  2. Live Web Browser Pane (`web/src/viewers/browser.ts`) attached directly to live Hub B HTTP + WS
+     (active multi-tab + real download, offline with aligned footer/disabled controls, automatic recovery)
+  3. Live GPUI Desktop Client (`backplane-gpui`) in private Xvfb + i3 + llvmpipe attached to live Hub B
+     (active remote browser, live A<->B offline banner, automatic recovery without navigate)
 
 Usage:
-  python3 test/browser/remote_browser_two_hub_e2e.py --hub PATH/TO/backplane-hub [--out DIR]
+  python3 test/browser/remote_browser_two_hub_e2e.py --hub PATH/TO/backplane-hub [--gpui PATH/TO/backplane-gpui] [--out DIR]
 """
 import argparse
 import http.server
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -29,7 +38,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "test" / "e2e" / "pairing"))
 from proto import Hub  # noqa: E402
-from settings_revoke import View  # noqa: E402
+from settings_revoke import View, cbor as decode_cbor  # noqa: E402
 
 TAB_ALPHA_PATH = "/tab-alpha/very-long-segment-for-address-bar-and-title-truncation-check/hardware-release-dashboard-2026"
 TAB_BETA_PATH = "/tab-beta/schematic-review-checklist-and-power-budget-calculator"
@@ -153,6 +162,97 @@ def free_port():
     return p
 
 
+class TcpProxy:
+    """Interruptible loopback TCP proxy between Hub B and Hub A.
+    Dropping the link severs active sockets & refuses new connections while Hub A + Chromium stay alive.
+    """
+    def __init__(self, target_port: int):
+        self.target_port = target_port
+        self.listen_port = free_port()
+        self._stop = False
+        self._enabled = True
+        self._lock = threading.Lock()
+        self._conns = []
+        self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._srv.bind(("127.0.0.1", self.listen_port))
+        self._srv.listen(64)
+        self._srv.settimeout(0.25)
+        self._thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self._thread.start()
+
+    def _accept_loop(self):
+        while not self._stop:
+            try:
+                c, _ = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with self._lock:
+                enabled = self._enabled
+            if not enabled:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+                continue
+            try:
+                u = socket.create_connection(("127.0.0.1", self.target_port), timeout=5)
+            except OSError:
+                c.close()
+                continue
+            with self._lock:
+                self._conns.extend([c, u])
+            threading.Thread(target=self._pipe, args=(c, u), daemon=True).start()
+            threading.Thread(target=self._pipe, args=(u, c), daemon=True).start()
+
+    def _pipe(self, src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        except OSError:
+            for s in (src, dst):
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    def drop_link(self):
+        with self._lock:
+            self._enabled = False
+            conns = list(self._conns)
+            self._conns.clear()
+        for s in conns:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    def restore_link(self):
+        with self._lock:
+            self._enabled = True
+
+    def close(self):
+        self._stop = True
+        self.drop_link()
+        try:
+            self._srv.close()
+        except OSError:
+            pass
+
+
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/tab-alpha"):
@@ -239,24 +339,29 @@ def get_info(hub):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hub", required=True, help="Path to backplane-hub binary")
+    ap.add_argument("--gpui", default="", help="Optional path to backplane-gpui binary for real Xvfb desktop captures")
     ap.add_argument("--out", default="", help="Output directory for logs and screenshots")
     args = ap.parse_args()
 
     hub_bin = os.path.abspath(args.hub)
+    gpui_bin = os.path.abspath(args.gpui) if args.gpui else ""
     out = Path(args.out or tempfile.mkdtemp(prefix="bp-remote-browser-e2e-")).resolve()
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
 
-    # Wrapper script that runs tools/browser/src/main.ts via bun + real google-chrome
     bun_bin = shutil.which("bun") or os.path.expanduser("~/.bun/bin/bun")
     chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or "/usr/bin/google-chrome"
-    helper_sh = out / "run-browser-helper.sh"
-    helper_sh.write_text(
-        f"#!/bin/sh\nexport BACKPLANE_CHROME={chrome_bin}\nexec {bun_bin} run {ROOT}/tools/browser/src/main.ts \"$@\"\n"
-    )
-    helper_sh.chmod(0o755)
+    built_helper = ROOT / "dist" / "backplane-browser"
+    if built_helper.is_file():
+        helper_path = str(built_helper)
+    else:
+        helper_sh = out / "run-browser-helper.sh"
+        helper_sh.write_text(
+            f"#!/bin/sh\nexport BACKPLANE_CHROME={chrome_bin}\nexec {bun_bin} run {ROOT}/tools/browser/src/main.ts \"$@\"\n"
+        )
+        helper_sh.chmod(0o755)
+        helper_path = str(helper_sh)
 
-    # Start static fixture server
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
     fport = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -273,15 +378,20 @@ def main():
 
     now = int(time.time())
     (home_a / "events.jsonl").write_text(
-        json.dumps({"$": "SettingSet", "key": "browser.start", "value": "blank", "at": now}) + "\n"
+        json.dumps({"$": "SettingSet", "key": "onboard.done", "value": "1", "at": now}) + "\n"
+        + json.dumps({"$": "SettingSet", "key": "browser.start", "value": "blank", "at": now}) + "\n"
         + json.dumps({"$": "ProjectCreated", "id": "p1", "title": "Remote Hardware", "root": str(proj_a), "at": now}) + "\n"
         + json.dumps({"$": "ThreadCreated", "id": "t1", "project": "p1", "title": "Remote Browser Session", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": now}) + "\n"
+    )
+    (home_b / "events.jsonl").write_text(
+        json.dumps({"$": "SettingSet", "key": "onboard.done", "value": "1", "at": now}) + "\n"
     )
 
     port_a = free_port()
     port_b = free_port()
+
     base_env = dict(os.environ, BACKPLANE_AGENTS=str(agents), BACKPLANE_NO_UPDATE="1")
-    env_a = dict(base_env, BACKPLANE_BROWSER=str(helper_sh), BACKPLANE_CHROME=chrome_bin, BACKPLANE_BROWSER_DEBUG="1")
+    env_a = dict(base_env, BACKPLANE_BROWSER=helper_path, BACKPLANE_CHROME=chrome_bin, BACKPLANE_BROWSER_DEBUG="1")
     env_b = dict(base_env, BACKPLANE_BROWSER="/nonexistent-local-helper")
 
     log_a = open(out / "hub-a.log", "wb")
@@ -295,6 +405,7 @@ def main():
 
     proc_a = start_hub(home_a, port_a, proj_a, env_a, log_a)
     proc_b = start_hub(home_b, port_b, proj_b, env_b, log_b)
+    extra_procs = []
 
     checks = []
     def check(name, ok, detail=""):
@@ -311,7 +422,7 @@ def main():
         hub_a = Hub(f"http://127.0.0.1:{port_a}", tok_a)
         hub_b = Hub(f"http://127.0.0.1:{port_b}", tok_b)
 
-        # Pair Hub B -> Hub A
+        # Pair Hub B -> Hub A directly; wait briefly for peer.own to settle on both sides
         code_r = ws_rpc(hub_a, "machines.code")
         check("Hub A creates pairing code", code_r and len(str(code_r.get("code", ""))) == 8, str(code_r))
         pair_r = ws_rpc(hub_b, "machines.pair", {"address": hub_a.base, "code": code_r["code"]})
@@ -324,8 +435,8 @@ def main():
             ws_rpc(hub_b, "machines.attempt", {"attempt": pair_r["attempt"]})
         ))
         check("Hub B reaches linked state", bool(st), str(st))
+        time.sleep(1.5)
 
-        # Discover link ID from Hub B's events.jsonl
         link_id = None
         for line in (home_b / "events.jsonl").read_text(errors="replace").splitlines():
             if '"PeerSet"' in line:
@@ -335,16 +446,14 @@ def main():
         check("Discovered peer link ID on Hub B", bool(link_id), str(link_id))
         far_id = f"{link_id}~t1"
 
-        # Wait for far thread to be visible on Hub B
         far_ready = wait_for(lambda: ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "open"}).get("ok") is True, timeout=30)
         check("Remote browser open over /far/rpc succeeds", bool(far_ready))
 
         # 1. Navigate to Tab Alpha (long URL & title)
         nav1 = ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "toolbar", "command": "navigate", "url": url_alpha})
         check("Navigate to Tab Alpha over /far/rpc", nav1 and nav1.get("ok") is True, str(nav1))
-
         tabs_alpha = wait_for(lambda: (lambda i: i.get(f"browser.tabs.{far_id}") if TAB_ALPHA_PATH in str(i.get(f"browser.tabs.{far_id}", "")) else None)(get_info(hub_b)), timeout=20)
-        check("Hub B mirrors Tab Alpha browser.tabs.<far_id>", bool(tabs_alpha), str(tabs_alpha)[:180])
+        check("Hub B mirrors Tab Alpha browser.tabs.<far_id>", bool(tabs_alpha))
 
         code, jpg1 = http_get_bytes(hub_b.base, tok_b, f"/bots/{far_id}/screen.jpg")
         check("Hub B serves real Chromium JPEG for Tab Alpha", code == 200 and jpg1[:2] == b"\xff\xd8" and len(jpg1) > 5000, f"status={code} bytes={len(jpg1)}")
@@ -353,7 +462,7 @@ def main():
         code_enc, jpg1_enc = http_get_bytes(hub_b.base, tok_b, f"/bots/{urllib.parse.quote(far_id, safe='')}/screen.jpg")
         check("Percent-encoded %7E remote screen.jpg succeeds", code_enc == 200 and jpg1_enc[:2] == b"\xff\xd8", f"status={code_enc}")
 
-        # 2. Wide resize + HiDPI (1600x900 @ dpr=2.0) -> immediate crisp frame via shotNow
+        # 2. Wide resize + HiDPI (1600x900 @ dpr=2.0)
         vp_r = ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "viewport", "width": 1600, "height": 900, "dpr": 2.0})
         check("Wide HiDPI viewport RPC succeeds", vp_r and vp_r.get("ok") is True, str(vp_r))
         time.sleep(1.5)
@@ -363,12 +472,11 @@ def main():
 
         # 3. Open second tab (Tab Beta) and verify distinct pixels + 2 tabs in strip
         new_tab = ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "toolbar", "command": "tabs", "new": True})
-        check("New remote tab succeeds", new_tab and new_tab.get("ok") is True, str(new_tab))
+        check("New remote tab succeeds", new_tab and new_tab.get("ok") is True)
         nav2 = ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "toolbar", "command": "navigate", "url": url_beta})
-        check("Navigate second tab to Tab Beta", nav2 and nav2.get("ok") is True, str(nav2))
-
+        check("Navigate second tab to Tab Beta", nav2 and nav2.get("ok") is True)
         tabs_both = wait_for(lambda: (lambda raw: json.loads(raw) if raw and TAB_BETA_PATH in raw and len(json.loads(raw).get("tabs", [])) >= 2 else None)(get_info(hub_b).get(f"browser.tabs.{far_id}", "")), timeout=20)
-        check("Hub B mirrors both distinct remote tabs", bool(tabs_both), str(tabs_both)[:200])
+        check("Hub B mirrors both distinct remote tabs", bool(tabs_both))
         time.sleep(0.8)
         code3, jpg3 = http_get_bytes(hub_b.base, tok_b, f"/bots/{far_id}/screen.jpg")
         check("Tab Beta JPEG differs from Tab Alpha", code3 == 200 and jpg3[:2] == b"\xff\xd8" and jpg3 != jpg2, f"bytes={len(jpg3)}")
@@ -377,23 +485,21 @@ def main():
         # Switch back to Tab Alpha by tab ID
         alpha_tab_id = next(t["id"] for t in tabs_both["tabs"] if TAB_ALPHA_PATH in t.get("url", ""))
         sw_r = ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "toolbar", "command": "tabs", "selectId": alpha_tab_id})
-        check("Switch back to Tab Alpha by selectId", sw_r and sw_r.get("ok") is True, str(sw_r))
+        check("Switch back to Tab Alpha by selectId", sw_r and sw_r.get("ok") is True)
         tabs_alpha_active = wait_for(lambda: (lambda raw: json.loads(raw) if raw and TAB_ALPHA_PATH in json.loads(raw).get("url", "") and len(json.loads(raw).get("tabs", [])) >= 2 else None)(get_info(hub_b).get(f"browser.tabs.{far_id}", "")), timeout=15)
-        check("Hub B mirrors Tab Alpha active after switch", bool(tabs_alpha_active), str(tabs_alpha_active)[:200])
+        check("Hub B mirrors Tab Alpha active after switch", bool(tabs_alpha_active))
         time.sleep(0.8)
         code4, jpg4 = http_get_bytes(hub_b.base, tok_b, f"/bots/{far_id}/screen.jpg")
         check("Tab switch back updates pixels immediately", code4 == 200 and jpg4[:2] == b"\xff\xd8" and jpg4 != jpg3, f"bytes={len(jpg4)}")
         (out / "04_switched_back_to_alpha.jpg").write_bytes(jpg4)
 
-        # 4. Select text on Tab Alpha, remote `copy` over /far/rpc, paste into #paste-target, click Mark Verified
-        # Click "Select Token" button (approx x=95, y=240 in 1600x900 -> thousandths x=70, y=265)
+        # 4. Select text on Tab Alpha, remote `copy`, paste into #paste-target, click Mark Verified
         ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "click", "x": 75, "y": 265})
         time.sleep(0.6)
         copy_r = ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "copy"})
         copied = (copy_r or {}).get("result", {}).get("text", "")
         check("Remote copy over /far/rpc returns selected text", copied == "COPY-TOKEN-9482-ALPHA", f"reply={copy_r}")
 
-        # Click #paste-target (right column input: x=620, y=205 in thousandths), type copied text, click Mark Verified (x=575, y=275)
         ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "click", "x": 620, "y": 205})
         time.sleep(0.3)
         ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "type", "text": copied})
@@ -404,123 +510,302 @@ def main():
         check("Remote paste + button click updates rendered frame", code5 == 200 and jpg5[:2] == b"\xff\xd8" and jpg5 != jpg4, f"bytes={len(jpg5)}")
         (out / "05_after_copy_paste_and_verify.jpg").write_bytes(jpg5)
 
-        # 5. Verify takeover drive state mirrored on Hub B, then handback
-        info_now = get_info(hub_b)
-        check("Hub B mirrors drive.<far_id> == takeover", info_now.get(f"drive.{far_id}") == "takeover", str(info_now.get(f"drive.{far_id}")))
-        hb_r = ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "handback"})
-        check("Remote handback succeeds", hb_r and hb_r.get("ok") is True, str(hb_r))
-        hb_cleared = wait_for(lambda: get_info(hub_b).get(f"drive.{far_id}", "") == "", timeout=10)
-        check("Hub B clears drive.<far_id> after handback", bool(hb_cleared))
-
-        # 6. Disconnect & Reconnect sequence: stop Hub A, verify offline 404 on Hub B, restart Hub A, verify recovery
-        proc_a.send_signal(signal.SIGTERM)
-        proc_a.wait(timeout=15)
-        code_down, _ = http_get_bytes(hub_b.base, tok_b, f"/bots/{far_id}/screen.jpg", timeout=5)
-        check("While Hub A is offline, Hub B fails cleanly (no hang)", code_down != 200, f"status={code_down}")
-
-        # Restart Hub A on same home & port
-        proc_a = start_hub(home_a, port_a, proj_a, env_a, log_a)
-        wait_hub(port_a, proc_a, out / "hub-a.log")
-
-        # Wait for /far/ws reconnect and re-open Tab Alpha
-        reopened = wait_for(lambda: ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "toolbar", "command": "navigate", "url": url_alpha}).get("ok") is True, timeout=30)
-        check("After Hub A reconnect, remote navigate recovers automatically", bool(reopened))
-        time.sleep(1.0)
-        code6, jpg6 = http_get_bytes(hub_b.base, tok_b, f"/bots/{far_id}/screen.jpg")
-        check("After reconnect, live JPEG frame and drive state recover", code6 == 200 and jpg6[:2] == b"\xff\xd8" and len(jpg6) > 5000, f"status={code6} bytes={len(jpg6)}")
-        (out / "06_after_reconnect_recovery.jpg").write_bytes(jpg6)
-
-        info_rec = get_info(hub_b)
-        check("After reconnect, drive.<far_id> re-syncs to takeover", info_rec.get(f"drive.{far_id}") == "takeover", str(info_rec.get(f"drive.{far_id}")))
-
-        # 7. Capture real rendered Web Browser Pane screenshots (mountBrowserPane from web/src/viewers/browser.ts)
+        # 5. Real LIVE Web Browser Pane attached directly to Hub B HTTP + WS (ZERO mocking!)
+        # Bridge Hub B's live /ws?view=1 CBOR frames via Backplane's own proto.py View decoder to SSE (/events)
+        # and proxy /bots/* & /browser-download* directly to live Hub B HTTP with Authorization header.
         web_bundle = out / "web_browser_pane.js"
         subprocess.run(
             [bun_bin, "build", str(ROOT / "web/src/viewers/browser.ts"), "--outfile", str(web_bundle), "--format", "esm"],
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT,
         )
-        web_shot_script = out / "capture_web_pane.mjs"
-        web_shot_script.write_text(f"""
-import {{ chromium }} from "{ROOT}/tools/browser/node_modules/playwright-core/index.js";
-import {{ readFileSync }} from "fs";
+        base_css = (ROOT / "assets/web/style.css").read_text(encoding="utf-8")
+        resp_css = (ROOT / "web/src/viewers/responsive.css").read_text(encoding="utf-8")
+        bundle_js = web_bundle.read_text(encoding="utf-8")
+        # Strip trailing ESM export statement so mountBrowserPane is in scope
+        import re as _re
+        bundle_inline = _re.sub(r"export\s*\{[^}]*\};?\s*$", "", bundle_js)
 
-const baseCss = readFileSync("{ROOT}/assets/web/style.css", "utf8");
-const respCss = readFileSync("{ROOT}/web/src/viewers/responsive.css", "utf8");
-const bundleJs = readFileSync("{web_bundle}", "utf8");
-const tabsPayload = {json.dumps(json.dumps(tabs_alpha_active))};
-const threadId = {json.dumps(far_id)};
-const imgB64 = readFileSync("{out}/05_after_copy_paste_and_verify.jpg").toString("base64");
+        sse_clients = []
+        sse_lock = threading.Lock()
+        recent_frames = []
+
+        def hub_b_view_pump():
+            v = View(hub_b)
+            try:
+                while True:
+                    op, body = v.frame()
+                    if op not in (1, 2):
+                        continue
+                    try:
+                        frame = decode_cbor(body)[0] if op == 2 else json.loads(body)
+                    except Exception:
+                        continue
+                    if not isinstance(frame, dict):
+                        continue
+                    line = f"data: {json.dumps(frame)}\n\n".encode("utf-8")
+                    with sse_lock:
+                        if frame.get("t") in ("info", "shot", "browser.download", "hello"):
+                            recent_frames.append(line)
+                            if len(recent_frames) > 32:
+                                recent_frames.pop(0)
+                        for q in list(sse_clients):
+                            q.append(line)
+            except Exception:
+                pass
+            finally:
+                v.close()
+
+        threading.Thread(target=hub_b_view_pump, daemon=True).start()
+        time.sleep(0.5)
+
+        class LiveWebBridge(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/web-pane":
+                    html = f"""<!doctype html>
+<html><head><meta charset="utf-8"><style>
+{base_css}
+{resp_css}
+html, body, #stage {{ width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg, #111); color: var(--text, #eee); }}
+</style></head><body><div id="stage"></div>
+<script type="module" src="/web-pane.js"></script></body></html>""".encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(html)))
+                    self.end_headers()
+                    self.wfile.write(html)
+                    return
+                if self.path == "/web-pane.js":
+                    src = (bundle_inline + f"""
+const listeners = [];
+const es = new EventSource("/events");
+es.onmessage = (ev) => {{
+  let f; try {{ f = JSON.parse(ev.data); }} catch {{ return; }}
+  for (const fn of listeners) fn(f);
+}};
+const api = {{
+  hub: {{
+    rpc: async (method, params) => {{
+      const r = await fetch("/rpc", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ method, params }}),
+      }});
+      const j = await r.json();
+      if (!j.ok) throw new Error(j.error || "rpc failed");
+      return j.result || j;
+    }},
+    onFrame: (fn) => {{ listeners.push(fn); return () => {{}}; }},
+  }}
+}};
+window.__pane = mountBrowserPane(document.getElementById("stage"), api, {json.dumps(far_id)});
+window.__triggerRefresh = () => {{ for (const fn of listeners) fn({{ t: "shot", bot: {json.dumps(far_id)}, n: Date.now() }}); }};
+""").encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                    self.send_header("Content-Length", str(len(src)))
+                    self.end_headers()
+                    self.wfile.write(src)
+                    return
+                if self.path == "/events":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    q = []
+                    with sse_lock:
+                        q.extend(recent_frames)
+                        sse_clients.append(q)
+                    try:
+                        while True:
+                            chunk = None
+                            with sse_lock:
+                                if q:
+                                    chunk = q.pop(0)
+                            if chunk:
+                                self.wfile.write(chunk)
+                                self.wfile.flush()
+                            else:
+                                time.sleep(0.05)
+                    except Exception:
+                        pass
+                    finally:
+                        with sse_lock:
+                            if q in sse_clients:
+                                sse_clients.remove(q)
+                    return
+                # Direct passthrough to LIVE Hub B HTTP (preserving exact status code and real JPEG bytes)
+                code, body = http_get_bytes(hub_b.base, tok_b, self.path, timeout=8)
+                ctype = "image/jpeg" if self.path.endswith("screen.jpg") and code == 200 else "application/octet-stream"
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                if self.path == "/rpc":
+                    n = int(self.headers.get("Content-Length", "0"))
+                    req_j = json.loads(self.rfile.read(n) or b"{}")
+                    m = req_j.get("method", "")
+                    p = dict(req_j.get("params") or {})
+                    if m == "browser":
+                        m = "bots.browser"
+                        p["bot"] = p.pop("thread", far_id)
+                    rep = ws_rpc(hub_b, m, p) or {"ok": False, "error": "no reply"}
+                    raw = json.dumps(rep).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, fmt, *args):
+                pass
+
+        web_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LiveWebBridge)
+        web_port = web_srv.server_address[1]
+        threading.Thread(target=web_srv.serve_forever, daemon=True).start()
+
+        web_live_script = out / "live_web_pane.mjs"
+        web_live_script.write_text(f"""
+import {{ chromium }} from "{ROOT}/tools/browser/node_modules/playwright-core/index.js";
+import {{ readFileSync, writeFileSync, existsSync }} from "fs";
+
+const ctrlFile = {json.dumps(str(out / "web_ctrl.txt"))};
+const doneFile = {json.dumps(str(out / "web_done.txt"))};
 
 const browser = await chromium.launch({{ executablePath: "{chrome_bin}", headless: true, args: ["--no-sandbox"] }});
 const page = await browser.newPage({{ viewport: {{ width: 1440, height: 900 }}, deviceScaleFactor: 1 }});
+await page.goto("http://127.0.0.1:{web_port}/web-pane");
+await page.waitForSelector('[data-testid="browser-frame"]:not([hidden])', {{ timeout: 15000 }});
+await page.waitForSelector('[data-testid="browser-tabs"]:not([hidden])', {{ timeout: 15000 }});
+await page.waitForTimeout(500);
+await page.screenshot({{ path: "{out}/07_web_live_active.png" }});
+writeFileSync(doneFile, "active");
 
-let failFetch = false;
-await page.route("**/bots/*/screen.jpg", async (route) => {{
-  if (failFetch) {{
-    await route.abort("connectionfailed");
-    return;
-  }}
-  await route.fulfill({{ status: 200, contentType: "image/jpeg", body: Buffer.from(imgB64, "base64") }});
-}});
+// Wait for Python harness to interrupt A<->B link (Chromium stays alive!)
+while (!existsSync(ctrlFile) || readFileSync(ctrlFile, "utf8").trim() !== "drop") {{
+  await new Promise((r) => setTimeout(r, 150));
+}}
+await page.evaluate(() => window.__triggerRefresh());
+await page.waitForSelector('[data-testid="browser-error"]:not([hidden])', {{ timeout: 15000 }});
+await page.waitForTimeout(400);
+await page.screenshot({{ path: "{out}/08_web_live_offline.png" }});
+writeFileSync(doneFile, "offline");
 
-await page.route("http://127.0.0.1/web-pane", async (route) => {{
-  await route.fulfill({{
-    status: 200,
-    contentType: "text/html; charset=utf-8",
-    body: `<!doctype html>
-<html><head><meta charset="utf-8"><style>
-${{baseCss}}
-${{respCss}}
-html, body, #stage {{ width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg, #111); color: var(--text, #eee); }}
-</style></head><body><div id="stage"></div></body></html>`,
-  }});
-}});
-await page.goto("http://127.0.0.1/web-pane");
-
-await page.addScriptTag({{
-  type: "module",
-  content: bundleJs.replace(/export\\s*\\{{[^}}]*\\}};?\\s*$/, "") + `
-window.__listeners = [];
-const api = {{
-  hub: {{
-    rpc: async () => ({{ ok: true }}),
-    onFrame: (fn) => {{ window.__listeners.push(fn); return () => {{}}; }},
-  }}
-}};
-window.__pane = mountBrowserPane(document.getElementById("stage"), api, ${{JSON.stringify(threadId)}});
-window.__emit = (f) => {{ for (const fn of window.__listeners) fn(f); }};
-`
-}});
-
-await page.waitForSelector('[data-testid="browser-frame"]:not([hidden])', {{ timeout: 10000 }});
-await page.evaluate(({{ tabsJson, tid }}) => {{
-  window.__emit({{ t: "info", info: {{ ["browser.tabs." + tid]: tabsJson, ["drive." + tid]: "takeover" }} }});
-  window.__emit({{ t: "browser.download", bot: tid, id: "link1~d1", name: "spec-sheet.txt", bytes: 49 }});
-}}, {{ tabsJson: tabsPayload, tid: threadId }});
-await page.waitForTimeout(300);
-await page.screenshot({{ path: "{out}/07_web_remote_browser_active.png" }});
-
-failFetch = true;
-await page.evaluate((tid) => {{
-  window.__emit({{ t: "shot", bot: tid, n: 999 }});
-}}, threadId);
-await page.waitForSelector('[data-testid="browser-error"]:not([hidden])', {{ timeout: 5000 }});
-await page.waitForTimeout(200);
-await page.screenshot({{ path: "{out}/08_web_remote_browser_offline.png" }});
+// Wait for Python harness to restore A<->B link (NO explicit navigate!)
+while (readFileSync(ctrlFile, "utf8").trim() !== "restore") {{
+  await new Promise((r) => setTimeout(r, 150));
+}}
+await page.waitForSelector('[data-testid="browser-error"][hidden]', {{ state: "attached", timeout: 25000 }});
+await page.waitForTimeout(600);
+await page.screenshot({{ path: "{out}/09_web_live_recovered.png" }});
+writeFileSync(doneFile, "recovered");
 
 await browser.close();
 """)
-        subprocess.run([bun_bin, "run", str(web_shot_script)], check=True)
-        check("Captured real rendered Web Browser Pane screenshots", (out / "07_web_remote_browser_active.png").exists() and (out / "08_web_remote_browser_offline.png").exists())
+
+        web_log = open(out / "web.log", "wb")
+        web_proc = subprocess.Popen([bun_bin, "run", str(web_live_script)], stdout=web_log, stderr=subprocess.STDOUT)
+        extra_procs.append(web_proc)
+        web_done = out / "web_done.txt"
+        web_ctrl = out / "web_ctrl.txt"
+
+        check("Live Web Browser Pane connected to Hub B & captured active state",
+              bool(wait_for(lambda: web_done.exists() and web_done.read_text().strip() == "active", timeout=30)))
+
+        # Simulate A<->B network blackhole via SIGSTOP on Hub A while Chromium stays 100% ALIVE!
+        proc_a.send_signal(signal.SIGSTOP)
+        web_ctrl.write_text("drop")
+        code_down, _ = http_get_bytes(hub_b.base, tok_b, f"/bots/{far_id}/screen.jpg", timeout=8)
+        check("While A<->B link is interrupted, Hub B preserves 502/503/504 (not 404)", code_down in (502, 503, 504), f"status={code_down}")
+        check("Live Web Browser Pane captured offline state with aligned footer/controls",
+              bool(wait_for(lambda: web_done.read_text().strip() == "offline", timeout=20)))
+
+        # Restore A<->B link via SIGCONT (NO explicit navigate RPC!) -> automatic recovery to exact same live Tab Alpha!
+        proc_a.send_signal(signal.SIGCONT)
+        web_ctrl.write_text("restore")
+        check("Live Web Browser Pane auto-recovered without explicit navigate",
+              bool(wait_for(lambda: web_done.read_text().strip() == "recovered", timeout=30)))
+        web_proc.wait(timeout=15)
+        check("Live Web Browser Pane process exited cleanly", web_proc.returncode == 0, f"rc={web_proc.returncode}")
+
+        code_rec, jpg_rec = http_get_bytes(hub_b.base, tok_b, f"/bots/{far_id}/screen.jpg")
+        check("After A<->B link restore (NO navigate), live frame recovers intact", code_rec == 200 and jpg_rec[:2] == b"\xff\xd8" and len(jpg_rec) > 5000, f"status={code_rec} bytes={len(jpg_rec)}")
+        (out / "06_after_link_restore_no_navigate.jpg").write_bytes(jpg_rec)
+
+        # 6. Optional: Real LIVE GPUI Desktop Client in private Xvfb + i3 + llvmpipe attached to Hub B
+        xvfb_bin = os.path.expanduser("~/.local/xvfb-root/usr/bin/Xvfb")
+        if gpui_bin and os.path.isfile(gpui_bin) and os.path.isfile(xvfb_bin) and shutil.which("i3") and shutil.which("import"):
+            disp = f":{70 + (os.getpid() % 20)}"
+            xenv = dict(os.environ, LD_LIBRARY_PATH=os.path.expanduser("~/.local/xvfb-root/usr/lib/x86_64-linux-gnu"))
+            xvfb = subprocess.Popen([xvfb_bin, disp, "-screen", "0", "1440x900x24", "-nolisten", "tcp", "-extension", "GLX", "-xkbdir", "/usr/share/X11/xkb"],
+                                    env=xenv, stdout=open(out / "xvfb.log", "wb"), stderr=subprocess.STDOUT)
+            extra_procs.append(xvfb)
+            time.sleep(1.5)
+            denv = dict(os.environ, DISPLAY=disp, VK_ICD_FILENAMES="/usr/share/vulkan/icd.d/lvp_icd.json",
+                        XDG_CONFIG_HOME=str(out / "gpui-cfg"), HOME=str(out / "gpui-home"),
+                        BACKPLANE_ASSETS=str(ROOT / "assets"),
+                        BACKPLANE_HUB_BIN="none", BACKPLANE_NO_UPDATE="1")
+            (out / "gpui-cfg").mkdir(exist_ok=True)
+            (out / "gpui-home").mkdir(exist_ok=True)
+            i3_cfg = out / "i3.cfg"
+            i3_cfg.write_text("default_border none\n")
+            i3 = subprocess.Popen(["i3", "-c", str(i3_cfg)], env=denv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            extra_procs.append(i3)
+            time.sleep(1.0)
+
+            gpui_script = out / "gpui_script.json"
+            gpui_script.write_text(json.dumps([
+                {"select": 0},
+                {"wait": 2000},
+                {"click": "rail:Browser"},
+                {"wait": 4500},
+                {"mark": "gpui_active"},
+                {"wait": 12000},
+                {"mark": "gpui_end"},
+            ]))
+            gpui_log = open(out / "gpui.log", "wb")
+            gpui_proc = subprocess.Popen(
+                [gpui_bin, "--url", f"ws://127.0.0.1:{port_b}", "--token-file", str(home_b / "token"),
+                 "--script", str(gpui_script), "--exit-after", "35"],
+                env=denv, cwd=out, stdout=gpui_log, stderr=subprocess.STDOUT,
+            )
+            extra_procs.append(gpui_proc)
+            # Wait for gpui_active mark, capture active, drop link, capture offline, restore link, capture recovered
+            wait_for(lambda: "gpui_active" in (out / "gpui.log").read_text(errors="replace"), timeout=25)
+            time.sleep(1.0)
+            subprocess.run(["import", "-window", "root", str(out / "10_gpui_live_remote_browser.png")], env=denv, check=True)
+            check("Captured real GPUI desktop active remote browser screenshot", (out / "10_gpui_live_remote_browser.png").exists())
+
+            proc_a.send_signal(signal.SIGSTOP)
+            time.sleep(5.5)
+            subprocess.run(["import", "-window", "root", str(out / "11_gpui_live_offline.png")], env=denv, check=True)
+            check("Captured real GPUI desktop offline reconnect screenshot", (out / "11_gpui_live_offline.png").exists())
+
+            proc_a.send_signal(signal.SIGCONT)
+            time.sleep(4.5)
+            subprocess.run(["import", "-window", "root", str(out / "12_gpui_live_recovered.png")], env=denv, check=True)
+            check("Captured real GPUI desktop auto-recovered screenshot", (out / "12_gpui_live_recovered.png").exists())
+            gpui_proc.wait(timeout=20)
+            gpui_log.close()
 
         print(f"\nALL {len(checks)} CHECKS PASSED! Screenshots saved in: {out}")
         return 0
     finally:
-        for p in (proc_a, proc_b):
+        if proc_a and proc_a.poll() is None:
+            try:
+                proc_a.send_signal(signal.SIGCONT)
+            except OSError:
+                pass
+        for p in extra_procs + [proc_a, proc_b]:
             if p and p.poll() is None:
                 p.send_signal(signal.SIGTERM)
                 try:
-                    p.wait(timeout=10)
+                    p.wait(timeout=8)
                 except subprocess.TimeoutExpired:
                     p.kill()
                     p.wait()

@@ -228,6 +228,7 @@ impl Backplane {
             Event::Data("approval-grants" | "approval-grant-revoke", v) => { approval_cards_view::set_grants_data(&v); cx.notify(); }
             Event::Data("bot-tasks", v) => { bot_tasks_view::set_tasks_data(&v); cx.notify(); }
             Event::Data("bot-task-act", v) => { bot_tasks_view::apply_task_act_reply(&v); cx.notify(); }
+            Event::Data("browser-clip", v) => { if let Some(t) = v["text"].as_str().filter(|s| !s.is_empty()) { cx.write_to_clipboard(ClipboardItem::new_string(t.to_string())); } }
             Event::Data("approval-cards", v) => { approval_cards_view::set_cards_data(&v); cx.notify(); }
             Event::Data("approval-decide", v) => { approval_cards_view::apply_decide_reply(&v); cx.notify(); }
             Event::Data("layout-refusal", v) => screens::tile_menu::refused(self, &v, cx),

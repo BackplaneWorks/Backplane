@@ -79,6 +79,7 @@ fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::syn
                         let _ = hub_open.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(serde_json::json!({"bot": owner, "op": "open"})), "browser")); }
                     /* i18n-ok: compared below, drawn through trs */ Some(Err("Opening the browser…".into()))
                 }
+                /* i18n-ok: drawn through trs */ Ok((502 | 503 | 504, _)) => Some(Err("Remote hub offline — reconnecting…".into())),
                 /* i18n-ok: drawn through trs */ Ok((c, _)) => Some(Err(format!("hub answered {c}"))),
                 /* i18n-ok: drawn through trs */ Err(e) => Some(Err(format!("hub unreachable: {e}"))),
             };
@@ -428,7 +429,8 @@ impl Bar {
     fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>) -> Self {
         Bar { hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
-    fn rpc(&self, p: serde_json::Value) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), "browser")); let _ = self.wake.try_send(()); }
+    fn rpc(&self, p: serde_json::Value) { self.rpc_tag(p, "browser"); }
+    fn rpc_tag(&self, p: serde_json::Value, tag: &'static str) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), tag)); let _ = self.wake.try_send(()); }
     fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
         let mut p = serde_json::json!({"bot": self.owner, "op": "toolbar", "command": command}); if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) { for (k, v) in e { o.insert(k.clone(), v.clone()); } }
         self.taken = true; self.rpc(p);
@@ -482,6 +484,13 @@ impl Bar {
                 if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
                     self.input(serde_json::json!({"op": "type", "text": t}));
                 }
+                cx.stop_propagation();
+                return;
+            }
+            if k.key == "c" || k.key == "x" {
+                let op = if k.key == "c" { "copy" } else { "cut" };
+                if !self.taken { self.taken = true; self.rpc(serde_json::json!({"bot": self.owner, "op": "takeover"})); }
+                self.rpc_tag(serde_json::json!({"bot": self.owner, "op": op}), "browser-clip");
                 cx.stop_propagation();
                 return;
             }

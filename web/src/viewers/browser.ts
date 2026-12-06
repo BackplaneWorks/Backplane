@@ -22,12 +22,17 @@ export function mountBrowserPane(
 ): PaneHandle {
   let alive = true;
   let driving = false;
+  let offline = false;
+  let lastHttpStatus = 0;
   let hasFrame = false;
   let objectUrl = "";
   let fetching = false;
   let fetchAgain = false;
   let lastShotN = -1;
   let abortCtrl: AbortController | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastViewport = { w: 0, h: 0, dpr: 0 };
   const queue = new SerialQueue();
 
   const root = document.createElement("div");
@@ -95,9 +100,11 @@ export function mountBrowserPane(
 
   const quickRow = document.createElement("div");
   quickRow.className = "bp-browser-quick-keys";
+  const quickButtons: HTMLButtonElement[] = [];
   for (const [label, keyName] of BROWSER_KEY_BUTTONS) {
     const kb = mkBtn(label, `browser-key-${keyName}`);
     kb.addEventListener("click", () => runOp("press", { key: keyName }));
+    quickButtons.push(kb);
     quickRow.append(kb);
   }
   driveBar.append(keysRow, quickRow);
@@ -166,12 +173,38 @@ export function mountBrowserPane(
       el.className = `bp-browser-tab${t.active ? " is-active" : ""}`;
       el.setAttribute("data-testid", `browser-tab-${t.id}`);
       el.title = t.url || t.title;
-      const label = document.createElement("span");
-      label.className = "bp-browser-tab-title";
-      label.textContent = t.title || t.url || "New Tab";
-      el.append(label);
+      const selectBtn = document.createElement("button");
+      selectBtn.type = "button";
+      selectBtn.className = "bp-browser-tab-title";
+      selectBtn.textContent = t.title || t.url || "New Tab";
+      selectBtn.disabled = offline;
+      selectBtn.addEventListener("click", () => {
+        if (!offline && t.id) runOp("toolbar", { command: "tabs", selectId: t.id });
+      });
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "bp-browser-tab-close";
+      closeBtn.title = "Close tab";
+      closeBtn.textContent = "×";
+      closeBtn.disabled = offline;
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!offline && t.id) runOp("toolbar", { command: "tabs", closeId: t.id });
+      });
+      el.append(selectBtn, closeBtn);
       tabStrip.append(el);
     }
+    const newBtn = document.createElement("button");
+    newBtn.type = "button";
+    newBtn.className = "bp-browser-tab-new";
+    newBtn.setAttribute("data-testid", "browser-tab-new");
+    newBtn.title = "New tab";
+    newBtn.textContent = "+";
+    newBtn.disabled = offline;
+    newBtn.addEventListener("click", () => {
+      if (!offline) runOp("toolbar", { command: "tabs", new: true });
+    });
+    tabStrip.append(newBtn);
   }
 
   function setError(msg: string): void {
@@ -180,12 +213,30 @@ export function mountBrowserPane(
   }
 
   function syncDrivingUi(): void {
-    driveBar.hidden = !driving;
-    hintEl.hidden = !driving;
+    const canDrive = driving && !offline;
+    driveBar.hidden = !canDrive;
+    if (offline) {
+      hintEl.textContent = "Reconnecting to remote hub… Controls paused until connection recovers.";
+      hintEl.hidden = false;
+      hintEl.classList.add("is-offline");
+    } else {
+      hintEl.textContent =
+        "You have the page: click, scroll, type or paste directly on the screen. Hand it back when done.";
+      hintEl.hidden = !driving;
+      hintEl.classList.remove("is-offline");
+    }
     driveBtn.textContent = driving ? "Hand back" : "Take over";
     driveBtn.setAttribute("data-testid", driving ? "browser-handback" : "browser-takeover");
-    driveBtn.classList.toggle("is-on", driving);
-    img.classList.toggle("is-driving", driving);
+    driveBtn.classList.toggle("is-on", driving && !offline);
+    img.classList.toggle("is-driving", canDrive);
+    for (const el of [backBtn, fwdBtn, reloadBtn, goBtn, driveBtn, sendTextBtn, ...quickButtons]) {
+      el.disabled = offline;
+    }
+    urlInput.disabled = offline;
+    keysInput.disabled = offline;
+    for (const b of tabStrip.querySelectorAll("button")) {
+      (b as HTMLButtonElement).disabled = offline;
+    }
   }
 
   function runOp(op: string, extra: Record<string, unknown> = {}, onOk?: () => void): void {
@@ -297,10 +348,38 @@ export function mountBrowserPane(
   });
 
   frameWrap.addEventListener("keydown", (e) => {
-    if (!driving || !hasFrame) return;
-    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
-      // Allow browser paste event to fire so we can send clipboard text via `type`.
-      return;
+    if (!driving || offline || !hasFrame) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "v") {
+        // Allow browser paste event to fire so we can send clipboard text via `type`.
+        return;
+      }
+      if (k === "c" || k === "x") {
+        e.preventDefault();
+        const op = k === "c" ? "copy" : "cut";
+        void queue.enqueue(async () => {
+          if (!alive || offline) return;
+          try {
+            const res = (await api.hub.rpc("browser", { thread: threadId, op })) as
+              | { text?: string; result?: { text?: string } }
+              | undefined;
+            const copied =
+              typeof res?.text === "string"
+                ? res.text
+                : typeof res?.result?.text === "string"
+                  ? res.result.text
+                  : "";
+            if (copied && navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(copied).catch(() => {});
+            }
+          } catch {
+            // Fallback to key press if hub policy does not expose copy/cut yet
+            runOp("press", { key: k === "c" ? "ControlOrMeta+c" : "ControlOrMeta+x" });
+          }
+        });
+        return;
+      }
     }
     const mapped = mapKeyToBrowserOp(e);
     if (!mapped) return;
@@ -309,7 +388,7 @@ export function mountBrowserPane(
   });
 
   frameWrap.addEventListener("paste", (e) => {
-    if (!driving || !hasFrame) return;
+    if (!driving || offline || !hasFrame) return;
     const text = e.clipboardData?.getData("text/plain") ?? "";
     if (!text) return;
     e.preventDefault();
@@ -319,8 +398,22 @@ export function mountBrowserPane(
   retryBtn.addEventListener("click", () => {
     retryBtn.hidden = true;
     emptyText.textContent = "Loading browser screen…";
-    void loadFrame();
+    if (lastHttpStatus === 404) {
+      runOp("open");
+    } else {
+      void loadFrame();
+    }
   });
+
+  function scheduleReconnectPoll(): void {
+    if (!alive || reconnectTimer !== null) return;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (alive && offline) {
+        void loadFrame();
+      }
+    }, 1500);
+  }
 
   img.addEventListener(
     "wheel",
@@ -352,6 +445,7 @@ export function mountBrowserPane(
           signal: abortCtrl.signal,
         });
         if (!alive) return;
+        lastHttpStatus = res.status;
         if (res.ok) {
           const blob = await res.blob();
           if (!alive) return;
@@ -363,8 +457,24 @@ export function mountBrowserPane(
           emptyWrap.hidden = true;
           retryBtn.hidden = true;
           hasFrame = true;
+          if (offline) {
+            offline = false;
+            syncDrivingUi();
+          }
           setError("");
           if (prev) URL.revokeObjectURL(prev);
+        } else if (res.status === 502 || res.status === 503 || res.status === 504) {
+          offline = true;
+          syncDrivingUi();
+          if (!hasFrame) {
+            img.hidden = true;
+            emptyWrap.hidden = false;
+            retryBtn.hidden = false;
+            emptyText.textContent = "Remote hub offline — waiting to reconnect…";
+          } else {
+            setError("Remote hub offline — reconnecting…");
+          }
+          scheduleReconnectPoll();
         } else if (!hasFrame) {
           img.hidden = true;
           emptyWrap.hidden = false;
@@ -374,6 +484,8 @@ export function mountBrowserPane(
       } while (alive && fetchAgain);
     } catch {
       if (!alive) return;
+      offline = true;
+      syncDrivingUi();
       if (!hasFrame) {
         img.hidden = true;
         emptyWrap.hidden = false;
@@ -382,6 +494,7 @@ export function mountBrowserPane(
       } else {
         setError("Hub connection interrupted — waiting to reconnect…");
       }
+      scheduleReconnectPoll();
     } finally {
       abortCtrl = null;
       fetching = false;
@@ -447,6 +560,34 @@ export function mountBrowserPane(
   };
   document.addEventListener("visibilitychange", onVisible);
 
+  let resizeObs: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObs = new ResizeObserver((entries) => {
+      if (!alive || offline) return;
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      const w = Math.round(rect.width);
+      const h = Math.round(rect.height);
+      const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      if (w < 64 || h < 64) return;
+      if (
+        Math.abs(w - lastViewport.w) <= 8 &&
+        Math.abs(h - lastViewport.h) <= 8 &&
+        dpr === lastViewport.dpr
+      ) {
+        return;
+      }
+      if (resizeTimer !== null) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        if (!alive || offline) return;
+        lastViewport = { w, h, dpr };
+        void api.hub.rpc("browser", { thread: threadId, op: "viewport", width: w, height: h, dpr }).catch(() => {});
+      }, 300);
+    });
+    resizeObs.observe(frameWrap);
+  }
+
   // Silence unused warning when no tabs have arrived yet.
   void currentTabs;
 
@@ -457,6 +598,9 @@ export function mountBrowserPane(
       alive = false;
       unsub();
       document.removeEventListener("visibilitychange", onVisible);
+      resizeObs?.disconnect();
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      if (resizeTimer !== null) clearTimeout(resizeTimer);
       abortCtrl?.abort();
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl);
