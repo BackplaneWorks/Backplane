@@ -500,7 +500,7 @@ jobs:
           name=backplane-$TAG-${{ matrix.target }}-native.zip
           (cd pkg && 7z a -tzip -r "../$name" . > /dev/null)
           echo "ARCHIVE=$name" >> $GITHUB_ENV
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-${{ matrix.target }}
           path: ${{ env.ARCHIVE }}
@@ -595,7 +595,7 @@ jobs:
           case " $b" in *" $CERT_SHA256 "*) ;; *) echo "::error::the AAB is not signed with the release key ($CERT_SHA256)"; exit 1;; esac
           "$bt/aapt2" dump badging "$apk" | head -1
           cp "$apk" "backplane-$TAG-android.apk"; cp "$aab" "backplane-$TAG-android.aab"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: archive-android
           path: |
@@ -609,7 +609,7 @@ jobs:
           set -e
           "$GRADLE" --no-daemon -q -Pbp.appId=dev.backplane.mobile.rel -Pbp.scheme=bprel -Pbp.appName="Backplane rel" :app:assembleRelease
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/backplane-$TAG-android-sideid.apk"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
         with:
           name: android-sideid
@@ -687,7 +687,7 @@ jobs:
           done
           sha256sum backplane-$TAG-*.tar.gz backplane-$TAG-*.zip $(ls backplane-$TAG-android.apk backplane-$TAG-android.aab 2>/dev/null) install.sh | sort -k2 > SHA256SUMS
           cat SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dry-run
           path: |
@@ -799,7 +799,7 @@ jobs:
           gh release download v0.14.1 --repo ${{ github.repository }} -p install.sh -p "backplane-v0.14.1-$plat.tar.gz" -D v0141
           UPD_DIR=$RUNNER_TEMP python3 -I test/update/from-014.py v0141 rel | tee from014.txt
           if [ -d broken ]; then UPD_DIR=$RUNNER_TEMP python3 -I test/update/from-014.py v0141 broken --panics | tee -a from014.txt; fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: smoke-${{ matrix.target }}
