@@ -47,10 +47,11 @@ fn due(told: &mut Vec<(String, String, u64)>, link: &str, url: &str, now: u64) -
 /// behind `tailscale serve`, or that moved, is otherwise only at the address it gave when it was paired. A loopback address is told only to a link that is on this computer too.
 pub async fn announce(hub: &Arc<Hub>, peering: &Peering) {
     if crate::copy::on() { return }
+    let links: Vec<(String, String)> = peering.table.with(|p| p.live().into_iter().filter(|x| p.verified(&x.id) && !p.sync_off(&x.name)).map(|x| (x.id, x.url)).collect());
+    if links.is_empty() { return }
     let here = super::botnet::url_here(peering.tailnet, &peering.host, peering.port).await;
     let here_loop = super::machines::loopback(&here);
     let now = (peering.now)();
-    let links: Vec<(String, String)> = peering.table.with(|p| p.live().into_iter().filter(|x| p.verified(&x.id) && !p.sync_off(&x.name)).map(|x| (x.id, x.url)).collect());
     for (id, url) in links {
         if here_loop && !super::machines::loopback(&url) { continue } // a loopback address means nothing to a machine that is not on this computer
         // a link made through a one-way door (a relay bridge): that machine reaches this hub over the reverse link, and no address of this hub's would work from there

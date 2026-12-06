@@ -72,6 +72,7 @@ pub fn start(hub: &Arc<Hub>, host: &str, port: u16) -> Arc<AuthRoutes> { start_w
 pub fn start_with(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool) -> Arc<AuthRoutes> { start_full(hub, host, port, tailnet, false) }
 /// `https`: `--tailscale-https`, the hub is also put behind `tailscale serve` on HTTPS and pairing links name that address.
 pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: bool) -> Arc<AuthRoutes> {
+    hub.set_tailnet(tailnet);
     match open(&hub.cfg.home, host, port) {
         Ok((reg, routes)) => {
             // (the wire blanks DeviceRegistered/DeviceDropped for clients: Hub::wire_item, laws device_token_never_sent/device_drop_never_sent)

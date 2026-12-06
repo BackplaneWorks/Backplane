@@ -108,23 +108,32 @@ pub async fn post_json(home: &Path, url: &str, body: &str) -> Resp {
     let _ = std::fs::remove_file(&file); r
 }
 
-/// Where other machines reach this hub: BACKPLANE_URL when set, else its MagicDNS name on the tailnet (the hub listens there on the same port), else the
-/// https address `tailscale serve` gives a hub that listens only on loopback (it is not at its own port on the tailnet), else its listen address.
+/// Where other machines reach this hub: BACKPLANE_URL when set, else (when tailnet is enabled) its MagicDNS name on the tailnet (the hub listens there
+/// on the same port) or the https address `tailscale serve` gives a hub listening only on loopback, else its listen address.
 pub async fn url_here(tailnet: bool, host: &str, port: u16) -> String {
-    let env = std::env::var("BACKPLANE_URL").unwrap_or_default();
-    let dns = if env.trim().is_empty() && tailnet { tailscale_dns().await } else { String::new() };
-    let serve = if env.trim().is_empty() && !tailnet && super::machines::loopback(&format!("http://{host}")) { served_url(port).await } else { String::new() };
-    choose_url(&env, tailnet, &dns, &serve, host, port)
+    url_here_with(&std::env::var("BACKPLANE_URL").unwrap_or_default(), tailnet, host, port, tailscale_dns, || served_url(port)).await
+}
+async fn url_here_with<D, DFut, S, SFut>(env: &str, tailnet: bool, host: &str, port: u16, fetch_dns: D, fetch_serve: S) -> String
+where
+    D: FnOnce() -> DFut,
+    DFut: std::future::Future<Output = String>,
+    S: FnOnce() -> SFut,
+    SFut: std::future::Future<Output = String>,
+{
+    let dns = if env.trim().is_empty() && tailnet { fetch_dns().await } else { String::new() };
+    let serve = if env.trim().is_empty() && tailnet && dns.is_empty() && super::machines::loopback(&format!("http://{host}")) { fetch_serve().await } else { String::new() };
+    choose_url(env, tailnet, &dns, &serve, host, port)
 }
 /// The pure choice of `url_here`: `env` BACKPLANE_URL, `dns` the MagicDNS name ("" none), `serve` the https address `tailscale serve` maps to this port ("" none).
 pub fn choose_url(env: &str, tailnet: bool, dns: &str, serve: &str, host: &str, port: u16) -> String {
     if !env.trim().is_empty() { return env.trim().to_string() }
     if tailnet && !dns.is_empty() { return format!("http://{dns}:{port}") }
-    if !serve.is_empty() { return serve.to_string() }
+    if tailnet && !serve.is_empty() { return serve.to_string() }
     format!("http://{host}:{port}")
 }
 /// The https address `tailscale serve` has for this port ("" when none, or no tailscale); asked at most every 30 seconds.
 pub(crate) async fn served_url(port: u16) -> String {
+    if crate::copy::on() { return String::new() }
     static LAST: std::sync::Mutex<Option<(std::time::Instant, u16, String)>> = std::sync::Mutex::new(None);
     if let Some((t, p, u)) = LAST.lock().unwrap().clone() { if p == port && t.elapsed() < std::time::Duration::from_secs(30) { return u } }
     let out = tokio::time::timeout(std::time::Duration::from_secs(5), crate::proc::tokio_cmd(crate::proc::Kind::Net, "tailscale").args(["serve", "status", "--json"]).stderr(Stdio::null()).kill_on_drop(true).output()).await;
@@ -133,6 +142,7 @@ pub(crate) async fn served_url(port: u16) -> String {
 }
 /// Self.DNSName of `tailscale status --json`, without the trailing dot; "" when there is none.
 pub async fn tailscale_dns() -> String {
+    if crate::copy::on() { return String::new() }
     let Ok(o) = tokio::time::timeout(std::time::Duration::from_secs(5), crate::proc::tokio_cmd(crate::proc::Kind::Net, "tailscale").args(["status", "--json"]).stderr(Stdio::null()).kill_on_drop(true).output()).await else { return String::new() };
     let Ok(o) = o else { return String::new() };
     serde_json::from_slice::<serde_json::Value>(&o.stdout).ok().and_then(|j| j["Self"]["DNSName"].as_str().map(|s| s.trim_end_matches('.').to_string())).unwrap_or_default()
@@ -159,9 +169,10 @@ pub async fn plain(url: &str) -> Resp {
 mod tests {
     #[test] fn a_loopback_hub_behind_tailscale_serve_names_its_https_address() {
         use super::choose_url as c;
-        assert_eq!(c("", false, "", "https://box.ts.net:8451", "127.0.0.1", 3797), "https://box.ts.net:8451");
+        assert_eq!(c("", true, "", "https://box.ts.net:8451", "127.0.0.1", 3797), "https://box.ts.net:8451");
         assert_eq!(c("http://pinned:1", false, "", "https://box.ts.net:8451", "127.0.0.1", 3797), "http://pinned:1", "BACKPLANE_URL first");
         assert_eq!(c("", true, "box.ts.net", "https://box.ts.net:8451", "127.0.0.1", 3797), "http://box.ts.net:3797", "on the tailnet it listens there itself");
+        assert_eq!(c("", false, "", "https://box.ts.net:8451", "127.0.0.1", 3797), "http://127.0.0.1:3797", "--no-tailscale ignores tailscale serve");
         assert_eq!(c("", false, "", "", "127.0.0.1", 3797), "http://127.0.0.1:3797");
     }
     use super::*;
@@ -208,6 +219,23 @@ mod tests {
         let r = parse_resp(b"{\"invite\":\"x\"}\n200"); assert_eq!((r.code, r.body.as_str()), (200, "{\"invite\":\"x\"}"));
         let r = parse_resp(b"line1\nline2\n403"); assert_eq!((r.code, r.body.as_str()), (403, "line1\nline2"));
         assert_eq!(parse_resp(b"").code, 0);
+    }
+    #[tokio::test] async fn url_here_skips_tailscale_probes_when_tailnet_is_off() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
+        for host in ["127.0.0.1", "0.0.0.0"] {
+            let (dns_calls, serve_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let (d, s) = (dns_calls.clone(), serve_calls.clone());
+            let u = url_here_with("", false, host, 3787, move || async move { d.fetch_add(1, Ordering::SeqCst); "box.ts.net".into() }, move || async move { s.fetch_add(1, Ordering::SeqCst); "https://box.ts.net".into() }).await;
+            assert_eq!(u, format!("http://{host}:3787"));
+            assert_eq!(dns_calls.load(Ordering::SeqCst), 0, "tailscale_dns must not run with --no-tailscale");
+            assert_eq!(serve_calls.load(Ordering::SeqCst), 0, "served_url must not run with --no-tailscale");
+        }
+        // When tailnet is on and loopback has no DNS name, served_url is still consulted.
+        let (dns_calls, serve_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (d, s) = (dns_calls.clone(), serve_calls.clone());
+        let u = url_here_with("", true, "127.0.0.1", 3787, move || async move { d.fetch_add(1, Ordering::SeqCst); String::new() }, move || async move { s.fetch_add(1, Ordering::SeqCst); "https://box.ts.net:8451".into() }).await;
+        assert_eq!(u, "https://box.ts.net:8451");
+        assert_eq!((dns_calls.load(Ordering::SeqCst), serve_calls.load(Ordering::SeqCst)), (1, 1));
     }
     #[tokio::test] async fn botnet_name_reads_hostname_in_process_and_honors_env_override() {
         assert_eq!(name_with(Some(" Desk 1 "), || panic!("must not read hostname when BACKPLANE_NAME is set")), "Desk1");

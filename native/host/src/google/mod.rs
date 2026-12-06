@@ -122,6 +122,7 @@ impl Google {
     /// Where other machines reach this hub, for a state to name ("" off the tailnet).
     async fn here(&self) -> String {
         if let Some(h) = self.here_override.lock().unwrap().clone() { return h }
+        if !self.hub.tailnet() { return String::new() }
         let st = crate::net::tailnet::status_json().await; let dns = crate::net::tailnet::dns_name(&st);
         let port = self.hub.cfg.listen.rsplit(':').next().unwrap_or("").to_string();
         if dns.is_empty() || port.is_empty() { String::new() } else { format!("http://{dns}:{port}") }

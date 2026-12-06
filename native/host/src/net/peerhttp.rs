@@ -19,8 +19,18 @@ impl HttpHandler for PeerRoutes {
     }
 }
 
-/// The machines list, kept fresh: tailscale's view of the owner's machines plus BACKPLANE_PEERS, each asked /hello.
-async fn find_once(hub: &Arc<Hub>, peering: &Peering, table: &PeerTable) { find_with(hub, peering, table, tailnet::status_json().await, std::env::var("BACKPLANE_PEERS").unwrap_or_default()).await }
+/// The machines list, kept fresh: tailscale's view of the owner's machines (when tailnet is on) plus BACKPLANE_PEERS, each asked /hello.
+async fn find_once(hub: &Arc<Hub>, peering: &Peering, table: &PeerTable) {
+    find_once_with(hub, peering, table, tailnet::status_json, std::env::var("BACKPLANE_PEERS").unwrap_or_default()).await
+}
+async fn find_once_with<F, Fut>(hub: &Arc<Hub>, peering: &Peering, table: &PeerTable, fetch_status: F, extra: String)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    let status = if peering.tailnet { fetch_status().await } else { String::new() };
+    find_with(hub, peering, table, status, extra).await
+}
 /// (`status`: `tailscale status --json`, "" when there is none; a test passes its own so it never depends on the host)
 async fn find_with(hub: &Arc<Hub>, peering: &Peering, table: &PeerTable, status: String, extra: String) {
     // (this machine first, at once, but only while nothing has been published: a later pass would take every peer off the list for the
@@ -153,5 +163,78 @@ mod link_tests {
         let own = a.p.table.with(|p| super::super::farsync::own_link(p, &a.p.routes.machines_value(), "pfar"));
         assert!(own, "{}", a.p.routes.machines_value());
         assert!(!link_up("http://127.0.0.1:1").await);
+    }
+
+    /// `--no-tailscale` (`peering.tailnet == false`) never invokes Tailscale status discovery while still discovering explicit `BACKPLANE_PEERS` and approved links (#1921).
+    #[tokio::test] async fn no_tailscale_skips_status_probe_and_still_discovers_explicit_peers_and_approved_links() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let a = super::super::peering::tests::node("nots", false).await;
+        assert!(!a.p.tailnet, "test node has tailnet disabled");
+        // explicit BACKPLANE_PEERS hub answering CBOR /hello
+        let l_extra = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let extra_url = format!("http://{}", l_extra.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut c, _)) = l_extra.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut b = [0u8; 512]; let _ = c.read(&mut b).await;
+                    let body = crate::cbor::encode(&serde_json::json!({"backplane":"0.16.5"}));
+                    let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).await;
+                    let _ = c.write_all(&body).await;
+                });
+            }
+        });
+        // approved link hub answering /hello
+        let l_link = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let link_url = format!("http://{}", l_link.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut c, _)) = l_link.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut b = [0u8; 512]; let _ = c.read(&mut b).await;
+                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await;
+                });
+            }
+        });
+        a.hub.commit_many(&[
+            serde_json::json!({"$":"PeerSet","id":"pfar","name":"far","url":link_url,"revoked":false,"at":1}),
+            serde_json::json!({"$":"SettingSet","key":"peer.own.pfar","value":"approved","at":1}),
+        ]).await.unwrap();
+        super::super::peering::tests::settle().await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c2 = calls.clone();
+        find_once_with(&a.hub, &a.p, &a.p.table, move || async move {
+            c2.fetch_add(1, Ordering::SeqCst);
+            r#"{"Self":{"HostName":"should-not-run","DNSName":"bad.ts.net.","UserID":1,"TailscaleIPs":["100.64.0.1"]},"Peer":{}}"#.to_string()
+        }, extra_url.clone()).await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "tailscale status probe must never run when peering.tailnet is false");
+        let j = a.p.routes.machines_value();
+        assert_eq!(j["self"]["name"], "", "no tailnet self name when --no-tailscale: {j}");
+        let peers = j["peers"].as_array().unwrap();
+        assert!(peers.iter().any(|m| m["url"] == extra_url && m["named"] == true), "explicit BACKPLANE_PEERS peer discovered: {j}");
+        assert!(peers.iter().any(|m| m["url"] == link_url && m["name"] == "far"), "approved link discovered: {j}");
+        let own = a.p.table.with(|p| super::super::farsync::own_link(p, &j, "pfar"));
+        assert!(own, "approved link recognized as own: {j}");
+    }
+
+    #[tokio::test] async fn tailnet_enabled_invokes_status_probe() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let a = super::super::peering::tests::node("yests", false).await;
+        let p_on = Peering::new(a.p.home.clone(), a.p.reg.clone(), a.p.table.clone(), a.p.routes.clone(), true, &a.p.host, a.p.port);
+        assert!(p_on.tailnet);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c2 = calls.clone();
+        find_once_with(&a.hub, &p_on, &p_on.table, move || async move {
+            c2.fetch_add(1, Ordering::SeqCst);
+            r#"{"Self":{"HostName":"mac","DNSName":"mac.tail1.ts.net.","UserID":1,"TailscaleIPs":["100.64.0.1"]},"Peer":{}}"#.to_string()
+        }, String::new()).await;
+
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "tailscale status probe runs when peering.tailnet is true");
+        let j = p_on.routes.machines_value();
+        assert_eq!(j["self"]["name"], "mac", "{j}");
+        assert_eq!(j["self"]["domain"], "tail1.ts.net", "{j}");
     }
 }
