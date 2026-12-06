@@ -732,8 +732,39 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
                 if "solidcraft:coedit_idle" in pr and "solidcraft:pane" in pr:
                     break
                 time.sleep(0.25)
-            time.sleep(2.5)
+            # Discover remote SolidCraft process control port & token via hub attach reply (idempotent on live session)
+            rem_attach = rpc(PORT, tok, "editor.solidcraft.attach", {"remote": rem_key, "file": "mech/box.sc", "display": DISP})
+            rem_pid = int((rem_attach.get("result") or rem_attach).get("pid") or 0)
+            rem_port = int((rem_attach.get("result") or rem_attach).get("control_port") or 0)
+            rem_tok = read_proc_env_var(rem_pid, "SOLIDCRAFT_CONTROL_TOKEN") if rem_pid else ""
+            for _ in range(60):
+                if rem_pid > 0 and rem_port > 0 and rem_tok:
+                    try:
+                        sc_control(rem_port, rem_tok, "control.capabilities", {})
+                        break
+                    except Exception:
+                        pass
+                time.sleep(0.25)
+                rem_attach = rpc(PORT, tok, "editor.solidcraft.attach", {"remote": rem_key, "file": "mech/box.sc", "display": DISP})
+                rem_pid = int((rem_attach.get("result") or rem_attach).get("pid") or 0)
+                rem_port = int((rem_attach.get("result") or rem_attach).get("control_port") or 0)
+                rem_tok = read_proc_env_var(rem_pid, "SOLIDCRAFT_CONTROL_TOKEN") if rem_pid else ""
+            time.sleep(1.0)
             bounds_rem_idle = pane_bounds()
+            # Focus remote SolidCraft viewport and set wide framing that comfortably contains the enlarged 65mm body
+            rem_pane_r = latest_probes().get("solidcraft:pane") or rects().get("solidcraft:pane") or pane_r
+            rem_cx = int(rem_pane_r["x"] + rem_pane_r["w"] * 0.5)
+            rem_cy = int(rem_pane_r["y"] + rem_pane_r["h"] * 0.5)
+            subprocess.run(["python3", XIN, "click", str(rem_cx), str(rem_cy)], env=denv, check=False, timeout=10)
+            time.sleep(0.5)
+            rem_wids = x11_solidcraft_windows()
+            rem_focus_before = x11_focus_wid()
+            rem_focus_in_sc_before = int(rem_focus_before) in rem_wids if rem_focus_before.isdigit() else False
+            rem_wide_cam = {"target": [32.5, 12.5, 6.0], "yaw": 0.65, "pitch": 0.45, "distance": 210.0}
+            sc_exec(rem_port, rem_tok, "view.apply", {"camera": rem_wide_cam})
+            time.sleep(0.7)
+            rem_cam_before = sc_control(rem_port, rem_tok, "ui.camera", {})
+
             # Create a real concurrent remote conflict: pre-build both versions, then write simultaneously so
             # start_mirror's 120ms watcher cannot push local before owner diverges.
             if rem_dir and os.path.isfile(os.path.join(rem_dir, "mech/box.sc")):
@@ -745,32 +776,56 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
                 conflicts = (sync_res.get("result") or sync_res).get("conflicts") or []
                 rem_banner_seen = False
                 for _ in range(40):
-                    if "solidcraft:sync_conflict" in latest_probes():
+                    if "solidcraft:sync_conflict" in latest_probes() and "solidcraft:conflict_reload" in latest_probes():
                         rem_banner_seen = True
                         break
                     time.sleep(0.15)
                 time.sleep(0.4)
+                rem_focus_during = x11_focus_wid()
+                rem_focus_kept = int(rem_focus_during) in rem_wids if rem_focus_during.isdigit() else False
                 bounds_rem_conflict = pane_bounds()
-                shot("08_remote_conflict_banner")
-                # Resolve via GPUI Discard & Reload button (`solidcraft:conflict_reload`)
-                if rem_banner_seen and click_rect("solidcraft:conflict_reload"):
+                shot_rem_before = shot("08_remote_conflict_banner")
+                # Mandatory GPUI Discard & Reload click + mandatory banner dismissal (no RPC fallback!)
+                rem_clicked = rem_banner_seen and click_rect("solidcraft:conflict_reload")
+                rem_banner_cleared = False
+                if rem_clicked:
                     for _ in range(60):
-                        if "solidcraft:sync_conflict" not in latest_probes():
+                        pr = latest_probes()
+                        if "solidcraft:sync_conflict" not in pr and "solidcraft:coedit_idle" in pr:
+                            rem_banner_cleared = True
                             break
                         time.sleep(0.2)
-                    time.sleep(0.8)
-                    rem_after = 1
-                else:
-                    reload_res = rpc(PORT, tok, "solidcraft.remote.reload", {"remote": rem_key, "force": True})
-                    rem_after = (reload_res.get("result") or reload_res).get("pulled", 0)
-                    time.sleep(0.8)
+                time.sleep(1.0)
                 bounds_rem_after = pane_bounds()
-                shot("09_remote_after_discard_reload")
+                shot_rem_after = shot("09_remote_after_discard_reload")
+                rem_cam_after = sc_control(rem_port, rem_tok, "ui.camera", {})
+                rcb, rca = cam_vec(rem_cam_before), cam_vec(rem_cam_after)
+                rem_cam_preserved = all(abs(x - y) < 0.02 for x, y in zip(rcb, rca))
+                # Verify live remote geometry in SolidCraft updated to Owner's w=65.0 mm
+                rem_params = sc_exec(rem_port, rem_tok, "parameters.list", {})
+                rem_w = next((float(p.get("value", 0)) for p in (rem_params.get("parameters") or rem_params.get("params") or []) if p.get("name") == "w"), 0.0)
+                rvbox = (int(rem_pane_r["x"] + 20), int(rem_pane_r["y"] + 40), int(rem_pane_r["x"] + rem_pane_r["w"] - 20), int(rem_pane_r["y"] + rem_pane_r["h"] - 20))
+                rem_diff = ImageStat.Stat(ImageChops.difference(
+                    Image.open(shot_rem_before).convert("L").crop(rvbox),
+                    Image.open(shot_rem_after).convert("L").crop(rvbox),
+                )).mean[0]
                 owner_sha = sha256_file(P("owner_proj/mech/box.sc"))
                 mirror_sha = sha256_file(os.path.join(rem_dir, "mech/box.sc"))
                 rem_bounds_ok = (bounds_rem_idle == bounds_rem_conflict == bounds_rem_after)
-                remote_ok = len(conflicts) == 1 and rem_banner_seen and rem_after >= 1 and owner_sha == mirror_sha and rem_bounds_ok
-                remote_ev = f"conflicts={len(conflicts)} rem_banner={rem_banner_seen} bounds_0px={rem_bounds_ok} ({bounds_rem_conflict}) sha_match={owner_sha == mirror_sha}"
+                remote_ok = (
+                    len(conflicts) == 1
+                    and rem_banner_seen
+                    and rem_clicked
+                    and rem_banner_cleared
+                    and rem_focus_in_sc_before
+                    and rem_focus_kept
+                    and rem_bounds_ok
+                    and rem_cam_preserved
+                    and abs(rem_w - 65.0) < 0.1
+                    and rem_diff > 0.05
+                    and owner_sha == mirror_sha
+                )
+                remote_ev = f"conflicts={len(conflicts)} clicked={rem_clicked} cleared={rem_banner_cleared} focus_kept={rem_focus_kept} w={rem_w} diff={rem_diff:.3f} cam_preserved={rem_cam_preserved} ({rcb}->{rca}) bounds_0px={rem_bounds_ok} ({bounds_rem_conflict}) sha_match={owner_sha == mirror_sha}"
             else:
                 remote_ev = f"rem_dir missing: {sync0}"
         log("remote_far_ws_conflict_and_discard_reload", remote_ok, remote_ev)
