@@ -510,6 +510,47 @@ def main():
         check("Remote paste + button click updates rendered frame", code5 == 200 and jpg5[:2] == b"\xff\xd8" and jpg5 != jpg4, f"bytes={len(jpg5)}")
         (out / "05_after_copy_paste_and_verify.jpg").write_bytes(jpg5)
 
+        # 4b. Trigger real paired download on Tab Alpha (#dl-link at x=170, y=265 in thousandths),
+        #     receive `browser.download` event on Hub B with `<link>~<id>`, and fetch exact DOWNLOAD_BODY via Hub B!
+        dl_events = []
+        dl_stop = threading.Event()
+        def watch_dl():
+            v = View(hub_b)
+            try:
+                v.s.settimeout(0.5)
+                while not dl_stop.is_set():
+                    try:
+                        op, body = v.frame()
+                    except socket.timeout:
+                        continue
+                    if op not in (1, 2):
+                        continue
+                    try:
+                        f = decode_cbor(body)[0] if op == 2 else json.loads(body)
+                    except Exception:
+                        continue
+                    if isinstance(f, dict) and f.get("t") == "browser.download" and f.get("bot") == far_id:
+                        dl_events.append(f)
+                        return
+            except Exception:
+                pass
+            finally:
+                v.close()
+
+        dl_thread = threading.Thread(target=watch_dl, daemon=True)
+        dl_thread.start()
+        time.sleep(0.3)
+        ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "click", "x": 170, "y": 265})
+        got_dl = wait_for(lambda: dl_events[0] if dl_events else None, timeout=15)
+        dl_stop.set()
+        dl_thread.join(timeout=2)
+        check("Hub B receives real paired browser.download event", bool(got_dl and got_dl.get("id", "").startswith(f"{link_id}~")), str(got_dl))
+        dl_id = got_dl["id"]
+        dl_code, dl_bytes = http_get_bytes(hub_b.base, tok_b, f"/browser-download?id={urllib.parse.quote(dl_id, safe='')}", timeout=10)
+        check("GET /browser-download?id=<link>~<id> on Hub B returns exact remote bytes",
+              dl_code == 200 and dl_bytes == DOWNLOAD_BODY,
+              f"status={dl_code} len={len(dl_bytes)} expected={len(DOWNLOAD_BODY)}")
+
         # 5. Real LIVE Web Browser Pane attached directly to Hub B HTTP + WS (ZERO mocking!)
         # Bridge Hub B's live /ws?view=1 CBOR frames via Backplane's own proto.py View decoder to SSE (/events)
         # and proxy /bots/* & /browser-download* directly to live Hub B HTTP with Authorization header.
