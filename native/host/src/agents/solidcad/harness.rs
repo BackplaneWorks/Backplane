@@ -255,13 +255,14 @@ mod tests {
 
     #[test]
     fn relative_paths_are_from_the_design_folder() {
+        use crate::plat::tmp::sl;
         let root = Path::new("/home/user/proj");
-        assert_eq!(abs_path(root, "mech/a.sc"), "/home/user/proj/mech/a.sc");
+        assert_eq!(sl(abs_path(root, "mech/a.sc")), "/home/user/proj/mech/a.sc");
         assert_eq!(abs_path(root, "/tmp/a.sc"), "/tmp/a.sc");
         assert_eq!(abs_path(root, ""), "");
         let a = resolve_paths(root, "batch", &json!({"commands":[{"command":"file.save_as","params":{"path":"mech/b.sc"}},{"command":"solid.box","params":{"length":1}}]}));
-        assert_eq!(a["commands"][0]["params"]["path"], "/home/user/proj/mech/b.sc");
-        assert_eq!(resolve_paths(root, "compare_picture", &json!({"reference":"ref.png"}))["reference"], "/home/user/proj/ref.png");
+        assert_eq!(sl(a["commands"][0]["params"]["path"].as_str().unwrap()), "/home/user/proj/mech/b.sc");
+        assert_eq!(sl(resolve_paths(root, "compare_picture", &json!({"reference":"ref.png"}))["reference"].as_str().unwrap()), "/home/user/proj/ref.png");
         assert_eq!(resolve_paths(root, "measure", &json!({"path":"x"}))["path"], "x", "only the tools that take files");
         assert_eq!(written_paths("export", &json!({"path":"/p/a.step"})), vec!["/p/a.step"]);
         assert_eq!(written_paths("execute", &json!({"command":"file.save_as","params":{"path":"/p/a.sc"}})), vec!["/p/a.sc"]);

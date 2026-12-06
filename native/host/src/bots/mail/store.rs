@@ -52,6 +52,24 @@ fn tail(f: &mut std::fs::File, size: u64) -> std::io::Result<(Vec<u8>, u64, u64)
         if nl >= 2 || at == 0 { let after = buf.iter().rposition(|b| *b == b'\n').map_or(0, |p| p as u64 + 1) + at; return Ok((buf, at, after)) }
     }
 }
+/// On Windows, handles opened with `.append(true)` get `FILE_APPEND_DATA` without `FILE_WRITE_DATA`, so `File::set_len` fails with `ERROR_ACCESS_DENIED`.
+/// Re-open with `.write(true)` (keeping the same regular-file and single-link checks) solely to truncate an incomplete trailing line.
+#[cfg(windows)]
+fn truncate_for_repair(p: &Path, cut: u64) -> Result<(), StoreError> {
+    let mut o = OpenOptions::new();
+    o.read(true).write(true).custom_flags(crate::plat::fs::O_NOFOLLOW | crate::plat::fs::O_NONBLOCK);
+    let f = o.open(p).map_err(|e| match e.raw_os_error() {
+        Some(crate::plat::errno::ELOOP) => StoreError::Link,
+        Some(crate::plat::errno::EISDIR) => StoreError::NotRegular,
+        _ => StoreError::Io,
+    })?;
+    let m = f.metadata().map_err(|_| StoreError::Io)?;
+    if !m.is_file() { return Err(StoreError::NotRegular) }
+    if m.nlink() != 1 { return Err(StoreError::Hardlink) }
+    f.set_len(cut).map_err(|_| StoreError::Io)?;
+    f.sync_data().map_err(|_| StoreError::Io)?;
+    Ok(())
+}
 /// Append a body to its conversation's file. Ok(true): an incomplete last line was cut off first.
 pub fn append(home: &Path, b: &Body) -> Result<bool, StoreError> {
     let d = dir(home)?; let p = d.join(format!("{}.jsonl", pct(&b.conv.id)));
@@ -64,7 +82,18 @@ pub fn append(home: &Path, b: &Body) -> Result<bool, StoreError> {
             let end = (cut - off) as usize; let body = &buf[..end.saturating_sub(1)]; let start = body.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
             if body_parse(&String::from_utf8_lossy(&body[start..])).is_none() { return Err(StoreError::Malformed) }
         }
-        if repaired { f.set_len(cut).map_err(|_| StoreError::Io)?; }
+        if repaired {
+            #[cfg(windows)]
+            {
+                drop(f);
+                truncate_for_repair(&p, cut)?;
+                f = open(&p, true)?;
+            }
+            #[cfg(not(windows))]
+            {
+                f.set_len(cut).map_err(|_| StoreError::Io)?;
+            }
+        }
     }
     f.write_all(body_line(b).as_bytes()).map_err(|_| StoreError::Io)?;
     f.flush().map_err(|_| StoreError::Io)?;

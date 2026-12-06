@@ -1169,7 +1169,7 @@ mod tests {
     fn keys_files_and_arguments() {
         assert_eq!(info_key("/home/user/lamp/"), info_key("/home/user/lamp"));
         assert!(info_key("/home/user/lamp").starts_with("editor.solidcraft.") && info_key("/home/user/lamp") != info_key("/home/user/lamp2"));
-        assert_eq!(resolve_file("/p", "mech/case.step").unwrap(), "/p/mech/case.step");
+        assert_eq!(crate::plat::tmp::sl(&resolve_file("/p", "mech/case.step").unwrap()), "/p/mech/case.step");
         assert_eq!(resolve_file("/p", "/elsewhere/a.sc").unwrap(), "/elsewhere/a.sc");
         assert_eq!(resolve_file("/p", "").unwrap(), "");
         assert!(resolve_file("/p", "../x.step").unwrap_err().contains("leaves"));
@@ -1250,7 +1250,7 @@ mod tests {
         let line = t.lines().nth(2).unwrap().trim().trim_end_matches(','); let (k, v) = line.split_once(": ").unwrap();
         let inner: String = serde_json::from_str(v).unwrap(); assert_eq!(k, "\"usage_statistics\""); assert_eq!(serde_json::from_str::<Value>(&inner).unwrap()["notice_ok"], true);
         let env = data_env(Path::new("/home/user/.bp")); assert_eq!(env.len(), 5);
-        assert!(env.iter().any(|(k, v)| *k == "XDG_DATA_HOME" && v == "/home/user/.bp/solidcraft/data"));
+        assert!(env.iter().any(|(k, v)| *k == "XDG_DATA_HOME" && crate::plat::tmp::sl(v.to_string_lossy().as_ref()) == "/home/user/.bp/solidcraft/data"));
     }
     #[test]
     fn stale_recovery_pruning() {
@@ -1454,7 +1454,8 @@ mod tests {
         assert_eq!(call(port, "tok", "doc.open", json!({}), Duration::from_secs(5)).await.unwrap_err(), "unknown method");
         assert!(call(port, "tok", "slow", json!({}), Duration::from_millis(200)).await.unwrap_err().contains("did not answer slow"));
         let dead = free_port().unwrap();
-        assert!(call(dead, "tok", "control.capabilities", json!({}), Duration::from_secs(2)).await.unwrap_err().contains("no SolidCraft is listening"));
+        // Windows loopback TCP connect retries SYN before returning WSAECONNREFUSED (~2s), so give it room beyond 2s.
+        assert!(call(dead, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap_err().contains("no SolidCraft is listening"));
         // a live session's channel is what the MCP bridge gets, and commands go through engine.execute
         let root = "/nonexistent-sc-test/control-calls";
         with(root, |s| { s.state = "ready".into(); s.pid = 1; s.port = port; s.token = "tok".into(); s.file = format!("{root}/a.step"); });
