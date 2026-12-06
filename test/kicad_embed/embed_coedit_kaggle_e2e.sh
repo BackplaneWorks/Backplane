@@ -316,7 +316,8 @@ T0=$(date +%s%3N)
 A1=$(edit_track 112)
 T1=$(date +%s%3N)
 LAT_MS=$((T1 - T0))
-sleep 1.2
+# Wait for KiCad's transient agent-edit highlight overlay to settle cleanly before capturing 02_clean_after
+sleep 4.5
 FOCUS_AFTER=$(focus_win)
 RECT_AFTER_C1=$(win_rect "$FXID")
 SEG_AFTER=$(track_count)
@@ -421,27 +422,57 @@ hub_rpc "[{\"method\":\"editor.kicad.show\",\"params\":{\"project\":\"$PROJ/ecc8
 sleep 3.5
 python3 "$XINPUT_PY" click "$MX" "$MY"; sleep 0.5
 python3 "$XINPUT_PY" key Escape; sleep 0.3
-python3 "$XINPUT_PY" key Home; sleep 1.0
+python3 "$XINPUT_PY" key Home; sleep 0.8
+# Zoom in around the child sheet labels (x=120mm, y=80mm sits slightly upper-left of center on A4) so labels are clearly readable
+LX=$((FX + FW * 44 / 100))
+LY=$((FY + FH * 44 / 100))
+for _ in 1 2 3 4 5; do
+  python3 "$XINPUT_PY" wheel "$LX" "$LY" 1; sleep 0.2
+done
+sleep 0.6
 cap_shot "06_child_sheet_before"
 
-# Real mixed-actor interleaved sequence on hierarchical child sheet + PCB:
-# 1) Agent adds label `SUB_AGENT_NET_1` to child sheet (`sub_amp.kicad_sch`)
+# Real mixed-actor interleaved sequence on open hierarchical child sheet + PCB:
+# 1) Real user edit on open child sheet: select SUB_INIT_NET (Ctrl+A on child sheet with 1 label) and rotate 90° with R
 T_INT0=$(date +%s%3N)
-S1=$(ask kicad_edit "{\"path\":\"$SUB_SCH\",\"ops\":[{\"add\":{\"label\":{\"text\":\"SUB_AGENT_NET_1\",\"at\":[120,95]}}}]}")
-# 2) Agent adds PCB track while schematic is open (cross-editor pair)
-P1=$(edit_track 120)
-# 3) Real user interaction on open schematic canvas (select + rotate / wire / label)
-python3 "$XINPUT_PY" click "$MX" "$MY"; sleep 0.4
+DISPLAY="$DISP" python3 "$HERE/lib/rt_input.py" key a ctrl; sleep 0.4
 python3 "$XINPUT_PY" key r; sleep 0.7
-python3 "$XINPUT_PY" key Escape; sleep 0.8
-# 4) Agent adds second label `SUB_AGENT_NET_2` to child sheet (`person_seen: true` + `save: true` or via Save & continue)
-S2=$(ask kicad_edit "{\"path\":\"$SUB_SCH\",\"ops\":[{\"add\":{\"label\":{\"text\":\"SUB_AGENT_NET_2\",\"at\":[120,105]}}}] ,\"person_seen\":true,\"save\":true}")
-T_INT1=$(date +%s%3N)
-sleep 1.5
-cap_shot "07_child_sheet_after"
-echo "INFO C3 child sheet + PCB interleaved ($((T_INT1 - T_INT0))ms): S1=$(echo "$S1" | grep -o '"saved":[^,}]*' | head -1) P1=$(echo "$P1" | grep -o '"saved":[^,}]*' | head -1) S2=$(echo "$S2" | grep -o '"saved":[^,}]*' | head -1)"
+python3 "$XINPUT_PY" key Escape; sleep 1.0
+MOD_SUB_DIRTY=$(mod sch)
+# Verify live child sheet mutation via kicad_ipc GetItems before any agent edit
+SUB_BEFORE_AGENT=$(ask kicad_ipc "{\"path\":\"$SUB_SCH\",\"type\":\"kiapi.common.commands.GetItems\",\"message\":{\"header\":{\"document\":\"\$doc\"},\"types\":[\"KOT_SCH_LABEL\"]}}")
+echo "INFO C3 user child-sheet edit: modified=$MOD_SUB_DIRTY items=$(echo "$SUB_BEFORE_AGENT" | cut -c1-240)"
+check "C3 real user edit marked open hierarchical child sheet dirty" "$([ "$MOD_SUB_DIRTY" = True ] && echo 1 || echo 0)" "modified=$MOD_SUB_DIRTY"
+check "C3 user rotation of SUB_INIT_NET verified live before agent edit" "$(echo "$SUB_BEFORE_AGENT" | grep -q 'SUB_INIT_NET' && echo "$SUB_BEFORE_AGENT" | grep -qE '"value_degrees":90|"angle":90|90\.0' && echo 1 || echo 0)" "$(echo "$SUB_BEFORE_AGENT" | cut -c1-200)"
 
-check "C3 hierarchical child sheet + PCB interleaved edits all succeeded" "$(grep -q 'SUB_AGENT_NET_1' "$SUB_SCH" && grep -q 'SUB_AGENT_NET_2' "$SUB_SCH" && echo "$P1" | grep -q "\"saved\":\"$PCB\"" && echo 1 || echo 0)" "checked sub_amp.kicad_sch + PCB"
+# 2) Agent adds label `SUB_AGENT_NET_1` to dirty child sheet (`person_seen: true` -> lands live WITHOUT silently auto-saving user's dirty child sheet)
+S1=$(ask kicad_edit "{\"path\":\"$SUB_SCH\",\"ops\":[{\"add\":{\"label\":{\"text\":\"SUB_AGENT_NET_1\",\"at\":[120,90]}}}] ,\"person_seen\":true}")
+check "C3 agent edit on dirty child sheet landed live without silent save" "$(echo "$S1" | grep -q '"saved":false' && [ "$(mod sch)" = True ] && echo 1 || echo 0)" "$(echo "$S1" | cut -c1-180)"
+
+# 3) Real UI click on `Save & continue` saves BOTH user's rotated SUB_INIT_NET and agent's SUB_AGENT_NET_1 cleanly
+SUB_SAVE_CLICK=$(click_gpui_rect "kicad:coedit-save")
+sleep 2.0
+check "C3 real UI click on Save & continue saved mixed user+agent child sheet edits" "$([ "$SUB_SAVE_CLICK" != "0" ] && [ "$(mod sch)" = False ] && echo 1 || echo 0)" "click=$SUB_SAVE_CLICK modified=$(mod sch)"
+
+# 4) Cross-editor interleaved pair: agent edits PCB (`ecc83-pp.kicad_pcb`) then adds second label `SUB_AGENT_NET_2` to child sheet
+P1=$(edit_track 120)
+S2=$(ask kicad_edit "{\"path\":\"$SUB_SCH\",\"ops\":[{\"add\":{\"label\":{\"text\":\"SUB_AGENT_NET_2\",\"at\":[120,100]}}}]}")
+T_INT1=$(date +%s%3N)
+# Wait for KiCad's transient overlay to clear for a crisp settled after-shot
+sleep 4.5
+cap_shot "07_child_sheet_after"
+echo "INFO C3 child sheet + PCB interleaved ($((T_INT1 - T_INT0))ms): P1=$(echo "$P1" | grep -o '"saved":[^,}]*' | head -1) S2=$(echo "$S2" | grep -o '"saved":[^,}]*' | head -1)"
+
+check "C3 saved child sheet retains user-rotated SUB_INIT_NET (90°) + both agent labels + PCB edit" "$(python3 - "$SUB_SCH" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+has_u = bool(re.search(r'\(label\s+"SUB_INIT_NET"\s+\(at\s+[\d.]+\s+[\d.]+\s+90\)', t))
+has_a1 = '"SUB_AGENT_NET_1"' in t
+has_a2 = '"SUB_AGENT_NET_2"' in t
+print(1 if (has_u and has_a1 and has_a2) else 0)
+PY
+)" "user_rot90+SUB_AGENT_NET_1+SUB_AGENT_NET_2 in $SUB_SCH"
+check "C3 PCB edit saved cleanly during child-sheet session" "$(echo "$P1" | grep -q "\"saved\":\"$PCB\"" && echo 1 || echo 0)" "$(echo "$P1" | cut -c1-160)"
 check "C3 PCB, root SCH, and child SCH files remain valid s-expressions" "$(python3 -c '
 import sys
 for p in sys.argv[1:]:
