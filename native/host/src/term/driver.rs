@@ -542,9 +542,16 @@ async fn screen(hub: &Arc<Hub>, owner: &str) -> HttpReply {
             Ok(r) => r,
             Err(_) => return media_err("504 Gateway Timeout", "remote hub unreachable"),
         };
-        if code != 200 { return media_err("404 Not Found", "no screen yet") }
+        if code != 200 {
+            return match code {
+                502 => media_err("502 Bad Gateway", "remote hub unreachable"),
+                504 => media_err("504 Gateway Timeout", "remote hub unreachable"),
+                0 | 503 => media_err("503 Service Unavailable", "remote hub offline"),
+                _ => media_err("404 Not Found", "no screen yet"),
+            };
+        }
         let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-        if let Some(tabs) = v["result"]["tabs"].as_str().filter(|t| !t.is_empty()) {
+        if let Some(tabs) = v["result"]["tabs"].as_str() {
             let _ = hub.set_info(&format!("browser.tabs.{owner}"), tabs).await;
         }
         if let Some(drive) = v["result"]["drive"].as_str() {
