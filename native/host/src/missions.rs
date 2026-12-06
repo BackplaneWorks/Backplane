@@ -293,6 +293,10 @@ pub struct Mission {
     #[serde(default)] pub max_waves: u32,
     /// tasks at work at once (0: 1)
     #[serde(default)] pub parallel: usize,
+    /// whether the plan asked to let tasks writing different schematic sheets run concurrently while KiCad is open in co-editing mode
+    #[serde(default)] pub sheets_together: bool,
+    /// whether the hub last observed a live co-editing KiCad on this project (`observed`)
+    #[serde(default)] pub coedit: bool,
     /// what the hub still owes the mission's threads (a fix note to the orchestrator), each until its marker is in the log
     #[serde(default)] pub outbox: Vec<Note>,
     /// the keys of the notes that were delivered (the newest TOLD_KEEP), and `lost-<key>` for one the person was told could not be
@@ -681,12 +685,19 @@ impl Mission {
         Ok(())
     }
 
+    /// Record whether a live co-editing KiCad is open on the mission's project; returns true if the observed state changed.
+    pub fn observed(&mut self, live: bool) -> bool { if self.coedit == live { false } else { self.coedit = live; true } }
     /// The documents a task holds while it is at work: the document of each file it names (`doc_key`); every document when it names
-    /// none and its role may write; none when its role is read-only (an analyst runs beside any writer).
+    /// none and its role may write; none when its role is read-only (an analyst runs beside any writer). When `sheets_together && coedit`,
+    /// distinct `.kicad_sch` files keep their own normalized path instead of collapsing to the folder key so sheet workers run together.
     fn keys(&self, t: &Task) -> BTreeSet<String> {
         if self.roles.get(&t.role).is_some_and(|r| r.read_only) { return BTreeSet::new() }
         if t.files.is_empty() { return [ANY.to_string()].into() }
-        t.files.iter().map(|f| doc_key(f)).collect()
+        let split_sch = self.sheets_together && self.coedit;
+        t.files.iter().map(|f| {
+            let n = norm(f); let n = n.trim_start_matches("./");
+            if split_sch && n.ends_with(".kicad_sch") { n.to_string() } else { doc_key(f) }
+        }).collect()
     }
     /// Whether task `t` waits for the task `id`: it needs it, or a task it needs does.
     fn waits_for(&self, t: &Task, id: &str) -> bool {
@@ -2577,5 +2588,39 @@ mod tests {
         for s in STAGES { let mut m = checked(); m.milestones[0].stage = s.into(); assert_eq!(m.check_plan(), Ok(()), "{s}"); }
         let mut m = checked(); m.milestones[0].stage = "firmware".into();
         assert_eq!(m.check_plan().unwrap_err(), "milestone M1: unknown stage firmware: schematic, layout, enclosure or manufacturing");
+    }
+    #[test] fn sheets_run_together_only_when_asked_and_observed() {
+        let mut m = Mission { id: "m1".into(), thread: "t0".into(), parallel: 2, ..Default::default() };
+        m.roles.insert("schematic".into(), role(false)); m.roles.insert(VALIDATOR.into(), role(true)); m.lock(CONTRACT).unwrap();
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec![VALIDATOR.into()], tasks: vec![
+            Task { asserts: vec!["VAL-SCH-001".into()], ..writes("s1", "schematic", &["power.kicad_sch"]) },
+            Task { asserts: vec!["VAL-DRC-001".into()], ..writes("s2", "schematic", &["mcu.kicad_sch"]) }], ..Default::default() }];
+        go(&mut m);
+        // default: take turns
+        assert_eq!(m.next(), Next::Dispatch(vec!["s1".into()]));
+        assert_eq!(m.turns(), vec![vec!["s1".to_string(), "s2".to_string()]]);
+        // observed without sheets_together: still take turns
+        assert!(m.observed(true) && !m.observed(true));
+        assert_eq!(m.next(), Next::Dispatch(vec!["s1".into()]));
+        // sheets_together without observed: still take turns
+        m.sheets_together = true; assert!(m.observed(false));
+        assert_eq!(m.next(), Next::Dispatch(vec!["s1".into()]));
+        // both asked and observed: different sheets dispatch together!
+        assert!(m.observed(true));
+        assert_eq!(m.next(), Next::Dispatch(vec!["s1".into(), "s2".into()]));
+        assert!(m.turns().is_empty());
+        // same sheet still takes turns
+        m.milestones[0].tasks[1].files = vec!["power.kicad_sch".into()];
+        assert_eq!(m.next(), Next::Dispatch(vec!["s1".into()]));
+    }
+    #[test] fn a_board_never_runs_together_even_under_coedit() {
+        let mut m = Mission { id: "m1".into(), thread: "t0".into(), parallel: 2, sheets_together: true, coedit: true, ..Default::default() };
+        m.roles.insert("layout".into(), role(false)); m.roles.insert(VALIDATOR.into(), role(true)); m.lock(CONTRACT).unwrap();
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec![VALIDATOR.into()], tasks: vec![
+            Task { asserts: vec!["VAL-SCH-001".into()], ..writes("l1", "layout", &["board.kicad_pcb"]) },
+            Task { asserts: vec!["VAL-DRC-001".into()], ..writes("l2", "layout", &["board.kicad_pcb"]) }], ..Default::default() }];
+        go(&mut m);
+        assert_eq!(m.next(), Next::Dispatch(vec!["l1".into()]));
+        assert_eq!(m.turns(), vec![vec!["l1".to_string(), "l2".to_string()]]);
     }
 }

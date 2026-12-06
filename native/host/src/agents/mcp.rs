@@ -720,6 +720,8 @@ mod tests {
         }
         let st = &plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]["stage"];
         assert_eq!(st["enum"], json!(crate::missions::STAGES));
+        let create = tool("mission_create");
+        assert_eq!(create["inputSchema"]["properties"]["sheets_together"]["type"], "boolean");
         // the example the definition gives is a check the plan's rules take, and what it does not name they refuse
         assert_eq!(crate::missions::check_of("erc_sheet:/Power Supply/"), Ok(("erc_sheet".to_string(), "/Power Supply/".to_string()))); assert!(crate::missions::check_of("outline_closed").is_ok() && crate::missions::check_of("erc_sheet").is_err());
     }

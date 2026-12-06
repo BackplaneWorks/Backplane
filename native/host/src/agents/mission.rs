@@ -465,7 +465,8 @@ impl Agents {
         let (project, (base_turns, base_tokens, base_nano)) = { let w = self.world().await; match w.threads.get(thread) { Some(t) => (t.project.clone(), w.usage_of(thread)), None => return fail("unknown thread") } };
         let now = now_s(); let id = hub_id("mi", now, self.seq_n());
         let m = Mission { id: id.clone(), project, brief, thread: thread.to_string(), roles, budget_nano, based: true, base_nano, base_tokens, base_turns,
-            max_rounds: a.get("max_rounds").and_then(Value::as_u64).unwrap_or(0).min(10) as u32, max_waves: a.get("rounds_per_milestone").and_then(Value::as_u64).unwrap_or(0).min(24) as u32, parallel: a.get("parallel").and_then(Value::as_u64).unwrap_or(1).clamp(1, 4) as usize, ..Default::default() };
+            max_rounds: a.get("max_rounds").and_then(Value::as_u64).unwrap_or(0).min(10) as u32, max_waves: a.get("rounds_per_milestone").and_then(Value::as_u64).unwrap_or(0).min(24) as u32, parallel: a.get("parallel").and_then(Value::as_u64).unwrap_or(1).clamp(1, 4) as usize,
+            sheets_together: a.get("sheets_together").and_then(Value::as_bool).unwrap_or(false), ..Default::default() };
         let mut ev = vec![save(&m, now), set(of_key(thread), id.clone(), now)];
         // a role `orchestrator` names this thread, and it is what the role says: from here to the mission's end the thread is pinned to it.
         // Without one the thread is not pinned, whatever was left on it (it was a pinned task of an earlier mission, or that mission's end
@@ -964,6 +965,16 @@ impl Agents {
         for round in 0..64 {
             let g = GATE.lock().await;
             let Some(mut m) = self.mission_get(id).await else { return };
+            // when the mission asked to draw different schematic sheets concurrently under co-editing KiCad, observe live co-editing state
+            if m.sheets_together {
+                let root = self.world().await.cwd(&m.thread);
+                let live = if root.is_empty() { false } else {
+                    let f = crate::files::kicad::project::read(&root);
+                    let p = if !f.sch.is_empty() { f.sch } else { f.pro };
+                    !p.is_empty() && crate::files::kicad::ipc::coedit_live(&crate::files::kicad::canonical::route(&p))
+                };
+                if m.observed(live) { self.commit_events(vec![save(&m, now_s())]).await }
+            }
             // a watcher whose task has ended is owed its wake. A task's end queues it in its own commit (`mission_task_end`); one that
             // ended any other way (it could not start) is caught here, before the outbox is sent
             if self.mission_wake(&mut m, None).await { self.commit_events(vec![save(&m, now_s())]).await }

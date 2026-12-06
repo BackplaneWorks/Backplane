@@ -67,6 +67,9 @@ pub fn task_prompt(m: &Mission, contract: &str, t: &Task, handoffs: &[(String, S
     let writer = !m.roles.get(&t.role).is_some_and(|r| r.read_only);
     let pb = playbook(stage, writer);
     if !pb.is_empty() { s += &format!("\n\n{pb}") }
+    if m.sheets_together && m.coedit && writer && t.files.iter().any(|f| doc_key(f).ends_with(".kicad_sch")) {
+        s += "\n\nOther sheets are being edited at the same time. Touch only your sheet; do not annotate or run whole-schematic commands.";
+    }
     s += "\n\nBefore you end, call mission_report: a short summary, every check you ran with how you ran it and what it showed, any value a later task needs by name, and anything still open. The tasks after this one and the validator are given that report, not your last message. Your report is recorded as your word; Backplane and a validator check the work itself.";
     s += "\n\nWhen you are done, end with a short handoff as your last message: what you changed, the files you touched, the checks you ran and what they said, and any open risk. If you sent no report, it is all the next task sees of this one.";
     s
@@ -173,6 +176,7 @@ pub fn plan_summary(m: &Mission) -> String {
     }
     // what a role names is what its threads run, to the end: said, so that a task that waits or fails at a provider's limit is no surprise
     s += "\nRoles are pinned: a thread that meets its provider's limit waits for the reset or fails; it is never moved to another provider or model.";
+    if m.sheets_together { s += "\nSheets are drawn at the same time while KiCad is open on this project (co-editing); one at a time otherwise."; }
     // what the budget is held against is more than the tasks: said, so that a pause for it is no surprise
     if m.budget_nano > 0 { s += "\n\nThe budget counts every thread of the mission: its tasks, its validators and this thread since the mission was created. Backplane reads it at least once a minute, so a turn at work may pass it before the mission pauses." }
     for ms in &m.milestones {
@@ -960,5 +964,10 @@ mod tests {
         let mut r = rounds(); r.milestones[0].stage = "layout".into();
         let rn = round_note(&r, &r.milestones[0], &[], "");
         assert!(rn.contains("Stage guidance (layout):") && rn.contains("outline_closed") && rn.ends_with("The next round would be round 2 of at most 12."), "{rn}");
+        // co-editing sheets_together note in plan_summary and task_prompt
+        let mut c = mission(); c.sheets_together = true; c.coedit = true; c.milestones[0].tasks[0].files = vec!["power.kicad_sch".into()];
+        assert!(plan_summary(&c).contains("Sheets are drawn at the same time while KiCad is open on this project (co-editing); one at a time otherwise."));
+        let tp = task_prompt(&c, CONTRACT, &c.milestones[0].tasks[0], &[]);
+        assert!(tp.contains("Other sheets are being edited at the same time. Touch only your sheet; do not annotate or run whole-schematic commands.") && tp.ends_with("If you sent no report, it is all the next task sees of this one."), "{tp}");
     }
 }
