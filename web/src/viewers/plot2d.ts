@@ -3,6 +3,7 @@
 // this renderer is a pure camera + hit-tester with zero idle repaint loops.
 
 import type { Plot2DFrame, PlotChunk } from "./cbor.ts";
+import { aeCanvasBgCss, aeChunkColor, aeProbeDimCss } from "./ae-theme.ts";
 
 export interface LayerMasks {
   off: number;
@@ -314,11 +315,10 @@ export class Plot2DViewer {
 
     const ctx = this.ctx;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    // Match GPUI plotview.rs `.bg(c("view"))` (`--view` in assets/web/style.css).
-    ctx.fillStyle = this.lightTheme ? "#f5f4ef" : "#08090b";
+    const frame = this.frame;
+    ctx.fillStyle = aeCanvasBgCss(this.lightTheme, frame?.key ?? "");
     ctx.fillRect(0, 0, w, h);
 
-    const frame = this.frame;
     if (!frame) return;
 
     // Auto-refit untouched camera when first painted or when the canvas resizes (matches GPUI `refit_needed`).
@@ -363,7 +363,8 @@ export class Plot2DViewer {
     while (oi < drawOrder.length) {
       const first = frame.chunks[drawOrder[oi]];
       const isDim = first.layer < 32 && ((dim >>> first.layer) & 1) === 1;
-      const groupAlpha = first.alpha * (isDim ? LAYER_DIM : 1);
+      const [, firstAlpha] = aeChunkColor(this.lightTheme, frame.key, first.layer, first.color, first.alpha, first.own);
+      const groupAlpha = firstAlpha * (isDim ? LAYER_DIM : 1);
       let oj = oi + 1;
       while (oj < drawOrder.length) {
         const next = frame.chunks[drawOrder[oj]];
@@ -407,7 +408,8 @@ export class Plot2DViewer {
             lctx.lineJoin = "round";
             for (let k = oi; k < oj; k++) {
               const ch = frame.chunks[drawOrder[k]];
-              this.drawChunk(lctx, ch, 1.0, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH, w, h);
+              const [effRgb] = aeChunkColor(this.lightTheme, frame.key, ch.layer, ch.color, ch.alpha, ch.own);
+              this.drawChunk(lctx, ch, effRgb, 1.0, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH, w, h);
             }
             ctx.save();
             ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -417,7 +419,8 @@ export class Plot2DViewer {
           } else {
             for (let k = oi; k < oj; k++) {
               const ch = frame.chunks[drawOrder[k]];
-              this.drawChunk(ctx, ch, groupAlpha, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH, w, h);
+              const [effRgb] = aeChunkColor(this.lightTheme, frame.key, ch.layer, ch.color, ch.alpha, ch.own);
+              this.drawChunk(ctx, ch, effRgb, groupAlpha, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH, w, h);
             }
           }
         }
@@ -428,7 +431,7 @@ export class Plot2DViewer {
     // Cross-probe highlight pass (matches GPUI plotview.rs PROBE_DIM + lit_paths):
     // dim the rest of the plot towards the canvas ground, then redraw lit pieces at full strength + edge outline.
     if (this.highlights.size > 0) {
-      ctx.fillStyle = this.lightTheme ? "rgba(245,244,239,0.72)" : "rgba(8,9,11,0.72)";
+      ctx.fillStyle = aeProbeDimCss(this.lightTheme, frame.key);
       ctx.fillRect(0, 0, w, h);
       const edgeColor = this.lightTheme ? "rgba(27,29,33,0.77)" : "rgba(217,221,228,0.77)";
       for (let oi = 0; oi < drawOrder.length; oi++) {
@@ -443,6 +446,7 @@ export class Plot2DViewer {
   private drawChunk(
     ctx: CanvasRenderingContext2D,
     ch: PlotChunk,
+    color: number,
     alpha: number,
     vx0: number,
     vy0: number,
@@ -462,7 +466,7 @@ export class Plot2DViewer {
     if (cb[2] < vx0 - pad || cb[0] > vx1 + pad || cb[3] < vy0 - pad || cb[1] > vy1 + pad) return;
 
     const pts = ch.pts;
-    const baseColor = rgbCss(ch.color, alpha);
+    const baseColor = rgbCss(color, alpha);
     const ex0 = vx0 - pad, ey0 = vy0 - pad, ex1 = vx1 + pad, ey1 = vy1 + pad;
 
     if (ch.mode === 0) {
@@ -568,7 +572,8 @@ export class Plot2DViewer {
     halfH: number
   ): void {
     const pts = ch.pts;
-    const ownColor = rgbCss(ch.color, ch.alpha);
+    const [litRgb, litAlpha] = aeChunkColor(this.lightTheme, this.frame?.key ?? "", ch.layer, ch.color, ch.alpha, ch.own);
+    const ownColor = rgbCss(litRgb, litAlpha);
     for (let pi = 0; pi < ch.pieces.length; pi++) {
       const p = ch.pieces[pi];
       if (!this.highlights.has(`${chunkIdx}:${p.info}`)) continue;

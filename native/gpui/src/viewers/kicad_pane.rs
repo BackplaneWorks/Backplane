@@ -1513,7 +1513,9 @@ impl KicadPane {
     pub fn set_light(&mut self, light: bool, cx: &mut Context<Self>) {
         if self.light == light && self.theme_sent { return }
         self.light = light; self.theme_sent = true;
-        if self.attached { self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": if light { "light" } else { "dark" }})); }
+        if self.attached || !self.project.is_empty() {
+            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": if light { "light" } else { "dark" }}));
+        }
         cx.notify();
     }
     /// The hub's state with KiCad's dialogs as this window sees them on screen (a modal one stops KiCad's events, so the hub may not know yet).

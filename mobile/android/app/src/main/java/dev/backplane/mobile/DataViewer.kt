@@ -562,6 +562,7 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
     val onShow = listOfNotNull(frame?.key, mesh?.takeIf { it.mesh != null }?.key).joinToString(" + ").ifEmpty { "nothing" }
     if (BuildConfig.DEBUG) LaunchedEffect(onShow) { android.util.Log.i("bpview", "$kind: $onShow") }
     val vbg = viewerBackdrop()   // the 3D background: the setting, or the theme's (redraws when either changes)
+    val aeLight = !appDark()
     Box(Modifier.fillMaxSize().background(dcs.background)) {
         AndroidView(factory = { PlotSurface(it) }, modifier = Modifier.fillMaxSize().testTag("viewer.surface"), update = { s ->
             s.bindSource(thread.id + "\u0000" + kind + "\u0000" + path)
@@ -578,7 +579,7 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
                         lit = Probe.light(info, listOf(frame.key))[frame.key].orEmpty()
                     } }
             }
-            if (frame != null && frame.none.isEmpty()) s.show(frame, bg, 0x1f6f43, IntArray(0))
+            if (frame != null && frame.none.isEmpty()) s.show(frame, AeTheme.background(aeLight, frame.key), 0x1f6f43, AeTheme.look(aeLight, frame.key))
             s.mark(picked) // closing the card deselects
             s.markAll(lit)
             s.cover(cover)
@@ -1224,11 +1225,12 @@ private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: Me
                       lit: List<String> = emptyList(), tap: (String, Int, Int) -> Unit = { _, _, _ -> }, untap: () -> Unit = {}, parts: PartsFrame? = null) {
     val tapNow by rememberUpdatedState(tap); val untapNow by rememberUpdatedState(untap); val frameNow by rememberUpdatedState(frame)
     val vbg = viewerBackdrop()   // the 3D background: the setting, or the theme's (redraws when either changes)
+    val aeLight = !appDark()
     Box(modifier.border(BorderStroke(1.dp, dcs.outlineVariant)).background(dcs.background)) {
         AndroidView(factory = { PlotSurface(it) }, modifier = Modifier.fillMaxSize().testTag("split.$label"), update = { s ->
             s.bindSource(source); s.setThree(three)
             s.backdrop(vbg)
-            if (frame != null && frame.none.isEmpty()) s.show(frame, bg, 0x1f6f43, IntArray(0))
+            if (frame != null && frame.none.isEmpty()) s.show(frame, AeTheme.background(aeLight, frame.key), 0x1f6f43, AeTheme.look(aeLight, frame.key))
             if (three) { s.mesh(mesh); s.parts(parts) }
             s.onPick = { p ->
                 val c = runCatching { org.json.JSONArray(p) }.getOrNull()

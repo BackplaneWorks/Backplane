@@ -5,6 +5,7 @@ pub use bp_kicad_core::{
     ksim_log, ksim_wave, locks, mem, mesh, nng, plot, png, proto, release,
     review, schematic, schlint, sexpr, stepglb, strokefont, strokefont_data,
 };
+pub mod ae_theme;
 pub mod gerber;
 pub mod ksim;
 pub mod progress;

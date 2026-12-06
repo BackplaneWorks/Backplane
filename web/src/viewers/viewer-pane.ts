@@ -10,6 +10,7 @@ import { decodeCbor, decodePlot2DFrame, isPlotFrame, type CborValue, type PlotCh
 import { mountBrowserPane } from "./browser";
 import { mountDiffPane, mountFilesPane, mountReviewPane, type PaneHandle } from "./panes";
 import { Plot2DViewer, type LayerMasks } from "./plot2d";
+import { aeLayerSwatchRgb } from "./ae-theme";
 import { Solid3DViewer } from "./solid3d";
 import { isSolidCraftCad, SolidCraftWebEmbed, type SolidCraftWebStatus } from "./solidcraft-web";
 import {
@@ -283,6 +284,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let lastLayers: LayersReply | null = null;
 
   let plot2d: Plot2DViewer | null = null;
+  let activePlotKey = "";
   let solid3d: Solid3DViewer | null = null;
   let scWebEmbed: SolidCraftWebEmbed | null = null;
   let scWebStatus: SolidCraftWebStatus | null = null;
@@ -723,6 +725,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     solid3d?.setTheme(light);
     scWebEmbed?.setTheme(light);
     activeTerm?.setTheme(light);
+    if (!layersPopover.hidden) renderLayersPopover();
   });
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 
@@ -1003,12 +1006,15 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     }
 
     const presentColors = plot2d?.presentColors() ?? new Map<number, number>();
+    const lightNow = isLight();
+    const frameKey = activePlotKey;
     const allRows = (lastLayers.layerList || []).concat(lastLayers.layerMarks || []);
     const list = document.createElement("div");
     list.className = "bp-v-layers-list";
     for (const row of allRows) {
-      const col = presentColors.get(row.layer);
-      if (col === undefined) continue;
+      const rawCol = presentColors.get(row.layer);
+      if (rawCol === undefined) continue;
+      const col = aeLayerSwatchRgb(lightNow, frameKey, row.layer, rawCol);
       const item = document.createElement("div");
       item.className = "bp-v-layer-row" + (row.active ? " is-focus" : "");
 
@@ -1539,6 +1545,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     setBanner(frame.note, frame.warn);
 
     if (plot2d) {
+      activePlotKey = frame.key;
       plot2d.setFrame(frame);
       const present = plot2d.presentMask();
       if (present !== layerPresent && isLayerPage(page)) {
