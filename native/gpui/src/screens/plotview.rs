@@ -120,59 +120,93 @@ impl TessPool {
 
 impl Geo {
     /// Every chunk of the plot as paths, in the frame's chunk order (the paint walks them in the layers' order), culled to the canvas and
-    /// `pad` px around it. `culled` says whether anything lay outside: the plot then serves only the cameras `moved` allows; a plot that
-    /// fits whole serves the camera wherever it goes.
+    /// `pad` px around it. Decoded stroke chunks sharing `(layer, color, alpha, own, r)` (the 16 `plotgen` hash buckets) are chained
+    /// across buckets so connected KiCad track bends and silkscreen corners form single `lyon` `LineJoin::Round` subpaths with zero
+    /// double-alpha cap overlap and up to 16x fewer draw calls.
     fn tessellate(chunks: &[std::sync::Arc<Chunk>], v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> Geo {
         let key = TessKey::of(chunks, v, Bounds::new(o, size(px(w), px(h))), pad);
+        // Group decoded stroke-only chunks by (layer, color, alpha, own, r) to chain segments across plotgen's 16 hash buckets.
+        type BucketKey = (u32, u32, u32, bool, u32);
+        let mut groups: std::collections::HashMap<BucketKey, Vec<usize>> = std::collections::HashMap::new();
+        for (i, c) in chunks.iter().enumerate() {
+            if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
+                groups.entry((c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits())).or_default().push(i);
+            }
+        }
+        // Build work items: each item outputs into `slot_idx` (and marks sibling buckets as merged/None).
+        let mut merged_skip = vec![false; chunks.len()];
+        let mut jobs: Vec<(usize, Vec<usize>)> = Vec::with_capacity(chunks.len());
+        for (i, c) in chunks.iter().enumerate() {
+            if merged_skip[i] { continue; }
+            if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
+                let bk = (c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits());
+                if let Some(idxs) = groups.get(&bk) {
+                    if idxs.len() > 1 && idxs[0] == i {
+                        for &sib in &idxs[1..] { merged_skip[sib] = true; }
+                        jobs.push((i, idxs.clone()));
+                        continue;
+                    }
+                }
+            }
+            jobs.push((i, vec![i]));
+        }
+
+        let run_job = |idxs: &[usize], v_c: &View, sp_local: Option<&mut [f32; 3]>| -> (Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool) {
+            if idxs.len() == 1 {
+                let c = &chunks[idxs[0]];
+                let (paths, out) = chunk_paths(c, v_c, o, w, h, pad, sp_local);
+                ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)), out)
+            } else {
+                let group_cs: Vec<&Chunk> = idxs.iter().map(|&idx| chunks[idx].as_ref()).collect();
+                let (paths, out) = merged_stroke_paths(&group_cs, v_c, o, w, h, pad, sp_local);
+                ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(group_cs[0], 1.0), out)), out)
+            }
+        };
+
+        let mut per: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>> = vec![None; chunks.len()];
+        let mut culled = false;
         let pool = TessPool::get();
-        if pool.workers > 1 && chunks.len() >= 8 {
-            let n_jobs = pool.workers.min(chunks.len());
-            let step = (chunks.len() + n_jobs - 1) / n_jobs;
+        if pool.workers > 1 && jobs.len() >= 8 {
+            let n_jobs = pool.workers.min(jobs.len());
+            let step = (jobs.len() + n_jobs - 1) / n_jobs;
             let measure = sp.is_some();
-            let (done_tx, done_rx) = std::sync::mpsc::channel::<(usize, Vec<(Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>, [f32; 3])>();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<(Vec<(usize, Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>, [f32; 3])>();
             let mut dispatched = 0usize;
             let v_copy = *v;
-            for (bi, slice) in chunks.chunks(step).enumerate() {
-                let slice_owned: Vec<std::sync::Arc<Chunk>> = slice.to_vec();
+            for slice in jobs.chunks(step) {
+                let batch: Vec<(usize, Vec<std::sync::Arc<Chunk>>)> = slice.iter().map(|(slot, idxs)| (*slot, idxs.iter().map(|&k| chunks[k].clone()).collect())).collect();
                 let dtx = done_tx.clone();
                 let job = Box::new(move || {
                     let mut local_sp = [0f32; 3];
-                    let res = slice_owned.iter().map(|c| {
-                        let (paths, out) = chunk_paths(c, &v_copy, o, w, h, pad, measure.then_some(&mut local_sp));
-                        ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)), out)
+                    let res = batch.into_iter().map(|(slot, cs)| {
+                        let (paths, out) = if cs.len() == 1 {
+                            chunk_paths(&cs[0], &v_copy, o, w, h, pad, measure.then_some(&mut local_sp))
+                        } else {
+                            let refs: Vec<&Chunk> = cs.iter().map(|c| c.as_ref()).collect();
+                            merged_stroke_paths(&refs, &v_copy, o, w, h, pad, measure.then_some(&mut local_sp))
+                        };
+                        (slot, (!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(&cs[0], 1.0), out)), out)
                     }).collect::<Vec<_>>();
-                    let _ = dtx.send((bi, res, local_sp));
+                    let _ = dtx.send((res, local_sp));
                 });
                 if pool.tx.send(job).is_ok() { dispatched += 1; }
             }
             drop(done_tx);
-            let mut buckets: Vec<Option<Vec<(Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>>> = (0..dispatched).map(|_| None).collect();
             for _ in 0..dispatched {
-                if let Ok((bi, res, lsp)) = done_rx.recv() {
-                    if let Some(sp) = sp.as_deref_mut() {
-                        sp[0] += lsp[0]; sp[1] += lsp[1]; sp[2] += lsp[2];
+                if let Ok((res, lsp)) = done_rx.recv() {
+                    if let Some(sp) = sp.as_deref_mut() { sp[0] += lsp[0]; sp[1] += lsp[1]; sp[2] += lsp[2]; }
+                    for (slot, entry, out) in res {
+                        culled |= out;
+                        per[slot] = entry;
                     }
-                    if bi < buckets.len() { buckets[bi] = Some(res); }
                 }
             }
-            let mut per = Vec::with_capacity(chunks.len());
-            let mut culled = false;
-            for bucket in buckets.into_iter().flatten() {
-                for (entry, out) in bucket {
-                    culled |= out;
-                    per.push(entry);
-                }
-            }
-            if per.len() == chunks.len() {
-                return Geo { key, chunks: per, culled, _src: chunks.to_vec() };
-            }
+            return Geo { key, chunks: per, culled, _src: chunks.to_vec() };
         }
-        let mut per: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>> = Vec::with_capacity(chunks.len());
-        let mut culled = false;
-        for c in chunks {
-            let (paths, out) = chunk_paths(c, v, o, w, h, pad, sp.as_deref_mut());
+        for (slot, idxs) in &jobs {
+            let (entry, out) = run_job(idxs, v, sp.as_deref_mut());
             culled |= out;
-            per.push((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)));
+            per[*slot] = entry;
         }
         Geo { key, chunks: per, culled, _src: chunks.to_vec() }
     }
@@ -287,6 +321,58 @@ pub fn clip_segment(a: (f32, f32), b: (f32, f32), x0: f32, y0: f32, x1: f32, y1:
     Some((((ax + t0 * dx) as f32, (ay + t0 * dy) as f32), ((ax + t1 * dx) as f32, (ay + t1 * dy) as f32)))
 }
 
+/// Chain unordered stroke polylines (both 2-point KiCad `(segment ...)` / `(fp_line ...)` and multi-point `(arc ...)`
+/// pieces, sorted across `plotgen`'s 16 UUID hash buckets) by matching shared start/end endpoints (in micrometres,
+/// reversing polylines when needed) into maximal continuous polylines. Feeding chained polylines to `lyon::StrokeTessellator`
+/// with `LineJoin::Round` eliminates overlapping round-cap double-alpha discs at segment-to-segment AND segment-to-arc bends.
+pub fn chain_stroke_polylines(polys: &[Vec<(f32, f32)>]) -> Vec<Vec<(f32, f32)>> {
+    if polys.is_empty() { return Vec::new(); }
+    let key = |p: (f32, f32)| -> (i32, i32) { (p.0.round() as i32, p.1.round() as i32) };
+    let mut adj: std::collections::HashMap<(i32, i32), Vec<(usize, bool)>> = std::collections::HashMap::with_capacity(polys.len() * 2);
+    for (i, pl) in polys.iter().enumerate() {
+        if pl.len() < 2 { continue; }
+        adj.entry(key(*pl.first().unwrap())).or_default().push((i, false)); // false => forward
+        adj.entry(key(*pl.last().unwrap())).or_default().push((i, true));   // true  => reversed
+    }
+    let mut used = vec![false; polys.len()];
+    let mut chains = Vec::new();
+    for start in 0..polys.len() {
+        if used[start] || polys[start].len() < 2 { continue; }
+        used[start] = true;
+        let mut chain: std::collections::VecDeque<(f32, f32)> = polys[start].iter().copied().collect();
+        // Extend forward from back
+        loop {
+            let k = key(*chain.back().unwrap());
+            let next = adj.get(&k).and_then(|list| list.iter().copied().find(|&(idx, _)| !used[idx]));
+            let Some((idx, rev)) = next else { break; };
+            used[idx] = true;
+            let pl = &polys[idx];
+            if rev {
+                for &pt in pl.iter().rev().skip(1) { chain.push_back(pt); }
+            } else {
+                for &pt in pl.iter().skip(1) { chain.push_back(pt); }
+            }
+        }
+        // Extend backward from front
+        loop {
+            let k = key(*chain.front().unwrap());
+            let next = adj.get(&k).and_then(|list| list.iter().copied().find(|&(idx, _)| !used[idx]));
+            let Some((idx, rev)) = next else { break; };
+            used[idx] = true;
+            let pl = &polys[idx];
+            if rev {
+                // pl ends at chain.front(), so prepend pl[0..len-1] in reverse order
+                for &pt in pl.iter().rev().skip(1) { chain.push_front(pt); }
+            } else {
+                // pl starts at chain.front(), so prepend pl[1..len]
+                for &pt in pl.iter().skip(1) { chain.push_front(pt); }
+            }
+        }
+        chains.push(chain.into_iter().collect());
+    }
+    chains
+}
+
 /// Sutherland-Hodgman 2D polygon clip against `[x0, x1] x [y0, y1]` in f64 precision.
 /// Keeps oversized copper pours bounded at 200x deep zoom so `lyon` fill tessellation never sees ±200,000 px coordinates.
 pub fn clip_polygon(pts: &[(f32, f32)], x0: f32, y0: f32, x1: f32, y1: f32, out: &mut Vec<(f32, f32)>) {
@@ -324,6 +410,90 @@ pub fn clip_polygon(pts: &[(f32, f32)], x0: f32, y0: f32, x1: f32, y1: f32, out:
     }
     out.clear();
     out.extend(cur.into_iter().map(|(x, y)| (x as f32, y as f32)));
+}
+
+/// Tessellate a group of stroke chunks sharing `(layer, color, alpha, own, r)` (plotgen's 16 hash buckets)
+/// by chaining connected 2-point segments across ALL buckets into continuous `lyon` `LineJoin::Round` polylines.
+fn merged_stroke_paths(cs: &[&Chunk], v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> (Vec<Path<Pixels>>, bool) {
+    let mut out = Vec::new();
+    let mut culled = false;
+    let Some(first) = cs.first() else { return (out, false); };
+    let mut t = sp.as_ref().map(|_| std::time::Instant::now());
+    let mut lap = |k: usize, sp: &mut Option<&mut [f32; 3]>| { if let (Some(t), Some(sp)) = (t.as_mut(), sp.as_mut()) { let n = std::time::Instant::now(); sp[k] += n.duration_since(*t).as_secs_f32() * 1000.0; *t = n; } };
+
+    let cap_width = (first.caps[4] * 2. * v.scale).max(1.0);
+    let rpx = cap_width * 0.5;
+    let margin = 50. + rpx + pad;
+    let (vx0, vy0) = v.to_plot(-margin, -margin, w, h);
+    let (vx1, vy1) = v.to_plot(w + margin, h + margin, w, h);
+    let (cx0, cy0, cx1, cy1) = (-margin, -margin, w + margin, h + margin);
+    let near = |x: f32, y: f32| x >= -margin && x <= w + margin && y >= -margin && y <= h + margin;
+    let n = circle_segments(rpx);
+    let circle = |pb: &mut PathBuilder, x: f32, y: f32| {
+        for k in 0..n { let t = std::f32::consts::TAU * k as f32 / n as f32; let q = point(o.x + px(x + rpx * t.cos()), o.y + px(y + rpx * t.sin())); if k == 0 { pb.move_to(q) } else { pb.line_to(q) } }
+        pb.close();
+    };
+    let stroke_opts = lyon::tessellation::StrokeOptions::default()
+        .with_line_width(cap_width)
+        .with_line_cap(lyon::tessellation::LineCap::Round)
+        .with_line_join(lyon::tessellation::LineJoin::Round)
+        .with_tolerance(0.25);
+    let mut pb = PathBuilder::stroke(px(cap_width)).with_style(PathStyle::Stroke(stroke_opts));
+    let mut any = false;
+    let mut dots = PathBuilder::fill();
+    let mut any_dot = false;
+    let mut loose_polys: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut tmp_px: Vec<(f32, f32)> = Vec::new();
+    let mut emit_poly = |pb: &mut PathBuilder, pts_px: &[(f32, f32)], culled: &mut bool, any: &mut bool| {
+        if pts_px.len() < 2 { return; }
+        let mut prev_drawn = pts_px[0];
+        let mut pen: Option<(f32, f32)> = None;
+        for (idx, &b_px) in pts_px.iter().enumerate().skip(1) {
+            if idx + 1 < pts_px.len() && (b_px.0 - prev_drawn.0).abs() < FINE && (b_px.1 - prev_drawn.1).abs() < FINE { continue; }
+            let a_px = prev_drawn;
+            prev_drawn = b_px;
+            match clip_segment(a_px, b_px, cx0, cy0, cx1, cy1) {
+                Some((ca, cb)) => {
+                    let same_pen = pen.is_some_and(|q| (q.0 - ca.0).abs() < 0.05 && (q.1 - ca.1).abs() < 0.05);
+                    if !same_pen { pb.move_to(point(o.x + px(ca.0), o.y + px(ca.1))); }
+                    pb.line_to(point(o.x + px(cb.0), o.y + px(cb.1)));
+                    pen = Some(cb);
+                    *any = true;
+                }
+                None => { *culled = true; pen = None; }
+            }
+        }
+    };
+
+    for &c in cs {
+        if c.has_bbox && (c.bbox[2] < vx0 || c.bbox[0] > vx1 || c.bbox[3] < vy0 || c.bbox[1] > vy1) {
+            culled = true;
+            continue;
+        }
+        for p in &c.pieces {
+            if p.kind == 0 { continue; }
+            let b = p.bbox;
+            if b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1 { culled = true; continue; }
+            let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
+            if p.kind == 2 || p.n == 1 || (p.n == 2 && pts[0] == pts[2] && pts[1] == pts[3]) {
+                let a = v.to_px(pts[0], pts[1], w, h);
+                if near(a.0, a.1) { circle(&mut dots, a.0, a.1); any_dot = true; } else { culled = true; }
+                continue;
+            }
+            loose_polys.push(pts.chunks_exact(2).map(|q| (q[0], q[1])).collect());
+        }
+    }
+    if !loose_polys.is_empty() {
+        for chain in chain_stroke_polylines(&loose_polys) {
+            tmp_px.clear();
+            for &(wx, wy) in &chain { tmp_px.push(v.to_px(wx, wy, w, h)); }
+            emit_poly(&mut pb, &tmp_px, &mut culled, &mut any);
+        }
+    }
+    lap(0, &mut sp);
+    if any { if let Ok(path) = pb.build() { lap(1, &mut sp); out.push(path); } }
+    if any_dot { if let Ok(path) = dots.build() { lap(1, &mut sp); out.push(path); } }
+    (out, culled)
 }
 
 /// A chunk's geometry as paths in canvas pixels (its colour is the caller's: one chunk, one colour), and whether anything of it was culled
@@ -367,26 +537,14 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
         let (cx0, cy0, cx1, cy1) = (-margin, -margin, w + margin, h + margin);
 
         if !c.pieces.is_empty() {
-            // Fast path for decoded chunks: O(1) piece-bbox culling + continuous polyline subpaths across
-            // adjacent connected segments (e.g. KiCad tracks & silkscreen lines) for clean round joins.
-            let mut pen: Option<(f32, f32)> = None;
-            for p in &c.pieces {
-                if p.kind == 0 { continue; }
-                let b = p.bbox;
-                if b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1 { culled = true; pen = None; continue; }
-                let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
-                if p.kind == 2 || p.n == 1 || (p.n == 2 && pts[0] == pts[2] && pts[1] == pts[3]) {
-                    pen = None;
-                    let a = v.to_px(pts[0], pts[1], w, h);
-                    if near(a.0, a.1) { circle(&mut dots, a.0, a.1); any_dot = true; } else { culled = true; }
-                    continue;
-                }
-                let mut prev_drawn = v.to_px(pts[0], pts[1], w, h);
-                let mut k = 2usize;
-                while k + 1 < pts.len() {
-                    let b_px = v.to_px(pts[k], pts[k + 1], w, h);
-                    if k + 2 < pts.len() && (b_px.0 - prev_drawn.0).abs() < FINE && (b_px.1 - prev_drawn.1).abs() < FINE {
-                        k += 2;
+            // Fast path for decoded chunks: O(1) piece-bbox culling + endpoint-chaining of segments & arcs
+            let mut loose_polys: Vec<Vec<(f32, f32)>> = Vec::new();
+            let mut emit_poly = |pb: &mut PathBuilder, pts_px: &[(f32, f32)], culled: &mut bool, any: &mut bool| {
+                if pts_px.len() < 2 { return; }
+                let mut prev_drawn = pts_px[0];
+                let mut pen: Option<(f32, f32)> = None;
+                for (idx, &b_px) in pts_px.iter().enumerate().skip(1) {
+                    if idx + 1 < pts_px.len() && (b_px.0 - prev_drawn.0).abs() < FINE && (b_px.1 - prev_drawn.1).abs() < FINE {
                         continue;
                     }
                     let a_px = prev_drawn;
@@ -399,11 +557,30 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
                             }
                             pb.line_to(point(o.x + px(cb.0), o.y + px(cb.1)));
                             pen = Some(cb);
-                            any = true;
+                            *any = true;
                         }
-                        None => { culled = true; pen = None; }
+                        None => { *culled = true; pen = None; }
                     }
-                    k += 2;
+                }
+            };
+            let mut tmp_px: Vec<(f32, f32)> = Vec::new();
+            for p in &c.pieces {
+                if p.kind == 0 { continue; }
+                let b = p.bbox;
+                if b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1 { culled = true; continue; }
+                let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
+                if p.kind == 2 || p.n == 1 || (p.n == 2 && pts[0] == pts[2] && pts[1] == pts[3]) {
+                    let a = v.to_px(pts[0], pts[1], w, h);
+                    if near(a.0, a.1) { circle(&mut dots, a.0, a.1); any_dot = true; } else { culled = true; }
+                    continue;
+                }
+                loose_polys.push(pts.chunks_exact(2).map(|q| (q[0], q[1])).collect());
+            }
+            if !loose_polys.is_empty() {
+                for chain in chain_stroke_polylines(&loose_polys) {
+                    tmp_px.clear();
+                    for &(wx, wy) in &chain { tmp_px.push(v.to_px(wx, wy, w, h)); }
+                    emit_poly(&mut pb, &tmp_px, &mut culled, &mut any);
                 }
             }
         } else {
@@ -1523,6 +1700,14 @@ mod tests {
         for &(x, y) in &out {
             assert!(x >= -50.01 && x <= 850.01 && y >= -50.01 && y <= 650.01, "clipped vertex out of bounds: ({x}, {y})");
         }
+        // Unordered + reversed 2-point segments & multi-point arcs chain into one continuous polyline
+        let chains = chain_stroke_polylines(&[
+            vec![(200., 0.), (150., 10.), (100., 0.)],
+            vec![(0., 0.), (100., 0.)],
+            vec![(200., 0.), (200., 100.)],
+        ]);
+        assert_eq!(chains.len(), 1, "3 connected unordered/reversed polylines must form 1 chain");
+        assert_eq!(chains[0].len(), 5);
     }
     /// Env-driven GPUI 2D visual & tessellation benchmark capture (runs only with `--ignored` and `BP_GPUI_SHOT_DIR`).
     /// Uses the exact `Store::receive`, `View`, `clip_segment`, `clip_polygon`, `circle_segments`, `Geo::tessellate`,
@@ -1594,50 +1779,80 @@ mod tests {
 
             let mut stroke_tess = lyon::tessellation::StrokeTessellator::new();
             let mut fill_tess = lyon::tessellation::FillTessellator::new();
-            for c in &frame.chunks {
+            // Mirror Geo::tessellate's cross-bucket stroke merging so connected tracks/silkscreen
+            // across plotgen's 16 hash buckets form single lyon LineJoin::Round subpaths.
+            type BK = (u32, u32, u32, bool, u32);
+            let mut sgroups: std::collections::HashMap<BK, Vec<usize>> = std::collections::HashMap::new();
+            for (i, c) in frame.chunks.iter().enumerate() {
+                if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
+                    sgroups.entry((c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits())).or_default().push(i);
+                }
+            }
+            let mut skip = vec![false; frame.chunks.len()];
+            for (ci, c) in frame.chunks.iter().enumerate() {
+                if skip[ci] { continue; }
+                let group_cs: Vec<&Chunk> = if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
+                    let bk = (c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits());
+                    if let Some(idxs) = sgroups.get(&bk) {
+                        if idxs.len() > 1 && idxs[0] == ci {
+                            for &sib in &idxs[1..] { skip[sib] = true; }
+                            idxs.iter().map(|&k| frame.chunks[k].as_ref()).collect()
+                        } else { vec![c.as_ref()] }
+                    } else { vec![c.as_ref()] }
+                } else { vec![c.as_ref()] };
                 let cap_width = if !c.caps.is_empty() { (c.caps[4] * 2. * v.scale).max(1.0) } else { 1.0 };
                 let rpx = cap_width * 0.5;
                 let margin = 50. + rpx;
                 let (vx0, vy0) = v.to_plot(-margin, -margin, wf, hf);
                 let (vx1, vy1) = v.to_plot(wf + margin, hf + margin, wf, hf);
-                if c.has_bbox && (c.bbox[2] < vx0 || c.bbox[0] > vx1 || c.bbox[3] < vy0 || c.bbox[1] > vy1) { continue; }
                 if !c.caps.is_empty() {
                     let mut pb = lyon::path::Path::builder();
                     let mut db = lyon::path::Path::builder();
                     let (mut any_s, mut any_d) = (false, false);
                     let n = circle_segments(rpx);
-                    let mut open = false;
-                    let mut pen: Option<(f32, f32)> = None;
-                    for p in &c.pieces {
-                        if p.kind == 0 { continue; }
-                        if p.bbox[2] < vx0 || p.bbox[0] > vx1 || p.bbox[3] < vy0 || p.bbox[1] > vy1 { if open { pb.end(false); open = false; } pen = None; continue; }
-                        let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
-                        if p.kind == 2 || p.n == 1 || (p.n == 2 && pts[0] == pts[2] && pts[1] == pts[3]) {
-                            if open { pb.end(false); open = false; }
-                            pen = None;
-                            let a = v.to_px(pts[0], pts[1], wf, hf);
-                            for k in 0..n {
-                                let t = std::f32::consts::TAU * k as f32 / n as f32;
-                                let q = lyon::math::point(a.0 + rpx * t.cos(), a.1 + rpx * t.sin());
-                                if k == 0 { db.begin(q); } else { db.line_to(q); }
-                            }
-                            db.end(true); any_d = true; continue;
-                        }
-                        let mut prev_drawn = v.to_px(pts[0], pts[1], wf, hf);
-                        let mut k = 2usize;
-                        while k + 1 < pts.len() {
-                            let b_px = v.to_px(pts[k], pts[k + 1], wf, hf);
-                            if k + 2 < pts.len() && (b_px.0 - prev_drawn.0).abs() < FINE && (b_px.1 - prev_drawn.1).abs() < FINE { k += 2; continue; }
+                    let mut loose_polys: Vec<Vec<(f32, f32)>> = Vec::new();
+                    let mut emit_lyon_poly = |pb: &mut lyon::path::Builder, pts_px: &[(f32, f32)], any_s: &mut bool| {
+                        if pts_px.len() < 2 { return; }
+                        let mut prev_drawn = pts_px[0];
+                        let mut open = false;
+                        let mut pen: Option<(f32, f32)> = None;
+                        for (idx, &b_px) in pts_px.iter().enumerate().skip(1) {
+                            if idx + 1 < pts_px.len() && (b_px.0 - prev_drawn.0).abs() < FINE && (b_px.1 - prev_drawn.1).abs() < FINE { continue; }
                             let a_px = prev_drawn; prev_drawn = b_px;
                             if let Some((ca, cb)) = clip_segment(a_px, b_px, -margin, -margin, wf + margin, hf + margin) {
                                 let same_pen = pen.is_some_and(|q| (q.0 - ca.0).abs() < 0.05 && (q.1 - ca.1).abs() < 0.05);
                                 if !same_pen { if open { pb.end(false); } pb.begin(lyon::math::point(ca.0, ca.1)); open = true; }
-                                pb.line_to(lyon::math::point(cb.0, cb.1)); pen = Some(cb); any_s = true;
+                                pb.line_to(lyon::math::point(cb.0, cb.1)); pen = Some(cb); *any_s = true;
                             } else { if open { pb.end(false); open = false; } pen = None; }
-                            k += 2;
+                        }
+                        if open { pb.end(false); }
+                    };
+                    let mut tmp_px: Vec<(f32, f32)> = Vec::new();
+                    for &gc in &group_cs {
+                        if gc.has_bbox && (gc.bbox[2] < vx0 || gc.bbox[0] > vx1 || gc.bbox[3] < vy0 || gc.bbox[1] > vy1) { continue; }
+                        for p in &gc.pieces {
+                            if p.kind == 0 { continue; }
+                            if p.bbox[2] < vx0 || p.bbox[0] > vx1 || p.bbox[3] < vy0 || p.bbox[1] > vy1 { continue; }
+                            let pts = &gc.pts[p.at as usize..p.at as usize + p.n as usize * 2];
+                            if p.kind == 2 || p.n == 1 || (p.n == 2 && pts[0] == pts[2] && pts[1] == pts[3]) {
+                                let a = v.to_px(pts[0], pts[1], wf, hf);
+                                for k in 0..n {
+                                    let t = std::f32::consts::TAU * k as f32 / n as f32;
+                                    let q = lyon::math::point(a.0 + rpx * t.cos(), a.1 + rpx * t.sin());
+                                    if k == 0 { db.begin(q); } else { db.line_to(q); }
+                                }
+                                db.end(true); any_d = true; continue;
+                            }
+                            loose_polys.push(pts.chunks_exact(2).map(|q| (q[0], q[1])).collect());
                         }
                     }
-                    if open { pb.end(false); }
+                    if !loose_polys.is_empty() {
+                        for chain in chain_stroke_polylines(&loose_polys) {
+                            tmp_px.clear();
+                            for &(wx, wy) in &chain { tmp_px.push(v.to_px(wx, wy, wf, hf)); }
+                            emit_lyon_poly(&mut pb, &tmp_px, &mut any_s);
+                        }
+                    }
                     if any_s {
                         let path = pb.build();
                         let mut geom: lyon::tessellation::VertexBuffers<[f32; 2], u32> = lyon::tessellation::VertexBuffers::new();
@@ -1694,6 +1909,7 @@ mod tests {
         render_one("gpui_pcb_zoom10x_usbc_light", &pcb, View { cx: pcx + pw * 0.01, cy: pcy - ph * 0.31, scale: p_fit * 10.0 }, true);
         render_one("gpui_pcb_zoom35x_macro_dark", &pcb, View { cx: pcx + pw * 0.02, cy: pcy - ph * 0.18, scale: p_fit * 35.0 }, false);
         render_one("gpui_pcb_zoom18x_via_silk_dark", &pcb, View { cx: pcx + pw * 0.17, cy: pcy - ph * 0.22, scale: p_fit * 18.0 }, false);
+        render_one("gpui_pcb_zoom12x_via_silk_text_dark", &pcb, View { cx: pcx + pw * 0.26, cy: pcy - ph * 0.20, scale: p_fit * 12.0 }, false);
 
         let sb = sch.bbox;
         let (sw, sh) = (sb[2] - sb[0], sb[3] - sb[1]);
