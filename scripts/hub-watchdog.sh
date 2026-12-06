@@ -31,9 +31,28 @@ put() { printf '%s\n' "$2" > "$ST/$1"; }
 now() { date +%s; }
 hello() { curl -sf -m5 -o /dev/null "http://127.0.0.1:$PORT/hello"; }
 # the hub's own word, when /hello has none: ok, degraded, starting, hung, down, or nothing at all
-health() { curl -s -m5 "http://127.0.0.1:$PORT/healthz" 2>/dev/null | python3 -I -c 'import json,sys
+health_body() { curl -s -m5 "http://127.0.0.1:$PORT/healthz" 2>/dev/null; }
+health() { health_body | python3 -I -c 'import json,sys
 try: print(json.loads(sys.stdin.read()).get("status",""))
 except ValueError: pass'; }
+dump_hub_threads() {
+  local pid="" f
+  for f in "$D/home/hub.lock" "$D/hub.pid"; do
+    [ -f "$f" ] || continue
+    pid=$(awk '{for(i=1;i<=NF;i++) if($i~/^[0-9]+$/){print $i; exit}}' "$f" 2>/dev/null)
+    [ -n "$pid" ] && [ -d "/proc/$pid/task" ] && break
+    pid=""
+  done
+  [ -n "$pid" ] || return 0
+  log "capturing thread dump for hung hub pid $pid"
+  local t comm wchan
+  for t in "/proc/$pid/task"/*; do
+    [ -d "$t" ] || continue
+    comm=$(tr -d '\n' < "$t/comm" 2>/dev/null || echo '?')
+    wchan=$(tr -d '\n' < "$t/wchan" 2>/dev/null || echo '?')
+    log "  tid=${t##*/} comm=$comm wchan=$wchan"
+  done
+}
 # space: "PATH FREE TOTAL" in bytes
 space() { df -B1 --output=target,avail,size "$1" 2>/dev/null | awk 'NR==2 {print $1, $2, $3}'; }
 low() { [ "$1" -lt 1073741824 ] || { [ $(( $1 * 20 )) -lt "$2" ] && [ "$1" -lt 10737418240 ]; }; }   # the guard's rule (plan.rs low_space)
@@ -86,7 +105,7 @@ restart_hub() {
   log "restarting: fresh.sh stop, fresh.sh start"
   FRESH_RESTART=1 "$FRESH" stop >> "$LOG" 2>&1
   "$FRESH" start >> "$LOG" 2>&1 || log "fresh.sh start failed"
-  local i=0; while [ "$i" -lt "$WAIT" ]; do if hello; then log "the hub answers again"; return 0; fi; sleep 1; i=$((i+1)); done
+  local i=0; while [ "$i" -lt "$WAIT" ]; do if hello && [ "$(health)" != "hung" ]; then log "the hub answers again"; return 0; fi; sleep 1; i=$((i+1)); done
   log "the hub did not answer in $WAIT s"; return 1
 }
 start_watcher() {
@@ -115,26 +134,36 @@ check() {
   if [ "$WATCHER" = 1 ] && ! watcher_up; then
     if [ "$(now)" -ge "$(get watcher-after)" ]; then start_watcher; put watcher-after "$(( $(now) + BACK ))"; fi
   fi
+  local h=""
   if hello; then
-    [ "$(get fails)" = 0 ] || log "the hub answers again"
-    # a healthy check says so on the first one and then hourly, so the log shows the watchdog is alive without a line every 30 s
-    [ $(( $(now) - $(get said-ok) )) -lt 3600 ] || { log "healthy: /hello on $PORT answers ($(health)), fresh-watch.sh $(watcher_up && echo alive || echo not running)"; put said-ok "$(now)"; }
-    put fails 0; put started-at 0
-    account_check
-    if [ "$(get step)" != 0 ] && [ $(( $(now) - $(get last-restart) )) -ge "$CALM" ]; then log "calm for $CALM s: backoff reset"; put step 0; put after 0; fi
-    return
+    h=$(health)
+    if [ "$h" != "hung" ]; then
+      [ "$(get fails)" = 0 ] || log "the hub answers again"
+      # a healthy check says so on the first one and then hourly, so the log shows the watchdog is alive without a line every 30 s
+      [ $(( $(now) - $(get said-ok) )) -lt 3600 ] || { log "healthy: /hello on $PORT answers ($h), fresh-watch.sh $(watcher_up && echo alive || echo not running)"; put said-ok "$(now)"; }
+      put fails 0; put started-at 0
+      account_check
+      if [ "$(get step)" != 0 ] && [ $(( $(now) - $(get last-restart) )) -ge "$CALM" ]; then log "calm for $CALM s: backoff reset"; put step 0; put after 0; fi
+      return
+    fi
   fi
   relaunching && return
-  if [ "$(health)" = starting ]; then # its guard is on it; a start that never ends is still a failure
+  [ -n "$h" ] || h=$(health)
+  if [ "$h" = starting ]; then # its guard is on it; a start that never ends is still a failure
     [ "$(get started-at)" != 0 ] || put started-at "$(now)"
     [ $(( $(now) - $(get started-at) )) -lt "$BOOT" ] && return
   fi
   local f=$(( $(get fails) + 1 )); put fails "$f"
-  [ "$f" -ge "$TRIES" ] || { [ "$f" != 1 ] || log "/hello on $PORT does not answer (health: $(health))"; return; }
+  [ "$f" -ge "$TRIES" ] || { [ "$f" != 1 ] || { if [ "$h" = hung ]; then log "/healthz on $PORT reports hung (while /hello answered): $(health_body)"; else log "/hello on $PORT does not answer (health: $h)"; fi; }; return; }
   if [ "$(now)" -lt "$(get after)" ]; then return; fi
   local step; step=$(get step); local wait=$(( BACK << (step > 10 ? 10 : step) )); [ "$wait" -le "$BACKMAX" ] || wait=$BACKMAX
   put step "$((step+1))"; put last-restart "$(now)"; put after "$(( $(now) + wait ))"
-  log "/hello failed $f checks: restart $((step+1)), the next no sooner than $wait s from now"
+  if [ "$h" = hung ]; then
+    log "/healthz reported hung $f checks: $(health_body); restart $((step+1)), the next no sooner than $wait s from now"
+    dump_hub_threads
+  else
+    log "/hello failed $f checks: restart $((step+1)), the next no sooner than $wait s from now"
+  fi
   if restart_hub; then put fails 0; return; fi
   log "the restarted build still fails: dev-cut.sh back"
   "$CUT" back >> "$LOG" 2>&1 || log "no build to go back to"

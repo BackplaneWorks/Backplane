@@ -119,21 +119,32 @@ impl Agents {
     }
     /// Watch.end: the row is dropped and the thread told once (a timeout keeps the row, ended with the outcome unknown).
     pub async fn work_end(self: &Arc<Self>, th: &str, id: &str, status: &str, detail: &str) {
-        let _g = self.work_lock.lock().await;
-        let timeout = status == "timeout"; let held = self.lock_of(id).await;
-        if !timeout { if let Some((name, _)) = &held { if !self.lock_free(name, id).await { self.lock_leave(name, id).await; } } } // whatever became of the row: the job is over, so is its claim
-        let rows = self.watch_rows(th).await; let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(id)).cloned() else { return };
-        if timeout && held.is_some() { // a timeout cannot free a lock over live work: the row stays, watched, and the thread hears it once
-            if bg::doing(&l) == locks::TIMED_OUT { return }
-            let nr: Vec<String> = rows.iter().map(|x| if bg::field(x, 0) == bg::clean(id) { row(id, locks::TIMED_OUT, &bg::work_title(x), "run", &target(x), &bg::field(x, 7), 0) } else { x.clone() }).collect();
-            self.put_watch(th, &nr).await; self.work_tell(th, text(&bg::work_title(&l), "timed out, still running, lock retained", detail)).await; return
-        }
-        if bg::ended(&l) && !(bg::doing(&l).strip_prefix(bg::ENDED) == Some("unknown") && !timeout) { return } // told already
-        let note = bg::work_title(&l); let cancelling = bg::doing(&l) == "cancelling";
-        let (rows, say) = if timeout { (bg::end(&rows, id, "unknown"), text(&note, "timed out, still running, outcome unknown", detail)) } else { (bg::drop(&rows, id), text(&note, &word(status, cancelling), detail)) };
-        if !timeout { self.works.lock().unwrap().remove(id); }
-        self.put_watch(th, &rows).await;
-        self.work_tell(th, say).await;
+        let mut tells = vec![];
+        let work_say: Option<String> = {
+            let _g = self.work_lock.lock().await;
+            let timeout = status == "timeout"; let held = self.lock_of(id).await;
+            if !timeout { if let Some((name, _)) = &held { if !self.lock_free(name, id, &mut tells).await { self.lock_leave(name, id).await; } } } // whatever became of the row: the job is over, so is its claim
+            let rows = self.watch_rows(th).await;
+            if let Some(l) = rows.iter().find(|l| bg::field(l, 0) == bg::clean(id)).cloned() {
+                if timeout && held.is_some() { // a timeout cannot free a lock over live work: the row stays, watched, and the thread hears it once
+                    if bg::doing(&l) == locks::TIMED_OUT { None } else {
+                        let nr: Vec<String> = rows.iter().map(|x| if bg::field(x, 0) == bg::clean(id) { row(id, locks::TIMED_OUT, &bg::work_title(x), "run", &target(x), &bg::field(x, 7), 0) } else { x.clone() }).collect();
+                        self.put_watch(th, &nr).await;
+                        Some(text(&bg::work_title(&l), "timed out, still running, lock retained", detail))
+                    }
+                } else if bg::ended(&l) && !(bg::doing(&l).strip_prefix(bg::ENDED) == Some("unknown") && !timeout) {
+                    None // told already
+                } else {
+                    let note = bg::work_title(&l); let cancelling = bg::doing(&l) == "cancelling";
+                    let (rows, say) = if timeout { (bg::end(&rows, id, "unknown"), text(&note, "timed out, still running, outcome unknown", detail)) } else { (bg::drop(&rows, id), text(&note, &word(status, cancelling), detail)) };
+                    if !timeout { self.works.lock().unwrap().remove(id); }
+                    self.put_watch(th, &rows).await;
+                    Some(say)
+                }
+            } else { None }
+        };
+        self.flush_lock_tells(tells).await;
+        if let Some(say) = work_say { self.work_tell(th, say).await; }
     }
     /// An agent process of `th` watched in its memory scope: a process it started that the kernel kills for memory is told to the thread at once;
     /// the agent itself killed is kept for its end (`memscope::kill_of`), whose card says it (halt.rs), never "the agent goes on".
@@ -186,17 +197,30 @@ impl Agents {
     }
     pub async fn tool_work_cancel(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         if crate::copy::on() { return fail(COPY_LINE) }
-        let id = s(a, "id").to_string(); let _g = self.work_lock.lock().await;
-        let rows = self.watch_rows(thread).await; let l = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned();
-        match l { Some(l) if locks::queued_row(&bg::doing(&l)) => { // never launched: its place in the queue goes with its row
-            if let Some((name, lk)) = self.lock_of(&id).await { if lk.owner() == id { self.lock_free(&name, &id).await; } else { self.lock_leave(&name, &id).await; } }
-            self.put_watch(thread, &bg::drop(&self.watch_rows(thread).await, &id)).await; self.work_tell(thread, text(&bg::work_title(&l), "cancelled", "")).await;
-            (true, json!({"id":id,"state":"cancelled"})) }
-            Some(l) if !bg::ended(&l) => {
-            self.put_watch(thread, &bg::set(&rows, &id, "cancelling")).await;
-            if let Some(c) = self.works.lock().unwrap().get(&id) { let _ = c.stop.send(true); }
-            (true, json!({"id":id,"state":"cancelling"})) }
-            _ => fail("no such work running") }
+        let id = s(a, "id").to_string();
+        let mut tells = vec![];
+        let mut work_say = None;
+        let res = {
+            let _g = self.work_lock.lock().await;
+            let rows = self.watch_rows(thread).await; let l = rows.iter().find(|l| bg::field(l, 0) == bg::clean(&id)).cloned();
+            match l {
+                Some(l) if locks::queued_row(&bg::doing(&l)) => { // never launched: its place in the queue goes with its row
+                    if let Some((name, lk)) = self.lock_of(&id).await { if lk.owner() == id { self.lock_free(&name, &id, &mut tells).await; } else { self.lock_leave(&name, &id).await; } }
+                    self.put_watch(thread, &bg::drop(&self.watch_rows(thread).await, &id)).await;
+                    work_say = Some(text(&bg::work_title(&l), "cancelled", ""));
+                    (true, json!({"id":id,"state":"cancelled"}))
+                }
+                Some(l) if !bg::ended(&l) => {
+                    self.put_watch(thread, &bg::set(&rows, &id, "cancelling")).await;
+                    if let Some(c) = self.works.lock().unwrap().get(&id) { let _ = c.stop.send(true); }
+                    (true, json!({"id":id,"state":"cancelling"}))
+                }
+                _ => fail("no such work running"),
+            }
+        };
+        self.flush_lock_tells(tells).await;
+        if let Some(say) = work_say { self.work_tell(thread, say).await; }
+        res
     }
     pub async fn tool_work_unwatch(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let id = s(a, "id").to_string(); let _g = self.work_lock.lock().await;

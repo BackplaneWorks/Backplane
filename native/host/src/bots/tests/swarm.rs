@@ -361,3 +361,98 @@ fn line(b: &Value) -> String { b["room"]["need"]["line"].as_str().unwrap_or("").
         assert_eq!(v["kind"], "none", "{url}: {v}"); assert_eq!(v["note"], "That room is not on this hub.");
     }
 }
+
+/// Regression for the overnight AB-BA deadlock between `bots.world` and `agents.work_lock`:
+/// - `room_post` with `tags: ["claim"]` used to call `inbox.claim` (`agents.work_lock`) while holding `bots.world`.
+/// - `locks_tick` / `tool_lock_release` / `work_end` used to call `lock_tell` / `work_tell` (`inbound` -> mailroom -> `bots.world`) while holding `agents.work_lock`.
+/// Both sides now drop their lock before crossing into the other subsystem.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work_lock() {
+    let dir = crate::plat::tmp::dir("swarm-claim-lock-deadlock");
+    let root = dir.join("proj"); std::fs::create_dir_all(&root).unwrap();
+    let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"P","root":root.to_string_lossy(),"at":1}),
+        json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"A","provider":"claude","model":"","at":1}),
+        json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"B","provider":"codex","model":"","at":1}),
+        json!({"$":"RoomSet","id":"r1","name":"race","members":"thread:t1\nthread:t2","ephemeral":false,"closed":false,"kind":"swarm","project":"p1","goal":"g","by":"","state":"","reason":"","at":1}),
+    ]).await.unwrap();
+    let ag = crate::agents::Agents::start(hub.clone()).await.unwrap();
+    let bots = crate::bots::start(hub.clone(), ag.clone()).await;
+
+    // 1. Structural check: while `agents.work_lock` is held, `room_post` with `claim` drops `bots.world` before waiting on `work_lock`,
+    //    so concurrent callers of `bots.world()` (GPUI view.open, room_read, guard watch) are NOT blocked.
+    {
+        let held_work = ag.work_lock.lock().await;
+        let b2 = bots.clone();
+        let claim_task = tokio::spawn(async move {
+            b2.tool_call("t1", "room_post", &json!({"room":"r1","text":"claiming a.rs","tags":["claim"],"files":["a.rs"]})).await
+        });
+        // Wait until the room_post commits RoomPosted and reaches finish_claim (blocked on work_lock).
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if let Ok(w) = tokio::time::timeout(std::time::Duration::from_millis(200), bots.world()).await {
+                    if w.room_lines.get("r1").map_or(false, |v| !v.is_empty()) { break }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("bots.world() must remain acquirable while room_post claim waits on agents.work_lock");
+        drop(held_work);
+        let (ok, r) = tokio::time::timeout(std::time::Duration::from_secs(5), claim_task).await.expect("claim task finishes").unwrap();
+        assert!(ok && r["claim"]["state"] == "held", "claim succeeded: {r}");
+    }
+
+    // 2. Structural check: while `bots.world` is held, `tool_lock_release` (with a waiter that triggers `lock_tell` -> `inbound` -> `bots.world`)
+    //    must release `agents.work_lock` BEFORE delivering `lock_tell`, so `agents.work_lock` is NOT blocked while `lock_tell` waits on `bots.world`.
+    {
+        let (ok, r) = ag.tool_lock_acquire("t1", &json!({"name":"shared-lk","note":"holder"})).await; assert!(ok && r["held"] == true, "{r}");
+        let (ok, r) = ag.tool_lock_acquire("t2", &json!({"name":"shared-lk","note":"waiter"})).await; assert!(ok && r["held"] == false, "{r}");
+        let held_bots = bots.world().await;
+        let ag2 = ag.clone();
+        let rel_task = tokio::spawn(async move { ag2.tool_lock_release("t1", &json!({"name":"shared-lk"})).await });
+        // Give rel_task time to complete the lock transition, drop work_lock, and park on bots.world inside lock_tell.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if ag.lock_of("t2").await.map_or(false, |(_, l)| l.owner() == "t2" && l.ready) { break }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("lock transition must commit even while bots.world is held");
+        // Now verify work_lock is free while bots.world is still held!
+        let _wl = tokio::time::timeout(std::time::Duration::from_secs(2), ag.work_lock.lock()).await.expect("agents.work_lock must be released before lock_tell waits on bots.world");
+        drop(_wl);
+        drop(held_bots);
+        let (ok, r) = tokio::time::timeout(std::time::Duration::from_secs(5), rel_task).await.expect("release task finishes").unwrap();
+        assert!(ok && r["released"] == true, "{r}");
+    }
+
+    // 3. Concurrent stress: hammer `room_post(claim)` alongside `tool_lock_acquire` + `tool_lock_release` + `locks_tick`.
+    //    Alternate between t1 and t2 (4 claims each) to stay under the per-member rate limit (6 posts / 5 min).
+    let stress = async {
+        let mut js = tokio::task::JoinSet::new();
+        for i in 0..8usize {
+            let b = bots.clone();
+            let th = if i % 2 == 0 { "t1" } else { "t2" };
+            js.spawn(async move {
+                let (ok, r) = b.tool_call(th, "room_post", &json!({"room":"r1","text":format!("stress claim {i} by {th}"),"tags":["claim"],"files":[format!("f{i}.rs")]})).await;
+                assert!(ok, "claim {i}: {r}");
+            });
+            let a = ag.clone();
+            js.spawn(async move {
+                let nm = format!("lk-{i}");
+                let _ = a.tool_lock_acquire("t1", &json!({"name":nm,"note":"h"})).await;
+                let _ = a.tool_lock_acquire("t2", &json!({"name":nm,"note":"w"})).await;
+                let _ = a.tool_lock_release("t1", &json!({"name":nm})).await;
+                a.locks_tick().await;
+            });
+        }
+        while let Some(res) = js.join_next().await { res.unwrap(); }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), stress).await.expect("concurrent claims and lock releases must not deadlock");
+    // 4. Verify zero-I/O `ping_writer` answers with the current log length without appending.
+    let before_ping = hub.store.len() as u64;
+    let pinged = tokio::time::timeout(std::time::Duration::from_secs(2), hub.ping_writer()).await.expect("ping_writer answers").unwrap();
+    assert_eq!(pinged, before_ping);
+    assert_eq!(hub.store.len() as u64, before_ping);
+    let _ = std::fs::remove_dir_all(&dir);
+}

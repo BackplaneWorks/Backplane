@@ -137,6 +137,10 @@ fn signin_cmd(provider: &str) -> Option<&'static str> { match provider { "antigr
 /// What `guard_pause` leaves to its caller, after the world lock.
 enum After { Nothing, Tell(String), Wake }
 
+/// A file-lock claim to acquire after `bots.world` is released (never under `bots.world`: `inbox.claim` takes `agents.work_lock`,
+/// while lock grants/leases under `agents.work_lock` deliver notices through the mailroom which takes `bots.world`).
+pub(super) struct ClaimReq { thread: String, files: Vec<String>, mid: String, room_id: String, room_name: String, now: u64 }
+
 impl Bots {
     fn arc(&self) -> Option<Arc<Bots>> { self.swarm.me.get().and_then(Weak::upgrade) }
     pub(super) fn swarm_start(self: &Arc<Self>) { let _ = self.swarm.me.set(Arc::downgrade(self)); self.hub.register_rpc(Arc::new(SwarmRpc(self.clone()))); }
@@ -144,9 +148,9 @@ impl Bots {
     pub fn member_of(&self, thread: &str) -> bool { self.swarm.members.read().unwrap().contains(thread) }
 
     /// The one way a member's post goes in (a thread's room_post, a bot's room_post and bot_send): the guards' verdict, the post with its tags,
-    /// mentions and files, a pause when a guard fires, a claim's locks, a done's release, a synthesis's end. `before`: a new room's RoomSet.
+    /// mentions and files, a pause when a guard fires, a claim's locks (returned as `ClaimReq` to run after `bots.world` is dropped), a done's release, a synthesis's end. `before`: a new room's RoomSet.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn member_post(&self, w: &World, now: u64, who: &Who, rr: &RoomRef, a: &Value, before: Vec<Value>) -> Result<(Value, Pending), String> {
+    pub(super) async fn member_post(&self, w: &World, now: u64, who: &Who, rr: &RoomRef, a: &Value, before: Vec<Value>) -> Result<(Value, Pending, Option<ClaimReq>), String> {
         let text = gs(a, "text").trim().to_string(); if text.is_empty() { return Err("a post needs text".into()) }
         let rec = w.rooms.get(&rr.id).filter(|r| !r.deleted).cloned();
         if let Some(r) = &rec { if r.ended() { return Err(format!("the swarm #{} is over ({}): its members are not woken any more", r.name, r.state)) } }
@@ -184,15 +188,11 @@ impl Bots {
             ans["held"] = json!(true); ans["paused"] = json!(why); ans["note"] = json!(format!("{note} Your post is on the board for the person; don't send it again or anywhere else."));
             if r.ephemeral { ans["closed"] = json!(true) }
         } else if let Some(h) = held { ans["held"] = json!(true); ans["note"] = json!(match h { "paused" => "held: the room is paused, so nobody was woken. Your post is on the board for the person; don't send it again or anywhere else.", _ => "held: this conversation is too deep, so nobody was woken. Your post is on the board for the person; don't send it again or anywhere else." }) }
-        // a claim's locks (a thread's), a done's release, a synthesis's end
+        // a claim's locks (a thread's, acquired after `bots.world` is dropped), a done's release, a synthesis's end
+        let mut claim = None;
         if !who.bot && held.is_none() {
             if !files.is_empty() {
-                let got = self.inbox.claim(&who.thread, files.clone(), format!("claim {mid} in #{}", rr.name)).await;
-                let waiting: Vec<String> = got.iter().filter(|g| !g.2).map(|g| format!("{} (held by {})", g.1, if g.3.is_empty() { "another thread".into() } else { g.3.clone() })).collect();
-                let rec_v = json!({"thread":who.thread,"files":files,"locks":got.iter().map(|g| g.0.clone()).collect::<Vec<_>>(),"state":if waiting.is_empty() { "held" } else { "waiting" }});
-                let _ = self.hub.commit(&json!({"$":"SettingSet","key":claim_key(&rr.id, &mid),"value":rec_v.to_string(),"at":now})).await;
-                ans["claim"] = rec_v;
-                if !waiting.is_empty() { ans["note"] = json!(format!("claimed, but {} {} claimed by another thread: don't edit {} until the lock message says it is yours.", waiting.join(", "), if waiting.len() == 1 { "is" } else { "are" }, if waiting.len() == 1 { "it" } else { "them" })) }
+                claim = Some(ClaimReq { thread: who.thread.clone(), files, mid, room_id: rr.id.clone(), room_name: rr.name.clone(), now });
             }
             if tags.iter().any(|t| t == "done") {
                 let mine: Vec<(String, Value)> = claims(w, &rr.id).into_iter().filter(|(_, c)| c["thread"] == who.thread.as_str()).collect();
@@ -202,7 +202,16 @@ impl Bots {
             }
             if tags.iter().any(|t| t == "synthesis") { if let Some(r) = &rec { if r.swarm() { self.end(w, r, "done", &text, &who.name, now).await; ans["note"] = json!("synthesis posted: the swarm is done, and its starter hears the synthesis") } } }
         }
-        Ok((ans, pending))
+        Ok((ans, pending, claim))
+    }
+    /// Acquires a claim's file locks after `bots.world` has been dropped, records the claim state, and attaches it to the `room_post` reply.
+    pub(super) async fn finish_claim(&self, ans: &mut Value, req: ClaimReq) {
+        let got = self.inbox.claim(&req.thread, req.files.clone(), format!("claim {} in #{}", req.mid, req.room_name)).await;
+        let waiting: Vec<String> = got.iter().filter(|g| !g.2).map(|g| format!("{} (held by {})", g.1, if g.3.is_empty() { "another thread".into() } else { g.3.clone() })).collect();
+        let rec_v = json!({"thread":req.thread,"files":req.files,"locks":got.iter().map(|g| g.0.clone()).collect::<Vec<_>>(),"state":if waiting.is_empty() { "held" } else { "waiting" }});
+        let _ = self.hub.commit(&json!({"$":"SettingSet","key":claim_key(&req.room_id, &req.mid),"value":rec_v.to_string(),"at":req.now})).await;
+        ans["claim"] = rec_v;
+        if !waiting.is_empty() { ans["note"] = json!(format!("claimed, but {} {} claimed by another thread: don't edit {} until the lock message says it is yours.", waiting.join(", "), if waiting.len() == 1 { "is" } else { "are" }, if waiting.len() == 1 { "it" } else { "them" })) }
     }
     pub(super) async fn swarm_end_person(&self, w: &World, r: &Room, text: &str, now: u64) { self.end(w, r, "done", text, "you", now).await }
     fn guard_post(&self, room: &str, text: &str, tags: &[&str], held: bool, now: u64) -> Value {
@@ -463,7 +472,15 @@ impl Bots {
                 let nm = member_meta(&w, &r.id, &member)["name"].as_str().unwrap_or("peer").to_string();
                 let who = Who { member: member.clone(), meta: member, name: nm, thread: thread.into(), hop: 1, bot: false };
                 let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
-                match self.member_post(&w, now_s(), &who, &rr, a, vec![]).await { Ok((ans, p)) => { drop(w); self.post_finish(p, 1).await; (true, ans) } Err(e) => fail(&e) }
+                match self.member_post(&w, now_s(), &who, &rr, a, vec![]).await {
+                    Ok((mut ans, p, claim)) => {
+                        drop(w);
+                        if let Some(c) = claim { self.finish_claim(&mut ans, c).await; }
+                        self.post_finish(p, 1).await;
+                        (true, ans)
+                    }
+                    Err(e) => fail(&e),
+                }
             }
             "room_read" => { let w = self.world().await; let mine: Vec<Room> = w.rooms.values().filter(|r| !r.deleted && r.members.iter().any(|m| m == &format!("{THREAD}{thread}"))).cloned().collect();
                 let room = gs(a, "room");

@@ -517,11 +517,13 @@ impl Agents {
     /// The documents' locks a thread holds go when its turn ends (a waiter is granted at once).
     pub async fn doc_locks_free(self: &Arc<Self>, th: &str) -> Vec<String> {
         let mut freed = vec![];
+        let mut tells = vec![];
         for n in self.lock_names().await.into_iter().filter(|n| kc::is_doc_lock(n)) {
             let _g = self.work_lock.lock().await;
             let l = self.lock_get(&n).await;
-            if l.owner() == th && self.lock_free(&n, th).await { freed.push(n) } // a thread waiting in the queue stays there: its grant wakes it
+            if l.owner() == th && self.lock_free(&n, th, &mut tells).await { freed.push(n) } // a thread waiting in the queue stays there: its grant wakes it
         }
+        self.flush_lock_tells(tells).await;
         freed
     }
     /// A turn ended: its design work is committed to main, then its documents are let go.
@@ -604,12 +606,12 @@ impl Agents {
 /// From locks_tick, for each held lock: a document's lock whose thread has no turn running and no
 /// work of its own for IDLE_GRACE seconds (it went idle, or the hub or its agent crashed while it
 /// held it) is freed, its waiters granted. true when it was.
-pub(super) async fn doc_lock_idle(ag: &Arc<Agents>, name: &str, h: &Party, now: u64) -> bool {
+pub(super) async fn doc_lock_idle(ag: &Arc<Agents>, name: &str, h: &Party, now: u64, tells: &mut Vec<super::locks::LockTell>) -> bool {
     if !kc::is_doc_lock(name) || h.kind != "thread" { return false }
     let idle = !ag.party_busy(h).await;
     if !kc::idle_long(name, &h.id, idle, now) { return false }
-    if !ag.lock_free(name, &h.id).await { return false }
-    ag.lock_tell(&h.thread, name, &format!("Lock {name} was released: your turn had ended and nothing of yours was running.")).await;
+    if !ag.lock_free(name, &h.id, tells).await { return false }
+    tells.push(super::locks::LockTell { thread: h.thread.clone(), name: name.into(), say: format!("Lock {name} was released: your turn had ended and nothing of yours was running.") });
     true
 }
 

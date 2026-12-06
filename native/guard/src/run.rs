@@ -408,8 +408,36 @@ impl Guard {
     }
     fn kill_hung(&mut self, c: &mut Child, why: &str) -> End {
         say(&format!("hub (pid {}) is hung: {why}; ending it", c.id()));
+        self.dump_hung_threads(c.id(), why);
         sys::abort(c.id()); for _ in 0..30 { if let Ok(Some(_)) = c.try_wait() { self.hub_pid = 0; return End::Failed(why.into()) } std::thread::sleep(Duration::from_millis(100)); }
         let _ = c.kill(); let _ = c.wait(); self.hub_pid = 0; End::Failed(why.into())
+    }
+    /// Best-effort thread/wchan/stack snapshot of a hung hub before aborting it, saved to `guard/hang-dump.txt`.
+    fn dump_hung_threads(&self, pid: u32, why: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            let mut out = format!("pid={pid} why={why}\n");
+            let mut count = 0usize;
+            if let Ok(entries) = fs::read_dir(format!("/proc/{pid}/task")) {
+                let mut tids: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+                tids.sort();
+                for tid in tids {
+                    let base = format!("/proc/{pid}/task/{tid}");
+                    let comm = fs::read_to_string(format!("{base}/comm")).unwrap_or_default();
+                    let wchan = fs::read_to_string(format!("{base}/wchan")).unwrap_or_default();
+                    let state = fs::read_to_string(format!("{base}/status")).unwrap_or_default().lines().find(|l| l.starts_with("State:")).unwrap_or("").to_string();
+                    out.push_str(&format!("tid={tid} comm={} wchan={} {state}\n", comm.trim(), wchan.trim()));
+                    if let Ok(stack) = fs::read_to_string(format!("{base}/stack")) {
+                        for line in stack.lines().take(16) { out.push_str("  "); out.push_str(line); out.push('\n'); }
+                    }
+                    count += 1;
+                }
+            }
+            let _ = self.d.put("hang-dump.txt", &out);
+            say(&format!("wrote thread dump ({count} threads) to {}", self.d.path("hang-dump.txt").display()));
+        }
+        #[cfg(not(target_os = "linux"))]
+        { let _ = (pid, why); }
     }
 
     fn quit(&mut self, c: Option<&mut Child>) -> ! {

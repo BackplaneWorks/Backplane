@@ -235,9 +235,15 @@ async fn run(a: Args) -> Result<()> {
         let _mcp = mcpx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > MCP: the servers every agent gets, the mcp_ tools, mcp.page
         let _skills = skillx::svc::start(&hub, ag, std::path::PathBuf::from(&ag.host.user_home)); // Settings > Skills: custom skills registry, skill_ tools, skill.page
         let a2 = ag.clone(); guard::watch("agents", move || { let a = a2.clone(); Box::pin(async move { drop(a.world().await); }) });
+        let a3 = ag.clone(); guard::watch("work_lock", move || { let a = a3.clone(); Box::pin(async move { drop(a.work_lock.lock().await); }) });
     }
     startup::mark("agents started");
     let bots = match &agents { Some(ag) => { let (h, ag) = (hub.clone(), ag.clone()); guard::step("bots", guard::step_budget(), async move { bots::start(h, ag).await }).await } None => None };
+    if let Some(b) = &bots {
+        let b2 = b.clone(); guard::watch("bots", move || { let b = b2.clone(); Box::pin(async move { drop(b.world().await); }) });
+    }
+    { let h = hub.clone(); guard::watch("model", move || { let h = h.clone(); Box::pin(async move { drop(h.model().await); }) }); }
+    { let h = hub.clone(); guard::watch("writer", move || { let h = h.clone(); Box::pin(async move { let _ = h.ping_writer().await; }) }); }
     startup::mark("bots started");
     let _google = agents.as_ref().map(|ag| google::start(&hub, ag, bots.clone())); // Gmail and Calendar for bots: the sign-in, the tools, /oauth/google
     let _enterprise = enterprise::start(&hub); // Backplane Cloud / Enterprise sign-in, settings sync, /oauth/enterprise

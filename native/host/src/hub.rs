@@ -290,6 +290,12 @@ impl Hub {
     pub async fn forget_mirror(&self) -> bool { !matches!(self.rebuild_presenter().await, Rebuilt::Ran(false)) }
     #[cfg(test)]
     pub fn rebuild_pending(&self) -> bool { self.rebuild_again.load(Relaxed) }
+    /// Lightweight liveness ping through the `Hub::writer` task loop and `Store` read lock (no disk write or fsync).
+    pub async fn ping_writer(&self) -> Result<u64> {
+        let (done, rx) = tokio::sync::oneshot::channel();
+        self.commits.send(Commit { events: vec![], raw: vec![], done }).map_err(|_| anyhow::anyhow!("hub is stopping"))?;
+        rx.await?
+    }
     pub async fn commit_many(&self, events: &[Value]) -> Result<u64> {
         let (done, rx) = tokio::sync::oneshot::channel();
         // settings lane: a stored secret never reaches the log, the model, the presenter or a client (Hub.step.go, Secret.changes)
@@ -338,6 +344,12 @@ impl Hub {
             if !first.raw.is_empty() { Hub::write_raw(&hub, first).await; continue }
             let mut batch = vec![first];
             while let Ok(c) = rx.try_recv() { if !c.raw.is_empty() { held = Some(c); break } batch.push(c); }
+            // Pure liveness ping (`ping_writer`): zero events, no resync pending -> answer immediately without disk I/O or fsync.
+            if batch.iter().all(|c| c.events.is_empty() && c.raw.is_empty()) && !hub.need_resync.load(Relaxed) {
+                let n = hub.store.len() as u64;
+                for c in batch { let _ = c.done.send(Ok(n)); }
+                continue
+            }
             // the policies get the batch before it is written: their events join the same write and fsync (Shelve.auto.fix)
             let transforms: Vec<Arc<dyn Transform>> = hub.transforms.read().unwrap().clone();
             let base = hub.store.len() as u64 + 1; // the 1-based line of the batch's first event (only this task appends)
