@@ -1125,7 +1125,8 @@ async fn rasterize_svg_to_png(svg_path: &Path, png_path: &Path, px_w: u32, vb: B
     const IM_BINS: &[&str] = if cfg!(windows) { &["magick"] } else { &["magick", "convert"] };
     for &im_name in IM_BINS {
         if let Some(bin) = find_on_path(im_name) {
-            let density = ((px_w as f64) / (vb.w_mm.max(1.0) / 25.4)).clamp(36.0, 1200.0);
+            // Allow high DPI for tiny deep-zoom focus crops (e.g. 2 mm box at 1600 px needs ~20,320 DPI) so ImageMagick never blurry-upscales.
+            let density = ((px_w as f64) / (vb.w_mm.max(0.05) / 25.4)).clamp(36.0, 25400.0);
             let args = vec![
                 "-background".into(),
                 "none".into(),

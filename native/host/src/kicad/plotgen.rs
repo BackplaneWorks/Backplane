@@ -54,7 +54,16 @@ fn ints(ps: &[Pt], closed: bool) -> (u32, Vec<u32>) {
     if closed { if let Some(p) = ps.first() { v.push(um(p.x)); v.push(um(p.y)) } }
     (n as u32, v)
 }
-fn ring(c: Pt, r: f32) -> Vec<Pt> { (0..=32u32).map(|i| { let a = (i as f32 / 32.0) * (2.0 * fl::PI); Pt { x: c.x + r * fl::cos(a), y: c.y + r * fl::sin(a) } }).collect() }
+fn ring(c: Pt, r: f32) -> Vec<Pt> {
+    // Keep small circles at 32 segments; scale smoothly up to 128 for large circles so deep zoom shows no faceting (chord error <= 5 um).
+    let segs = if r <= 1.0 {
+        32u32
+    } else {
+        let cos_a = (1.0 - (0.005 / r).min(0.5)).clamp(-1.0, 1.0);
+        ((fl::PI / cos_a.acos()).ceil() as u32).clamp(32, 128)
+    };
+    (0..=segs).map(|i| { let a = (i as f32 / segs as f32) * (2.0 * fl::PI); Pt { x: c.x + r * fl::cos(a), y: c.y + r * fl::sin(a) } }).collect()
+}
 /// Piece.prim: how one primitive is drawn: its mode, width and points
 fn piece(p: Prim, layer: u32, kh: u32, info: Info) -> Piece {
     let (mode, width, (n, xs)) = match p {

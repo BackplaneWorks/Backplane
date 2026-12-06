@@ -13,6 +13,83 @@ export interface LayerMasks {
 
 const NO_LIFT = 255;
 const LAYER_DIM = 0.25;
+const FINE_PX = 0.25;
+
+/** Cached chunk-wide AABB `[x0, y0, x1, y1]` in µm for O(1) off-screen chunk rejection. */
+const chunkBboxCache = new WeakMap<PlotChunk, [number, number, number, number]>();
+
+function getChunkBbox(ch: PlotChunk): [number, number, number, number] {
+  let b = chunkBboxCache.get(ch);
+  if (b) return b;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const pieces = ch.pieces;
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    if (p.x0 < x0) x0 = p.x0;
+    if (p.y0 < y0) y0 = p.y0;
+    if (p.x1 > x1) x1 = p.x1;
+    if (p.y1 > y1) y1 = p.y1;
+  }
+  b = [x0, y0, x1, y1];
+  chunkBboxCache.set(ch, b);
+  return b;
+}
+
+/** Liang-Barsky 2D segment clip against `[x0, x1] x [y0, y1]` in screen pixels. */
+export function clipSegment2D(
+  ax: number, ay: number, bx: number, by: number,
+  x0: number, y0: number, x1: number, y1: number
+): [number, number, number, number] | null {
+  const dx = bx - ax;
+  const dy = by - ay;
+  let t0 = 0;
+  let t1 = 1;
+  const checks: [number, number][] = [
+    [-dx, ax - x0],
+    [dx, x1 - ax],
+    [-dy, ay - y0],
+    [dy, y1 - ay],
+  ];
+  for (let i = 0; i < 4; i++) {
+    const p = checks[i][0];
+    const q = checks[i][1];
+    if (p === 0) {
+      if (q < 0) return null;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return null;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return null;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return [ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy];
+}
+
+function segDist2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+}
+
+function pointInPoly2D(pts: Float32Array, at: number, n: number, x: number, y: number): boolean {
+  let inside = false;
+  let j = n - 1;
+  for (let i = 0; i < n; i++) {
+    const xi = pts[at + i * 2], yi = pts[at + i * 2 + 1];
+    const xj = pts[at + j * 2], yj = pts[at + j * 2 + 1];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+    j = i;
+  }
+  return inside;
+}
 
 export interface PickHit {
   at: number;
@@ -34,6 +111,8 @@ function rgbCss(color: number, alpha: number): string {
 export class Plot2DViewer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private layerCanvas: HTMLCanvasElement;
+  private layerCtx: CanvasRenderingContext2D;
   private frame: Plot2DFrame | null = null;
   private masks: LayerMasks = { off: 0, dim: 0, lift: NO_LIFT };
   private highlights = new Set<string>();
@@ -43,6 +122,7 @@ export class Plot2DViewer {
   private cx = 0;
   private cy = 0;
   private scale = 1e-4;
+  private fitScale = 1e-4;
   private fittedKey = "";
   private fitW = 0;
   private fitH = 0;
@@ -70,6 +150,11 @@ export class Plot2DViewer {
     const ctx = this.canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas2D unavailable");
     this.ctx = ctx;
+
+    this.layerCanvas = document.createElement("canvas");
+    const lctx = this.layerCanvas.getContext("2d");
+    if (!lctx) throw new Error("Offscreen Canvas2D unavailable");
+    this.layerCtx = lctx;
 
     this.resizeObs = new ResizeObserver(() => this.scheduleDraw());
     this.resizeObs.observe(this.canvas);
@@ -138,6 +223,7 @@ export class Plot2DViewer {
     this.cx = (b[0] + b[2]) * 0.5;
     this.cy = (b[1] + b[3]) * 0.5;
     this.scale = Math.min(w / bw, h / bh) * 0.92;
+    this.fitScale = this.scale;
     this.fitW = w;
     this.fitH = h;
     this.userMoved = false;
@@ -187,12 +273,16 @@ export class Plot2DViewer {
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
     const pw = Math.round(w * dpr);
     const ph = Math.round(h * dpr);
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
       this.canvas.width = pw;
       this.canvas.height = ph;
+    }
+    if (this.layerCanvas.width !== pw || this.layerCanvas.height !== ph) {
+      this.layerCanvas.width = pw;
+      this.layerCanvas.height = ph;
     }
 
     const ctx = this.ctx;
@@ -238,14 +328,76 @@ export class Plot2DViewer {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
-    for (let oi = 0; oi < drawOrder.length; oi++) {
-      const ci = drawOrder[oi];
-      const ch = frame.chunks[ci];
-      const isDim = ch.layer < 32 && ((dim >>> ch.layer) & 1) === 1;
-      const alpha = ch.alpha * (isDim ? LAYER_DIM : 1);
-      if (alpha <= 0.01) continue;
+    // Composite translucent layers through a single offscreen layer canvas at full opacity first,
+    // then blit once at layer alpha — matches iOS/Android coverage compositing and eliminates
+    // double-alpha bullseyes where tracks, pads, and pours overlap on the same copper layer.
+    const lctx = this.layerCtx;
+    let oi = 0;
+    while (oi < drawOrder.length) {
+      const first = frame.chunks[drawOrder[oi]];
+      const isDim = first.layer < 32 && ((dim >>> first.layer) & 1) === 1;
+      const groupAlpha = first.alpha * (isDim ? LAYER_DIM : 1);
+      let oj = oi + 1;
+      while (oj < drawOrder.length) {
+        const next = frame.chunks[drawOrder[oj]];
+        if (next.layer !== first.layer || next.own !== first.own) break;
+        if (first.own && (next.color !== first.color || next.alpha !== first.alpha)) break;
+        oj++;
+      }
 
-      this.drawChunk(ctx, ch, alpha, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH);
+      if (groupAlpha > 0.01) {
+        // Gather only chunks whose AABB intersects the viewport (O(1) per chunk)
+        let visCount = 0;
+        let hasStroke = false;
+        let dMinX = pw, dMinY = ph, dMaxX = 0, dMaxY = 0;
+        for (let k = oi; k < oj; k++) {
+          const ch = frame.chunks[drawOrder[k]];
+          const pad = Math.max(ch.r, 1.0 / scale);
+          const cb = getChunkBbox(ch);
+          if (cb[2] < vx0 - pad || cb[0] > vx1 + pad || cb[3] < vy0 - pad || cb[1] > vy1 + pad) continue;
+          visCount++;
+          if (ch.mode === 1) hasStroke = true;
+          const marginPx = Math.ceil((Math.max(ch.r * scale, 1.0) + 2) * dpr);
+          const x0p = Math.max(0, Math.floor(((cb[0] - cx) * scale + halfW) * dpr) - marginPx);
+          const y0p = Math.max(0, Math.floor(((cb[1] - cy) * scale + halfH) * dpr) - marginPx);
+          const x1p = Math.min(pw, Math.ceil(((cb[2] - cx) * scale + halfW) * dpr) + marginPx);
+          const y1p = Math.min(ph, Math.ceil(((cb[3] - cy) * scale + halfH) * dpr) + marginPx);
+          if (x0p < dMinX) dMinX = x0p;
+          if (y0p < dMinY) dMinY = y0p;
+          if (x1p > dMaxX) dMaxX = x1p;
+          if (y1p > dMaxY) dMaxY = y1p;
+        }
+        if (visCount > 0 && dMaxX > dMinX && dMaxY > dMinY) {
+          // Composite through offscreen layerCanvas only when translucent AND multiple chunks share the layer
+          // (a single Canvas2D ctx.stroke() / ctx.fill() call already composites its own path without self-overdraw).
+          // Clip clearRect + drawImage to the tight dirty pixel rect [dMinX..dMaxX, dMinY..dMaxY].
+          const needsComposite = groupAlpha < 0.999 && visCount > 1;
+          if (needsComposite) {
+            const dw = dMaxX - dMinX;
+            const dh = dMaxY - dMinY;
+            lctx.setTransform(1, 0, 0, 1, 0, 0);
+            lctx.clearRect(dMinX, dMinY, dw, dh);
+            lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            lctx.lineCap = "round";
+            lctx.lineJoin = "round";
+            for (let k = oi; k < oj; k++) {
+              const ch = frame.chunks[drawOrder[k]];
+              this.drawChunk(lctx, ch, 1.0, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH, w, h);
+            }
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.globalAlpha = groupAlpha;
+            ctx.drawImage(this.layerCanvas, dMinX, dMinY, dw, dh, dMinX, dMinY, dw, dh);
+            ctx.restore();
+          } else {
+            for (let k = oi; k < oj; k++) {
+              const ch = frame.chunks[drawOrder[k]];
+              this.drawChunk(ctx, ch, groupAlpha, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH, w, h);
+            }
+          }
+        }
+      }
+      oi = oj;
     }
 
     // Cross-probe highlight pass (matches GPUI plotview.rs PROBE_DIM + lit_paths):
@@ -275,28 +427,38 @@ export class Plot2DViewer {
     cy: number,
     scale: number,
     halfW: number,
-    halfH: number
+    halfH: number,
+    w: number,
+    h: number
   ): void {
+    // O(1) chunk-level AABB rejection with stroke/pad margin
+    const pad = Math.max(ch.r, 1.0 / scale);
+    const cb = getChunkBbox(ch);
+    if (cb[2] < vx0 - pad || cb[0] > vx1 + pad || cb[3] < vy0 - pad || cb[1] > vy1 + pad) return;
+
     const pts = ch.pts;
     const baseColor = rgbCss(ch.color, alpha);
+    const ex0 = vx0 - pad, ey0 = vy0 - pad, ex1 = vx1 + pad, ey1 = vy1 + pad;
 
     if (ch.mode === 0) {
-      // Fill polygons
+      // Fill polygons with screen-space sub-pixel vertex decimation
       ctx.fillStyle = baseColor;
       ctx.beginPath();
       let count = 0;
       for (let pi = 0; pi < ch.pieces.length; pi++) {
         const p = ch.pieces[pi];
-        if (p.x1 < vx0 || p.x0 > vx1 || p.y1 < vy0 || p.y0 > vy1) continue;
+        if (p.x1 < ex0 || p.x0 > ex1 || p.y1 < ey0 || p.y0 > ey1) continue;
         if (p.n < 3) continue;
-        const x0 = (pts[p.at] - cx) * scale + halfW;
-        const y0 = (pts[p.at + 1] - cy) * scale + halfH;
-        ctx.moveTo(x0, y0);
+        let lx = (pts[p.at] - cx) * scale + halfW;
+        let ly = (pts[p.at + 1] - cy) * scale + halfH;
+        ctx.moveTo(lx, ly);
         for (let k = 1; k < p.n; k++) {
-          ctx.lineTo(
-            (pts[p.at + k * 2] - cx) * scale + halfW,
-            (pts[p.at + k * 2 + 1] - cy) * scale + halfH
-          );
+          const sx = (pts[p.at + k * 2] - cx) * scale + halfW;
+          const sy = (pts[p.at + k * 2 + 1] - cy) * scale + halfH;
+          if (Math.abs(sx - lx) < FINE_PX && Math.abs(sy - ly) < FINE_PX) continue;
+          ctx.lineTo(sx, sy);
+          lx = sx;
+          ly = sy;
         }
         ctx.closePath();
         count++;
@@ -310,7 +472,7 @@ export class Plot2DViewer {
       let count = 0;
       for (let pi = 0; pi < ch.pieces.length; pi++) {
         const p = ch.pieces[pi];
-        if (p.x1 < vx0 || p.x0 > vx1 || p.y1 < vy0 || p.y0 > vy1) continue;
+        if (p.x1 < ex0 || p.x0 > ex1 || p.y1 < ey0 || p.y0 > ey1) continue;
         const sx = (pts[p.at] - cx) * scale + halfW;
         const sy = (pts[p.at + 1] - cy) * scale + halfH;
         ctx.moveTo(sx + rad, sy);
@@ -319,29 +481,46 @@ export class Plot2DViewer {
       }
       if (count > 0) ctx.fill();
     } else {
-      // Strokes (min 1.0 px width matching GPUI plotview.rs)
+      // Strokes (min 1.0 px width matching GPUI plotview.rs) with Liang-Barsky deep-zoom clipping
+      const lw = Math.max(1.0, ch.r * 2 * scale);
+      const clipMargin = lw + 16;
+      const cx0 = -clipMargin, cy0 = -clipMargin, cx1 = w + clipMargin, cy1 = h + clipMargin;
       ctx.strokeStyle = baseColor;
-      ctx.lineWidth = Math.max(1.0, ch.r * 2 * scale);
+      ctx.lineWidth = lw;
       ctx.beginPath();
       let count = 0;
       for (let pi = 0; pi < ch.pieces.length; pi++) {
         const p = ch.pieces[pi];
-        if (p.x1 < vx0 || p.x0 > vx1 || p.y1 < vy0 || p.y0 > vy1) continue;
+        if (p.x1 < ex0 || p.x0 > ex1 || p.y1 < ey0 || p.y0 > ey1) continue;
         const x0 = (pts[p.at] - cx) * scale + halfW;
         const y0 = (pts[p.at + 1] - cy) * scale + halfH;
         if (p.n === 1) {
           ctx.moveTo(x0, y0);
           ctx.lineTo(x0 + 0.01, y0);
+          count++;
         } else {
-          ctx.moveTo(x0, y0);
+          let prevX = x0, prevY = y0;
+          let penX = NaN, penY = NaN;
           for (let k = 1; k < p.n; k++) {
-            ctx.lineTo(
-              (pts[p.at + k * 2] - cx) * scale + halfW,
-              (pts[p.at + k * 2 + 1] - cy) * scale + halfH
-            );
+            const nx = (pts[p.at + k * 2] - cx) * scale + halfW;
+            const ny = (pts[p.at + k * 2 + 1] - cy) * scale + halfH;
+            if (k + 1 < p.n && Math.abs(nx - prevX) < FINE_PX && Math.abs(ny - prevY) < FINE_PX) continue;
+            const seg = clipSegment2D(prevX, prevY, nx, ny, cx0, cy0, cx1, cy1);
+            prevX = nx;
+            prevY = ny;
+            if (!seg) {
+              penX = NaN;
+              continue;
+            }
+            if (penX !== seg[0] || penY !== seg[1]) {
+              ctx.moveTo(seg[0], seg[1]);
+            }
+            ctx.lineTo(seg[2], seg[3]);
+            penX = seg[2];
+            penY = seg[3];
+            count++;
           }
         }
-        count++;
       }
       if (count > 0) ctx.stroke();
     }
@@ -410,21 +589,54 @@ export class Plot2DViewer {
     const rect = this.canvas.getBoundingClientRect();
     const wx = (sx - rect.width * 0.5) / this.scale + this.cx;
     const wy = (sy - rect.height * 0.5) / this.scale + this.cy;
-    const tol = 6 / this.scale;
+    const tol = 14 / this.scale;
 
     let best: PickHit | null = null;
+    let bestOn = false;
     let bestArea = Infinity;
+    let bestLayer = -1;
     const { off } = this.masks;
 
-    for (let ci = frame.chunks.length - 1; ci >= 0; ci--) {
+    for (let ci = 0; ci < frame.chunks.length; ci++) {
       const ch = frame.chunks[ci];
       if (ch.layer < 32 && ((off >>> ch.layer) & 1) === 1) continue;
+      const cb = getChunkBbox(ch);
+      if (wx < cb[0] - tol || wx > cb[2] + tol || wy < cb[1] - tol || wy > cb[3] + tol) continue;
+      const pts = ch.pts;
       for (let pi = 0; pi < ch.pieces.length; pi++) {
         const p = ch.pieces[pi];
         if (wx < p.x0 - tol || wx > p.x1 + tol || wy < p.y0 - tol || wy > p.y1 + tol) continue;
-        const area = (p.x1 - p.x0 + 1) * (p.y1 - p.y0 + 1);
-        if (area < bestArea) {
+        let dist = Infinity;
+        if (p.kind === 2) {
+          dist = Math.max(0, Math.hypot(wx - pts[p.at], wy - pts[p.at + 1]) - ch.r);
+        } else if (p.kind === 0 && p.n >= 3) {
+          if (pointInPoly2D(pts, p.at, p.n, wx, wy)) {
+            dist = 0;
+          } else {
+            for (let i = 0; i < p.n; i++) {
+              const j = (i + 1) % p.n;
+              const d = segDist2D(wx, wy, pts[p.at + i * 2], pts[p.at + i * 2 + 1], pts[p.at + j * 2], pts[p.at + j * 2 + 1]);
+              if (d < dist) dist = d;
+            }
+          }
+        } else {
+          for (let i = 1; i < p.n; i++) {
+            const d = segDist2D(wx, wy, pts[p.at + (i - 1) * 2], pts[p.at + (i - 1) * 2 + 1], pts[p.at + i * 2], pts[p.at + i * 2 + 1]);
+            if (d < dist) dist = d;
+          }
+          dist = Math.max(0, dist - ch.r);
+        }
+        if (dist > tol) continue;
+        const on = dist <= tol * 0.25;
+        const area = Math.max(p.x1 - p.x0, 1) * Math.max(p.y1 - p.y0, 1);
+        const take =
+          !best ||
+          (on && !bestOn) ||
+          (on === bestOn && (area < bestArea || (area === bestArea && ch.layer >= bestLayer)));
+        if (take) {
+          bestOn = on;
           bestArea = area;
+          bestLayer = ch.layer;
           best = { at: ci, idx: p.info };
         }
       }
@@ -463,7 +675,9 @@ export class Plot2DViewer {
       const midX = (a.x + b.x) * 0.5;
       const midY = (a.y + b.y) * 0.5;
       const factor = dist / this.pinchStart.dist;
-      const nextScale = Math.max(1e-7, Math.min(2, this.pinchStart.scale * factor));
+      const minScale = Math.max(1e-7, this.fitScale / 60);
+      const maxScale = Math.max(4, this.fitScale * 200);
+      const nextScale = Math.max(minScale, Math.min(maxScale, this.pinchStart.scale * factor));
       const rect = this.canvas.getBoundingClientRect();
       const ox = this.pinchStart.midX - rect.left - rect.width * 0.5;
       const oy = this.pinchStart.midY - rect.top - rect.height * 0.5;
@@ -510,8 +724,11 @@ export class Plot2DViewer {
     const rect = this.canvas.getBoundingClientRect();
     const sx = ev.clientX - rect.left - rect.width * 0.5;
     const sy = ev.clientY - rect.top - rect.height * 0.5;
-    const factor = ev.deltaY < 0 ? 1.16 : 1 / 1.16;
-    const nextScale = Math.max(1e-7, Math.min(2, this.scale * factor));
+    const rawDelta = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaMode === 2 ? ev.deltaY * 400 : ev.deltaY;
+    const factor = Math.max(0.5, Math.min(2.0, Math.exp(-rawDelta * 0.0018)));
+    const minScale = Math.max(1e-7, this.fitScale / 60);
+    const maxScale = Math.max(4, this.fitScale * 200);
+    const nextScale = Math.max(minScale, Math.min(maxScale, this.scale * factor));
     this.cx += sx / this.scale - sx / nextScale;
     this.cy += sy / this.scale - sy / nextScale;
     this.scale = nextScale;
