@@ -47,4 +47,34 @@ mod tests {
         apply(&serde_json::json!({"2d": "", "3d": "", "invert": ""}));
         assert_eq!(plot().base, crate::mouse::Preset::Kicad); assert!(!invert());
     }
+    /// Regression guard for #1887: macOS GPUIView must register right and middle (other) mouse drag selectors so
+    /// right/middle button drags in viewers reach `handle_view_event` and convert to `MouseMoveEvent`.
+    #[test] fn macos_gpui_view_registers_right_and_other_mouse_drags() {
+        let mac = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/gpui/src/platform/mac");
+        let window_src = std::fs::read_to_string(mac.join("window.rs")).unwrap();
+        let view_decl = window_src
+            .split("ClassDecl::new(\"GPUIView\"")
+            .nth(1)
+            .and_then(|s| s.split("decl.register()").next())
+            .expect("GPUIView ClassDecl block in mac/window.rs");
+        for sel in ["sel!(mouseDragged:)", "sel!(rightMouseDragged:)", "sel!(otherMouseDragged:)"] {
+            let after_sel = view_decl
+                .split(sel)
+                .nth(1)
+                .unwrap_or_else(|| panic!("GPUIView missing {sel} registration"));
+            let call_tail = after_sel.split(");").next().unwrap_or("");
+            assert!(
+                call_tail.contains("handle_view_event"),
+                "GPUIView {sel} must dispatch to handle_view_event"
+            );
+        }
+        let events_src = std::fs::read_to_string(mac.join("events.rs")).unwrap();
+        for ev in [
+            "NSEventType::NSLeftMouseDragged",
+            "NSEventType::NSRightMouseDragged",
+            "NSEventType::NSOtherMouseDragged",
+        ] {
+            assert!(events_src.contains(ev), "mac/events.rs missing {ev} conversion");
+        }
+    }
 }
