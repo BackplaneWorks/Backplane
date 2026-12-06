@@ -199,10 +199,173 @@ class Floats {
     fun array(): FloatArray = a.copyOf(size)
 }
 
+/** A distinct connected body within a 3D PlotMesh (grouped by quantized vertex connectivity,
+ *  so spatially separate same-color bodies remain independently toggleable). */
+data class MeshBody(
+    val id: Int,
+    val color: Int,
+    val triCount: Int,
+    val vertStart: Int,
+    val vertCount: Int,
+    val edgeStart: Int,
+    val edgeCount: Int,
+)
+
 // A 3D model (Solid): triangles in board axes, micrometres, with a colour
 // each; normals are the triangles' own.
-class PlotMesh(val verts: FloatArray, val colors: IntArray, val box: FloatArray) {
+class PlotMesh(
+    val verts: FloatArray,
+    val colors: IntArray,
+    val box: FloatArray,
+    val bodies: List<MeshBody> = emptyList(),
+    val packed: FloatArray = FloatArray(0),
+    val edges: FloatArray = FloatArray(0),
+) {
     companion object {
+        private const val MAX_BODIES = 32
+        private const val MAX_EDGE_SEGMENTS = 200_000
+        private const val CREASE_COS = 0.866f // ~30 deg crease threshold for sharp CAD feature edges
+
+        private fun quantizeVertex(x: Float, y: Float, z: Float): Long {
+            val ix = (kotlin.math.round(x / 10f).toLong() + (1L shl 20)) and 0x1FFFFFL
+            val iy = (kotlin.math.round(y / 10f).toLong() + (1L shl 20)) and 0x1FFFFFL
+            val iz = (kotlin.math.round(z / 10f).toLong() + (1L shl 20)) and 0x1FFFFFL
+            return (ix shl 42) or (iy shl 21) or iz
+        }
+
+        private data class EdgeKey(val a: Long, val b: Long)
+        private class EdgeRec(val nx: Float, val ny: Float, val nz: Float, val ax: Float, val ay: Float, val az: Float, val bx: Float, val by: Float, val bz: Float, var count: Int = 1, var sharp: Boolean = false)
+
+        /** Split triangles into spatially connected bodies (Union-Find on quantized vertices)
+         *  and extract sharp feature edges per body. Runs on the decode worker thread. */
+        fun analyzeBodiesAndEdges(
+            verts: FloatArray,
+            colors: IntArray,
+            cancelled: () -> Boolean = { false },
+        ): Triple<List<MeshBody>, FloatArray, FloatArray> {
+            val triCount = colors.size / 3
+            if (triCount <= 0) return Triple(emptyList(), FloatArray(0), FloatArray(0))
+
+            // 1. Connected-component Union-Find over quantized vertices
+            val parent = IntArray(triCount) { it }
+            val rank = ByteArray(triCount)
+            fun find(x: Int): Int {
+                var r = x
+                while (parent[r] != r) r = parent[r]
+                var c = x
+                while (parent[c] != r) { val n = parent[c]; parent[c] = r; c = n }
+                return r
+            }
+            fun union(a: Int, b: Int) {
+                var ra = find(a); var rb = find(b)
+                if (ra == rb) return
+                if (rank[ra] < rank[rb]) { val tmp = ra; ra = rb; rb = tmp }
+                parent[rb] = ra
+                if (rank[ra] == rank[rb]) rank[ra] = (rank[ra] + 1).toByte()
+            }
+
+            val firstTriAtVert = HashMap<Long, Int>(minOf(triCount * 2, 131_072))
+            val qKeys = LongArray(triCount * 3)
+            for (t in 0 until triCount) {
+                if (t % 512 == 0 && cancelled()) throw java.util.concurrent.CancellationException()
+                val base = t * 18
+                for (c in 0 until 3) {
+                    val q = quantizeVertex(verts[base + c * 6], verts[base + c * 6 + 1], verts[base + c * 6 + 2])
+                    qKeys[t * 3 + c] = q
+                    val prev = firstTriAtVert.putIfAbsent(q, t)
+                    if (prev != null) union(t, prev)
+                }
+            }
+
+            // 2. Group triangles by component root, sorted deterministically (largest first, tie-break by first index)
+            val groupsMap = LinkedHashMap<Int, ArrayList<Int>>()
+            for (t in 0 until triCount) {
+                val r = find(t)
+                groupsMap.getOrPut(r) { ArrayList() }.add(t)
+            }
+            val rawComponents = groupsMap.values.sortedWith(compareByDescending<ArrayList<Int>> { it.size }.thenBy { it[0] })
+            val components: List<List<Int>> = if (rawComponents.size <= MAX_BODIES) {
+                rawComponents
+            } else {
+                val merged = ArrayList<List<Int>>(MAX_BODIES)
+                for (i in 0 until MAX_BODIES - 1) merged.add(rawComponents[i])
+                val tail = ArrayList<Int>()
+                for (i in MAX_BODIES - 1 until rawComponents.size) tail.addAll(rawComponents[i])
+                merged.add(tail)
+                merged
+            }
+
+            // 3. Pack vertices contiguously by body and extract sharp CAD feature edges per body
+            val packed = FloatArray(colors.size * 9)
+            val edgeFloats = Floats()
+            val bodies = ArrayList<MeshBody>(components.size)
+            var vertCursor = 0
+            var totalEdgeSegs = 0
+
+            for ((bodyIdx, tris) in components.withIndex()) {
+                if (cancelled()) throw java.util.concurrent.CancellationException()
+                val vStart = vertCursor
+                val eStart = edgeFloats.size / 3
+                val colorCounts = HashMap<Int, Int>()
+                val edgeMap = if (totalEdgeSegs < MAX_EDGE_SEGMENTS) HashMap<EdgeKey, EdgeRec>(minOf(tris.size * 2, 65_536)) else null
+
+                for (t in tris) {
+                    val col = colors[t * 3] and 0xFFFFFF
+                    colorCounts[col] = (colorCounts[col] ?: 0) + 1
+                    val r = ((col shr 16) and 255) / 255f
+                    val g = ((col shr 8) and 255) / 255f
+                    val b = (col and 255) / 255f
+                    val vBase = t * 18
+                    for (c in 0 until 3) {
+                        val src = vBase + c * 6
+                        val dst = vertCursor * 9
+                        System.arraycopy(verts, src, packed, dst, 6)
+                        packed[dst + 6] = r
+                        packed[dst + 7] = g
+                        packed[dst + 8] = b
+                        vertCursor++
+                    }
+                    if (edgeMap != null) {
+                        val nx = verts[vBase + 3]; val ny = verts[vBase + 4]; val nz = verts[vBase + 5]
+                        val q0 = qKeys[t * 3]; val q1 = qKeys[t * 3 + 1]; val q2 = qKeys[t * 3 + 2]
+                        for (e in 0 until 3) {
+                            val i0 = e; val i1 = (e + 1) % 3
+                            val ka = if (i0 == 0) q0 else if (i0 == 1) q1 else q2
+                            val kb = if (i1 == 0) q0 else if (i1 == 1) q1 else q2
+                            if (ka == kb) continue
+                            val key = if (ka < kb) EdgeKey(ka, kb) else EdgeKey(kb, ka)
+                            val existing = edgeMap[key]
+                            if (existing == null) {
+                                val p0 = vBase + i0 * 6; val p1 = vBase + i1 * 6
+                                edgeMap[key] = EdgeRec(nx, ny, nz, verts[p0], verts[p0 + 1], verts[p0 + 2], verts[p1], verts[p1 + 1], verts[p1 + 2])
+                            } else {
+                                existing.count++
+                                val dot = existing.nx * nx + existing.ny * ny + existing.nz * nz
+                                if (dot < CREASE_COS) existing.sharp = true
+                            }
+                        }
+                    }
+                }
+
+                if (edgeMap != null) {
+                    for (rec in edgeMap.values) {
+                        if (totalEdgeSegs >= MAX_EDGE_SEGMENTS) break
+                        if (rec.count == 1 || rec.sharp) {
+                            edgeFloats.add(rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz)
+                            totalEdgeSegs++
+                        }
+                    }
+                }
+
+                val domColor = colorCounts.maxByOrNull { it.value }?.key ?: 0xCCCCCC
+                val vCount = vertCursor - vStart
+                val eCount = edgeFloats.size / 3 - eStart
+                bodies.add(MeshBody(bodyIdx, domColor, tris.size, vStart, vCount, eStart, eCount))
+            }
+
+            return Triple(bodies, packed, edgeFloats.array())
+        }
+
         fun decode(o: Map<String, Any?>, cancelled: () -> Boolean = { false }): PlotMesh {
             val n = o.int("n")
             val bytes = o["mesh"] as? ByteArray ?: ByteArray(0)
@@ -236,7 +399,8 @@ class PlotMesh(val verts: FloatArray, val colors: IntArray, val box: FloatArray)
                 }
             }
             require(!v.more && v.valid) { "Unexpected model bytes" }
-            return PlotMesh(verts, colors, if (b.size == 6) b.toFloatArray() else FloatArray(0))
+            val (bodies, packed, edges) = analyzeBodiesAndEdges(verts, colors, cancelled)
+            return PlotMesh(verts, colors, if (b.size == 6) b.toFloatArray() else FloatArray(0), bodies, packed, edges)
         }
         /** A part frame's model placed at each instance: `at` is 12 little-endian f32 an instance, a row-major 3x4 affine from the
          *  mesh's integer coordinates to the board model's, applied to the integers before the 10 µm scale (as the board's mesh goes). */
