@@ -55,11 +55,84 @@ pub struct Session {
     pub remote: Option<String>,
     /// Sync state for remote mirrored sessions (`{state: syncing|synced|conflict|offline, ...}`).
     pub sync: Value,
+    /// Live co-edit state for local or remote panes (`{state: editing|waiting_save|conflict, tool, file, reason}`).
+    pub coedit: Value,
     /// A file requested while `state == "starting"` to open as soon as the control channel is ready.
     pub pending_file: String,
     /// Open document tabs tracked for instant A→B→A activation when on-disk `(len, mtime_ns, ctime_ns)` is unchanged.
     /// Map: `path_key(file) -> (FileStamp, document_id)`. Always bypassed on `reload_file` or stamp change.
     pub open_tabs: HashMap<String, ((u64, i64, i64, i64, i64), String)>,
+}
+
+/// Resolution chosen by the user on a SolidCraft co-edit dirty-buffer banner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoeditDecision {
+    /// User clicked "Save & Continue": save the open design and allow the agent edit to proceed.
+    Save,
+    /// User clicked "Keep Editing": leave unsaved edits alone and tell the agent to wait.
+    Keep,
+    /// User clicked "Reload": discard unsaved edits and revert to the saved/remote file.
+    Reload,
+}
+
+/// Per-project coordination gate between an agent's pre-edit dirty check and the user's banner action.
+pub struct CoeditGate {
+    notify: tokio::sync::Notify,
+    decision: Mutex<Option<CoeditDecision>>,
+}
+
+impl Default for CoeditGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CoeditGate {
+    pub fn new() -> Self {
+        Self {
+            notify: tokio::sync::Notify::new(),
+            decision: Mutex::new(None),
+        }
+    }
+    pub fn clear(&self) {
+        *self.decision.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    pub fn resolve(&self, decision: CoeditDecision) {
+        *self.decision.lock().unwrap_or_else(|e| e.into_inner()) = Some(decision);
+        self.notify.notify_waiters();
+    }
+    pub async fn wait(&self, timeout: Duration) -> Option<CoeditDecision> {
+        if let Some(d) = self.decision.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            return Some(d);
+        }
+        if timeout.is_zero() {
+            return None;
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.notify.notified();
+            if let Some(d) = self.decision.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                return Some(d);
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return self.decision.lock().unwrap_or_else(|e| e.into_inner()).take();
+            }
+        }
+    }
+}
+
+fn coedit_gates() -> &'static Mutex<HashMap<String, Arc<CoeditGate>>> {
+    static G: OnceLock<Mutex<HashMap<String, Arc<CoeditGate>>>> = OnceLock::new();
+    G.get_or_init(Default::default)
+}
+
+pub fn coedit_gate(root: &str) -> Arc<CoeditGate> {
+    coedit_gates()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(path_key(root))
+        .or_insert_with(|| Arc::new(CoeditGate::new()))
+        .clone()
 }
 
 fn file_stamp(path: &str) -> Option<(u64, i64, i64, i64, i64)> {
@@ -99,6 +172,9 @@ impl Session {
         }
         if !self.sync.is_null() {
             v["sync"] = self.sync.clone();
+        }
+        if !self.coedit.is_null() {
+            v["coedit"] = self.coedit.clone();
         }
         v
     }
@@ -193,7 +269,7 @@ pub fn exit_step(s: &mut Session, code: Option<i32>, tail: &str) {
         let how = code.map_or("was stopped by a signal".to_string(), |c| format!("exited with code {c}"));
         if l.is_empty() { format!("SolidCraft {how}") } else { format!("SolidCraft {how}: {}", l.chars().take(240).collect::<String>()) }
     };
-    s.pid = 0; s.closing = false; s.silent = 0; s.container = 0; s.toplevel = 0; s.parked_at = 0;
+    s.pid = 0; s.closing = false; s.silent = 0; s.container = 0; s.toplevel = 0; s.parked_at = 0; s.coedit = Value::Null;
 }
 /// How long a parked program is kept (`BACKPLANE_SOLIDCRAFT_IDLE_S`, default ten minutes).
 pub fn parked_limit(env: Option<&str>) -> u64 { env.and_then(|v| v.trim().parse().ok()).unwrap_or(600) }
@@ -497,14 +573,49 @@ async fn find_live_tab(root: &str, file: &str) -> Result<Option<LiveTab>, String
     Ok(Some(LiveTab { doc_id, active, dirty }))
 }
 
+/// Extract a `view.apply`-compatible camera object from a `ui.camera` control reply.
+/// Strips `up` because `view.apply` refuses it (the up axis comes from design settings).
+pub fn sanitize_camera_for_apply(val: &Value) -> Option<Value> {
+    let cam = val
+        .get("camera")
+        .or_else(|| val.get("target").is_some().then_some(val))?;
+    let mut obj = cam.as_object()?.clone();
+    if obj.get("target").and_then(Value::as_array).is_none_or(|a| a.len() != 3)
+        || !obj.get("yaw").is_some_and(Value::is_number)
+        || !obj.get("pitch").is_some_and(Value::is_number)
+        || !obj.get("distance").and_then(Value::as_f64).is_some_and(|d| d > 0.0 && d.is_finite())
+    {
+        return None;
+    }
+    obj.remove("up");
+    Some(Value::Object(obj))
+}
+
+async fn capture_camera(root: &str) -> Option<Value> {
+    let c = control(root)?;
+    let reply = call(c.port, &c.token, "ui.camera", json!({}), Duration::from_secs(2)).await.ok()?;
+    sanitize_camera_for_apply(&reply)
+}
+
+async fn restore_camera(root: &str, camera: Value) {
+    let _ = command(root, "view.apply", json!({"camera": camera}), Duration::from_secs(5)).await;
+}
+
 /// Ask the live window to show `file` (a tab of its own, made active). The session's `file` follows on success.
 /// - When `force_reload` is false and `file` is already open in a tab with an identical on-disk `(len, mtime, ctime)`,
 ///   activates that tab directly (`document.activate`) without re-parsing/re-tessellating from disk.
 /// - When `force_reload` is true or the file's on-disk stamp changed while already open in a tab, verifies the
 ///   actual live tab via `document.list` (failing closed on lookup/malformed errors), refuses to overwrite unsaved
-///   edits (`dirty == true`), requires a non-empty `document_id` to activate an inactive tab, and reloads via
-///   `file.revert_saved` (propagating any revert error rather than silently falling through to stale `doc.open`).
-async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool) -> Result<(), String> {
+///   edits (`dirty == true` unless `discard_dirty` is explicitly true for a user-initiated Reload), requires a non-empty
+///   `document_id` to activate an inactive tab, preserves the viewport camera across `file.revert_saved`, and propagates
+///   any revert error rather than silently falling through to stale `doc.open`.
+async fn open_in_mode(
+    hub: &Arc<Hub>,
+    root: &str,
+    file: &str,
+    force_reload: bool,
+    discard_dirty: bool,
+) -> Result<(), String> {
     let stamp = file_stamp(file);
     let key = path_key(file);
     let tracked = with(root, |s| {
@@ -524,11 +635,11 @@ async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool
             }
         }
     }
-    let already_open = tracked.0 || tracked.1.is_some();
+    let already_open = force_reload || tracked.0 || tracked.1.is_some();
     if already_open {
         match find_live_tab(root, file).await? {
             Some(tab) => {
-                if tab.dirty {
+                if tab.dirty && !discard_dirty {
                     return Err(format!("unsaved local edits in {file} prevent automatic reload"));
                 }
                 if !tab.active {
@@ -537,10 +648,14 @@ async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool
                     }
                     command(root, "document.activate", json!({"document_id": tab.doc_id}), Duration::from_secs(5)).await?;
                 }
+                let saved_cam = capture_camera(root).await;
                 let rev_res = command(root, "file.revert_saved", json!({}), Duration::from_secs(120))
                     .await
                     .map_err(|why| format!("SolidCraft could not reload {file}: {why}"))?;
                 let doc_id = ensure_active_doc(root, &rev_res, file).await;
+                if let Some(cam) = saved_cam {
+                    restore_camera(root, cam).await;
+                }
                 let new_stamp = file_stamp(file).or(stamp);
                 with(root, |s| {
                     s.file = file.to_string();
@@ -577,7 +692,7 @@ async fn open_in_mode(hub: &Arc<Hub>, root: &str, file: &str, force_reload: bool
     Ok(())
 }
 async fn open_in(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
-    open_in_mode(hub, root, file, false).await
+    open_in_mode(hub, root, file, false, false).await
 }
 /// A new design in the live window, in a tab of its own, saved at `file` at once so it has a path from its first second (the
 /// Files tab shows it, the agent's checkpoints and autosave have somewhere to write). The session's `file` follows.
@@ -612,43 +727,64 @@ pub fn set_live_for_test(root: &str, live: bool) {
 pub fn open_file_of(root: &str) -> String {
     snapshot(root).file
 }
-/// Query the live embedded SolidCraft window for documents with unsaved in-memory edits.
-/// Returns an empty list if SolidCraft is not ready or does not support `document.list`.
-pub async fn unsaved_docs(root: &str) -> Vec<String> {
-    let s = snapshot(root);
-    if !s.is_live() || s.state != "ready" {
-        return Vec::new();
-    }
-    let Ok(val) = command(root, "document.list", json!({}), Duration::from_secs(3)).await else {
-        return Vec::new();
-    };
+/// Parse a `document.list` reply into dirty document paths. Fails closed (`Err`) on malformed replies.
+pub fn parse_unsaved_docs(val: &Value, fallback_file: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let items = val.as_array()
         .or_else(|| val.get("documents").and_then(Value::as_array))
         .or_else(|| val.get("docs").and_then(Value::as_array));
     if let Some(arr) = items {
         for item in arr {
-            let dirty = item.get("dirty").and_then(Value::as_bool).unwrap_or(false)
-                || item.get("modified").and_then(Value::as_bool).unwrap_or(false);
+            let dirty = item.get("dirty").and_then(Value::as_bool)
+                .or_else(|| item.get("modified").and_then(Value::as_bool))
+                .ok_or_else(|| "SolidCraft document.list entry lacked a dirty flag".to_string())?;
             if !dirty { continue }
             let path = item.get("path").and_then(Value::as_str).unwrap_or("");
             if !path.is_empty() {
                 out.push(path.to_string());
-            } else if item.get("active").and_then(Value::as_bool).unwrap_or(false) && !s.file.is_empty() {
-                out.push(s.file.clone());
+            } else if item.get("active").and_then(Value::as_bool).unwrap_or(false) && !fallback_file.is_empty() {
+                out.push(fallback_file.to_string());
             }
         }
-    } else if val.get("dirty").and_then(Value::as_bool).unwrap_or(false)
-        || val.get("modified").and_then(Value::as_bool).unwrap_or(false)
-    {
-        let path = val.get("path").and_then(Value::as_str).unwrap_or("");
-        if !path.is_empty() {
-            out.push(path.to_string());
-        } else if !s.file.is_empty() {
-            out.push(s.file.clone());
-        }
+        return Ok(out);
     }
-    out
+    if let Some(dirty) = val.get("dirty").and_then(Value::as_bool)
+        .or_else(|| val.get("modified").and_then(Value::as_bool))
+    {
+        if dirty {
+            let path = val.get("path").and_then(Value::as_str).unwrap_or("");
+            if !path.is_empty() {
+                out.push(path.to_string());
+            } else if !fallback_file.is_empty() {
+                out.push(fallback_file.to_string());
+            }
+        }
+        return Ok(out);
+    }
+    Err("SolidCraft document.list reply did not contain documents or a dirty flag".to_string())
+}
+
+/// Fail-closed query of the live embedded SolidCraft window for documents with unsaved in-memory edits.
+/// - Returns `Ok(vec![])` only when no SolidCraft window is live or `document.list` confirms zero dirty documents.
+/// - Returns `Err(reason)` if a live window is busy/unresponsive or returns a malformed `document.list` reply
+///   (callers MUST fail closed and refuse to overwrite files on disk).
+pub async fn unsaved_docs_checked(root: &str) -> Result<Vec<String>, String> {
+    let s = snapshot(root);
+    if !s.is_live() || s.port == 0 {
+        return Ok(Vec::new());
+    }
+    if s.state != "ready" {
+        return Err(format!("SolidCraft window is {} (cannot verify unsaved edits)", s.state));
+    }
+    let val = command(root, "document.list", json!({}), Duration::from_secs(3))
+        .await
+        .map_err(|why| format!("could not verify unsaved edits in SolidCraft: {why}"))?;
+    parse_unsaved_docs(&val, &s.file)
+}
+
+/// Convenience wrapper for callers that only need a list (prefer `unsaved_docs_checked` for write guards).
+pub async fn unsaved_docs(root: &str) -> Vec<String> {
+    unsaved_docs_checked(root).await.unwrap_or_default()
 }
 /// Update the sync status on a remote session and publish it to clients.
 pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, sync: Value) {
@@ -659,13 +795,30 @@ pub async fn set_sync_state(hub: &Arc<Hub>, root: &str, sync: Value) {
         publish(hub, root).await;
     }
 }
-/// Reload `file` in the live SolidCraft window of `root` after a remote update was pulled.
+/// Update the live co-edit status on a session (local or remote) and publish it to clients.
+pub async fn set_coedit_state(hub: &Arc<Hub>, root: &str, coedit: Value) {
+    let changed = with(root, |s| {
+        if s.coedit == coedit { false } else { s.coedit = coedit; true }
+    });
+    if changed {
+        publish(hub, root).await;
+    }
+}
+/// Reload `file` in the live SolidCraft window of `root` after an external/remote update (refuses if dirty).
 pub async fn reload_file(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
     let s = snapshot(root);
     if !s.is_live() || s.state != "ready" {
         return Ok(());
     }
-    open_in_mode(hub, root, file, true).await
+    open_in_mode(hub, root, file, true, false).await
+}
+/// Reload `file` in the live SolidCraft window of `root`, discarding unsaved edits (explicit user "Reload" only).
+pub async fn reload_file_discard(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
+    let s = snapshot(root);
+    if !s.is_live() || s.state != "ready" {
+        return Ok(());
+    }
+    open_in_mode(hub, root, file, true, true).await
 }
 
 /// Close the program of `root`: a design is saved first (its edits are the person's and the agent's work), then it is asked to end,
@@ -698,7 +851,7 @@ pub fn shutdown_all() {
 
 // Hub wiring & RPC handler --------------------------------------------------------------------------------------------------
 
-const METHODS: &[&str] = &["editor.solidcraft.attach", "editor.solidcraft.open", "editor.solidcraft.detach", "editor.solidcraft.bring_back", "editor.solidcraft.close", "editor.solidcraft.install", "editor.solidcraft.runtime"];
+const METHODS: &[&str] = &["editor.solidcraft.attach", "editor.solidcraft.open", "editor.solidcraft.detach", "editor.solidcraft.bring_back", "editor.solidcraft.close", "editor.solidcraft.coedit_resolve", "editor.solidcraft.install", "editor.solidcraft.runtime"];
 pub struct EmbedRpc;
 
 fn ok_reply(id: &Value, payload: Value) -> Vec<Value> {
@@ -890,6 +1043,60 @@ impl RpcHandler for EmbedRpc {
                 "editor.solidcraft.close" => {
                     close(hub, &root, p["save"].as_bool().unwrap_or(true)).await;
                     ok_reply(id, publish(hub, &root).await)
+                }
+                "editor.solidcraft.coedit_resolve" => {
+                    let action = p["action"].as_str().unwrap_or("");
+                    match action {
+                        "save" => {
+                            let s = snapshot(&root);
+                            if !s.is_live() || s.state != "ready" {
+                                return err_reply(id, "SolidCraft is not open for this project");
+                            }
+                            if let Err(why) = command(&root, "file.save", json!({}), Duration::from_secs(20)).await {
+                                return err_reply(id, &format!("Could not save SolidCraft design: {why}"));
+                            }
+                            set_coedit_state(hub, &root, Value::Null).await;
+                            coedit_gate(&root).resolve(CoeditDecision::Save);
+                            ok_reply(id, publish(hub, &root).await)
+                        }
+                        "keep" => {
+                            set_coedit_state(hub, &root, Value::Null).await;
+                            coedit_gate(&root).resolve(CoeditDecision::Keep);
+                            ok_reply(id, publish(hub, &root).await)
+                        }
+                        "reload" => {
+                            let s = snapshot(&root);
+                            if !s.is_live() || s.state != "ready" {
+                                return err_reply(id, "SolidCraft is not open for this project");
+                            }
+                            if let Some((ref link, ref proj_id)) = remote {
+                                if let Err(why) = super::remote::sync_pull(hub, link, proj_id, super::remote::PullMode::Discard).await {
+                                    return err_reply(id, &format!("Could not pull remote design: {why}"));
+                                }
+                                set_sync_state(hub, &root, json!({"state": "synced"})).await;
+                            }
+                            let target_file = if !file.is_empty() { file } else { s.file.clone() };
+                            let rev = if !target_file.is_empty() {
+                                reload_file_discard(hub, &root, &target_file).await
+                            } else {
+                                let cam = capture_camera(&root).await;
+                                let r = command(&root, "file.revert_saved", json!({}), Duration::from_secs(60)).await.map(|_| ());
+                                if r.is_ok() {
+                                    if let Some(c) = cam {
+                                        restore_camera(&root, c).await;
+                                    }
+                                }
+                                r
+                            };
+                            if let Err(why) = rev {
+                                return err_reply(id, &format!("Could not reload SolidCraft design: {why}"));
+                            }
+                            set_coedit_state(hub, &root, Value::Null).await;
+                            coedit_gate(&root).resolve(CoeditDecision::Reload);
+                            ok_reply(id, publish(hub, &root).await)
+                        }
+                        _ => err_reply(id, "action must be save, keep, or reload"),
+                    }
                 }
                 _ => err_reply(id, "unknown method"),
             }
@@ -1237,6 +1444,27 @@ mod tests {
         assert!(command(root, "doc.open", json!({}), Duration::from_secs(1)).await.unwrap_err().contains("not open"));
     }
 
+    #[test]
+    fn unsaved_docs_parser_fails_closed_and_camera_sanitizer_strips_up() {
+        assert_eq!(
+            parse_unsaved_docs(&json!({"documents": [{"path": "/p/a.sc", "dirty": false, "active": true}]}), "").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            parse_unsaved_docs(&json!({"documents": [{"path": "/p/a.sc", "dirty": true, "active": true}]}), "").unwrap(),
+            vec!["/p/a.sc".to_string()]
+        );
+        assert!(parse_unsaved_docs(&json!({"documents": [{"path": "/p/a.sc"}]}), "").is_err(), "missing dirty flag must fail closed");
+        assert!(parse_unsaved_docs(&json!({"unexpected": true}), "").is_err(), "malformed payload must fail closed");
+
+        let cam = sanitize_camera_for_apply(&json!({
+            "camera": {"target": [1.0, 2.0, 3.0], "yaw": 0.5, "pitch": 0.4, "distance": 120.0, "up": "z", "fov": 0.0}
+        })).unwrap();
+        assert!(cam.get("up").is_none(), "view.apply refuses up: {cam}");
+        assert_eq!(cam["distance"], 120.0);
+        assert!(sanitize_camera_for_apply(&json!({"camera": {"target": [0, 0, 0], "yaw": 0, "pitch": 0, "distance": 0.0}})).is_none());
+    }
+
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn remote_attach_syncs_mirror_spawns_solidcraft_and_closes_cleanly() {
@@ -1343,6 +1571,13 @@ mod tests {
                     let mut line = String::new();
                     if r.read_line(&mut line).await.unwrap_or(0) == 0 { return }
                     let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                    let method = v["method"].as_str().unwrap_or("");
+                    if method == "ui.camera" {
+                        log_c.lock().unwrap().push("ui.camera".to_string());
+                        let res = json!({"ok": true, "id": v["id"], "result": {"camera": {"target": [1.0, 2.0, 3.0], "yaw": 0.5, "pitch": 0.4, "distance": 120.0, "up": "z"}}});
+                        let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+                        return;
+                    }
                     let cmd = v["params"]["command"].as_str().unwrap_or("").to_string();
                     log_c.lock().unwrap().push(cmd.clone());
                     let (a_active, a_dirty, fail_revert, fail_list, empty_doc_id) = *state_c.lock().unwrap();
@@ -1413,9 +1648,9 @@ mod tests {
             "doc.open",
             "doc.open",
             "document.activate",
-            "document.list", "document.activate", "file.revert_saved",
+            "document.list", "document.activate", "ui.camera", "file.revert_saved", "view.apply",
             "document.list",
-            "document.list", "file.revert_saved",
+            "document.list", "ui.camera", "file.revert_saved",
             "document.list",
             "document.list",
         ]);

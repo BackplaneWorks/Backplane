@@ -364,7 +364,7 @@ async fn serve_push_with_guard(
         decoded.push((rel, base_sha, sha, bytes, staged));
     }
 
-    // Strict lock order: Session::inner -> dirty check -> folder_guard -> baseSha check -> atomic write -> reload.
+    // Strict lock order: Session::inner -> dirty check (agent + embedded SolidCraft pane) -> folder_guard -> baseSha check -> atomic write -> reload.
     let target_paths: Vec<PathBuf> = decoded.iter().map(|(rel, _, _, _, _)| root.join(rel)).collect();
     if copy_label.is_empty() {
         if let Some(ref g) = cad_guard {
@@ -395,6 +395,44 @@ async fn serve_push_with_guard(
                     "reason":reason,"conflict":conflicts
                 });
             }
+        }
+        let root_str = root.to_string_lossy().into_owned();
+        match super::embed::unsaved_docs_checked(&root_str).await {
+            Err(_) => {
+                let conflicts: Vec<ConflictEntry> = decoded
+                    .iter()
+                    .map(|(rel, base_sha, _, _, _)| ConflictEntry {
+                        rel: rel.clone(),
+                        base_sha256: base_sha.clone(),
+                        remote_sha256: sha256_file(&root.join(rel)).unwrap_or_default(),
+                        reason: "embedded editor busy".into(),
+                    })
+                    .collect();
+                return json!({
+                    "t":"reply","ok":false,"error":"conflict",
+                    "reason":"embedded editor busy","conflict":conflicts
+                });
+            }
+            Ok(unsaved) if !unsaved.is_empty() => {
+                let unsaved_norm: HashSet<String> = unsaved.iter().map(|p| canonical::same_file(p)).collect();
+                let conflicts: Vec<ConflictEntry> = decoded
+                    .iter()
+                    .filter(|(rel, _, _, _, _)| unsaved_norm.contains(&canonical::same_file(&root.join(rel).to_string_lossy())))
+                    .map(|(rel, base_sha, _, _, _)| ConflictEntry {
+                        rel: rel.clone(),
+                        base_sha256: base_sha.clone(),
+                        remote_sha256: sha256_file(&root.join(rel)).unwrap_or_default(),
+                        reason: "unsaved local edit".into(),
+                    })
+                    .collect();
+                if !conflicts.is_empty() {
+                    return json!({
+                        "t":"reply","ok":false,"error":"conflict",
+                        "reason":"unsaved local edit","conflict":conflicts
+                    });
+                }
+            }
+            Ok(_) => {}
         }
     }
 
@@ -453,6 +491,16 @@ async fn serve_push_with_guard(
         if copy_label.is_empty() {
             if let Some(g) = cad_guard {
                 g.reload_written(&target_paths).await;
+            }
+            let root_str = root.to_string_lossy().into_owned();
+            if super::embed::is_live(&root_str) {
+                let open_file = super::embed::open_file_of(&root_str);
+                if !open_file.is_empty() {
+                    let open_norm = canonical::same_file(&open_file);
+                    if target_paths.iter().any(|p| canonical::same_file(&p.to_string_lossy()) == open_norm) {
+                        let _ = super::embed::reload_file(hub, &root_str, &open_file).await;
+                    }
+                }
             }
         }
     }
@@ -770,7 +818,7 @@ pub async fn sync_push(
             if !conflicts.is_empty() {
                 let transient = matches!(
                     reply["reason"].as_str(),
-                    Some("unsaved agent edit" | "agent session busy")
+                    Some("unsaved agent edit" | "agent session busy" | "embedded editor busy")
                 );
                 if !transient {
                     meta.conflicts = conflicts.clone();
@@ -909,7 +957,25 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
                     }
                     match watch_res {
                         Ok(next_sig) => {
-                            let unsaved = super::embed::unsaved_docs(&mirror_root).await;
+                            let unsaved = match super::embed::unsaved_docs_checked(&mirror_root).await {
+                                Ok(u) => u,
+                                Err(why) => {
+                                    // Fail closed: never pull over disk if we cannot verify whether SolidCraft has unsaved edits.
+                                    super::embed::set_sync_state(
+                                        &hub,
+                                        &mirror_root,
+                                        json!({"state": "conflict", "reason": why, "conflicts": []}),
+                                    ).await;
+                                    tokio::time::sleep(Duration::from_secs(1)).await;
+                                    watch_fut = Box::pin(next_remote_change(
+                                        hub.clone(),
+                                        link.clone(),
+                                        project_id.clone(),
+                                        remote_sig.clone(),
+                                    ));
+                                    continue;
+                                }
+                            };
                             match sync_pull_with_unsaved(&hub, &link, &project_id, PullMode::Merge, &unsaved).await {
                                 Ok(res) => {
                                     remote_sig = next_sig;
@@ -1020,7 +1086,22 @@ impl RpcHandler for RemoteSolidCraftRpc {
                     } else {
                         PullMode::Merge
                     };
-                    match sync_pull(hub, &link, &project_id, mode).await {
+                    let unsaved = if matches!(mode, PullMode::Merge) {
+                        match super::embed::unsaved_docs_checked(&root).await {
+                            Ok(u) => u,
+                            Err(why) => {
+                                super::embed::set_sync_state(
+                                    hub,
+                                    &root,
+                                    json!({"state": "conflict", "reason": why, "conflicts": []}),
+                                ).await;
+                                return vec![json!({"t":"reply","id":id,"ok":false,"error":why})];
+                            }
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    match sync_pull_with_unsaved(hub, &link, &project_id, mode, &unsaved).await {
                         Ok(r) => {
                             let conflicts = r["conflicts"].as_array().map_or(0, Vec::len);
                             let sync = if conflicts > 0 {
@@ -1039,7 +1120,18 @@ impl RpcHandler for RemoteSolidCraftRpc {
                                     .filter_map(Value::as_str)
                                     .any(|rel| canonical::same_file(&dir.join(rel).to_string_lossy()) == open_norm);
                                 if hit {
-                                    let _ = super::embed::reload_file(hub, &root, &open_file).await;
+                                    let reload_res = if matches!(mode, PullMode::Discard) {
+                                        super::embed::reload_file_discard(hub, &root, &open_file).await
+                                    } else {
+                                        super::embed::reload_file(hub, &root, &open_file).await
+                                    };
+                                    if let Err(why) = reload_res {
+                                        super::embed::set_sync_state(
+                                            hub,
+                                            &root,
+                                            json!({"state": "conflict", "reason": why, "conflicts": [{"rel": open_file}]}),
+                                        ).await;
+                                    }
                                 }
                             }
                             vec![json!({"t":"reply","id":id,"ok":true,"result":r})]

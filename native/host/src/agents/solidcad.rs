@@ -119,7 +119,12 @@ impl Cad {
     }
     fn session(&self, root: &Path) -> Arc<Session> {
         let key = root.to_string_lossy().into_owned();
-        self.sessions.lock().unwrap().entry(key.clone()).or_insert_with(|| { let mut s = Session::new(root.to_path_buf(), self.hub.cfg.home.join("solidcad").join(crate::files::kicad::kserve::digest(&key))); s.env = self.env(); Arc::new(s) }).clone()
+        self.sessions.lock().unwrap().entry(key.clone()).or_insert_with(|| {
+            let mut s = Session::new(root.to_path_buf(), self.hub.cfg.home.join("solidcad").join(crate::files::kicad::kserve::digest(&key)));
+            s.env = self.env();
+            s.hub = Some(self.hub.clone());
+            Arc::new(s)
+        }).clone()
     }
 
     /// Whether this thread's project gets the tools up front (harness::wanted).

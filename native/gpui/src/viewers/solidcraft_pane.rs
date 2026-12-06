@@ -549,6 +549,51 @@ pub fn decide_tick_focus(
     }
 }
 
+/// Pure co-edit status/recovery banner derived from hub `info["coedit"]` (local and remote panes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoeditBanner {
+    /// Agent edit is currently applying in-place; rendered via non-shifting accent border (zero viewport resize).
+    Editing { tool: String },
+    /// Agent edit is paused because the user has unsaved edits in SolidCraft.
+    WaitingSave { file: String, reason: String },
+    /// A conflict or reload error occurred while unsaved edits are open.
+    Conflict { file: String, reason: String },
+}
+
+pub fn coedit_banner(info: &Value) -> Option<CoeditBanner> {
+    let ce = &info["coedit"];
+    let state = ce["state"].as_str()?;
+    let file = ce["file"]
+        .as_str()
+        .and_then(|p| p.rsplit(['/', '\\']).next())
+        .unwrap_or("")
+        .to_string();
+    match state {
+        "editing" => Some(CoeditBanner::Editing {
+            tool: ce["tool"].as_str().unwrap_or("").trim().to_string(),
+        }),
+        "waiting_save" => {
+            let reason = ce["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Unsaved edits in SolidCraft — save to let the agent continue")
+                .to_string();
+            Some(CoeditBanner::WaitingSave { file, reason })
+        }
+        "conflict" => {
+            let reason = ce["reason"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Design changed while unsaved edits are open")
+                .to_string();
+            Some(CoeditBanner::Conflict { file, reason })
+        }
+        _ => None,
+    }
+}
+
 /// Pure remote sync banner summary derived from hub `info["sync"]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncBanner {
@@ -1123,6 +1168,14 @@ impl SolidCraftPane {
         cx.notify();
     }
 
+    pub fn coedit_resolve(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.rpc(
+            "editor.solidcraft.coedit_resolve",
+            self.with_remote(json!({"project": self.root, "action": action})),
+        );
+        cx.notify();
+    }
+
     pub fn reattach(&mut self) {
         let Some(c) = self.container else {
             return;
@@ -1635,6 +1688,8 @@ impl SolidCraftPane {
             "control_port": self.info["control_port"],
             "version": self.info["version"],
             "runtime": self.info["runtime"],
+            "coedit": self.info["coedit"],
+            "sync": self.info["sync"],
             "in_page": self.in_page,
             "popped": self.popped,
             "keys": self.keys,
@@ -1930,8 +1985,157 @@ impl Render for SolidCraftPane {
             ),
         };
 
-        let banner_el: Option<AnyElement> = self.remote.as_ref().and_then(|_| {
-            match sync_banner(&self.info)? {
+        let ce_state = coedit_banner(&self.info);
+        let agent_editing = matches!(ce_state, Some(CoeditBanner::Editing { .. }));
+        let coedit_el: Option<AnyElement> = match ce_state {
+            Some(CoeditBanner::WaitingSave { file, reason }) => {
+                let msg = if file.is_empty() {
+                    reason
+                } else {
+                    format!("Unsaved edits in {file} — save to let the agent continue")
+                };
+                Some(
+                    crate::ui::with_rect(
+                        div().id("solidcraft-coedit-waiting"),
+                        || "solidcraft:coedit_waiting".to_string(),
+                    )
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(c("panel"))
+                    .border_b_1()
+                    .border_color(c("accent"))
+                    .text_size(crate::scale::tpx(12.))
+                    .child(div().flex_1().min_w_0().text_color(c("text")).child(msg))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                crate::ui::with_rect(
+                                    div().id("solidcraft-coedit-save"),
+                                    || "solidcraft:coedit_save".to_string(),
+                                )
+                                .px_2()
+                                .py(px(2.))
+                                .border_1()
+                                .border_color(c("accent"))
+                                .bg(c("accent"))
+                                .text_color(c("bg"))
+                                .cursor_pointer()
+                                .child("Save & Continue")
+                                .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("save", cx))),
+                            )
+                            .child(
+                                crate::ui::with_rect(
+                                    div().id("solidcraft-coedit-keep"),
+                                    || "solidcraft:coedit_keep".to_string(),
+                                )
+                                .px_2()
+                                .py(px(2.))
+                                .border_1()
+                                .border_color(c("line"))
+                                .bg(c("raise"))
+                                .text_color(c("text"))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c("panel")))
+                                .child("Keep Editing")
+                                .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("keep", cx))),
+                            ),
+                    )
+                    .into_any_element(),
+                )
+            }
+            Some(CoeditBanner::Conflict { file, reason }) => {
+                let msg = if file.is_empty() {
+                    reason
+                } else {
+                    format!("{file}: {reason}")
+                };
+                Some(
+                    crate::ui::with_rect(
+                        div().id("solidcraft-coedit-conflict"),
+                        || "solidcraft:coedit_conflict".to_string(),
+                    )
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(c("panel"))
+                    .border_b_1()
+                    .border_color(c("bad"))
+                    .text_size(crate::scale::tpx(12.))
+                    .child(div().flex_1().min_w_0().text_color(c("bad")).child(msg))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                crate::ui::with_rect(
+                                    div().id("solidcraft-coedit-save"),
+                                    || "solidcraft:coedit_save".to_string(),
+                                )
+                                .px_2()
+                                .py(px(2.))
+                                .border_1()
+                                .border_color(c("accent"))
+                                .bg(c("accent"))
+                                .text_color(c("bg"))
+                                .cursor_pointer()
+                                .child("Save & Continue")
+                                .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("save", cx))),
+                            )
+                            .child(
+                                crate::ui::with_rect(
+                                    div().id("solidcraft-coedit-reload"),
+                                    || "solidcraft:coedit_reload".to_string(),
+                                )
+                                .px_2()
+                                .py(px(2.))
+                                .border_1()
+                                .border_color(c("line"))
+                                .bg(c("raise"))
+                                .text_color(c("text"))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c("panel")))
+                                .child("Discard & Reload")
+                                .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("reload", cx))),
+                            )
+                            .child(
+                                crate::ui::with_rect(
+                                    div().id("solidcraft-coedit-keep"),
+                                    || "solidcraft:coedit_keep".to_string(),
+                                )
+                                .px_2()
+                                .py(px(2.))
+                                .border_1()
+                                .border_color(c("line"))
+                                .bg(c("raise"))
+                                .text_color(c("text"))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c("panel")))
+                                .child("Keep Editing")
+                                .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("keep", cx))),
+                            ),
+                    )
+                    .into_any_element(),
+                )
+            }
+            Some(CoeditBanner::Editing { .. }) | None => None,
+        };
+
+        let banner_el: Option<AnyElement> = coedit_el.or_else(|| {
+            self.remote.as_ref().and_then(|_| {
+                match sync_banner(&self.info)? {
                 SyncBanner::Conflict { files } => {
                     let names = if files.is_empty() {
                         t("viewer.history.changed")
@@ -1969,7 +2173,7 @@ impl Render for SolidCraftPane {
                                             .text_color(c("text"))
                                             .cursor_pointer()
                                             .hover(|s| s.bg(c("panel")))
-                                            .child(trs("Reload"))
+                                            .child("Discard & Reload")
                                             .on_click(cx.listener(|this, _, _, cx| this.reload_remote(cx))),
                                     )
                                     .child(
@@ -2022,6 +2226,7 @@ impl Render for SolidCraftPane {
                         .into_any_element(),
                 ),
             }
+            })
         });
 
         let body = crate::ui::with_rect(div().id("solidcraft-pane"), || "solidcraft:pane".to_string())
@@ -2032,7 +2237,7 @@ impl Render for SolidCraftPane {
             .bg(if light { c("view") } else { Rgba::from(rgb(0x282b35)) })
             .track_focus(&focus)
             .border_2()
-            .border_color(if keys {
+            .border_color(if keys || agent_editing {
                 c("accent")
             } else {
                 Rgba { a: 0., ..c("accent") }
@@ -3445,5 +3650,25 @@ mod tests {
             "mech/case.sc",
             "/home/user/.backplane/far-solidcraft/link1/p9/mech/case.sc"
         ));
+    }
+
+    #[test]
+    fn coedit_banner_maps_editing_waiting_save_and_conflict() {
+        assert_eq!(coedit_banner(&json!({"state": "ready"})), None);
+        assert_eq!(
+            coedit_banner(&json!({"coedit": {"state": "editing", "tool": "set_parameter"}})),
+            Some(CoeditBanner::Editing { tool: "set_parameter".into() })
+        );
+        assert_eq!(
+            coedit_banner(&json!({"coedit": {"state": "waiting_save", "file": "/proj/mech/box.sc", "reason": "Unsaved edits"}})),
+            Some(CoeditBanner::WaitingSave { file: "box.sc".into(), reason: "Unsaved edits".into() })
+        );
+        assert_eq!(
+            coedit_banner(&json!({"coedit": {"state": "conflict", "file": "C:\\proj\\mech\\lid.sc"}})),
+            Some(CoeditBanner::Conflict {
+                file: "lid.sc".into(),
+                reason: "Design changed while unsaved edits are open".into()
+            })
+        );
     }
 }
