@@ -58,7 +58,7 @@ pub fn board_model_kept(bytes: &[u8], dir: &Path, want_layers: bool) -> Result<M
 pub fn board_model_kept_in(bytes: &[u8], dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
     // an Altium board's model is the Altium reader's: its version is in the name, so a reader that draws more makes it again
     let reader = if crate::files::altium::is_cfb(bytes) { crate::files::altium::board3d::VERSION } else { "" };
-    let file = dir.join(format!("board-solid-v2-{reader}{}-{}-{:016x}-{}.bin", mesh::MOST_TRIS, mesh::MOST_TRIS_WITH_PARTS, super::super::plot::mesh_id(bytes), bytes.len()));
+    let file = dir.join(format!("board-solid-v3-{reader}{}-{}-{:016x}-{}.bin", mesh::MOST_TRIS, mesh::MOST_TRIS_WITH_PARTS, super::super::plot::mesh_id(bytes), bytes.len()));
     if !want_layers {
         if let Some((so, seat)) = std::fs::read(&file).ok().and_then(|b| read_kept(&b)) {
             let t = Instant::now();

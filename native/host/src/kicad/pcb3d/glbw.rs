@@ -60,7 +60,14 @@ pub fn glb(layers: &[Layer], name: &str) -> Vec<u8> {
         let (r, g, b, a) = ((l.color >> 16 & 255) as f32 / 255.0, (l.color >> 8 & 255) as f32 / 255.0, (l.color & 255) as f32 / 255.0, (255 - (l.color >> 24)) as f32 / 255.0);
         let blend = if a < 1.0 { ",\"alphaMode\":\"BLEND\"" } else { "" };
         if nm > 0 { mats.push(',') }
-        let _ = write!(mats, "{{\"name\":\"{}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},{}],\"metallicFactor\":0,\"roughnessFactor\":0.8}}{},\"doubleSided\":false}}", l.name, r, g, b, a, blend);
+        let (metal, rough) = match l.name {
+            "finish_top" | "finish_bottom" | "hole_walls" => (0.94f32, 0.20f32),
+            "copper_top" | "copper_bottom" => (0.92, 0.24),
+            "mask_top" | "mask_bottom" | "mask_cu_top" | "mask_cu_bottom" => (0.0, 0.24),
+            "silk_top" | "silk_bottom" => (0.0, 0.72),
+            _ => (0.0, 0.76),
+        };
+        let _ = write!(mats, "{{\"name\":\"{}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},{}],\"metallicFactor\":{},\"roughnessFactor\":{}}}{},\"doubleSided\":false}}", l.name, r, g, b, a, metal, rough, blend);
         let mut prims = String::new();
         for (k, p) in split(l).iter().enumerate() {
             pad4(&mut bin);

@@ -103,12 +103,13 @@ vec3 linearToSrgb(vec3 c) {
 vec3 estimate(vec3 c) {
   float hi = max(c.r, max(c.g, c.b));
   float lo = min(c.r, min(c.g, c.b));
-  if (hi < 0.12 && hi - lo < max(0.015, hi * 0.45)) return vec3(0.63, 0.0, 0.12);
-  if (lo > 0.9) return vec3(0.82, 0.0, 0.0);
-  if (c.r > 0.18 && c.g > c.r * 0.55 && c.g < c.r * 1.02 && c.b < c.g * 0.45) return vec3(0.3, 0.86, 0.0);
-  if (hi - lo < hi * 0.16 && lo > 0.18 && hi < 0.9) return vec3(0.28, 0.82, 0.0);
-  if (c.r > c.b * 1.25 && c.g > c.b * 1.12 && c.r > 0.06) return vec3(0.72, 0.0, 0.0);
-  if (hi - lo > max(0.015, hi * 0.28)) return vec3(0.36, 0.0, 0.35);
+  if (hi < 0.12 && hi - lo < max(0.015, hi * 0.45)) return vec3(0.52, 0.0, 0.18);
+  if (lo > 0.85) return vec3(0.72, 0.0, 0.06);
+  if (c.r > 0.18 && c.g > c.r * 0.50 && c.g < c.r * 1.02 && c.b < c.g * 0.50) return vec3(0.16, 0.96, 0.0);
+  if (c.r > 0.22 && c.g > c.r * 0.22 && c.g <= c.r * 0.50 && c.b < c.g * 0.50) return vec3(0.20, 0.94, 0.0);
+  if (hi - lo < hi * 0.16 && lo > 0.18 && hi < 0.9) return vec3(0.22, 0.90, 0.0);
+  if (c.r > c.b * 1.25 && c.g > c.b * 1.12 && c.r > 0.06) return vec3(0.76, 0.0, 0.0);
+  if (hi - lo > max(0.015, hi * 0.28)) return vec3(0.32, 0.0, 0.45);
   return vec3(0.55, 0.0, 0.0);
 }
 
@@ -133,20 +134,23 @@ vec3 lit(vec3 N, vec3 V, vec3 L, vec3 base, vec3 f0, float rough, float metal) {
 
 vec3 studio(vec3 R, float rough, float metal) {
   vec3 q = vec3(dot(R, uRight), dot(R, uUp), -dot(R, uFwd));
-  float power = mix(110.0, 3.0, rough * rough);
-  float key = pow(max(dot(q, normalize(vec3(-0.55, 0.75, 0.65))), 0.0), power);
-  float fill = pow(max(dot(q, normalize(vec3(0.85, 0.25, 0.35))), 0.0), power * 0.65);
-  float sky = 0.12 + 0.2 * smoothstep(-0.4, 0.25, q.y) + 0.7 * smoothstep(0.45, 0.85, q.y);
-  return vec3(sky * mix(0.15, 1.0, metal)) + vec3(1.5, 1.48, 1.42) * key + vec3(0.65, 0.72, 0.85) * fill;
+  float power = mix(180.0, 4.0, rough * rough);
+  float strip = smoothstep(0.08, 0.36 + rough * 0.25, q.y) * smoothstep(0.92, 0.58 - rough * 0.18, q.y) * smoothstep(-0.75, -0.15, q.x) * smoothstep(0.85, 0.25, q.x);
+  float key = pow(max(dot(q, normalize(vec3(-0.42, 0.68, 0.60))), 0.0), power);
+  float fill = pow(max(dot(q, normalize(vec3(0.82, 0.28, 0.50))), 0.0), power * 0.55);
+  float lower = pow(max(dot(q, normalize(vec3(0.0, -0.78, 0.62))), 0.0), mix(18.0, 2.5, rough)) * 0.42;
+  float face = pow(max(q.z, 0.0), mix(12.0, 2.0, rough)) * 0.52;
+  float baffle = 0.08 + 0.14 * smoothstep(-0.55, 0.10, q.y) + 0.52 * strip + 0.45 * smoothstep(0.65, 0.92, q.y);
+  return vec3(baffle * mix(0.22, 1.0, metal)) + vec3(1.75, 1.68, 1.56) * key + vec3(0.72, 0.82, 0.96) * fill + vec3(0.55, 0.58, 0.62) * lower + vec3(0.86, 0.83, 0.78) * face * mix(0.16, 1.0, metal);
 }
 
 void main() {
   vec3 base = vCol.rgb;
   float alpha = vCol.a;
   vec3 m = estimate(base);
-  // Translucent non-silk layer (soldermask): glossy coat matching solid.wgsl / raster.rs
-  if (alpha < 0.996 && m.x < 0.8) {
-    m = vec3(0.24, 0.0, 1.0);
+  // Translucent non-silk/FR4 layer (soldermask): glossy LPI epoxy coat matching solid.wgsl / raster.rs
+  if (alpha < 0.999 && m.x < 0.74) {
+    m = vec3(0.26, 0.0, 1.0);
   }
   float rough = m.x;
   float metal = m.y;
@@ -160,15 +164,17 @@ void main() {
 
   vec3 keyDir = normalize(-uRight * 0.55 + uUp * 0.75 - uFwd * 0.65);
   vec3 fillDir = normalize(uRight * 0.85 + uUp * 0.25 - uFwd * 0.35);
+  vec3 rimDir = normalize(-uRight * 0.35 - uUp * 0.45 + uFwd * 0.82);
 
-  vec3 rgb = base * (1.0 - metal) * (mix(0.34, 0.80, step(0.8, rough)) + 0.10 * max(dot(N, uUp), 0.0));
-  rgb += lit(N, V, keyDir, base, f0, rough, metal) * 1.5;
+  vec3 rgb = base * (1.0 - metal) * (mix(0.30, 0.72, step(0.70, rough)) + 0.12 * max(dot(N, uUp), 0.0) + 0.06 * max(dot(N, -uUp), 0.0));
+  rgb += lit(N, V, keyDir, base, f0, rough, metal) * 1.55;
   rgb += lit(N, V, fillDir, base, f0, rough, metal) * 0.85;
+  rgb += lit(N, V, rimDir, base, f0, rough, metal) * 0.38;
 
   vec3 R = reflect(-V, N);
   rgb += studio(R, rough, metal) * fresnel(f0, nv) * (1.0 - rough * 0.35);
   if (coat > 0.0) {
-    rgb += studio(R, 0.3, 0.0) * fresnel(vec3(0.04), nv) * coat;
+    rgb += studio(R, 0.12, 0.0) * fresnel(vec3(0.048), nv) * coat * 0.95;
   }
   // Soft highlight shoulder
   rgb = rgb / (vec3(1.0) + max(rgb - vec3(0.8), vec3(0.0)) * 0.28);
@@ -706,8 +712,8 @@ export class Solid3DViewer {
       right[2], up[2], -fwd[2], 0,
       -dot3(right, eye), -dot3(up, eye), dot3(fwd, eye), 1,
     ]);
-    const near = Math.max(0.05, this.dist * 0.01);
-    const far = Math.max(this.dist * 10, this.radius * 20);
+    const near = Math.max(0.01, this.dist * 0.01);
+    const far = Math.max(this.dist * 12, this.radius * 24);
     const proj = perspective((35 * Math.PI) / 180, pw / ph, near, far);
     const mvp = mul4(proj, view);
 
@@ -740,12 +746,23 @@ export class Solid3DViewer {
     if (this.boardBatch) this.drawSubBatch(this.boardBatch.opaque);
     for (const b of settledParts) this.drawSubBatch(b.opaque);
 
-    // Pass 2: Translucent geometry (TT > 0, e.g. soldermask & courtyard outlines; depth write OFF, blending ON)
-    gl.depthMask(false);
-    gl.enable(gl.BLEND);
+    // Pass 2: Translucent geometry (TT > 0, e.g. soldermask) — nearest-layer depth prepass + EQUAL alpha blend
+    // matching native/gpui/src/viewers/solid_gpu.rs so top & bottom mask never double-blend through each other.
+    gl.colorMask(false, false, false, false);
+    gl.depthMask(true);
+    gl.depthFunc(gl.LESS);
+    gl.disable(gl.BLEND);
     gl.uniform1f(this.uFade, 1.0);
     if (this.boardBatch) this.drawSubBatch(this.boardBatch.translucent);
     for (const b of settledParts) this.drawSubBatch(b.translucent);
+
+    gl.colorMask(true, true, true, true);
+    gl.depthMask(false);
+    gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.BLEND);
+    if (this.boardBatch) this.drawSubBatch(this.boardBatch.translucent);
+    for (const b of settledParts) this.drawSubBatch(b.translucent);
+    gl.depthFunc(gl.LESS);
 
     // Pass 3: Streaming parts currently fading in over 300 ms
     for (const { batch, fade } of fadingParts) {
@@ -785,7 +802,7 @@ export class Solid3DViewer {
       const [a, b] = Array.from(this.pointers.values());
       const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
       if (this.pinchDist > 0) {
-        this.dist = Math.max(this.radius * 0.05, Math.min(this.radius * 20, this.dist * (this.pinchDist / dist)));
+        this.dist = Math.max(Math.min(this.radius * 0.015, 0.5), Math.min(this.radius * 20, this.dist * (this.pinchDist / dist)));
       }
       this.pinchDist = dist;
       this.cbs.onUserMove?.();
@@ -818,7 +835,7 @@ export class Solid3DViewer {
   private onWheel = (ev: WheelEvent): void => {
     ev.preventDefault();
     const factor = ev.deltaY < 0 ? 1 / 1.16 : 1.16;
-    this.dist = Math.max(this.radius * 0.05, Math.min(this.radius * 20, this.dist * factor));
+    this.dist = Math.max(Math.min(this.radius * 0.015, 0.5), Math.min(this.radius * 20, this.dist * factor));
     this.cbs.onUserMove?.();
     this.scheduleDraw();
   };

@@ -40,12 +40,20 @@ struct Out {
 const PI = 3.14159265;
 fn estimate(c: vec3<f32>) -> vec3<f32> {
   let hi = max(c.r, max(c.g, c.b)); let lo = min(c.r, min(c.g, c.b));
-  if (hi < 0.12 && hi - lo < max(0.015, hi * 0.45)) { return vec3<f32>(0.63, 0.0, 0.12); }
-  if (lo > 0.9) { return vec3<f32>(0.82, 0.0, 0.0); }
-  if (c.r > 0.18 && c.g > c.r * 0.55 && c.g < c.r * 1.02 && c.b < c.g * 0.45) { return vec3<f32>(0.3, 0.86, 0.0); }
-  if (hi - lo < hi * 0.16 && lo > 0.18 && hi < 0.9) { return vec3<f32>(0.28, 0.82, 0.0); }
-  if (c.r > c.b * 1.25 && c.g > c.b * 1.12 && c.r > 0.06) { return vec3<f32>(0.72, 0.0, 0.0); }
-  if (hi - lo > max(0.015, hi * 0.28)) { return vec3<f32>(0.36, 0.0, 0.35); }
+  // Dark IC epoxy / molded black polymer
+  if (hi < 0.12 && hi - lo < max(0.015, hi * 0.45)) { return vec3<f32>(0.52, 0.0, 0.18); }
+  // White / cream silkscreen ink (crisp satin-matte)
+  if (lo > 0.85) { return vec3<f32>(0.72, 0.0, 0.06); }
+  // ENIG gold / brass (warm gleaming metal)
+  if (c.r > 0.18 && c.g > c.r * 0.50 && c.g < c.r * 1.02 && c.b < c.g * 0.50) { return vec3<f32>(0.16, 0.96, 0.0); }
+  // Bare / plated copper (reddish-orange metal)
+  if (c.r > 0.22 && c.g > c.r * 0.22 && c.g <= c.r * 0.50 && c.b < c.g * 0.50) { return vec3<f32>(0.20, 0.94, 0.0); }
+  // HASL tin / immersion silver / nickel shields / solder leads
+  if (hi - lo < hi * 0.16 && lo > 0.18 && hi < 0.9) { return vec3<f32>(0.22, 0.90, 0.0); }
+  // FR4 fiberglass substrate / ceramic capacitor body
+  if (c.r > c.b * 1.25 && c.g > c.b * 1.12 && c.r > 0.06) { return vec3<f32>(0.76, 0.0, 0.0); }
+  // Colored dielectric / solder mask fallback
+  if (hi - lo > max(0.015, hi * 0.28)) { return vec3<f32>(0.32, 0.0, 0.45); }
   return vec3<f32>(0.55, 0.0, 0.0);
 }
 fn fresnel(f0: vec3<f32>, h: f32) -> vec3<f32> { return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - h, 5.0); }
@@ -60,11 +68,14 @@ fn lit(N: vec3<f32>, V: vec3<f32>, L: vec3<f32>, base: vec3<f32>, f0: vec3<f32>,
 }
 fn studio(R: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
   let q = vec3<f32>(dot(R, params.right.xyz), dot(R, params.up.xyz), -dot(R, params.fwd.xyz));
-  let power = mix(110.0, 3.0, rough * rough);
-  let key = pow(max(dot(q, normalize(vec3<f32>(-0.55, 0.75, 0.65))), 0.0), power);
-  let fill = pow(max(dot(q, normalize(vec3<f32>(0.85, 0.25, 0.35))), 0.0), power * 0.65);
-  let sky = 0.12 + 0.2 * smoothstep(-0.4, 0.25, q.y) + 0.7 * smoothstep(0.45, 0.85, q.y);
-  return vec3<f32>(sky * mix(0.15, 1.0, metal)) + vec3<f32>(1.5, 1.48, 1.42) * key + vec3<f32>(0.65, 0.72, 0.85) * fill;
+  let power = mix(180.0, 4.0, rough * rough);
+  let strip = smoothstep(0.08, 0.36 + rough * 0.25, q.y) * smoothstep(0.92, 0.58 - rough * 0.18, q.y) * smoothstep(-0.75, -0.15, q.x) * smoothstep(0.85, 0.25, q.x);
+  let key = pow(max(dot(q, normalize(vec3<f32>(-0.42, 0.68, 0.60))), 0.0), power);
+  let fill = pow(max(dot(q, normalize(vec3<f32>(0.82, 0.28, 0.50))), 0.0), power * 0.55);
+  let lower = pow(max(dot(q, normalize(vec3<f32>(0.0, -0.78, 0.62))), 0.0), mix(18.0, 2.5, rough)) * 0.42;
+  let face = pow(max(q.z, 0.0), mix(12.0, 2.0, rough)) * 0.52;
+  let baffle = 0.08 + 0.14 * smoothstep(-0.55, 0.10, q.y) + 0.52 * strip + 0.45 * smoothstep(0.65, 0.92, q.y);
+  return vec3<f32>(baffle * mix(0.22, 1.0, metal)) + vec3<f32>(1.75, 1.68, 1.56) * key + vec3<f32>(0.72, 0.82, 0.96) * fill + vec3<f32>(0.55, 0.58, 0.62) * lower + vec3<f32>(0.86, 0.83, 0.78) * face * mix(0.16, 1.0, metal);
 }
 
 @fragment fn fs_model(i: Out) -> @location(0) vec4<f32> {
@@ -74,7 +85,7 @@ fn studio(R: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
   let base = vec3<f32>(f32((i.color >> 16u) & 255u), f32((i.color >> 8u) & 255u), f32(i.color & 255u)) / 255.0;
   let clear = i.color >> 24u; // the wire's transparency: 0 opaque, 255 clear
   var m = estimate(base);
-  if (clear != 0u && m.x < 0.8) { m = vec3<f32>(0.24, 0.0, 1.0); } // a translucent coat that is not silk is the soldermask: glossy, the person's choice (2026-10-31)
+  if (clear != 0u && m.x < 0.74) { m = vec3<f32>(0.26, 0.0, 1.0); } // a translucent coat that is not silk/FR4 is the soldermask: glossy LPI epoxy
   let rough = m.x; let metal = m.y; let coat = m.z;
   let V = normalize(params.eye.xyz - i.p);
   var N = normalize(i.n);
@@ -83,12 +94,14 @@ fn studio(R: vec3<f32>, rough: f32, metal: f32) -> vec3<f32> {
   let f0 = mix(vec3<f32>(0.04), base, metal);
   let key = normalize(-right * 0.55 + up * 0.75 - fwd * 0.65);
   let fill = normalize(right * 0.85 + up * 0.25 - fwd * 0.35);
-  var rgb = base * (1.0 - metal) * (mix(0.34, 0.80, step(0.8, rough)) + 0.10 * max(dot(N, up), 0.0));
-  rgb += lit(N, V, key, base, f0, rough, metal) * 1.5;
+  let rim = normalize(-right * 0.35 - up * 0.45 + fwd * 0.82);
+  var rgb = base * (1.0 - metal) * (mix(0.30, 0.72, step(0.70, rough)) + 0.12 * max(dot(N, up), 0.0) + 0.06 * max(dot(N, -up), 0.0));
+  rgb += lit(N, V, key, base, f0, rough, metal) * 1.55;
   rgb += lit(N, V, fill, base, f0, rough, metal) * 0.85;
+  rgb += lit(N, V, rim, base, f0, rough, metal) * 0.38;
   let R = reflect(-V, N);
   rgb += studio(R, rough, metal) * fresnel(f0, nv) * (1.0 - rough * 0.35);
-  rgb += studio(R, 0.3, 0.0) * fresnel(vec3<f32>(0.04), nv) * coat;
+  rgb += studio(R, 0.12, 0.0) * fresnel(vec3<f32>(0.048), nv) * coat * 0.95;
   rgb = rgb / (vec3<f32>(1.0) + max(rgb - vec3<f32>(0.8), vec3<f32>(0.0)) * 0.28); // a soft shoulder for highlights
   return vec4<f32>(rgb, (1.0 - f32(clear) / 255.0) * i.fade);
 }
