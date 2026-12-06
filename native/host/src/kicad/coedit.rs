@@ -20,10 +20,46 @@ pub fn start(hub: &Arc<Hub>) { *HUB.lock().unwrap() = Some(Arc::downgrade(hub));
 use std::{collections::{HashMap, HashSet}, sync::{Mutex, OnceLock}, time::{Duration, Instant}};
 use tokio::sync::Notify;
 
-struct State { paused: HashSet<String>, announced: HashMap<String, Instant>, wake: std::sync::Arc<Notify>, person: HashMap<String, Person> }
+#[derive(Clone, Debug, Default)]
+struct ProjectCoedit {
+    /// Currently active agent editing this project, if any.
+    active: Option<ActiveAgent>,
+    /// Agent is waiting on the person's unsaved dirty edits in this project.
+    waiting_unsaved: bool,
+    /// Document path the agent is waiting to save/edit, if any.
+    waiting_doc: String,
+    /// Last ET_AGENT_NOTICE payload (seq, kind, actor, agent, doc, text, at).
+    last_notice: Option<Value>,
+    /// Monotonic publish sequence per project so out-of-order async tasks never overwrite newer state.
+    pub_seq: u64,
+}
+
+#[derive(Clone, Debug)]
+struct ActiveAgent {
+    thread: String,
+    actor: String,
+    agent: String,
+    task: String,
+    state: String,
+    at: u64,
+}
+
+struct State {
+    paused: HashSet<String>,
+    announced: HashMap<String, Instant>,
+    wake: std::sync::Arc<Notify>,
+    person: HashMap<String, Person>,
+    projects: HashMap<String, ProjectCoedit>,
+}
 fn state() -> &'static Mutex<State> {
     static S: OnceLock<Mutex<State>> = OnceLock::new();
-    S.get_or_init(|| Mutex::new(State { paused: HashSet::new(), announced: HashMap::new(), wake: std::sync::Arc::new(Notify::new()), person: HashMap::new() }))
+    S.get_or_init(|| Mutex::new(State {
+        paused: HashSet::new(),
+        announced: HashMap::new(),
+        wake: std::sync::Arc::new(Notify::new()),
+        person: HashMap::new(),
+        projects: HashMap::new(),
+    }))
 }
 
 /// The person's activity in one project's editors.
@@ -83,20 +119,31 @@ pub fn on_edited(pro: &str, ev: &Value) -> bool {
     true
 }
 
-/// What the person has been doing in this project's KiCad in the last two minutes, for an agent: None when nothing.
+/// What the person has been doing in this project's KiCad in the last two minutes, or any unsaved dirty edits they still hold in KiCad: None when nothing.
 pub fn person_now(pro: &str) -> Option<Value> {
+    let unsaved = super::embed::unsaved_update(pro, |u| u);
+    let unsaved_docs = if unsaved.person { super::embed::unsaved_docs_for(pro) } else { vec![] };
     let s = state().lock().unwrap();
-    let p = s.person.get(pro)?;
     let now = Instant::now();
     let ago = |t: &Instant| now.duration_since(*t).as_secs();
-    let sel = p.selection.as_ref().filter(|(_, _, t)| now.duration_since(*t) < PERSON_RECENT)
-        .map(|(f, n, t)| json!({"editor": f, "items": n, "seconds_ago": ago(t)}));
-    let edits: Vec<Value> = p.edits.iter().rev().filter(|(t, _)| now.duration_since(*t) < PERSON_RECENT)
-        .map(|(t, e)| { let mut e = e.clone(); e["seconds_ago"] = json!(ago(t)); e }).collect();
-    if sel.is_none() && edits.is_empty() { return None }
+    let (sel, edits) = match s.person.get(pro) {
+        Some(p) => {
+            let sel = p.selection.as_ref().filter(|(_, _, t)| now.duration_since(*t) < PERSON_RECENT)
+                .map(|(f, n, t)| json!({"editor": f, "items": n, "seconds_ago": ago(t)}));
+            let edits: Vec<Value> = p.edits.iter().rev().filter(|(t, _)| now.duration_since(*t) < PERSON_RECENT)
+                .map(|(t, e)| { let mut e = e.clone(); e["seconds_ago"] = json!(ago(t)); e }).collect();
+            (sel, edits)
+        }
+        None => (None, vec![]),
+    };
+    if sel.is_none() && edits.is_empty() && !unsaved.person { return None }
     let mut v = json!({"note": "The person is working in KiCad now. If your change touches these items or their area, ask them first (wait, or take it?) and do other work meanwhile."});
     if let Some(sel) = sel { v["selected"] = sel; }
     if !edits.is_empty() { v["recent_edits"] = json!(edits); }
+    if unsaved.person {
+        v["unsaved_edits"] = json!(true);
+        if !unsaved_docs.is_empty() { v["unsaved_docs"] = json!(unsaved_docs); }
+    }
     Some(v)
 }
 
@@ -228,6 +275,115 @@ pub fn notice_value(pro: &str, seq: u64, d: &Value, title: &str, at: u64) -> Val
     json!({"project": pro, "seq": seq, "kind": d["kind"], "actor": actor, "agent": agent, "doc": d["doc"], "text": notice_text(d, &agent), "at": at})
 }
 
+/// Build the `kicad.coedit.<digest>` info JSON for `pro` from its combined live activity, waiting_unsaved state, and last notice.
+fn build_info_payload(pro: &str, pc: &ProjectCoedit) -> Value {
+    let mut v = pc.last_notice.clone().unwrap_or_else(|| json!({"project": pro}));
+    if !v.is_object() { v = json!({"project": pro}); }
+    v["project"] = json!(pro);
+    v["pub_seq"] = json!(pc.pub_seq);
+    v["waiting_unsaved"] = json!(pc.waiting_unsaved);
+    if !pc.waiting_doc.is_empty() { v["waiting_doc"] = json!(pc.waiting_doc); }
+    if let Some(a) = &pc.active {
+        v["active"] = json!({"actor": a.actor, "agent": a.agent, "task": a.task, "state": a.state, "at": a.at});
+    } else if let Some(o) = v.as_object_mut() {
+        o.remove("active");
+    }
+    v
+}
+
+/// Publish the current `kicad.coedit.<digest>` snapshot for `pro` without allowing an older async task to overwrite a newer one.
+fn publish_project_state(pro: &str, expected_seq: u64, payload: Value) {
+    let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
+    let pro_s = pro.to_string();
+    tokio::spawn(async move {
+        let current = state().lock().unwrap().projects.get(&pro_s).map(|p| p.pub_seq).unwrap_or(0);
+        if current > expected_seq { return }
+        hub.set_info(&format!("kicad.coedit.{}", super::kserve::digest(&pro_s)), &payload.to_string()).await;
+    });
+}
+
+/// Record that an agent is actively editing (`working` / `paused`) or done (`idle`) in `pro`, publishing to `kicad.coedit.<digest>`.
+pub fn set_activity(pro: &str, thread: &str, task: &str, state_: &str) {
+    if pro.is_empty() { return }
+    let (seq, payload) = {
+        let mut s = state().lock().unwrap();
+        let pc = s.projects.entry(pro.to_string()).or_default();
+        if state_ == "idle" {
+            if pc.active.as_ref().is_some_and(|a| a.thread == thread) {
+                pc.active = None;
+            }
+        } else {
+            let actor = client_name(&Who::Agent(thread));
+            let agent = agent_label(&actor, task);
+            pc.active = Some(ActiveAgent {
+                thread: thread.to_string(),
+                actor,
+                agent,
+                task: task.trim().to_string(),
+                state: state_.to_string(),
+                at: crate::hub::now_ms(),
+            });
+        }
+        pc.pub_seq += 1;
+        (pc.pub_seq, build_info_payload(pro, pc))
+    };
+    publish_project_state(pro, seq, payload);
+}
+
+/// Record that an agent is waiting on the person's unsaved dirty edits in `pro`, publishing to `kicad.coedit.<digest>`.
+pub fn set_waiting_unsaved(pro: &str, thread: &str, doc: &str) {
+    if pro.is_empty() { return }
+    let (seq, payload) = {
+        let mut s = state().lock().unwrap();
+        let pc = s.projects.entry(pro.to_string()).or_default();
+        pc.waiting_unsaved = true;
+        pc.waiting_doc = doc.to_string();
+        if pc.active.is_none() && !thread.is_empty() {
+            let actor = client_name(&Who::Agent(thread));
+            pc.active = Some(ActiveAgent {
+                thread: thread.to_string(),
+                actor: actor.clone(),
+                agent: agent_label(&actor, ""),
+                task: String::new(),
+                state: "waiting_unsaved".into(),
+                at: crate::hub::now_ms(),
+            });
+        }
+        pc.pub_seq += 1;
+        (pc.pub_seq, build_info_payload(pro, pc))
+    };
+    publish_project_state(pro, seq, payload);
+}
+
+/// Clear the `waiting_unsaved` banner for `pro` (after the person clicks Keep editing or saves in KiCad).
+pub fn clear_waiting(pro: &str) {
+    if pro.is_empty() { return }
+    let (seq, payload) = {
+        let mut s = state().lock().unwrap();
+        let Some(pc) = s.projects.get_mut(pro) else { return };
+        if !pc.waiting_unsaved && !pc.active.as_ref().is_some_and(|a| a.state == "waiting_unsaved") { return }
+        pc.waiting_unsaved = false;
+        pc.waiting_doc.clear();
+        if pc.active.as_ref().is_some_and(|a| a.state == "waiting_unsaved") { pc.active = None; }
+        pc.pub_seq += 1;
+        (pc.pub_seq, build_info_payload(pro, pc))
+    };
+    publish_project_state(pro, seq, payload);
+}
+
+/// The person explicitly clicked "Save & continue": clear `waiting_unsaved` and clear their recent-edit/selection hold so the waiting agent can proceed immediately.
+pub fn person_saved_continue(pro: &str) {
+    if pro.is_empty() { return }
+    {
+        let mut s = state().lock().unwrap();
+        if let Some(p) = s.person.get_mut(pro) {
+            p.edits.clear();
+            p.selection = None;
+        }
+    }
+    clear_waiting(pro);
+}
+
 /// ET_AGENT_NOTICE: publish it for the pane and the phones, and tell the agent's thread. Returns whether `ev` was one.
 pub fn on_notice(pro: &str, ev: &Value) -> bool {
     if !is_notice(ev) { return false }
@@ -242,7 +398,19 @@ pub fn on_notice(pro: &str, ev: &Value) -> bool {
         let ag = crate::agents::handle();
         let title = match (&ag, &th) { (Some(a), Some(t)) => a.thread_title(t).await, _ => String::new() };
         let v = notice_value(&pro, seq, &d, &title, crate::hub::now_ms());
-        hub.set_info(&format!("kicad.coedit.{}", super::kserve::digest(&pro)), &v.to_string()).await;
+        let (pub_seq, payload) = {
+            let mut s = state().lock().unwrap();
+            let pc = s.projects.entry(pro.clone()).or_default();
+            // never let an older notice overwrite a newer notice that finished resolving its title first
+            let prev_seq = pc.last_notice.as_ref().and_then(|n| n["seq"].as_u64()).unwrap_or(0);
+            if seq > prev_seq { pc.last_notice = Some(v); }
+            pc.pub_seq += 1;
+            (pc.pub_seq, build_info_payload(&pro, pc))
+        };
+        let current = state().lock().unwrap().projects.get(&pro).map(|p| p.pub_seq).unwrap_or(0);
+        if current <= pub_seq {
+            hub.set_info(&format!("kicad.coedit.{}", super::kserve::digest(&pro)), &payload.to_string()).await;
+        }
         // the agent learns what happened to its change, in its own terms
         if let (Some(a), Some(t)) = (ag, th) {
             let _ = a.ride_note(&t, &format!("kicad-notice-{seq}"), &agent_text(&d)).await;
@@ -359,5 +527,28 @@ mod tests {
         assert_eq!(v["recent_edits"][0]["items"][0], "k1");
         person_selected(pro, "sch", json!({"references": []}));
         assert!(person_now(pro).unwrap().get("selected").is_none());
+    }
+    #[test] fn unsaved_person_edits_persist_in_person_now_and_waiting_payload() {
+        let pro = "/p/dirty-persist.kicad_pro";
+        assert!(person_now(pro).is_none());
+        super::super::embed::unsaved_update(pro, |u| u.person_edited());
+        let p = person_now(pro).expect("unsaved person edit must surface even with no recent selection/edit in 120s window");
+        assert_eq!(p["unsaved_edits"], json!(true));
+        set_waiting_unsaved(pro, "t88", "/p/dirty-persist.kicad_pcb");
+        {
+            let s = state().lock().unwrap();
+            let pc = s.projects.get(pro).unwrap();
+            let payload = build_info_payload(pro, pc);
+            assert_eq!(payload["waiting_unsaved"], json!(true));
+            assert_eq!(payload["waiting_doc"], json!("/p/dirty-persist.kicad_pcb"));
+        }
+        clear_waiting(pro);
+        {
+            let s = state().lock().unwrap();
+            let pc = s.projects.get(pro).unwrap();
+            assert!(!pc.waiting_unsaved);
+        }
+        super::super::embed::unsaved_update(pro, |u| u.seen(false));
+        assert!(person_now(pro).is_none());
     }
 }

@@ -128,12 +128,18 @@ impl Agents {
         // closed-unexpectedly words) until a save
         if short == "BeginCommit" { open_commits().lock().unwrap().insert(key.clone()); }
         let in_commit = open_commits().lock().unwrap().contains(&key);
-        if short == "EndCommit" { open_commits().lock().unwrap().remove(&key); }
+        if matches!(short.as_str(), "EndCommit" | "RevertDocument" | "CloseDocument") { open_commits().lock().unwrap().remove(&key); }
         let lands = (short == "EndCommit" && !a["message"].to_string().contains("CMA_DROP")) || (ipc::ITEM_WRITES.contains(&short.as_str()) && !in_commit);
         if lands && embed::gui_route(&pro).is_some() && v.is_object() {
-            if a["save"] == json!(false) { v["saved"] = json!(false); v["unsaved"] = json!("Not saved, as asked (save: false): the person's KiCad shows it, the file does not have it yet. Save it (SaveDocument, or a commit without save: false) before you end your turn."); return (true, v) }
-            let kind = if path.ends_with(".kicad_sch") { "DOCTYPE_SCHEMATIC" } else { "DOCTYPE_PCB" };
             let persons = embed::unsaved_update(&pro, |u| u).person;
+            if a["save"] == json!(false) { v["saved"] = json!(false); v["unsaved"] = json!("Not saved, as asked (save: false): the person's KiCad shows it, the file does not have it yet. Save it (SaveDocument, or a commit without save: false) before you end your turn."); return (true, v) }
+            if persons && a["save"] != json!(true) {
+                crate::files::kicad::coedit::set_waiting_unsaved(&pro, thread, path);
+                v["saved"] = json!(false);
+                v["unsaved"] = json!("Left unsaved because the person has unsaved edits in KiCad: your edit is live in the editor (in its own undo group), and the person's unsaved edits were not written to disk. Ask the person to save (or click Save & continue in the pane).");
+                return (true, v)
+            }
+            let kind = if path.ends_with(".kicad_sch") { "DOCTYPE_SCHEMATIC" } else { "DOCTYPE_PCB" };
             match self.kicad_open(thread, path, kind).await {
                 Ok(doc) => match self.kicad_call(thread, path, "kiapi.common.commands.SaveDocument", json!({"document": doc})).await {
                     Ok(s) => { v["saved"] = json!(ipc::doc_file(path, &pro)); if s["not_saved"].is_string() { v["save_note"] = s["not_saved"].clone() }
@@ -250,9 +256,26 @@ impl Agents {
             if let Some(why) = crate::files::kicad::ipc::approval_refused(&kedit::full_type(op["ipc"]["type"].as_str().unwrap_or("")), &op["ipc"]["message"]) { return fail(&why) }
         }
         // the person is at work in this KiCad: a change waits for the agent to have seen what they are doing, as after a kicad_ipc read's `person`
+        let pro_for_gate = crate::files::kicad::ipc::pro_of(path);
+        let person_dirty = crate::files::kicad::embed::unsaved_update(&pro_for_gate, |u| u).person;
         if kedit::writes(&a["ops"]) && a["person_seen"].as_bool() != Some(true) {
-            if let Some(p) = crate::files::kicad::coedit::person_now(&crate::files::kicad::ipc::pro_of(path)) { return (false, json!({"error": kedit::person_first(&p), "person": p})) }
+            if let Some(p) = crate::files::kicad::coedit::person_now(&pro_for_gate) {
+                if person_dirty { crate::files::kicad::coedit::set_waiting_unsaved(&pro_for_gate, thread, path); }
+                return (false, json!({"error": kedit::person_first(&p), "person": p}))
+            }
         }
+        // If the person still has unsaved edits in KiCad and the agent explicitly proceeded with person_seen: true
+        // without explicitly requesting save: true, apply the edit live in KiCad's buffer (in its own actor undo group)
+        // WITHOUT silently saving/committing the person's unsaved edits to disk.
+        let mut a_owned = a.clone();
+        let deferred_save_for_dirty = kedit::writes(&a["ops"])
+            && person_dirty
+            && a["save"].is_null()
+            && crate::files::kicad::embed::gui_route(&pro_for_gate).is_some();
+        if deferred_save_for_dirty {
+            if let Some(o) = a_owned.as_object_mut() { o.insert("save".into(), json!(false)); }
+        }
+        let a = &a_owned;
         // the new file (and its project file, in a folder that has none), written before KiCad is asked to open it
         let created: Vec<String> = if creating { match self.kicad_create(thread, path, &a["create"]).await { Ok(c) => c, Err(e) => return fail(&e) } } else { vec![] };
         let names = |c: &[String]| c.iter().map(|p| p.rsplit('/').next().unwrap_or(p).to_string()).collect::<Vec<_>>();
@@ -273,6 +296,9 @@ impl Agents {
         }).await;
         if kedit::writes(&a["ops"]) {
             crate::files::kicad::coedit::agent_wrote(&crate::files::kicad::ipc::pro_of(path));
+            if deferred_save_for_dirty {
+                crate::files::kicad::coedit::set_waiting_unsaved(&pro_for_gate, thread, path);
+            }
             crate::files::kicad::watch::notify_changed(&self.hub, path);
             crate::net::farwatch::notify_changed(&self.hub.cfg.home);
         }
@@ -282,6 +308,10 @@ impl Agents {
         let served = json!(served);
         match r {
             Ok(mut v) => { v["served_by"] = served;
+                if deferred_save_for_dirty {
+                    v["saved"] = json!(false);
+                    v["unsaved"] = json!("Left unsaved because the person has unsaved edits in KiCad: your edit is live in the editor (in its own undo group), and the person's unsaved edits were not written to disk. Ask the person to save (or click Save & continue in the pane).");
+                }
                 if filed { v["file_edit"] = json!("The KiCad that has this project could not open this document, so the edit was made in the file (and saved there); that KiCad shows it when it opens the document. Nobody needs to open anything."); }
                 if !created.is_empty() { v["created"] = json!(created) }
                 let p = via.person.lock().unwrap().clone(); if !p.is_null() { v["person"] = p }
@@ -444,9 +474,15 @@ impl Agents {
             }
         }
     }
-    /// The same gate for a direct write of a board or schematic (`files_write`): Err names the holder.
+    /// The same gate for a direct write of a board or schematic (`files_write`, `files_rename`, `files_delete`): Err names the holder or active unsaved KiCad edits.
     pub async fn doc_gate(&self, thread: &str, doc: &str) -> Result<(), String> {
         if crate::copy::on() || !kc::is_document(doc) { return Ok(()) }
+        let pro = crate::files::kicad::ipc::pro_of(doc);
+        if !pro.is_empty() && crate::files::kicad::embed::gui_route(&pro).is_some() {
+            if let Some(why) = crate::files::kicad::embed::file_edit_refused(&pro, doc) {
+                return Err(why);
+            }
+        }
         let name = kc::doc_lock(doc);
         match kc::write_blocked(&self.lock_get(&name).await, thread, &name, doc) { None => Ok(()), Some(why) => Err(why) }
     }
@@ -542,7 +578,9 @@ impl Agents {
         self.doc_locks_free(th).await;
         // the open co-editing editors stop showing this agent at work (docs/kicad-coedit.md)
         crate::files::kicad::coedit::forget(th);
+        { let suffix = format!("|{th}"); open_commits().lock().unwrap().retain(|k| !k.ends_with(&suffix)); }
         for route in crate::files::kicad::embed::coedit_routes() {
+            crate::files::kicad::coedit::set_activity(&route.pro, th, "", "idle");
             let _ = crate::files::kicad::embed::gui_call_as(&route, "kiapi.backplane.coedit.SetAgentActivity", crate::files::kicad::coedit::activity(th, "", "idle"), &crate::files::kicad::coedit::client_name(&crate::files::kicad::coedit::Who::Agent(th))).await;
         }
     }

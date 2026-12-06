@@ -49,10 +49,22 @@ For a commit of item updates use `embed::commit_as(route, &client_name(&who), &d
 UpdateItems and EndCommit (CMA_DROP when the update fails) with the document's header on every call. KiCad routes a commit request
 without a header to the board editor, so a schematic EndCommit without one never ends the commit its BeginCommit opened.
 
-## Notices
+## Notices and live pane indicators
 
 KiCad posts ET_AGENT_NOTICE (21) when something happens to an agent's change: the person's undo took it back (`undo_took_back`),
 it waited for the person's edit and was merged (`deferred`, `rebased`), it was dropped, or a board-setting merge kept the person's value
-(`settings_conflict`). The hub (`kicad/coedit.rs` `on_notice`) publishes it as info `kicad.coedit.<digest>`
-`{project, seq, kind, actor, agent, doc, text, at}` for the KiCad pane's strip and the phones (docs/PHONE-DATA.md), and hands the agent's
+(`settings_conflict`). The hub (`kicad/coedit.rs` `on_notice`, `set_activity`, `set_waiting_unsaved`) publishes combined live co-edit state
+and notices as info `kicad.coedit.<digest>` `{project, pub_seq, waiting_unsaved, waiting_doc, active, seq, kind, actor, agent, doc, text, at}`
+for the KiCad pane's strip (`native/gpui/src/viewers/kicad_pane.rs`) and the phones (docs/PHONE-DATA.md), and hands the agent's
 thread a note in its own terms ("the person's undo took back your change …; re-read those items …"), read with its next tool result.
+
+## Dirty-buffer safety
+
+- While the person holds unsaved edits in the open KiCad (`Unsaved.person`, preserved across frame-sync races by `embed::note_person_edited`
+  and surfaced in `coedit::person_now` even past the 120 s recent-edit window):
+  - `RevertDocument` and `CloseDocument` are refused fail-closed (also refused if `GetDocumentModifiedState` fails).
+  - Direct file writes/renames/deletes (`files_write`, `files_rename`, `files_delete`) and beside-headless edits (`file_edit_refused`) are refused.
+  - Agent commits (`kicad_edit` with `person_seen: true`, `kicad_ipc` writes) land live in KiCad in the agent's own undo group without
+    silently auto-saving the person's unsaved edits to disk unless `save: true` is explicitly requested; the pane strip shows
+    `Unsaved edits · Agent waiting` with non-intrusive `Save & continue` (`editor.kicad.save_continue`, saves as `Who::Person`) and
+    `Keep editing` (`editor.kicad.coedit_keep`) actions without stealing keyboard focus.

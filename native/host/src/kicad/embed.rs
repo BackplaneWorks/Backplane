@@ -1738,6 +1738,36 @@ pub fn is_persons_edit(ev: &Value) -> bool {
     let a = d["actor"].as_str().unwrap_or(""); a.is_empty() || a.starts_with("person:")
 }
 fn unsaved() -> &'static Mutex<HashMap<String, Unsaved>> { UNSAVED.get_or_init(Default::default) }
+/// When the person last made an edit in each project (ET_DOCUMENT_EDITED): prevents a stale `put_route` frame snapshot taken before
+/// `Msg::Sync` refreshes `frame.modified` from wiping `Unsaved.person = true` back to `Default::default()`.
+static PERSON_EDITED_AT: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+fn person_edited_at() -> &'static Mutex<HashMap<String, std::time::Instant>> { PERSON_EDITED_AT.get_or_init(Default::default) }
+/// Grace window after `ET_DOCUMENT_EDITED` during which a stale `frames.any(|f| f.modified) == false` snapshot will not clear `Unsaved.person`.
+const PERSON_EDIT_SYNC_GRACE: Duration = Duration::from_secs(3);
+/// Record a person edit from `ET_DOCUMENT_EDITED`: sets `Unsaved { person: true, modified: true }` and records the timestamp.
+pub fn note_person_edited(pro: &str) -> Unsaved {
+    person_edited_at().lock().unwrap().insert(norm_pro_key(pro), std::time::Instant::now());
+    unsaved_update(pro, |u| u.person_edited())
+}
+/// Clear the person's unsaved state explicitly (after a confirmed save/revert/reload).
+pub fn clear_unsaved(pro: &str) {
+    person_edited_at().lock().unwrap().remove(&norm_pro_key(pro));
+    unsaved_update(pro, |u| u.seen(false));
+    super::coedit::clear_waiting(pro);
+}
+/// Update `Unsaved` from a `Session::frames` snapshot, preserving a very recent `note_person_edited` until `Msg::Sync` catches up.
+fn unsaved_seen_frames(pro: &str, any_modified: bool) -> Unsaved {
+    if !any_modified {
+        let recent = person_edited_at().lock().unwrap().get(&norm_pro_key(pro))
+            .is_some_and(|t| t.elapsed() < PERSON_EDIT_SYNC_GRACE);
+        if recent {
+            return unsaved_update(pro, |u| u);
+        }
+        person_edited_at().lock().unwrap().remove(&norm_pro_key(pro));
+        super::coedit::clear_waiting(pro);
+    }
+    unsaved_update(pro, |u| u.seen(any_modified))
+}
 /// The project's state, changed by `f`; answers the new state.
 pub fn unsaved_update(pro: &str, f: impl FnOnce(Unsaved) -> Unsaved) -> Unsaved {
     let k = norm_pro_key(pro);
@@ -1842,7 +1872,7 @@ fn put_route(s: &Session, tx: &mpsc::UnboundedSender<Msg>) {
         "dialogs_reported": !cfg!(windows) || s.caps.iter().any(|c| c == "embed-dialog-events")}));
     open_frames().lock().unwrap().insert(norm_pro_key(&s.pro), s.frames.iter().map(|f| f.kind.clone()).collect());
     attached_panes().lock().unwrap().insert(norm_pro_key(&s.pro), s.state == "ready" && s.container != 0 && !s.parked);
-    unsaved_update(&s.pro, |u| u.seen(s.frames.iter().any(|f| f.modified)));
+    unsaved_seen_frames(&s.pro, s.frames.iter().any(|f| f.modified));
     let k = norm_pro_key(&s.pro);
     let mut r = routes().lock().unwrap();
     publish_live_sock(&s.pro, if s.state == "ready" && s.caps.iter().any(|c| c == "coedit") { &s.sock } else { "" });
@@ -1952,6 +1982,10 @@ pub fn file_edit_refused(pro: &str, path: &str) -> Option<String> {
     let ext = Path::new(&doc).extension().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     if let Some(u) = unsaved_docs_for(pro).into_iter().find(|u| u.ends_with(&name) || (!ext.is_empty() && u.ends_with(&format!(".{ext}")))) {
         return Some(format!("the KiCad that has this project holds unsaved edits of {u}: {name} was not changed in the file, which would lose them"))
+    }
+    // Fail-closed during the race window after ET_DOCUMENT_EDITED before Msg::Sync refreshes rt().unsaved
+    if unsaved_update(pro, |u| u).person {
+        return Some(format!("the KiCad that has this project holds unsaved user edits: {name} was not changed on disk, which would lose them"))
     }
     match lock_verdict(&doc) {
         v @ super::locks::Verdict::Foreign { .. } => Some(format!("{name} is open in {}: not changed", super::locks::holder_words(&v))),
@@ -4779,7 +4813,7 @@ fn spawn_fork_events_loop(me: mpsc::UnboundedSender<Msg>, pro: String, gen: u64,
                         }
                         super::xprobe::kicad_selected(&pro, ev); continue
                     }
-                    if is_persons_edit(ev) { unsaved_update(&pro, |u| u.person_edited()); }
+                    if is_persons_edit(ev) { note_person_edited(&pro); }
                     if super::coedit::on_edited(&pro, ev) { continue }
                     if let Some(n) = lock_notice_of(ev) {
                         eprintln!("kicad embed: {pro}: KiCad opened a locked file anyway: {}", n["detail"].as_str().unwrap_or(""));
@@ -4925,6 +4959,8 @@ const METHODS: &[&str] = &[
     "editor.kicad.host",
     "editor.kicad.lock",
     "editor.kicad.chose",
+    "editor.kicad.save_continue",
+    "editor.kicad.coedit_keep",
 ];
 
 fn ok_reply(id: &Value, payload: Value) -> Vec<Value> {
@@ -5144,6 +5180,30 @@ impl RpcHandler for EmbedRpc {
                 return ok_reply(id, json!({}))
             }
             if method == "editor.kicad.touched" { if touched_counts(&resolved.pro) { unsaved_update(&resolved.pro, |u| u.touched()); } super::checkrun::person_touched(&resolved.pro); super::coedit::person_input(&resolved.pro); super::follow::touched(&resolved.pro); return ok_reply(id, json!({})) }
+            if method == "editor.kicad.save_continue" {
+                let Some(gui) = gui_route(&resolved.pro) else { return err_reply(id, "KiCad is not running") };
+                let person_actor = super::coedit::client_name(&super::coedit::Who::Person);
+                let mut saved: Vec<String> = Vec::new();
+                for kind in ["DOCTYPE_PCB", "DOCTYPE_SCHEMATIC"] {
+                    let open = gui_call(&gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await;
+                    let Some(doc) = open["message"]["documents"].get(0).cloned() else { continue };
+                    if super::savegate::modified(&gui, &doc).await == Some(true) {
+                        let s = gui_call_as(&gui, "kiapi.common.commands.SaveDocument", json!({"document": doc}), &person_actor).await;
+                        if !s["ok"].as_bool().unwrap_or(false) {
+                            return err_reply(id, &format!("SaveDocument ({kind}): {}", s["error"].as_str().unwrap_or("failed")));
+                        }
+                        saved.push(kind.to_string());
+                    }
+                }
+                clear_unsaved(&resolved.pro);
+                super::coedit::person_saved_continue(&resolved.pro);
+                notify_project_saved(&resolved.pro);
+                return ok_reply(id, json!({"saved": saved}));
+            }
+            if method == "editor.kicad.coedit_keep" {
+                super::coedit::clear_waiting(&resolved.pro);
+                return ok_reply(id, json!({"kept": true}));
+            }
             let (tx, rx) = oneshot::channel();
             let sent = match method {
                 "editor.kicad.attach" => {
@@ -7686,6 +7746,24 @@ mod unsaved_tests {
         assert!(!super::is_persons_edit(&ev("agent:t9")) && !super::is_persons_edit(&ev("hub:bom")) && !super::is_persons_edit(&json!({"type": "ET_SELECTION_CHANGED", "detail": "{}"})));
         // no editor route: the old rule (counted)
         assert!(super::touched_counts("/nowhere/x.kicad_pro"));
+    }
+    #[test] fn stale_frame_snapshot_after_person_edit_preserves_unsaved_and_refuses_file_edit() {
+        let pro = "/p/race-guard.kicad_pro";
+        let pcb = "/p/race-guard.kicad_pcb";
+        super::clear_unsaved(pro);
+        assert!(super::file_edit_refused(pro, pcb).is_none());
+        let u = super::note_person_edited(pro);
+        assert!(u.person && u.modified);
+        // Stale put_route snapshot with any_modified=false within grace window must NOT wipe person=true
+        let after = super::unsaved_seen_frames(pro, false);
+        assert!(after.person && after.modified, "stale snapshot wiped person dirty state");
+        // file_edit_refused must fail closed during this race window even when unsaved_docs_for is still empty
+        let why = super::file_edit_refused(pro, pcb).expect("must refuse file edit while person has unsaved edits");
+        assert!(why.contains("unsaved user edits"), "{why}");
+        // Explicit clear (after confirmed save) resets it cleanly
+        super::clear_unsaved(pro);
+        assert!(!super::unsaved_update(pro, |u| u).person);
+        assert!(super::file_edit_refused(pro, pcb).is_none());
     }
 }
 
