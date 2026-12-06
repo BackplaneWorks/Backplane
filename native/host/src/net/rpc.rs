@@ -94,7 +94,8 @@ fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc
             if v["gone"] == true { break }
         }
         pulling.lock().unwrap().remove(&client);
-        if !handed_to_ws {
+        let still_watching_link = watching.lock().unwrap().get(&client).is_some_and(|(l, _)| *l == link);
+        if !handed_to_ws && (!hub.is_attached(client) || !still_watching_link) {
             let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
         }
     });
@@ -351,7 +352,16 @@ impl FarRouter for Router {
             .filter(|(c, (l, _, _))| l == link && hub.is_attached(**c))
             .map(|(c, (_, m, p))| (*c, m.clone(), p.clone()))
             .collect();
-        for (client, m, local) in replay {
+        for (client, m, mut local) in replay {
+            // Ensure `watching` holds `(client, link)` before replaying `last_watch` so incoming
+            // `/far/ws` frames from the replayed watch are never dropped as stale after an offline rollback.
+            let root = local["root"].as_str().unwrap_or("").to_string();
+            self.watching.lock().unwrap().insert(client, (link.to_string(), root));
+            if m == "kicad.watch" {
+                if let Some(o) = local.as_object_mut() {
+                    o.insert("fresh".into(), json!(true));
+                }
+            }
             let (sync, hub2, link2) = (self.sync.clone(), hub.clone(), link.to_string());
             tokio::spawn(async move {
                 let body = json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string();

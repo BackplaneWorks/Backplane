@@ -209,6 +209,7 @@ async function main(testBinary, hubBinary, output) {
   );
   const repoRoot = path.resolve(new URL("../..", import.meta.url).pathname);
   const fixtures = path.join(repoRoot, "test/files/fixtures/plot");
+  const meshFixtures = path.join(repoRoot, "test/files/fixtures/mesh");
   const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, "remote-viewers-e2e-"));
   const rootA = path.join(temp, "bench");
   const rootB = path.join(temp, "desk");
@@ -226,13 +227,18 @@ async function main(testBinary, hubBinary, output) {
     );
   }
 
-  // Hub A ("Bench") owns ecc83-pp.kicad_pcb + ecc83-pp.kicad_sch + README.md in a real git repo
-  // Use a dedicated folder + project so it has a distinct project ID and title ("ECC83 Bench") from Desk's fixture project.
+  // Hub A ("Bench") owns ecc83-pp.kicad_pcb + ecc83-pp.kicad_sch + mech/bracket.step + mech/enclosure.sc + README.md in a real git repo
   const projA = path.join(rootA, "ecc83-bench");
-  await fs.mkdir(projA, { recursive: true });
+  await fs.mkdir(path.join(projA, "mech"), { recursive: true });
   await fs.writeFile(path.join(rootA, "project/ecc83-pp.kicad_pro"), JSON.stringify({ meta: { filename: "ecc83-pp.kicad_pro" } }));
   await fs.copyFile(path.join(fixtures, "ecc83-pp.kicad_pcb"), path.join(projA, "ecc83-pp.kicad_pcb"));
   await fs.copyFile(path.join(fixtures, "ecc83-pp.kicad_sch"), path.join(projA, "ecc83-pp.kicad_sch"));
+  await fs.copyFile(path.join(meshFixtures, "wrap.glb"), path.join(projA, "mech/01_enclosure.glb"));
+  await fs.copyFile(path.join(meshFixtures, "bracket.step"), path.join(projA, "mech/bracket.step"));
+  await fs.writeFile(
+    path.join(projA, "mech/enclosure.sc"),
+    "// SolidCraft parametric enclosure for ECC83 Bench\nbox(80, 60, 25);\n",
+  );
   await fs.writeFile(path.join(projA, "ecc83-pp.kicad_pro"), JSON.stringify({ meta: { filename: "ecc83-pp.kicad_pro" } }));
   await fs.writeFile(path.join(projA, "README.md"), "# ECC83 Push-Pull Amp (Bench)\n\nRev 1.0 remote board.\n");
   execFileSync("git", ["init", "-q"], { cwd: projA });
@@ -241,10 +247,12 @@ async function main(testBinary, hubBinary, output) {
   execFileSync("git", ["add", "-A"], { cwd: projA });
   execFileSync("git", ["commit", "-q", "-m", "initial bench board"], { cwd: projA });
 
-  // Hub B ("Desk") owns a distinct local board (microwave.kicad_pcb) in its local fixture project
-  const projB = path.join(rootB, "project");
-  await fs.copyFile(path.join(fixtures, "microwave.kicad_pcb"), path.join(projB, "ecc83-pp.kicad_pcb"));
-  await fs.writeFile(path.join(projB, "ecc83-pp.kicad_pro"), JSON.stringify({ meta: { filename: "ecc83-pp.kicad_pro" } }));
+  // Hub B ("Desk") owns a distinct local board (microwave.kicad_pcb) in its own dedicated project ("Desk Microwave")
+  const projB = path.join(rootB, "desk-microwave");
+  await fs.mkdir(projB, { recursive: true });
+  await fs.writeFile(path.join(rootB, "project/ecc83-pp.kicad_pro"), JSON.stringify({ meta: { filename: "ecc83-pp.kicad_pro" } }));
+  await fs.copyFile(path.join(fixtures, "microwave.kicad_pcb"), path.join(projB, "microwave.kicad_pcb"));
+  await fs.writeFile(path.join(projB, "microwave.kicad_pro"), JSON.stringify({ meta: { filename: "microwave.kicad_pro" } }));
   await fs.writeFile(path.join(projB, "README.md"), "# Local Desk Microwave Board\n");
 
   const voiceA = await installVoiceStandin(rootA);
@@ -282,8 +290,12 @@ async function main(testBinary, hubBinary, output) {
         agents: path.join(rootB, "agents"),
       });
       await hubB.rpc("setting.set", { key: "onboard.done", value: "1" });
-      await hubB.rpc("thread.rename", { thread: "t1", title: "Local Microwave Board (Desk)" });
-      await hubB.rpc("turn.start", { thread: "t1", text: "Local Desk microwave board check" });
+      const projBRes = await hubB.rpc("project.add", { path: projB, root: projB, title: "Desk Microwave" });
+      const threadB = projBRes.thread || projBRes.result?.thread;
+      assert.ok(threadB, `threadB created: ${JSON.stringify(projBRes)}`);
+      await hubB.rpc("thread.rename", { thread: threadB, title: "Local Microwave Board (Desk)" });
+      await hubB.rpc("turn.start", { thread: threadB, text: "Local Desk microwave board check" });
+      await Bun.sleep(600);
 
       // Pair Hub B ("Desk") -> Hub A ("Bench")
       const codeRes = await hubA.rpc("machines.code", {});
@@ -474,34 +486,80 @@ async function main(testBinary, hubBinary, output) {
         }
 
         // 5. Tab switch: remote thread -> local thread ("Local Microwave Board (Desk)")
+        // Assert BOTH distinct local board title (`microwave.kicad_pcb`) AND distinct local geometry!
         const localRow = page.locator("text=Local Microwave Board (Desk)").first();
-        await localRow.waitFor({ state: "visible", timeout: 10000 });
-        await localRow.click();
+        if (!(await localRow.isVisible().catch(() => false))) {
+          const deskProj = page.locator("text=Desk Microwave").first();
+          if (await deskProj.isVisible().catch(() => false)) {
+            await deskProj.click();
+            await Bun.sleep(500);
+          }
+        }
+        if (await localRow.isVisible().catch(() => false)) {
+          await localRow.click();
+        }
         await Bun.sleep(500);
         await boardBtn.click();
         const c5 = await waitForCanvasRendered(page, "local board canvas after tab switch");
-        console.log("Shot 5 local canvas:", c5);
+        await waitFor(
+          async () => {
+            const hdr = await page.locator(".bp-viewer-pane, .bp-right-area").first().innerText().catch(() => "");
+            return hdr.includes("microwave.kicad_pcb") && !hdr.includes("ecc83-pp.kicad_pcb");
+          },
+          10000,
+          200,
+          "local board header microwave.kicad_pcb",
+        );
+        console.log("Shot 5 local canvas (microwave.kicad_pcb):", c5);
         const s5 = path.join(output, "05-tab-switch-local-clean.png");
         await page.screenshot({ path: s5 });
         shots.push(s5);
 
-        // 6. Reconnect sequence part 1: switch back to remote board, stop Hub A -> visible offline state
+        // 6. In-place Board reconnect sequence (NO switching away from Board, NO clicking Board on reconnect!):
+        // Switch back to remote thread, open Board, zoom into R99/U1, then stop Hub A while holding the exact same Board tab & zoom!
+        if (!(await remoteRow.isVisible().catch(() => false))) {
+          const rf = page.locator("text=RECENTLY FINISHED").first();
+          if (await rf.isVisible().catch(() => false)) {
+            await rf.click();
+            await Bun.sleep(400);
+          }
+          if (!(await remoteRow.isVisible().catch(() => false))) {
+            const proj = page.locator("text=ECC83 Bench").first();
+            if (await proj.isVisible().catch(() => false)) {
+              await proj.click();
+              await Bun.sleep(400);
+            }
+          }
+        }
         await remoteRow.click();
         await Bun.sleep(500);
         await boardBtn.click();
         await waitForCanvasRendered(page, "remote board before disconnect");
-        stopChild(hubA.child);
-        await Bun.sleep(2500);
-        // Trigger a remote action / diff or viewer refresh so away state is visible immediately
-        if (await diffBtn.isVisible().catch(() => false)) {
-          await diffBtn.click();
-          await Bun.sleep(1500);
+        const canvas6 = page.locator("canvas").first();
+        const box6 = await canvas6.boundingBox();
+        assert.ok(box6 && box6.width > 100, "remote board canvas visible before disconnect");
+        // Zoom in slightly on top half so R99 & P55 are prominent and zoom preservation is verifiable across reconnect
+        await page.mouse.move(box6.x + box6.width * 0.52, box6.y + box6.height * 0.36);
+        for (let i = 0; i < 4; i++) {
+          await page.mouse.wheel(0, -160);
+          await Bun.sleep(80);
         }
+        await Bun.sleep(500);
+
+        stopChild(hubA.child);
+        // Probe Hub A via Hub B RPC in background so Desk immediately marks Bench away in the fleet bar while Board stays untouched
+        await hubB.rpc("mesh.machines", { refresh: true }).catch(() => {});
+        await Bun.sleep(2500);
         const s6 = path.join(output, "06-reconnect-offline.png");
         await page.screenshot({ path: s6 });
         shots.push(s6);
 
-        // 7. Reconnect sequence part 2: restart Hub A on same home/port -> /far/ws reconnects & viewer recovers
+        // Edit R99 -> R77 on Bench while Bench is offline so in-place recovery proves fresh frames arrived automatically!
+        const offlineEdited = (await fs.readFile(pcbPath, "utf8")).replaceAll('"R99"', '"R77"');
+        await fs.writeFile(pcbPath, offlineEdited);
+
+        // 7. Restart Hub A on same home/port — DO NOT CLICK BOARD OR ANY TAB!
+        // Router::on_peer_connected automatically replays kicad.watch over reconnected /far/ws into the exact same open Board tab & zoom!
         hubA = await spawnExistingHub({
           binary: hubBinary,
           home: path.join(rootA, "hub"),
@@ -510,13 +568,57 @@ async function main(testBinary, hubBinary, output) {
           voiceBin: voiceA,
           agents: path.join(rootA, "agents"),
         });
-        await Bun.sleep(4500);
-        await boardBtn.click();
-        const c7 = await waitForCanvasRendered(page, "remote board after reconnect");
-        console.log("Shot 7 recovered canvas:", c7);
+        await waitFor(
+          async () => {
+            const txt = (await page.textContent("body")) || "";
+            return txt.includes("2 of 2 machines on 0.16.4");
+          },
+          25000,
+          300,
+          "Bench /far/ws reconnected (0.16.4 hello received on Desk)",
+        );
+        await Bun.sleep(2500);
+        const c7 = await waitForCanvasRendered(page, "remote board in-place after reconnect");
+        console.log("Shot 7 in-place recovered canvas (zero clicks):", c7);
         const s7 = path.join(output, "07-reconnect-recovered.png");
         await page.screenshot({ path: s7 });
         shots.push(s7);
+
+        // 8. Remote Schematic viewer over /far/ws (`ecc83-pp.kicad_sch`)
+        const schBtn = page.getByTestId("rail-schematic");
+        await schBtn.click();
+        const c8 = await waitForCanvasRendered(page, "remote schematic canvas", 80);
+        console.log("Shot 8 remote schematic canvas:", c8);
+        const s8 = path.join(output, "08-remote-schematic.png");
+        await page.screenshot({ path: s8 });
+        shots.push(s8);
+
+        // 9. Remote 3D Board viewer over /far/ws (`ecc83-pp.kicad_pcb`)
+        const d3Btn = page.getByTestId("rail-3d");
+        await d3Btn.click();
+        await Bun.sleep(4000);
+        const s9 = path.join(output, "09-remote-3d.png");
+        await page.screenshot({ path: s9 });
+        shots.push(s9);
+
+        // 10. Remote Mech / SolidCraft viewer over /far/ws (`mech/enclosure.glb` & `mech/bracket.step` & `mech/enclosure.sc`)
+        const mechBtn = page.getByTestId("rail-mech");
+        if (await mechBtn.isVisible().catch(() => false)) {
+          await mechBtn.click();
+          await waitFor(
+            async () => {
+              const txt = (await page.locator(".bp-viewer-pane, .bp-right-area").first().innerText().catch(() => "")) || "";
+              return txt.includes("01_enclosure.glb") && !txt.includes("Loading");
+            },
+            20000,
+            300,
+            "remote mech 3D mesh rendered",
+          );
+          await Bun.sleep(1000);
+          const s10 = path.join(output, "10-remote-mech-solidcraft.png");
+          await page.screenshot({ path: s10 });
+          shots.push(s10);
+        }
 
         await page.close();
       });

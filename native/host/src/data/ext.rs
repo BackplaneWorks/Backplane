@@ -794,7 +794,24 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 let r = result(rpc(hub, c, "boards.list", json!({"thread":th})).await?); let mut v = machines::board_files(&root, s(&r, "board_default"));
                 let list: Vec<String> = r["board_list"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
                 v["boards"] = machines::board_rows(&root, &list, s(&r, "board_default")); v["hasGerbers"] = json!(false); Ok(v) }
-            "viewer.refs" | "viewer.compare" | "mech.list" if machines::is_far(th) => Err(err("That is shown on its own machine only for now.")),
+            "viewer.refs" | "viewer.compare" if machines::is_far(th) => Err(err("That is shown on its own machine only for now.")),
+            "mech.list" if machines::is_far(th) => {
+                let (_, root) = machines::far_root(hub, th).ok_or_else(|| err("that thread has no folder"))?;
+                let r = rpc(hub, c, "files.dir", json!({"thread": th, "path": "mech", "dir": "mech"})).await?;
+                let res = result(r);
+                let mut parts = Vec::new();
+                let mut renders = Vec::new();
+                for e in entries_of(machines::listing_of(&res)) {
+                    if e["dir"] == true { continue }
+                    let name = s(&e, "name");
+                    if name.is_empty() { continue }
+                    let full = format!("{}/mech/{name}", root.trim_end_matches('/'));
+                    if crate::files::fm::is_cad(&name) { parts.push(full); }
+                    else if matches!(name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp") { renders.push(full); }
+                }
+                let primary = parts.first().cloned().unwrap_or_default();
+                Ok(json!({"parts": parts, "renders": renders, "primary": primary}))
+            }
             // `boards`: the project's boards for the viewer's picker (two or more; the desktop's Boards menu, `boards.list`), each with the files its pages watch
             // the design's folder: the main checkout for a hardware project's thread with a code worktree (which holds no board), as boards.list reads it
             "viewer.files" => { let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?); let f = crate::files::kicad::project::read(&root);
