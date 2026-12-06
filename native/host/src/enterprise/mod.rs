@@ -6,6 +6,8 @@
 //!
 //! Credentials live exclusively in `<home>/secrets/enterprise.json` (`0600` inside `0700` dir)
 //! and are NEVER returned to any client (desktop, web, or mobile) and NEVER passed on a CLI arg.
+pub mod policy;
+
 use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
 use crate::auth::Req;
 use crate::google::oauth;
@@ -268,6 +270,21 @@ struct MeProfile {
     org_name: String,
     org_slug: String,
     display_name: String,
+    hints: policy::MePolicyHints,
+}
+
+#[derive(Clone, Debug)]
+enum PolicyFetch {
+    /// Server returned 200 with a valid `/v1/policy` payload.
+    Ok(policy::PolicyResponse),
+    /// Older server does not serve `/v1/policy` (404 / 405 / 501): backward-compatible fallback.
+    LegacyNotSupported,
+    /// Token was revoked or forbidden (401 / 403): fail closed immediately.
+    Revoked(String),
+    /// Malformed or unreadable policy payload: fail closed immediately.
+    Invalid(String),
+    /// Transient transport/server error.
+    Error(u16, String),
 }
 
 async fn fetch_first_idp(home: PathBuf, base_url: String, org_slug: String) -> Option<String> {
@@ -313,17 +330,40 @@ async fn fetch_me(home: PathBuf, base_url: String, token: String) -> Result<MePr
     match status {
         200 => {
             let v: Value = serde_json::from_str(&resp).map_err(|_| (200, "Unreadable profile response from Enterprise server.".to_string()))?;
+            let hints = policy::parse_me_hints(&v).map_err(|e| (200, e))?;
             Ok(MeProfile {
                 email: v["email"].as_str().unwrap_or("").to_string(),
                 org_name: v["tenantName"].as_str().or_else(|| v["orgName"].as_str()).unwrap_or("").to_string(),
                 org_slug: v["tenantSlug"].as_str().or_else(|| v["orgSlug"].as_str()).unwrap_or("").to_string(),
                 display_name: v["displayName"].as_str().unwrap_or("").to_string(),
+                hints,
             })
         }
         401 | 403 => Err((status, "Sign-in expired or token revoked.".into())),
         429 => Err((status, "Rate limited by Enterprise server.".into())),
         0 => Err((0, "Could not reach the Enterprise server.".into())),
         c => Err((c, format!("Enterprise server returned HTTP {c}."))),
+    }
+}
+
+async fn fetch_policy(home: PathBuf, base_url: String, token: String) -> PolicyFetch {
+    let url = format!("{base_url}/v1/policy");
+    let res = tokio::task::spawn_blocking(move || curl_request(&home, "GET", &url, Some(&token), None))
+        .await
+        .map_err(|_| "Policy check task failed.".to_string());
+    let (status, resp) = match res {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) | Err(e) => return PolicyFetch::Error(0, e),
+    };
+    match status {
+        200 => match policy::parse_policy_response(&resp) {
+            Ok(p) => PolicyFetch::Ok(p),
+            Err(e) => PolicyFetch::Invalid(e),
+        },
+        401 | 403 => PolicyFetch::Revoked("Sign-in expired or token revoked.".into()),
+        404 | 405 | 501 => PolicyFetch::LegacyNotSupported,
+        0 => PolicyFetch::Error(0, "Could not reach the Enterprise server.".into()),
+        c => PolicyFetch::Error(c, format!("Enterprise server returned HTTP {c} for /v1/policy.")),
     }
 }
 
@@ -387,7 +427,23 @@ impl Enterprise {
         hub.register_rpc(Arc::new(EnterpriseRpc(Arc::downgrade(&e))));
         hub.register_http(Arc::new(Route(Arc::downgrade(&e))));
         let e2 = e.clone();
-        tokio::spawn(async move { e2.publish_info().await });
+        tokio::spawn(async move {
+            e2.publish_info().await;
+            #[cfg(not(test))]
+            if !crate::copy::on() {
+                if read_secrets(&e2.home()).is_some() {
+                    let _ = e2.refresh().await;
+                }
+                let mut iv = tokio::time::interval(std::time::Duration::from_secs(300));
+                iv.tick().await;
+                loop {
+                    iv.tick().await;
+                    if read_secrets(&e2.home()).is_some() {
+                        let _ = e2.refresh().await;
+                    }
+                }
+            }
+        });
         e
     }
 
@@ -400,17 +456,67 @@ impl Enterprise {
 
     async fn publish_info(&self) {
         let sec = read_secrets(&self.home());
+        let pol = policy::state_for(&self.home());
         let summary = match sec {
-            Some(s) => json!({
-                "connected": true,
-                "url": s.url,
-                "email": s.email,
-                "org_name": s.org_name,
-                "org_slug": s.org_slug,
-            }),
+            Some(s) => {
+                let mut v = json!({
+                    "connected": true,
+                    "url": s.url,
+                    "email": s.email,
+                    "org_name": s.org_name,
+                    "org_slug": s.org_slug,
+                });
+                if let Some(p) = pol.resolved() {
+                    v["seat_tier"] = json!(p.seat_tier.as_str());
+                    v["role"] = json!(p.role);
+                }
+                v
+            }
             None => json!({ "connected": false }),
         };
         self.hub.set_info("enterprise.status", &summary.to_string()).await;
+        policy::publish_to_hub(&self.hub).await;
+    }
+
+    /// Sync `/v1/policy` for the given credentials and apply fail-closed transitions.
+    async fn sync_policy_with(
+        &self,
+        base_url: &str,
+        token: &str,
+        me_hints: Option<&policy::MePolicyHints>,
+    ) -> Result<(), (u16, String)> {
+        match fetch_policy(self.home(), base_url.to_string(), token.to_string()).await {
+            PolicyFetch::Ok(resp) => {
+                let resolved = policy::resolve_policy(me_hints, Some(&resp), now_ms());
+                let tr = policy::set_active(&self.home(), resolved);
+                if tr.vm_use_revoked {
+                    crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+                }
+                Ok(())
+            }
+            PolicyFetch::LegacyNotSupported => {
+                let resolved = policy::resolve_policy(me_hints, None, now_ms());
+                let tr = policy::set_active(&self.home(), resolved);
+                if tr.vm_use_revoked {
+                    crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+                }
+                Ok(())
+            }
+            PolicyFetch::Revoked(msg) => {
+                policy::set_revoked(&self.home(), msg.clone());
+                crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+                Err((401, msg))
+            }
+            PolicyFetch::Invalid(msg) => {
+                policy::set_invalid(&self.home(), msg.clone());
+                crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+                Err((200, msg))
+            }
+            PolicyFetch::Error(code, msg) => {
+                policy::set_unverified(&self.home(), msg.clone());
+                Err((code, msg))
+            }
+        }
     }
 
     /// Build the safe status payload (NEVER includes the bearer token).
@@ -445,9 +551,24 @@ impl Enterprise {
                 .unwrap_or_else(|| json!({"busy": false}))
         };
 
+        let pol_state = policy::state_for(&self.home());
+        let pol_json = pol_state.summary_json();
+        let (seat_tier, seat_tier_label, role) = match pol_state.resolved() {
+            Some(p) => (p.seat_tier.as_str(), p.seat_tier.label(), p.role.as_str()),
+            None => ("", "", ""),
+        };
+
         let mut out = match sec {
             Some(s) => {
-                let conn_status = if health.status.is_empty() { "connected" } else { health.status.as_str() };
+                let conn_status = if matches!(pol_state, policy::PolicyState::Revoked { .. }) {
+                    "expired"
+                } else if matches!(pol_state, policy::PolicyState::Invalid { .. }) {
+                    "error"
+                } else if health.status.is_empty() {
+                    "connected"
+                } else {
+                    health.status.as_str()
+                };
                 json!({
                     "connected": true,
                     "url": s.url,
@@ -457,6 +578,10 @@ impl Enterprise {
                     "org_name": s.org_name,
                     "display_name": s.display_name,
                     "expires_at": s.expires_at,
+                    "seat_tier": seat_tier,
+                    "seat_tier_label": seat_tier_label,
+                    "role": role,
+                    "policy": pol_json,
                     "connection_status": conn_status,
                     "error": health.error,
                     "backup": backup,
@@ -473,6 +598,10 @@ impl Enterprise {
                 "org_name": "",
                 "display_name": "",
                 "expires_at": "",
+                "seat_tier": "",
+                "seat_tier_label": "",
+                "role": "",
+                "policy": pol_json,
                 "connection_status": "disconnected",
                 "error": "",
                 "backup": backup,
@@ -574,10 +703,26 @@ impl Enterprise {
                 return Err(e);
             }
         };
-        let profile = fetch_me(self.home(), a.base_url.clone(), token.clone()).await.unwrap_or_default();
+        let profile_res = fetch_me(self.home(), a.base_url.clone(), token.clone()).await;
+        let (profile, me_hints) = match profile_res {
+            Ok(p) => {
+                let h = p.hints.clone();
+                (p, Some(h))
+            }
+            Err((401 | 403, msg)) => {
+                policy::set_revoked(&self.home(), msg.clone());
+                self.set_attempt(&a.id, |x| {
+                    x.status = "failed".into();
+                    x.error = msg.clone();
+                });
+                self.hub.push_all(&json!({"t": "enterprise"}));
+                return Err(msg);
+            }
+            Err(_) => (MeProfile::default(), None),
+        };
         let secrets = Secrets {
             url: a.base_url.clone(),
-            token,
+            token: token.clone(),
             org_slug: if !profile.org_slug.is_empty() { profile.org_slug.clone() } else { a.org_slug.clone() },
             email: profile.email.clone(),
             org_name: profile.org_name.clone(),
@@ -591,10 +736,23 @@ impl Enterprise {
             });
             return Err(e);
         }
-        *self.health.lock().unwrap() = CachedHealth {
-            status: "connected".into(),
-            error: String::new(),
-            checked_at: now_s(),
+        let policy_sync = self.sync_policy_with(&a.base_url, &token, me_hints.as_ref()).await;
+        *self.health.lock().unwrap() = match policy_sync {
+            Ok(()) => CachedHealth {
+                status: "connected".into(),
+                error: String::new(),
+                checked_at: now_s(),
+            },
+            Err((401 | 403, msg)) => CachedHealth {
+                status: "expired".into(),
+                error: msg,
+                checked_at: now_s(),
+            },
+            Err((_, msg)) => CachedHealth {
+                status: "error".into(),
+                error: msg,
+                checked_at: now_s(),
+            },
         };
         self.set_attempt(&a.id, |x| {
             x.status = "done".into();
@@ -623,9 +781,10 @@ impl Enterprise {
             return Err("Enter a valid API token.".into());
         }
         let profile = fetch_me(self.home(), base_url.clone(), token.clone()).await.map_err(|(_, e)| e)?;
+        let me_hints = profile.hints.clone();
         let secrets = Secrets {
-            url: base_url,
-            token,
+            url: base_url.clone(),
+            token: token.clone(),
             org_slug: if !profile.org_slug.is_empty() { profile.org_slug } else { org_slug },
             email: profile.email,
             org_name: profile.org_name,
@@ -633,10 +792,23 @@ impl Enterprise {
             expires_at: String::new(),
         };
         write_secrets(&self.home(), &secrets)?;
-        *self.health.lock().unwrap() = CachedHealth {
-            status: "connected".into(),
-            error: String::new(),
-            checked_at: now_s(),
+        let policy_sync = self.sync_policy_with(&base_url, &token, Some(&me_hints)).await;
+        *self.health.lock().unwrap() = match policy_sync {
+            Ok(()) => CachedHealth {
+                status: "connected".into(),
+                error: String::new(),
+                checked_at: now_s(),
+            },
+            Err((401 | 403, msg)) => CachedHealth {
+                status: "expired".into(),
+                error: msg,
+                checked_at: now_s(),
+            },
+            Err((_, msg)) => CachedHealth {
+                status: "error".into(),
+                error: msg,
+                checked_at: now_s(),
+            },
         };
         self.publish_info().await;
         crate::net::enterprise_hub::sync_after_signin_with(&self.hub, &self.net_shared).await;
@@ -649,10 +821,12 @@ impl Enterprise {
         Ok(())
     }
 
-    /// Refresh profile and check token validity against `GET /v1/me`.
+    /// Refresh profile, policy, and token validity against `GET /v1/me` and `GET /v1/policy`.
     pub async fn refresh(&self) -> Result<(), String> {
         let Some(mut s) = read_secrets(&self.home()) else {
+            policy::clear(&self.home());
             *self.health.lock().unwrap() = CachedHealth::default();
+            self.publish_info().await;
             return Ok(());
         };
         match fetch_me(self.home(), s.url.clone(), s.token.clone()).await {
@@ -662,22 +836,48 @@ impl Enterprise {
                 if !p.org_slug.is_empty() { s.org_slug = p.org_slug; }
                 if !p.display_name.is_empty() { s.display_name = p.display_name; }
                 let _ = write_secrets(&self.home(), &s);
-                *self.health.lock().unwrap() = CachedHealth {
-                    status: "connected".into(),
-                    error: String::new(),
-                    checked_at: now_s(),
-                };
-                self.publish_info().await;
-                self.hub.push_all(&json!({"t": "enterprise"}));
-                Ok(())
+                let sync_res = self.sync_policy_with(&s.url, &s.token, Some(&p.hints)).await;
+                match sync_res {
+                    Ok(()) => {
+                        *self.health.lock().unwrap() = CachedHealth {
+                            status: "connected".into(),
+                            error: String::new(),
+                            checked_at: now_s(),
+                        };
+                        self.publish_info().await;
+                        self.hub.push_all(&json!({"t": "enterprise"}));
+                        Ok(())
+                    }
+                    Err((code, msg)) => {
+                        let st = if code == 401 || code == 403 { "expired" } else { "error" };
+                        *self.health.lock().unwrap() = CachedHealth {
+                            status: st.into(),
+                            error: msg.clone(),
+                            checked_at: now_s(),
+                        };
+                        self.publish_info().await;
+                        self.hub.push_all(&json!({"t": "enterprise"}));
+                        Err(msg)
+                    }
+                }
             }
             Err((code, msg)) => {
-                let st = if code == 401 || code == 403 { "expired" } else { "error" };
+                let st = if code == 401 || code == 403 {
+                    policy::set_revoked(&self.home(), msg.clone());
+                    crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+                    "expired"
+                } else {
+                    if code == 200 {
+                        policy::set_invalid(&self.home(), msg.clone());
+                    }
+                    "error"
+                };
                 *self.health.lock().unwrap() = CachedHealth {
                     status: st.into(),
                     error: msg.clone(),
                     checked_at: now_s(),
                 };
+                self.publish_info().await;
                 self.hub.push_all(&json!({"t": "enterprise"}));
                 Err(msg)
             }
@@ -687,12 +887,19 @@ impl Enterprise {
     /// Notify `Enterprise` after `enterprise_hub` wrote or removed `secrets/enterprise.json`.
     pub async fn notify_external_change(&self) {
         if read_secrets(&self.home()).is_some() {
+            let pol = policy::state_for(&self.home());
+            let (st, err) = match pol {
+                policy::PolicyState::Revoked { reason } => ("expired", reason),
+                policy::PolicyState::Invalid { reason } => ("error", reason),
+                _ => ("connected", String::new()),
+            };
             *self.health.lock().unwrap() = CachedHealth {
-                status: "connected".into(),
-                error: String::new(),
+                status: st.into(),
+                error: err,
                 checked_at: now_s(),
             };
         } else {
+            policy::clear(&self.home());
             *self.health.lock().unwrap() = CachedHealth::default();
             self.attempts.lock().unwrap().clear();
         }
@@ -701,7 +908,7 @@ impl Enterprise {
     }
 
     /// Sign out: unlink desktop auto-link while credentials exist, revoke token remotely (best-effort),
-    /// and remove `<home>/secrets/enterprise.json`.
+    /// clear cached policy, and remove `<home>/secrets/enterprise.json`.
     pub async fn sign_out(&self) -> Result<(), String> {
         crate::net::enterprise_hub::sync_before_signout_with(&self.hub, &self.net_shared).await;
         if let Some(s) = read_secrets(&self.home()) {
@@ -711,6 +918,7 @@ impl Enterprise {
             }
         }
         remove_secrets(&self.home())?;
+        policy::clear(&self.home());
         *self.health.lock().unwrap() = CachedHealth::default();
         self.attempts.lock().unwrap().clear();
         self.publish_info().await;
@@ -731,6 +939,7 @@ impl RpcHandler for EnterpriseRpc {
             };
             match p["op"].as_str().unwrap_or("status") {
                 "status" => ok(ent.status_view().await),
+                "policy" => ok(policy::state_for(&ent.home()).summary_json()),
                 "refresh" => {
                     let _ = ent.refresh().await;
                     ok(ent.status_view().await)
@@ -951,7 +1160,7 @@ mod tests {
         let h = test_hub("pkce").await;
         let ent = Enterprise::new(&h.hub);
 
-        let (srv_url, srv) = mock_server(3, |method, path, raw| {
+        let (srv_url, srv) = mock_server(4, |method, path, raw| {
             if method == "GET" && path.starts_with("/v1/auth/providers") {
                 (200, r#"[{"id":"11111111-1111-1111-1111-111111111111","provider":"google","displayName":"Google"}]"#.into())
             } else if method == "POST" && path == "/v1/auth/desktop/token" {
@@ -968,6 +1177,8 @@ mod tests {
                     200,
                     json!({"email": "alex@example.com", "tenantName": "Acme Hardware", "tenantSlug": "acme", "displayName": "Alex"}).to_string(),
                 )
+            } else if method == "GET" && path == "/v1/policy" {
+                (404, "{}".into())
             } else {
                 (404, "{}".into())
             }
@@ -1042,9 +1253,11 @@ mod tests {
         let h = test_hub("token").await;
         let ent = Enterprise::new(&h.hub);
 
-        let (srv_url, srv) = mock_server(2, |method, path, _raw| {
+        let (srv_url, srv) = mock_server(3, |method, path, _raw| {
             if method == "GET" && path == "/v1/me" {
                 (200, json!({"email": "sam@example.com", "tenantName": "Lab", "tenantSlug": "lab", "displayName": "Sam"}).to_string())
+            } else if method == "GET" && path == "/v1/policy" {
+                (404, "{}".into())
             } else if method == "PUT" && path == "/v1/me/settings-backup" {
                 (200, json!({"v": 1, "entries": {}}).to_string())
             } else if method == "POST" && path == "/v1/auth/logout" {
@@ -1067,6 +1280,187 @@ mod tests {
         assert_eq!(out[0]["result"]["connected"], false);
         assert!(!h.cfg.home.join("secrets/enterprise.json").exists());
 
+        let _ = tokio::task::spawn_blocking(move || srv.join().unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn policy_sync_enforces_seat_tier_hard_denies_effort_cap_revocation_and_signout() {
+        let h = test_hub("policy-e2e").await;
+        let ent = Enterprise::new(&h.hub);
+        // Seed a project and thread so hub.request exercises real RPC entry points.
+        h.hub
+            .commit_many(&[
+                json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
+                json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            ])
+            .await
+            .unwrap();
+
+        let call_n = Arc::new(AtomicU64::new(0));
+        let call_n2 = call_n.clone();
+        let (srv_url, srv) = mock_server(6, move |method, path, _raw| {
+            let n = call_n2.fetch_add(1, Ordering::SeqCst);
+            if method == "GET" && path == "/v1/me" {
+                if n < 2 {
+                    (
+                        200,
+                        json!({
+                            "email": "alex@example.com",
+                            "tenantName": "Acme",
+                            "tenantSlug": "acme",
+                            "role": "engineer",
+                            "seatTier": "enterprise_full",
+                            "scopes": ["*"]
+                        })
+                        .to_string(),
+                    )
+                } else if n < 4 {
+                    (
+                        200,
+                        json!({
+                            "email": "alex@example.com",
+                            "tenantName": "Acme",
+                            "tenantSlug": "acme",
+                            "role": "engineer",
+                            "seatTier": "bot_only",
+                            "scopes": ["*"]
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (401, json!({"error": {"message": "token revoked"}}).to_string())
+                }
+            } else if method == "GET" && path == "/v1/policy" {
+                if n < 2 {
+                    (
+                        200,
+                        json!({
+                            "llmPolicy": {
+                                "providers": [
+                                    {"provider": "anthropic", "models": ["claude-sonnet-*"], "zdr": true},
+                                    {"provider": "openai", "models": ["*"], "zdr": false}
+                                ],
+                                "zdrRequired": true
+                            },
+                            "seatTier": "enterprise_full",
+                            "governancePolicy": {
+                                "hardDeniedCapabilities": ["tools.shell.exec"],
+                                "maxEffort": "medium"
+                            },
+                            "effectivePolicy": {
+                                "role": "engineer",
+                                "seatTier": "enterprise_full",
+                                "capabilities": [
+                                    {"id": "ai.llm.use", "allowed": true, "source": "role_default", "state": "inherit", "roleDefault": true, "orgHardDenied": false, "seatTierBlocked": false, "explanation": "Allowed"},
+                                    {"id": "ai.models.external_providers", "allowed": true, "source": "role_default", "state": "inherit", "roleDefault": true, "orgHardDenied": false, "seatTierBlocked": false, "explanation": "Allowed"},
+                                    {"id": "ai.models.high_effort", "allowed": true, "source": "role_default", "state": "inherit", "roleDefault": true, "orgHardDenied": false, "seatTierBlocked": false, "explanation": "Allowed"},
+                                    {"id": "tools.shell.exec", "allowed": false, "source": "org_hard_deny", "state": "inherit", "roleDefault": true, "orgHardDenied": true, "seatTierBlocked": false, "explanation": "Denied by org hard-deny."},
+                                    {"id": "git.push", "allowed": true, "source": "role_default", "state": "inherit", "roleDefault": true, "orgHardDenied": false, "seatTierBlocked": false, "explanation": "Allowed"}
+                                ],
+                                "allowedCapabilities": ["ai.llm.use", "ai.models.external_providers", "ai.models.high_effort", "git.push"],
+                                "effectivePermissions": ["llm:use"],
+                                "constraints": {
+                                    "allowedProviders": ["anthropic", "openai"],
+                                    "maxEffort": "medium"
+                                }
+                            }
+                        })
+                        .to_string(),
+                    )
+                } else {
+                    (
+                        200,
+                        json!({
+                            "llmPolicy": {
+                                "providers": [{"provider": "anthropic", "models": ["*"], "zdr": true}],
+                                "zdrRequired": true
+                            },
+                            "seatTier": "bot_only",
+                            "governancePolicy": {},
+                            "effectivePolicy": {
+                                "role": "engineer",
+                                "seatTier": "bot_only",
+                                "capabilities": [],
+                                "allowedCapabilities": ["ai.llm.use", "compute.bots.operate", "compute.vm.use", "collab.rooms.use", "parts.read", "boards.read"],
+                                "effectivePermissions": ["llm:use"],
+                                "constraints": {"allowedProviders": ["anthropic"]}
+                            }
+                        })
+                        .to_string(),
+                    )
+                }
+            } else {
+                (204, String::new())
+            }
+        });
+
+        ent.set_token(&srv_url, "acme", "bpe_u_policy_test_tok").await.unwrap();
+        let st = ent.status_view().await;
+        assert_eq!(st["seat_tier"], "enterprise_full");
+        assert_eq!(st["policy"]["status"], "active");
+        assert!(!st.to_string().to_ascii_lowercase().contains("boat"));
+
+        let (mut conn, _) = h.hub.connect(false);
+        // Hard-denied shell execution is blocked at Hub::request.
+        let r_term = h.hub.request(&mut conn, &json!({"id": 1, "m": "term.open", "p": {"thread": "t1"}})).await;
+        assert_eq!(r_term[0]["ok"], false);
+        assert_eq!(r_term[0]["errorCode"], "enterprise_org_hard_deny");
+
+        // Effort cap medium blocks high effort, allows medium.
+        let r_high = h.hub.request(&mut conn, &json!({"id": 2, "m": "thread.effort", "p": {"thread": "t1", "effort": "high"}})).await;
+        assert_eq!(r_high[0]["ok"], false);
+        assert_eq!(r_high[0]["errorCode"], "enterprise_effort_capped");
+
+        // ZDR blocks non-ZDR codex provider.
+        let r_codex = h.hub.request(&mut conn, &json!({"id": 3, "m": "thread.provider", "p": {"thread": "t1", "provider": "codex"}})).await;
+        assert_eq!(r_codex[0]["ok"], false);
+        assert_eq!(r_codex[0]["errorCode"], "enterprise_zdr_required");
+
+        // Refresh picks up seat downgrade to bot_only (privilege drop!).
+        ent.refresh().await.unwrap();
+        let st2 = ent.status_view().await;
+        assert_eq!(st2["seat_tier"], "bot_only");
+        assert_eq!(st2["policy"]["privilegeDropped"], true);
+        let r_git = h.hub.request(&mut conn, &json!({"id": 4, "m": "git.act", "p": {"thread": "t1", "action": "commit_push"}})).await;
+        assert_eq!(r_git[0]["ok"], false);
+        assert_eq!(r_git[0]["errorCode"], "enterprise_seat_tier_blocked");
+
+        // Refresh sees 401 -> immediately fails closed as revoked!
+        assert!(ent.refresh().await.is_err());
+        let st3 = ent.status_view().await;
+        assert_eq!(st3["connection_status"], "expired");
+        assert_eq!(st3["policy"]["status"], "revoked");
+        let r_turn = h.hub.request(&mut conn, &json!({"id": 5, "m": "turn.start", "p": {"thread": "t1", "text": "hi"}})).await;
+        assert_eq!(r_turn[0]["ok"], false);
+        assert_eq!(r_turn[0]["errorCode"], "enterprise_session_revoked");
+
+        // Sign-out is always allowed and returns hub to unenrolled personal mode.
+        ent.sign_out().await.unwrap();
+        assert_eq!(policy::state_for(&h.cfg.home), policy::PolicyState::Unenrolled);
+        let _ = tokio::task::spawn_blocking(move || srv.join().unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupted_policy_payload_fails_closed() {
+        let h = test_hub("policy-corrupt").await;
+        let ent = Enterprise::new(&h.hub);
+        let (srv_url, srv) = mock_server(2, |method, path, _raw| {
+            if method == "GET" && path == "/v1/me" {
+                (200, json!({"email": "sam@example.com", "tenantName": "Lab", "role": "org_admin"}).to_string())
+            } else if method == "GET" && path == "/v1/policy" {
+                (200, r#"{"seatTier":"invalid_tier_value"}"#.into())
+            } else {
+                (404, "{}".into())
+            }
+        });
+
+        ent.set_token(&srv_url, "lab", "bpe_u_corrupt_test").await.unwrap();
+        let st = ent.status_view().await;
+        assert_eq!(st["policy"]["status"], "invalid");
+        assert!(policy::check_capability(&h.cfg.home, policy::Capability::AiLlmUse).is_err());
+        assert!(policy::check_capability(&h.cfg.home, policy::Capability::ToolsShellExec).is_err());
+
+        policy::clear(&h.cfg.home);
         let _ = tokio::task::spawn_blocking(move || srv.join().unwrap()).await.unwrap();
     }
 }

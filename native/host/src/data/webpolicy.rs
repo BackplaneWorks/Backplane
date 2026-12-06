@@ -260,6 +260,36 @@ pub fn policy(method: &str, params: &Value) -> Policy {
     classify(method, params).unwrap_or(Policy::Denied)
 }
 
+/// Authorize a data/1 client request (browser or native) against both the browser
+/// allow-list (when `is_browser` is true) and the active Backplane Enterprise policy
+/// (44 capabilities, seat-tier ceiling, org hard-denies, effort caps, provider/model rules,
+/// and fail-closed session/policy state).
+pub fn authorize_with_enterprise(
+    is_browser: bool,
+    method: &str,
+    params: &Value,
+    ent: &crate::enterprise::policy::PolicyState,
+) -> Result<Policy, crate::enterprise::policy::PolicyDenial> {
+    let base = if is_browser {
+        policy(method, params)
+    } else {
+        Policy::Activity
+    };
+    if base == Policy::Denied {
+        return Ok(Policy::Denied);
+    }
+    // Check remote /far access when a data/1 request targets another machine (`<link>~<id>`).
+    if ent.is_enforced() {
+        let th = params["thread"].as_str().unwrap_or("");
+        let pr = params["project"].as_str().unwrap_or("");
+        if crate::data::machines::is_far(th) || crate::data::machines::is_far(pr) {
+            ent.check_capability(crate::enterprise::policy::Capability::MachinesRemoteFar)?;
+        }
+        ent.check_rpc(method, params)?;
+    }
+    Ok(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -374,6 +404,89 @@ mod tests {
     #[should_panic(expected = "unclassified method example.new")]
     fn adding_an_unclassified_rpc_fails_the_check() {
         check_dispatch(r#"        "example.new" => Ok(json!({}))"#);
+    }
+
+    #[test]
+    fn authorize_with_enterprise_enforces_seat_tier_hard_denies_effort_far_and_revocation() {
+        use crate::enterprise::policy::{self, PolicyState};
+        use serde_json::json;
+
+        // Unenrolled: preserves browser policy & native access.
+        assert_eq!(
+            authorize_with_enterprise(true, "message.send", &json!({"thread":"t1"}), &PolicyState::Unenrolled).unwrap(),
+            Policy::Activity
+        );
+        assert_eq!(
+            authorize_with_enterprise(true, "viewer.git", &json!({"thread":"t1"}), &PolicyState::Unenrolled).unwrap(),
+            Policy::Denied
+        );
+        assert_eq!(
+            authorize_with_enterprise(false, "term.new", &json!({"thread":"t1"}), &PolicyState::Unenrolled).unwrap(),
+            Policy::Activity
+        );
+
+        // Bot-Only seat tier: allows bot.say, room.post, viewer.watch; blocks term.new, viewer.git, far threads.
+        let bot_only_resp = policy::parse_policy_response(
+            &json!({
+                "seatTier": "bot_only",
+                "governancePolicy": {"maxEffort": "medium"},
+                "llmPolicy": {
+                    "providers": [{"provider": "anthropic", "models": ["*"], "zdr": true}],
+                    "zdrRequired": true
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let me = policy::MePolicyHints {
+            role: "engineer".into(),
+            seat_tier: Some(policy::SeatTier::BotOnly),
+            ..Default::default()
+        };
+        let bot_only = PolicyState::Active(policy::resolve_policy(Some(&me), Some(&bot_only_resp), 100));
+
+        assert!(authorize_with_enterprise(true, "bot.say", &json!({"bot":"b1"}), &bot_only).is_ok());
+        assert!(authorize_with_enterprise(true, "room.post", &json!({"room":"r1"}), &bot_only).is_ok());
+        assert!(authorize_with_enterprise(true, "viewer.watch", &json!({"thread":"t1"}), &bot_only).is_ok());
+        assert_eq!(
+            authorize_with_enterprise(true, "term.new", &json!({"thread":"t1"}), &bot_only)
+                .unwrap_err()
+                .code,
+            "enterprise_seat_tier_blocked"
+        );
+        assert_eq!(
+            authorize_with_enterprise(false, "viewer.git", &json!({"thread":"t1","action":"commit_push"}), &bot_only)
+                .unwrap_err()
+                .code,
+            "enterprise_seat_tier_blocked"
+        );
+        assert_eq!(
+            authorize_with_enterprise(true, "thread.pick", &json!({"thread":"t1","action":"effort","value":"high"}), &bot_only)
+                .unwrap_err()
+                .code,
+            "enterprise_effort_capped"
+        );
+        assert_eq!(
+            authorize_with_enterprise(true, "message.send", &json!({"thread":"L1~t1"}), &bot_only)
+                .unwrap_err()
+                .code,
+            "enterprise_seat_tier_blocked"
+        );
+
+        // Revoked session fails closed on governed actions for both browser and native clients.
+        let revoked = PolicyState::Revoked { reason: "HTTP 401".into() };
+        assert_eq!(
+            authorize_with_enterprise(true, "message.send", &json!({"thread":"t1"}), &revoked)
+                .unwrap_err()
+                .code,
+            "enterprise_session_revoked"
+        );
+        assert_eq!(
+            authorize_with_enterprise(false, "term.new", &json!({"thread":"t1"}), &revoked)
+                .unwrap_err()
+                .code,
+            "enterprise_session_revoked"
+        );
     }
 
 }

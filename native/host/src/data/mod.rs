@@ -1367,7 +1367,7 @@ pub fn phone_info_frame(v: &Value) -> Option<Value> {
     let keep: serde_json::Map<String, Value> = v["info"].as_object()?.iter().filter(|(k, _)| phone_info(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
     (!keep.is_empty()).then(|| json!({"t":"info","info":keep}))
 }
-pub fn phone_info(key: &str) -> bool { key == "hub.offer" || key == "hub.back" || key == crate::settings::provider_notice::INFO_KEY || key.starts_with("mgmt.") || key.starts_with("kicad.checks.") || key.starts_with("review.") }
+pub fn phone_info(key: &str) -> bool { key == "hub.offer" || key == "hub.back" || key == crate::settings::provider_notice::INFO_KEY || key == crate::enterprise::policy::INFO_KEY || key == "enterprise.status" || key.starts_with("mgmt.") || key.starts_with("kicad.checks.") || key.starts_with("review.") }
 
 async fn handle(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value) -> Value {
     handle_for(hub, c, subs, v, false).await
@@ -1517,7 +1517,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut no_provider_sent = no_provider.clone();
     let favorite_models = crate::settings::models::parse_favorite_keys(&hub.setting(crate::settings::models::FAVORITES_KEY).await.unwrap_or_default());
     let notify_sound = crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref());
-    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":hub.info_now()["hub.back"].as_str().unwrap_or(""),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"notifySound":notify_sound}); if let Some(c) = z { hello["z"] = json!(c) }
+    let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":hub.info_now()["hub.back"].as_str().unwrap_or(""),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"notifySound":notify_sound,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
     // the home (feature "home", net/home.rs): where the uberbot lives, as this hub sees it; `k:"home"` pushes follow it on a lists subscription
     let mut home_sent = crate::net::home::now(&hub).await; hello["home"] = home_sent.clone();
     // the bot's presence (feature "presence", net/presence.rs): keys and fields a client says in its own language; `k:"presence"` pushes follow it
@@ -1551,29 +1551,37 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 let Some(m) = m else { return Ok(()) }; let m = m?;
                 if matches!(m, Message::Close(_)) { return Ok(()) }
                 let v = match wire::decode(&m) { None => continue, Some(Err(r)) => { tx.send(pack(&r, json_mode)).await?; continue } Some(Ok(v)) => v };
+                let (method, params) = (s(&v, "m"), v.get("p").unwrap_or(&Value::Null));
+                let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
                 if let Some((ref device_id, ref reg)) = browser {
                     // 1. Check validity without touching idle activity first.
                     if !browser_alive(&hub, reg, device_id, conn.client, false).await { let _ = tx.send(Message::Close(None)).await; return Ok(()) }
-                    // 2. Enforce allow-list before recording any activity.
-                    let (method, params) = (s(&v, "m"), v.get("p").unwrap_or(&Value::Null));
-                    match webpolicy::policy(method, params) {
-                        webpolicy::Policy::Devices => {
+                    // 2. Enforce browser allow-list AND Enterprise policy before recording any activity.
+                    match webpolicy::authorize_with_enterprise(true, method, params, &ent_pol) {
+                        Err(denial) => {
+                            tx.send(pack(&json!({"t":"reply","id":v["id"],"ok":false,"error":denial.message,"errorCode":denial.code}), json_mode)).await?;
+                            continue
+                        }
+                        Ok(webpolicy::Policy::Devices) => {
                             let page = crate::net::devicespage::browser_page(reg, device_id);
                             let reply = pack(&json!({"t":"reply","id":v["id"],"ok":true,"result":page}), json_mode);
                             if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, reply).await? { return Ok(()) }
                             continue
                         }
-                        webpolicy::Policy::Denied => {
+                        Ok(webpolicy::Policy::Denied) => {
                             tx.send(pack(&json!({"t":"reply","id":v["id"],"ok":false,"error":"not allowed for browser"}), json_mode)).await?;
                             continue
                         }
-                        webpolicy::Policy::Activity => {
+                        Ok(webpolicy::Policy::Activity) => {
                             if !browser_alive(&hub, reg, device_id, conn.client, true).await {
                                 let _ = tx.send(Message::Close(None)).await; return Ok(())
                             }
                         }
-                        webpolicy::Policy::Passive => {}
+                        Ok(webpolicy::Policy::Passive) => {}
                     }
+                } else if let Err(denial) = webpolicy::authorize_with_enterprise(false, method, params, &ent_pol) {
+                    tx.send(pack(&json!({"t":"reply","id":v["id"],"ok":false,"error":denial.message,"errorCode":denial.code}), json_mode)).await?;
+                    continue
                 }
                 if waits_far(&v) {
                     let is_browser = browser.is_some();

@@ -727,6 +727,15 @@ impl Agents {
                             return Err(why.to_string());
                         }
                     }
+                    // Backplane Enterprise LLM policy check before accepting a new turn.
+                    if let Some((prov, model, effort)) = {
+                        let w = self.world().await;
+                        w.threads.get(th).map(|t| (t.provider.clone(), t.model.clone(), w.setting(&format!("effort.{th}")).to_string()))
+                    } {
+                        if let Err(denial) = crate::enterprise::policy::check_llm(&self.hub.cfg.home, &prov, &model, None, &effort) {
+                            return Err(denial.message);
+                        }
+                    }
                     if who.client > 0 && !retry && !text.trim().is_empty() {
                         // the star nudge counts this prompt in the same commit; the offer (the fifth) goes to this connection after it
                         let (mut extra, offer) = crate::statehost::policies().map(|p| p.star_prompt(&msg, now_s())).unwrap_or((vec![], None));
@@ -1232,6 +1241,10 @@ impl Actor {
         if let Err(e) = remake_folder(cwd, &root).await { let (why, kind) = start_failed("codex", &e); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(why, kind, &format!("spawn-{now}")).await; return }
         let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         self.model = model.clone();
+        if let Err(denial) = crate::enterprise::policy::check_llm(&self.ag.hub.cfg.home, &t.provider, &model, None, &effort) {
+            self.fail(denial.message, "policy", &format!("policy-{now}")).await;
+            return;
+        }
         // infinite context (agents/recall.rs): a new turn runs in a fresh session with the view ahead of its text; a steer keeps the running turn's session
         let fresh = !self.person && !self.steering && self.ag.recall_on(&th);
 
@@ -1718,16 +1731,38 @@ impl Actor {
             let w = self.ag.world().await;
             (w.bot(&th).to_string(), w.setting(&format!("effort.{th}")).to_string(), self.cx.think, w.setting(&format!("speed.{th}")).to_string())
         };
+        let ent_pol = crate::enterprise::policy::state_for(&self.ag.hub.cfg.home);
+        if let Err(denial) = ent_pol.check_llm("claude", &model, None, &effort) {
+            return Err(denial.message);
+        }
         if let Some(sx) = crate::skillx::svc::get() {
-            for sk in sx.reg().for_thread("claude", &t.project, &bot) {
-                let d = crate::skillx::model::skill_dir(&self.ag.host.home, &sk.id);
-                if d.is_dir() { dirs.push(d.to_string_lossy().into_owned()); }
+            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsSkillsRun).is_ok() {
+                for sk in sx.reg().for_thread("claude", &t.project, &bot) {
+                    let d = crate::skillx::model::skill_dir(&self.ag.host.home, &sk.id);
+                    if d.is_dir() { dirs.push(d.to_string_lossy().into_owned()); }
+                }
             }
         }
         dirs.push(self.ag.host.home.join("attachments").to_string_lossy().into_owned());
         let plugins = own;
         let speed = speed::effective(&speed::info_now(), "claude", &model, &want);
         let mut disallowed = mcp.disallowed.clone(); if self.ag.in_review(&th).await { disallowed.extend(snapguard::CLAUDE_DENY.iter().map(|x| x.to_string())) } // a review's design files are read-only to Claude's own tools too
+        if ent_pol.is_enforced() {
+            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsShellExec).is_err() {
+                disallowed.push("Bash".into());
+            }
+            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsFilesWrite).is_err() {
+                for tool in ["Write", "Edit", "MultiEdit", "NotebookEdit"] {
+                    disallowed.push(tool.into());
+                }
+            }
+            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsWebSearch).is_err() {
+                disallowed.push("WebSearch".into());
+            }
+            if ent_pol.check_capability(crate::enterprise::policy::Capability::ToolsWebFetch).is_err() {
+                disallowed.push("WebFetch".into());
+            }
+        }
         let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed });
         let mut keep = vec![]; // the files Claude reads at its start, removed when it ends
         // the MCP config holds the thread's key: on every platform it goes in a private file, never on the command line (`/proc/<pid>/cmdline` is world-readable on Linux, F-009)

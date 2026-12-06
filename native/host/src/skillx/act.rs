@@ -37,6 +37,8 @@ pub async fn act(s: &Arc<Skillx>, action: &str, value: &str, ui: &Ui<'_>) -> Res
     match action {
         "skill-add" => {
             let mode = ui_s(ui, "mode");
+            crate::enterprise::policy::check_skill_install(&s.home, mode == "git")
+                .map_err(|d| d.message)?;
             let name = ui_s(ui, "skname");
             let desc = ui_s(ui, "skdesc");
             let body = ui_s(ui, "skbody");
@@ -73,6 +75,8 @@ pub async fn act(s: &Arc<Skillx>, action: &str, value: &str, ui: &Ui<'_>) -> Res
             Ok(cleared(&format!("open:{}", saved.id)))
         }
         "skill-save" => {
+            crate::enterprise::policy::check_skill_install(&s.home, false)
+                .map_err(|d| d.message)?;
             let id = value;
             let old = s.reg().get(id).cloned().ok_or_else(|| format!("No custom skill {id}"))?;
             let desc = if (ui.get)("skdesc").is_some() { ui_s(ui, "skdesc").trim().to_string() } else { old.description.clone() };
