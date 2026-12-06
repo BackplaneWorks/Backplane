@@ -131,6 +131,18 @@ pub fn sync_dir_for_mode(ver_dir: &Path, mode: &str, create_missing: bool) -> Re
     Ok(())
 }
 
+/// Ensure the American Embedded color theme JSONs (`american-embedded-dark.json`,
+/// `american-embedded-light.json`, `backplane_dark.json`) exist in `<config_root>/<ver>/colors/`
+/// without touching `eeschema.json`/`pcbnew.json` (safe while KiCad is running).
+pub fn ensure_themes_installed(version: &str) {
+    if crate::copy::on() {
+        return;
+    }
+    let Some(root) = super::libtables::config_root() else { return };
+    let ver = super::libtables::settings_version(version).unwrap_or_else(|| "10.99".into());
+    let _ = install_color_themes(&root.join(ver));
+}
+
 /// Sync the active Backplane KiCad runtime's settings directory (`<config_root>/<major.minor>`)
 /// on Linux (`~/.config/kicad` / `$XDG_CONFIG_HOME/kicad`), macOS (`~/Library/Preferences/kicad`),
 /// or Windows (`%APPDATA%\kicad`), respecting `KICAD_CONFIG_HOME` and copy-mode guard.
