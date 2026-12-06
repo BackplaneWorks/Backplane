@@ -352,6 +352,7 @@ impl FarRouter for Router {
             .filter(|(c, (l, _, _))| l == link && hub.is_attached(**c))
             .map(|(c, (_, m, p))| (*c, m.clone(), p.clone()))
             .collect();
+        let machine = machine_name(&self.sync, link);
         for (client, m, mut local) in replay {
             // Ensure `watching` holds `(client, link)` before replaying `last_watch` so incoming
             // `/far/ws` frames from the replayed watch are never dropped as stale after an offline rollback.
@@ -362,6 +363,7 @@ impl FarRouter for Router {
                     o.insert("fresh".into(), json!(true));
                 }
             }
+            hub.push(client, json!({"t": "plot", "offline": false, "link": link, "machine": machine}));
             let (sync, hub2, link2) = (self.sync.clone(), hub.clone(), link.to_string());
             tokio::spawn(async move {
                 let body = json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string();
@@ -381,7 +383,9 @@ impl FarRouter for Router {
             .filter(|(c, (l, _))| l == link && hub.is_attached(**c))
             .map(|(c, _)| *c)
             .collect();
+        let machine = machine_name(&self.sync, link);
         for client in clients {
+            hub.push(client, json!({"t": "plot", "offline": true, "link": link, "machine": machine}));
             if self.pulling.lock().unwrap().insert(client) {
                 pull_loop(
                     self.sync.clone(),

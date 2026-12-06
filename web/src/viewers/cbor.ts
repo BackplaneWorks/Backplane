@@ -7,6 +7,7 @@ export interface CborObject {
 
 export type CborValue =
   | number
+  | boolean
   | string
   | Uint8Array
   | CborValue[]
@@ -110,6 +111,10 @@ export function decodeCbor(b: Uint8Array): CborValue | null {
         }
         return map;
       }
+      case 7:
+        if (n === 20) return false;
+        if (n === 21) return true;
+        return null;
       default:
         return null;
     }
