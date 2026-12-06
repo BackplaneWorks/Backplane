@@ -74,8 +74,8 @@ fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::syn
                     /* i18n-ok: the status is kept in English (the e2e report reads it) and drawn through trs */ else { last = fnv(&body); failing = false; Some(decode_jpeg(&body).map(Some).ok_or_else(|| "frame is not a JPEG".to_string())) }
                 }
                 Ok((404, _)) => {
-                    // no page exists for this owner yet: ask the hub to open one (at most every 5 s), its first frame follows
-                    if opened.map_or(true, |t| t.elapsed() > Duration::from_secs(5)) { opened = Some(std::time::Instant::now());
+                    // no page exists for this owner yet: ask the hub to open one (at most every 5 s, or immediately after a hub reconnect), its first frame follows
+                    if failing || opened.map_or(true, |t| t.elapsed() > Duration::from_secs(5)) { opened = Some(std::time::Instant::now());
                         let _ = hub_open.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(serde_json::json!({"bot": owner, "op": "open"})), "browser")); }
                     /* i18n-ok: compared below, drawn through trs */ Some(Err("Opening the browser…".into()))
                 }
@@ -228,7 +228,7 @@ impl BrowserPage {
         if use_poller { spawn_poller(base, owner.clone(), token, hub_tx.clone(), stop.clone(), vis, wake_rx, tx); }
         cx.spawn(async move |weak, cx| {
             while let Ok(msg) = rx.recv().await {
-                if weak.update(cx, |this, cx| { match msg { Ok(Some(i)) => { if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); } Ok(None) => this.status.clear(), Err(e) => this.status = e } cx.notify(); }).is_err() { break }
+                if weak.update(cx, |this, cx| { match msg { Ok(Some(i)) => { if let Some(old) = this.image.replace(i) { this.retired.push(old); } this.status.clear(); this.open_error = None; } Ok(None) => { this.status.clear(); this.open_error = None; } Err(e) => this.status = e } cx.notify(); }).is_err() { break }
             }
         }).detach();
         #[cfg(feature = "cef")]
@@ -423,10 +423,10 @@ pub fn page_shortcut(key: &str, shift: bool) -> Option<serde_json::Value> {
 /// returns it), the tabs come back as the helper's `tabs` event (info `browser.tabs.<owner>`).
 pub struct Bar { hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>, tabs: Vec<(String, String, String, bool)>, url: String, text: String, edit: bool, taken: bool, fresh: bool,
     dragging: bool, last_drag: (u32, u32), last_drag_at: Option<Instant>,
-    focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32), sent_at: Option<Instant> }
+    focus: FocusHandle, bar_focus: FocusHandle, bounds: Arc<std::sync::Mutex<Option<Bounds<Pixels>>>>, image: (f32, f32), sent_view: (u32, u32, u16), sent_at: Option<Instant> }
 impl Bar {
     fn new(cx: &mut Context<BrowserPage>, hub: tokio::sync::mpsc::Sender<crate::hub::Command>, owner: String, wake: std::sync::mpsc::SyncSender<()>) -> Self {
-        Bar { hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0), sent_at: None }
+        Bar { hub, owner, wake, tabs: Vec::new(), url: String::new(), text: String::new(), edit: false, taken: false, fresh: false, dragging: false, last_drag: (0, 0), last_drag_at: None, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bounds: Arc::default(), image: (1.0, 1.0), sent_view: (0, 0, 0), sent_at: None }
     }
     fn rpc(&self, p: serde_json::Value) { let _ = self.hub.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(p), "browser")); let _ = self.wake.try_send(()); }
     fn toolbar(&mut self, command: &str, extra: serde_json::Value) {
@@ -496,12 +496,15 @@ impl Bar {
     }
     fn render(&mut self, owner: Option<&WeakEntity<crate::Backplane>>, light: bool, size: Option<(f32, f32)>, content: AnyElement, window: &mut Window, cx: &mut Context<BrowserPage>) -> AnyElement {
         if let Some(s) = size { self.image = s; }
-        // the page fills its pane: when the pane's size changed (and not more than ~3 times a second) the helper's page is given that size
+        // the page fills its pane: when the pane's size or scale changed (and not more than ~3 times a second) the helper's page is given that size
         if let Some(b) = *self.bounds.lock().unwrap() {
             let (w, h) = (f32::from(b.size.width) as u32, f32::from(b.size.height) as u32);
-            let moved = (w as i64 - self.sent_view.0 as i64).abs() > 8 || (h as i64 - self.sent_view.1 as i64).abs() > 8;
+            let dpr = window.scale_factor().clamp(1.0, 2.0);
+            let dpr_q = (dpr * 100.0).round() as u16;
+            let moved = (w as i64 - self.sent_view.0 as i64).abs() > 8 || (h as i64 - self.sent_view.1 as i64).abs() > 8 || dpr_q != self.sent_view.2;
             if moved && w >= 64 && h >= 64 && self.sent_at.map_or(true, |t| t.elapsed() > Duration::from_millis(300)) {
-                self.sent_view = (w, h); self.sent_at = Some(Instant::now()); self.rpc(serde_json::json!({"bot": self.owner, "op": "viewport", "width": w, "height": h}));
+                self.sent_view = (w, h, dpr_q); self.sent_at = Some(Instant::now());
+                self.rpc(serde_json::json!({"bot": self.owner, "op": "viewport", "width": w, "height": h, "dpr": dpr}));
             }
         }
         let c = |n: &str| theme::color(light, n);

@@ -55,13 +55,26 @@ pub fn cef_url(s: &str) -> String {
 }
 /// Cef.toolbar.args: what the helper is asked for a toolbar command.
 pub fn toolbar_args(cmd: &str, o: &Value) -> Value {
+    toolbar_args_with_home(cmd, o, Some("https://www.google.com/"))
+}
+/// Toolbar arguments with the hub's configured start page (`Settings › Browser › Start page`, None for blank).
+pub fn toolbar_args_with_home(cmd: &str, o: &Value, home: Option<&str>) -> Value {
     match cmd {
         "navigate" => json!({"url": cef_url(s(o, "url"))}),
-        "tabs" => if o.get("new").and_then(Value::as_bool).unwrap_or(false) { json!({"new":"https://www.google.com/"}) } else if !s(o, "selectId").is_empty() { json!({"selectId": s(o, "selectId")}) } else { json!({"closeId": s(o, "closeId")}) },
+        "tabs" => if o.get("new").and_then(Value::as_bool).unwrap_or(false) {
+            json!({"new": home.unwrap_or("about:blank")})
+        } else if !s(o, "selectId").is_empty() {
+            json!({"selectId": s(o, "selectId")})
+        } else {
+            json!({"closeId": s(o, "closeId")})
+        },
         _ => json!({}),
     }
 }
 fn ok(id: &Value) -> Vec<Value> { vec![json!({"t":"reply","id":id,"ok":true})] }
+fn ok_result(id: &Value, result: Value) -> Vec<Value> {
+    if result.is_null() { ok(id) } else { vec![json!({"t":"reply","id":id,"ok":true,"result":result})] }
+}
 fn err(id: &Value, m: &str) -> Vec<Value> { vec![json!({"t":"reply","id":id,"ok":false,"error":m})] }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 
@@ -113,7 +126,7 @@ impl Driver {
     /// A page owner is a thread the log knows (or, with bots, a live bot): Cef.page.ok.
     async fn known_owner(&self, bot: &str) -> bool { !bot.is_empty() && Self::safe(bot) && self.hub.model().await.threads.contains_key(bot) }
     /// bots.browser {bot, op, ...}. None: the reply comes later (a toolbar command's own).
-    async fn browser(self: &Arc<Self>, p: &Value, client: u64, gen: &str, id: &Value) -> Option<Result<(), String>> {
+    async fn browser(self: &Arc<Self>, p: &Value, client: u64, gen: &str, id: &Value) -> Option<Result<Value, String>> {
         let bot = s(p, "bot"); let op = s(p, "op");
         let far_call = gen == "far";
         if !self.known_owner(bot).await { return Some(Err("unknown browser owner".into())) }
@@ -123,13 +136,19 @@ impl Driver {
             let cmd = s(p, "command").to_string();
             if !matches!(cmd.as_str(), "navigate" | "back" | "forward" | "reload" | "tabs") { return Some(Err("unsupported browser toolbar command".into())) }
             let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } drop(g);
+            let home = if cmd == "tabs" && p.get("new").and_then(Value::as_bool).unwrap_or(false) {
+                self.br.home_url().await
+            } else {
+                None
+            };
+            let args = toolbar_args_with_home(&cmd, p, home.as_deref());
             if far_call {
-                let line: Value = serde_json::from_str(&self.br.ask(bot, &cmd, &toolbar_args(&cmd, p)).await).unwrap_or(Value::Null);
-                return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(()) } else { Err(s(&line, "error").to_string()) });
+                let line: Value = serde_json::from_str(&self.br.ask(bot, &cmd, &args).await).unwrap_or(Value::Null);
+                return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(line.get("result").cloned().unwrap_or(Value::Null)) } else { Err(s(&line, "error").to_string()) });
             }
-            let (me, bot, id, p) = (self.clone(), bot.to_string(), id.clone(), p.clone());
+            let (me, bot, id) = (self.clone(), bot.to_string(), id.clone());
             tokio::spawn(async move {
-                let line: Value = serde_json::from_str(&me.br.ask(&bot, &cmd, &toolbar_args(&cmd, &p)).await).unwrap_or(Value::Null);
+                let line: Value = serde_json::from_str(&me.br.ask(&bot, &cmd, &args).await).unwrap_or(Value::Null);
                 me.hub.push(client, json!({"t":"reply","id":id,"ok":line.get("ok").and_then(Value::as_bool).unwrap_or(false),"error":s(&line, "error")}));
             });
             return None
@@ -144,7 +163,7 @@ impl Driver {
                 drop(g);
                 if far_call {
                     let line: Value = serde_json::from_str(&self.br.ask(bot, op, p).await).unwrap_or(Value::Null);
-                    return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(()) } else { Err(s(&line, "error").to_string()) });
+                    return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(line.get("result").cloned().unwrap_or(Value::Null)) } else { Err(s(&line, "error").to_string()) });
                 }
                 let (me, bot, id, p, op) = (self.clone(), bot.to_string(), id.clone(), p.clone(), op.to_string());
                 tokio::spawn(async move {
@@ -153,21 +172,45 @@ impl Driver {
                 });
                 None
             }
+            // remote clipboard sync: copy or cut the active selection on the remote page and return its text to the local client
+            "copy" | "cut" => {
+                if b.drive.is_empty() {
+                    let nb = b.takeover();
+                    if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) }
+                }
+                drop(g);
+                if far_call {
+                    let line: Value = serde_json::from_str(&self.br.ask(bot, op, &json!({})).await).unwrap_or(Value::Null);
+                    return Some(if line.get("ok").and_then(Value::as_bool).unwrap_or(false) { Ok(line.get("result").cloned().unwrap_or(Value::Null)) } else { Err(s(&line, "error").to_string()) });
+                }
+                let (me, bot, id, op) = (self.clone(), bot.to_string(), id.clone(), op.to_string());
+                tokio::spawn(async move {
+                    let line: Value = serde_json::from_str(&me.br.ask(&bot, &op, &json!({})).await).unwrap_or(Value::Null);
+                    let ok = line.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    me.hub.push(client, json!({"t":"reply","id":id,"ok":ok,"result":line.get("result").cloned().unwrap_or(Value::Null),"error":s(&line, "error")}));
+                });
+                None
+            }
             // the hub-frame fallback fills its pane: the window says how big the pane is and the helper's page takes that size
             "viewport" => {
                 let (w, h) = (p.get("width").and_then(Value::as_u64).unwrap_or(0), p.get("height").and_then(Value::as_u64).unwrap_or(0));
                 if !(64..=4096).contains(&w) || !(64..=4096).contains(&h) { return Some(Err("viewport needs width and height in 64..4096".into())) }
+                let dpr = p.get("dpr").and_then(Value::as_f64).filter(|d| d.is_finite()).map(|d| d.clamp(1.0, 2.0));
                 drop(g);
                 let (me, bot) = (self.clone(), bot.to_string());
-                tokio::spawn(async move { let _ = me.br.ask(&bot, "resize", &json!({"width": w, "height": h})).await; });
-                Some(Ok(()))
+                tokio::spawn(async move {
+                    let mut args = json!({"width": w, "height": h});
+                    if let Some(d) = dpr { args["dpr"] = json!(d); }
+                    let _ = me.br.ask(&bot, "resize", &args).await;
+                });
+                Some(Ok(Value::Null))
             }
-            "takeover" => { let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } Some(Ok(())) }
-            "handback" => { let nb = b.handback(); self.set_teach(&mut g, nb).await; Some(Ok(())) }
+            "takeover" => { let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } Some(Ok(Value::Null)) }
+            "handback" => { let nb = b.handback(); self.set_teach(&mut g, nb).await; Some(Ok(Value::Null)) }
             _ => {
                 // the person's input goes through only while they have the browser; the reply is at once and the input runs in order on the page's queue
                 if b.drive.is_empty() { return Some(Err("take over the browser first".into())) }
-                drop(g); self.enqueue(bot, Input { op: op.into(), p: p.clone() }); Some(Ok(()))
+                drop(g); self.enqueue(bot, Input { op: op.into(), p: p.clone() }); Some(Ok(Value::Null))
             }
         }
     }
@@ -438,23 +481,51 @@ async fn screen_bytes(hub: &Arc<Hub>, owner: &str) -> Option<Vec<u8>> {
 }
 
 /// `/far/rpc` `browser.screen {bot}` on the owning hub: leases the screencast, records the remote watcher for 0-RTT `browser_shot` pushes,
-/// and returns the newest JPEG frame (base64) alongside the page's latest `tabs` metadata.
+/// and returns the newest JPEG frame (base64) alongside the page's latest `tabs` and `drive` metadata.
 pub async fn far_screen(hub: &Arc<Hub>, link: &str, bot: &str) -> Value {
     use base64::Engine;
     if !teach::part_ok(bot, false) || !hub.model().await.threads.contains_key(bot) {
         return json!({"t":"reply","ok":false,"error":"unknown browser owner"});
     }
-    let tabs = if let Some(b) = super::browser::get(hub) {
+    let (tabs, drive) = if let Some(b) = super::browser::get(hub) {
         b.note_far_watcher(bot, link).await;
-        b.tabs_of(bot).await.unwrap_or_default()
-    } else { String::new() };
+        (b.tabs_of(bot).await.unwrap_or_default(), b.drive_of(bot).await)
+    } else { (String::new(), String::new()) };
     match screen_bytes(hub, bot).await {
         Some(bytes) => {
             let tabs = if tabs.is_empty() { match super::browser::get(hub) { Some(b) => b.tabs_of(bot).await.unwrap_or_default(), None => String::new() } } else { tabs };
-            json!({"t":"reply","ok":true,"result":{"jpeg": base64::engine::general_purpose::STANDARD.encode(bytes), "tabs": tabs}})
+            json!({"t":"reply","ok":true,"result":{"jpeg": base64::engine::general_purpose::STANDARD.encode(bytes), "tabs": tabs, "drive": drive}})
         }
-        None => json!({"t":"reply","ok":false,"error":"no screen yet","result":{"tabs": tabs}}),
+        None => json!({"t":"reply","ok":false,"error":"no screen yet","result":{"tabs": tabs, "drive": drive}}),
     }
+}
+
+/// `/far/rpc` `browser.download.get {id}` on the owning hub: returns the kept download bytes as base64.
+pub async fn far_download_get(hub: &Arc<Hub>, id: &str) -> Value {
+    if id.is_empty() { return json!({"t":"reply","ok":false,"error":"missing download id"}); }
+    let Some(b) = super::browser::get(hub) else { return json!({"t":"reply","ok":false,"error":"no browser"}); };
+    match b.download_far_payload(id).await {
+        Ok((name, data, bytes)) => json!({"t":"reply","ok":true,"result":{"name":name,"data":data,"bytes":bytes}}),
+        Err(e) => json!({"t":"reply","ok":false,"error":e}),
+    }
+}
+
+/// `/far/rpc` `browser.download` announcement received on a paired hub: rewrites `bot` and `id` under `<link>~...` and forwards to local clients.
+pub fn far_download_event(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
+    let bot = p["bot"].as_str().unwrap_or("");
+    if bot.is_empty() || crate::net::far::is(bot) || !teach::part_ok(bot, false) {
+        return json!({"t":"reply","ok":true});
+    }
+    let far_bot = crate::net::far::id(link, bot);
+    let name = p["name"].as_str().unwrap_or("download");
+    if let Some(err) = p["error"].as_str().filter(|e| !e.is_empty()) {
+        hub.push_all(&json!({"t":"browser.download","bot":far_bot,"name":name,"error":err}));
+    } else if let Some(id) = p["id"].as_str().filter(|i| !i.is_empty()) {
+        let far_id = crate::net::far::id(link, id);
+        let bytes = p["bytes"].as_u64().unwrap_or(0);
+        hub.push_all(&json!({"t":"browser.download","bot":far_bot,"id":far_id,"name":name,"bytes":bytes}));
+    }
+    json!({"t":"reply","ok":true})
 }
 
 /// GET /bots/<id>/screen.jpg: the page's newest browser frame as the helper wrote it (`<home>/shots/<owner>.jpg`; an owner's file name keeps [A-Za-z0-9_-], the
@@ -467,11 +538,19 @@ async fn screen(hub: &Arc<Hub>, owner: &str) -> HttpReply {
         let link = crate::net::far::link(&owner);
         let local = crate::net::far::local(&owner);
         if link.is_empty() || !teach::part_ok(&local, false) { return media_err("404 Not Found", "no such bot") }
-        let (code, body) = hub.far_raw(&link, "browser.screen", &json!({"bot": local})).await;
+        let (code, body) = match tokio::time::timeout(std::time::Duration::from_secs(4), hub.far_raw(&link, "browser.screen", &json!({"bot": local}))).await {
+            Ok(r) => r,
+            Err(_) => return media_err("504 Gateway Timeout", "remote hub unreachable"),
+        };
         if code != 200 { return media_err("404 Not Found", "no screen yet") }
         let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         if let Some(tabs) = v["result"]["tabs"].as_str().filter(|t| !t.is_empty()) {
             let _ = hub.set_info(&format!("browser.tabs.{owner}"), tabs).await;
+        }
+        if let Some(drive) = v["result"]["drive"].as_str() {
+            if matches!(drive, "" | "takeover" | "teach") {
+                let _ = hub.set_info(&format!("drive.{owner}"), drive).await;
+            }
         }
         if v["ok"] == true {
             if let Some(b) = v["result"]["jpeg"].as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()) {
@@ -499,7 +578,7 @@ impl RpcHandler for Rpc {
     fn call<'a>(&'a self, _hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             match method {
-                "bots.browser" => match self.0.browser(p, who.client, &who.gen, id).await { Some(Ok(())) => ok(id), Some(Err(e)) => err(id, &e), None => vec![] },
+                "bots.browser" => match self.0.browser(p, who.client, &who.gen, id).await { Some(Ok(v)) => ok_result(id, v), Some(Err(e)) => err(id, &e), None => vec![] },
                 "bots.teach" => match self.0.teach(p).await { Ok(_) => ok(id), Err(e) => err(id, &e) },
                 _ => match self.0.task_rpc(p).await { Ok(_) => ok(id), Err(e) => err(id, &e) },
             }

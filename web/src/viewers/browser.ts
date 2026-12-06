@@ -7,8 +7,11 @@ import type { PaneHandle } from "./panes";
 import {
   BROWSER_KEY_BUTTONS,
   mapClickToPageCoords,
+  mapKeyToBrowserOp,
   normalizeBrowserUrl,
+  parseBrowserTabs,
   SerialQueue,
+  type BrowserTabItem,
   type BrowserToolbarCommand,
 } from "./browser-input";
 
@@ -30,6 +33,12 @@ export function mountBrowserPane(
   const root = document.createElement("div");
   root.className = "bp-pane bp-browser-pane";
   root.setAttribute("data-testid", "pane-browser");
+
+  // Tab strip (synced from hub `browser.tabs.<thread>` info frames)
+  const tabStrip = document.createElement("div");
+  tabStrip.className = "bp-browser-tabs";
+  tabStrip.setAttribute("data-testid", "browser-tabs");
+  tabStrip.hidden = true;
 
   // Top navigation + takeover toolbar
   const navBar = document.createElement("div");
@@ -99,9 +108,16 @@ export function mountBrowserPane(
   errEl.setAttribute("data-testid", "browser-error");
   errEl.hidden = true;
 
-  // Screen stage
+  // Download banner (synced from hub `browser.download` frames)
+  const dlEl = document.createElement("div");
+  dlEl.className = "bp-browser-download";
+  dlEl.setAttribute("data-testid", "browser-download");
+  dlEl.hidden = true;
+
+  // Screen stage (focusable for direct keyboard & clipboard paste)
   const frameWrap = document.createElement("div");
   frameWrap.className = "bp-browser-stage";
+  frameWrap.tabIndex = 0;
   frameWrap.setAttribute("data-testid", "browser-stage");
 
   const img = document.createElement("img");
@@ -111,22 +127,52 @@ export function mountBrowserPane(
   img.hidden = true;
   img.setAttribute("data-testid", "browser-frame");
 
-  const emptyEl = document.createElement("div");
-  emptyEl.className = "bp-pane-empty";
-  emptyEl.setAttribute("data-testid", "browser-empty");
-  emptyEl.textContent = "Loading browser screen…";
+  const emptyWrap = document.createElement("div");
+  emptyWrap.className = "bp-pane-empty";
+  emptyWrap.setAttribute("data-testid", "browser-empty");
+  const emptyText = document.createElement("div");
+  emptyText.textContent = "Loading browser screen…";
+  const retryBtn = mkBtn("Retry", "browser-retry", "Reload browser screen");
+  retryBtn.hidden = true;
+  emptyWrap.append(emptyText, retryBtn);
 
-  frameWrap.append(img, emptyEl);
+  frameWrap.append(img, emptyWrap);
 
   // Driving hint footer
   const hintEl = document.createElement("div");
   hintEl.className = "bp-browser-hint";
   hintEl.textContent =
-    "You have the page: click to tap, scroll to wheel, type in the key box. Hand it back when done.";
+    "You have the page: click, scroll, type or paste directly on the screen. Hand it back when done.";
   hintEl.hidden = true;
 
-  root.append(navBar, driveBar, errEl, frameWrap, hintEl);
+  root.append(tabStrip, navBar, driveBar, errEl, dlEl, frameWrap, hintEl);
   stage.replaceChildren(root);
+
+  let currentTabs: BrowserTabItem[] = [];
+
+  function renderTabs(tabs: BrowserTabItem[], activeUrl: string): void {
+    currentTabs = tabs;
+    if (activeUrl && document.activeElement !== urlInput) {
+      urlInput.value = activeUrl;
+    }
+    tabStrip.replaceChildren();
+    if (tabs.length === 0) {
+      tabStrip.hidden = true;
+      return;
+    }
+    tabStrip.hidden = false;
+    for (const t of tabs) {
+      const el = document.createElement("div");
+      el.className = `bp-browser-tab${t.active ? " is-active" : ""}`;
+      el.setAttribute("data-testid", `browser-tab-${t.id}`);
+      el.title = t.url || t.title;
+      const label = document.createElement("span");
+      label.className = "bp-browser-tab-title";
+      label.textContent = t.title || t.url || "New Tab";
+      el.append(label);
+      tabStrip.append(el);
+    }
+  }
 
   function setError(msg: string): void {
     errEl.textContent = msg;
@@ -235,6 +281,7 @@ export function mountBrowserPane(
   });
 
   img.addEventListener("click", (e) => {
+    frameWrap.focus();
     if (!driving || !hasFrame) return;
     const rect = img.getBoundingClientRect();
     const coords = mapClickToPageCoords(e.clientX, e.clientY, {
@@ -247,6 +294,32 @@ export function mountBrowserPane(
     });
     if (!coords) return;
     runOp("click", coords);
+  });
+
+  frameWrap.addEventListener("keydown", (e) => {
+    if (!driving || !hasFrame) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+      // Allow browser paste event to fire so we can send clipboard text via `type`.
+      return;
+    }
+    const mapped = mapKeyToBrowserOp(e);
+    if (!mapped) return;
+    e.preventDefault();
+    runOp(mapped.op, mapped.op === "type" ? { text: mapped.text } : { key: mapped.key });
+  });
+
+  frameWrap.addEventListener("paste", (e) => {
+    if (!driving || !hasFrame) return;
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    if (!text) return;
+    e.preventDefault();
+    runOp("type", { text });
+  });
+
+  retryBtn.addEventListener("click", () => {
+    retryBtn.hidden = true;
+    emptyText.textContent = "Loading browser screen…";
+    void loadFrame();
   });
 
   img.addEventListener(
@@ -287,27 +360,36 @@ export function mountBrowserPane(
           objectUrl = nextUrl;
           img.src = nextUrl;
           img.hidden = false;
-          emptyEl.hidden = true;
+          emptyWrap.hidden = true;
+          retryBtn.hidden = true;
           hasFrame = true;
+          setError("");
           if (prev) URL.revokeObjectURL(prev);
         } else if (!hasFrame) {
           img.hidden = true;
-          emptyEl.hidden = false;
-          emptyEl.textContent = "No browser page yet. An agent opens one when it needs the web.";
+          emptyWrap.hidden = false;
+          retryBtn.hidden = false;
+          emptyText.textContent = "No browser page yet. An agent opens one when it needs the web.";
         }
       } while (alive && fetchAgain);
     } catch {
       if (!alive) return;
       if (!hasFrame) {
         img.hidden = true;
-        emptyEl.hidden = false;
-        emptyEl.textContent = "No browser page yet. An agent opens one when it needs the web.";
+        emptyWrap.hidden = false;
+        retryBtn.hidden = false;
+        emptyText.textContent = "Browser screen unavailable. Check hub connection and retry.";
+      } else {
+        setError("Hub connection interrupted — waiting to reconnect…");
       }
     } finally {
       abortCtrl = null;
       fetching = false;
     }
   }
+
+  const tabsKey = `browser.tabs.${threadId}`;
+  const driveKey = `drive.${threadId}`;
 
   const unsub = api.hub.onFrame((f) => {
     if (!alive) return;
@@ -317,8 +399,56 @@ export function mountBrowserPane(
         lastShotN = f.n;
       }
       void loadFrame();
+      return;
+    }
+    if (f.t === "info" && f.info && typeof f.info === "object") {
+      const info = f.info as Record<string, unknown>;
+      if (typeof info[tabsKey] === "string") {
+        const parsed = parseBrowserTabs(info[tabsKey] as string);
+        renderTabs(parsed.tabs, parsed.url);
+      }
+      if (typeof info[driveKey] === "string") {
+        const nextDriving = (info[driveKey] as string).length > 0;
+        if (nextDriving !== driving) {
+          driving = nextDriving;
+          syncDrivingUi();
+        }
+      }
+      return;
+    }
+    if (f.t === "browser.download" && f.bot === threadId) {
+      const name = typeof f.name === "string" ? f.name : "download";
+      const err = typeof f.error === "string" ? f.error : "";
+      const id = typeof f.id === "string" ? f.id : "";
+      dlEl.replaceChildren();
+      if (err || !id) {
+        dlEl.textContent = `Download failed (${name}): ${err || "no file"}`;
+      } else {
+        const a = document.createElement("a");
+        a.href = `/browser-download?id=${encodeURIComponent(id)}`;
+        a.download = name;
+        a.textContent = `Download ready: ${name}`;
+        dlEl.append(a);
+      }
+      dlEl.hidden = false;
+      return;
+    }
+    if (f.t === "hello") {
+      // Reconnected to hub: refresh current frame without requiring manual reload.
+      lastShotN = -1;
+      void loadFrame();
     }
   });
+
+  const onVisible = (): void => {
+    if (!document.hidden && alive) {
+      void loadFrame();
+    }
+  };
+  document.addEventListener("visibilitychange", onVisible);
+
+  // Silence unused warning when no tabs have arrived yet.
+  void currentTabs;
 
   void loadFrame();
 
@@ -326,6 +456,7 @@ export function mountBrowserPane(
     destroy() {
       alive = false;
       unsub();
+      document.removeEventListener("visibilitychange", onVisible);
       abortCtrl?.abort();
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl);

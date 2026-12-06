@@ -58,13 +58,99 @@ export const BROWSER_KEY_BUTTONS: ReadonlyArray<readonly [label: string, key: st
 
 /**
  * Normalize a user-entered URL for `browser {op:"navigate", url}`.
- * Trims whitespace and prepends `https://` when no scheme is present.
+ * Matches host `cef_url`: keeps http(s) and about:blank, prepends http:// for localhost/loopback/host:port,
+ * prepends https:// for bare hosts, and rejects unsafe schemes (javascript:, file:, data:).
  */
 export function normalizeBrowserUrl(raw: string): string {
   const s = raw.trim();
   if (!s) return "";
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(s)) return s;
-  return `https://${s}`;
+  const lower = s.toLowerCase();
+  if (lower.startsWith("http://") || lower.startsWith("https://") || lower === "about:blank") {
+    return s;
+  }
+  const auth = s.split("/")[0] ?? "";
+  const host = auth.split(":")[0]?.toLowerCase() ?? "";
+  const isLocal =
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    s.startsWith("127.") ||
+    s.startsWith("[::1]") ||
+    host === "0.0.0.0";
+  const portPart = auth.includes(":") ? auth.slice(auth.indexOf(":") + 1) : "";
+  const hasHostPort = portPart.length > 0 && /^\d+$/.test(portPart);
+  if (s.includes(" ") || (s.includes(":") && !isLocal && !hasHostPort)) {
+    return "";
+  }
+  return `${isLocal || hasHostPort ? "http://" : "https://"}${s}`;
+}
+
+export interface BrowserTabItem {
+  id: string;
+  title: string;
+  url: string;
+  active: boolean;
+}
+
+export function parseBrowserTabs(raw: string): { url: string; tabs: BrowserTabItem[] } {
+  if (!raw) return { url: "", tabs: [] };
+  try {
+    const v = JSON.parse(raw) as {
+      url?: unknown;
+      tabs?: Array<{ id?: unknown; title?: unknown; url?: unknown; active?: unknown }>;
+    };
+    const tabs: BrowserTabItem[] = Array.isArray(v.tabs)
+      ? v.tabs.map((t) => ({
+          id: typeof t.id === "string" ? t.id : "",
+          title: typeof t.title === "string" ? t.title : "",
+          url: typeof t.url === "string" ? t.url : "",
+          active: t.active === true,
+        }))
+      : [];
+    const activeUrl = tabs.find((t) => t.active)?.url ?? "";
+    const url = typeof v.url === "string" && v.url ? v.url : activeUrl;
+    return { url, tabs };
+  } catch {
+    return { url: "", tabs: [] };
+  }
+}
+
+export function mapKeyToBrowserOp(e: {
+  key: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}): { op: "type"; text: string } | { op: "press"; key: string } | null {
+  const mod = Boolean(e.ctrlKey || e.metaKey);
+  if (mod && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k === "a") return { op: "press", key: "ControlOrMeta+a" };
+    if (k === "c") return { op: "press", key: "ControlOrMeta+c" };
+    if (k === "x") return { op: "press", key: "ControlOrMeta+x" };
+    if (k === "z") return { op: "press", key: e.shiftKey ? "Shift+ControlOrMeta+z" : "ControlOrMeta+z" };
+    if (k === "y") return { op: "press", key: "ControlOrMeta+y" };
+    return null;
+  }
+  const named = new Set([
+    "Enter",
+    "Backspace",
+    "Tab",
+    "Escape",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Delete",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+  ]);
+  if (named.has(e.key)) return { op: "press", key: e.key };
+  if (!mod && !e.altKey && e.key.length === 1) {
+    return { op: "type", text: e.key };
+  }
+  return null;
 }
 
 /**

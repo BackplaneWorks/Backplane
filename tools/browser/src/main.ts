@@ -123,6 +123,7 @@ type Owner = {
   tabs: Page[];
   active: Page | null;
   viewport: { width: number; height: number };
+  dpr: number;
   console: Json[];
   shot: Shot;
   opening: Promise<Page> | null;
@@ -147,6 +148,7 @@ function ownerFor(name: string): Owner {
       tabs: [],
       active: null,
       viewport: { ...DEFAULT_VIEWPORT },
+      dpr: 1,
       console: [],
       shot: { cdp: null, seq: 0, last: 0, fast: 0, lastAll: 0, lastHash: 0n, pending: null, timer: null, casting: false, capture: null, castTask: null, still: 0, lease: null },
       opening: null,
@@ -772,6 +774,14 @@ async function startShots(o: Owner): Promise<void> {
   if (!p || p.isClosed()) return;
   const s = await (ext ? p.context() : context!).newCDPSession(p);
   o.shot.cdp = s;
+  if (engine !== "cef" && !ext && (o.dpr !== 1 || o.viewport.width !== DEFAULT_VIEWPORT.width || o.viewport.height !== DEFAULT_VIEWPORT.height)) {
+    await s.send("Emulation.setDeviceMetricsOverride", {
+      width: o.viewport.width,
+      height: o.viewport.height,
+      deviceScaleFactor: o.dpr,
+      mobile: false,
+    }).catch(() => {});
+  }
   s.on("Page.screencastFrame", (e: any) => {
     s.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
     if (o.shot.cdp !== s) return;
@@ -803,7 +813,10 @@ function castCheck(o: Owner): Promise<void> {
         if (engine === "cef" && o.active && !externalPages.has(o.active)) release = await cef!.capture(o.active);
         if (o.shot.cdp !== s || !watched(o)) { if (release) await release(); return; }
         o.shot.capture = release;
-        await s.send("Page.startScreencast", { format: "jpeg", quality: 70, maxWidth: 1280, maxHeight: 2048, everyNthFrame: 1 });
+        const scale = Math.max(1, Math.min(2, o.dpr || 1));
+        const maxWidth = Math.max(1280, Math.min(2560, Math.round(o.viewport.width * scale)));
+        const maxHeight = Math.max(2048, Math.min(2560, Math.round(o.viewport.height * scale)));
+        await s.send("Page.startScreencast", { format: "jpeg", quality: 75, maxWidth, maxHeight, everyNthFrame: 1 });
         if (o.shot.cdp === s) { o.shot.casting = true; if (process.env.BACKPLANE_BROWSER_DEBUG) log(`screencast on ${o.name}`); }
       } catch (e) {
         if (o.shot.capture === release) o.shot.capture = null;
@@ -1157,14 +1170,17 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
   },
   async back(a, name) {
     await (await ensurePage(name)).goBack({ timeout: timeoutOf(a) });
+    await shotNow(name);
     return status(name);
   },
   async forward(a, name) {
     await (await ensurePage(name)).goForward({ timeout: timeoutOf(a) });
+    await shotNow(name);
     return status(name);
   },
   async reload(a, name) {
     await (await ensurePage(name)).reload({ timeout: timeoutOf(a) });
+    await shotNow(name);
     return status(name);
   },
   async resize(a, name) {
@@ -1172,13 +1188,59 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     if (!(width > 0 && height > 0 && width <= 4096 && height <= 4096)) throw new Error("resize needs width and height in 1..4096");
     const o = ownerFor(name);
     o.viewport = { width, height };
+    if (typeof a.dpr === "number" && Number.isFinite(a.dpr)) {
+      o.dpr = Math.max(1, Math.min(2, a.dpr));
+    }
     const p = await ensurePage(name);
     await sizePage(o, p);
+    if (engine !== "cef" && o.shot.cdp) {
+      await o.shot.cdp.send("Emulation.setDeviceMetricsOverride", {
+        width,
+        height,
+        deviceScaleFactor: o.dpr,
+        mobile: false,
+      }).catch(() => {});
+      if (o.shot.casting) {
+        const scale = Math.max(1, Math.min(2, o.dpr || 1));
+        const maxWidth = Math.max(1280, Math.min(2560, Math.round(width * scale)));
+        const maxHeight = Math.max(2048, Math.min(2560, Math.round(height * scale)));
+        await o.shot.cdp.send("Page.startScreencast", { format: "jpeg", quality: 75, maxWidth, maxHeight, everyNthFrame: 1 }).catch(() => {});
+      }
+    }
     if (name === "" && frames.on) {
       await startScreencast();
       await captureNow(true);
+    } else {
+      await shotNow(name);
     }
     return status(name);
+  },
+  async copy(_a, name) {
+    const p = await ensurePage(name);
+    quick(name);
+    const text = await p.evaluate(() => {
+      const el = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+      if (el && ("selectionStart" in el) && typeof el.selectionStart === "number" && typeof el.selectionEnd === "number" && el.selectionEnd > el.selectionStart) {
+        return el.value.slice(el.selectionStart, el.selectionEnd);
+      }
+      return String(window.getSelection?.() ?? "");
+    }).catch(() => "");
+    await p.keyboard.press("ControlOrMeta+c").catch(() => {});
+    return { text };
+  },
+  async cut(_a, name) {
+    const p = await ensurePage(name);
+    quick(name);
+    const text = await p.evaluate(() => {
+      const el = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+      if (el && ("selectionStart" in el) && typeof el.selectionStart === "number" && typeof el.selectionEnd === "number" && el.selectionEnd > el.selectionStart) {
+        return el.value.slice(el.selectionStart, el.selectionEnd);
+      }
+      return String(window.getSelection?.() ?? "");
+    }).catch(() => "");
+    await p.keyboard.press("ControlOrMeta+x").catch(() => {});
+    await shotNow(name);
+    return { text };
   },
   async click(a, name) {
     const p = await ensurePage(name);
@@ -1396,6 +1458,7 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
       if (!o.tabs.length) await ensurePage(name);
     }
     tellTabs(o);
+    await shotNow(name);
     return tabList(o);
   },
   async record(a, name) {

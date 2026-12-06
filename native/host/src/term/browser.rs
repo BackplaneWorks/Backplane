@@ -40,14 +40,37 @@ fn helper_path() -> Option<PathBuf> {
 pub fn fail(m: &str) -> String { json!({"ok":false,"error":m}).to_string() }
 
 const MAX_DOWNLOAD: u64 = 2 << 30;
+const MAX_FAR_DOWNLOAD: u64 = 16 << 20;
 const DOWNLOADS_KEPT: usize = 32;
 /// GET /browser-download?id=: a person's download from the Browser tab (`take_download`), for a window to save in its Downloads. Behind the hub's credential.
+/// Supports both local download ids and paired-hub far download ids (`<link>~<id>`).
 struct Downloads;
 impl crate::api::HttpHandler for Downloads {
     fn routes(&self) -> &'static [&'static str] { &["/browser-download"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, req: &'a crate::auth::Req) -> crate::api::Fut<'a, crate::api::HttpReply> {
         Box::pin(async move {
-            let id = req.param("id");
+            let id = crate::term::driver::decode_owner(&req.param("id"));
+            if crate::net::far::is(&id) {
+                use base64::Engine;
+                let link = crate::net::far::link(&id);
+                let local = crate::net::far::local(&id);
+                if link.is_empty() || local.is_empty() { return crate::api::HttpReply::text("404 Not Found", "no such download") }
+                let (code, body) = hub.far_raw(&link, "browser.download.get", &json!({"id": local})).await;
+                if code != 200 { return crate::api::HttpReply::text("404 Not Found", "no such download") }
+                let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                if v["ok"] != true { return crate::api::HttpReply::text("404 Not Found", v["error"].as_str().unwrap_or("no such download")) }
+                let name = v["result"]["name"].as_str().unwrap_or("download");
+                let Some(bytes) = v["result"]["data"].as_str().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()) else {
+                    return crate::api::HttpReply::text("502 Bad Gateway", "invalid download payload");
+                };
+                let quoted: String = name.chars().filter(|c| *c != '"' && !c.is_control()).collect();
+                return crate::api::HttpReply {
+                    status: "200 OK",
+                    ctype: "application/octet-stream".into(),
+                    extra: format!("Cache-Control: private, no-store\r\nContent-Disposition: attachment; filename=\"{quoted}\"\r\n"),
+                    body: bytes,
+                };
+            }
             let Some(b) = get(hub) else { return crate::api::HttpReply::text("404 Not Found", "no browser") };
             let Some((p, name)) = b.download_path(&id).await else { return crate::api::HttpReply::text("404 Not Found", "no such download") };
             let quoted: String = name.chars().filter(|c| *c != '"' && !c.is_control()).collect();
@@ -130,8 +153,24 @@ impl Browser {
                 if let Ok(line) = std::str::from_utf8(&buf) { me.line(line.trim_end()).await }
             }
             let _ = child.wait().await;
-            let mut st = me.st.lock().await;
-            if st.gen == gen { st.input = None; for (_, tx) in st.pending.drain() { let _ = tx.send(fail("the browser stopped")); } let _ = me.events.send(json!({"event":"helper-exit"})); }
+            let cleared: Vec<String> = {
+                let mut st = me.st.lock().await;
+                if st.gen == gen {
+                    st.input = None;
+                    for (_, tx) in st.pending.drain() { let _ = tx.send(fail("the browser stopped")); }
+                    let _ = me.events.send(json!({"event":"helper-exit"}));
+                    st.tabs.drain().map(|(k, _)| k).collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            for page in cleared {
+                let _ = me.hub.set_info(&format!("browser.tabs.{page}"), "").await;
+                if !page.is_empty() && !crate::net::far::is(&page) {
+                    let (hub, ann) = (me.hub.clone(), json!({"bot": page, "tabs": ""}));
+                    tokio::spawn(async move { hub.far_announce("browser.tabs", &ann).await });
+                }
+            }
         });
         Some(tx)
     }
@@ -196,20 +235,51 @@ impl Browser {
     /// the page is told (`browser.download`) and fetches it from `/browser-download?id=` into its Downloads. The newest DOWNLOADS_KEPT are kept.
     async fn take_download(&self, page: &str, o: &Value) {
         let name = o.get("name").and_then(Value::as_str).unwrap_or("download").to_string();
-        if let Some(e) = o.get("error").and_then(Value::as_str) { self.hub.push_all(&json!({"t":"browser.download","bot":page,"name":name,"error":e})); return }
+        if let Some(e) = o.get("error").and_then(Value::as_str) {
+            self.hub.push_all(&json!({"t":"browser.download","bot":page,"name":name,"error":e}));
+            if !page.is_empty() && !crate::net::far::is(page) {
+                let (hub, ann) = (self.hub.clone(), json!({"bot": page, "name": name, "error": e}));
+                tokio::spawn(async move { hub.far_announce("browser.download", &ann).await });
+            }
+            return;
+        }
         let src = PathBuf::from(o.get("path").and_then(Value::as_str).unwrap_or(""));
         let id = format!("d{}-{}", crate::hub::now_ms(), self.st.lock().await.downloads.len());
         let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() || c == ':' { '_' } else { c }).collect();
         let dir = self.hub.cfg.home.join("browser-downloads").join(&id); let dest = dir.join(if safe.trim_matches('.').is_empty() { "download".into() } else { safe });
         let moved = std::fs::metadata(&src).map_or(false, |m| m.is_file() && m.len() <= MAX_DOWNLOAD) && std::fs::create_dir_all(&dir).is_ok()
             && (std::fs::rename(&src, &dest).is_ok() || (std::fs::copy(&src, &dest).is_ok() && std::fs::remove_file(&src).map_or(true, |_| true)));
-        if !moved { let _ = std::fs::remove_dir_all(&dir); self.hub.push_all(&json!({"t":"browser.download","bot":page,"name":name,"error":"the download could not be kept"})); return }
+        if !moved {
+            let _ = std::fs::remove_dir_all(&dir);
+            self.hub.push_all(&json!({"t":"browser.download","bot":page,"name":name,"error":"the download could not be kept"}));
+            if !page.is_empty() && !crate::net::far::is(page) {
+                let (hub, ann) = (self.hub.clone(), json!({"bot": page, "name": name, "error": "the download could not be kept"}));
+                tokio::spawn(async move { hub.far_announce("browser.download", &ann).await });
+            }
+            return;
+        }
         let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
         { let mut st = self.st.lock().await; st.downloads.push((id.clone(), dest, name.clone()));
           while st.downloads.len() > DOWNLOADS_KEPT { let (_, p, _) = st.downloads.remove(0); if let Some(d) = p.parent() { let _ = std::fs::remove_dir_all(d); } } }
         self.hub.push_all(&json!({"t":"browser.download","bot":page,"id":id,"name":name,"bytes":bytes}));
+        if !page.is_empty() && !crate::net::far::is(page) {
+            let (hub, ann) = (self.hub.clone(), json!({"bot": page, "id": id, "name": name, "bytes": bytes}));
+            tokio::spawn(async move { hub.far_announce("browser.download", &ann).await });
+        }
     }
     pub async fn download_path(&self, id: &str) -> Option<(PathBuf, String)> { self.st.lock().await.downloads.iter().find(|(i, _, _)| i == id).map(|(_, p, n)| (p.clone(), n.clone())) }
+    /// Read a kept download as base64 for paired-hub `/far/rpc` `browser.download.get`, bounded by `MAX_FAR_DOWNLOAD`.
+    pub async fn download_far_payload(&self, id: &str) -> Result<(String, String, u64), String> {
+        use base64::Engine;
+        let Some((path, name)) = self.download_path(id).await else { return Err("no such download".into()) };
+        let res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+            let m = std::fs::metadata(&path).map_err(|_| "no such download".to_string())?;
+            if m.len() > MAX_FAR_DOWNLOAD { return Err(format!("download exceeds {} MiB remote limit", MAX_FAR_DOWNLOAD >> 20)) }
+            std::fs::read(&path).map_err(|_| "download could not be read".to_string())
+        }).await.map_err(|_| "download read failed".to_string())??;
+        let len = res.len() as u64;
+        Ok((name, base64::engine::general_purpose::STANDARD.encode(res), len))
+    }
 
     /// A client that shows this page (a phone with its Browser tab open: `screen.jpg` is its poll) holds a lease: the helper screencasts for a few seconds from the
     /// last request. Without a request nothing is cast and no JPEG is encoded (the native window draws its own page and never asks). At most one `cast` a second per page.
@@ -234,6 +304,8 @@ impl Browser {
     pub fn events(&self) -> tokio::sync::broadcast::Receiver<Value> { self.events.subscribe() }
     /// Whether the agent may use `owner`'s page now (tests and the teach driver).
     pub async fn agent_drives_ok(&self, owner: &str) -> bool { self.st.lock().await.drive.get(owner).map_or(true, |m| m.is_empty()) }
+    /// Current drive state for `owner` ("", "takeover", or "teach").
+    pub async fn drive_of(&self, owner: &str) -> String { self.st.lock().await.drive.get(owner).cloned().unwrap_or_default() }
     /// Record a remote linked hub watching `owner`'s browser frames (5 s lease) so `frame` events push 0-RTT `browser_shot` notifications over `/far/ws`.
     pub async fn note_far_watcher(&self, owner: &str, link: &str) {
         if owner.is_empty() || link.is_empty() { return }
@@ -293,6 +365,13 @@ impl crate::api::RpcHandler for Close {
             let t = p.get("thread").and_then(Value::as_str).unwrap_or("");
             if !t.is_empty() && self.0.st.lock().await.input.is_some() { let _ = self.0.ask(t, "close", &json!({})).await; }
             self.0.set_drive(t, "").await; self.0.st.lock().await.tabs.remove(t); self.0.hub.set_info(&format!("browser.tabs.{t}"), "").await;
+            if !t.is_empty() && !crate::net::far::is(t) {
+                let (hub, ann_tabs, ann_drive) = (self.0.hub.clone(), json!({"bot": t, "tabs": ""}), json!({"bot": t, "drive": ""}));
+                tokio::spawn(async move {
+                    hub.far_announce("browser.tabs", &ann_tabs).await;
+                    hub.far_announce("browser.drive", &ann_drive).await;
+                });
+            }
             vec![json!({"t":"reply","id":id,"ok":true})]
         })
     }
