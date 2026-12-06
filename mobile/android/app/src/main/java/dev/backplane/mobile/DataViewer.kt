@@ -568,7 +568,7 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
     val vbg = viewerBackdrop()   // the 3D background: the setting, or the theme's (redraws when either changes)
     val aeLight = !appDark()
     var surfaceRef by remember(thread.id, kind, path) { mutableStateOf<PlotSurface?>(null) }
-    var orbitState by remember(thread.id, kind, path) { mutableStateOf(Orbit().preset(ViewPreset.ISO)) }
+    val orbitHolder = remember(thread.id, kind, path) { mutableStateOf(Orbit().preset(ViewPreset.ISO)) }
     var activePreset by remember(thread.id, kind, path) { mutableStateOf<ViewPreset?>(ViewPreset.ISO) }
     var orthographic by remember(thread.id, kind, path) { mutableStateOf(false) }
     var shadingMode by remember(thread.id, kind, path) { mutableStateOf(ShadingMode.SHADED) }
@@ -580,7 +580,8 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
             s.bindSource(thread.id + "\u0000" + kind + "\u0000" + path)
             s.setThree(three)
             s.backdrop(vbg)
-            s.onOrbitChanged = { o, p -> orbitState = o.copy(); activePreset = p }
+            s.onOrbitBasisChanged = { o -> orbitHolder.value = o }
+            s.onPresetChanged = { p -> activePreset = p }
             if (three) {
                 s.setOrthographic(orthographic)
                 s.setShadingMode(shadingMode)
@@ -631,15 +632,16 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
             refs?.let { rows -> RefMenu(rows, { c -> refs = null; scope.launch { runCatching { DataClient.compare(thread.id, kind, c, l.bits, path); comparing = c }.onFailure { error = it.message ?: "" } } }, Modifier.align(Alignment.TopStart).padding(top = 44.dp, start = 8.dp)) }
         }
         if (info.isNotEmpty()) ProbeCard(info, lit.size, Modifier.align(Alignment.BottomCenter)) { info = ""; picked = ""; lit = emptyList() }
-        if (three && mesh?.mesh != null && !mesh.decoding && info.isEmpty()) {
+        if (three && mesh?.mesh != null && !mesh.decoding) {
             Solid3dHudOverlay(
-                orbit = orbitState,
+                orbitProvider = { orbitHolder.value },
                 activePreset = activePreset,
                 orthographic = orthographic,
                 shadingMode = shadingMode,
                 bodies = mesh.mesh.bodies,
                 hiddenBodies = hiddenBodies,
                 hudCollapsed = hudCollapsed,
+                showPresets = info.isEmpty(),
                 topClearance = if (say.isNotEmpty()) 44.dp else 0.dp,
                 bottomStartClearance = if (progress.isNotEmpty()) 36.dp else 0.dp,
                 onPreset = { preset -> surfaceRef?.applyPreset(preset, animated = true) },
@@ -981,7 +983,7 @@ private fun MechSolid(thread: DThread, path: String) {
     val bgArgb = dcs.background.toArgb()
     val vbg = viewerBackdrop()   // the 3D background: the setting, or the theme's (redraws when either changes)
     var surfaceRef by remember(thread.id, path) { mutableStateOf<PlotSurface?>(null) }
-    var orbitState by remember(thread.id, path) { mutableStateOf(Orbit().preset(ViewPreset.ISO)) }
+    val orbitHolder = remember(thread.id, path) { mutableStateOf(Orbit().preset(ViewPreset.ISO)) }
     var activePreset by remember(thread.id, path) { mutableStateOf<ViewPreset?>(ViewPreset.ISO) }
     var orthographic by remember(thread.id, path) { mutableStateOf(false) }
     var shadingMode by remember(thread.id, path) { mutableStateOf(ShadingMode.SHADED) }
@@ -992,7 +994,8 @@ private fun MechSolid(thread: DThread, path: String) {
             surfaceRef = s
             s.bindSource(thread.id + "\u0000mech\u0000" + path); s.setThree(true)
             s.backdrop(vbg)
-            s.onOrbitChanged = { o, p -> orbitState = o.copy(); activePreset = p }
+            s.onOrbitBasisChanged = { o -> orbitHolder.value = o }
+            s.onPresetChanged = { p -> activePreset = p }
             s.setOrthographic(orthographic)
             s.setShadingMode(shadingMode)
             s.setHiddenBodies(hiddenBodies)
@@ -1004,7 +1007,7 @@ private fun MechSolid(thread: DThread, path: String) {
         else if (mesh?.mesh == null || mesh.decoding) Loading(Msg.android_viewer_loading3d, Modifier.align(Alignment.Center))
         else {
             Solid3dHudOverlay(
-                orbit = orbitState,
+                orbitProvider = { orbitHolder.value },
                 activePreset = activePreset,
                 orthographic = orthographic,
                 shadingMode = shadingMode,
@@ -1052,13 +1055,14 @@ private fun shadingLabel(m: ShadingMode): String = when (m) {
 
 @Composable
 private fun BoxScope.Solid3dHudOverlay(
-    orbit: Orbit,
+    orbitProvider: () -> Orbit,
     activePreset: ViewPreset?,
     orthographic: Boolean,
     shadingMode: ShadingMode,
     bodies: List<MeshBody>,
     hiddenBodies: Set<Int>,
     hudCollapsed: Boolean,
+    showPresets: Boolean = true,
     topClearance: androidx.compose.ui.unit.Dp = 0.dp,
     bottomStartClearance: androidx.compose.ui.unit.Dp = 0.dp,
     onPreset: (ViewPreset) -> Unit,
@@ -1072,198 +1076,204 @@ private fun BoxScope.Solid3dHudOverlay(
     var shadeMenuOpen by remember { mutableStateOf(false) }
     var bodiesOpen by remember { mutableStateOf(false) }
 
-    if (hudCollapsed) {
-        val showDesc = Msg.viewer_c_hud_show_desc
-        Box(
-            Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .displayCutoutPadding()
-                .padding(10.dp)
-                .heightIn(min = 48.dp)
-                .clip(dShapeCard)
-                .background(dcs.surfaceVariant.copy(alpha = 0.88f))
-                .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
-                .semantics { contentDescription = showDesc }
-                .clickable(onClick = onToggleHud)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-                .testTag("cad.hud.show"),
-            contentAlignment = Alignment.Center,
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Filled.Visibility, contentDescription = null, tint = dcs.primary, modifier = Modifier.size(18.dp))
-                DMono(Msg.viewer_c_hud_show, dcs.onSurface, 12, bold = true)
-            }
-        }
-        return
-    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val landscape = maxWidth > maxHeight
 
-    // Top-start display & inspection bar (Persp/Ortho, Shading mode, Bodies drawer, Hide HUD)
-    Column(
-        Modifier
-            .align(Alignment.TopStart)
-            .displayCutoutPadding()
-            .padding(start = 10.dp, top = 10.dp + topClearance, end = 74.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            Modifier
-                .clip(dShapeCard)
-                .background(dcs.surfaceVariant.copy(alpha = 0.88f))
-                .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val projText = if (orthographic) Msg.viewer_c_proj_ortho else Msg.viewer_c_proj_persp
-            val projHint = Msg.viewer_c_proj_hint(projText)
-            HudChip(
-                label = projText,
-                active = orthographic,
-                tag = "cad.proj",
-                desc = projHint,
-                onClick = { shadeMenuOpen = false; bodiesOpen = false; onToggleProjection() },
-            )
-            HudChip(
-                label = shadingLabel(shadingMode),
-                active = shadeMenuOpen || shadingMode != ShadingMode.SHADED,
-                tag = "cad.shade",
-                desc = shadingLabel(shadingMode),
-                onClick = { bodiesOpen = false; shadeMenuOpen = !shadeMenuOpen },
-            )
-            if (bodies.size > 1) {
-                val visibleCount = bodies.count { it.id !in hiddenBodies }
-                val bodiesLabel = if (hiddenBodies.isEmpty()) Msg.viewer_c_bodies_count(bodies.size.toString()) else "${Msg.viewer_c_bodies} $visibleCount/${bodies.size}"
-                HudChip(
-                    label = bodiesLabel,
-                    active = bodiesOpen || hiddenBodies.isNotEmpty(),
-                    tag = "cad.bodies",
-                    desc = bodiesLabel,
-                    onClick = { shadeMenuOpen = false; bodiesOpen = !bodiesOpen },
-                )
-            }
-            val hideDesc = Msg.viewer_c_hud_hide_desc
+        if (hudCollapsed) {
+            val showDesc = Msg.viewer_c_hud_show_desc
             Box(
                 Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(10.dp)
                     .heightIn(min = 48.dp)
-                    .widthIn(min = 48.dp)
-                    .clip(dShape)
-                    .semantics { contentDescription = hideDesc }
-                    .clickable { shadeMenuOpen = false; bodiesOpen = false; onToggleHud() }
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                    .testTag("cad.hud.hide"),
+                    .clip(dShapeCard)
+                    .background(dcs.surfaceVariant.copy(alpha = 0.88f))
+                    .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
+                    .semantics { contentDescription = showDesc }
+                    .clickable(onClick = onToggleHud)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .testTag("cad.hud.show"),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Filled.Visibility, contentDescription = null, tint = dcs.primary, modifier = Modifier.size(18.dp))
+                    DMono(Msg.viewer_c_hud_show, dcs.onSurface, 12, bold = true)
+                }
             }
+            return@BoxWithConstraints
         }
 
-        if (shadeMenuOpen) {
+        // Top-start display & inspection bar (Persp/Ortho, Shading mode, Bodies drawer, Hide HUD)
+        Column(
+            Modifier
+                .align(Alignment.TopStart)
+                .displayCutoutPadding()
+                .padding(start = 10.dp, top = 10.dp + topClearance, end = 74.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             Row(
                 Modifier
                     .clip(dShapeCard)
-                    .background(dcs.surfaceVariant.copy(alpha = 0.94f))
+                    .background(dcs.surfaceVariant.copy(alpha = 0.88f))
                     .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
                     .horizontalScroll(rememberScrollState())
-                    .padding(4.dp)
-                    .testTag("cad.shade.menu"),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                ShadingMode.entries.forEach { m ->
-                    val lbl = shadingLabel(m)
+                val projText = if (orthographic) Msg.viewer_c_proj_ortho else Msg.viewer_c_proj_persp
+                val projHint = Msg.viewer_c_proj_hint(projText)
+                HudChip(
+                    label = projText,
+                    active = orthographic,
+                    tag = "cad.proj",
+                    desc = projHint,
+                    onClick = { shadeMenuOpen = false; bodiesOpen = false; onToggleProjection() },
+                )
+                HudChip(
+                    label = shadingLabel(shadingMode),
+                    active = shadeMenuOpen || shadingMode != ShadingMode.SHADED,
+                    tag = "cad.shade",
+                    desc = shadingLabel(shadingMode),
+                    onClick = { bodiesOpen = false; shadeMenuOpen = !shadeMenuOpen },
+                )
+                if (bodies.size > 1) {
+                    val visibleCount = bodies.count { it.id !in hiddenBodies }
+                    val bodiesLabel = if (hiddenBodies.isEmpty()) Msg.viewer_c_bodies_count(bodies.size.toString()) else "${Msg.viewer_c_bodies} $visibleCount/${bodies.size}"
                     HudChip(
-                        label = lbl,
-                        active = shadingMode == m,
-                        tag = "cad.shade.${m.name.lowercase()}",
-                        desc = lbl,
-                        onClick = { onShadingMode(m); shadeMenuOpen = false },
+                        label = bodiesLabel,
+                        active = bodiesOpen || hiddenBodies.isNotEmpty(),
+                        tag = "cad.bodies",
+                        desc = bodiesLabel,
+                        onClick = { shadeMenuOpen = false; bodiesOpen = !bodiesOpen },
                     )
                 }
+                val hideDesc = Msg.viewer_c_hud_hide_desc
+                Box(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 48.dp)
+                        .clip(dShape)
+                        .semantics { contentDescription = hideDesc }
+                        .clickable { shadeMenuOpen = false; bodiesOpen = false; onToggleHud() }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("cad.hud.hide"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Filled.VisibilityOff, contentDescription = null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            if (shadeMenuOpen) {
+                Row(
+                    Modifier
+                        .clip(dShapeCard)
+                        .background(dcs.surfaceVariant.copy(alpha = 0.94f))
+                        .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(4.dp)
+                        .testTag("cad.shade.menu"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ShadingMode.entries.forEach { m ->
+                        val lbl = shadingLabel(m)
+                        HudChip(
+                            label = lbl,
+                            active = shadingMode == m,
+                            tag = "cad.shade.${m.name.lowercase()}",
+                            desc = lbl,
+                            onClick = { onShadingMode(m); shadeMenuOpen = false },
+                        )
+                    }
+                }
+            }
+
+            if (bodiesOpen && bodies.size > 1) {
+                BodiesDrawer(
+                    bodies = bodies,
+                    hiddenBodies = hiddenBodies,
+                    onToggleBody = onToggleBody,
+                    onShowAll = onShowAllBodies,
+                )
             }
         }
 
-        if (bodiesOpen && bodies.size > 1) {
-            BodiesDrawer(
-                bodies = bodies,
-                hiddenBodies = hiddenBodies,
-                onToggleBody = onToggleBody,
-                onShowAll = onShowAllBodies,
-            )
+        // Top-end live 3D XYZ orientation triad (tap resets to Iso; reads orbit only in draw phase)
+        OrientationTriad(
+            orbitProvider = orbitProvider,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .displayCutoutPadding()
+                .padding(top = 10.dp + topClearance, end = 10.dp),
+            onTap = onFit,
+        )
+
+        // Thumb-reachable view preset bar: BottomCenter in Portrait, BottomEnd in Landscape (keeps center model unobstructed)
+        if (showPresets) {
+            val topShown = if (activePreset == ViewPreset.BOTTOM) ViewPreset.BOTTOM else ViewPreset.TOP
+            val frontShown = if (activePreset == ViewPreset.BACK) ViewPreset.BACK else ViewPreset.FRONT
+            val rightShown = if (activePreset == ViewPreset.LEFT) ViewPreset.LEFT else ViewPreset.RIGHT
+
+            Row(
+                Modifier
+                    .align(if (landscape) Alignment.BottomEnd else Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp + bottomStartClearance)
+                    .clip(dShapeCard)
+                    .background(dcs.surfaceVariant.copy(alpha = 0.90f))
+                    .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                    .testTag("cad.presets"),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PresetChip(
+                    preset = ViewPreset.ISO,
+                    active = activePreset == ViewPreset.ISO,
+                    tag = "cad.preset.iso",
+                    onClick = { onPreset(ViewPreset.ISO) },
+                )
+                PresetChip(
+                    preset = topShown,
+                    active = activePreset == ViewPreset.TOP || activePreset == ViewPreset.BOTTOM,
+                    tag = "cad.preset.top",
+                    onClick = {
+                        val next = if (activePreset == topShown) topShown.opposite() else ViewPreset.TOP
+                        onPreset(next)
+                    },
+                )
+                PresetChip(
+                    preset = frontShown,
+                    active = activePreset == ViewPreset.FRONT || activePreset == ViewPreset.BACK,
+                    tag = "cad.preset.front",
+                    onClick = {
+                        val next = if (activePreset == frontShown) frontShown.opposite() else ViewPreset.FRONT
+                        onPreset(next)
+                    },
+                )
+                PresetChip(
+                    preset = rightShown,
+                    active = activePreset == ViewPreset.RIGHT || activePreset == ViewPreset.LEFT,
+                    tag = "cad.preset.right",
+                    onClick = {
+                        val next = if (activePreset == rightShown) rightShown.opposite() else ViewPreset.RIGHT
+                        onPreset(next)
+                    },
+                )
+                Box(Modifier.padding(horizontal = 2.dp).width(1.dp).height(24.dp).background(dcs.outlineVariant))
+                HudChip(
+                    label = Msg.viewer_fit,
+                    active = false,
+                    tag = "cad.preset.fit",
+                    desc = Msg.viewer_fit,
+                    onClick = onFit,
+                )
+            }
         }
-    }
-
-    // Top-end live 3D XYZ orientation triad (tap resets to Iso)
-    OrientationTriad(
-        orbit = orbit,
-        modifier = Modifier
-            .align(Alignment.TopEnd)
-            .displayCutoutPadding()
-            .padding(top = 10.dp + topClearance, end = 10.dp),
-        onTap = onFit,
-    )
-
-    // Bottom thumb-reachable view preset bar (Iso, Top/Btm, Front/Back, Right/Left, Fit)
-    val topShown = if (activePreset == ViewPreset.BOTTOM) ViewPreset.BOTTOM else ViewPreset.TOP
-    val frontShown = if (activePreset == ViewPreset.BACK) ViewPreset.BACK else ViewPreset.FRONT
-    val rightShown = if (activePreset == ViewPreset.LEFT) ViewPreset.LEFT else ViewPreset.RIGHT
-
-    Row(
-        Modifier
-            .align(Alignment.BottomCenter)
-            .navigationBarsPadding()
-            .displayCutoutPadding()
-            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp + bottomStartClearance)
-            .clip(dShapeCard)
-            .background(dcs.surfaceVariant.copy(alpha = 0.90f))
-            .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 2.dp)
-            .testTag("cad.presets"),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        PresetChip(
-            preset = ViewPreset.ISO,
-            active = activePreset == ViewPreset.ISO,
-            tag = "cad.preset.iso",
-            onClick = { onPreset(ViewPreset.ISO) },
-        )
-        PresetChip(
-            preset = topShown,
-            active = activePreset == ViewPreset.TOP || activePreset == ViewPreset.BOTTOM,
-            tag = "cad.preset.top",
-            onClick = {
-                val next = if (activePreset == topShown) topShown.opposite() else ViewPreset.TOP
-                onPreset(next)
-            },
-        )
-        PresetChip(
-            preset = frontShown,
-            active = activePreset == ViewPreset.FRONT || activePreset == ViewPreset.BACK,
-            tag = "cad.preset.front",
-            onClick = {
-                val next = if (activePreset == frontShown) frontShown.opposite() else ViewPreset.FRONT
-                onPreset(next)
-            },
-        )
-        PresetChip(
-            preset = rightShown,
-            active = activePreset == ViewPreset.RIGHT || activePreset == ViewPreset.LEFT,
-            tag = "cad.preset.right",
-            onClick = {
-                val next = if (activePreset == rightShown) rightShown.opposite() else ViewPreset.RIGHT
-                onPreset(next)
-            },
-        )
-        Box(Modifier.padding(horizontal = 2.dp).width(1.dp).height(24.dp).background(dcs.outlineVariant))
-        HudChip(
-            label = Msg.viewer_fit,
-            active = false,
-            tag = "cad.preset.fit",
-            desc = Msg.viewer_fit,
-            onClick = onFit,
-        )
     }
 }
 
@@ -1353,10 +1363,11 @@ private fun BodiesDrawer(
             if (hiddenBodies.isNotEmpty()) {
                 Box(
                     Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
+                        .widthIn(min = 48.dp)
                         .clip(dShape)
                         .clickable(onClick = onShowAll)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
                         .testTag("cad.bodies.showall"),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1407,7 +1418,7 @@ private fun BodiesDrawer(
 }
 
 @Composable
-private fun OrientationTriad(orbit: Orbit, modifier: Modifier = Modifier, onTap: () -> Unit) {
+private fun OrientationTriad(orbitProvider: () -> Orbit, modifier: Modifier = Modifier, onTap: () -> Unit) {
     val desc = Msg.viewer_c_triad_desc
     Box(
         modifier
@@ -1421,6 +1432,7 @@ private fun OrientationTriad(orbit: Orbit, modifier: Modifier = Modifier, onTap:
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize().padding(8.dp)) {
+            val orbit = orbitProvider()
             val cx = size.width * 0.5f
             val cy = size.height * 0.5f
             val len = size.minDimension * 0.42f

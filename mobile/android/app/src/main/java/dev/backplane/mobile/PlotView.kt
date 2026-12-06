@@ -224,8 +224,19 @@ uniform float halfWidth;
 void main() {
   vec4 ca = mvp * vec4(pa, 1.0);
   vec4 cb = mvp * vec4(pb, 1.0);
-  vec2 na = ca.xy / max(abs(ca.w), 1e-5);
-  vec2 nb = cb.xy / max(abs(cb.w), 1e-5);
+  if (ca.w <= 1e-3 && cb.w <= 1e-3) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  if (ca.w < 1e-3) {
+    float t = (1e-3 - ca.w) / (cb.w - ca.w);
+    ca = mix(ca, cb, t);
+  } else if (cb.w < 1e-3) {
+    float t = (1e-3 - cb.w) / (ca.w - cb.w);
+    cb = mix(cb, ca, t);
+  }
+  vec2 na = ca.xy / ca.w;
+  vec2 nb = cb.xy / cb.w;
   vec2 sa = (na * 0.5 + 0.5) * size;
   vec2 sb = (nb * 0.5 + 0.5) * size;
   vec2 d = sb - sa;
@@ -1344,8 +1355,9 @@ class PlotRenderer : GLSurfaceView.Renderer {
                 glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 2, intArrayOf(GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT), 0)
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo[0])
                 glColorMask(false, false, false, false)
-                if (mc > 0 && mode != ShadingMode.WIRE) model(mb, mc, bodies = useMeshBodies, hidden = hidden)
-                for (g in groups) if (now - g.at >= PlotMesh.FADE_MS && mode != ShadingMode.WIRE) model(g.buf, g.count)
+                val writeDepth = mode != ShadingMode.WIRE && mode != ShadingMode.XRAY
+                if (mc > 0 && writeDepth) model(mb, mc, bodies = useMeshBodies, hidden = hidden)
+                for (g in groups) if (now - g.at >= PlotMesh.FADE_MS && writeDepth) model(g.buf, g.count)
                 glColorMask(true, true, true, true)
             }
             glDisable(GL_DEPTH_TEST)
@@ -1409,9 +1421,24 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     // note; the pins follow the camera (offX, offY, scale) via onCamera
     var onNote: (Float, Float) -> Unit = { _, _ -> }
     var onCamera: (Float, Float, Float) -> Unit = { _, _, _ -> }
-    /** Notified whenever 3D orbit basis or active preset changes (for live XYZ triad & preset HUD). */
-    var onOrbitChanged: (Orbit, ViewPreset?) -> Unit = { _, _ -> }
+    /** Notified on 3D camera draw (update triad state without recomposing parent). */
+    var onOrbitBasisChanged: (Orbit) -> Unit = {}
+    /** Notified only when active preset changes (avoids per-frame Compose recomposition). */
+    var onPresetChanged: (ViewPreset?) -> Unit = {}
     private var activePreset: ViewPreset? = ViewPreset.ISO
+    private var lastNotifiedPreset: ViewPreset? = ViewPreset.ISO
+    private var pendingPick: Runnable? = null
+    private fun cancelPendingPick() {
+        pendingPick?.let { removeCallbacks(it) }
+        pendingPick = null
+    }
+    private fun setActivePreset(p: ViewPreset?) {
+        activePreset = p
+        if (p != lastNotifiedPreset) {
+            lastNotifiedPreset = p
+            onPresetChanged(p)
+        }
+    }
     private var orbitAnim: OrbitAnim? = null
     private var orbitVelX = 0f
     private var orbitVelY = 0f
@@ -1441,7 +1468,8 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         if (key == stateKey) return
         savePose(); stateKey = key; pendingPose = poses[key]
         fitted = false; box = FloatArray(0); edge = FloatArray(0); chunks = emptyList(); shown = null; shownMesh = null; picked = ""; lit = emptyList(); shownGen = -1; shownParts = 0; focusBox = null
-        flingX = 0f; flingY = 0f; orbitVelX = 0f; orbitVelY = 0f; orbitAnim = null; activePreset = ViewPreset.ISO; touch3d.reset()
+        cancelPendingPick()
+        flingX = 0f; flingY = 0f; orbitVelX = 0f; orbitVelY = 0f; orbitAnim = null; setActivePreset(ViewPreset.ISO); touch3d.reset()
         queueEvent { renderer.load(emptyList(), emptySet()); renderer.mesh(null); renderer.partsReset(); renderer.highlight(null, null); renderer.slab(FloatArray(0), 0) }
     }
     private fun restorePose() {
@@ -1451,6 +1479,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         renderer.orbit = pose.orbit.copy(); fitted = true; pendingPose = null
     }
     override fun onDetachedFromWindow() {
+        cancelPendingPick()
         savePose(); Choreographer.getInstance().removeFrameCallback(frame); ticking = false
         super.onDetachedFromWindow()
     }
@@ -1482,7 +1511,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     override fun requestRender() {
         super.requestRender()
         onCamera(renderer.offX, renderer.offY, if (three) 0f else renderer.scale)
-        if (three) onOrbitChanged(renderer.orbit, activePreset)
+        if (three) onOrbitBasisChanged(renderer.orbit)
     }
 
     /** Compute the fitted home ISO Orbit for either a PCB 3D board or a standalone SolidCraft/Mech mesh. */
@@ -1491,18 +1520,19 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         val o = renderer.orbit
         val half = tan(o.fov * Math.PI.toFloat() / 360f)
         val aspectMin = min(width.toFloat() / max(height, 1), 1f)
+        val pad = if (width > height) 1.42f else 1.12f
         if (box.size >= 4) {
             val e = if (edge.size == 4) edge else box
             val cx = (e[0] + e[2]) / 2f
             val cy = (e[1] + e[3]) / 2f
             val reach = hypot(max(abs(box[0] - cx), abs(box[2] - cx)), max(abs(box[1] - cy), abs(box[3] - cy)))
-            val d = max(reach / (half * aspectMin) * 1.1f, 2_000f)
+            val d = max(reach / (half * aspectMin) * pad, 2_000f)
             return Orbit(floatArrayOf(cx, -cy, renderer.thick / 2f), dist = d, fov = o.fov, home = d, orthographic = o.orthographic).preset(ViewPreset.ISO)
         }
         val b = shownMesh?.mesh?.box
         if (b != null && b.size == 6) {
             val diag = sqrt((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2]))
-            val d = max(diag / 2f / (half * aspectMin) * 1.1f, 2_000f)
+            val d = max(diag / 2f / (half * aspectMin) * pad, 2_000f)
             return Orbit(floatArrayOf((b[0] + b[3]) / 2f, -(b[1] + b[4]) / 2f, (b[2] + b[5]) / 2f),
                 dist = d, fov = o.fov, home = d, orthographic = o.orthographic).preset(ViewPreset.ISO)
         }
@@ -1511,7 +1541,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     private fun startOrbitAnim(target: Orbit, preset: ViewPreset?, animated: Boolean) {
         orbitVelX = 0f; orbitVelY = 0f
-        activePreset = preset
+        setActivePreset(preset)
         if (!animated || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
             orbitAnim = null
             renderer.orbit = target
@@ -1576,8 +1606,11 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         val reach = hypot(max(abs(box[0] - cx), abs(box[2] - cx)), max(abs(box[1] - cy), abs(box[3] - cy)))
         // the narrower of the two fields of view takes the whole board
         val half = tan(o.fov * Math.PI.toFloat() / 360f)
+        val pad = if (width > height) 1.42f else 1.12f
+        val d = max(reach / (half * min(width.toFloat() / max(height, 1), 1f)) * pad, 2_000f)
         renderer.orbit = Orbit(floatArrayOf(cx, -cy, renderer.thick / 2),
-            dist = reach / (half * min(width.toFloat() / max(height, 1), 1f)) * 1.1f, fov = o.fov).aim(0.5f, 0.75f).also { it.home = it.dist }
+            dist = d, fov = o.fov, home = d, orthographic = o.orthographic).preset(ViewPreset.ISO)
+        setActivePreset(ViewPreset.ISO)
         fitted = true
         requestRender()
     }
@@ -1589,10 +1622,12 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         // a board still as it was fitted stays fitted in the new room (a panel opening under it, the keyboard): what a row lights is then on show, not under the panel
         else if (atFit(ow, oh)) refit()
         else if (three && ow > 0 && oh > 0 && w > 0 && h > 0 && (w > h) != (ow > oh)) {
-            // Preserve hero framing when rotating between Portrait and Landscape
+            // Preserve unobstructed hero framing when rotating between Portrait and Landscape
+            val oldPad = if (ow > oh) 1.42f else 1.12f
+            val newPad = if (w > h) 1.42f else 1.12f
             val oldMin = min(ow.toFloat() / max(oh, 1), 1f)
             val newMin = min(w.toFloat() / max(h, 1), 1f)
-            val ratio = oldMin / max(newMin, 1e-3f)
+            val ratio = (oldMin / max(newMin, 1e-3f)) * (newPad / oldPad)
             renderer.orbit = renderer.orbit.copy().also {
                 it.dist *= ratio
                 if (it.home > 0f) it.home *= ratio
@@ -1684,10 +1719,11 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         val o = renderer.orbit
         val diag = sqrt((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2]))
         val half = tan(o.fov * Math.PI.toFloat() / 360f)
-        val d = max(diag / 2f / (half * min(width.toFloat() / max(height, 1), 1f)) * 1.1f, 2_000f)
+        val pad = if (width > height) 1.42f else 1.12f
+        val d = max(diag / 2f / (half * min(width.toFloat() / max(height, 1), 1f)) * pad, 2_000f)
         renderer.orbit = Orbit(floatArrayOf((b[0] + b[3]) / 2f, -(b[1] + b[4]) / 2f, (b[2] + b[5]) / 2f),
             dist = d, fov = o.fov, home = d, orthographic = o.orthographic).preset(ViewPreset.ISO)
-        activePreset = ViewPreset.ISO
+        setActivePreset(ViewPreset.ISO)
         fitted = true
     }
 
@@ -1796,7 +1832,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         else tap * density / renderer.scale
         val out = StringBuilder("[")
         for ((ci, c) in chunks.withIndex()) {
-            if (face != null && c.layer !in face) continue
+            if (face != null && face.isNotEmpty() && c.layer !in face) continue
             for (p in c.pieces) {
                 val b = p.box
                 if (q[0] < b[0] - tol || q[0] > b[2] + tol || q[1] < b[1] - tol || q[1] > b[3] + tol) continue
@@ -1911,20 +1947,32 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
             val actionPid = if (act == MotionEvent.ACTION_POINTER_UP || act == MotionEvent.ACTION_POINTER_DOWN) e.getPointerId(e.actionIndex) else -1
             val nextOrbit = renderer.orbit.copy()
             val out = touch3d.onEvent(mapped, ptrs, actionPid, System.nanoTime(), nextOrbit, width, height)
+            if (BuildConfig.DEBUG && (mapped == TouchCameraController.Action.POINTER_DOWN || mapped == TouchCameraController.Action.POINTER_UP || (mapped == TouchCameraController.Action.MOVE && ptrs.size >= 2))) {
+                android.util.Log.i("bp3dcam", "act=$mapped ptrs=${ptrs.size} mode=${touch3d.mode} changed=${out.orbitChanged} dist=%.1f sx=%.1f sy=%.1f f=(%.5f,%.5f,%.5f)".format(
+                    nextOrbit.dist, nextOrbit.sx, nextOrbit.sy, nextOrbit.f[0], nextOrbit.f[1], nextOrbit.f[2]))
+            }
             if (out.cancelInertiaAndAnim) {
+                cancelPendingPick()
                 orbitAnim = null
                 orbitVelX = 0f
                 orbitVelY = 0f
             }
             if (out.orbitChanged) {
+                cancelPendingPick()
                 renderer.orbit = nextOrbit
-                activePreset = null
+                setActivePreset(null)
                 requestRender()
             }
             if (out.doubleTap) {
+                cancelPendingPick()
                 fitAnimated(animated = true)
             } else if (out.singleTap != null) {
-                pick(out.singleTap.first, out.singleTap.second)
+                // Defer single-tap pick past the double-tap window so double-tap Fit never triggers a stray PCB pick.
+                cancelPendingPick()
+                val (px, py) = out.singleTap
+                val r = Runnable { pendingPick = null; pick(px, py) }
+                pendingPick = r
+                postDelayed(r, 260L)
             } else if (hypot(out.startInertiaX, out.startInertiaY) > 40f && android.animation.ValueAnimator.areAnimatorsEnabled()) {
                 orbitVelX = out.startInertiaX.coerceIn(-4000f, 4000f)
                 orbitVelY = out.startInertiaY.coerceIn(-4000f, 4000f)
