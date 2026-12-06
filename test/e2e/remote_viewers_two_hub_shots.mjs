@@ -87,6 +87,7 @@ async function spawnFixtureHub({ binary, root, name, nativePort, tlsPort, voiceB
     BACKPLANE_NAME: name,
     BACKPLANE_URL: `http://127.0.0.1:${nativePort}`,
     BACKPLANE_ORDER_SERVER: "http://127.0.0.1:9",
+    ...(process.env.BACKPLANE_STEP2GLB ? { BACKPLANE_STEP2GLB: process.env.BACKPLANE_STEP2GLB } : {}),
   };
   delete env.DISPLAY;
   delete env.WAYLAND_DISPLAY;
@@ -127,6 +128,7 @@ async function spawnExistingHub({ binary, home, name, nativePort, voiceBin, agen
     BACKPLANE_NAME: name,
     BACKPLANE_URL: `http://127.0.0.1:${nativePort}`,
     BACKPLANE_ORDER_SERVER: "http://127.0.0.1:9",
+    ...(process.env.BACKPLANE_STEP2GLB ? { BACKPLANE_STEP2GLB: process.env.BACKPLANE_STEP2GLB } : {}),
   };
   delete env.DISPLAY;
   delete env.WAYLAND_DISPLAY;
@@ -233,7 +235,6 @@ async function main(testBinary, hubBinary, output) {
   await fs.writeFile(path.join(rootA, "project/ecc83-pp.kicad_pro"), JSON.stringify({ meta: { filename: "ecc83-pp.kicad_pro" } }));
   await fs.copyFile(path.join(fixtures, "ecc83-pp.kicad_pcb"), path.join(projA, "ecc83-pp.kicad_pcb"));
   await fs.copyFile(path.join(fixtures, "ecc83-pp.kicad_sch"), path.join(projA, "ecc83-pp.kicad_sch"));
-  await fs.copyFile(path.join(meshFixtures, "wrap.glb"), path.join(projA, "mech/01_enclosure.glb"));
   await fs.copyFile(path.join(meshFixtures, "bracket.step"), path.join(projA, "mech/bracket.step"));
   await fs.writeFile(
     path.join(projA, "mech/enclosure.sc"),
@@ -547,9 +548,18 @@ async function main(testBinary, hubBinary, output) {
         await Bun.sleep(500);
 
         stopChild(hubA.child);
-        // Probe Hub A via Hub B RPC in background so Desk immediately marks Bench away in the fleet bar while Board stays untouched
-        await hubB.rpc("mesh.machines", { refresh: true }).catch(() => {});
-        await Bun.sleep(2500);
+        // Wait for Desk's viewer-local offline/stale banner & "Offline (stale)" pill while Board stays untouched
+        await waitFor(
+          async () => {
+            const banner = (await page.locator(".bp-v-banner").first().innerText().catch(() => "")) || "";
+            const hbar = (await page.locator(".bp-history-bar").first().innerText().catch(() => "")) || "";
+            return banner.includes("offline — showing last frame") && hbar.includes("Offline (stale)");
+          },
+          15000,
+          250,
+          "viewer-local offline stale banner",
+        );
+        await Bun.sleep(400);
         const s6 = path.join(output, "06-reconnect-offline.png");
         await page.screenshot({ path: s6 });
         shots.push(s6);
@@ -571,11 +581,11 @@ async function main(testBinary, hubBinary, output) {
         await waitFor(
           async () => {
             const txt = (await page.textContent("body")) || "";
-            return txt.includes("2 of 2 machines on 0.16.4");
+            return txt.includes("2 of 2 machines on 0.16.4") && !txt.includes("Offline (stale)");
           },
           25000,
           300,
-          "Bench /far/ws reconnected (0.16.4 hello received on Desk)",
+          "Bench /far/ws reconnected and viewer offline banner cleared",
         );
         await Bun.sleep(2500);
         const c7 = await waitForCanvasRendered(page, "remote board in-place after reconnect");
@@ -601,20 +611,25 @@ async function main(testBinary, hubBinary, output) {
         await page.screenshot({ path: s9 });
         shots.push(s9);
 
-        // 10. Remote Mech / SolidCraft viewer over /far/ws (`mech/enclosure.glb` & `mech/bracket.step` & `mech/enclosure.sc`)
+        // 10. Remote Mech / STEP viewer over /far/ws (real identifiable `mech/bracket.step` meshed via backplane-step2glb)
         const mechBtn = page.getByTestId("rail-mech");
         if (await mechBtn.isVisible().catch(() => false)) {
           await mechBtn.click();
           await waitFor(
             async () => {
-              const txt = (await page.locator(".bp-viewer-pane, .bp-right-area").first().innerText().catch(() => "")) || "";
-              return txt.includes("01_enclosure.glb") && !txt.includes("Loading");
+              const txt = (await page.textContent("body")) || "";
+              const ov = (await page.locator(".bp-v-overlay").first().innerText().catch(() => "")) || "";
+              return txt.includes("bracket.step") && !ov.includes("Loading") && !ov.includes("Meshing");
             },
-            20000,
+            30000,
             300,
-            "remote mech 3D mesh rendered",
+            "remote STEP bracket.step 3D mesh metadata",
           );
-          await Bun.sleep(1000);
+          await Bun.sleep(4000);
+          const ov10 = (await page.locator(".bp-v-overlay").first().innerText().catch(() => "")) || "";
+          const ban10 = (await page.locator(".bp-v-banner").first().innerText().catch(() => "")) || "";
+          console.log("Shot 10 overlay:", JSON.stringify(ov10), "banner:", JSON.stringify(ban10));
+          console.log("Bench logs tail:", Buffer.concat(hubA.logs).toString().slice(-600));
           const s10 = path.join(output, "10-remote-mech-solidcraft.png");
           await page.screenshot({ path: s10 });
           shots.push(s10);

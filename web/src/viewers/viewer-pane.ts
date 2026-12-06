@@ -274,6 +274,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   // Follow agent state
   let followOn = false;
   let followPaused = false;
+  let remoteOffline = "";
   let followSeq = 0;
 
   // Hub-driven Layers state
@@ -607,8 +608,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
 
     const liveBtn = document.createElement("button");
     liveBtn.type = "button";
-    liveBtn.className = "bp-v-btn" + (history.isLive() ? " is-on" : "");
-    liveBtn.textContent = "Live";
+    liveBtn.className = "bp-v-btn" + (!remoteOffline && history.isLive() ? " is-on" : "");
+    liveBtn.textContent = remoteOffline ? "Offline (stale)" : "Live";
     liveBtn.setAttribute("data-testid", "history-live");
     liveBtn.addEventListener("click", () => {
       stopHistoryPlay();
@@ -1510,11 +1511,25 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       return;
     }
     const bytes = new Uint8Array(buf);
-    if (!isPlotFrame(bytes)) return;
+    if (!isPlotFrame(bytes) && !(bytes.length > 2 && bytes[0] >= 0xa0 && bytes[0] <= 0xb9)) return;
     const decoded = decodeCbor(bytes);
     if (!decoded || typeof decoded !== "object" || Array.isArray(decoded) || decoded instanceof Uint8Array) return;
     const map = decoded as Record<string, CborValue>;
     if (map.t !== "plot") return;
+    if (typeof map.offline === "boolean" && typeof map.link === "string") {
+      if (threadId.startsWith(`${map.link}~`)) {
+        if (map.offline) {
+          remoteOffline = typeof map.machine === "string" && map.machine ? map.machine : "Remote machine";
+          setBanner(`${remoteOffline} offline — showing last frame, reconnecting…`, false);
+          renderHistoryBar();
+        } else if (remoteOffline) {
+          remoteOffline = "";
+          setBanner("", false);
+          renderHistoryBar();
+        }
+      }
+      return;
+    }
     const key = typeof map.key === "string" ? map.key : "";
     if (!key) return;
     if (!activeKeys.has(key)) {
@@ -1526,6 +1541,11 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       } else {
         return;
       }
+    }
+    if (remoteOffline) {
+      remoteOffline = "";
+      setBanner("", false);
+      renderHistoryBar();
     }
 
     if (typeof map.none === "string") {
@@ -1557,6 +1577,20 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
 
   const unsubBinary = api.hub.onBinary(handleBinary);
   const unsubFrame = api.hub.onFrame((f) => {
+    if (f.t === "plot" && typeof f.offline === "boolean" && typeof f.link === "string") {
+      if (threadId.startsWith(`${f.link}~`)) {
+        if (f.offline) {
+          remoteOffline = typeof f.machine === "string" && f.machine ? f.machine : "Remote machine";
+          setBanner(`${remoteOffline} offline — showing last frame, reconnecting…`, false);
+          renderHistoryBar();
+        } else if (remoteOffline) {
+          remoteOffline = "";
+          setBanner("", false);
+          renderHistoryBar();
+        }
+      }
+      return;
+    }
     if (f.t === "plot" && typeof f.none === "string" && typeof f.key === "string") {
       handlePlotNone(f.key, f.none, f.retryable === true);
     }
@@ -1575,6 +1609,10 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     open(kind: string, nextThread: string, target?: { path?: string; line?: number }) {
       if (nextThread !== threadId) {
         threadId = nextThread;
+        if (remoteOffline) {
+          remoteOffline = "";
+          setBanner("", false);
+        }
         filesInfo = {};
         mechParts = [];
         selectedMech = "";
