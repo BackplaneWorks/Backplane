@@ -605,7 +605,7 @@ impl Agents {
 
 struct Rpc(Arc<Agents>);
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
+    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "mission.control", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             // the hub's own requests (`/give`, from commands/give.rs): a connection (client 1 and up) could say anything there, so it is never heard
@@ -710,6 +710,10 @@ impl RpcHandler for Rpc {
             }
             if method == "task.stop" { // the thread's panel: Stop on one subagent or background shell
                 return vec![match self.0.stop_task(th, p.get("id").and_then(Value::as_str).unwrap_or("")).await { Ok(()) => json!({"t":"reply","id":id,"ok":true,"result":{}}), Err(e) => err(id, &e) }]
+            }
+            if method == "mission.control" { // the thread's panel: the person's own controls of the mission this thread leads (agents/mission.rs `mission_person`). No agent's tool reaches it
+                let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                return vec![match self.0.mission_person(th, &g("action"), &g("value")).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             if matches!(method, "lock.release" | "lock.cancel" | "work.cancel") { // the thread's panel: what the agent's own tool would do, for the person
                 let (ok_, b) = match method { "lock.release" => self.0.tool_lock_release(th, p).await, "lock.cancel" => self.0.tool_lock_cancel(th, p).await, _ => self.0.tool_work_cancel(th, p).await };

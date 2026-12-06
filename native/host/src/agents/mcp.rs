@@ -659,6 +659,18 @@ mod tests {
         assert_eq!(ans_line("approval", "order_quote", "Send 1 file from mfg/1 to Backplane's quote service?", "decline"), "Not sent: 1 file from mfg/1");
         assert_eq!(ans_line("input", "AskUserQuestion", "Which?\nUSB-C: x", " USB-C "), "Which? → USB-C"); assert_eq!(ans_line("input", "t", "Q", " "), "Q → dismissed");
     }
+    // the person's own controls of a mission (agents/mission.rs `mission_person`, the hub's request `mission.control`) are no tool of an
+    // agent's: its orchestrator may pause it, resume it and have a task run again, and the definition says whose the rest is
+    #[test] fn no_tool_stops_a_mission_or_raises_its_budget() {
+        let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let tools = all["result"]["tools"].as_array().unwrap();
+        for t in tools { let n = sv(t, "name"); assert!(!matches!(n, "mission_person" | "mission.control" | "mission_stop" | "mission_budget"), "{n}") }
+        assert!(!IMPLEMENTED.iter().any(|n| matches!(*n, "mission_person" | "mission.control" | "mission_stop" | "mission_budget")));
+        let c = tools.iter().find(|t| sv(t, "name") == "mission_control").expect("mission_control is defined");
+        assert_eq!(c["inputSchema"]["properties"]["action"]["enum"], json!(["pause", "resume", "retry"]), "pause, resume and retry are all it takes");
+        assert!(sv(c, "description").contains("A mission the person paused themselves is theirs to resume") && sv(c, "description").contains("Stopping a mission for good and raising its budget are the person's, in the thread's panel"), "{c}");
+        let st = tools.iter().find(|t| sv(t, "name") == "mission_status").expect("mission_status is defined");
+        assert!(sv(st, "description").contains("state is scoping, awaiting, running, paused, done or stopped") && sv(st, "description").contains("until the mission is done or the person stopped it"), "{st}");
+    }
     #[test] fn the_tool_list_is_the_js_hubs_for_every_tool_we_serve() {
         let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let names: Vec<&str> = all["result"]["tools"].as_array().unwrap().iter().map(|t| sv(t, "name")).collect();
         for n in IMPLEMENTED { assert!(names.contains(n), "{n} is not a tool the JS hub lists") }

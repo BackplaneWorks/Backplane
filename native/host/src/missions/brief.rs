@@ -10,7 +10,8 @@ use serde_json::Value;
 /// `mission_report`). A thread's last words (a task that sent no report) are cut here.
 pub const HANDOFF: usize = super::REPORT_MAX + 400;
 fn cut(t: &str, n: usize) -> String { let t = t.trim(); if t.chars().count() > n { format!("{}\u{2026}", t.chars().take(n).collect::<String>()) } else { t.to_string() } }
-fn money(nano: u64) -> String { format!("${:.2}", nano as f64 / 1e9) }
+/// Dollars as the person reads them, to the cent.
+pub fn money(nano: u64) -> String { format!("${:.2}", nano as f64 / 1e9) }
 
 /// The contract's lines that name any of `ids`, as written.
 pub fn assertion_lines(contract: &str, ids: &[String]) -> String {
@@ -136,7 +137,7 @@ pub fn fix_note(m: &Mission, ms: &Milestone, notes: &str) -> String {
 }
 /// What the person reads when a note did not reach a thread of the mission (`to`) in all its tries, and the mission paused for it.
 pub fn lost_note(to: &str, key: &str) -> String {
-    format!("Mission paused: Backplane could not deliver a note to this mission's thread {to} after {} tries ({key}). Open that thread, then resume the mission.", super::NOTE_TRIES)
+    format!("Mission paused: Backplane could not deliver a note to this mission's thread {to} after {} tries ({key}). Open that thread to see what keeps it, then press Resume in this thread's panel: the note is sent again. {PANEL_STOP}", super::NOTE_TRIES)
 }
 
 /// What the orchestrator is told when it has not answered the note `key` (`Mission::waits_on_orchestrator`; sent once, by the hub's
@@ -163,8 +164,8 @@ pub fn again_note(m: &Mission, key: &str) -> String {
     format!("[Backplane mission {}] Reminder: {what}. {call}{earlier} If you cannot go on, say why in your reply and the mission will pause for the person.", m.id)
 }
 /// A mission whose orchestrator answered neither a note nor its reminder pauses for the person: the reason kept in `why`, and the line
-/// the person reads in the orchestrator's thread. Only its orchestrator resumes a mission today (mission_control), so the line says to
-/// tell it. None: the mission does not wait for its orchestrator.
+/// the person reads in the orchestrator's thread. The orchestrator may resume it (mission_control), so the line says to tell it; and
+/// so may the person, from the panel, which has it reminded once more. None: the mission does not wait for its orchestrator.
 pub fn silent(m: &Mission) -> Option<(String, String)> {
     let ms = m.milestones.get(m.at)?;
     let (left, not) = match m.next() {
@@ -174,16 +175,56 @@ pub fn silent(m: &Mission) -> Option<(String, String)> {
         Next::Plan(_) => (format!("round {} of milestone {} is not planned", ms.rounds_had() + 1, ms.id), format!("planned the next round of milestone {}", ms.id)),
         _ => return None,
     };
-    Some((format!("the orchestrator did not answer: {left}"), format!("Mission paused: its orchestrator has not {not}. Tell it to in this thread; the mission goes on when it has resumed it (mission_control) and done so.")))
+    Some((format!("the orchestrator did not answer: {left}"), format!("Mission paused: its orchestrator has not {not}. Tell it to in this thread; the mission goes on when it has resumed it (mission_control) and done so. Or press Resume in this thread's panel: it is reminded once more. {PANEL_STOP}")))
 }
 /// Why a mission pauses over a task whose thread stopped without ending, as it is kept in `why`. The words "task <id> " name the task
 /// to whatever offers it again.
 pub fn idle_why(task: &str) -> String { format!("task {task} stopped without ending") }
 /// What the person reads then, in the orchestrator's thread. The task is still at work by the mission's record: it ends when its thread
 /// ends a turn (the orchestrator has no id to cancel it by: task_cancel wants the hub's task id, which a mission never hands it), and
-/// only the orchestrator resumes the mission today.
+/// the mission is then resumed, by the person in the panel or by the orchestrator. Or the person gives that run up: Retry on the
+/// task's row starts it again in a fresh thread (`Mission::person`).
 pub fn idle_note(task: &str) -> String {
-    format!("Mission paused: {} (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message) and the agent in this thread has then resumed the mission (mission_control).", idle_why(task))
+    format!("Mission paused: {} (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message) and the mission is then resumed: Resume in this thread's panel, or the agent in this thread (mission_control). Or press Retry on the task's row there: it is run again in a fresh thread. {PANEL_STOP}", idle_why(task))
+}
+/// How every line about a pause ends, for the person: the one way out that is not going on.
+pub const PANEL_STOP: &str = "Stop there ends the mission for good.";
+/// What the person reads in the orchestrator's thread when the mission pauses over what `Mission::next` asks them (`why`, kept in the
+/// paused mission `m`): what they can do about it in this thread's panel. A spent budget is raised there, to the figure the button
+/// names (`Mission::raise_to`); a failed task is run again there, on its own row; anything else is resumed there.
+pub fn paused_note(m: &Mission, why: &str) -> String {
+    let failed = m.milestones.iter().flat_map(|x| &x.tasks).any(|t| t.state == TaskState::Failed && super::failed_why(&t.id) == why);
+    let can = if why == super::BUDGET_WHY { format!("Raise budget in this thread's panel sets it to {} and the mission goes on.", money(m.raise_to())) }
+        else if failed { "Retry on the task's row in this thread's panel runs it again in a fresh thread, and so can the agent in this thread (mission_control).".to_string() }
+        else { "Resume in this thread's panel sets it going again, and so can the agent in this thread (mission_control).".to_string() };
+    format!("Mission paused: {why}. {can} {PANEL_STOP}")
+}
+/// What the person reads when the mission pauses over something a resume has tried again (`then`: what resuming does, as "checks the
+/// milestone again").
+pub fn resume_note(why: &str, then: &str) -> String {
+    format!("Mission paused: {why}. Resume in this thread's panel {then}, and so can the agent in this thread (mission_control). {PANEL_STOP}")
+}
+/// What the person reads when a milestone still fails after its last fix round (`why`: the pause's reason; `by` and `notes`: who
+/// judged it and what they said).
+pub fn judged_note(why: &str, by: &str, notes: &str) -> String {
+    format!("Mission paused: {why}. Resume in this thread's panel allows it one more fix round, and so can the agent in this thread (mission_control). {PANEL_STOP} {by}: {}", notes.trim())
+}
+/// What the person reads in the orchestrator's thread after they acted on the mission from the panel (`action`, `value`: as
+/// `Mission::person` took them; `m`: the mission after it; `stopped`: how many threads are being stopped). Said as a plain line of
+/// the hub's, which starts no turn: the orchestrator is not told. A pause while a milestone is being judged says what it costs: a
+/// paused mission takes no verdict (`Mission::validated`), so one that arrives meanwhile is lost and the validation is run again.
+pub fn person_note(m: &Mission, action: &str, value: &str, stopped: usize) -> String {
+    let on = if m.state == super::State::Paused { format!(" The mission is still paused: {}.", m.why) } else { " The mission goes on.".to_string() };
+    match action {
+        "pause" => {
+            let judging = m.milestones.get(m.at).is_some_and(|x| !x.validator.is_empty());
+            format!("Mission paused by you: no new task starts, and what is at work still ends.{} Resume in this thread's panel sets it going again; only you resume it. Stop there ends it for good.", if judging { " A verdict that arrives while it is paused is not taken: the milestone is validated again after you resume." } else { "" })
+        }
+        "resume" => "Mission resumed by you.".to_string(),
+        "retry" => format!("Task {} runs again in a fresh thread, as you asked.{on}", cut(&one_line(value), 60)),
+        "budget" => format!("Budget raised to {}.{on}", money(m.budget_nano)),
+        _ => format!("Mission stopped by you: nothing more of it runs.{} This thread may start a new mission when you ask for one.", match stopped { 0 => String::new(), 1 => " Its thread at work is being stopped.".to_string(), n => format!(" Its {n} threads at work are being stopped.") }),
+    }
 }
 /// What the person reads, once, when a task's thread waits for its provider (`reason`: its resume record's): the task has not stopped,
 /// and the mission is not stuck.
@@ -415,7 +456,7 @@ mod tests {
         assert!(task_prompt(&m, CONTRACT, &m.milestones[0].tasks[1], &[("s1".into(), t.clone())]).contains(&t), "the whole report is in the brief");
     }
     #[test] fn a_lost_note_says_which_thread_to_open() {
-        assert_eq!(lost_note("t7", "M1-r1"), "Mission paused: Backplane could not deliver a note to this mission's thread t7 after 5 tries (M1-r1). Open that thread, then resume the mission.");
+        assert_eq!(lost_note("t7", "M1-r1"), "Mission paused: Backplane could not deliver a note to this mission's thread t7 after 5 tries (M1-r1). Open that thread to see what keeps it, then press Resume in this thread's panel: the note is sent again. Stop there ends the mission for good.");
     }
     /// the mission with its milestone planned in rounds, and a second one that begins with nothing planned and answers for the fab outputs
     fn rounds() -> Mission {
@@ -514,7 +555,7 @@ mod tests {
         m.state = crate::missions::State::Paused; assert_eq!(again_note(&m, "plan-M2-start"), ""); assert_eq!(again_note(&mission(), "M1-r1"), "");
     }
     #[test] fn a_silent_orchestrator_pauses_the_mission_and_the_person_reads_what_it_did_not_do() {
-        let line = |not: &str| format!("Mission paused: its orchestrator has not {not}. Tell it to in this thread; the mission goes on when it has resumed it (mission_control) and done so.");
+        let line = |not: &str| format!("Mission paused: its orchestrator has not {not}. Tell it to in this thread; the mission goes on when it has resumed it (mission_control) and done so. Or press Resume in this thread's panel: it is reminded once more. Stop there ends the mission for good.");
         let mut m = waiting();
         assert_eq!(silent(&m), Some(("the orchestrator did not answer: round 2 of milestone M1 is not planned".to_string(), line("planned the next round of milestone M1"))));
         m.max_waves = 1; assert_eq!(silent(&m), Some(("the orchestrator did not answer: milestone M1 is not closed after its last round".to_string(), line("closed milestone M1"))));
@@ -526,9 +567,48 @@ mod tests {
         assert!(!silent(&m).unwrap().0.contains("task "));
         m.state = crate::missions::State::Paused; assert_eq!(silent(&m), None); assert_eq!(silent(&mission()), None, "a mission that is not running waits for nobody");
     }
+    #[test] fn a_pause_tells_the_person_what_this_threads_panel_offers() {
+        use crate::missions::{State, BUDGET_WHY};
+        let mut m = mission(); m.state = State::Paused; m.why = BUDGET_WHY.into();
+        let budget = paused_note(&m, BUDGET_WHY);
+        assert_eq!(budget, "Mission paused: the mission's budget is spent. Raise budget in this thread's panel sets it to $19.00 and the mission goes on. Stop there ends the mission for good.", "half as much again as $12.50, a whole dollar: the figure the button carries");
+        m.milestones[0].tasks[0].state = TaskState::Failed;
+        let failed = paused_note(&m, "task s1 failed");
+        assert_eq!(failed, "Mission paused: task s1 failed. Retry on the task's row in this thread's panel runs it again in a fresh thread, and so can the agent in this thread (mission_control). Stop there ends the mission for good.");
+        let other = paused_note(&m, "milestone M1 cannot go on: its tasks wait on work that is not done");
+        assert_eq!(other, "Mission paused: milestone M1 cannot go on: its tasks wait on work that is not done. Resume in this thread's panel sets it going again, and so can the agent in this thread (mission_control). Stop there ends the mission for good.");
+        assert!(paused_note(&m, "task s2 failed").contains("Resume in this thread's panel"), "Retry is named only for a task that did fail");
+        let check = resume_note("erc_zero of milestone M1 could not be checked", "checks it again");
+        assert_eq!(check, "Mission paused: erc_zero of milestone M1 could not be checked. Resume in this thread's panel checks it again, and so can the agent in this thread (mission_control). Stop there ends the mission for good.");
+        let judged = judged_note("milestone M1 still fails after 2 fix rounds: erc_zero", "The validator", " Still broken. ");
+        assert_eq!(judged, "Mission paused: milestone M1 still fails after 2 fix rounds: erc_zero. Resume in this thread's panel allows it one more fix round, and so can the agent in this thread (mission_control). Stop there ends the mission for good. The validator: Still broken.");
+        // every line a person reads on a pause names the panel and the way out, and none sends them to a new mission for more budget
+        let (_, silent) = { let mut r = mission(); r.state = State::Running; r.milestones[0].open = true; r.milestones[0].tasks.iter_mut().for_each(|t| t.state = TaskState::Done); silent(&r).unwrap() };
+        for t in [budget, failed, other, check, judged, silent, lost_note("t7", "M1-r1"), idle_note("s1"), person_note(&m, "pause", "mi1", 0)] {
+            assert!(t.starts_with("Mission paused") && t.contains("this thread's panel") && t.contains("Stop there ends") && !t.contains("new mission"), "{t}");
+        }
+    }
+    #[test] fn what_the_person_did_from_the_panel_is_said_in_a_line() {
+        use crate::missions::State;
+        let mut m = mission(); m.state = State::Running;
+        assert_eq!(person_note(&m, "pause", "mi1", 0), "Mission paused by you: no new task starts, and what is at work still ends. Resume in this thread's panel sets it going again; only you resume it. Stop there ends it for good.");
+        // paused while a milestone is being judged: the person reads that a verdict which arrives meanwhile is lost
+        let mut judged = m.clone(); judged.milestones[0].validator = "v1".into();
+        assert!(person_note(&judged, "pause", "mi1", 0).contains("still ends. A verdict that arrives while it is paused is not taken: the milestone is validated again after you resume. Resume in this thread's panel"));
+        assert_eq!(person_note(&m, "resume", "mi1", 0), "Mission resumed by you.");
+        assert_eq!(person_note(&m, "retry", "s1", 0), "Task s1 runs again in a fresh thread, as you asked. The mission goes on.");
+        assert_eq!(person_note(&m, "budget", "19", 0), "Budget raised to $12.50. The mission goes on.");
+        m.state = State::Paused; m.why = "paused by you".into();
+        assert_eq!(person_note(&m, "budget", "19", 0), "Budget raised to $12.50. The mission is still paused: paused by you.");
+        assert_eq!(person_note(&m, "retry", "s1", 0), "Task s1 runs again in a fresh thread, as you asked. The mission is still paused: paused by you.");
+        m.state = State::Stopped;
+        assert_eq!(person_note(&m, "stop", "mi1", 0), "Mission stopped by you: nothing more of it runs. This thread may start a new mission when you ask for one.");
+        assert_eq!(person_note(&m, "stop", "mi1", 1), "Mission stopped by you: nothing more of it runs. Its thread at work is being stopped. This thread may start a new mission when you ask for one.");
+        assert!(person_note(&m, "stop", "mi1", 3).contains("Its 3 threads at work are being stopped."));
+    }
     #[test] fn a_task_that_stopped_without_ending_is_named_and_a_provider_wait_is_said_plainly() {
         assert_eq!(idle_why("s1"), "task s1 stopped without ending");
-        assert_eq!(idle_note("s1"), "Mission paused: task s1 stopped without ending (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message) and the agent in this thread has then resumed the mission (mission_control).");
+        assert_eq!(idle_note("s1"), "Mission paused: task s1 stopped without ending (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message) and the mission is then resumed: Resume in this thread's panel, or the agent in this thread (mission_control). Or press Retry on the task's row there: it is run again in a fresh thread. Stop there ends the mission for good.");
         assert_eq!(provider_note("s1", " You have hit\nyour limit. "), "Mission task s1 waits for its provider: You have hit your limit.");
         assert_eq!(provider_note("s1", " "), "Mission task s1 waits for its provider."); assert!(provider_note("s1", &"x".repeat(900)).chars().count() < 360);
     }

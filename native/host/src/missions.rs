@@ -211,9 +211,11 @@ impl Milestone {
     pub fn rounds_had(&self) -> u32 { if self.tasks.is_empty() { 0 } else { self.wave + 1 } }
 }
 
+/// How a mission stands. `Stopped`: the person ended it for good (`Mission::stop`): nothing of it runs or is planned again, and its
+/// thread may start a new mission. It and `Done` are the two ways a mission is over (`Mission::over`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum State { #[default] Scoping, Awaiting, Running, Paused, Done }
+pub enum State { #[default] Scoping, Awaiting, Running, Paused, Done, Stopped }
 
 /// A message the hub owes one of the mission's threads. It waits in the mission's outbox until the log holds its marker, which is written
 /// with the message itself: a busy thread, an error or a restart delays a note and never loses it.
@@ -250,6 +252,9 @@ pub struct Mission {
     #[serde(default)] pub state: State,
     /// why it is paused, as the person reads it
     #[serde(default)] pub why: String,
+    /// the person paused it themselves, from the panel: only they resume it (`orchestrator_may`). A pause of the hub's own or of the
+    /// orchestrator's is not one. Cleared when it goes on
+    #[serde(default)] pub by_person: bool,
     #[serde(default)] pub roles: BTreeMap<String, Role>,
     /// the locked contract's assertion ids, in its order (empty: not locked yet)
     #[serde(default)] pub contract: Vec<String>,
@@ -287,6 +292,18 @@ pub struct Mission {
 pub const ORCHESTRATOR: &str = "orchestrator";
 /// One cent, in nano-dollars: the mission's record of what was spent is written again when the reading has grown by this much (`saw`).
 pub const CENT: u64 = 10_000_000;
+/// One dollar, in nano-dollars.
+pub const DOLLAR: u64 = 1_000_000_000;
+/// Why a mission pauses when all its threads have spent its budget, as it is kept in `why`: the panel offers Raise budget for exactly
+/// this pause, and a raised budget sets a mission that paused for it going again.
+pub const BUDGET_WHY: &str = "the mission's budget is spent";
+/// Why a mission pauses over a failed task, as it is kept in `why`: the person's Retry of that task sets the mission going again.
+pub fn failed_why(task: &str) -> String { format!("task {task} failed") }
+/// What a raise that names no budget is answered (`Mission::set_budget`; the hub says the same of a figure it cannot read).
+pub const BUDGET_ASK: &str = "name the new budget in dollars, for example 75";
+/// What every tool that would change a stopped mission answers, its validator's verdict included: said once and plainly, with the
+/// one thing that may still be done.
+pub const STOPPED: &str = "the person stopped this mission for good: nothing more of it runs, and it takes no plan, round, fix or verdict. Start a new mission (mission_create) only if they ask for one";
 /// What one thread has used so far, as the hub counts it: dollars (nano), tokens and finished turns, and the provider it runs on. A
 /// thread's figures are its own running totals and only grow, so a thread that is read once is counted once. `busy`: a turn of the
 /// thread is at work now, and what that turn uses is counted when it ends.
@@ -581,12 +598,12 @@ impl Mission {
     /// a budget starts and validates nothing more once all its threads have spent it (`spent_all`: the hub's last reading, which it
     /// takes whenever it looks at the mission, its tick included); what is at work then still ends. A validation that is out is
     /// waited for first: a paused mission takes no verdict (`validated`), so the judgement that was paid for would be lost, and with
-    /// it a mission whose last milestone it passes.
+    /// it a mission whose last milestone it passes. A mission the person stopped waits for ever: nothing of it starts again.
     pub fn next(&self) -> Next {
         match self.state { State::Done => return Next::Done, State::Running => {} _ => return Next::Wait }
         let Some(m) = self.milestones.get(self.at) else { return Next::Done };
-        if self.budget_nano > 0 && self.spent_all() >= self.budget_nano && m.validator.is_empty() { return Next::Ask("the mission's budget is spent".into()) }
-        if let Some(t) = m.tasks.iter().find(|t| t.state == TaskState::Failed) { return Next::Ask(format!("task {} failed", t.id)) }
+        if self.budget_nano > 0 && self.spent_all() >= self.budget_nano && m.validator.is_empty() { return Next::Ask(BUDGET_WHY.into()) }
+        if let Some(t) = m.tasks.iter().find(|t| t.state == TaskState::Failed) { return Next::Ask(failed_why(&t.id)) }
         let at_work: Vec<&Task> = m.tasks.iter().filter(|t| t.state == TaskState::Running).collect();
         let mut held: BTreeSet<String> = at_work.iter().flat_map(|t| self.keys(t)).collect();
         let room = self.parallel.max(1).saturating_sub(at_work.len()); let mut go = vec![];
@@ -623,14 +640,112 @@ impl Mission {
     /// The person did not approve: the plan is open again (the contract stays locked).
     pub fn revise(&mut self) -> Result<(), String> { if self.state != State::Awaiting { return Err("there is no plan waiting for approval".into()) } self.state = State::Scoping; Ok(()) }
     pub fn approve(&mut self) -> Result<(), String> { if self.state != State::Awaiting { return Err("there is no plan waiting for approval".into()) } self.state = State::Running; Ok(()) }
-    pub fn pause(&mut self, why: &str) -> Result<(), String> { self.running()?; self.state = State::Paused; self.why = why.to_string(); Ok(()) }
+    /// The hub or the orchestrator pauses it (`why`: as the person reads it). Not the person's own pause: the orchestrator may resume it.
+    pub fn pause(&mut self, why: &str) -> Result<(), String> { self.pause_by(why, false) }
+    /// It pauses: nothing new starts, and what is at work still ends. `person`: they paused it themselves, and then only they resume it.
+    pub fn pause_by(&mut self, why: &str, person: bool) -> Result<(), String> { self.running()?; self.state = State::Paused; self.why = why.to_string(); self.by_person = person; Ok(()) }
     /// It goes on. A note that ran out of tries has them again (as new messages): the person saw what kept it from its thread. And an
     /// orchestrator that was reminded of a note it has not answered may be reminded of it once more (`again`: the reminder's key is new).
+    /// Whoever resumes it, the person's pause is over.
     pub fn resume(&mut self) -> Result<(), String> {
         if self.state != State::Paused { return Err("the mission is not paused".into()) }
-        self.state = State::Running; self.why.clear(); self.resumed = self.resumed.saturating_add(1);
+        self.state = State::Running; self.why.clear(); self.by_person = false; self.resumed = self.resumed.saturating_add(1);
         let again: Vec<String> = self.outbox.iter_mut().filter(|n| n.tries >= NOTE_TRIES).map(|n| { n.tries = 0; n.at = 0; format!("lost-{}", n.key) }).collect();
         self.told.retain(|k| !again.contains(k)); Ok(())
+    }
+    /// The mission is over: done, or stopped by the person. Its thread may start a new mission, its orchestrator's thread counts in
+    /// its spend as it stood then, and its threads are held to no plan any more.
+    pub fn over(&self) -> bool { matches!(self.state, State::Done | State::Stopped) }
+    /// Whether the orchestrator may set a paused mission going again (resume it, or have a failed task run again): not one the
+    /// person paused themselves.
+    pub fn orchestrator_may(&self) -> Result<(), String> {
+        if self.by_person { Err("the person paused this mission; only they resume it (Resume in this thread's panel). End your turn".into()) } else { Ok(()) }
+    }
+    /// The threads at work for it now: those of its tasks at work, and the one judging a milestone. What a stop has to stop.
+    pub fn at_work(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.milestones.iter().flat_map(|m| &m.tasks).filter(|t| t.state == TaskState::Running && !t.thread.is_empty()).map(|t| t.thread.clone()).collect();
+        for m in &self.milestones { if !m.validator.is_empty() && !out.contains(&m.validator) { out.push(m.validator.clone()) } }
+        out
+    }
+    /// The person stops it for good, which only a paused mission takes: a row's button has no "are you sure", so pausing first is
+    /// that question. Nothing of it starts again (`next` waits for ever), what it still owed its threads is dropped (a note sent
+    /// after the stop would start a turn the person did not want to pay for), no validation is out (a verdict that comes later
+    /// is refused) and no fix round is owed. Its tasks keep their records; an end that arrives later changes that task's record
+    /// only (`ended`). The caller stops the threads that were at work (`at_work`, read before this).
+    pub fn stop(&mut self) -> Result<(), String> {
+        match self.state {
+            State::Paused => {}
+            State::Running => return Err("pause the mission first: only a paused mission is stopped for good".into()),
+            State::Awaiting => return Err("the plan still waits for your answer: answer it there (not approving starts nothing)".into()),
+            State::Scoping => return Err("nothing of this mission has started: there is nothing to stop".into()),
+            State::Done => return Err("the mission is done: there is nothing to stop".into()),
+            State::Stopped => return Err("the mission is already stopped".into()),
+        }
+        self.state = State::Stopped; self.why = "stopped by you".into(); self.by_person = false; self.outbox.clear();
+        for m in self.milestones.iter_mut() { m.validator.clear(); m.fixing = false }
+        Ok(())
+    }
+    /// The budget the panel's Raise budget sets: half as much again as the old one, or as what was spent when a turn at work or a
+    /// validation that was out ran past it (the larger of the two), up to the next whole dollar. Always more than what is spent, so
+    /// the button never asks for a budget `set_budget` refuses.
+    pub fn raise_to(&self) -> u64 {
+        let half_more = self.budget_nano.max(self.spent_all()).saturating_mul(3) / 2;
+        half_more.saturating_add(DOLLAR - 1) / DOLLAR * DOLLAR
+    }
+    /// Whether it paused because its budget is spent (`next`'s reason, kept in `why`).
+    pub fn budget_paused(&self) -> bool { self.state == State::Paused && self.why == BUDGET_WHY }
+    /// The person gives it another budget (`nano`: all it may spend, as `budget_nano`), while it runs or is paused. It must be more
+    /// than what is already spent, or the mission would pause again at once. It resumes nothing: the caller does, where the pause
+    /// was for the budget.
+    pub fn set_budget(&mut self, nano: u64) -> Result<(), String> {
+        if !matches!(self.state, State::Running | State::Paused) { return Err(format!("a budget is raised while the mission runs or is paused ({:?})", self.state).to_lowercase()) }
+        if nano == 0 { return Err(BUDGET_ASK.into()) }
+        let spent = self.spent_all();
+        if nano <= spent { return Err(format!("a budget below what is spent ({}) would stop it at once: give it more than that", brief::money(spent))) }
+        self.budget_nano = nano; Ok(())
+    }
+    /// What the orchestrator does to its own mission (the tool `mission_control`): pause it, resume it, or have a failed task run
+    /// again, which also resumes a paused mission. Resume and retry are refused while the person's own pause holds
+    /// (`orchestrator_may`); stopping it and raising its budget are not the orchestrator's at all.
+    pub fn control(&mut self, action: &str, task: &str) -> Result<(), String> {
+        if self.state == State::Stopped { return Err(STOPPED.into()) }
+        match action {
+            "pause" => self.pause("paused by its orchestrator"),
+            "resume" => { self.orchestrator_may()?; self.resume() }
+            "retry" => { self.orchestrator_may()?; self.retry(task)?; if self.state == State::Paused { self.resume() } else { Ok(()) } }
+            x => Err(format!("unknown action {x:?}: pause, resume or retry")),
+        }
+    }
+    /// What the person does to a mission from the panel of its orchestrator's thread (`action`): `pause`; `resume`; `retry` a task
+    /// (`value`: its id), which also resumes a mission that paused over that task; `budget` (`nano`: the new one), which also
+    /// resumes a mission that paused because its budget was spent; `stop`, for good. For pause, resume and stop `value` is the id of
+    /// the mission the row was drawn for: a row of an earlier mission of the thread acts on nothing. Retry also takes a task whose
+    /// thread stopped without ending, when the mission paused over it (missions/brief.rs `idle_why`): it has not failed by the
+    /// record, and the person gives that run up. Returns the threads the caller is to stop: on stop those at work (`at_work`), on
+    /// such a retry the run that was given up. A refused act changes nothing.
+    pub fn person(&mut self, action: &str, value: &str, nano: u64) -> Result<Vec<String>, String> {
+        match self.state {
+            State::Stopped => return Err("you stopped this mission for good: nothing of it runs again. Ask the agent in this thread for a new one".into()),
+            State::Done => return Err("this mission is done".into()),
+            _ => {}
+        }
+        if matches!(action, "pause" | "resume" | "stop") && !value.is_empty() && value != self.id { return Err("that button was for an earlier mission of this thread: nothing was changed".into()) }
+        let mut m = self.clone(); let mut gone = vec![];
+        match action {
+            "pause" => m.pause_by("paused by you", true)?,
+            "resume" => m.resume()?,
+            "retry" => {
+                let idle = m.state == State::Paused && m.why == brief::idle_why(value);
+                if idle { if let Some(t) = m.task_mut(value).filter(|t| t.state == TaskState::Running) { t.state = TaskState::Failed; if !t.thread.is_empty() { gone.push(t.thread.clone()) } } }
+                let for_it = idle || m.why == failed_why(value);
+                m.retry(value)?;
+                if m.state == State::Paused && for_it { m.resume()? }
+            }
+            "budget" => { let was = m.budget_paused(); m.set_budget(nano)?; if was { m.resume()? } }
+            "stop" => { gone = m.at_work(); m.stop()? }
+            x => return Err(format!("unknown action {x:?}: pause, resume, retry, budget or stop")),
+        }
+        *self = m; Ok(gone)
     }
 
     /// A task's thread was started.
@@ -640,7 +755,8 @@ impl Mission {
         if t.state != TaskState::Pending { return Err(format!("task {task} is not waiting to start")) }
         t.state = TaskState::Running; t.thread = thread.to_string(); Ok(())
     }
-    /// A task's thread ended, and what it spent. Recorded whatever the mission's state: work that was at work when it paused still ends.
+    /// A task's thread ended, and what it spent. Recorded whatever the mission's state: work that was at work when it paused still ends,
+    /// and so does work the person's stop cancelled. It is that task's record only: in a stopped mission nothing follows from it.
     pub fn ended(&mut self, task: &str, ok: bool, spent_nano: u64) -> Result<(), String> {
         let t = self.task_mut(task).ok_or_else(|| format!("no task {task}"))?;
         if t.state != TaskState::Running { return Err(format!("task {task} is not at work")) }
@@ -702,9 +818,9 @@ impl Mission {
     /// instead. `path`: as the plan names files, from the project's folder, where the caller can say it so (`below`). A validator
     /// writes nothing. A task's thread writes the documents of the files its plan gave it (`allows`); a task that names no files is
     /// held to none, and neither is a thread that runs no task of the mission (its orchestrator's), nor any thread once the mission
-    /// is done.
+    /// is over (done, or stopped by the person: its threads are then plain threads, held to no plan and given nothing by one).
     pub fn may_write(&self, thread: &str, path: &str) -> Result<(), String> {
-        if thread.is_empty() || self.state == State::Done { return Ok(()) }
+        if thread.is_empty() || self.over() { return Ok(()) }
         if self.milestones.iter().any(|m| m.validator == thread) { return Err("a validator changes nothing: judge the design as it is, and say what is wrong in your verdict (mission_verdict)".into()) }
         let Some(t) = self.task_of(thread) else { return Ok(()) };
         if t.files.is_empty() || allows(&t.files, path) { return Ok(()) }
@@ -798,15 +914,19 @@ impl Mission {
     /// Whether a note of this key waits in the outbox or was delivered: a note is queued once.
     pub fn noted(&self, key: &str) -> bool { self.outbox.iter().any(|n| n.key == key) || self.told.iter().any(|k| k == key) }
     /// Queue a note for a thread of the mission (`to` "": its orchestrator), from the thread `from`. Whatever the mission's state: what is owed
-    /// is owed. False: one of this key already waits or was delivered, and nothing changed.
+    /// is owed. But a mission the person stopped owes nothing more: a note starts a turn. False: one of this key already waits or was
+    /// delivered, or the mission is stopped, and nothing changed.
     pub fn note(&mut self, key: &str, to: &str, from: &str, text: &str) -> bool {
-        if self.noted(key) { return false }
+        if self.state == State::Stopped || self.noted(key) { return false }
         self.outbox.push(Note { key: key.into(), to: to.into(), from: from.into(), text: text.chars().take(NOTE_MAX).collect(), ..Default::default() }); true
     }
     /// The thread a note goes to.
     pub fn note_to(&self, n: &Note) -> String { if n.to.is_empty() { self.thread.clone() } else { n.to.clone() } }
-    /// The notes to send now: one never sent, or one whose last try is NOTE_GAP_S old and that has tries left.
-    pub fn due(&self, now: u64) -> Vec<Note> { self.outbox.iter().filter(|n| n.tries < NOTE_TRIES && (n.tries == 0 || now >= n.at.saturating_add(NOTE_GAP_S))).cloned().collect() }
+    /// The notes to send now: one never sent, or one whose last try is NOTE_GAP_S old and that has tries left. None of a stopped mission.
+    pub fn due(&self, now: u64) -> Vec<Note> {
+        if self.state == State::Stopped { return vec![] }
+        self.outbox.iter().filter(|n| n.tries < NOTE_TRIES && (n.tries == 0 || now >= n.at.saturating_add(NOTE_GAP_S))).cloned().collect()
+    }
     /// A note is being sent: counted before the send, so a send that is cut short is still a try.
     pub fn tried(&mut self, key: &str, now: u64) { if let Some(n) = self.outbox.iter_mut().find(|n| n.key == key) { n.tries += 1; n.sent += 1; n.at = now } }
     /// A note's marker is in the log: it leaves the outbox and its key is remembered, so it is not queued again.
@@ -1025,6 +1145,126 @@ mod tests {
         m.retry("s1").unwrap(); assert!(m.task("s1").unwrap().thread.is_empty()); assert!(matches!(m.next(), Next::Dispatch(_)));
         m.started("s1", "t3").unwrap(); m.ended("s1", true, 10).unwrap(); assert_eq!(m.next(), Next::Ask("the mission's budget is spent".into()));
         m.pause("you paused it").unwrap(); m.started("bom", "t").unwrap_err(); assert_eq!(m.next(), Next::Wait);
+    }
+    #[test] fn stop_needs_a_pause_and_ends_the_mission() {
+        let mut m = demo(); assert!(m.stop().unwrap_err().contains("nothing of this mission has started"));
+        m.submit().unwrap(); assert!(m.stop().unwrap_err().contains("answer it there"), "a plan that waits for approval is answered, not stopped"); m.approve().unwrap();
+        m.started("s1", "t-s1").unwrap(); m.started("bom", "t-bom").unwrap(); assert!(m.note("k1", "", "t-s1", "a note"));
+        assert_eq!(m.stop().unwrap_err(), "pause the mission first: only a paused mission is stopped for good"); assert_eq!(m.state, State::Running);
+        m.pause_by("paused by you", true).unwrap(); assert_eq!(m.at_work(), ["t-s1", "t-bom"], "what the stop has to stop");
+        m.stop().unwrap();
+        assert_eq!((m.state, m.why.as_str(), m.outbox.len(), m.by_person), (State::Stopped, "stopped by you", 0, false)); assert!(m.over() && !m.budget_paused());
+        assert_eq!(m.stop().unwrap_err(), "the mission is already stopped");
+        let text = serde_json::to_string(&m).unwrap(); assert!(text.contains("\"state\":\"stopped\""), "{text}"); assert_eq!(serde_json::from_str::<Mission>(&text).unwrap(), m);
+        // a validation that was out is stopped with it and not waited for; the thread that judged is still counted in the spend
+        let mut m = demo(); go(&mut m); for id in ["s1", "bom", "s2"] { run(&mut m, id) } m.validating("M1", "v1").unwrap();
+        m.pause("paused by its orchestrator").unwrap(); assert_eq!(m.at_work(), ["v1"]); m.stop().unwrap();
+        assert!(m.milestones[0].validator.is_empty() && m.milestones[0].validators == ["v1"] && !m.unjudged("v1") && m.at_work().is_empty());
+        // a mission that is done is over too, and is not stopped
+        let mut d = one(1, vec![task("w", "schematic", &[], &["VAL-SCH-001", "VAL-DRC-001"], &[])]); run(&mut d, "w"); d.validating("M1", "v").unwrap(); d.validated("M1", vec![]).unwrap();
+        assert!(d.state == State::Done && d.over() && d.stop().unwrap_err().contains("is done"));
+    }
+    #[test] fn a_stopped_mission_never_dispatches_and_a_new_one_may_start() {
+        let mut m = rounds(); go(&mut m); assert!(matches!(m.next(), Next::Dispatch(_)) && !m.over());
+        run(&mut m, "a1"); m.started("a2", "t-a2").unwrap(); assert!(m.may_write("t-a2", "a.kicad_sch").is_err(), "a task is held to its files while the mission lives");
+        m.pause_by("paused by you", true).unwrap(); m.stop().unwrap();
+        assert_eq!(m.next(), Next::Wait); assert!(m.over(), "the guard of a new mission in its thread reads this");
+        // the task that was at work ends, and its round with it: nothing is planned, nothing is owed, nobody is waited for
+        m.ended("a2", true, 5).unwrap(); assert_eq!(m.next(), Next::Wait);
+        assert!(m.plan_tasks().is_none() && !m.note_plan(&[], "") && m.waits_on_orchestrator().is_none() && !m.note_again("plan-M1-w0"));
+        assert!(!m.note("k", "", "t-a2", "text") && m.outbox.is_empty() && m.due(u64::MAX).is_empty(), "no note starts a turn the person stopped paying for");
+        // nothing sets it going again: not the hub, not its orchestrator, not the person
+        assert!(m.resume().is_err() && m.pause("again").is_err() && m.started("a1", "t9").is_err() && m.validating("M1", "v").is_err() && m.validated("M1", vec![]).is_err());
+        for act in ["pause", "resume", "retry", "stop"] { assert_eq!(m.control(act, "a2").unwrap_err(), STOPPED) }
+        for act in ["pause", "resume", "retry", "budget", "stop"] { assert!(m.person(act, "", DOLLAR).unwrap_err().starts_with("you stopped this mission for good"), "{act}") }
+        assert_eq!(m.state, State::Stopped);
+        // its threads are plain threads now: held to no plan
+        assert!(m.may_write("t-a2", "a.kicad_sch").is_ok());
+    }
+    #[test] fn the_persons_pause_is_not_resumed_by_the_orchestrator() {
+        let mut m = demo(); go(&mut m); m.started("s1", "t-s1").unwrap(); m.ended("s1", false, 1).unwrap();
+        assert_eq!(m.person("pause", "m1", 0), Ok(vec![])); assert!(m.by_person && m.state == State::Paused && m.why == "paused by you");
+        let no = "the person paused this mission; only they resume it (Resume in this thread's panel). End your turn";
+        assert_eq!(m.orchestrator_may().unwrap_err(), no);
+        // each way the orchestrator could set it going again is refused and changes nothing: resume, and the retry that resumes
+        let was = m.clone();
+        assert_eq!(m.control("resume", "").unwrap_err(), no); assert_eq!(m.control("retry", "s1").unwrap_err(), no); assert_eq!(m, was);
+        assert_eq!(m.control("pause", "").unwrap_err(), "the mission is not running (paused)"); assert!(m.by_person, "a second pause does not take the person's away");
+        // their own Retry runs the task again and leaves their pause standing; their Resume ends it
+        assert_eq!(m.person("retry", "s1", 0), Ok(vec![])); assert!(m.state == State::Paused && m.by_person && m.task("s1").unwrap().state == TaskState::Pending);
+        assert!(m.person("resume", "m0", 0).unwrap_err().contains("an earlier mission"), "a row drawn for another mission acts on nothing");
+        m.person("resume", "m1", 0).unwrap(); assert!(m.state == State::Running && !m.by_person && m.why.is_empty() && m.orchestrator_may().is_ok());
+        // a pause of the hub's or of the orchestrator's own is not the person's: the orchestrator resumes it, and so does the person
+        m.pause("task s1 stopped without ending").unwrap(); assert!(!m.by_person); m.control("resume", "").unwrap();
+        m.control("pause", "").unwrap(); assert_eq!((m.why.as_str(), m.by_person), ("paused by its orchestrator", false)); m.person("resume", "", 0).unwrap();
+        // and once the person has resumed theirs, the orchestrator's retry works as before: it also resumes a mission that paused
+        m.started("s1", "t2").unwrap(); m.ended("s1", false, 1).unwrap(); m.pause(&failed_why("s1")).unwrap();
+        m.control("retry", "s1").unwrap(); assert_eq!(m.state, State::Running);
+        assert_eq!(m.control("stop", "").unwrap_err(), "unknown action \"stop\": pause, resume or retry", "stopping is the person's");
+        // a mission kept before this field existed is nobody's pause
+        let old: Mission = serde_json::from_str(r#"{"id":"m2","state":"paused","why":"x"}"#).unwrap(); assert!(!old.by_person && old.orchestrator_may().is_ok());
+    }
+    #[test] fn a_raised_budget_must_exceed_what_is_spent() {
+        let mut m = demo(); m.budget_nano = 50 * DOLLAR; assert!(m.set_budget(60 * DOLLAR).unwrap_err().contains("while the mission runs or is paused (scoping)"));
+        go(&mut m); m.started("s1", "t-s1").unwrap(); m.ended("s1", true, 20 * DOLLAR).unwrap();
+        assert_eq!(m.set_budget(0).unwrap_err(), "name the new budget in dollars, for example 75");
+        assert_eq!(m.set_budget(20 * DOLLAR).unwrap_err(), "a budget below what is spent ($20.00) would stop it at once: give it more than that");
+        assert_eq!(m.person("budget", "", 10 * DOLLAR).unwrap_err(), "a budget below what is spent ($20.00) would stop it at once: give it more than that"); assert_eq!(m.budget_nano, 50 * DOLLAR);
+        // raised while it runs: it runs on; lowered, as long as it stays above what is spent
+        assert_eq!(m.person("budget", "", 75 * DOLLAR), Ok(vec![])); assert_eq!((m.budget_nano, m.state), (75 * DOLLAR, State::Running));
+        m.person("budget", "", 21 * DOLLAR).unwrap(); assert_eq!(m.budget_nano, 21 * DOLLAR);
+        // spent: it pauses for the budget, and the raise sets it going again
+        m.started("bom", "t-bom").unwrap(); m.ended("bom", true, 2 * DOLLAR).unwrap(); assert_eq!(m.next(), Next::Ask(BUDGET_WHY.into()));
+        m.pause(BUDGET_WHY).unwrap(); assert!(m.budget_paused()); assert_eq!(m.raise_to(), 33 * DOLLAR, "half as much again as $22 spent, a whole dollar");
+        assert!(m.person("budget", "", 22 * DOLLAR).is_err() && m.budget_paused(), "what is spent is not enough");
+        m.person("budget", "", m.raise_to()).unwrap(); assert_eq!((m.state, m.budget_nano), (State::Running, 33 * DOLLAR)); assert!(matches!(m.next(), Next::Dispatch(_)));
+        // paused for another reason, a raise changes the budget and resumes nothing: the pause was not about money
+        m.pause_by("paused by you", true).unwrap(); m.person("budget", "", 40 * DOLLAR).unwrap(); assert_eq!((m.state, m.budget_nano, m.by_person), (State::Paused, 40 * DOLLAR, true));
+        m.person("resume", "", 0).unwrap(); m.pause(&failed_why("s2")).unwrap(); m.person("budget", "", 41 * DOLLAR).unwrap(); assert_eq!(m.state, State::Paused);
+    }
+    #[test] fn the_raise_budget_button_names_a_budget_above_what_was_spent() {
+        let mut m = demo(); m.budget_nano = 50 * DOLLAR; go(&mut m);
+        assert_eq!(m.raise_to(), 75 * DOLLAR, "half as much again as the budget");
+        m.budget_nano = 5 * DOLLAR; assert_eq!(m.raise_to(), 8 * DOLLAR, "$7.50 up to the next whole dollar");
+        // a turn that was at work ran far past the budget: the button's figure is above what was spent, so the raise is taken and the mission goes on
+        m.budget_nano = 50 * DOLLAR; m.started("s1", "t-s1").unwrap(); m.ended("s1", true, 90 * DOLLAR).unwrap(); m.pause(BUDGET_WHY).unwrap();
+        assert_eq!(m.raise_to(), 135 * DOLLAR); assert!(m.set_budget(75 * DOLLAR).is_err(), "half as much again as the old budget would be refused");
+        m.person("budget", "", m.raise_to()).unwrap(); assert_eq!(m.state, State::Running); assert!(m.next() != Next::Ask(BUDGET_WHY.into()));
+        // what no task recorded counts too (the live total the budget stops on), and a cent over still asks for a dollar more
+        let mut m = demo(); m.budget_nano = 2 * DOLLAR; go(&mut m); assert!(m.saw(2 * DOLLAR + CENT)); assert_eq!(m.raise_to(), 4 * DOLLAR);
+        assert!(m.raise_to() > m.spent_all()); assert_eq!(Mission { budget_nano: u64::MAX, ..Default::default() }.raise_to() % DOLLAR, 0, "no figure overflows");
+    }
+    #[test] fn an_end_that_arrives_after_a_stop_changes_nothing_else() {
+        let mut m = rounds(); go(&mut m); m.started("a1", "t-a1").unwrap(); m.started("a2", "t-a2").unwrap();
+        m.pause_by("paused by you", true).unwrap(); assert_eq!(m.person("stop", "m1", 0), Ok(vec!["t-a1".to_string(), "t-a2".to_string()]), "the threads to stop, read before the stop");
+        let stopped = m.clone();
+        // the cancelled threads end one after the other: each end is that task's own record and nothing more
+        m.ended("a1", false, 7).unwrap(); m.ended("a2", false, 9).unwrap();
+        let mut want = stopped.clone();
+        for (id, spent) in [("a1", 7), ("a2", 9)] { let t = want.task_mut(id).unwrap(); t.state = TaskState::Failed; t.spent_nano = spent }
+        assert_eq!(m, want, "state, why, outbox, the milestone at work and its validation are as the stop left them");
+        assert_eq!(m.next(), Next::Wait, "a failed task of a stopped mission asks nobody"); assert!(m.plan_tasks().is_none() && !m.note_plan(&[], "") && m.outbox.is_empty());
+        // a report or a second end from such a thread is refused as after any end; a retry is not the orchestrator's nor the person's any more
+        assert!(m.reported("a1", vec![]).is_err() && m.ended("a1", true, 1).is_err());
+        assert_eq!(m.control("retry", "a1").unwrap_err(), STOPPED); assert!(m.person("retry", "a1", 0).is_err()); assert_eq!(m, want);
+        // the verdict of a validator that was out when it stopped finds no validation out
+        let mut v = demo(); go(&mut v); for id in ["s1", "bom", "s2"] { run(&mut v, id) } v.validating("M1", "v1").unwrap(); v.pause("x").unwrap(); v.stop().unwrap();
+        let was = v.clone(); assert!(v.validated("M1", vec![]).is_err() && !v.unjudged("v1")); assert_eq!(v, was);
+    }
+    #[test] fn the_person_retries_a_failed_task_or_one_that_stopped_without_ending() {
+        // a failed task the mission paused over: Retry runs it again and the mission goes on
+        let mut m = demo(); go(&mut m); m.started("s1", "t-s1").unwrap(); m.started("bom", "t-bom").unwrap(); m.ended("s1", false, 1).unwrap(); m.pause(&failed_why("s1")).unwrap();
+        assert!(m.person("retry", "bom", 0).unwrap_err().contains("did not fail"), "a task at work is not run twice"); assert_eq!(m.state, State::Paused);
+        assert!(m.person("retry", "nope", 0).unwrap_err().contains("no task nope"));
+        assert_eq!(m.person("retry", "s1", 0), Ok(vec![])); assert!(m.state == State::Running && m.task("s1").unwrap().past == ["t-s1"]);
+        // a task whose thread stopped without ending, and the mission paused over it: the person gives that run up, its thread is to be stopped
+        m.pause(&brief::idle_why("bom")).unwrap();
+        assert_eq!(m.person("retry", "bom", 0), Ok(vec!["t-bom".to_string()]));
+        let t = m.task("bom").unwrap(); assert!(m.state == State::Running && t.state == TaskState::Pending && t.thread.is_empty() && t.past == ["t-bom"], "what the run spent is still the mission's");
+        assert!(m.task_of("t-bom").is_none(), "the end of the run that was given up finds no task and changes nothing");
+        // paused over another task, a task at work is not given up
+        m.started("bom", "t-bom2").unwrap(); m.pause(&brief::idle_why("s1")).unwrap(); assert!(m.person("retry", "bom", 0).is_err() && m.task("bom").unwrap().state == TaskState::Running);
+        assert!(m.person("fly", "", 0).unwrap_err().starts_with("unknown action \"fly\""));
     }
     #[test] fn a_mission_is_kept_as_json_and_reads_back_the_same() {
         let mut m = demo(); m.submit().unwrap(); m.approve().unwrap(); m.started("s1", "t1").unwrap();

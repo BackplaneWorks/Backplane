@@ -11,16 +11,20 @@ pub struct Panels { pub todos_open: HashMap<String, bool>, pub subs_open: HashMa
     /** the subagent whose own view is open (subview.rs): the thread it opened over and its key */ pub sub_view: Option<(String, String)>,
     /** that view's scroll, the steps it last drew, and the results opened whole */ pub sub_scroll: ScrollHandle, pub sub_seen: usize, pub sub_results: std::collections::HashSet<String> }
 
-/// The mark in front of a row of the work panel: at work, failed, not there yet (a mission's milestone or task that waits, is being
-/// validated or needs fixes), a note (a mission's spend and what is left: nothing that runs or ends), else ended well. A row that has
-/// not ended is not drawn as done.
+/// The mark in front of a row of the work panel: at work, failed or stopped for good (a mission the person stopped, and what of it
+/// had not passed), not there yet (a mission's milestone or task that waits, is being validated or needs fixes, and a mission that is
+/// still being planned, is paused or waits for approval: it waits for its plan or for the person), a note (a mission's spend and what is left, and the row that offers to stop
+/// it: nothing that runs or ends), else ended well. A row that has not ended is not drawn as done.
 pub(crate) fn row_mark(state: &str) -> &'static str {
-    match state { "working" => "\u{25b8}", "failed" => "\u{2717}", "waiting" | "in progress" | "validating" | "needs fixes" => "\u{25cb}", "note" => "\u{b7}", _ => "\u{2713}" }
+    match state { "working" => "\u{25b8}", "failed" | "stopped" => "\u{2717}", "waiting" | "in progress" | "validating" | "needs fixes" | "paused" | "waiting for approval" | "planning" => "\u{25cb}", "note" => "\u{b7}", _ => "\u{2713}" }
 }
 #[cfg(test)] mod row_mark_tests {
     #[test] fn a_row_that_has_not_ended_is_not_marked_done() {
         assert_eq!(["working", "failed", "waiting", "in progress", "validating", "needs fixes", "note", "done", "passed", ""].map(super::row_mark),
             ["\u{25b8}", "\u{2717}", "\u{25cb}", "\u{25cb}", "\u{25cb}", "\u{25cb}", "\u{b7}", "\u{2713}", "\u{2713}", "\u{2713}"]);
+    }
+    #[test] fn a_mission_that_waits_for_the_person_is_not_marked_done_and_a_stopped_one_is_crossed() {
+        assert_eq!(["paused", "waiting for approval", "stopped", "planning"].map(super::row_mark), ["\u{25cb}", "\u{25cb}", "\u{2717}", "\u{25cb}"]);
     }
 }
 
@@ -28,9 +32,10 @@ pub(crate) fn row_mark(state: &str) -> &'static str {
 pub fn sub_is_open(p: &Panels, thread: &Value, key: &str) -> bool { !key.is_empty() && p.sub_open.contains(&format!("{}\u{1f}{key}", string(thread, "id"))) }
 
 pub fn todos_is_open(p: &Panels, thread: &Value) -> bool { thread["todos"].is_object() && p.todos_open.get(&string(thread, "id")).copied().unwrap_or(false) }
-/// Open while any is at work, unless the person chose.
+/// Open while any is at work, and while a mission of the thread waits for the person (`hold`: it is paused, or its plan is not yet
+/// approved, and the buttons they need are in here), unless the person chose.
 pub fn subs_is_open(p: &Panels, thread: &Value) -> bool {
-    thread["subs"].is_object() && p.subs_open.get(&string(thread, "id")).copied().unwrap_or_else(|| thread["subs"]["live"].as_u64().unwrap_or(0) > 0)
+    thread["subs"].is_object() && p.subs_open.get(&string(thread, "id")).copied().unwrap_or_else(|| thread["subs"]["live"].as_u64().unwrap_or(0) > 0 || thread["subs"]["hold"] == true)
 }
 
 fn cell(light: bool, id: &'static str, label: String, detail: String, open: bool) -> Stateful<Div> {
@@ -121,8 +126,9 @@ pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections:
                 let k = key.clone();
                 head = head.cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(cx.listener(move |this, _, _, cx| this.sub_open(k.clone(), cx)));
             }
-            // a delegated task's row opens its own thread (as Open does)
-            let head = if string(r, "act") == "open-thread" { let v = string(r, "value"); head.cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(cx.listener(move |this, _, _, cx| press(this, "open-thread", &v, cx))) } else { head };
+            // a delegated task's row opens its own thread (as Open does); so does a mission's task whose button is Retry (`open`: its thread)
+            let opens = if string(r, "act") == "open-thread" { string(r, "value") } else { string(r, "open") };
+            let head = if !opens.is_empty() { let v = opens; head.cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(cx.listener(move |this, _, _, cx| press(this, "open-thread", &v, cx))) } else { head };
             let head = head.when(!string(r, "act").is_empty(), |d| { let (act, value) = (string(r, "act"), string(r, "value"));
                 d.child(div().id(SharedString::from(format!("{act}-{value}"))).flex_shrink_0().px_1().cursor_pointer().text_color(c("accent")).child(trs(&string(r, "label")))
                     .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); press(this, &act, &value, cx); }))) });
@@ -165,6 +171,9 @@ mod tests {
         p.todos_open.insert("h|t1".into(), true); p.subs_open.insert("h|t1".into(), false);
         assert!(todos_is_open(&p, &thread) && !subs_is_open(&p, &thread), "the person's choice holds");
         let done = json!({"id": "h|t1", "subs": {"live": 0}}); assert!(!subs_is_open(&Panels::default(), &done), "all done: folded");
+        // a mission that waits for the person holds it open with nothing at work, until they fold it themselves
+        let held = json!({"id": "h|t1", "subs": {"live": 0, "hold": true}}); assert!(subs_is_open(&Panels::default(), &held) && !subs_is_open(&p, &held), "held open; the person's choice still holds");
+        assert!(!subs_is_open(&Panels::default(), &json!({"id": "h|t1", "subs": {"live": 0, "hold": false}})));
         assert!(!todos_is_open(&p, &json!({"id": "h|t1"})) && !subs_is_open(&p, &json!({"id": "h|t1"})), "no list, no panel");
     }
 }
