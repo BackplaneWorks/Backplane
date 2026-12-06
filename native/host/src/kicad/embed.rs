@@ -1768,6 +1768,34 @@ fn unsaved_seen_frames(pro: &str, any_modified: bool) -> Unsaved {
     }
     unsaved_update(pro, |u| u.seen(any_modified))
 }
+/// Save all modified open PCB/schematic documents in `gui` as `Who::Person`.
+/// Fail-closed: if `GetOpenDocuments` or `GetDocumentModifiedState` fails for any document, returns `Err`
+/// without clearing unsaved-edit protection.
+pub(crate) async fn save_continue_open_docs(gui: &GuiRoute) -> Result<Vec<String>, String> {
+    let person_actor = super::coedit::client_name(&super::coedit::Who::Person);
+    let mut saved: Vec<String> = Vec::new();
+    for kind in ["DOCTYPE_PCB", "DOCTYPE_SCHEMATIC"] {
+        let open = gui_call(gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await;
+        if !open["ok"].as_bool().unwrap_or(false) {
+            return Err(format!("GetOpenDocuments ({kind}) failed (fail-closed): {}", open["error"].as_str().unwrap_or("no answer")));
+        }
+        let docs = open["message"]["documents"].as_array().cloned().unwrap_or_default();
+        for doc in &docs {
+            let is_mod = super::savegate::modified_result(gui, doc).await
+                .map_err(|e| format!("GetDocumentModifiedState ({kind}) failed (fail-closed): {e}"))?;
+            if is_mod {
+                let s = gui_call_as(gui, "kiapi.common.commands.SaveDocument", json!({"document": doc}), &person_actor).await;
+                if !s["ok"].as_bool().unwrap_or(false) {
+                    return Err(format!("SaveDocument ({kind}): {}", s["error"].as_str().unwrap_or("failed")));
+                }
+                let label = doc["board_filename"].as_str().or_else(|| doc["path"].as_str()).unwrap_or(kind);
+                saved.push(label.to_string());
+            }
+        }
+    }
+    Ok(saved)
+}
+
 /// The project's state, changed by `f`; answers the new state.
 pub fn unsaved_update(pro: &str, f: impl FnOnce(Unsaved) -> Unsaved) -> Unsaved {
     let k = norm_pro_key(pro);
@@ -5182,23 +5210,15 @@ impl RpcHandler for EmbedRpc {
             if method == "editor.kicad.touched" { if touched_counts(&resolved.pro) { unsaved_update(&resolved.pro, |u| u.touched()); } super::checkrun::person_touched(&resolved.pro); super::coedit::person_input(&resolved.pro); super::follow::touched(&resolved.pro); return ok_reply(id, json!({})) }
             if method == "editor.kicad.save_continue" {
                 let Some(gui) = gui_route(&resolved.pro) else { return err_reply(id, "KiCad is not running") };
-                let person_actor = super::coedit::client_name(&super::coedit::Who::Person);
-                let mut saved: Vec<String> = Vec::new();
-                for kind in ["DOCTYPE_PCB", "DOCTYPE_SCHEMATIC"] {
-                    let open = gui_call(&gui, "kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await;
-                    let Some(doc) = open["message"]["documents"].get(0).cloned() else { continue };
-                    if super::savegate::modified(&gui, &doc).await == Some(true) {
-                        let s = gui_call_as(&gui, "kiapi.common.commands.SaveDocument", json!({"document": doc}), &person_actor).await;
-                        if !s["ok"].as_bool().unwrap_or(false) {
-                            return err_reply(id, &format!("SaveDocument ({kind}): {}", s["error"].as_str().unwrap_or("failed")));
-                        }
-                        saved.push(kind.to_string());
+                match save_continue_open_docs(&gui).await {
+                    Ok(saved) => {
+                        clear_unsaved(&resolved.pro);
+                        super::coedit::person_saved_continue(&resolved.pro);
+                        notify_project_saved(&resolved.pro);
+                        return ok_reply(id, json!({"saved": saved}));
                     }
+                    Err(why) => return err_reply(id, &why),
                 }
-                clear_unsaved(&resolved.pro);
-                super::coedit::person_saved_continue(&resolved.pro);
-                notify_project_saved(&resolved.pro);
-                return ok_reply(id, json!({"saved": saved}));
             }
             if method == "editor.kicad.coedit_keep" {
                 super::coedit::clear_waiting(&resolved.pro);
@@ -7764,6 +7784,50 @@ mod unsaved_tests {
         super::clear_unsaved(pro);
         assert!(!super::unsaved_update(pro, |u| u).person);
         assert!(super::file_edit_refused(pro, pcb).is_none());
+    }
+    #[tokio::test] async fn save_continue_open_docs_fails_closed_on_probe_errors_and_saves_all_open_docs() {
+        use serde_json::json;
+        // 1. Fails closed when GetOpenDocuments errors
+        let (r_open_err, mut rx1) = super::stand_in_route("/p/sc-open-err.kicad_pro");
+        tokio::spawn(async move { while let Some((_, _, reply)) = rx1.recv().await {
+            let _ = reply.send(json!({"ok": false, "error": "ipc disconnected"}));
+        } });
+        let e1 = super::save_continue_open_docs(&r_open_err).await.unwrap_err();
+        assert!(e1.contains("fail-closed"), "{e1}");
+
+        // 2. Fails closed when GetDocumentModifiedState errors
+        let (r_mod_err, mut rx2) = super::stand_in_route("/p/sc-mod-err.kicad_pro");
+        tokio::spawn(async move { while let Some((ty, _, reply)) = rx2.recv().await {
+            let _ = reply.send(if ty.ends_with("GetOpenDocuments") {
+                json!({"ok": true, "message": {"documents": [{"type": "DOCTYPE_PCB", "board_filename": "a.kicad_pcb"}]}})
+            } else {
+                json!({"ok": false, "error": "modified probe timeout"})
+            });
+        } });
+        let e2 = super::save_continue_open_docs(&r_mod_err).await.unwrap_err();
+        assert!(e2.contains("fail-closed"), "{e2}");
+
+        // 3. Iterates all returned open documents and saves every modified one
+        let (r_ok, mut rx3) = super::stand_in_route("/p/sc-ok.kicad_pro");
+        tokio::spawn(async move { while let Some((ty, msg, reply)) = rx3.recv().await {
+            let _ = reply.send(if ty.ends_with("GetOpenDocuments") {
+                if msg["type"] == "DOCTYPE_SCHEMATIC" {
+                    json!({"ok": true, "message": {"documents": [
+                        {"type": "DOCTYPE_SCHEMATIC", "path": "root.kicad_sch"},
+                        {"type": "DOCTYPE_SCHEMATIC", "path": "sheets/sub.kicad_sch"}
+                    ]}})
+                } else {
+                    json!({"ok": true, "message": {"documents": [{"type": "DOCTYPE_PCB", "board_filename": "a.kicad_pcb"}]}})
+                }
+            } else if ty.ends_with("GetDocumentModifiedState") {
+                let is_root = msg["document"]["path"] == "root.kicad_sch";
+                json!({"ok": true, "message": {"state": if is_root { "DMS_UNMODIFIED" } else { "DMS_MODIFIED" }}})
+            } else {
+                json!({"ok": true, "message": {}})
+            });
+        } });
+        let saved = super::save_continue_open_docs(&r_ok).await.unwrap();
+        assert_eq!(saved, vec!["a.kicad_pcb", "sheets/sub.kicad_sch"]);
     }
 }
 

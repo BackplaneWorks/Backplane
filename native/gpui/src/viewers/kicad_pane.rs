@@ -1428,17 +1428,17 @@ impl KicadPane {
         if !self.matches(&v) { return }
         if v != self.coedit { self.coedit = v; cx.notify(); }
     }
-    /// Save the person's modified documents as `Who::Person` and clear the agent waiting-on-unsaved banner, without stealing KiCad focus.
+    /// Save the person's modified documents as `Who::Person` and clear the agent waiting-on-unsaved banner, immediately handing keyboard focus back to KiCad.
     pub fn save_continue(&mut self, cx: &mut Context<Self>) {
         if let Some(o) = self.coedit.as_object_mut() { o.insert("waiting_unsaved".into(), json!(false)); }
         self.rpc("editor.kicad.save_continue", json!({"project": self.project}));
-        cx.notify();
+        self.give_keys(cx);
     }
-    /// Keep editing without saving: dismiss the waiting-on-unsaved banner while preserving unsaved-edit protection.
+    /// Keep editing without saving: dismiss the waiting-on-unsaved banner while preserving unsaved-edit protection, immediately handing keyboard focus back to KiCad.
     pub fn coedit_keep(&mut self, cx: &mut Context<Self>) {
         if let Some(o) = self.coedit.as_object_mut() { o.insert("waiting_unsaved".into(), json!(false)); }
         self.rpc("editor.kicad.coedit_keep", json!({"project": self.project}));
-        cx.notify();
+        self.give_keys(cx);
     }
     /// Dismiss the current co-edit notice chip in the strip.
     pub fn dismiss_coedit_notice(&mut self, seq: u64, cx: &mut Context<Self>) {
@@ -4167,29 +4167,8 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     // a first item of no width: a wrapping row never moves its first item to the next line, so without it the chip, when alone, was clipped
     // instead of wrapped away whole
     mid = mid.child(div().w(px(0.)).h(px(18.)));
-    // Compact co-edit indicators (active editing / notices) live inside the main tab strip;
-    // actionable recovery banners (disk conflicts / waiting_unsaved) render in their own full-width 28px sub-row below so they never wrap or clip.
+    // All co-edit state (idle, active agent, waiting_unsaved, notices, disk reload conflicts) renders in the permanent fixed-height 26px bar below the tab strip so the native KiCad viewport NEVER shifts by even 1px across state transitions.
     let coedit_chip = { let p = pane.read(cx); coedit_strip_state(&p.coedit, p.coedit_dismissed_seq) };
-    if pane.read(cx).conflicts.is_empty() {
-        match &coedit_chip {
-            Some(CoeditChip::Active { paused, label }) => {
-                let tone = if *paused { "warn" } else { "accent" };
-                mid = mid.child(crate::ui::with_rect(div().id("kicad-coedit-active"), || "kicad:coedit-active".to_string()).ml_2().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).flex().items_center().gap_1().flex_shrink().min_w(px(60.)).text_size(crate::scale::tpx(11.)).text_color(c(tone))
-                    .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone()))
-                    .tooltip(crate::keys::tip(label, "", light)));
-            }
-            Some(CoeditChip::Notice { seq, kind, text }) => {
-                let (p, seq) = (pane.clone(), *seq);
-                let tone = if matches!(kind.as_str(), "dropped" | "settings_conflict") { "warn" } else { "dim" };
-                mid = mid.child(crate::ui::with_rect(div().id("kicad-coedit-notice"), || "kicad:coedit-notice".to_string()).ml_2().flex().items_center().gap_1().flex_shrink().min_w(px(80.)).text_size(crate::scale::tpx(11.)).text_color(c(tone))
-                    .child(div().flex_1().min_w_0().max_w(px(280.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.clone()))
-                    .tooltip(crate::keys::tip(text, "", light))
-                    .child(crate::ui::with_rect(div().id("kicad-coedit-dismiss"), || "kicad:coedit-dismiss".to_string()).px_1().cursor_pointer().child("×").tooltip(crate::keys::tip(&crate::i18n::trs("Dismiss"), "", light))
-                        .on_click(move |_, _, cx| p.update(cx, |p, cx| p.dismiss_coedit_notice(seq, cx)))));
-            }
-            _ => {}
-        }
-    }
     if let Some(rs) = remote_strip_state(&pane.read(cx).remote_info) {
         if !rs.conflicts.is_empty() {
             let names: Vec<String> = rs.conflicts.iter().map(|f| std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| f.clone())).collect();
@@ -4298,12 +4277,12 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     // full screen: the editor is the whole window, with only this strip above it
     if !popped { row = row.child(mk("kicad-screen", crate::i18n::trs(if screen { "Exit full screen" } else { "Full screen" }), crate::i18n::trs("The editor takes the whole window; only this row stays"), "screen", cx)); }
     if !screen { row = row.child(mk("kicad-pop", crate::i18n::trs(if popped { "Pop back in" } else { "Pop out" }), crate::i18n::trs(if popped { "Back into Backplane's pane, as it is" } else { "The editor in a window of its own, as it is" }), if popped { "popin" } else { "popout" }, cx)); }
-    // Dedicated full-width 28px sub-strip banner for actionable co-edit/conflict recovery (never wraps or clips at 800px pane width)
-    let banner: Option<AnyElement> = if !pane.read(cx).conflicts.is_empty() {
+    // Permanent fixed-height 26px co-edit status bar: 0px viewport shift across idle / active / waiting_unsaved / notice / disk conflict transitions.
+    let status_bar: AnyElement = if !pane.read(cx).conflicts.is_empty() {
         let names: Vec<String> = pane.read(cx).conflicts.iter().map(|f| std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
         let (pk, pr) = (pane.clone(), pane.clone());
-        Some(crate::ui::with_rect(div().id("kicad-reload"), || "kicad:reload".to_string())
-            .w_full().h(crate::scale::tpx(28.)).px_2().flex().items_center().justify_between().gap_2()
+        crate::ui::with_rect(div().id("kicad-reload"), || "kicad:reload".to_string())
+            .w_full().h(crate::scale::tpx(26.)).px_2().flex().items_center().justify_between().gap_2()
             .bg(c("panel")).border_b_1().border_color(c("bad"))
             .text_size(crate::scale::tpx(11.)).text_color(c("bad"))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
@@ -4313,33 +4292,62 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
                     .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.resolve("keep", cx))))
                 .child(crate::ui::with_rect(div().id("kicad-reload-btn"), || "kicad:reload-btn".to_string()).px_2().py(px(2.)).border_1().border_color(c("bad")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Reload (lose your edits)"))
                     .on_click(move |_, _, cx| pr.update(cx, |p, cx| p.resolve("reload", cx)))))
-            .into_any_element())
-    } else if let Some(CoeditChip::WaitingUnsaved { doc_name }) = coedit_chip {
-        let (ps, pk) = (pane.clone(), pane.clone());
-        let label = if doc_name.is_empty() {
-            "Unsaved edits · Agent waiting to save".to_string()
-        } else {
-            format!("Unsaved edits in {doc_name} · Agent waiting")
-        };
-        Some(crate::ui::with_rect(div().id("kicad-coedit-waiting"), || "kicad:coedit-waiting".to_string())
-            .w_full().h(crate::scale::tpx(28.)).px_2().flex().items_center().justify_between().gap_2()
-            .bg(c("panel")).border_b_1().border_color(c("warn"))
-            .text_size(crate::scale::tpx(11.)).text_color(c("warn"))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
-            .child(div().flex().items_center().gap_1().flex_shrink_0()
-                .child(crate::ui::with_rect(div().id("kicad-coedit-save"), || "kicad:coedit-save".to_string()).px_2().py(px(2.)).border_1().border_color(c("accent")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child("Save & continue")
-                    .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.save_continue(cx))))
-                .child(crate::ui::with_rect(div().id("kicad-coedit-keep"), || "kicad:coedit-keep".to_string()).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("dim")).hover(|s| s.bg(c("panel"))).child("Keep editing")
-                    .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.coedit_keep(cx)))))
-            .into_any_element())
+            .into_any_element()
     } else {
-        None
+        match coedit_chip {
+            Some(CoeditChip::WaitingUnsaved { doc_name }) => {
+                let (ps, pk) = (pane.clone(), pane.clone());
+                let label = if doc_name.is_empty() {
+                    "Unsaved edits · Agent waiting to save".to_string()
+                } else {
+                    format!("Unsaved edits in {doc_name} · Agent waiting")
+                };
+                crate::ui::with_rect(div().id("kicad-coedit-waiting"), || "kicad:coedit-waiting".to_string())
+                    .w_full().h(crate::scale::tpx(26.)).px_2().flex().items_center().justify_between().gap_2()
+                    .bg(c("panel")).border_b_1().border_color(c("warn"))
+                    .text_size(crate::scale::tpx(11.)).text_color(c("warn"))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+                    .child(div().flex().items_center().gap_1().flex_shrink_0()
+                        .child(crate::ui::with_rect(div().id("kicad-coedit-save"), || "kicad:coedit-save".to_string()).px_2().py(px(2.)).border_1().border_color(c("accent")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child("Save & continue")
+                            .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.save_continue(cx))))
+                        .child(crate::ui::with_rect(div().id("kicad-coedit-keep"), || "kicad:coedit-keep".to_string()).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("dim")).hover(|s| s.bg(c("panel"))).child("Keep editing")
+                            .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.coedit_keep(cx)))))
+                    .into_any_element()
+            }
+            Some(CoeditChip::Active { paused, label }) => {
+                let tone = if paused { "warn" } else { "accent" };
+                crate::ui::with_rect(div().id("kicad-coedit-active"), || "kicad:coedit-active".to_string())
+                    .w_full().h(crate::scale::tpx(26.)).px_2().flex().items_center().justify_between().gap_2()
+                    .bg(c("panel")).border_b_1().border_color(c(tone))
+                    .text_size(crate::scale::tpx(11.)).text_color(c(tone))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone()))
+                    .tooltip(crate::keys::tip(&label, "", light))
+                    .into_any_element()
+            }
+            Some(CoeditChip::Notice { seq, kind, text }) => {
+                let p = pane.clone();
+                let tone = if matches!(kind.as_str(), "dropped" | "settings_conflict") { "warn" } else { "dim" };
+                crate::ui::with_rect(div().id("kicad-coedit-notice"), || "kicad:coedit-notice".to_string())
+                    .w_full().h(crate::scale::tpx(26.)).px_2().flex().items_center().justify_between().gap_2()
+                    .bg(c("panel")).border_b_1().border_color(c("line"))
+                    .text_size(crate::scale::tpx(11.)).text_color(c(tone))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.clone()))
+                    .tooltip(crate::keys::tip(&text, "", light))
+                    .child(crate::ui::with_rect(div().id("kicad-coedit-dismiss"), || "kicad:coedit-dismiss".to_string()).px_1().cursor_pointer().child("×").tooltip(crate::keys::tip(&crate::i18n::trs("Dismiss"), "", light))
+                        .on_click(move |_, _, cx| p.update(cx, |p, cx| p.dismiss_coedit_notice(seq, cx))))
+                    .into_any_element()
+            }
+            None => {
+                crate::ui::with_rect(div().id("kicad-coedit-idle"), || "kicad:coedit-idle".to_string())
+                    .w_full().h(crate::scale::tpx(26.)).px_2().flex().items_center().justify_between()
+                    .bg(c("bg")).border_b_1().border_color(c("line"))
+                    .text_size(crate::scale::tpx(11.)).text_color(c("dim"))
+                    .child("Live co-edit ready")
+                    .into_any_element()
+            }
+        }
     };
-    if let Some(b) = banner {
-        div().flex().flex_col().w_full().child(row).child(b).into_any_element()
-    } else {
-        row.into_any_element()
-    }
+    div().flex().flex_col().w_full().child(row).child(status_bar).into_any_element()
 }
 
 /// Detached KiCad window root (background, text) colours for the active theme.

@@ -1525,6 +1525,31 @@ pub async fn kicad_ipc_beside(hub: &Arc<Hub>, thread: Option<&str>, path: &str, 
 /// Before an agent's SaveDocument through the open KiCad: Err(the answer) when nothing is to be written (KiCad says the document is
 /// unmodified; or the board's only change since it opened is KiCad's own load-time migration, which has no way back: lane P, bp.12.2,
 /// UndoAgentChange of it drops the board's teardrops); else Ok(the format-upgrade line the save will carry, if any).
+/// Fail-closed dirty-buffer guard for destructive document lifecycle commands (`RevertDocument`, `CloseDocument`) in a live GUI KiCad.
+/// Refuses if the person holds unsaved edits, if `msg["document"]` is missing/non-object, if KiCad reports `DMS_MODIFIED`, or if the dirty probe errors.
+pub(crate) async fn guard_destructive_doc_cmd(gui: &super::embed::GuiRoute, pro: &str, path: &str, short: &str, msg: &Value, thread: Option<&str>) -> Result<(), String> {
+    let file = Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or(path);
+    if super::embed::unsaved_update(pro, |u| u).person {
+        if let Some(th) = thread.filter(|t| !t.is_empty()) {
+            super::coedit::set_waiting_unsaved(pro, th, path);
+        }
+        return Err(format!("Refused {short} on {file}: the person has unsaved edits in KiCad that would be lost. Ask the person to save or discard their edits first."));
+    }
+    if !msg["document"].is_object() {
+        return Err(format!("Refused {short} on {file} (fail-closed): missing document specifier, cannot verify whether unsaved edits would be lost."));
+    }
+    match super::savegate::modified_result(gui, &msg["document"]).await {
+        Ok(true) => {
+            if let Some(th) = thread.filter(|t| !t.is_empty()) {
+                super::coedit::set_waiting_unsaved(pro, th, path);
+            }
+            Err(format!("Refused {short} on {file}: KiCad reports unsaved edits in the document that would be lost."))
+        }
+        Err(why) => Err(format!("Refused {short} on {file} (fail-closed): could not verify whether the document has unsaved edits ({why}).")),
+        Ok(false) => Ok(()),
+    }
+}
+
 pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, saves_board: bool) -> Result<Option<String>, Value> {
     let skip = |why: String| json!({"type": "kiapi.common.commands.SaveDocumentResponse", "message": {}, "not_saved": why});
     let coedit = gui.caps.iter().any(|c| c == "coedit");
@@ -1576,29 +1601,9 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
         let short = ty.rsplit('.').next().unwrap_or(ty);
         let coedit = gui.caps.iter().any(|c| c == "coedit");
         // Fail-closed dirty-buffer guard for destructive document lifecycle commands: never RevertDocument or CloseDocument
-        // over unsaved user edits or when KiCad's modified state cannot be verified.
+        // over unsaved user edits, missing document specifiers, or when KiCad's modified state cannot be verified.
         if matches!(short, "RevertDocument" | "CloseDocument") {
-            let file = Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or(path);
-            if super::embed::unsaved_update(&pro, |u| u).person {
-                if let Some(th) = thread.filter(|t| !t.is_empty()) {
-                    super::coedit::set_waiting_unsaved(&pro, th, path);
-                }
-                return Err(format!("Refused {short} on {file}: the person has unsaved edits in KiCad that would be lost. Ask the person to save or discard their edits first."));
-            }
-            if msg["document"].is_object() {
-                match super::savegate::modified_result(&gui, &msg["document"]).await {
-                    Ok(true) => {
-                        if let Some(th) = thread.filter(|t| !t.is_empty()) {
-                            super::coedit::set_waiting_unsaved(&pro, th, path);
-                        }
-                        return Err(format!("Refused {short} on {file}: KiCad reports unsaved edits in the document that would be lost."));
-                    }
-                    Err(why) => {
-                        return Err(format!("Refused {short} on {file} (fail-closed): could not verify whether the document has unsaved edits ({why})."));
-                    }
-                    Ok(false) => {}
-                }
-            }
+            guard_destructive_doc_cmd(&gui, &pro, path, short, &msg, thread).await?;
         }
         if !coedit && matches!(short, "SaveDocument" | "SaveDocumentAs") {
             let why = super::embed::unsaved_update(&pro, |u| u).refuse_save(Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or(path));
@@ -1899,6 +1904,17 @@ mod tests {
         } });
         let err = save_gate(&route_err, &doc, "/p/x.kicad_pcb", true).await.unwrap_err();
         assert!(err["not_saved"].as_str().unwrap().contains("fail-closed"), "{err}");
+
+        // guard_destructive_doc_cmd fails closed on missing document specifier, probe error, or dirty state
+        let pro_g = "/p/gd-test.kicad_pro";
+        super::super::embed::clear_unsaved(pro_g);
+        let (r_clean, mut rx_c) = stand_in_route(pro_g);
+        tokio::spawn(async move { while let Some((_, _, reply)) = rx_c.recv().await {
+            let _ = reply.send(json!({"ok": true, "message": {"state": "DMS_UNMODIFIED"}}));
+        } });
+        assert!(guard_destructive_doc_cmd(&r_clean, pro_g, "/p/x.kicad_pcb", "RevertDocument", &json!({}), None).await.unwrap_err().contains("missing document specifier"));
+        assert!(guard_destructive_doc_cmd(&r_clean, pro_g, "/p/x.kicad_pcb", "RevertDocument", &doc, None).await.is_ok());
+        assert!(guard_destructive_doc_cmd(&route_err, pro_g, "/p/x.kicad_pcb", "CloseDocument", &doc, None).await.unwrap_err().contains("fail-closed"));
     }
     #[test] fn status_shows_the_manifests_version_and_kicads_own_only_without_one() {
         assert_eq!(shown_version("10.99.0-bp.13", "backplane-kicad-v10.99.0-bp.7-15-g8d903542-dirty-bp.13"), "10.99.0-bp.13");
