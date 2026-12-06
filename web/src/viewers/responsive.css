@@ -708,6 +708,58 @@ html.light .bp-v-overlay {
   background: var(--view, var(--bg));
 }
 
+.bp-browser-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 8px 0;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.bp-browser-tab {
+  display: flex;
+  align-items: center;
+  max-width: 180px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-bottom: none;
+  border-radius: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-browser-tab.is-active {
+  color: var(--text);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.bp-browser-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bp-browser-download {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  flex-shrink: 0;
+}
+
+.bp-browser-download a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .bp-browser-nav {
   display: flex;
   align-items: center;
@@ -800,6 +852,8 @@ html.light .bp-v-overlay {
   flex-shrink: 0;
 }
 
+.bp-browser-tabs[hidden],
+.bp-browser-download[hidden],
 .bp-browser-drive-bar[hidden],
 .bp-browser-err[hidden],
 .bp-browser-img[hidden],

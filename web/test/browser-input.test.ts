@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mapClickToPageCoords, normalizeBrowserUrl, SerialQueue } from "../src/viewers/browser-input";
+import {
+  mapClickToPageCoords,
+  mapKeyToBrowserOp,
+  normalizeBrowserUrl,
+  parseBrowserTabs,
+  SerialQueue,
+} from "../src/viewers/browser-input";
 
 describe("browser-input", () => {
   test("maps click coordinates inside object-fit:contain top-aligned image to 0..1000", () => {
@@ -27,6 +33,46 @@ describe("browser-input", () => {
     expect(normalizeBrowserUrl("  example.com/docs ")).toBe("https://example.com/docs");
     expect(normalizeBrowserUrl("http://127.0.0.1:8080/a")).toBe("http://127.0.0.1:8080/a");
     expect(normalizeBrowserUrl("https://kicad.org")).toBe("https://kicad.org");
+    expect(normalizeBrowserUrl("localhost:3000/app")).toBe("http://localhost:3000/app");
+    expect(normalizeBrowserUrl("127.0.0.1:9000")).toBe("http://127.0.0.1:9000");
+    expect(normalizeBrowserUrl("about:blank")).toBe("about:blank");
+    expect(normalizeBrowserUrl("javascript:alert(1)")).toBe("");
+    expect(normalizeBrowserUrl("file:///etc/passwd")).toBe("");
+  });
+
+  test("parses browser.tabs info payload", () => {
+    const parsed = parseBrowserTabs(
+      JSON.stringify({
+        url: "https://example.com/2",
+        tabs: [
+          { id: "1", title: "Home", url: "https://example.com/1", active: false },
+          { id: "2", title: "Docs", url: "https://example.com/2", active: true },
+        ],
+      })
+    );
+    expect(parsed.url).toBe("https://example.com/2");
+    expect(parsed.tabs).toHaveLength(2);
+    expect(parsed.tabs[1]).toEqual({
+      id: "2",
+      title: "Docs",
+      url: "https://example.com/2",
+      active: true,
+    });
+    expect(parseBrowserTabs("not-json")).toEqual({ url: "", tabs: [] });
+  });
+
+  test("maps stage keyboard events and shortcuts to browser ops", () => {
+    expect(mapKeyToBrowserOp({ key: "a" })).toEqual({ op: "type", text: "a" });
+    expect(mapKeyToBrowserOp({ key: "Enter" })).toEqual({ op: "press", key: "Enter" });
+    expect(mapKeyToBrowserOp({ key: "a", ctrlKey: true })).toEqual({
+      op: "press",
+      key: "ControlOrMeta+a",
+    });
+    expect(mapKeyToBrowserOp({ key: "z", metaKey: true, shiftKey: true })).toEqual({
+      op: "press",
+      key: "Shift+ControlOrMeta+z",
+    });
+    expect(mapKeyToBrowserOp({ key: "Shift" })).toBeNull();
   });
 
   test("SerialQueue executes operations strictly in FIFO order", async () => {

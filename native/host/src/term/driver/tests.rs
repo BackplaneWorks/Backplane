@@ -238,3 +238,52 @@ fn dir_handle(p: &std::path::Path) -> std::fs::File {
     assert!(ok_after, "agent resumes on the exact same page after handback");
     crate::settings::signin_remote::forget(local_id);
 }
+
+#[tokio::test] async fn far_screen_includes_drive_state_and_toolbar_new_tab_respects_start_page() {
+    let (hub, d, log, _tmp) = setup("far-screen-drive").await;
+    // Start page setting is respected by toolbar_args_with_home
+    assert_eq!(toolbar_args_with_home("tabs", &json!({"new": true}), Some("https://docs.example.com/start")), json!({"new": "https://docs.example.com/start"}));
+    assert_eq!(toolbar_args_with_home("tabs", &json!({"new": true}), None), json!({"new": "about:blank"}));
+
+    // Set up a shot file and takeover state on hub, verify far_screen returns drive + tabs + jpeg
+    std::fs::create_dir_all(hub.cfg.home.join("shots")).unwrap();
+    std::fs::write(hub.cfg.home.join("shots/b1.jpg"), b"\xff\xd8FRAME").unwrap();
+    d.br.line(&json!({"event":"tabs","page":"b1","url":"https://example.com/long-title-tab","tabs":[{"id":"1","title":"Tab One","url":"https://example.com/long-title-tab","active":true}]}).to_string()).await;
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
+    let fs = far_screen(&hub, "peer1", "b1").await;
+    assert_eq!(fs["ok"], true, "{fs}");
+    assert_eq!(fs["result"]["drive"], "takeover");
+    assert!(fs["result"]["tabs"].as_str().unwrap().contains("long-title-tab"));
+
+    // Viewport forwards clamped dpr (1.0..=2.0) to helper resize
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"viewport","width":1600,"height":900,"dpr":3.0})).await["ok"], true);
+    assert!(wait(5, || sent(&log).iter().any(|r| r["op"] == "resize" && r["width"] == 1600 && r["dpr"] == 2.0)).await, "resize with clamped dpr reaches helper");
+
+    // Far copy/cut returns synchronously over /far/rpc
+    let h = hub.rpc_for("bots.browser").unwrap();
+    let r_copy = h.call(&hub, &Caller { gen: "far".into(), client: hub.fresh_client() }, &json!(33), "bots.browser", &json!({"bot":"b1","op":"copy"})).await;
+    assert_eq!(r_copy[0]["ok"], true, "far copy reply: {r_copy:?}");
+
+    // Far download payload + announcement rewrite
+    let src = hub.cfg.home.join("dl-src.txt");
+    std::fs::write(&src, b"remote-download-payload").unwrap();
+    let tap = Tap::new(&hub, 1);
+    d.br.line(&json!({"event":"download","page":"b1","name":"spec.txt","path":src.to_string_lossy(),"bytes":23}).to_string()).await;
+    let dl_ev = tap.take().into_iter().find(|v| v["t"] == "browser.download").expect("local download event");
+    let dl_id = dl_ev["id"].as_str().unwrap().to_string();
+    let payload = far_download_get(&hub, &dl_id).await;
+    assert_eq!(payload["ok"], true, "{payload}");
+    assert_eq!(payload["result"]["name"], "spec.txt");
+    assert_eq!(payload["result"]["bytes"], 23);
+
+    let _ = far_download_event(&hub, "linkA", &json!({"bot":"b1","id":dl_id,"name":"spec.txt","bytes":23}));
+    let mut far_ev = Value::Null;
+    assert!(wait(5, || {
+        if let Some(ev) = tap.take().into_iter().find(|v| v["t"] == "browser.download" && v["bot"] == "linkA~b1") {
+            far_ev = ev;
+            true
+        } else { false }
+    }).await, "rewritten far download event");
+    assert_eq!(far_ev["bot"], "linkA~b1");
+    assert_eq!(far_ev["id"], format!("linkA~{dl_id}"));
+}
