@@ -68,6 +68,30 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let model = crate::settings::models::sanitize_model(&provider, &raw_model, info.is_object().then_some(&info));
     let models: Value = serde_json::from_str(&crate::settings::models::all_of(&info)).unwrap_or(Value::Null);
     let mut out = picker_sections_of(&info, &models, &provider, &model, &pick("effort", String::new()), &pick("speed", String::new()), &pick("runtime", "approval-required".into()));
+    let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
+    if ent_pol.is_enforced() {
+        if let Some(sections) = out["sections"].as_array_mut() {
+            for sec in sections {
+                let action = sec["action"].as_str().unwrap_or("").to_string();
+                if let Some(choices) = sec["choices"].as_array_mut() {
+                    for ch in choices {
+                        if !ch["ok"].as_bool().unwrap_or(true) { continue }
+                        let val = ch["value"].as_str().unwrap_or("").to_string();
+                        let check = match action.as_str() {
+                            "provider" => ent_pol.check_llm(&val, "", None, ""),
+                            "model" => ent_pol.check_llm(&provider, &val, None, ""),
+                            "effort" => ent_pol.check_effort(&val),
+                            _ => Ok(()),
+                        };
+                        if let Err(denial) = check {
+                            ch["ok"] = json!(false);
+                            ch["why"] = json!(denial.message);
+                        }
+                    }
+                }
+            }
+        }
+    }
     let raw_favs = hub.setting(crate::settings::models::FAVORITES_KEY).await.unwrap_or_default();
     out["favorites"] = json!(crate::settings::models::favorite_rows(&info, &raw_favs, &provider, &model));
     out["favoriteKeys"] = json!(crate::settings::models::parse_favorite_keys(&raw_favs));
@@ -273,7 +297,27 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "secret.dismiss" => rpc(hub, c, "secret.dismiss", json!({"name":s(p, "name")})).await.map(|_| json!({})),
         "secret.asks" => { let th = s(p, "thread"); let asks = crate::statehost::policies().and_then(|x| x.with_state(crate::present::thread::secret_asks)).unwrap_or_default();
             Ok(json!({"asks": asks.iter().filter(|a| th.is_empty() || a.2 == th).map(|a| json!({"name":a.0,"purpose":a.1,"thread":a.2})).collect::<Vec<_>>()})) }
-        "models.list" => Ok(json!({"models": (*crate::settings::models::all_value()).clone()})),
+        "models.list" => {
+            let mut models = (*crate::settings::models::all_value()).clone();
+            let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
+            if ent_pol.is_enforced() {
+                if let Some(obj) = models.as_object_mut() {
+                    for (prov, list) in obj.iter_mut() {
+                        if let Some(arr) = list.as_array_mut() {
+                            for item in arr {
+                                if !item["ok"].as_bool().unwrap_or(true) { continue }
+                                let mid = item["value"].as_str().unwrap_or("").to_string();
+                                if let Err(denial) = ent_pol.check_llm(prov, &mid, None, "") {
+                                    item["ok"] = json!(false);
+                                    item["why"] = json!(denial.message);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(json!({"models": models}))
+        }
         "thread.model" => {
             // a linked machine's thread (`<link>~<id>`) too: the request keeps its id and `rpc` sends it there (net/far.rs METHODS)
             let th = s(p, "thread"); if !known_any(hub, &*hub.model().await, th) { return Some(Err(err("unknown thread"))) }

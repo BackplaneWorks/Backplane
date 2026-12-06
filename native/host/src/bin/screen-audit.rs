@@ -75,6 +75,24 @@ mod skillx { pub use crate::skillx_model_ as model; }
 #[path="../agents/ask.rs"] pub mod ask_;
 // (the audit draws this machine's threads only: a project on another machine has no listing here)
 mod net { pub mod farfiles { pub fn listing(_: &str, _: &str) -> Option<Result<String, String>> { None } pub fn copy(_: &str, _: &str) -> Option<Result<String, String>> { None } } }
+/// Synthetic log audits have no live Enterprise account or policy store.
+#[allow(dead_code)]
+mod enterprise {
+    pub mod policy {
+        use serde_json::Value;
+        use std::path::Path;
+        pub enum Capability { ToolsSkillsRun }
+        pub struct PolicyState;
+        impl PolicyState {
+            pub fn is_enforced(&self) -> bool { false }
+            pub fn check_capability(&self, _: Capability) -> Result<(), String> { Ok(()) }
+            pub fn check_skill_run(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+        }
+        pub fn from_state(_: &crate::state::State) -> PolicyState { PolicyState }
+        pub fn state_for(_: &Path) -> PolicyState { PolicyState }
+        pub fn apply_to_picker(p: Value, _: &PolicyState, _: &str) -> Value { p }
+    }
+}
 mod agents { pub use crate::bg_ as bg; pub use crate::inputs_ as inputs; pub use crate::skills_ as skills; pub use crate::lockrec_ as lockrec; pub use crate::halt_ as halt; pub use crate::unanswered_ as unanswered; pub use crate::budget_ as budget; pub use crate::quota_ as quota; pub use crate::review_mode_ as review_mode; pub use crate::speed_ as speed; pub use crate::ask_ as ask; }
 use serde_json::json;
 use std::{collections::{BTreeMap,HashSet},path::Path};

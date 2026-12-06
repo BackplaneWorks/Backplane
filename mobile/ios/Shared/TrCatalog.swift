@@ -5662,6 +5662,18 @@ enterprise.autolink.error	Link error	リンクエラー	Error de vínculo
 enterprise.autolink.reconnect	Reconnect desktop	デスクトップを再接続	Reconectar escritorio
 enterprise.autolink.link	Link desktop	デスクトップをリンク	Vincular escritorio
 enterprise.autolink.unlink	Unlink desktop	デスクトップのリンクを解除	Desvincular escritorio
+enterprise.seat.full	Enterprise Full	Enterprise Full	Enterprise Full
+enterprise.seat.botonly	Persistent Bot-Only	ボット専用	Bot Persistente
+enterprise.policy.label	Organization policy	組織ポリシー	Política de la organización
+enterprise.policy.revoked	Sign-in expired or revoked — governed actions are blocked until you sign in again.	サインインの期限切れまたは取消済み — 再サインインまで管理対象の操作はブロックされます。	La sesión caducó o fue revocada: las acciones reguladas están bloqueadas hasta iniciar sesión de nuevo.
+enterprise.policy.invalid	Organization policy could not be verified — governed actions are blocked.	組織ポリシーを確認できませんでした — 管理対象の操作はブロックされます。	No se pudo verificar la política de la organización: las acciones reguladas están bloqueadas.
+enterprise.policy.unverified	Waiting to verify organization policy — governed actions are paused.	組織ポリシーの確認を待機中 — 管理対象の操作は一時停止中です。	Esperando verificación de la política de la organización: las acciones reguladas están en pausa.
+enterprise.policy.botonly.note	Persistent Bot-Only seat: scoped to persistent bots and read-only library/board context. Shell, file write, git, and admin tools require Enterprise Full.	ボット専用シート: ボット操作と閲覧のみ利用可能です。シェル・ファイル書き込み・git・管理操作には Enterprise Full が必要です。	Licencia de bot persistente: limitada a operar bots y lectura de biblioteca/placas. Shell, escritura de archivos, git y administración requieren Enterprise Full.
+enterprise.policy.dropped	Organization permissions were updated; some capabilities were restricted.	組織の権限が更新され、一部の機能が制限されました。	Se actualizaron los permisos de la organización; algunas capacidades fueron restringidas.
+enterprise.policy.effortcap	Effort cap	推論上限	Límite de esfuerzo
+enterprise.policy.zdr	Zero-data-retention providers only	ZDR 対応プロバイダーのみ	Solo proveedores con retención cero (ZDR)
+enterprise.policy.noexternal	Self-hosted LLM providers only	セルフホストモデルのみ	Solo modelos autoalojados
+enterprise.policy.restricted	Restricted capabilities	制限中の機能	Capacidades restringidas
 inbox.recent	Recently finished	最近完了	Terminados hace poco
 inbox.agenda	Reminders & tasks	リマインダーとタスク	Recordatorios y tareas
 inbox.task.doing	Doing	進行中	En curso

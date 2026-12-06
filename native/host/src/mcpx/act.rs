@@ -42,6 +42,8 @@ pub async fn act(m: &Arc<Mcpx>, action: &str, value: &str, ui: &Ui<'_>) -> Resul
         "mcp-save" => {
             let old = m.list().get(value).cloned().ok_or("no such server")?;
             let (s, plain) = page::edited(&old, ui)?;
+            crate::enterprise::policy::check_mcp_register(&m.home, &s.transport, &s.url)
+                .map_err(|d| d.message)?;
             m.store_secrets(&plain, &format!("MCP server {}", s.id), "person")?;
             let mut s = s; s.sync = false; // edited by hand: no longer follows its file
             m.change(|l| { if let Some(x) = l.servers.iter_mut().find(|x| x.id == old.id) { *x = s } Ok(()) }).await?;

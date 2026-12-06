@@ -95,10 +95,27 @@ const SCALE: [&str; 10] = ["", "off", "none", "auto", "minimal", "low", "medium"
 const COMMON: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step { pub level: String, pub on: bool }
-/// The levels the cursor's model takes ("" first; none when it takes none): its own list when the hub sent one, else its agent's.
+/// The levels the cursor's model takes ("" first; none when it takes none): its own list when the hub sent one, else its agent's,
+/// filtered by `ok` so organization effort caps disable disallowed levels cleanly.
 pub fn levels(rows: &[Section], model: &str) -> Vec<String> {
-    let own = rows.iter().find(|s| s.action == "model").and_then(|s| s.choices.iter().find(|c| c.value == model)).and_then(|c| c.efforts.clone());
-    own.unwrap_or_else(|| rows.iter().find(|s| s.action == "effort").map(|s| s.choices.iter().map(|c| c.value.clone()).collect()).unwrap_or_default())
+    let effort_sec = rows.iter().find(|s| s.action == "effort");
+    let denied: Vec<&str> = effort_sec
+        .map(|s| s.choices.iter().filter(|c| !c.ok).map(|c| c.value.as_str()).collect())
+        .unwrap_or_default();
+    if let Some(own) = rows
+        .iter()
+        .find(|s| s.action == "model")
+        .and_then(|s| s.choices.iter().find(|c| c.value == model))
+        .and_then(|c| c.efforts.clone())
+    {
+        return own
+            .into_iter()
+            .filter(|e| !denied.iter().any(|d| *d == e.as_str()))
+            .collect();
+    }
+    effort_sec
+        .map(|s| s.choices.iter().filter(|c| c.ok).map(|c| c.value.clone()).collect())
+        .unwrap_or_default()
 }
 /// The meter for levels `es`: the common steps and any other level the agent takes, in the scale's order; a step not in `es` is drawn but cannot be picked.
 pub fn steps(es: &[String]) -> Vec<Step> {
@@ -519,14 +536,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
         let starred = eff_favs.iter().any(|f| *f == fav);
         let here = ch.value == cur.model;
         let full = if ch.note.is_empty() { crate::i18n::trs(&ch.label) } else { format!("{}\n{}", crate::i18n::trs(&ch.label), crate::i18n::trs(&ch.note)) };
-        let mut row = div().flex().items_center().hover(|st| st.bg(c("raise"))).when(here, |d| d.bg(c("raise")))
-            .child(div().id(SharedString::from(format!("pick-m-{ci}"))).flex_1().min_w_0().flex().items_center().gap_2().px_3().py_1().cursor_pointer()
+        let mut row = div().flex().items_center().hover(|st| st.bg(c("raise"))).when(here, |d| d.bg(c("raise"))).when(!ch.ok, |d| d.opacity(0.55))
+            .child(div().id(SharedString::from(format!("pick-m-{ci}"))).flex_1().min_w_0().flex().items_center().gap_2().px_3().py_1().when(ch.ok, |d| d.cursor_pointer())
                 .when(here && cur.col == 1, |d| d.border_l_2().border_color(c("accent")))
                 .child(div().w(z(10.)).flex_shrink_0().text_color(c("accent")).child(if own_agent && ch.value == own.model { "✓" } else { "" }))
                 .child(div().w(px(namew)).flex_shrink_0().overflow_hidden().whitespace_nowrap().text_ellipsis().when(here, |d| d.text_color(c("accent"))).child(crate::i18n::trs(&ch.label)))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(z(11.)).text_color(c("faint")).child(crate::i18n::trs(&ch.note)))
                 .tooltip(tip_of(full, light))
-                .on_click(cx.listener(move |this, _, _, cx| { this.picker_press(1, &value, cx); if drill { this.picker_go(2, cx) } })));
+                .when(ch.ok, |d| d.on_click(cx.listener(move |this, _, _, cx| { this.picker_press(1, &value, cx); if drill { this.picker_go(2, cx) } }))));
         if !ch.value.is_empty() {
             let (fp, fm) = (provider.clone(), ch.value.clone());
             /* i18n-ok: star tip drawn through trs */ let tip = crate::i18n::trs(if starred { "Remove from favorites" } else { "Add to favorites" });
@@ -863,6 +880,12 @@ impl Backplane {
     fn picker_apply(&self, mut c: Cursor, all: &[Section], own: &Cursor) {
         if !agent_ok(all, &c.provider) { return }
         c.model = model_applied(&c, all);
+        let model_ok = all
+            .iter()
+            .find(|s| s.action == "model")
+            .and_then(|s| s.choices.iter().find(|ch| ch.value == c.model))
+            .map_or(true, |ch| ch.ok);
+        if !model_ok { return }
         c.effort = effort_applied(&c, all);
         c.speed = speed_applied(&c, all);
         for cmd in plan(&c, own) { let _ = self.tx.try_send(cmd); }
@@ -1127,5 +1150,25 @@ mod tests {
         let valid = serde_json::json!({"id": "t1", "picker": {"providers": [{"value": "@antigravity", "label": "Antigravity", "on": true}]}});
         assert!(has_picker(&valid));
         assert!(shown(&valid, &Pick::default(), &[]).is_some());
+    }
+    #[test] fn effort_levels_exclude_enterprise_capped_choices() {
+        let p = serde_json::json!({
+            "providers": [{"label": "claude", "value": "@claude", "on": true, "ok": true}],
+            "models": [{"label": "opus", "value": "opus", "on": true, "ok": true, "efforts": ["", "low", "medium", "high", "max"]}],
+            "efforts": [
+                {"label": "auto", "value": "", "on": false, "ok": true},
+                {"label": "low", "value": "low", "on": false, "ok": true},
+                {"label": "medium", "value": "medium", "on": true, "ok": true},
+                {"label": "high", "value": "high", "on": false, "ok": false, "note": "Capped at medium"},
+                {"label": "max", "value": "max", "on": false, "ok": false, "note": "Capped at medium"}
+            ]
+        });
+        let rows = parse(&p);
+        let lv = levels(&rows, "opus");
+        assert_eq!(lv, vec!["", "low", "medium"]);
+        let ss = steps(&lv);
+        assert!(ss.iter().find(|s| s.level == "medium").unwrap().on);
+        assert!(!ss.iter().find(|s| s.level == "high").unwrap().on);
+        assert!(!ss.iter().find(|s| s.level == "max").unwrap().on);
     }
 }

@@ -86,6 +86,8 @@ struct State {
     email: String,
     tenant_name: String,
     role: String,
+    seat_tier: String,
+    policy: Value,
     vms: Vec<VmSummary>,
     vault_secrets: Vec<VaultSecretSummary>,
     vm_grants: HashMap<String, Vec<VmGrantSummary>>,
@@ -159,6 +161,8 @@ impl Shared {
             "email": g.email,
             "tenantName": g.tenant_name,
             "role": g.role,
+            "seatTier": g.seat_tier,
+            "policy": g.policy,
             "vms": g.vms,
             "vaultSecrets": g.vault_secrets,
             "selectedVm": g.selected_vm,
@@ -330,16 +334,43 @@ pub async fn sync_after_signin(hub: &Arc<Hub>) {
     sync_after_signin_with(hub, &shared()).await;
 }
 
+/// Stop all active Enterprise VM bridges immediately after token revocation or policy drop.
+pub(crate) async fn stop_bridges_on_policy_drop(hub: &Arc<Hub>, sh: &Arc<Shared>) {
+    stop_all_bridges(sh).await;
+    let pol = crate::enterprise::policy::state_for(&hub.cfg.home);
+    {
+        let mut g = sh.st.lock().unwrap();
+        g.policy = pol.summary_json();
+        g.seat_tier = pol
+            .resolved()
+            .map(|p| p.seat_tier.as_str().to_string())
+            .unwrap_or_default();
+        if let crate::enterprise::policy::PolicyState::Revoked { ref reason } = pol {
+            g.err = reason.clone();
+        }
+    }
+    sh.publish(hub).await;
+}
+
 pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     if let Ok(Some((url, _))) = read_credentials(&hub.cfg.home) {
+        let pol = crate::enterprise::policy::state_for(&hub.cfg.home);
         {
             let mut g = sh.st.lock().unwrap();
             g.signed_in = true;
             g.url = url;
+            g.policy = pol.summary_json();
+            g.seat_tier = pol
+                .resolved()
+                .map(|p| p.seat_tier.as_str().to_string())
+                .unwrap_or_default();
             g.err.clear();
         }
         sh.publish(hub).await;
-        if !copy::on() && super::enterprise_autolink::enabled_for(sh) {
+        if !copy::on()
+            && super::enterprise_autolink::enabled_for(sh)
+            && pol.check_capability(crate::enterprise::policy::Capability::MachinesPair).is_ok()
+        {
             super::enterprise_autolink::ensure_started(hub, sh).await;
         }
     }
@@ -363,6 +394,8 @@ pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         g.email.clear();
         g.tenant_name.clear();
         g.role.clear();
+        g.seat_tier.clear();
+        g.policy = Value::Null;
         g.vms.clear();
         g.vault_secrets.clear();
         g.vm_grants.clear();
@@ -671,40 +704,175 @@ fn resolve_cloud_cli() -> CloudCli {
     cloud_cli_with(std::env::var("BP_ENT_RELAY_BIN").ok().as_deref(), std::env::current_exe().ok().as_deref())
 }
 
-async fn refresh_account_with(url: &str, token: &str, sh: &Arc<Shared>) -> Result<(), String> {
+async fn ensure_policy_synced(hub: &Arc<Hub>, url: &str, token: &str, sh: &Arc<Shared>) {
+    use crate::enterprise::policy::{self, PolicyState};
+    if matches!(policy::state_for(&hub.cfg.home), PolicyState::Unverified { .. }) {
+        let me_hints = match api_call("GET", &format!("{url}/v1/me"), Some(token), None).await {
+            Ok((200, body)) => serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| policy::parse_me_hints(&v).ok()),
+            Ok((401 | 403, body)) => {
+                policy::set_revoked(&hub.cfg.home, api_error_msg(401, &body));
+                stop_bridges_on_policy_drop(hub, sh).await;
+                policy::publish_to_hub(hub).await;
+                return;
+            }
+            _ => None,
+        };
+        let pol_res = api_call("GET", &format!("{url}/v1/policy"), Some(token), None).await;
+        match pol_res {
+            Ok((200, body)) => match policy::parse_policy_response(&body) {
+                Ok(resp) => {
+                    let resolved = policy::resolve_policy(me_hints.as_ref(), Some(&resp), now_ms());
+                    let tr = policy::set_active(&hub.cfg.home, resolved);
+                    if tr.vm_use_revoked {
+                        stop_all_bridges(sh).await;
+                    }
+                }
+                Err(e) => {
+                    policy::set_invalid(&hub.cfg.home, e);
+                    stop_all_bridges(sh).await;
+                }
+            },
+            Ok((401 | 403, body)) => {
+                policy::set_revoked(&hub.cfg.home, api_error_msg(401, &body));
+                stop_all_bridges(sh).await;
+            }
+            Ok((404 | 405 | 501, _)) => {
+                let resolved = policy::resolve_policy(me_hints.as_ref(), None, now_ms());
+                let _ = policy::set_active(&hub.cfg.home, resolved);
+            }
+            _ => {}
+        }
+        let st = policy::state_for(&hub.cfg.home);
+        {
+            let mut g = sh.st.lock().unwrap();
+            g.policy = st.summary_json();
+            g.seat_tier = st
+                .resolved()
+                .map(|p| p.seat_tier.as_str().to_string())
+                .unwrap_or_default();
+        }
+        policy::publish_to_hub(hub).await;
+    }
+}
+
+async fn refresh_account_with(
+    home: &Path,
+    url: &str,
+    token: &str,
+    sh: &Arc<Shared>,
+) -> Result<(), String> {
+    use crate::enterprise::policy;
+
     let (me_status, me_body) = api_call("GET", &format!("{url}/v1/me"), Some(token), None).await?;
+    if me_status == 401 || me_status == 403 {
+        let msg = api_error_msg(me_status, &me_body);
+        policy::set_revoked(home, msg.clone());
+        stop_all_bridges(sh).await;
+        let mut g = sh.st.lock().unwrap();
+        g.policy = policy::state_for(home).summary_json();
+        g.seat_tier.clear();
+        g.err = msg.clone();
+        return Err(msg);
+    }
     if !(200..300).contains(&me_status) {
         return Err(api_error_msg(me_status, &me_body));
     }
     let me: Value = serde_json::from_str(&me_body).map_err(|e| format!("parse /v1/me: {e}"))?;
+    let me_hints = match policy::parse_me_hints(&me) {
+        Ok(h) => h,
+        Err(e) => {
+            policy::set_invalid(home, e.clone());
+            stop_all_bridges(sh).await;
+            sh.st.lock().unwrap().policy = policy::state_for(home).summary_json();
+            return Err(e);
+        }
+    };
     let email = me["email"].as_str().unwrap_or("").to_string();
     let tenant_name = me["tenantName"].as_str().unwrap_or("").to_string();
     let role = me["role"].as_str().unwrap_or("").to_string();
 
-    let (vms_status, vms_body) = api_call("GET", &format!("{url}/v1/vms"), Some(token), None).await?;
-    if !(200..300).contains(&vms_status) {
-        return Err(api_error_msg(vms_status, &vms_body));
+    // Sync `/v1/policy` right after `/v1/me` (backward-compatible on 404/501; fail-closed on 401/403 or corrupt JSON).
+    match api_call("GET", &format!("{url}/v1/policy"), Some(token), None).await {
+        Ok((200, pol_body)) => match policy::parse_policy_response(&pol_body) {
+            Ok(resp) => {
+                let resolved = policy::resolve_policy(Some(&me_hints), Some(&resp), now_ms());
+                let tr = policy::set_active(home, resolved);
+                if tr.vm_use_revoked {
+                    stop_all_bridges(sh).await;
+                }
+            }
+            Err(e) => {
+                policy::set_invalid(home, e.clone());
+                stop_all_bridges(sh).await;
+            }
+        },
+        Ok((401 | 403, pol_body)) => {
+            let msg = api_error_msg(401, &pol_body);
+            policy::set_revoked(home, msg.clone());
+            stop_all_bridges(sh).await;
+            let mut g = sh.st.lock().unwrap();
+            g.policy = policy::state_for(home).summary_json();
+            g.seat_tier.clear();
+            g.err = msg.clone();
+            return Err(msg);
+        }
+        Ok((404 | 405 | 501, _)) => {
+            let resolved = policy::resolve_policy(Some(&me_hints), None, now_ms());
+            let tr = policy::set_active(home, resolved);
+            if tr.vm_use_revoked {
+                stop_all_bridges(sh).await;
+            }
+        }
+        Ok((st, pol_body)) => {
+            policy::set_unverified(home, api_error_msg(st, &pol_body));
+        }
+        Err(e) => {
+            policy::set_unverified(home, e);
+        }
     }
-    let vms_val: Value = serde_json::from_str(&vms_body).map_err(|e| format!("parse /v1/vms: {e}"))?;
-    let vms_arr = vms_val
-        .as_array()
-        .or_else(|| vms_val["vms"].as_array())
-        .cloned()
-        .unwrap_or_default();
-    let vms: Vec<VmSummary> = vms_arr
-        .into_iter()
-        .filter_map(|v| {
-            let id = v["id"].as_str()?.to_string();
-            Some(VmSummary {
-                id,
-                name: v["name"].as_str().unwrap_or("Remote VM").to_string(),
-                kind: v["kind"].as_str().unwrap_or("").to_string(),
-                state: v["state"].as_str().unwrap_or("unknown").to_string(),
-                tunnel_state: v["tunnelState"].as_str().unwrap_or("offline").to_string(),
-                region: v["region"].as_str().unwrap_or("").to_string(),
+
+    let pol_state = policy::state_for(home);
+    let can_vm = pol_state
+        .check_capability(policy::Capability::ComputeVmUse)
+        .is_ok();
+    let vms: Vec<VmSummary> = if can_vm {
+        let (vms_status, vms_body) =
+            api_call("GET", &format!("{url}/v1/vms"), Some(token), None).await?;
+        if vms_status == 401 {
+            let msg = api_error_msg(vms_status, &vms_body);
+            policy::set_revoked(home, msg.clone());
+            stop_all_bridges(sh).await;
+            return Err(msg);
+        }
+        if !(200..300).contains(&vms_status) {
+            return Err(api_error_msg(vms_status, &vms_body));
+        }
+        let vms_val: Value =
+            serde_json::from_str(&vms_body).map_err(|e| format!("parse /v1/vms: {e}"))?;
+        let vms_arr = vms_val
+            .as_array()
+            .or_else(|| vms_val["vms"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        vms_arr
+            .into_iter()
+            .filter_map(|v| {
+                let id = v["id"].as_str()?.to_string();
+                Some(VmSummary {
+                    id,
+                    name: v["name"].as_str().unwrap_or("Remote VM").to_string(),
+                    kind: v["kind"].as_str().unwrap_or("").to_string(),
+                    state: v["state"].as_str().unwrap_or("unknown").to_string(),
+                    tunnel_state: v["tunnelState"].as_str().unwrap_or("offline").to_string(),
+                    region: v["region"].as_str().unwrap_or("").to_string(),
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let selected = {
         let mut g = sh.st.lock().unwrap();
@@ -713,28 +881,47 @@ async fn refresh_account_with(url: &str, token: &str, sh: &Arc<Shared>) -> Resul
         g.email = email;
         g.tenant_name = tenant_name;
         g.role = role;
+        g.seat_tier = pol_state
+            .resolved()
+            .map(|p| p.seat_tier.as_str().to_string())
+            .unwrap_or_default();
+        g.policy = pol_state.summary_json();
         g.vms = vms;
         g.err.clear();
         g.selected_vm.clone()
     };
 
     if let Some(vm_id) = selected {
-        let _ = refresh_vm_secrets_with(url, token, &vm_id, sh).await;
+        if can_vm
+            && pol_state
+                .check_capability(policy::Capability::SecretsRead)
+                .is_ok()
+        {
+            let _ = refresh_vm_secrets_with(url, token, &vm_id, sh).await;
+        }
     }
     Ok(())
 }
 
 async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String> {
     let Some((url, token)) = read_credentials(&hub.cfg.home)? else {
-        let mut g = sh.st.lock().unwrap();
-        g.signed_in = false;
-        g.email.clear();
-        g.tenant_name.clear();
-        g.role.clear();
-        g.vms.clear();
+        crate::enterprise::policy::clear(&hub.cfg.home);
+        {
+            let mut g = sh.st.lock().unwrap();
+            g.signed_in = false;
+            g.email.clear();
+            g.tenant_name.clear();
+            g.role.clear();
+            g.seat_tier.clear();
+            g.policy = Value::Null;
+            g.vms.clear();
+        }
+        crate::enterprise::policy::publish_to_hub(hub).await;
         return Ok(());
     };
-    if let Err(e) = refresh_account_with(&url, &token, sh).await {
+    let res = refresh_account_with(&hub.cfg.home, &url, &token, sh).await;
+    crate::enterprise::policy::publish_to_hub(hub).await;
+    if let Err(e) = res {
         sh.st.lock().unwrap().err = e.clone();
         return Err(e);
     }
@@ -972,9 +1159,17 @@ async fn finish_pkce_callback(
                 g.note = "Signed in to Backplane Enterprise.".into();
                 g.err.clear();
             }
-            let _ = refresh_account_with(&url, &tok, &sh).await;
+            let _ = refresh_account_with(&hub.cfg.home, &url, &tok, &sh).await;
+            crate::enterprise::policy::publish_to_hub(&hub).await;
             let _ = settings_backup::sync(&hub).await;
-            super::enterprise_autolink::ensure_started(&hub, &sh).await;
+            if crate::enterprise::policy::check_capability(
+                &hub.cfg.home,
+                crate::enterprise::policy::Capability::MachinesPair,
+            )
+            .is_ok()
+            {
+                super::enterprise_autolink::ensure_started(&hub, &sh).await;
+            }
             if let Some(ent) = crate::enterprise::get() {
                 ent.notify_external_change().await;
             }
@@ -1438,14 +1633,22 @@ pub async fn act(
                 sh.st.lock().unwrap().err = msg.clone();
                 return Err(msg);
             }
-            refresh_account_with(&url, tok, sh).await.map_err(|e| {
+            refresh_account_with(&hub.cfg.home, &url, tok, sh).await.map_err(|e| {
                 sh.st.lock().unwrap().err = e.clone();
                 e
             })?;
             write_credentials(&hub.cfg.home, &url, tok)?;
+            crate::enterprise::policy::publish_to_hub(hub).await;
             sh.st.lock().unwrap().note = "Connected to Backplane Enterprise.".into();
             let _ = settings_backup::sync(hub).await;
-            super::enterprise_autolink::ensure_started(hub, sh).await;
+            if crate::enterprise::policy::check_capability(
+                &hub.cfg.home,
+                crate::enterprise::policy::Capability::MachinesPair,
+            )
+            .is_ok()
+            {
+                super::enterprise_autolink::ensure_started(hub, sh).await;
+            }
             if let Some(ent) = crate::enterprise::get() {
                 ent.notify_external_change().await;
             }
@@ -1468,6 +1671,8 @@ pub async fn act(
                 }
             }
             clear_credentials(&hub.cfg.home)?;
+            crate::enterprise::policy::clear(&hub.cfg.home);
+            crate::enterprise::policy::publish_to_hub(hub).await;
             {
                 let mut g = sh.st.lock().unwrap();
                 let cancel_tx = g.login.take().and_then(|mut l| l.cancel_tx.take());
@@ -1478,6 +1683,8 @@ pub async fn act(
                 g.email.clear();
                 g.tenant_name.clear();
                 g.role.clear();
+                g.seat_tier.clear();
+                g.policy = Value::Null;
                 g.vms.clear();
                 g.vault_secrets.clear();
                 g.vm_grants.clear();
@@ -1498,6 +1705,14 @@ pub async fn act(
             let vm_id = parse_uuid(value, "VM id")?;
             let (url, token) = read_credentials(&hub.cfg.home)?
                 .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
+            ensure_policy_synced(hub, &url, &token, sh).await;
+            if let Err(denial) = crate::enterprise::policy::check_capability(
+                &hub.cfg.home,
+                crate::enterprise::policy::Capability::ComputeVmUse,
+            ) {
+                sh.st.lock().unwrap().err = denial.message.clone();
+                return Err(denial.message);
+            }
             let _ = api_call(
                 "POST",
                 &format!("{url}/v1/vms/{vm_id}/wake"),
@@ -1505,7 +1720,15 @@ pub async fn act(
                 None,
             )
             .await;
-            let _ = refresh_account_with(&url, &token, sh).await;
+            let _ = refresh_account_with(&hub.cfg.home, &url, &token, sh).await;
+            crate::enterprise::policy::publish_to_hub(hub).await;
+            if let Err(denial) = crate::enterprise::policy::check_capability(
+                &hub.cfg.home,
+                crate::enterprise::policy::Capability::ComputeVmUse,
+            ) {
+                sh.st.lock().unwrap().err = denial.message.clone();
+                return Err(denial.message);
+            }
             stop_bridge_for(sh, &vm_id).await;
 
             let peer_listen = allocate_peer_listen_for_vm(hub, &vm_id).await?;
@@ -1633,6 +1856,14 @@ pub async fn act(
             let vm_id = parse_uuid(value, "VM id")?;
             let (url, token) = read_credentials(&hub.cfg.home)?
                 .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
+            ensure_policy_synced(hub, &url, &token, sh).await;
+            let pol = crate::enterprise::policy::state_for(&hub.cfg.home);
+            if pol.check_capability(crate::enterprise::policy::Capability::ComputeVmManage).is_err() {
+                if let Err(denial) = pol.check_capability(crate::enterprise::policy::Capability::ComputeVmUse) {
+                    sh.st.lock().unwrap().err = denial.message.clone();
+                    return Err(denial.message);
+                }
+            }
             let attached = sh.st.lock().unwrap().bridges.contains_key(&vm_id);
             if attached {
                 stop_bridge_for(sh, &vm_id).await;
@@ -1644,12 +1875,20 @@ pub async fn act(
                 None,
             )
             .await?;
+            if st == 401 {
+                let msg = api_error_msg(st, &body);
+                crate::enterprise::policy::set_revoked(&hub.cfg.home, msg.clone());
+                stop_bridges_on_policy_drop(hub, sh).await;
+                crate::enterprise::policy::publish_to_hub(hub).await;
+                return Err(msg);
+            }
             if !(200..300).contains(&st) {
                 let msg = api_error_msg(st, &body);
                 sh.st.lock().unwrap().err = msg.clone();
                 return Err(msg);
             }
-            let _ = refresh_account_with(&url, &token, sh).await;
+            let _ = refresh_account_with(&hub.cfg.home, &url, &token, sh).await;
+            crate::enterprise::policy::publish_to_hub(hub).await;
             Ok(json!({}))
         }
         "enterprise-vm-secrets" => {
@@ -1659,6 +1898,17 @@ pub async fn act(
             let vm_id = parse_uuid(value, "VM id")?;
             let (url, token) = read_credentials(&hub.cfg.home)?
                 .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
+            ensure_policy_synced(hub, &url, &token, sh).await;
+            let pol = crate::enterprise::policy::state_for(&hub.cfg.home);
+            for cap in [
+                crate::enterprise::policy::Capability::ComputeVmUse,
+                crate::enterprise::policy::Capability::SecretsRead,
+            ] {
+                if let Err(denial) = pol.check_capability(cap) {
+                    sh.st.lock().unwrap().err = denial.message.clone();
+                    return Err(denial.message);
+                }
+            }
             refresh_vm_secrets_with(&url, &token, &vm_id, sh).await.map_err(|e| {
                 sh.st.lock().unwrap().err = e.clone();
                 e
@@ -1676,6 +1926,23 @@ pub async fn act(
             let secret_id = parse_uuid(raw_secret, "secret id")?;
             let (url, token) = read_credentials(&hub.cfg.home)?
                 .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
+            ensure_policy_synced(hub, &url, &token, sh).await;
+            let pol = crate::enterprise::policy::state_for(&hub.cfg.home);
+            if let Err(denial) = pol.check_capability(crate::enterprise::policy::Capability::ComputeVmUse) {
+                sh.st.lock().unwrap().err = denial.message.clone();
+                return Err(denial.message);
+            }
+            let secret_cap = if action == "enterprise-vm-secret-grant" {
+                crate::enterprise::policy::Capability::SecretsInject
+            } else {
+                crate::enterprise::policy::Capability::SecretsRead
+            };
+            if pol.check_capability(crate::enterprise::policy::Capability::SecretsManage).is_err() {
+                if let Err(denial) = pol.check_capability(secret_cap) {
+                    sh.st.lock().unwrap().err = denial.message.clone();
+                    return Err(denial.message);
+                }
+            }
             let method = if action == "enterprise-vm-secret-grant" {
                 "PUT"
             } else {
@@ -1688,6 +1955,13 @@ pub async fn act(
                 None,
             )
             .await?;
+            if st == 401 {
+                let msg = api_error_msg(st, &body);
+                crate::enterprise::policy::set_revoked(&hub.cfg.home, msg.clone());
+                stop_bridges_on_policy_drop(hub, sh).await;
+                crate::enterprise::policy::publish_to_hub(hub).await;
+                return Err(msg);
+            }
             if !(200..300).contains(&st) {
                 let msg = api_error_msg(st, &body);
                 sh.st.lock().unwrap().err = msg.clone();
@@ -1697,6 +1971,16 @@ pub async fn act(
             Ok(json!({}))
         }
         "enterprise-autolink-reconnect" if super::enterprise_autolink::enabled_for(sh) => {
+            if let Ok(Some((url, token))) = read_credentials(&hub.cfg.home) {
+                ensure_policy_synced(hub, &url, &token, sh).await;
+            }
+            if let Err(denial) = crate::enterprise::policy::check_capability(
+                &hub.cfg.home,
+                crate::enterprise::policy::Capability::MachinesPair,
+            ) {
+                sh.st.lock().unwrap().err = denial.message.clone();
+                return Err(denial.message);
+            }
             super::enterprise_autolink::reconnect(hub, sh).await?;
             Ok(json!({}))
         }
@@ -1811,10 +2095,16 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         return r;
     }
 
+    let seat_label = match v["seatTier"].as_str().unwrap_or("") {
+        "bot_only" => "Persistent Bot-Only",
+        "enterprise_full" | "full" => "Enterprise Full",
+        _ => "",
+    };
     let who = [
         v["tenantName"].as_str().unwrap_or("").trim(),
         v["email"].as_str().unwrap_or("").trim(),
         v["role"].as_str().unwrap_or("").trim(),
+        seat_label,
     ]
     .into_iter()
     .filter(|s| !s.is_empty())
@@ -1837,6 +2127,38 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             btn("Sign out", "enterprise-logout", "", false),
         ],
     ));
+
+    let pol = &v["policy"];
+    let pol_status = pol["status"].as_str().unwrap_or("");
+    if matches!(pol_status, "revoked" | "invalid") {
+        let msg = pol["error"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(if pol_status == "revoked" {
+                "Sign-in expired or revoked. Governed actions are blocked until you sign in again."
+            } else {
+                "Organization policy could not be verified. Governed actions are blocked."
+            });
+        let mut warn_row = row("Organization policy", msg, vec![btn("Refresh", "enterprise-refresh", "", true)]);
+        warn_row["tone"] = json!("bad");
+        r.push(warn_row);
+    } else if pol["seatTier"].as_str() == Some("bot_only") {
+        let mut tier_row = row(
+            "Seat tier: Persistent Bot-Only",
+            "Scoped to operating persistent bots and read-only library/board context. Interactive shell, file write, git, and admin tools require Enterprise Full.",
+            vec![],
+        );
+        tier_row["tone"] = json!("warn");
+        r.push(tier_row);
+    } else if pol["privilegeDropped"] == true {
+        let note = pol["privilegeDropNote"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Your organization permissions were updated and some capabilities are now restricted.");
+        let mut drop_row = row("Organization policy updated", note, vec![]);
+        drop_row["tone"] = json!("warn");
+        r.push(drop_row);
+    }
 
     if let Some(err) = v["err"].as_str().filter(|s| !s.is_empty()) {
         let mut warn_row = row("Backplane Enterprise error", err, vec![]);
@@ -2702,5 +3024,75 @@ mod tests {
         stop_all_bridges(&sh).await;
         assert!(rx_b.try_recv().is_ok(), "vm-b stopped on stop_all_bridges");
         assert!(sh.st.lock().unwrap().bridges.is_empty());
+    }
+
+    #[tokio::test]
+    async fn enterprise_hub_enforces_vm_and_secrets_capabilities_and_surfaces_seat_tier_rows() {
+        use crate::enterprise::policy;
+
+        let th = test_hub("ent-hub-policy").await;
+        let sh = Arc::new(Shared::default());
+        let vm_id = rand_uuid();
+        let sec_id = rand_uuid();
+        let tok = "bpe_u_policy_hub_test";
+        write_credentials(&th.cfg.home, "http://127.0.0.1:9999", tok).unwrap();
+
+        // Install a policy where compute.vm.use and secrets.read are hard-denied.
+        let resp = policy::parse_policy_response(
+            &json!({
+                "seatTier": "bot_only",
+                "governancePolicy": {
+                    "hardDeniedCapabilities": ["compute.vm.use", "secrets.read"]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let resolved = policy::resolve_policy(
+            Some(&policy::MePolicyHints { role: "engineer".into(), ..Default::default() }),
+            Some(&resp),
+            1000,
+        );
+        policy::set_active(&th.cfg.home, resolved);
+
+        let err_vm = act(&th, &sh, "enterprise-vm-connect", &vm_id, &json!({})).await.unwrap_err();
+        assert!(err_vm.contains("blocked"), "{err_vm}");
+        let err_sec = act(&th, &sh, "enterprise-vm-secrets", &vm_id, &json!({})).await.unwrap_err();
+        assert!(err_sec.contains("blocked"), "{err_sec}");
+        let err_grant = act(&th, &sh, "enterprise-vm-secret-grant", &format!("{vm_id}:{sec_id}"), &json!({}))
+            .await
+            .unwrap_err();
+        assert!(err_grant.contains("blocked"), "{err_grant}");
+
+        // Rows surface seat tier and revoked warning cleanly with zero forbidden copy.
+        let bot_info = json!({
+            "enterprise": serde_json::to_string(&json!({
+                "signedIn": true,
+                "url": DEFAULT_URL,
+                "email": "dev@acme.test",
+                "tenantName": "Acme",
+                "role": "engineer",
+                "seatTier": "bot_only",
+                "policy": { "enforced": true, "status": "active", "seatTier": "bot_only" },
+                "vms": []
+            })).unwrap()
+        });
+        let r = rows(&bot_info, &|_| String::new());
+        let dump = serde_json::to_string(&r).unwrap().to_ascii_lowercase();
+        assert!(dump.contains("persistent bot-only"), "{dump}");
+        assert!(!dump.contains("boat") && !dump.contains("cloud hub") && !dump.contains("relay") && !dump.contains("bridge"));
+
+        let rev_info = json!({
+            "enterprise": serde_json::to_string(&json!({
+                "signedIn": true,
+                "url": DEFAULT_URL,
+                "email": "dev@acme.test",
+                "policy": { "enforced": true, "status": "revoked", "error": "token revoked" },
+                "vms": []
+            })).unwrap()
+        });
+        let r_rev = rows(&rev_info, &|_| String::new());
+        assert!(r_rev.iter().any(|row| row["label"] == "Organization policy" && row["tone"] == "bad"));
+        policy::clear(&th.cfg.home);
     }
 }

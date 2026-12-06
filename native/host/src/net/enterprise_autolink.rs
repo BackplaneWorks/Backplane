@@ -973,6 +973,16 @@ mod tests {
             let tok = "bpe_u_super_secret_autolink_tok_123";
             let machine_id = "11111111-2222-3333-4444-555555555555";
             enterprise_hub::write_credentials(&th.cfg.home, "http://127.0.0.1:18080", tok).unwrap();
+            let pol = crate::enterprise::policy::resolve_policy(
+                Some(&crate::enterprise::policy::MePolicyHints {
+                    role: "engineer".into(),
+                    seat_tier: Some(crate::enterprise::policy::SeatTier::EnterpriseFull),
+                    ..Default::default()
+                }),
+                None,
+                1,
+            );
+            crate::enterprise::policy::set_active(&th.cfg.home, pol);
 
             let link_argv_log = th.cfg.home.join("link-argv.txt");
             let unlink_log = th.cfg.home.join("unlink-log.txt");
@@ -1088,6 +1098,16 @@ esac
             assert!(ulog.contains("unlink:yes:dev_id_1234567890abcdef"), "unlink must run before enterprise.json is removed: {ulog}");
 
             enterprise_hub::write_credentials(&th.cfg.home, "http://127.0.0.1:18080", tok).unwrap();
+            let pol = crate::enterprise::policy::resolve_policy(
+                Some(&crate::enterprise::policy::MePolicyHints {
+                    role: "engineer".into(),
+                    seat_tier: Some(crate::enterprise::policy::SeatTier::EnterpriseFull),
+                    ..Default::default()
+                }),
+                None,
+                1,
+            );
+            crate::enterprise::policy::set_active(&th.cfg.home, pol);
             let sh2 = Arc::new(Shared::default());
             sh2.with_autolink(|al| {
                 al.test_enabled = Some(true);
@@ -1246,6 +1266,16 @@ esac
             // reconnect passes --relink and recovers to "connected".
             let th = test_hub("sticky-owner").await;
             enterprise_hub::write_credentials(&th.cfg.home, "http://127.0.0.1:18080", "bpe_u_owner_tok").unwrap();
+            let pol1 = crate::enterprise::policy::resolve_policy(
+                Some(&crate::enterprise::policy::MePolicyHints {
+                    role: "engineer".into(),
+                    seat_tier: Some(crate::enterprise::policy::SeatTier::EnterpriseFull),
+                    ..Default::default()
+                }),
+                None,
+                1,
+            );
+            crate::enterprise::policy::set_active(&th.cfg.home, pol1);
             let calls = th.cfg.home.join("calls.txt");
             let shim_owner = write_shim(
                 &th.cfg.home,
@@ -1309,6 +1339,16 @@ esac
             // reconnect with --relink stays "unlinked_by_admin".
             let th2 = test_hub("sticky-admin").await;
             enterprise_hub::write_credentials(&th2.cfg.home, "http://127.0.0.1:18080", "bpe_u_member_tok").unwrap();
+            let pol2 = crate::enterprise::policy::resolve_policy(
+                Some(&crate::enterprise::policy::MePolicyHints {
+                    role: "engineer".into(),
+                    seat_tier: Some(crate::enterprise::policy::SeatTier::EnterpriseFull),
+                    ..Default::default()
+                }),
+                None,
+                1,
+            );
+            crate::enterprise::policy::set_active(&th2.cfg.home, pol2);
             let calls2 = th2.cfg.home.join("calls2.txt");
             let shim_admin = write_shim(
                 &th2.cfg.home,

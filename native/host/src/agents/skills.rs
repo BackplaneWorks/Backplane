@@ -354,12 +354,41 @@ fn fingerprint(env: &Env, cwd: &str) -> u64 {
 static CACHE: OnceLock<Mutex<HashMap<String, (u64, Arc<Vec<Found>>)>>> = OnceLock::new();
 static POPUP_CACHE: OnceLock<Mutex<HashMap<String, (std::time::Instant, Arc<Vec<Found>>)>>> = OnceLock::new();
 const POPUP_TTL: std::time::Duration = std::time::Duration::from_secs(2);
-/// The skills for `cwd`, rescanned only when a folder changed.
+/// The skills for `cwd`, rescanned only when a folder changed, filtered by active Enterprise policy.
 pub fn index(env: &Env, cwd: &str) -> Arc<Vec<Found>> {
     let fp = fingerprint(env, cwd); let key = format!("{}|{}|{cwd}", env.home, env.hub_home.display());
     let m = CACHE.get_or_init(Default::default);
-    if let Some((f, v)) = m.lock().unwrap().get(&key) { if *f == fp { return v.clone() } }
-    let v = Arc::new(scan_all(env, cwd)); let mut g = m.lock().unwrap(); if g.len() > 64 { g.clear() } g.insert(key, (fp, v.clone())); v
+    let base = if let Some((f, v)) = m.lock().unwrap().get(&key) {
+        if *f == fp { Some(v.clone()) } else { None }
+    } else {
+        None
+    };
+    let v = match base {
+        Some(v) => v,
+        None => {
+            let v = Arc::new(scan_all(env, cwd));
+            let mut g = m.lock().unwrap();
+            if g.len() > 64 { g.clear() }
+            g.insert(key, (fp, v.clone()));
+            v
+        }
+    };
+    let ent = crate::enterprise::policy::state_for(&env.hub_home);
+    if !ent.is_enforced() {
+        return v;
+    }
+    if ent.check_capability(crate::enterprise::policy::Capability::ToolsSkillsRun).is_err() {
+        return Arc::new(Vec::new());
+    }
+    let filtered: Vec<Found> = v
+        .iter()
+        .filter(|f| {
+            let is_bundled = f.kind == Kind::Hub && !f.custom && !f.kistack;
+            ent.check_skill_run(&f.bare, is_bundled).is_ok()
+        })
+        .cloned()
+        .collect();
+    Arc::new(filtered)
 }
 /// Clear the short-lived popup/render skill cache so newly added/edited skills appear immediately.
 pub fn invalidate_popup_cache() {

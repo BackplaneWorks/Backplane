@@ -76,7 +76,12 @@ impl Mcpx {
         }
         Ok(())
     }
-    pub async fn pcbparts(&self) -> bool { self.hub.setting(PCBPARTS_KEY).await.as_deref() != Some("off") }
+    pub async fn pcbparts(&self) -> bool {
+        if crate::enterprise::policy::check_capability(&self.home, crate::enterprise::policy::Capability::PartsRead).is_err() {
+            return false;
+        }
+        self.hub.setting(PCBPARTS_KEY).await.as_deref() != Some("off")
+    }
 
     /// A server ready to start, the vault's values put in; Err lists the secrets the vault does not hold.
     pub fn resolve(&self, s: &Server) -> Result<Resolved, String> {
@@ -95,15 +100,36 @@ impl Mcpx {
         let w = ag.world().await; let t = w.threads.get(thread);
         (t.map(|t| t.provider.clone()).unwrap_or_default(), t.map(|t| t.project.clone()).unwrap_or_default(), w.bot(thread).to_string())
     }
-    /// The servers an agent of this thread gets now (launch).
-    pub fn for_thread(&self, provider: &str, project: &str, bot: &str) -> Vec<Server> { self.list.lock().unwrap().for_thread(provider, project, bot).into_iter().cloned().collect() }
+    /// The servers an agent of this thread gets now (launch), filtered by Enterprise MCP policy.
+    pub fn for_thread(&self, provider: &str, project: &str, bot: &str) -> Vec<Server> {
+        let ent = crate::enterprise::policy::state_for(&self.home);
+        if ent.is_enforced() && ent.check_capability(crate::enterprise::policy::Capability::ToolsMcpUse).is_err() {
+            return Vec::new();
+        }
+        self.list
+            .lock()
+            .unwrap()
+            .for_thread(provider, project, bot)
+            .into_iter()
+            .filter(|s| !ent.is_enforced() || ent.check_mcp_server(&s.id, &s.transport, &s.url).is_ok())
+            .cloned()
+            .collect()
+    }
     async fn launch_servers(&self, thread: &str, provider: &str, cwd: &str) -> Vec<Server> {
+        let ent = crate::enterprise::policy::state_for(&self.home);
+        if ent.is_enforced() && ent.check_capability(crate::enterprise::policy::Capability::ToolsMcpUse).is_err() {
+            return Vec::new();
+        }
         let (_, project, bot) = self.thread_ctx(thread).await;
         let mut servers = self.for_thread(provider, &project, &bot);
         let own: std::collections::HashSet<_> = servers.iter().map(|s| s.id.clone()).collect();
         let (home, cwd) = (self.hub.cfg.home.clone(), cwd.to_string());
         let project = tokio::task::spawn_blocking(move || super::project::selected(&home, &cwd)).await.unwrap_or_default();
-        servers.extend(project.into_iter().filter(|s| !own.contains(&s.id) && s.missing(&|n| vault::person_get(n).is_some()).is_empty()));
+        servers.extend(project.into_iter().filter(|s| {
+            !own.contains(&s.id)
+                && s.missing(&|n| vault::person_get(n).is_some()).is_empty()
+                && (!ent.is_enforced() || ent.check_mcp_server(&s.id, &s.transport, &s.url).is_ok())
+        }));
         servers
     }
 
@@ -208,6 +234,10 @@ impl Mcpx {
 
     /// Adds servers (secrets that came with them go to the vault first). Returns the ids.
     pub async fn add(&self, mut servers: Vec<Server>, plain: &[(String, String)], by: &str) -> Result<Vec<String>, String> {
+        for s in &servers {
+            crate::enterprise::policy::check_mcp_register(&self.home, &s.transport, &s.url)
+                .map_err(|d| d.message)?;
+        }
         self.store_secrets(plain, "MCP server", by)?;
         let now = now_s(); for s in servers.iter_mut() { if s.added_at == 0 { s.added_at = now } }
         let ids = self.change(|l| { let mut ids = vec![]; for mut s in servers { s.id = super::model::unique(&s.id, &l.ids()); ids.push(s.id.clone()); l.servers.push(s) } Ok(ids) }).await?;

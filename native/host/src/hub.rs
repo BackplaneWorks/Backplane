@@ -569,7 +569,7 @@ impl Hub {
     pub fn view_info_frame(&self) -> Option<Value> {
         let mut i = serde_json::Map::new();
         for (k, v) in self.extra_info.lock().unwrap().iter() {
-            if !v.is_empty() && (k == "hub.offer" || k == "hub.back" || k == crate::settings::provider_notice::INFO_KEY || k == "kicad.update" || k == "kicad.install" || k.starts_with("editor.kicad.") || k.starts_with("editor.solidcraft.") || k == "solidcraft.runtime" || k == "solidcraft.install" || k == "solidcraft.web" || k == "solidcraft.web.install" || k.starts_with("kicad.reload.") || k.starts_with("kicad.sel.") || k.starts_with("kicad.coedit.") || k.starts_with("kicad.progress.") || k.starts_with("kicad.checks.") || k.starts_with("browser.tabs.") || k.starts_with("drive.")) {
+            if !v.is_empty() && (k == "hub.offer" || k == "hub.back" || k == crate::settings::provider_notice::INFO_KEY || k == crate::enterprise::policy::INFO_KEY || k == "enterprise.status" || k == "kicad.update" || k == "kicad.install" || k.starts_with("editor.kicad.") || k.starts_with("editor.solidcraft.") || k == "solidcraft.runtime" || k == "solidcraft.install" || k == "solidcraft.web" || k == "solidcraft.web.install" || k.starts_with("kicad.reload.") || k.starts_with("kicad.sel.") || k.starts_with("kicad.coedit.") || k.starts_with("kicad.progress.") || k.starts_with("kicad.checks.") || k.starts_with("browser.tabs.") || k.starts_with("drive.")) {
                 i.insert(k.clone(), json!(v));
             }
         }
@@ -641,8 +641,18 @@ impl Hub {
         // `ping` and `load.ping` are not methods of hub: it answers them "unknown method" (recorded, parity/recA)
         // a copy of a log: git that writes and acting on the machine are told, not run (copy.rs)
         if crate::copy::rpc_refused(m) { return vec![json!({"t":"reply","id":id,"ok":false,"error":crate::copy::GIT_TOLD})] }
+        let p = msg.get("p").unwrap_or(&Value::Null);
+        // Backplane Enterprise per-user policy enforcement (fail-closed when enrolled).
+        if let Err(denial) = crate::enterprise::policy::check_rpc(&self.cfg.home, m, p) {
+            return vec![json!({"t":"reply","id":id,"ok":false,"error":denial.message,"errorCode":denial.code})];
+        }
         // a request naming a thing on a linked machine goes there (net lane: Far.rpc.go)
-        if routed { if let Some(r) = self.far_router.get().cloned() { let p = msg.get("p").unwrap_or(&Value::Null); if r.wants_for(c.client, m, p) { return r.call(&self.arc(), c.client, &id, m, p).await } } }
+        if routed { if let Some(r) = self.far_router.get().cloned() { if r.wants_for(c.client, m, p) {
+            if let Err(denial) = crate::enterprise::policy::check_capability(&self.cfg.home, crate::enterprise::policy::Capability::MachinesRemoteFar) {
+                return vec![json!({"t":"reply","id":id,"ok":false,"error":denial.message,"errorCode":denial.code})];
+            }
+            return r.call(&self.arc(), c.client, &id, m, p).await
+        } } }
         if m == "fab.look" {
             let reply = crate::settings::fab::reply(&self.arc(), &id, "fab.look", msg.get("p").unwrap_or(&Value::Null)).await; // settings/fab.rs: the project card
             // the hub's own read, applied to this view's held state by the policy on its next V (Fab.reply)

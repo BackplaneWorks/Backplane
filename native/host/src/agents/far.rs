@@ -83,6 +83,9 @@ impl Agents {
                 match self.machine_link(sv(a, "machine")) { Some(l) => (l, name), None => return Some(fail(&format!("no machine of yours called {} is linked here (machine_list shows them)", sv(a, "machine")))) }
             } else { return None };
         if far::is(thread) { return Some(fail("a thread on another machine cannot ask a third")) }
+        if let Err(denial) = crate::enterprise::policy::check_capability(&self.hub.cfg.home, crate::enterprise::policy::Capability::MachinesRemoteFar) {
+            return Some(fail(&denial.message));
+        }
         let args = localized(&link, a);
         if name == "thread_wait" { return Some(self.far_wait(&link, thread, &args).await) }
         // a message to a thread there: one id for every try, so a send whose answer was lost and goes again is taken once

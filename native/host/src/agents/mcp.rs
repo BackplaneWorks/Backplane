@@ -326,6 +326,14 @@ impl Mcp {
         { let tool = if name == "permission_prompt" { sv(&a, "tool_name") } else { name };
           let why = ag.rule_refusal(thread, tool).await;
           if !why.is_empty() { return Some(if name == "permission_prompt" { result(id, perm_text(&perm_deny(&why))) } else { result(id, shaped(false, &json!(why))) }) } }
+        // Backplane Enterprise per-user policy gate (fail-closed when enrolled).
+        if name == "permission_prompt" {
+            if let Err(denial) = crate::enterprise::policy::check_permission_prompt(&ag.hub.cfg.home, sv(&a, "tool_name"), a.get("input").unwrap_or(&Value::Null)) {
+                return Some(result(id, perm_text(&perm_deny(&denial.message))));
+            }
+        } else if let Err(denial) = crate::enterprise::policy::check_tool(&ag.hub.cfg.home, name, &a) {
+            return Some(result(id, shaped(false, &json!({"error": denial.message, "errorCode": denial.code}))));
+        }
         if name == "permission_prompt" {
             if let Some(m) = ag.mailroom() { if let Some(v) = m.permit(thread, sv(&a, "tool_name"), a.get("input").unwrap_or(&Value::Null)).await { return Some(result(id, perm_text(&v))) } } // Perm.run: a mail run's charter decides, no ask
             return self.permit(ag, thread, id, &a, sock).await

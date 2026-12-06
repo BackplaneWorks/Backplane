@@ -607,6 +607,8 @@ pub fn keys(st: &State, id: &str, now_s: u64, why: &str, models_text: Option<&st
     let mine = models.as_deref().map(|i| info_for_thread(st, id, i));
     let model = crate::settings::models::sanitize_model(&t.provider, &t.model, mine.as_ref());
     let p = with_speed(picker_with(&t.provider, &model, get(format!("effort.{id}")), get(format!("usage.{id}")), mine.as_ref()), mine.as_ref(), &t.provider, &model, get(format!("speed.{id}")));
+    let ent_pol = crate::enterprise::policy::from_state(st);
+    let p = crate::enterprise::policy::apply_to_picker(p, &ent_pol, &t.provider);
     m.insert("picker".into(), with_favorites(p, get(crate::settings::models::FAVORITES_KEY.into())));
     m.insert("pickerAgents".into(), agents);
     m.insert("claude".into(), json!(t.provider == "claude"));

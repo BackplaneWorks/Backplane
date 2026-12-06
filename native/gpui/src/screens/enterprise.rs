@@ -86,6 +86,160 @@ pub fn status_badge(v: &Value) -> (&'static str, &'static str) {
     }
 }
 
+/// Seat tier pill `(i18n_key, color_token)` when connected and seat tier is known.
+pub fn seat_tier_badge(v: &Value) -> Option<(&'static str, &'static str)> {
+    if !is_connected(v) { return None }
+    let tier = v["seat_tier"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| v["policy"]["seatTier"].as_str());
+    match tier {
+        Some("bot_only") => Some(("enterprise.seat.botonly", "warn")),
+        Some("enterprise_full" | "full") => Some(("enterprise.seat.full", "accent")),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyBanner {
+    pub headline: String,
+    pub detail: String,
+    pub tone: &'static str,
+    pub restrictions: Vec<String>,
+}
+
+fn clean_no_boat(s: &str) -> String {
+    if s.to_ascii_lowercase().contains("boat") {
+        String::new()
+    } else {
+        s.trim().to_string()
+    }
+}
+
+/// Pure client check against the hub's sanitized `enterprise` view: `Ok(())` when
+/// unenrolled or capability is allowed, `Err(reason)` when restricted, revoked, or invalid.
+pub fn check_capability(v: &Value, cap_id: &str) -> Result<(), String> {
+    if !is_connected(v) { return Ok(()) }
+    let pol = &v["policy"];
+    if !pol.is_object() || pol["enforced"] != true { return Ok(()) }
+    match pol["status"].as_str().unwrap_or("") {
+        "revoked" => return Err(t("enterprise.policy.revoked")),
+        "invalid" => return Err(t("enterprise.policy.invalid")),
+        "unverified" => return Err(t("enterprise.policy.unverified")),
+        "active" => {}
+        _ => return Err(t("enterprise.policy.invalid")),
+    }
+    if let Some(denied) = pol["deniedCapabilities"].as_array() {
+        if let Some(entry) = denied.iter().find(|d| d["id"].as_str() == Some(cap_id)) {
+            let expl = clean_no_boat(entry["explanation"].as_str().unwrap_or(""));
+            let label = clean_no_boat(entry["label"].as_str().unwrap_or(cap_id));
+            if !expl.is_empty() {
+                return Err(format!("{label}: {expl}")); // i18n-ok: combines server capability label and explanation
+            }
+            return Err(format!("{label}: {}", t("enterprise.policy.restricted"))); // i18n-ok: combines capability label with catalog text
+        }
+    }
+    if let Some(allowed) = pol["allowedCapabilities"].as_array() {
+        if !allowed.iter().any(|c| c.as_str() == Some(cap_id)) {
+            return Err(t("enterprise.policy.restricted"));
+        }
+    }
+    Ok(())
+}
+
+/// Pure summary banner for the active Enterprise governance policy in Settings → Accounts.
+/// Returns `None` when signed out or when no restrictions/notices need attention.
+pub fn policy_banner(v: &Value) -> Option<PolicyBanner> {
+    if !is_connected(v) { return None }
+    let pol = &v["policy"];
+    if !pol.is_object() || pol["enforced"] != true { return None }
+
+    match pol["status"].as_str().unwrap_or("") {
+        "revoked" => {
+            return Some(PolicyBanner {
+                headline: t("enterprise.policy.label"),
+                detail: t("enterprise.policy.revoked"),
+                tone: "bad",
+                restrictions: Vec::new(),
+            });
+        }
+        "invalid" => {
+            return Some(PolicyBanner {
+                headline: t("enterprise.policy.label"),
+                detail: t("enterprise.policy.invalid"),
+                tone: "bad",
+                restrictions: Vec::new(),
+            });
+        }
+        "unverified" => {
+            return Some(PolicyBanner {
+                headline: t("enterprise.policy.label"),
+                detail: t("enterprise.policy.unverified"),
+                tone: "warn",
+                restrictions: Vec::new(),
+            });
+        }
+        "active" => {}
+        _ => return None,
+    }
+
+    let mut restrictions: Vec<String> = Vec::new();
+    if let Some(cap) = pol["constraints"]["maxEffort"].as_str().filter(|s| !s.is_empty()) {
+        restrictions.push(format!("{}: {}", t("enterprise.policy.effortcap"), cap)); // i18n-ok: joins catalog label with effort tier
+    }
+    if pol["zdrRequired"] == true {
+        restrictions.push(t("enterprise.policy.zdr"));
+    }
+    let ext_denied = pol["deniedCapabilities"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|c| c["id"].as_str() == Some("ai.models.external_providers")));
+    if ext_denied {
+        restrictions.push(t("enterprise.policy.noexternal"));
+    }
+    if let Some(denied) = pol["deniedCapabilities"].as_array() {
+        let mut names: Vec<String> = denied
+            .iter()
+            .filter(|d| d["orgHardDenied"] == true || d["seatTierBlocked"] == true || d["source"].as_str() == Some("user_override_deny"))
+            .filter_map(|d| d["label"].as_str())
+            .map(clean_no_boat)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !names.is_empty() {
+            let total = names.len();
+            names.truncate(3);
+            let list = if total > 3 {
+                format!("{} (+{})", names.join(", "), total - 3) // i18n-ok: compact capability list count
+            } else {
+                names.join(", ")
+            };
+            restrictions.push(format!("{}: {list}", t("enterprise.policy.restricted"))); // i18n-ok: joins catalog label with capability names
+        }
+    }
+
+    let is_bot_only = pol["seatTier"].as_str() == Some("bot_only");
+    let dropped = pol["privilegeDropped"] == true;
+
+    if !is_bot_only && !dropped && restrictions.is_empty() {
+        return None;
+    }
+
+    let (detail, tone) = if is_bot_only {
+        (t("enterprise.policy.botonly.note"), "warn")
+    } else if dropped {
+        let note = clean_no_boat(pol["privilegeDropNote"].as_str().unwrap_or(""));
+        (if note.is_empty() { t("enterprise.policy.dropped") } else { note }, "warn")
+    } else {
+        (String::new(), "dim")
+    };
+
+    Some(PolicyBanner {
+        headline: t("enterprise.policy.label"),
+        detail,
+        tone,
+        restrictions,
+    })
+}
+
 pub fn remote_hub_line(v: &Value) -> Option<String> {
     let rh = &v["remote_hub"];
     if rh["configured"] != true { return None }
@@ -139,15 +293,16 @@ pub fn autolink_display(v: &Value) -> Option<AutolinkDisplay> {
         if reason.is_empty() { base } else { format!("{base} — {reason}") } // i18n-ok: joins catalog text with hub reason
     };
     let join_state = |key: &str| format!("{name} · {}", t(key)); // i18n-ok: joins machine name with catalog state
+    let pair_allowed = check_capability(v, "machines.pair").is_ok();
     let (line, tone, can_reconnect, is_unlinked, can_unlink) = match state.as_str() {
         "connected" => (join_state("enterprise.autolink.connected"), "ok", false, false, true),
         "linking" => (join_state("enterprise.autolink.linking"), "accent", false, false, false),
-        "reconnecting" => (with_reason(join_state("enterprise.autolink.reconnecting")), "warn", true, false, true),
-        "idle" | "" => (join_state("enterprise.autolink.starting"), "dim", true, false, false),
-        "unlinked" => (join_state("enterprise.autolink.unlinked"), "faint", true, true, false),
+        "reconnecting" => (with_reason(join_state("enterprise.autolink.reconnecting")), "warn", pair_allowed, false, true),
+        "idle" | "" => (join_state("enterprise.autolink.starting"), "dim", pair_allowed, false, false),
+        "unlinked" => (join_state("enterprise.autolink.unlinked"), "faint", pair_allowed, true, false),
         "unlinked_by_admin" => (with_reason(join_state("enterprise.autolink.unlinked")), "bad", false, true, false),
         "auth_expired" => (t("enterprise.autolink.auth.expired"), "bad", false, false, false),
-        "conflict" | "no_relay_url" | "error" | _ => (with_reason(t("enterprise.autolink.error")), "bad", true, false, false),
+        "conflict" | "no_relay_url" | "error" | _ => (with_reason(t("enterprise.autolink.error")), "bad", pair_allowed, false, false),
     };
     Some(AutolinkDisplay { line, tone, can_reconnect, is_unlinked, can_unlink })
 }
@@ -397,6 +552,11 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     if !signin_err.is_empty() && v["signin"]["status"] == "failed" && e.error.is_empty() {
         e.error = trs(&signin_err);
     }
+    let was_revoked = e.view["policy"]["status"].as_str() == Some("revoked");
+    let now_revoked = v["policy"]["status"].as_str() == Some("revoked");
+    if now_revoked && !was_revoked {
+        e.error = t("enterprise.policy.revoked");
+    }
     e.view = v;
     cx.notify();
 }
@@ -410,9 +570,7 @@ pub fn done(this: &mut Backplane, ok: bool, why: &str) {
 }
 
 pub fn changed(this: &mut Backplane) {
-    if super::settings::is_open(this) && this.screens.settings_ui.accounts {
-        refresh_status(this);
-    }
+    refresh_status(this);
 }
 
 // ---- view ------------------------------------------------------------------------------------------------------------------------------------------
@@ -435,7 +593,33 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
         .flex_col()
         .gap_2();
 
-    // Header row: title + status pill
+    // Header row: title + seat tier pill (when enrolled) + status pill
+    let mut pills = div().flex().items_center().gap_2();
+    if let Some((tier_key, tier_color)) = seat_tier_badge(v) {
+        pills = pills.child(
+            div()
+                .id("ent-seat-tier-badge")
+                .px_2()
+                .py(px(2.))
+                .bg(c("raise"))
+                .border_1()
+                .border_color(c(tier_color))
+                .text_size(crate::scale::tpx(11.))
+                .text_color(c(tier_color))
+                .child(t(tier_key)),
+        );
+    }
+    pills = pills.child(
+        div()
+            .px_2()
+            .py(px(2.))
+            .bg(c("raise"))
+            .border_1()
+            .border_color(c(badge_color))
+            .text_size(crate::scale::tpx(11.))
+            .text_color(c(badge_color))
+            .child(t(badge_key)),
+    );
     let head = div()
         .flex()
         .items_center()
@@ -448,17 +632,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                 .text_color(c("text"))
                 .child(t("enterprise.title")),
         )
-        .child(
-            div()
-                .px_2()
-                .py(px(2.))
-                .bg(c("raise"))
-                .border_1()
-                .border_color(c(badge_color))
-                .text_size(crate::scale::tpx(11.))
-                .text_color(c(badge_color))
-                .child(t(badge_key)),
-        );
+        .child(pills);
     card = card.child(head);
 
     if !st.error.is_empty() {
@@ -510,6 +684,38 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                 .text_color(c("dim"))
                 .child(format!("{}: {}", t("enterprise.sync.label"), backup_line(v))),
         );
+
+        // Governance / seat-tier / restrictions banner
+        if let Some(pb) = policy_banner(v) {
+            let border_tok = if pb.tone == "bad" || pb.tone == "warn" { pb.tone } else { "line" };
+            let detail_tok = if pb.tone == "bad" || pb.tone == "warn" { pb.tone } else { "dim" };
+            let mut box_div = div()
+                .id("ent-policy-banner")
+                .p_2()
+                .bg(c("raise"))
+                .border_l_2()
+                .border_color(c(border_tok))
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            if !pb.detail.is_empty() {
+                box_div = box_div.child(
+                    div()
+                        .text_size(crate::scale::tpx(12.))
+                        .text_color(c(detail_tok))
+                        .child(pb.detail),
+                );
+            }
+            for line in pb.restrictions {
+                box_div = box_div.child(
+                    div()
+                        .text_size(crate::scale::tpx(11.))
+                        .text_color(c("dim"))
+                        .child(line),
+                );
+            }
+            card = card.child(box_div);
+        }
 
         // This desktop's own link: its state, with Unlink and Link / Reconnect among the buttons below
         let autolink = autolink_display(v);
@@ -763,5 +969,74 @@ mod tests {
         assert!(!clean.line.to_ascii_lowercase().contains("boat"));
         let clean_conn = autolink_display(&mk("connected", "My Boat", "")).unwrap();
         assert!(!clean_conn.line.to_ascii_lowercase().contains("boat"));
+    }
+
+    #[test]
+    fn seat_tier_badge_policy_banner_and_capability_checks_are_fail_closed_with_zero_boat_branding() {
+        // Disconnected: no badge, no banner, capability check passes.
+        assert_eq!(seat_tier_badge(&json!({"connected": false})), None);
+        assert_eq!(policy_banner(&json!({"connected": false})), None);
+        assert!(check_capability(&json!({"connected": false}), "tools.shell.exec").is_ok());
+
+        // Bot-Only seat tier with effort cap, ZDR, and hard-denies.
+        let bot_view = json!({
+            "connected": true,
+            "seat_tier": "bot_only",
+            "policy": {
+                "enforced": true,
+                "status": "active",
+                "seatTier": "bot_only",
+                "zdrRequired": true,
+                "privilegeDropped": false,
+                "allowedCapabilities": ["ai.llm.use", "compute.bots.operate", "boards.read"],
+                "deniedCapabilities": [
+                    {"id": "tools.shell.exec", "label": "Shell & Command Execution", "source": "seat_tier", "orgHardDenied": false, "seatTierBlocked": true, "explanation": "Requires Enterprise Full seat tier."},
+                    {"id": "machines.pair", "label": "Machine Pairing", "source": "seat_tier", "orgHardDenied": false, "seatTierBlocked": true, "explanation": "Requires Enterprise Full seat tier."},
+                    {"id": "ai.models.external_providers", "label": "External Hosted LLM Providers", "source": "org_hard_deny", "orgHardDenied": true, "seatTierBlocked": false, "explanation": "Denied by organization hard-deny policy."}
+                ],
+                "constraints": { "maxEffort": "medium" }
+            },
+            "autolink": { "enabled": true, "state": "unlinked", "machineName": "workstation", "reason": "" }
+        });
+        assert_eq!(seat_tier_badge(&bot_view), Some(("enterprise.seat.botonly", "warn")));
+        let banner = policy_banner(&bot_view).unwrap();
+        assert_eq!(banner.tone, "warn");
+        assert!(!banner.detail.to_ascii_lowercase().contains("boat"));
+        assert!(banner.restrictions.iter().any(|r| r.contains("medium")));
+        assert!(check_capability(&bot_view, "ai.llm.use").is_ok());
+        assert!(check_capability(&bot_view, "tools.shell.exec").is_err());
+        // Autolink reconnect is blocked when machines.pair is denied.
+        let al = autolink_display(&bot_view).unwrap();
+        assert!(!al.can_reconnect);
+
+        // Revoked session fails closed.
+        let revoked_view = json!({
+            "connected": true,
+            "connection_status": "expired",
+            "policy": { "enforced": true, "status": "revoked", "error": "HTTP 401" }
+        });
+        let rev_banner = policy_banner(&revoked_view).unwrap();
+        assert_eq!(rev_banner.tone, "bad");
+        assert!(check_capability(&revoked_view, "ai.llm.use").is_err());
+
+        // Enterprise Full with privilege drop notice.
+        let drop_view = json!({
+            "connected": true,
+            "seat_tier": "enterprise_full",
+            "policy": {
+                "enforced": true,
+                "status": "active",
+                "seatTier": "enterprise_full",
+                "privilegeDropped": true,
+                "privilegeDropNote": "Your organization permissions were tightened.",
+                "allowedCapabilities": ["ai.llm.use"],
+                "deniedCapabilities": [],
+                "constraints": {}
+            }
+        });
+        assert_eq!(seat_tier_badge(&drop_view), Some(("enterprise.seat.full", "accent")));
+        let drop_banner = policy_banner(&drop_view).unwrap();
+        assert_eq!(drop_banner.tone, "warn");
+        assert!(drop_banner.detail.contains("tightened"));
     }
 }
