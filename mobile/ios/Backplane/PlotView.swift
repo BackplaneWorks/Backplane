@@ -497,7 +497,13 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         guard w > 0, h > 0 else { return }
         targets(w, h)
         let k = Float(view.contentScaleFactor)
-        var u = Uniforms(size: SIMD2(Float(w), Float(h)), off: off * k, scale: scale * k, fade: 1, color: .zero)
+        // Compute 2D camera centre in Double so (p - camCenter) * scale stays float32-exact at 200x zoom
+        let sPx = Double(scale) * Double(k)
+        let camCenter = sPx > 0
+            ? SIMD2<Float>(Float((Double(w) * 0.5 - Double(off.x) * Double(k)) / sPx),
+                           Float((Double(h) * 0.5 - Double(off.y) * Double(k)) / sPx))
+            : SIMD2<Float>(0, 0)
+        var u = Uniforms(size: SIMD2(Float(w), Float(h)), off: camCenter, scale: scale * k, fade: 1, color: .zero)
         let t = drawable.texture
         if three {
             u.mvp = orbit.mvp(Float(w) / Float(h))

@@ -16,7 +16,7 @@ using namespace metal;
 
 struct U {
     float2 size;   // drawable, pixels
-    float2 off;    // 2D: where micrometre 0,0 lands, pixels
+    float2 off;    // 2D: camera centre in micrometres; pixel = (p - off) * scale + size * 0.5
     float scale;   // 2D: pixels per micrometre
     float fade;    // coverage multiplier (a chunk fading in)
     float z;       // 3D: the face's height, micrometres
@@ -33,7 +33,8 @@ struct Cap { float ax, ay, bx, by, r; };
 struct CapOut {
     float4 pos [[position]];
     float2 a [[flat]];
-    float2 b [[flat]];
+    float2 dir [[flat]];
+    float len [[flat]];
     float r [[flat]];
 };
 
@@ -42,10 +43,10 @@ static float4 clip(float2 p, float2 size) {
     return float4(c.x, -c.y, 0, 1);
 }
 
-static float2 corner(uint vid, float2 A, float2 B, float R, thread float2 &dir) {
+static float2 corner(uint vid, float2 A, float2 B, float R, thread float2 &dir, thread float &len) {
     float2 d = B - A;
-    float l = length(d);
-    dir = l > 0.001 ? d / l : float2(1, 0);
+    len = length(d);
+    dir = len > 0.001 ? d / len : float2(1, 0);
     float2 n = float2(-dir.y, dir.x);
     float pad = R + 1.0;
     float2 uv = float2((vid & 1) ? 1.0 : -1.0, (vid & 2) ? 1.0 : -1.0);
@@ -55,16 +56,19 @@ static float2 corner(uint vid, float2 A, float2 B, float R, thread float2 &dir) 
 vertex CapOut cap_v(uint vid [[vertex_id]], uint iid [[instance_id]],
                     const device Cap *caps [[buffer(0)]], constant U &u [[buffer(1)]]) {
     Cap c = caps[iid];
-    float2 A = float2(c.ax, c.ay) * u.scale + u.off;
-    float2 B = float2(c.bx, c.by) * u.scale + u.off;
+    float2 halfSize = u.size * 0.5;
+    float2 A = (float2(c.ax, c.ay) - u.off) * u.scale + halfSize;
+    float2 B = (float2(c.bx, c.by) - u.off) * u.scale + halfSize;
     // never thinner than a pixel (a zero-width KiCad line is a hairline)
     float R = max(c.r * u.scale, 0.5);
     float2 dir;
-    float2 p = corner(vid, A, B, R, dir);
+    float len;
+    float2 p = corner(vid, A, B, R, dir, len);
     CapOut o;
     o.pos = clip(p, u.size);
     o.a = A;
-    o.b = B;
+    o.dir = dir;
+    o.len = len;
     o.r = R;
     return o;
 }
@@ -81,27 +85,30 @@ vertex CapOut cap3_v(uint vid [[vertex_id]], uint iid [[instance_id]],
     float2 B = float2(cb.x / cb.w * 0.5 + 0.5, 0.5 - cb.y / cb.w * 0.5) * u.size;
     float R = max(c.r * u.focal / max(min(ca.w, cb.w), 1e-3), 0.5);
     float2 dir;
-    float2 p = corner(vid, A, B, R, dir);
+    float len;
+    float2 p = corner(vid, A, B, R, dir, len);
     float4 e = (vid & 1) ? cb : ca;
     float2 n = p / u.size * 2.0 - 1.0;
     CapOut o;
     o.pos = float4(n.x * e.w, -n.y * e.w, e.z, e.w);
     o.a = A;
-    o.b = B;
+    o.dir = dir;
+    o.len = len;
     o.r = R;
     return o;
 }
 
-// the edge is measured at the pixel itself (its position is in pixels)
+// the edge is measured at the pixel itself (its position is in pixels);
+// unit direction + length avoids float32 dot(ba, ba) overflow at 200x deep zoom.
 fragment float4 cap_f(CapOut i [[stage_in]], constant U &u [[buffer(1)]]) {
-    float2 pa = i.pos.xy - i.a, ba = i.b - i.a;
-    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-    float d = length(pa - ba * h);
+    float2 pa = i.pos.xy - i.a;
+    float proj = clamp(dot(pa, i.dir), 0.0, i.len);
+    float d = length(pa - i.dir * proj);
     return float4(clamp(i.r + 0.5 - d, 0.0, 1.0) * u.fade);
 }
 
 vertex float4 fill_v(uint vid [[vertex_id]], const device packed_float2 *pts [[buffer(0)]], constant U &u [[buffer(1)]]) {
-    return clip(float2(pts[vid]) * u.scale + u.off, u.size);
+    return clip((float2(pts[vid]) - u.off) * u.scale + u.size * 0.5, u.size);
 }
 
 vertex float4 fill3_v(uint vid [[vertex_id]], const device packed_float2 *pts [[buffer(0)]], constant U &u [[buffer(1)]]) {
