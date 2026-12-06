@@ -329,6 +329,10 @@ impl Mcp {
                     if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
                 if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
+                // Mission Mode is opt-in (off by default on normal threads so single-agent workflows stay clean):
+                // normal threads see zero mission_* tools; opted-in / orchestrator / worker / validator threads see only their role's tools.
+                let mrole = ag.mission_tool_role(thread).await;
+                tools.retain(|t| { let n = sv(t, "name"); !super::mission::TOOLS.contains(&n) || crate::missions::tool_allowed(mrole, n) });
                 Some(result(&id, json!({"tools":tools}))) }
             "tools/call" => self.call(&ag, thread, gen, &id, &p, sock).await,
             "ping" => Some(result(&id, json!({}))),

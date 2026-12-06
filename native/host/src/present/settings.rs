@@ -50,7 +50,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Spend", "Missions", "Mission spend", "Budget", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
     ("enterprise", &["Cloud", "SSO", "Hubs", "Remote hub", "Sync", "Autolink", "Sign in"]),
     ("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts", "Sound"]),
-    ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots", "Executive Focus", "Chief of Staff", "Morning Brief", "End-of-Day Sweep", "Focus"]),
+    ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots", "Executive Focus", "Chief of Staff", "Morning Brief", "End-of-Day Sweep", "Focus", "Mission mode", "Missions"]),
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
@@ -408,6 +408,7 @@ fn agents(st: &State, info: &Value) -> Vec<Value> {
     ].into_iter().chain(updates).chain([
         row("Bots: infinite context (beta)", "Summarize older turns in background for long bot histories.", chips(&["on", "off"], onoff(set(st, "recall.bots", "off") == "on"), "recall.bots")),
         row("Show thinking", "Display collapsed reasoning traces for supported models.", chips(&["on", "off"], set(st, "agent.thinking", "off"), "agent.thinking")),
+        row("Mission mode", "Multi-agent mission orchestration (contracts, milestones, worker threads, validators). Off: normal single-agent threads by default — type /mission in any thread to opt in.", chips(&["on", "off"], onoff(set(st, "missions.enabled", "off") == "on"), "missions.enabled")),
     ]).collect()
 }
 /// Settings > Agents: a row for each installed agent CLI older than Backplane supports (settings/agent_versions.rs), with its Update button (the CLI's own updater,
@@ -2556,6 +2557,16 @@ mod tests {
         let r = page_rows(&st(&[("agent.provider", "codex"), ("agent.model", "opus")]), "agents", json!({}));
         assert!(r[3]["note"].as_str().unwrap().starts_with("default:"), "mismatched agent.model sanitized on display: {}", r[3]);
         assert!(!r[3]["buttons"].as_array().unwrap().iter().any(|b| b["label"] == "opus"), "no bogus opus chip under codex");
+    }
+    #[test] fn mission_mode_setting_defaults_off_in_agents() {
+        let r = page_rows(&st(&[]), "agents", json!({}));
+        let row = r.iter().find(|x| x["label"] == "Mission mode").expect("Mission mode row exists");
+        let on: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect();
+        assert_eq!(on, ["missions.enabled=off"], "defaults off so normal single-agent threads stay clean");
+        let r2 = page_rows(&st(&[("missions.enabled", "on")]), "agents", json!({}));
+        let row2 = r2.iter().find(|x| x["label"] == "Mission mode").expect("Mission mode row exists");
+        let on2: Vec<&str> = row2["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect();
+        assert_eq!(on2, ["missions.enabled=on"]);
     }
 
     #[test] fn the_boat_hub_rows_show_its_cost_and_warn_before_the_plan_runs_out() {

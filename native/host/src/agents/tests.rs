@@ -576,8 +576,8 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     assert_eq!(rpc_mcp(&ag, T1, "", "nope", json!({})).await, (200, json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found: nope"}}))); // a request is always answered (#1287); a notification is not
     assert_eq!(rpc_mcp(&ag, T1, "", "notifications/initialized", json!({})).await.0, 202);
     let (_, l) = rpc_mcp(&ag, T1, "", "tools/list", json!({})).await; let all: Value = serde_json::from_str(mcp::TOOLS_JSON).unwrap();
-    // (this thread's project is a pure KiCad one: Altium's tools are not listed for it)
-    let want: Vec<&Value> = all["result"]["tools"].as_array().unwrap().iter().filter(|t| mcp::IMPLEMENTED.contains(&t["name"].as_str().unwrap()) && !t["name"].as_str().unwrap().starts_with("altium_")).collect();
+    // (this thread's project is a pure KiCad one: Altium's tools are not listed for it; Mission Mode is opt-in so mission_* tools are hidden on normal threads)
+    let want: Vec<&Value> = all["result"]["tools"].as_array().unwrap().iter().filter(|t| { let n = t["name"].as_str().unwrap(); mcp::IMPLEMENTED.contains(&n) && !n.starts_with("altium_") && !super::mission::TOOLS.contains(&n) }).collect();
     let listed: Vec<&Value> = l["result"]["tools"].as_array().unwrap().iter().collect();
     assert_eq!(listed.iter().copied().filter(|t| mcp::IMPLEMENTED.contains(&t["name"].as_str().unwrap())).collect::<Vec<_>>(), want, "the definitions are the JS hub's");
     for n in ["wake_on", "wake_list", "wake_cancel"] { let d = listed.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("{n} is listed")); assert_eq!(*d, all["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == n).unwrap(), "{n}: the JS hub's definition") } // tool sets add to the list

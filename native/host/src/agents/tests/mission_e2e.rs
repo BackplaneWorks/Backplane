@@ -18,7 +18,10 @@ fn mission_standin(d: &Path) {
 }
 async fn mission_up(name: &str, log: impl FnOnce(&Path) -> String) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::TempDir) {
     let mut sd = dir(&format!("{name}-bin")); mission_standin(&sd);
-    let (hub, ag, h, w) = start(name, log, |_| Cli::standin(&sd)).await; sd.keep(h); sd.keep(w); (hub, ag, sd)
+    let (hub, ag, h, w) = start(name, log, |_| Cli::standin(&sd)).await; sd.keep(h); sd.keep(w);
+    // opt T1 into Mission Mode (the per-thread /mission flag; normal threads default to off)
+    hub.commit(&json!({"$":"SettingSet","key":crate::missions::mode_key(T1),"value":"1","at":now_s()})).await.unwrap();
+    (hub, ag, sd)
 }
 /// A tool called as an agent calls it: over the MCP endpoint of its thread.
 async fn call(ag: &Arc<Agents>, thread: &str, name: &str, args: Value) -> (bool, Value) {
@@ -1683,4 +1686,59 @@ async fn kicad_cli_found(hub: &Arc<Hub>, test: &str) -> bool {
     assert_eq!(items[0]["id"].as_str(), Some(m2.id.as_str()), "highest-spend mission sorts first: {res}");
     assert_eq!(items[1]["id"].as_str(), Some(m1.id.as_str()), "{res}");
     std::fs::write(sd.join("go"), "").unwrap(); ag.shutdown();
+}
+
+/// Mission Mode is off by default on normal threads so single-agent workflows stay clean:
+/// - Default thread: zero `mission_*` tools in `tools/list`, and `mission_create` is refused with an opt-in hint.
+/// - Per-thread `/mission` (`thread.mission`): enables orchestrator tools on that thread (excluding `mission_report` / `mission_verdict`).
+/// - Active child threads: worker sees only `mission_report` + `mission_status`; validator sees only `mission_verdict` + `mission_status`.
+/// - Turning `/mission off` is refused while a mission is active, succeeds once done, and hides `mission_*` tools again.
+/// - Global `missions.enabled = "on"` exposes orchestrator tools on normal threads without `/mission`.
+#[tokio::test(flavor = "multi_thread")] async fn mission_mode_is_opt_in_by_default_and_scoped_by_role() {
+    let mut sd = dir("mi49-bin"); mission_standin(&sd);
+    let (hub, ag, h, w) = start("mi49", |w| codex_log(w), |_| Cli::standin(&sd)).await; sd.keep(h); sd.keep(w);
+    let listed = |th: &str| {
+        let ag = ag.clone(); let th = th.to_string();
+        async move {
+            let (_, l) = rpc_mcp(&ag, &th, "", "tools/list", json!({})).await;
+            let mut names: Vec<String> = l["result"]["tools"].as_array().unwrap().iter()
+                .filter_map(|t| t["name"].as_str().map(str::to_string))
+                .filter(|n| n.starts_with("mission_"))
+                .collect();
+            names.sort(); names
+        }
+    };
+    // 1. Default normal thread: zero mission_* tools and mission_create refused
+    assert!(listed(T1).await.is_empty(), "normal threads hide all mission_* tools by default");
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"Board","roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}})).await;
+    assert!(!ok && err(&r).contains("/mission") && err(&r).contains("Settings > Agents"), "refused cleanly with opt-in hint: {r}");
+
+    // 2. Opt in via thread.mission RPC (/mission)
+    let r = rpc(&hub, "thread.mission", json!({"thread": T1, "on": true, "text": ""})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    let orch = listed(T1).await;
+    assert!(orch.contains(&"mission_create".to_string()) && orch.contains(&"mission_plan".to_string()) && !orch.contains(&"mission_report".to_string()) && !orch.contains(&"mission_verdict".to_string()), "orchestrator tools only: {orch:?}");
+
+    // 3. Run a mission to validator: verify worker & validator tool scoping, and refusal of /mission off while active
+    let (m, val) = at_validator(&hub, &ag).await;
+    let w1 = thread_of(&m, "w1");
+    assert_eq!(listed(&w1).await, vec!["mission_report", "mission_status"]);
+    assert_eq!(listed(&val).await, vec!["mission_status", "mission_verdict"]);
+    let off_busy = rpc(&hub, "thread.mission", json!({"thread": T1, "on": false})).await;
+    assert_eq!(off_busy["ok"], false, "cannot turn Mission Mode off while mission is active: {off_busy}");
+
+    // 4. Finish mission, then turn /mission off -> mission_* tools disappear again
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":[]})).await; assert!(ok, "{r}");
+    let _ = said_when(&hub, "Mission complete").await;
+    std::fs::write(sd.join("release"), "").unwrap();
+    let _ = until(&hub, 0, 60, |ev| count(ev, "TaskDelivered") == 2).await;
+    let off_ok = rpc(&hub, "thread.mission", json!({"thread": T1, "on": false})).await;
+    assert_eq!(off_ok["ok"], true, "{off_ok}");
+    assert!(listed(T1).await.is_empty(), "mission_* tools hidden again after /mission off");
+
+    // 5. Global Settings > Agents toggle (missions.enabled = "on") exposes orchestrator tools without /mission
+    hub.commit(&json!({"$":"SettingSet","key":crate::missions::MODE_SETTING,"value":"on","at":now_s()})).await.unwrap();
+    let global_on = listed(T1).await;
+    assert!(global_on.contains(&"mission_create".to_string()) && !global_on.contains(&"mission_report".to_string()), "{global_on:?}");
+    ag.shutdown();
 }

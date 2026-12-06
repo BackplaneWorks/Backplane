@@ -322,6 +322,23 @@ pub struct Mission {
 
 /// The name the orchestrator's own thread is counted under in a mission's spend.
 pub const ORCHESTRATOR: &str = "orchestrator";
+/// Global opt-in setting (`Settings > Agents`): `"on"` exposes Mission Mode tools on all normal threads;
+/// default (`"off"` / unset) keeps normal threads pure single-agent unless the person types `/mission` in that thread.
+pub const MODE_SETTING: &str = "missions.enabled";
+/// Per-thread opt-in setting set by `/mission` (`"1"` or a brief text when enabled; `""` when off).
+pub fn mode_key(thread: &str) -> String { format!("mission.mode.{thread}") }
+/// Which mission tools a thread may see in `tools/list` (and whether it may start a new mission).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolRole { Off, Orchestrator, Worker, Validator }
+/// Whether mission tool `name` is exposed to a thread with `role`.
+pub fn tool_allowed(role: ToolRole, name: &str) -> bool {
+    match role {
+        ToolRole::Off => false,
+        ToolRole::Orchestrator => matches!(name, "mission_create" | "mission_contract" | "mission_plan" | "mission_status" | "mission_round" | "mission_close" | "mission_fix" | "mission_control"),
+        ToolRole::Worker => matches!(name, "mission_report" | "mission_status"),
+        ToolRole::Validator => matches!(name, "mission_verdict" | "mission_status"),
+    }
+}
 /// The setting that pins a thread of a mission ("1") to the provider and model it was started on: the hub's limit driver
 /// (settings/driver.rs) never moves a pinned thread to another provider or model. It waits for its provider's reset, or its turn fails.
 /// Another account of the same provider is still the same provider and model. Every thread a mission starts is pinned in the commit
@@ -2856,5 +2873,14 @@ mod tests {
         assert_eq!(brief::rollup_summary(&r), "3 missions (1 active) \u{b7} All time: $11.00+ \u{b7} Today: $2.00 \u{b7} Last 7 days: $6.00");
         assert_eq!(brief::rollup_harness_text(&r), "Codex CLI $5.00 \u{b7} Claude Code $4.00 \u{b7} Antigravity $2.00+");
         assert_eq!(brief::rollup_role_text(&r), "cad $5.00 \u{b7} layout $2.00+ \u{b7} schematic $3.00 \u{b7} orchestrator $1.00");
+    }
+    #[test] fn mission_tools_are_scoped_by_role_and_off_by_default() {
+        let all = ["mission_create", "mission_contract", "mission_plan", "mission_status", "mission_round", "mission_close", "mission_fix", "mission_verdict", "mission_report", "mission_control"];
+        assert!(all.iter().all(|t| !tool_allowed(ToolRole::Off, t)), "normal threads see zero mission tools");
+        let allowed = |role| all.iter().copied().filter(|t| tool_allowed(role, t)).collect::<Vec<_>>();
+        assert_eq!(allowed(ToolRole::Orchestrator), vec!["mission_create", "mission_contract", "mission_plan", "mission_status", "mission_round", "mission_close", "mission_fix", "mission_control"]);
+        assert_eq!(allowed(ToolRole::Worker), vec!["mission_status", "mission_report"]);
+        assert_eq!(allowed(ToolRole::Validator), vec!["mission_status", "mission_verdict"]);
+        assert_eq!(mode_key("t42"), "mission.mode.t42");
     }
 }

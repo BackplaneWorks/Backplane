@@ -260,6 +260,49 @@ impl Agents {
     async fn mission_get(&self, id: &str) -> Option<Mission> { if id.is_empty() { return None } let w = self.world().await; serde_json::from_str(&w.setting(&key(id))).ok() }
     /// The mission a thread belongs to.
     async fn mission_of(&self, thread: &str) -> Option<Mission> { let id = self.world().await.setting(&of_key(thread)).to_string(); self.mission_get(&id).await }
+    /// Which mission tools `thread` may see in `tools/list` and whether it may call `mission_create`.
+    /// Normal threads default to `ToolRole::Off` unless opted in via `/mission` (`mission.mode.<thread>`) or Settings > Agents (`missions.enabled = "on"`).
+    /// Child threads of an active mission automatically receive only their own role's tools (`Worker` or `Validator`).
+    pub(super) async fn mission_tool_role(&self, thread: &str) -> crate::missions::ToolRole {
+        use crate::missions::{mode_key, ToolRole, MODE_SETTING};
+        if let Some(m) = self.mission_of(thread).await.filter(|m| !m.over()) {
+            if m.thread == thread { return ToolRole::Orchestrator }
+            let is_val = m.milestones.iter().any(|ms| ms.validator == thread || ms.validators.iter().any(|v| v == thread));
+            return if is_val { ToolRole::Validator } else { ToolRole::Worker };
+        }
+        let w = self.world().await;
+        if !w.setting(&mode_key(thread)).is_empty() || w.setting(MODE_SETTING) == "on" {
+            ToolRole::Orchestrator
+        } else {
+            ToolRole::Off
+        }
+    }
+    /// Per-thread `/mission` opt-in control (`thread.mission` RPC): turns Mission Mode on (with optional brief) or off for `thread`.
+    /// Refused when turning off while a non-terminal mission is active on this thread.
+    pub async fn mission_mode_set(&self, thread: &str, on: bool, text: &str) -> Result<(), String> {
+        let _g = GATE.lock().await;
+        if !self.world().await.threads.get(thread).is_some_and(|t| !t.deleted) { return Err("unknown thread".into()) }
+        if !on {
+            if let Some(m) = self.mission_of(thread).await.filter(|m| !m.over()) {
+                return Err(format!("mission {} is still active on this thread: stop or abandon it first before turning Mission Mode off", m.id));
+            }
+        }
+        let brief = text.trim();
+        let val = if !on { String::new() } else if brief.is_empty() { "1".to_string() } else { brief.chars().take(1000).collect() };
+        let summary = if !on {
+            "Mission mode off — back to normal single-agent chat.".to_string()
+        } else if brief.is_empty() {
+            "Mission mode on — this thread can now plan and run a multi-agent mission. Type /mission off to return to normal chat.".to_string()
+        } else {
+            format!("Mission mode on: {}", brief.chars().take(300).collect::<String>())
+        };
+        let now = now_s();
+        self.commit_events(vec![
+            set(crate::missions::mode_key(thread), val, now),
+            json!({"$":"ActivityLogged","thread":thread,"act":hub_id("mm", now, self.seq_n()),"tone":"info","kind":"mission","summary":summary,"at":now}),
+        ]).await;
+        Ok(())
+    }
     /// Why this thread's mission keeps it from a write to a KiCad document (None: it does not, or the thread is in no mission): a
     /// validator changes nothing, and a task writes only what its plan gave it (`Mission::may_write`). `docs`: the documents the write may
     /// land on, absolute; more than one when the request names a project and not a document, and then one that the thread may write is
@@ -471,6 +514,9 @@ impl Agents {
     /// mission's orchestrator.
     pub async fn tool_mission_create(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let _g = GATE.lock().await;
+        if self.mission_tool_role(thread).await != crate::missions::ToolRole::Orchestrator {
+            return fail("Mission mode is off for this thread. Ask the person to type /mission in this thread (or turn on Mission mode in Settings > Agents) if they want multi-agent orchestration.");
+        }
         // one that is over, done or stopped by the person, is in nobody's way
         if let Some(m) = self.mission_of(thread).await { if !m.over() { return fail(&format!("this thread already belongs to mission {} ({}): one mission per thread", m.id, status_json(&m)["next"].as_str().unwrap_or(""))) } }
         let brief = s(a, "brief").trim().to_string();
