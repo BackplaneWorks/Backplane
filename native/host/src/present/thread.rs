@@ -1367,6 +1367,7 @@ mod tests {
         }
 
         let abs_ok = format!("{}/docs/EXISTS.md", proj.to_string_lossy());
+        let abs_href = format!(r#""href":{},"file":true"#, serde_json::to_string(&abs_ok).unwrap());
         let bot_text = format!(
             "Check `mech/case_top.stl` and `docs/PLACEMENT_GUIDE.md` or mech/case_base.stl, plus `{abs_ok}` and [Guide](file://{abs_ok})."
         );
@@ -1382,19 +1383,19 @@ mod tests {
         assert!(!bot_blocks.contains(r#""href":"docs/PLACEMENT_GUIDE.md""#), "{bot_blocks}");
         assert!(!bot_blocks.contains(r#""href":"mech/case_base.stl""#), "{bot_blocks}");
         assert!(bot_blocks.contains(r#"{"tag":"code","kids":[{"text":"mech/case_top.stl"}],"copy":"path"}"#), "{bot_blocks}");
-        assert!(bot_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{bot_blocks}");
+        assert!(bot_blocks.contains(&abs_href), "{bot_blocks}");
 
         let chat_obj = thread_object(&st, "h", "tc", &mk_page("tc", &bot_text), "").unwrap();
         let chat_blocks = chat_obj["entries"][0]["blocks"].to_string();
         assert!(!chat_blocks.contains(r#""href":"mech/case_top.stl""#), "{chat_blocks}");
-        assert!(chat_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{chat_blocks}");
+        assert!(chat_blocks.contains(&abs_href), "{chat_blocks}");
 
-        let proj_text = format!("See `docs/EXISTS.md` and `docs/MISSING.md` and `{abs_ok}`.");
+        let proj_text = format!("See `docs/EXISTS.md` and `docs/MISSING.md` and `{abs_ok}` and [Guide](file://{abs_ok}).");
         let proj_obj = thread_object(&st, "h", "tp", &mk_page("tp", &proj_text), "").unwrap();
         let proj_blocks = proj_obj["entries"][0]["blocks"].to_string();
         assert!(proj_blocks.contains(r#""href":"docs/EXISTS.md","file":true"#), "{proj_blocks}");
         assert!(!proj_blocks.contains(r#""href":"docs/MISSING.md""#), "{proj_blocks}");
-        assert!(proj_blocks.contains(&format!(r#""href":"{abs_ok}","file":true"#)), "{proj_blocks}");
+        assert!(proj_blocks.contains(&abs_href), "{proj_blocks}");
     }
     // Dec 2: Bub's turn (the person's) had replied once when a restart cut it; the carried turn's reply was hidden as a backend one, and the private
     // restart check-in that followed hid nothing more than its own

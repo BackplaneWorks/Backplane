@@ -2000,7 +2000,7 @@ fn probed_models(installed: &[&str]) -> Value {
     assert_eq!(linked.len(), 1, "{linked:?}");
     assert_eq!(linked[0]["project"], "pa");
     assert_eq!(linked[0]["relPath"], ".backplane/worktrees/power-test/docs/POWER_TEST.md");
-    assert_eq!(linked[0]["absPath"], wt_md.to_string_lossy().as_ref());
+    assert_eq!(crate::plat::tmp::sl(linked[0]["absPath"].as_str().unwrap()), crate::plat::tmp::sl(wt_md.to_string_lossy().as_ref()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn quick_chats_over_data_create_list_rail_and_move_to_project() {

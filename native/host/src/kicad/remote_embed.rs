@@ -1069,7 +1069,7 @@ mod tests {
         assert!(p1.ends_with("root.kicad_pro"), "{p1}");
 
         let p2 = resolve_mirror_pro(&dir, "boards/amp/amp.kicad_pcb").unwrap();
-        assert!(p2.ends_with("boards/amp/amp.kicad_pro"), "{p2}");
+        assert!(crate::plat::tmp::sl(&p2).ends_with("boards/amp/amp.kicad_pro"), "{p2}");
 
         // Unsafe hint falls back cleanly to mirror root project
         let p3 = resolve_mirror_pro(&dir, "../../etc/passwd").unwrap();

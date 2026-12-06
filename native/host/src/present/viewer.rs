@@ -3858,7 +3858,7 @@ mod tests {
         // a CAD/3D file opens in the Mech/SolidCraft viewer on that part, and watches it as "3d"
         let o = run(&s1, "fm-open", "m.step").unwrap(); let mut sm = s1.clone(); crate::session::patch::merge(&mut sm, &o.patch);
         let pm = sent(&o.before[0]); assert_eq!((pm["kind"].as_str(), pm["path"].as_str()), (Some("3d"), Some(join("m.step").as_str())), "{pm}");
-        let vm = viewer_json(&st, &template, &sm).unwrap(); assert_eq!(vm["open"], "mech"); assert_eq!(vm["mech"]["rel"], "m.step"); assert_eq!(vm["key"], format!("2|{root}|{}", join("m.step")));
+        let vm = viewer_json(&st, &template, &sm).unwrap(); assert_eq!(vm["open"], "mech"); assert_eq!(vm["mech"]["rel"], "m.step"); assert_eq!(crate::plat::tmp::sl(vm["key"].as_str().unwrap()), crate::plat::tmp::sl(format!("2|{root}|{}", join("m.step"))));
         // an image, a PDF and a note open as a file page of the Files tab; the watch is stopped
         for (n, k) in [("pic.png", "image"), ("doc.pdf", "pdf"), ("notes.md", "text")] {
             let o = run(&s2, "fm-open", n).unwrap(); let mut s3 = s2.clone(); crate::session::patch::merge(&mut s3, &o.patch);
@@ -4446,7 +4446,7 @@ mod tests {
         // 9. Opening a non-default board's schematic from Files tab sets tree to that board's root schematic
         let o = view_action(&st, "h", &s1, "").unwrap(); crate::session::patch::merge(&mut s1, &o.patch);
         let o = files_action(&st, "h", &s1, "fm-open", "front/power.kicad_sch").unwrap();
-        assert_eq!(sent(&o.before[0])["tree"].as_str(), Some(front_sch.as_str()));
+        assert_eq!(sent(&o.before[0])["tree"].as_str().map(crate::plat::tmp::sl), Some(crate::plat::tmp::sl(&front_sch)));
 
         let _ = std::fs::remove_dir_all(&d);
     }

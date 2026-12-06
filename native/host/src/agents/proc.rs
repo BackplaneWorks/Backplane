@@ -864,7 +864,10 @@ mod tests {
         assert_eq!(a.cli_stamp("grok"), "", "a CLI that cannot be resolved stamps nothing (the spawn fails and says so)");
         script(&d, "claude", "exit 0");
         let s1 = a.cli_stamp("claude");
-        assert!(s1.contains(&d.join("claude").display().to_string()) && s1.contains('|'), "{s1}");
+        let want_path = std::fs::canonicalize(d.join("claude")).unwrap_or_else(|_| d.join("claude"));
+        let want_s = want_path.display().to_string();
+        let want_s = want_s.strip_prefix(r"\\?\").unwrap_or(&want_s);
+        assert!(s1.contains(want_s) && s1.contains('|'), "{s1} (want {want_s})");
         assert_eq!(a.cli_stamp("claude"), s1, "an unchanged CLI stamps the same, so a live process is reused");
         std::fs::write(d.join("claude"), "#!/bin/sh\nexit 1 # updated in place by its installer\n").unwrap(); // an update: a different size (mtime may keep its second)
         let s2 = a.cli_stamp("claude");
