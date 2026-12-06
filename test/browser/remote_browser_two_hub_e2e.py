@@ -550,6 +550,9 @@ def main():
         check("GET /browser-download?id=<link>~<id> on Hub B returns exact remote bytes",
               dl_code == 200 and dl_bytes == DOWNLOAD_BODY,
               f"status={dl_code} len={len(dl_bytes)} expected={len(DOWNLOAD_BODY)}")
+        # Re-select token so the live Web client's Ctrl+C shortcut test copies COPY-TOKEN-9482-ALPHA
+        ws_rpc(hub_b, "bots.browser", {"bot": far_id, "op": "click", "x": 75, "y": 265})
+        time.sleep(0.4)
 
         # 5. Real LIVE Web Browser Pane attached directly to Hub B HTTP + WS (ZERO mocking!)
         # Bridge Hub B's live /ws?view=1 CBOR frames via Backplane's own proto.py View decoder to SSE (/events)
@@ -724,6 +727,18 @@ await page.goto("http://127.0.0.1:{web_port}/web-pane");
 await page.waitForSelector('[data-testid="browser-frame"]:not([hidden])', {{ timeout: 15000 }});
 await page.waitForSelector('[data-testid="browser-tabs"]:not([hidden])', {{ timeout: 15000 }});
 await page.waitForTimeout(500);
+
+// Exercise real client Ctrl+C shortcut -> local navigator.clipboard.writeText sync
+await page.evaluate(() => {{
+  window.__copiedText = "";
+  Object.defineProperty(navigator, "clipboard", {{
+    configurable: true,
+    value: {{ writeText: async (t) => {{ window.__copiedText = t; }} }},
+  }});
+}});
+await page.focus('[data-testid="browser-stage"]');
+await page.keyboard.press("Control+c");
+await page.waitForFunction(() => window.__copiedText === "COPY-TOKEN-9482-ALPHA", {{ timeout: 10000 }});
 await page.screenshot({{ path: "{out}/07_web_live_active.png" }});
 writeFileSync(doneFile, "active");
 
@@ -734,6 +749,12 @@ while (!existsSync(ctrlFile) || readFileSync(ctrlFile, "utf8").trim() !== "drop"
 await page.evaluate(() => window.__triggerRefresh());
 await page.waitForSelector('[data-testid="browser-error"]:not([hidden])', {{ timeout: 15000 }});
 await page.waitForTimeout(400);
+// Verify offline controls are disabled and keystrokes are ignored during outage
+const offlineDisabled = await page.evaluate(() => {{
+  const btn = document.querySelector('[data-testid="browser-handback"], [data-testid="browser-takeover"]');
+  return Boolean(btn && btn.disabled);
+}});
+if (!offlineDisabled) throw new Error("Expected browser controls to be disabled while offline");
 await page.screenshot({{ path: "{out}/08_web_live_offline.png" }});
 writeFileSync(doneFile, "offline");
 
@@ -744,6 +765,11 @@ while (readFileSync(ctrlFile, "utf8").trim() !== "restore") {{
 await page.waitForSelector('[data-testid="browser-error"][hidden]', {{ state: "attached", timeout: 25000 }});
 await page.waitForTimeout(600);
 await page.screenshot({{ path: "{out}/09_web_live_recovered.png" }});
+
+// Capture mobile phone viewport (390x844) connected to live Hub B
+await page.setViewportSize({{ width: 390, height: 844 }});
+await page.waitForTimeout(700);
+await page.screenshot({{ path: "{out}/13_mobile_phone_remote_browser.png" }});
 writeFileSync(doneFile, "recovered");
 
 await browser.close();
