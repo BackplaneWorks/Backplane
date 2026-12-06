@@ -1065,6 +1065,12 @@ private struct CADViewerHUD: View {
         controller.onUserOrbit = {
             if activePreset != nil { activePreset = nil }
         }
+        controller.onFitReset = {
+            activePreset = .iso
+            topChoice = .top
+            frontChoice = .front
+            rightChoice = .right
+        }
         triad = controller.currentTriad()
     }
 
@@ -1217,9 +1223,12 @@ private struct CADViewerHUD: View {
                     } label: {
                         Text(CADHudCopy.showAll)
                             .dui(12, weight: .semibold)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: true)
                             .foregroundStyle(BackplaneDesign.accent)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 32)
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("cad.hud.bodies.showall")

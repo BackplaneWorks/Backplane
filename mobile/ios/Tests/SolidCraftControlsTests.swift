@@ -209,6 +209,37 @@ do {
     check(blueBodies[0].id != blueBodies[1].id, "same-color bodies have distinct IDs")
     check(bodies.reduce(0) { $0 + $1.vertexCount } == pc.count, "body vertex ranges cover entire mesh")
     check(pv.count == allVerts.count && pc.count == allColors.count, "packed buffers preserve vertex count")
+
+    // 6. Geometric sharp crease-edge extraction (>30 deg dihedral, zero flat-face diagonals)
+    let (edges, bodiesWithEdges) = PlotMesh.extractCreaseEdges(verts: pv, bodies: bodies)
+    // Each of the 4 boxes has exactly 12 sharp 90-degree edges -> 48 edges total (no 24 flat diagonals!)
+    check(edges.count == 48 * 6, "4 boxes yield exact 48 sharp crease edges (zero flat diagonals)", edges.count / 6)
+    check(bodiesWithEdges.count == 4 && bodiesWithEdges.allSatisfy { $0.edgeCount == 12 }, "each box body owns exactly 12 crease edges", bodiesWithEdges.map { $0.edgeCount })
+}
+
+// 7. Pause-before-lift inertia staleness cutoff & log-space SLERP zoom
+do {
+    var eng = OrbitGestureEngine()
+    eng.begin(touches: 1, now: 1.0)
+    _ = eng.pan(delta: SIMD2(24, 0), touches: 1, dt: 0.016, now: 1.016)
+    _ = eng.pan(delta: SIMD2(24, 0), touches: 1, dt: 0.016, now: 1.032)
+    // User pauses finger for 120ms (> 85ms cutoff) before lifting -> zero inertia
+    let pausedCoast = eng.end(velocity: SIMD2(1200, 0), reduceMotion: false, now: 1.160)
+    check(pausedCoast == .zero, "pause-before-lift > 85ms suppresses stale inertia", pausedCoast)
+
+    // Lifting immediately (< 85ms) still coasts smoothly
+    eng.begin(touches: 1, now: 2.0)
+    _ = eng.pan(delta: SIMD2(24, 0), touches: 1, dt: 0.016, now: 2.016)
+    let freshCoast = eng.end(velocity: SIMD2(1200, 0), reduceMotion: false, now: 2.030)
+    check(simd_length(freshCoast) >= OrbitGestureEngine.minInertiaSpeed, "immediate flick release coasts smoothly", freshCoast)
+
+    // Log-space zoom interpolation: at ease=0.5 (raw = 1 - cbrt(0.5) ~ 0.2063), dist = sqrt(d0 * d1)
+    var from = Orbit(); from.dist = 10_000
+    var to = Orbit(); to.dist = 160_000
+    let tr = OrbitTransition(from: from, to: to, startTime: 0.0, duration: 1.0)
+    let rawForHalfEase = 1.0 - cbrt(0.5)
+    let (mid, _) = tr.sample(at: rawForHalfEase)
+    check(abs(mid.dist - 40_000) < 50.0, "SLERP zoom interpolates in log-space (geometric mean 40k, not arithmetic 85k)", mid.dist)
 }
 
 print("SolidCraftControlsTests: \(passed) passed, \(failed) failed")
