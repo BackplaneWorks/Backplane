@@ -223,7 +223,15 @@ struct MeshBody: Equatable, Identifiable, Sendable {
     let color: UInt32
     let vertexStart: Int
     let vertexCount: Int
+    let edgeStart: Int
+    let edgeCount: Int
     var triangleCount: Int { vertexCount / 3 }
+
+    init(id: Int, name: String, color: UInt32, vertexStart: Int, vertexCount: Int, edgeStart: Int = 0, edgeCount: Int = 0) {
+        self.id = id; self.name = name; self.color = color
+        self.vertexStart = vertexStart; self.vertexCount = vertexCount
+        self.edgeStart = edgeStart; self.edgeCount = edgeCount
+    }
 }
 
 // A 3D model (Solid): triangles in board axes, micrometres, with a colour
@@ -233,12 +241,14 @@ struct PlotMesh: @unchecked Sendable {
     let colors: [UInt32]    // per vertex, 0xRRGGBB
     let box: [Float]        // x0 y0 z0 x1 y1 z1
     let bodies: [MeshBody]
+    let edges: [Float]      // ax ay az bx by bz, per sharp crease edge (>30 deg dihedral or boundary)
 
-    init(verts: [Float], colors: [UInt32], box: [Float], bodies: [MeshBody] = []) {
+    init(verts: [Float], colors: [UInt32], box: [Float], bodies: [MeshBody] = [], edges: [Float] = []) {
         self.verts = verts
         self.colors = colors
         self.box = box
         self.bodies = bodies
+        self.edges = edges
     }
 
     static func decode(_ o: [String: Any], cancelled: () -> Bool = { false }) throws -> PlotMesh {
@@ -264,8 +274,75 @@ struct PlotMesh: @unchecked Sendable {
             colors[triangle * 3] = color; colors[triangle * 3 + 1] = color; colors[triangle * 3 + 2] = color
         }
         guard !v.more, v.valid else { throw NSError(domain: "PlotMesh", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unexpected model bytes"]) }
-        let (packedVerts, packedColors, bodies) = Self.extractBodies(verts: verts, colors: colors, cancelled: cancelled)
-        return PlotMesh(verts: packedVerts, colors: packedColors, box: b.count == 6 ? b : [], bodies: bodies)
+        let (packedVerts, packedColors, rawBodies) = Self.extractBodies(verts: verts, colors: colors, cancelled: cancelled)
+        let (edges, bodiesWithEdges) = Self.extractCreaseEdges(verts: packedVerts, bodies: rawBodies, cancelled: cancelled)
+        return PlotMesh(verts: packedVerts, colors: packedColors, box: b.count == 6 ? b : [], bodies: bodiesWithEdges, edges: edges)
+    }
+
+    /// Extracts geometric sharp feature edges (>30° dihedral angle between adjacent triangles, or boundary edges)
+    /// grouped per body so `Edges` mode draws crisp CAD feature lines without triangulation diagonals.
+    static func extractCreaseEdges(verts: [Float], bodies: [MeshBody], cancelled: () -> Bool = { false }) -> ([Float], [MeshBody]) {
+        let totalVerts = verts.count / 6
+        guard totalVerts >= 3, totalVerts / 3 <= 200_000 else { return ([], bodies) }
+        struct QPt: Hashable, Comparable {
+            let x: Int32, y: Int32, z: Int32
+            static func < (a: QPt, b: QPt) -> Bool {
+                if a.x != b.x { return a.x < b.x }
+                if a.y != b.y { return a.y < b.y }
+                return a.z < b.z
+            }
+        }
+        struct EdgeKey: Hashable { let a: QPt, b: QPt }
+        struct EdgeRec {
+            let ax: Float, ay: Float, az: Float
+            let bx: Float, by: Float, bz: Float
+            let n: SIMD3<Float>
+            var sharp: Bool
+            var count: Int
+        }
+        let cosThresh: Float = 0.8660254 // cos(30 deg)
+        let effectiveBodies: [MeshBody] = bodies.isEmpty
+            ? [MeshBody(id: 0, name: "Body 1", color: 0x808080, vertexStart: 0, vertexCount: totalVerts)]
+            : bodies
+        var outEdges: [Float] = []
+        var outBodies: [MeshBody] = []
+        outBodies.reserveCapacity(effectiveBodies.count)
+        for body in effectiveBodies {
+            let eStart = outEdges.count / 6
+            let tStart = body.vertexStart / 3
+            let tEnd = (body.vertexStart + body.vertexCount) / 3
+            var map: [EdgeKey: EdgeRec] = [:]
+            map.reserveCapacity(min((tEnd - tStart) * 2, 65_536))
+            for t in tStart..<tEnd {
+                if t & 1023 == 0 && cancelled() { return ([], bodies) }
+                let b0 = t * 18
+                let p0 = SIMD3(verts[b0], verts[b0 + 1], verts[b0 + 2])
+                let p1 = SIMD3(verts[b0 + 6], verts[b0 + 7], verts[b0 + 8])
+                let p2 = SIMD3(verts[b0 + 12], verts[b0 + 13], verts[b0 + 14])
+                let n = SIMD3(verts[b0 + 3], verts[b0 + 4], verts[b0 + 5])
+                let q0 = QPt(x: Int32(clamping: Int64(p0.x.rounded())), y: Int32(clamping: Int64(p0.y.rounded())), z: Int32(clamping: Int64(p0.z.rounded())))
+                let q1 = QPt(x: Int32(clamping: Int64(p1.x.rounded())), y: Int32(clamping: Int64(p1.y.rounded())), z: Int32(clamping: Int64(p1.z.rounded())))
+                let q2 = QPt(x: Int32(clamping: Int64(p2.x.rounded())), y: Int32(clamping: Int64(p2.y.rounded())), z: Int32(clamping: Int64(p2.z.rounded())))
+                let pairs: [(QPt, QPt, SIMD3<Float>, SIMD3<Float>)] = [(q0, q1, p0, p1), (q1, q2, p1, p2), (q2, q0, p2, p0)]
+                for (qa, qb, pa, pb) in pairs {
+                    guard qa != qb else { continue }
+                    let key = qa < qb ? EdgeKey(a: qa, b: qb) : EdgeKey(a: qb, b: qa)
+                    if var rec = map[key] {
+                        rec.count += 1
+                        if simd_dot(rec.n, n) < cosThresh { rec.sharp = true }
+                        map[key] = rec
+                    } else {
+                        map[key] = EdgeRec(ax: pa.x, ay: pa.y, az: pa.z, bx: pb.x, by: pb.y, bz: pb.z, n: n, sharp: false, count: 1)
+                    }
+                }
+            }
+            for rec in map.values where rec.sharp || rec.count == 1 {
+                outEdges += [rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz]
+            }
+            let eCount = (outEdges.count / 6) - eStart
+            outBodies.append(MeshBody(id: body.id, name: body.name, color: body.color, vertexStart: body.vertexStart, vertexCount: body.vertexCount, edgeStart: eStart, edgeCount: eCount))
+        }
+        return (outEdges, bodies.isEmpty ? [] : outBodies)
     }
 
     /// Splits a mesh into connected solid bodies by quantized vertex positions + RGB color so even
@@ -1008,7 +1085,8 @@ struct OrbitTransition {
         var out = to
         out.pivot = simd_mix(from.pivot, to.pivot, SIMD3(repeating: ease))
         out.pan = simd_mix(from.pan, to.pan, SIMD2(repeating: ease))
-        out.dist = from.dist + (to.dist - from.dist) * ease
+        let d0 = max(from.dist, 1), d1 = max(to.dist, 1)
+        out.dist = exp(log(d0) + (log(d1) - log(d0)) * ease)
         out.setOrientation(simd_slerp(from.orientation, to.orientation, ease))
         return (out, false)
     }
@@ -1030,22 +1108,25 @@ struct OrbitGestureEngine {
     static let maxInertiaSpeed: Float = 2400.0
     static let minInertiaSpeed: Float = 45.0
     static let stopInertiaSpeed: Float = 6.0
+    static let pauseCutoffSeconds: Double = 0.085
 
     private(set) var activeTouches: Int = 0
     private(set) var wasMultiTouch: Bool = false
     private(set) var reanchorRemaining: Float = 0
     private var reanchorAccum = SIMD2<Float>(0, 0)
     private(set) var smoothedVelocity = SIMD2<Float>(0, 0)
+    private(set) var lastMoveTime: Double = 0
 
-    mutating func begin(touches: Int) {
+    mutating func begin(touches: Int, now: Double = 0) {
         activeTouches = max(touches, 0)
         wasMultiTouch = touches >= 2
         reanchorRemaining = 0
         reanchorAccum = .zero
         smoothedVelocity = .zero
+        lastMoveTime = now
     }
 
-    mutating func pan(delta: SIMD2<Float>, touches: Int, dt: Float) -> OrbitGestureAction {
+    mutating func pan(delta: SIMD2<Float>, touches: Int, dt: Float, now: Double = 0) -> OrbitGestureAction {
         guard touches > 0 else { return .none }
         if touches != activeTouches {
             let prev = activeTouches
@@ -1064,6 +1145,7 @@ struct OrbitGestureEngine {
         }
         if touches >= 2 {
             wasMultiTouch = true
+            if now > 0 { lastMoveTime = now }
             return .pan(delta)
         }
         // Single finger
@@ -1076,9 +1158,11 @@ struct OrbitGestureEngine {
             reanchorRemaining = 0
             reanchorAccum = .zero
             wasMultiTouch = false
+            if now > 0 { lastMoveTime = now }
             updateVelocity(delta: excess, dt: dt)
             return .orbit(excess)
         }
+        if simd_length(delta) > 0.25 && now > 0 { lastMoveTime = now }
         updateVelocity(delta: delta, dt: dt)
         return .orbit(delta)
     }
@@ -1089,14 +1173,18 @@ struct OrbitGestureEngine {
         return scale
     }
 
-    mutating func end(velocity: SIMD2<Float>, reduceMotion: Bool) -> SIMD2<Float> {
+    mutating func end(velocity: SIMD2<Float>, reduceMotion: Bool, now: Double = 0) -> SIMD2<Float> {
         defer {
             activeTouches = 0
             reanchorRemaining = 0
             reanchorAccum = .zero
             smoothedVelocity = .zero
+            lastMoveTime = 0
         }
         guard !reduceMotion, !wasMultiTouch, reanchorRemaining <= 0 else { return .zero }
+        if now > 0 && lastMoveTime > 0 && (now - lastMoveTime) > Self.pauseCutoffSeconds {
+            return .zero
+        }
         let candidate = simd_length(smoothedVelocity) > 1 ? smoothedVelocity : velocity
         let speed = simd_length(candidate)
         guard speed >= Self.minInertiaSpeed else { return .zero }
@@ -1112,6 +1200,7 @@ struct OrbitGestureEngine {
         reanchorRemaining = 0
         reanchorAccum = .zero
         smoothedVelocity = .zero
+        lastMoveTime = 0
     }
 
     private mutating func updateVelocity(delta: SIMD2<Float>, dt: Float) {

@@ -42,9 +42,10 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private let lib: MTLLibrary
     private var pipes: [String: MTLRenderPipelineState] = [:]
     private let plain, stencilWrite, stencilCover, depthRead, depthWrite, depthStencilWrite, depthStencilCover: MTLDepthStencilState
-    private var capBuf, triBuf, meshBuf, colorBuf, hiCaps, hiTris, slabBuf, colorSlab: MTLBuffer?
+    private var capBuf, triBuf, meshBuf, colorBuf, edgeBuf, hiCaps, hiTris, slabBuf, colorSlab: MTLBuffer?
     private var layers: [LayerDraw] = []
     private var meshCount = 0
+    private var edgeCount = 0
     private(set) var meshBodies: [MeshBody] = []
     var hiddenBodies: Set<Int> = []
     var shadingMode: CADShadingMode = .shaded
@@ -226,10 +227,15 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     }
 
     func load(mesh m: PlotMesh?) {
-        guard let m, !m.colors.isEmpty else { meshBuf = nil; colorBuf = nil; meshCount = 0; meshBodies = []; return }
+        guard let m, !m.colors.isEmpty else {
+            meshBuf = nil; colorBuf = nil; edgeBuf = nil; meshCount = 0; edgeCount = 0; meshBodies = []
+            return
+        }
         meshBuf = buffer(m.verts)
         colorBuf = device.makeBuffer(bytes: m.colors, length: m.colors.count * 4, options: .storageModeShared)
+        edgeBuf = buffer(m.edges)
         meshCount = m.colors.count
+        edgeCount = m.edges.count / 6
         meshBodies = m.bodies
     }
 
@@ -428,7 +434,9 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         if three {
             let lightBg: Float = (0.299 * ground.top.x + 0.587 * ground.top.y + 0.114 * ground.top.z) > 0.5 ? 1.0 : 0.0
             u.mvp = orbit.mvp(Float(w) / Float(h))
-            u.focal = 1 / tan(orbit.fov * .pi / 360) * Float(h) / 2
+            u.focal = orbit.ortho
+                ? (1 / max(orbit.unit(Float(h)), 1e-6))
+                : (1 / tan(orbit.fov * .pi / 360) * Float(h) / 2)
             u.eye = SIMD4(orbit.eye, orbit.ortho ? 1.0 : 0.0)
             u.right = SIMD4(orbit.r, Float(shadingMode.rawValue))
             u.up = SIMD4(orbit.u, lightBg)
@@ -439,12 +447,31 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
             let (mb, cbuf, mc) = useMesh ? (meshBuf, colorBuf, meshCount) : (slabBuf, colorSlab, slabCount)
             let isXray = useMesh && shadingMode == .xray
             let isWire = useMesh && shadingMode == .wire
+            let isEdges = useMesh && shadingMode == .edges && edgeCount > 0 && edgeBuf != nil
             let meshFrag = isXray ? "mesh_fxray" : isWire ? "mesh_fwire" : "mesh_f"
             let modelDepthState = isXray ? plain : depthWrite
             let now = CACurrentMediaTime()
             var solidGroups = 0
             while solidGroups < partRanges.count, now - partRanges[solidGroups].at >= PartFade.ms / 1000 { solidGroups += 1 }
             let opaque = solidGroups < partRanges.count ? partRanges[solidGroups].start : partCount
+            func drawEdges(_ e: MTLRenderCommandEncoder, _ ep: MTLRenderPipelineState) {
+                guard isEdges, let eb = edgeBuf else { return }
+                e.setFrontFacing(.counterClockwise)
+                e.setCullMode(.none)
+                e.setDepthStencilState(depthRead)
+                e.setRenderPipelineState(ep)
+                e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                if !hiddenBodies.isEmpty && !meshBodies.isEmpty {
+                    for b in meshBodies where !hiddenBodies.contains(b.id) && b.edgeCount > 0 {
+                        e.setVertexBuffer(eb, offset: b.edgeStart * 24, index: 0)
+                        e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: b.edgeCount)
+                    }
+                } else {
+                    e.setVertexBuffer(eb, offset: 0, index: 0)
+                    e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: edgeCount)
+                }
+            }
             func model(_ e: MTLRenderCommandEncoder, _ p: MTLRenderPipelineState, _ ds: MTLDepthStencilState) {
                 e.setFrontFacing(.counterClockwise)
                 e.setCullMode(.none)
@@ -483,16 +510,28 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
                 pass.depthAttachment.clearDepth = 1
                 pass.depthAttachment.storeAction = .dontCare
                 let ms = pipe("mesh_v", meshFrag, cov: false, three: true, samples: samples)
+                let ems = isEdges ? pipe("edge3_v", "edge3_f", cov: false, three: true, samples: samples) : nil
                 if let e = cb.makeRenderCommandEncoder(descriptor: pass) {
                     drawGround(e, w, h, samples: samples)
                     model(e, ms, modelDepthState)
+                    if let ems { drawEdges(e, ems) }
                     e.endEncoding()
                 }
-                let dp = pipe("mesh_v", "mesh_f", cov: false, write: false, three: true)
-                frame(cb, t, clear: false, depth: true) { e in model(e, dp, depthWrite) }
+                if !isXray && !isWire {
+                    let dp = pipe("mesh_v", "mesh_f", cov: false, write: false, three: true)
+                    frame(cb, t, clear: false, depth: true) { e in model(e, dp, depthWrite) }
+                } else {
+                    // Clear depth buffer so back-side PCB 3D layers / fading parts aren't occluded in X-Ray/Wire.
+                    frame(cb, t, clear: false, depth: true) { _ in }
+                }
             } else {
                 let mp = pipe("mesh_v", meshFrag, cov: false, three: true)
-                frame(cb, t, clear: true, depth: true) { e in drawGround(e, w, h, samples: 1); model(e, mp, modelDepthState) }
+                let emp = isEdges ? pipe("edge3_v", "edge3_f", cov: false, three: true) : nil
+                frame(cb, t, clear: true, depth: true) { e in
+                    drawGround(e, w, h, samples: 1)
+                    model(e, mp, modelDepthState)
+                    if let emp { drawEdges(e, emp) }
+                }
             }
             // the board's layers lie on a plain slab until its model comes,
             // which has its own mask, silk and pads (a picked piece still shows)
@@ -548,6 +587,7 @@ final class PlotCameraController {
     weak var canvas: PlotCanvas?
     var onTriadChanged: ((OrbitTriad) -> Void)?
     var onUserOrbit: (() -> Void)?
+    var onFitReset: (() -> Void)?
 
     func applyPreset(_ preset: CameraPreset, animated: Bool = true) {
         canvas?.applyPreset(preset, animated: animated)
@@ -615,6 +655,9 @@ final class PlotCanvas: MTKView {
     private var lastTick = CACurrentMediaTime()
     private var lastReportedTriad = OrbitTriad()
     private var lastLayoutSize: CGSize = .zero
+    #if DEBUG
+    private var lastLiftJumpDeg: Float = 0
+    #endif
     private static let orbitSensitivity: Float = 0.008
 
     private struct Pose { let scale: Float; let off: SIMD2<Float>; let orbit: Orbit; let size: CGSize }
@@ -682,6 +725,20 @@ final class PlotCanvas: MTKView {
             g.delegate = self
             addGestureRecognizer(g)
         }
+        #if DEBUG
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        CFNotificationCenterAddObserver(center, observer, { _, obs, _, _, _ in
+            guard let obs else { return }
+            let canvas = Unmanaged<PlotCanvas>.fromOpaque(obs).takeUnretainedValue()
+            DispatchQueue.main.async { canvas.debugRunTwoFingerPan() }
+        }, "dev.backplane.debug.pan2" as CFString, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(center, observer, { _, obs, _, _, _ in
+            guard let obs else { return }
+            let canvas = Unmanaged<PlotCanvas>.fromOpaque(obs).takeUnretainedValue()
+            DispatchQueue.main.async { canvas.debugRunLiftOff2To1() }
+        }, "dev.backplane.debug.liftoff2to1" as CFString, nil, .deliverImmediately)
+        #endif
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -702,8 +759,12 @@ final class PlotCanvas: MTKView {
     override var canBecomeFirstResponder: Bool { true }
     override var keyCommands: [UIKeyCommand]? {
         let arrows = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
-        return arrows.flatMap { input in [UIKeyCommand(input: input, modifierFlags: [], action: #selector(keyPressed(_:))), UIKeyCommand(input: input, modifierFlags: .shift, action: #selector(keyPressed(_:)))] }
+        var cmds = arrows.flatMap { input in [UIKeyCommand(input: input, modifierFlags: [], action: #selector(keyPressed(_:))), UIKeyCommand(input: input, modifierFlags: .shift, action: #selector(keyPressed(_:)))] }
             + ["+", "-", "=", "f"].map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(keyPressed(_:))) }
+        #if DEBUG
+        cmds += ["p", "l"].map { UIKeyCommand(input: $0, modifierFlags: [], action: #selector(keyPressed(_:))) }
+        #endif
+        return cmds
     }
     @objc private func keyPressed(_ key: UIKeyCommand) {
         let delta: SIMD2<Float>
@@ -715,6 +776,10 @@ final class PlotCanvas: MTKView {
         case "+", "=": zoom(by: 1.15, at: CGPoint(x: bounds.midX, y: bounds.midY)); setNeedsDisplay(); return
         case "-": zoom(by: 1 / 1.15, at: CGPoint(x: bounds.midX, y: bounds.midY)); setNeedsDisplay(); return
         case "f": fitCurrent(animated: true); return
+        #if DEBUG
+        case "p": debugRunTwoFingerPan(); return
+        case "l": debugRunLiftOff2To1(); return
+        #endif
         default: return
         }
         if three {
@@ -761,7 +826,8 @@ final class PlotCanvas: MTKView {
         o.applyPreset(.iso)
         let diag = simd_length(SIMD3(b[3] - b[0], b[4] - b[1], b[5] - b[2]))
         let half = tan(o.fov * .pi / 360), aspect = Float(bounds.width) / Float(max(bounds.height, 1))
-        o.dist = max(diag / 2 / (half * min(aspect, 1)) * 1.1, 1000)
+        let pad: Float = aspect > 1.25 ? 1.16 : 1.10
+        o.dist = max(diag / 2 / (half * min(aspect, 1)) * pad, 1000)
         o.home = o.dist
         return o
     }
@@ -876,7 +942,22 @@ final class PlotCanvas: MTKView {
         if sizeChanged { lastLayoutSize = bounds.size }
         if !fitted { if box.count < 4, solid.count == 6 { fitSolid(solid) } else { refit() } }
         if pendingPose != nil { restorePose(); setNeedsDisplay() }
-        else if sizeChanged && bounds.width > 0 && bounds.height > 0 { setNeedsDisplay() }
+        else if sizeChanged && bounds.width > 0 && bounds.height > 0 {
+            if fitted && three {
+                // Re-scale home & dist proportionally on Portrait <-> Landscape rotation so the model fills
+                // the unobstructed viewport cleanly without shrinking tiny in landscape.
+                let refHome: Float?
+                if box.count < 4, solid.count == 6 { refHome = makeSolidFitOrbit(solid)?.home }
+                else if box.count == 4 { refHome = makeBoardFitOrbit()?.home }
+                else { refHome = nil }
+                if let newHome = refHome, newHome > 0, renderer.orbit.home > 0 {
+                    let ratio = newHome / renderer.orbit.home
+                    renderer.orbit.dist *= ratio
+                    renderer.orbit.home = newHome
+                }
+            }
+            setNeedsDisplay()
+        }
     }
 
     /// the 3D viewers' background; redraws only when it changed
@@ -1001,7 +1082,7 @@ final class PlotCanvas: MTKView {
             orbitTransition = nil
             lastPanTime = now
             if three {
-                gestureEngine.begin(touches: g.numberOfTouches)
+                gestureEngine.begin(touches: g.numberOfTouches, now: now)
                 g.setTranslation(.zero, in: self)
                 return
             }
@@ -1013,7 +1094,8 @@ final class PlotCanvas: MTKView {
                 let v = g.velocity(in: self)
                 let coast = gestureEngine.end(
                     velocity: SIMD2(Float(v.x), Float(v.y)),
-                    reduceMotion: UIAccessibility.isReduceMotionEnabled
+                    reduceMotion: UIAccessibility.isReduceMotionEnabled,
+                    now: now
                 )
                 if simd_length(coast) > OrbitGestureEngine.stopInertiaSpeed {
                     orbitVel = coast
@@ -1024,7 +1106,7 @@ final class PlotCanvas: MTKView {
             let dt = Float(max(now - lastPanTime, 1.0 / 240.0))
             lastPanTime = now
             let m = SIMD2(Float(t.x), Float(t.y))
-            switch gestureEngine.pan(delta: m, touches: g.numberOfTouches, dt: dt) {
+            switch gestureEngine.pan(delta: m, touches: g.numberOfTouches, dt: dt, now: now) {
             case .none:
                 break
             case .orbit(let d):
@@ -1056,7 +1138,7 @@ final class PlotCanvas: MTKView {
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         if three {
             fitCurrent(animated: true)
-            cameraController?.onUserOrbit?()
+            cameraController?.onFitReset?()
             return
         }
         if renderer.scale > fit * 1.5 { refit() } else { zoom(by: 3, at: g.location(in: self)) }
@@ -1145,7 +1227,17 @@ final class PlotCanvas: MTKView {
 
     override func setNeedsDisplay() {
         super.setNeedsDisplay()
+        guard renderer != nil else { return }
         layoutPins()
+        #if DEBUG
+        if three {
+            let o = renderer.orbit
+            accessibilityHint = String(
+                format: "dist=%.0f pan=%.0f,%.0f f=%.3f,%.3f,%.3f liftJump=%.3f",
+                o.dist, o.pan.x, o.pan.y, o.f.x, o.f.y, o.f.z, lastLiftJumpDeg
+            )
+        }
+        #endif
     }
 
     @objc private func picked(_ g: UITapGestureRecognizer) {
@@ -1170,7 +1262,7 @@ final class PlotCanvas: MTKView {
         }
         var cands: [[String: Any]] = []
         for (ci, c) in chunks.enumerated() {
-            if let face, !face.contains(c.layer) { continue }
+            if let face, !face.isEmpty, !face.contains(c.layer) { continue }
             for piece in c.pieces {
                 let b = piece.box
                 guard q.x >= b.x - tol, q.x <= b.z + tol, q.y >= b.y - tol, q.y <= b.w + tol else { continue }
@@ -1232,7 +1324,46 @@ final class PlotCanvas: MTKView {
         }
     }
 
+    #if DEBUG
+    private func debugRunTwoFingerPan() {
+        guard three else { return }
+        var eng = OrbitGestureEngine()
+        eng.begin(touches: 2, now: CACurrentMediaTime())
+        if case .pan(let d) = eng.pan(delta: SIMD2(72, -38), touches: 2, dt: 0.016, now: CACurrentMediaTime()) {
+            var o = renderer.orbit
+            o.move(d, o.unit(Float(bounds.height)))
+            renderer.orbit = o
+            cameraController?.onUserOrbit?()
+            setNeedsDisplay()
+        }
+    }
+
+    private func debugRunLiftOff2To1() {
+        guard three else { return }
+        var eng = OrbitGestureEngine()
+        let t0 = CACurrentMediaTime()
+        eng.begin(touches: 2, now: t0)
+        _ = eng.pan(delta: SIMD2(12, -8), touches: 2, dt: 0.016, now: t0 + 0.016)
+        let beforeLift = renderer.orbit.f
+        if case .orbit(let d) = eng.pan(delta: SIMD2(140, -110), touches: 1, dt: 0.016, now: t0 + 0.032) {
+            renderer.orbit.spin(d, Self.orbitSensitivity)
+        }
+        let afterLift = renderer.orbit.f
+        let cosA = min(max(simd_dot(beforeLift, afterLift), -1), 1)
+        lastLiftJumpDeg = acos(cosA) * 180 / .pi
+        if case .orbit(let d) = eng.pan(delta: SIMD2(46, -18), touches: 1, dt: 0.016, now: t0 + 0.048) {
+            renderer.orbit.spin(d, Self.orbitSensitivity)
+        }
+        cameraController?.onUserOrbit?()
+        notifyTriad()
+        setNeedsDisplay()
+    }
+    #endif
+
     override func removeFromSuperview() {
+        #if DEBUG
+        CFNotificationCenterRemoveEveryObserver(CFNotificationCenterGetDarwinNotifyCenter(), Unmanaged.passUnretained(self).toOpaque())
+        #endif
         savePose()
         link?.invalidate()
         link = nil

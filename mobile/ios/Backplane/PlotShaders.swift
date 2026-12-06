@@ -227,19 +227,57 @@ static float3 shade(MOut i, constant U &u) {
   // Soft highlight shoulder; retain diffuse whites and dark material detail.
   rgb=rgb/(float3(1.0)+max(rgb-float3(0.8),float3(0.0))*0.28);
   rgb=clamp(srgb(rgb),0.0,1.0);
-  // Mode 1 (Edges): crisp CAD feature-crease & silhouette edge highlight (zero diagonals on flat faces).
-  if (u.right.w > 0.5 && u.right.w < 1.5) {
-    float3 dn = fwidth(vn);
-    float crease = smoothstep(0.02, 0.16, length(dn));
-    float sil = smoothstep(0.62, 0.90, 1.0 - nv);
-    float edge = clamp(max(crease, sil * 0.72), 0.0, 1.0);
-    float3 edgeColor = u.up.w > 0.5 ? float3(0.06, 0.09, 0.14) : float3(0.92, 0.96, 1.0);
-    rgb = mix(rgb, edgeColor, edge * 0.90);
-  }
   return rgb;
 }
 fragment float4 mesh_f(MOut i [[stage_in]], constant U &u [[buffer(1)]]) {
     return float4(shade(i, u), 1.0);
+}
+// Instanced screen-space sharp CAD crease edges (>30 deg dihedral) with proper near-plane clipping (zero streak).
+struct EdgeSeg { packed_float3 a; packed_float3 b; };
+struct EdgeOut { float4 pos [[position]]; float side; };
+vertex EdgeOut edge3_v(uint vid [[vertex_id]], uint iid [[instance_id]],
+                       const device EdgeSeg *segs [[buffer(0)]], constant U &u [[buffer(1)]]) {
+    EdgeSeg s = segs[iid];
+    float4 ca = u.mvp * float4(float3(s.a), 1.0);
+    float4 cb = u.mvp * float4(float3(s.b), 1.0);
+    EdgeOut o;
+    const float wMin = 1e-3;
+    if (ca.w <= wMin && cb.w <= wMin) {
+        o.pos = float4(2.0, 2.0, 2.0, 1.0);
+        o.side = 0.0;
+        return o;
+    }
+    if (ca.w <= wMin) {
+        float t = (wMin - ca.w) / max(cb.w - ca.w, 1e-6);
+        ca = mix(ca, cb, t);
+    } else if (cb.w <= wMin) {
+        float t = (wMin - cb.w) / max(ca.w - cb.w, 1e-6);
+        cb = mix(cb, ca, t);
+    }
+    float2 ndcA = ca.xy / ca.w;
+    float2 ndcB = cb.xy / cb.w;
+    float2 pxA = (ndcA * 0.5 + 0.5) * u.size;
+    float2 pxB = (ndcB * 0.5 + 0.5) * u.size;
+    float2 dir = pxB - pxA;
+    float len = length(dir);
+    float2 nrm = len > 1e-3 ? float2(-dir.y, dir.x) / len : float2(0.0, 1.0);
+    float endBit = (vid & 1) ? 1.0 : 0.0;
+    float side = (vid & 2) ? 1.0 : -1.0;
+    float4 baseClip = endBit > 0.5 ? cb : ca;
+    float2 basePx = endBit > 0.5 ? pxB : pxA;
+    float halfWidthPx = max(u.size.x, u.size.y) > 1200.0 ? 1.55 : 1.15;
+    float2 pPx = basePx + nrm * (side * halfWidthPx);
+    float2 pNdc = pPx / u.size * 2.0 - 1.0;
+    // Slight depth bias toward camera so sharp edges sit cleanly on coplanar faces without z-fighting.
+    float biasedZ = max(0.0, baseClip.z - 0.00045 * baseClip.w);
+    o.pos = float4(pNdc * baseClip.w, biasedZ, baseClip.w);
+    o.side = side;
+    return o;
+}
+fragment float4 edge3_f(EdgeOut i [[stage_in]], constant U &u [[buffer(1)]]) {
+    float a = clamp(1.0 - smoothstep(0.55, 1.0, abs(i.side)), 0.0, 1.0) * 0.92;
+    float3 col = u.up.w > 0.5 ? float3(0.07, 0.10, 0.15) : float3(0.90, 0.95, 1.0);
+    return float4(col * a, a);
 }
 // X-Ray inspection mode: translucent ghosted surface with Fresnel rim emphasis (premultiplied alpha).
 fragment float4 mesh_fxray(MOut i [[stage_in]], constant U &u [[buffer(1)]]) {
