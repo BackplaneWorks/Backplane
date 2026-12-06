@@ -498,7 +498,13 @@ async fn serve_push_with_guard(
                 if !open_file.is_empty() {
                     let open_norm = canonical::same_file(&open_file);
                     if target_paths.iter().any(|p| canonical::same_file(&p.to_string_lossy()) == open_norm) {
-                        let _ = super::embed::reload_file(hub, &root_str, &open_file).await;
+                        if let Err(why) = super::embed::reload_file(hub, &root_str, &open_file).await {
+                            super::embed::set_coedit_state(
+                                hub,
+                                &root_str,
+                                json!({"state": "conflict", "file": open_file, "reason": why}),
+                            ).await;
+                        }
                     }
                 }
             }
@@ -1899,5 +1905,114 @@ done
         for p in [&p_loc_a0, &p_loc_ae, &p_loc_b, &p_loc_aret, &p_loc_aundo, &p_rem_a0, &p_rem_ae, &p_rem_aundo] {
             eprintln!("E2E_SHOT {}", p.display());
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn owner_push_guards_embedded_dirty_busy_and_reloads_or_surfaces_conflict() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let base = crate::plat::tmp::short_dir("sc-owng");
+        let (home, proj) = (base.join("home"), base.join("proj"));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(proj.join("mech")).unwrap();
+        let sc_path = proj.join("mech/case.sc");
+        std::fs::write(&sc_path, b"v1").unwrap();
+        let v1_sha = farblob::sha256_hex(b"v1");
+        let v2_bytes = b"v2-from-remote";
+        let v2_sha = farblob::sha256_hex(v2_bytes);
+        let v3_bytes = b"v3-from-remote";
+        let v3_sha = farblob::sha256_hex(v3_bytes);
+
+        let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+
+        // Mode: 0 = busy (error), 1 = dirty, 2 = clean + reload ok, 3 = clean + revert fails
+        let mode = Arc::new(std::sync::atomic::AtomicU8::new(0));
+        let mode_c = mode.clone();
+        let cmds = Arc::new(Mutex::new(Vec::<String>::new()));
+        let cmds_c = cmds.clone();
+        let sc_str = sc_path.to_string_lossy().into_owned();
+        let sc_str_c = sc_str.clone();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                let (mode_c, cmds_c, sc_str_c) = (mode_c.clone(), cmds_c.clone(), sc_str_c.clone());
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(&mut s);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 { return }
+                    let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                    let m = mode_c.load(std::sync::atomic::Ordering::SeqCst);
+                    let method = v["method"].as_str().unwrap_or("");
+                    if method == "ui.camera" {
+                        cmds_c.lock().unwrap().push("ui.camera".into());
+                        let res = json!({"ok": true, "id": v["id"], "result": {"camera": {"target": [0.0, 0.0, 0.0], "yaw": 0.5, "pitch": 0.4, "distance": 150.0, "up": "z"}}});
+                        let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+                        return;
+                    }
+                    let cmd = v["params"]["command"].as_str().unwrap_or("").to_string();
+                    cmds_c.lock().unwrap().push(cmd.clone());
+                    let res = match cmd.as_str() {
+                        "document.list" => if m == 0 {
+                            json!({"ok": false, "id": v["id"], "error": "control channel busy"})
+                        } else {
+                            json!({"ok": true, "id": v["id"], "result": {"documents": [
+                                {"document_id": "d1", "path": sc_str_c, "active": true, "dirty": m == 1}
+                            ]}})
+                        },
+                        "file.revert_saved" => if m == 3 {
+                            json!({"ok": false, "id": v["id"], "error": "dirty race during revert"})
+                        } else {
+                            json!({"ok": true, "id": v["id"], "result": {"document_id": "d1", "active": true}})
+                        },
+                        _ => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
+                    };
+                    let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+                });
+            }
+        });
+
+        let root_str = proj.to_string_lossy().into_owned();
+        super::super::embed::set_control_for_test(&root_str, port, "tok", &sc_str);
+
+        let push_payload = |base_sha: &str, bytes: &[u8], sha: &str| {
+            json!({"files": [{"rel": "mech/case.sc", "baseSha256": base_sha, "sha256": sha, "data": base64::engine::general_purpose::STANDARD.encode(bytes)}]})
+        };
+
+        // 1. Embedded editor busy -> fail closed ("embedded editor busy")
+        mode.store(0, std::sync::atomic::Ordering::SeqCst);
+        let r0 = serve_push_with_guard(&hub, "link1", &proj, &push_payload(&v1_sha, v2_bytes, &v2_sha), None).await;
+        assert_eq!(r0["ok"], false, "{r0}");
+        assert_eq!(r0["reason"], "embedded editor busy", "{r0}");
+        assert_eq!(std::fs::read(&sc_path).unwrap(), b"v1");
+
+        // 2. Embedded editor dirty -> refused ("unsaved local edit")
+        mode.store(1, std::sync::atomic::Ordering::SeqCst);
+        let r1 = serve_push_with_guard(&hub, "link1", &proj, &push_payload(&v1_sha, v2_bytes, &v2_sha), None).await;
+        assert_eq!(r1["ok"], false, "{r1}");
+        assert_eq!(r1["reason"], "unsaved local edit", "{r1}");
+        assert_eq!(std::fs::read(&sc_path).unwrap(), b"v1");
+
+        // 3. Embedded editor clean -> writes atomically and reloads with camera preservation
+        mode.store(2, std::sync::atomic::Ordering::SeqCst);
+        cmds.lock().unwrap().clear();
+        let r2 = serve_push_with_guard(&hub, "link1", &proj, &push_payload(&v1_sha, v2_bytes, &v2_sha), None).await;
+        assert_eq!(r2["ok"], true, "{r2}");
+        assert_eq!(std::fs::read(&sc_path).unwrap(), v2_bytes);
+        let log2 = cmds.lock().unwrap().clone();
+        assert!(log2.contains(&"ui.camera".to_string()) && log2.contains(&"file.revert_saved".to_string()) && log2.contains(&"view.apply".to_string()), "{log2:?}");
+        assert!(super::super::embed::coedit_state_for_test(&root_str).is_null());
+
+        // 4. Post-push reload failure -> surfaced as coedit conflict state instead of swallowed
+        mode.store(3, std::sync::atomic::Ordering::SeqCst);
+        let r3 = serve_push_with_guard(&hub, "link1", &proj, &push_payload(&v2_sha, v3_bytes, &v3_sha), None).await;
+        assert_eq!(r3["ok"], true, "{r3}");
+        let ce = super::super::embed::coedit_state_for_test(&root_str);
+        assert_eq!(ce["state"], "conflict", "reload error must surface coedit conflict: {ce}");
+        assert!(ce["reason"].as_str().unwrap_or("").contains("dirty race during revert"), "{ce}");
+
+        super::super::embed::set_live_for_test(&root_str, false);
+        srv.abort();
     }
 }

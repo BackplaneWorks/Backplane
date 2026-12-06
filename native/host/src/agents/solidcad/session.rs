@@ -60,6 +60,35 @@ impl<'a> InFlight<'a> {
     fn done(mut self) { if self.armed { *self.slot.lock().unwrap() = None } self.armed = false }
 }
 
+/// Drop guard that clears `editor.solidcraft.<digest>`'s `coedit` banner if a bridged call or save-gate
+/// is cancelled/dropped mid-flight.
+struct CoeditClear {
+    hub: Option<Arc<crate::hub::Hub>>,
+    root: String,
+    armed: bool,
+}
+impl CoeditClear {
+    fn new(hub: Option<Arc<crate::hub::Hub>>, root: String) -> Self {
+        Self { hub, root, armed: false }
+    }
+    fn arm(&mut self) { self.armed = true; }
+    fn disarm(&mut self) { self.armed = false; }
+}
+impl Drop for CoeditClear {
+    fn drop(&mut self) {
+        if self.armed {
+            if let Some(hub) = self.hub.take() {
+                let root = self.root.clone();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        crate::solidcraft::embed::set_coedit_state(&hub, &root, Value::Null).await;
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn sha(bytes: &[u8]) -> String { use sha2::Digest; hex::encode(&sha2::Sha256::digest(bytes)[..8]) }
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 fn fail(v: Value) -> (bool, Value) { (false, v) }
@@ -137,33 +166,35 @@ impl Session {
         let gate = crate::solidcraft::embed::coedit_gate(&root_str);
         gate.clear();
         let file_label = open_path.clone().or_else(|| inner.design.clone()).unwrap_or_default();
+        let mut clear = CoeditClear::new(self.hub.clone(), root_str.clone());
+        clear.arm();
         self.publish_coedit(json!({
             "state": "waiting_save",
             "tool": tool,
             "file": file_label,
             "reason": "Unsaved edits in SolidCraft — save to let the agent continue",
         })).await;
-        match gate.wait(self.gate_wait_duration()).await {
+        let out = match gate.wait(self.gate_wait_duration()).await {
             Some(crate::solidcraft::embed::CoeditDecision::Save)
             | Some(crate::solidcraft::embed::CoeditDecision::Reload) => {
-                let Some(c) = inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) else {
-                    return Err(json!({"error": "SolidCraft session closed while waiting for save", "coedit": {"blocked": "busy"}}));
-                };
-                match Self::probe_dirty_bridged(c).await {
-                    Ok((new_path, false)) => {
-                        if new_path.is_some() {
-                            inner.design = new_path.clone();
+                match inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) {
+                    None => Err(json!({"error": "SolidCraft session closed while waiting for save", "coedit": {"blocked": "busy"}})),
+                    Some(c) => match Self::probe_dirty_bridged(c).await {
+                        Ok((new_path, false)) => {
+                            if new_path.is_some() {
+                                inner.design = new_path.clone();
+                            }
+                            Ok(new_path.or(open_path))
                         }
-                        Ok(new_path.or(open_path))
-                    }
-                    Ok((new_path, true)) => {
-                        let f = new_path.or(open_path).unwrap_or_default();
-                        Err(json!({
-                            "error": "SolidCraft still reports unsaved edits after save/reload. Ask the person to save before retrying.",
-                            "coedit": {"blocked": "unsaved_user_edits", "file": f},
-                        }))
-                    }
-                    Err(why) => Err(json!({"error": why, "coedit": {"blocked": "busy"}})),
+                        Ok((new_path, true)) => {
+                            let f = new_path.or(open_path).unwrap_or_default();
+                            Err(json!({
+                                "error": "SolidCraft still reports unsaved edits after save/reload. Ask the person to save before retrying.",
+                                "coedit": {"blocked": "unsaved_user_edits", "file": f},
+                            }))
+                        }
+                        Err(why) => Err(json!({"error": why, "coedit": {"blocked": "busy"}})),
+                    },
                 }
             }
             Some(crate::solidcraft::embed::CoeditDecision::Keep) => Err(json!({
@@ -174,7 +205,37 @@ impl Session {
                 "error": "SolidCraft has unsaved edits from the person. Ask them to save (or click 'Save & Continue' in the SolidCraft banner) before applying changes.",
                 "coedit": {"blocked": "unsaved_user_edits", "file": file_label},
             })),
+        };
+        if out.is_err() {
+            self.publish_coedit(Value::Null).await;
         }
+        clear.disarm();
+        out
+    }
+
+    /// Fail-closed check against all open SolidCraft tabs (including inactive ones) so an agent
+    /// write, replace, or checkpoint restore can never clobber an unsaved inactive tab on disk.
+    async fn check_inactive_dirty_targets(&self, targets: &[String]) -> Result<(), Value> {
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let root_str = self.root.to_string_lossy().into_owned();
+        let unsaved = crate::solidcraft::embed::unsaved_docs_checked(&root_str)
+            .await
+            .map_err(|why| json!({"error": why, "coedit": {"blocked": "busy"}}))?;
+        if unsaved.is_empty() {
+            return Ok(());
+        }
+        for t in targets {
+            let t_norm = crate::files::kicad::canonical::same_file(t);
+            if unsaved.iter().any(|u| crate::files::kicad::canonical::same_file(u) == t_norm) {
+                return Err(json!({
+                    "error": format!("SolidCraft has unsaved edits in open tab {t}. Ask the person to save that tab before overwriting or replacing it."),
+                    "coedit": {"blocked": "unsaved_user_edits", "file": t},
+                }));
+            }
+        }
+        Ok(())
     }
 
     fn index_path(&self) -> PathBuf { self.dir.join("checkpoints.json") }
@@ -326,41 +387,29 @@ impl Session {
             }
         }
         if changing { touched.extend(inner.design.clone()) }
+        let mut tab_targets = touched.clone();
+        if class == Class::Replace {
+            if let Some(p) = args.get("path").or_else(|| args.pointer("/params/path")).and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                tab_targets.push(p.to_string());
+            }
+        }
+        if is_bridged && !tab_targets.is_empty() {
+            if let Err(blocked) = self.check_inactive_dirty_targets(&tab_targets).await {
+                return fail(noted(blocked, &notes));
+            }
+        }
         touched.retain(|p| Path::new(p).starts_with(&self.root));
         if !touched.is_empty() { if let Err(why) = guard(touched).await { return fail(json!({"error": why})) } }
         let mut ck = None;
         if changing { if let Some(f) = inner.design.clone() { match self.checkpoint_file(&f, &format!("before {tool}"), false) { Ok(c) => ck = c, Err(e) => notes.push(e) } } }
-        struct CoeditClear {
-            hub: Option<Arc<crate::hub::Hub>>,
-            root: String,
-            armed: bool,
-        }
-        impl Drop for CoeditClear {
-            fn drop(&mut self) {
-                if self.armed {
-                    if let Some(hub) = self.hub.take() {
-                        let root = self.root.clone();
-                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                            handle.spawn(async move {
-                                crate::solidcraft::embed::set_coedit_state(&hub, &root, Value::Null).await;
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        let mut coedit_clear = CoeditClear {
-            hub: self.hub.clone(),
-            root: self.root.to_string_lossy().into_owned(),
-            armed: false,
-        };
+        let mut coedit_clear = CoeditClear::new(self.hub.clone(), self.root.to_string_lossy().into_owned());
         if changing && is_bridged {
+            coedit_clear.arm();
             self.publish_coedit(json!({
                 "state": "editing",
                 "tool": tool,
                 "file": inner.design.as_deref().unwrap_or(""),
             })).await;
-            coedit_clear.armed = true;
         }
         let flight = InFlight::new(&self.interrupted, tool, matches!(class, Class::Edit | Class::Replace | Class::Write));
         let got = inner.client.as_ref().unwrap().call(tool, &args, self.budget(tool, class)).await;
@@ -453,18 +502,39 @@ impl Session {
                 let mut guard_ = self.inner.lock().await; let inner = &mut *guard_;
                 let mut notes = vec![];
                 if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
-                if inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. })) {
+                let is_bridged = inner.client.as_ref().is_some_and(|c| matches!(c.mode, Mode::Bridged { .. }));
+                if is_bridged {
                     if let Err(blocked) = self.gate_bridged_dirty(inner, "checkpoint.restore").await {
                         return fail(noted(blocked, &notes));
                     }
                 }
-                // the file a restore overwrites is a project file like any other: the turn's snapshot first
+                // the file a restore overwrites is a project file like any other: check inactive dirty tabs + turn's snapshot first
                 let target = { let all = self.checkpoints(); match a.get("id").and_then(Value::as_u64) { Some(i) => all.iter().find(|c| c.id == i).cloned(), None => all.last().cloned() } };
-                if let Some(t) = &target { if Path::new(&t.file).starts_with(&self.root) { if let Err(why) = guard(vec![t.file.clone()]).await { return fail(json!({"error": why})) } } }
+                if let Some(t) = &target {
+                    if is_bridged {
+                        if let Err(blocked) = self.check_inactive_dirty_targets(std::slice::from_ref(&t.file)).await {
+                            return fail(noted(blocked, &notes));
+                        }
+                    }
+                    if Path::new(&t.file).starts_with(&self.root) { if let Err(why) = guard(vec![t.file.clone()]).await { return fail(json!({"error": why})) } }
+                }
+                let mut coedit_clear = CoeditClear::new(self.hub.clone(), self.root.to_string_lossy().into_owned());
+                if is_bridged {
+                    coedit_clear.arm();
+                    self.publish_coedit(json!({
+                        "state": "editing",
+                        "tool": "checkpoint.restore",
+                        "file": target.as_ref().map(|t| t.file.as_str()).unwrap_or(""),
+                    })).await;
+                }
                 let (ck, kept) = match self.restore_file(a.get("id").and_then(Value::as_u64)) { Ok(x) => x, Err(e) => return fail(json!({"error": e})) };
                 let c = inner.client.as_ref().unwrap();
                 let opened = c.call("open", &json!({"path": ck.file}), self.budget("open", Class::Replace)).await;
                 let (i, m) = Self::probe(c).await;
+                if coedit_clear.armed {
+                    coedit_clear.disarm();
+                    self.publish_coedit(Value::Null).await;
+                }
                 inner.design = Some(ck.file.clone()); inner.source = Some(ck.file.clone()); inner.edits_since_look = 1; inner.repeats = Default::default();
                 let mut out = json!({"restored": {"id": ck.id, "file": ck.file, "note": ck.note}, "design": h::digest(i.as_ref(), m.as_ref())});
                 if let Some(k) = kept { out["kept"] = json!({"id": k.id, "note": k.note}) }
