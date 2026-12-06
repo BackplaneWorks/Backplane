@@ -75,6 +75,7 @@ export interface ComposerCallbacks {
   onUsageAction?: (act: UsageActId) => void;
   onBudgetAction?: (action: string, value: string) => void;
   onQuotaAction?: (action: string) => void;
+  onDraftChange?: (text: string) => void;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -480,6 +481,7 @@ export class ComposerView {
       this.autoGrow();
       this.clearError();
       this.updatePopups();
+      this.cb.onDraftChange?.(this.textarea.value);
     });
 
     this.textarea.addEventListener("click", () => {
@@ -1093,10 +1095,25 @@ export class ComposerView {
     }
   }
 
-  public setDraft(text: string): void {
+  public setDraft(text: string, focus = true, notify = true): void {
     this.textarea.value = text;
     this.autoGrow();
-    this.textarea.focus();
+    if (notify) this.cb.onDraftChange?.(this.textarea.value);
+    if (focus) this.textarea.focus();
+  }
+
+  public getAttachments(): PendingAttachment[] {
+    return [...this.attachments];
+  }
+
+  public setAttachments(list: PendingAttachment[]): void {
+    this.attachments = [...list];
+    this.renderAttachments();
+  }
+
+  public dismissPopup(): void {
+    this.mentionReqSeq += 1;
+    this.closePopup();
   }
 
   /** The reply being written, or null: the strip over the box. Text goes in as text only. */
@@ -1132,6 +1149,7 @@ export class ComposerView {
     const cur = this.textarea.value;
     this.textarea.value = cur ? `${prefix}\n${cur}` : prefix;
     this.autoGrow();
+    this.cb.onDraftChange?.(this.textarea.value);
     this.textarea.focus();
   }
 
@@ -1281,6 +1299,7 @@ export class ComposerView {
       if (cmd) {
         this.textarea.value = `/${cmd.word} `;
         this.autoGrow();
+        this.cb.onDraftChange?.(this.textarea.value);
         this.textarea.focus();
       }
       this.closePopup();
@@ -1296,6 +1315,7 @@ export class ComposerView {
         this.textarea.value = next.text;
         this.textarea.selectionStart = this.textarea.selectionEnd = next.caret;
         this.autoGrow();
+        this.cb.onDraftChange?.(this.textarea.value);
         this.textarea.focus();
       }
       this.closePopup();

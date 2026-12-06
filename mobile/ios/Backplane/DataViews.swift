@@ -374,10 +374,10 @@ struct DataThreadsView: View {
                     .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
             }.dflat()
         }
-        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
+        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
         .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
-        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
-        .navigationDestination(for: DRoom.self) { DataRoomView(client: client, room: $0) }
+        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
+        .navigationDestination(for: DRoom.self) { DataRoomView(client: client, room: $0).id($0.id) }
         .navigationDestination(for: DSwarmRoute.self) { DataSwarmView(client: client, route: $0, onOpenProject: { path.append($0) }) }
         .navigationDestination(for: DViewerRoute.self) { r in
             if let t = client.threads.first(where: { $0.id == r.id }) { DataViewerView(client: client, thread: t, openFile: r.file, line: r.line, tab: r.tab) }
@@ -1503,6 +1503,7 @@ struct DataThreadView: View {
 
     init(client: DataClient, id: String, at: String? = nil, onOpenProject: ((DProjectRoute) -> Void)? = nil) {
         self.client = client; self.id = id; self.at = at; self.onOpenProject = onOpenProject
+        _text = State(initialValue: client.drafts[id] ?? "")
         client.ensureThreadLoadedFromDisk(id)
         let saved = client.scrollAnchors[id]
         let wantsRestore = saved != nil && !(saved!.atEnd) && !(saved!.entryId?.isEmpty ?? true)
@@ -1723,7 +1724,20 @@ struct DataThreadView: View {
         }
         // what a hub said before it went away is asked again; the pills stay as they are until it answers
         .onChange(of: client.conn) { _, c in if c == .online { refAsked = [] } }
-        .onChange(of: id) { _, _ in refKnown = [:]; refAsked = [] }
+        .onChange(of: id) { oldId, newId in
+            if oldId != newId {
+                client.closeThread(oldId)
+                text = client.drafts[newId] ?? ""
+                pending = []
+                pendingFiles = []
+                notice = ""
+                caret = nil
+                refKnown = [:]
+                refAsked = []
+                client.openThread(newId)
+                client.voice.open(newId)
+            }
+        }
         .task(id: "\(list.count)|\(thread?.state ?? "")|\(client.conn == .online)") { if client.has("order"), let o = try? await client.order(id) { order = o } else if !client.has("order") { order = nil } }
         // the review bar (#1305): asked again when the thread's entries or turn change (a review starts with a turn; a press anywhere logs a line)
         .task(id: "r|\(list.count)|\(thread?.state ?? "")|\(client.conn == .online)") { if client.has("reviewmode") { if let r = try? await client.review(id) { review = r } } else { review = nil } }

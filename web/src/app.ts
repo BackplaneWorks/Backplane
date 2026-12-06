@@ -6,7 +6,8 @@
 import { AddProjectDialog } from "./addproject";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
-import { ComposerView, type MentionItem, type SlashCommand } from "./composer";
+import { ComposerView, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
+import { DraftStore } from "./drafts";
 import type { DeliveryView } from "./delivery-ladder";
 import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
 import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
@@ -393,6 +394,7 @@ function mountApp(): void {
   let secondaryViewerController: ReturnType<ViewerMountFn> | null = null;
   const projectHostThread = new Map<string, string>();
   const hostPaneState = new Map<string, { primary: string; secondary: string }>();
+  const draftStore = new DraftStore<PendingAttachment>();
   const THREAD_CACHE_MAX = 20;
   let shellHashes: Record<string, string> = {};
   const threadCache = new Map<string, {
@@ -623,8 +625,11 @@ function mountApp(): void {
       } else {
         bots = bots.filter((b) => b.id !== bot.id);
       }
+      draftStore.clear(bot.thread);
       if (selectedThreadId === bot.thread) {
         selectedThreadId = "";
+        composer.setDraft("", false, false);
+        composer.setAttachments([]);
         chat.setThread(null, [], false, null, null);
         updateHeader();
       }
@@ -954,8 +959,17 @@ function mountApp(): void {
 
   let voice: VoiceController;
   const composer = new ComposerView(centerEl, {
-    onSend: (text, attachments, videos) => { void sendMessage(text, attachments, videos); },
-    onRunCommand: (text) => { void runSlashCommand(text); },
+    onSend: (text, attachments, videos) => {
+      if (selectedThreadId) draftStore.clear(selectedThreadId);
+      void sendMessage(text, attachments, videos);
+    },
+    onRunCommand: (text) => {
+      if (selectedThreadId) draftStore.clear(selectedThreadId);
+      void runSlashCommand(text);
+    },
+    onDraftChange: (text) => {
+      if (selectedThreadId) draftStore.set(selectedThreadId, text);
+    },
     onInterrupt: () => {
       if (selectedThreadId) void hub.rpc("turn.interrupt", { thread: selectedThreadId }).catch(() => {});
     },
@@ -2476,8 +2490,15 @@ function mountApp(): void {
     }
 
     const otherThread = selectedThreadId !== threadId;
+    const prevThreadId = selectedThreadId;
     selectedThreadId = threadId;
-    if (otherThread) composer.resetSkillPills();
+    if (otherThread) {
+      const next = draftStore.switchThread(prevThreadId, threadId, composer.getDraft(), composer.getAttachments());
+      composer.setDraft(next.text, false, false);
+      composer.setAttachments(next.attachments);
+      composer.dismissPopup();
+      composer.resetSkillPills();
+    }
     composer.closeModelPicker();
     const cached = threadCache.get(threadId);
     olderCursor = cached?.olderCursor ?? null;
