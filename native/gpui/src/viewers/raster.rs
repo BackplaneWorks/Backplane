@@ -166,7 +166,7 @@ fn project(mesh: &Mesh, fades: &[f32], lo: usize, hi: usize, g: &Geo, out: &mut 
 
 // ---- lighting -----------------------------------------------------------------------------------------------------------
 /// The material model of solid.wgsl, in camera space (x right, y up, z forward): the test `gpu_and_cpu_agree` holds the two together.
-struct Light { key: V3, fill: V3, sky_key: V3, sky_fill: V3, top: [f32; 3], bottom: [f32; 3], rows: f32 }
+struct Light { key: V3, fill: V3, rim: V3, sky_key: V3, sky_fill: V3, sky_lower: V3, top: [f32; 3], bottom: [f32; 3], rows: f32 }
 impl Light { fn bg(&self, y: f32) -> [f32; 3] { let t = y / self.rows; std::array::from_fn(|i| self.top[i] + (self.bottom[i] - self.top[i]) * t) } }
 /// An sRGB byte as linear light.
 pub fn to_linear(c: u8) -> f32 { let v = c as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }
@@ -181,12 +181,13 @@ fn albedo(c: u32) -> [f32; 3] { [((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 2
 /// Roughness, metalness, coat, guessed from a colour: the wire carries no more.
 fn estimate(c: [f32; 3]) -> [f32; 3] {
     let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
-    if hi < 0.12 && hi - lo < (hi * 0.45).max(0.015) { return [0.63, 0.0, 0.12] }
-    if lo > 0.9 { return [0.82, 0.0, 0.0] }
-    if c[0] > 0.18 && c[1] > c[0] * 0.55 && c[1] < c[0] * 1.02 && c[2] < c[1] * 0.45 { return [0.3, 0.86, 0.0] }
-    if hi - lo < hi * 0.16 && lo > 0.18 && hi < 0.9 { return [0.28, 0.82, 0.0] }
-    if c[0] > c[2] * 1.25 && c[1] > c[2] * 1.12 && c[0] > 0.06 { return [0.72, 0.0, 0.0] }
-    if hi - lo > (hi * 0.28).max(0.015) { return [0.36, 0.0, 0.35] }
+    if hi < 0.12 && hi - lo < (hi * 0.45).max(0.015) { return [0.52, 0.0, 0.18] }
+    if lo > 0.85 { return [0.72, 0.0, 0.06] }
+    if c[0] > 0.18 && c[1] > c[0] * 0.50 && c[1] < c[0] * 1.02 && c[2] < c[1] * 0.50 { return [0.16, 0.96, 0.0] }
+    if c[0] > 0.22 && c[1] > c[0] * 0.22 && c[1] <= c[0] * 0.50 && c[2] < c[1] * 0.50 { return [0.20, 0.94, 0.0] }
+    if hi - lo < hi * 0.16 && lo > 0.18 && hi < 0.9 { return [0.22, 0.90, 0.0] }
+    if c[0] > c[2] * 1.25 && c[1] > c[2] * 1.12 && c[0] > 0.06 { return [0.76, 0.0, 0.0] }
+    if hi - lo > (hi * 0.28).max(0.015) { return [0.32, 0.0, 0.45] }
     [0.55, 0.0, 0.0]
 }
 fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
@@ -205,29 +206,33 @@ fn lit(n: V3, v: V3, l: V3, base: [f32; 3], f0: [f32; 3], rough: f32, metal: f32
 }
 fn studio(l: &Light, r: V3, rough: f32, metal: f32) -> [f32; 3] {
     let q = [r[0], r[1], -r[2]];
-    let power = mix(110.0, 3.0, rough * rough);
-    let (key, fill) = (dot(q, l.sky_key).max(0.0).powf(power), dot(q, l.sky_fill).max(0.0).powf(power * 0.65));
-    let sky = (0.12 + 0.2 * smoothstep(-0.4, 0.25, q[1]) + 0.7 * smoothstep(0.45, 0.85, q[1])) * mix(0.15, 1.0, metal);
-    [sky + 1.5 * key + 0.65 * fill, sky + 1.48 * key + 0.72 * fill, sky + 1.42 * key + 0.85 * fill]
+    let power = mix(180.0, 4.0, rough * rough);
+    let strip = smoothstep(0.08, 0.36 + rough * 0.25, q[1]) * (1.0 - smoothstep(0.58 - rough * 0.18, 0.92, q[1]))
+        * smoothstep(-0.75, -0.15, q[0]) * (1.0 - smoothstep(0.25, 0.85, q[0]));
+    let (key, fill) = (dot(q, l.sky_key).max(0.0).powf(power), dot(q, l.sky_fill).max(0.0).powf(power * 0.55));
+    let lower = dot(q, l.sky_lower).max(0.0).powf(mix(18.0, 2.5, rough)) * 0.42;
+    let face = q[2].max(0.0).powf(mix(12.0, 2.0, rough)) * 0.52 * mix(0.16, 1.0, metal);
+    let baffle = (0.08 + 0.14 * smoothstep(-0.55, 0.10, q[1]) + 0.52 * strip + 0.45 * smoothstep(0.65, 0.92, q[1])) * mix(0.22, 1.0, metal);
+    [baffle + 1.75 * key + 0.72 * fill + 0.55 * lower + 0.86 * face, baffle + 1.68 * key + 0.82 * fill + 0.58 * lower + 0.83 * face, baffle + 1.56 * key + 0.96 * fill + 0.62 * lower + 0.78 * face]
 }
 /// The colour (linear) of a surface point: `n` camera-space unit normal, `ray` the unit direction from the eye to the point, `c` its wire colour.
 #[inline]
 fn light(l: &Light, n: V3, ray: V3, c: u32) -> [f32; 3] {
     let base = albedo(c);
     let mut m = estimate(base);
-    if c >> 24 != 0 && m[0] < 0.8 { m = [0.24, 0.0, 1.0]; } // a translucent coat that is not silk is the soldermask: glossy, the person's choice (2026-10-31)
+    if c >> 24 != 0 && m[0] < 0.74 { m = [0.26, 0.0, 1.0]; } // a translucent coat that is not silk/FR4 is the soldermask: glossy LPI epoxy
     let [rough, metal, coat] = m;
     let v = [-ray[0], -ray[1], -ray[2]];
     let n = if dot(n, v) < 0.0 { [-n[0], -n[1], -n[2]] } else { n }; // two-sided: boards are thin, and a back face shows the same as a front
     let nv = dot(n, v).max(0.0);
     let f0: [f32; 3] = std::array::from_fn(|i| mix(0.04, base[i], metal));
-    let amb = (1.0 - metal) * (if rough >= 0.8 { 0.80 } else { 0.34 } + 0.10 * n[1].max(0.0));
-    let (k, f) = (lit(n, v, l.key, base, f0, rough, metal), lit(n, v, l.fill, base, f0, rough, metal));
+    let amb = (1.0 - metal) * (if rough >= 0.70 { 0.72 } else { 0.30 } + 0.12 * n[1].max(0.0) + 0.06 * (-n[1]).max(0.0));
+    let (k, f, rm) = (lit(n, v, l.key, base, f0, rough, metal), lit(n, v, l.fill, base, f0, rough, metal), lit(n, v, l.rim, base, f0, rough, metal));
     let d = 2.0 * dot(n, v); let r = [n[0] * d - v[0], n[1] * d - v[1], n[2] * d - v[2]];
     let (env, fe) = (studio(l, r, rough, metal), fresnel(f0, nv));
-    let (gloss, fc) = if coat > 0.0 { (studio(l, r, 0.3, 0.0), fresnel([0.04; 3], nv)) } else { ([0.0; 3], [0.0; 3]) };
+    let (gloss, fc) = if coat > 0.0 { (studio(l, r, 0.12, 0.0), fresnel([0.048; 3], nv)) } else { ([0.0; 3], [0.0; 3]) };
     std::array::from_fn(|i| {
-        let rgb = base[i] * amb + k[i] * 1.5 + f[i] * 0.85 + env[i] * fe[i] * (1.0 - rough * 0.35) + gloss[i] * fc[i] * coat;
+        let rgb = base[i] * amb + k[i] * 1.55 + f[i] * 0.85 + rm[i] * 0.38 + env[i] * fe[i] * (1.0 - rough * 0.35) + gloss[i] * fc[i] * coat * 0.95;
         rgb / (1.0 + (rgb - 0.8).max(0.0) * 0.28) // a soft shoulder for highlights
     })
 }
@@ -323,7 +328,7 @@ pub fn render_faded(mesh: &Mesh, fades: &[f32], cam: &Camera, w: usize, h: usize
     let (iw, ih) = (w as i32 * ss, h as i32 * ss);
     let f = 1.0 / (FOV / 2.0).tan();
     let g = Geo { eye: cam.eye(), right: cam.right, up: cam.up, fwd: cam.fwd, near: (cam.dist * 0.02).max(1e-3), cx: iw as f32 / 2.0, cy: ih as f32 / 2.0, scale: ih as f32 / 2.0 * f, w: iw, h: ih };
-    let l = Light { key: norm([-0.55, 0.75, -0.65]), fill: norm([0.85, 0.25, -0.35]), sky_key: norm([-0.55, 0.75, 0.65]), sky_fill: norm([0.85, 0.25, 0.35]),
+    let l = Light { key: norm([-0.55, 0.75, -0.65]), fill: norm([0.85, 0.25, -0.35]), rim: norm([-0.35, -0.45, 0.82]), sky_key: norm([-0.42, 0.68, 0.60]), sky_fill: norm([0.82, 0.28, 0.50]), sky_lower: norm([0.0, -0.78, 0.62]),
         top: back.linear().0, bottom: back.linear().1, rows: ih as f32 };
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     // 1: project, in chunks over the cores

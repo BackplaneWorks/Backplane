@@ -390,12 +390,21 @@ fn colour(s: &str) -> Option<Rgba> {
         return match h.len() { 6 => Some(rgba(v(0)?, v(2)?, v(4)?, 255)), 8 => Some(rgba(v(0)?, v(2)?, v(4)?, v(6)?)), _ => None };
     }
     Some(match s.to_ascii_lowercase().as_str() {
-        "green" => rgba(60, 150, 80, 255), "red" => rgba(128, 0, 0, 255), "blue" => rgba(0, 0, 128, 255), "purple" => rgba(80, 0, 80, 255),
-        "black" => rgba(20, 20, 20, 255), "white" => rgba(200, 200, 200, 255), "yellow" => rgba(128, 128, 0, 255),
-        "fr4 natural" => rgba(109, 116, 75, 212), "ptfe natural" => rgba(252, 252, 250, 230), "polyimide" => rgba(205, 130, 0, 170),
-        "phenolic natural" => rgba(92, 17, 6, 230), "aluminum" => rgba(213, 213, 213, 255),
+        "green" => rgba(22, 86, 48, 235), "red" => rgba(140, 24, 24, 235), "blue" => rgba(20, 54, 132, 235), "purple" => rgba(72, 26, 110, 235),
+        "black" => rgba(22, 24, 27, 254), "white" => rgba(232, 232, 228, 240), "yellow" => rgba(170, 142, 22, 235),
+        "fr4 natural" => rgba(124, 126, 82, 255), "ptfe natural" => rgba(252, 252, 250, 255), "polyimide" => rgba(205, 130, 0, 255),
+        "phenolic natural" => rgba(92, 17, 6, 255), "aluminum" => rgba(213, 213, 213, 255),
         _ => return None,
     })
+}
+fn mask_rgba(c: Rgba) -> Rgba {
+    // Solder mask is a deep, glossy LPI epoxy coat; clear != 0 marks it for clearcoat shading while
+    // keeping high opacity so raw copper/FR4 never muddies the mask hue (copper relief uses Beer-Lambert tinting in mesh.rs).
+    if c.a >= 0.999 && c.r.max(c.g).max(c.b) >= 0.12 { Rgba { a: 235.0 / 255.0, ..c } } else { c }
+}
+fn silk_rgba(s: &str, c: Rgba) -> Rgba {
+    // Silkscreen ink is opaque; KiCad's "White" on silk is bright titanium-white ink rather than dim off-white mask.
+    if s.trim().eq_ignore_ascii_case("white") { rgba(244, 244, 242, 255) } else { Rgba { a: 1.0, ..c } }
 }
 fn finish(s: &str) -> Finish {
     match s.to_ascii_lowercase().as_str() {
@@ -415,12 +424,13 @@ fn setup(x: &Sx) -> Setup {
         let mut sum = 0.0;
         for l in su.all("layer") {
             sum += l.all("thickness").map(|t| nf(t, 0)).sum::<f64>();
-            let c = colour(l.attr("color"));
+            let cname = l.attr("color");
+            let c = colour(cname);
             match l.arg(0) {
-                "F.Mask" => st.mask_top = c, "B.Mask" => st.mask_bottom = c,
-                "F.SilkS" => st.silk_top = c, "B.SilkS" => st.silk_bottom = c,
+                "F.Mask" => st.mask_top = c.map(mask_rgba), "B.Mask" => st.mask_bottom = c.map(mask_rgba),
+                "F.SilkS" => st.silk_top = c.map(|v| silk_rgba(cname, v)), "B.SilkS" => st.silk_bottom = c.map(|v| silk_rgba(cname, v)),
                 "F.Cu" => { let t = nf(l.get("thickness"), 0); if t > 0.0 { st.copper = t } }
-                n if n.starts_with("dielectric") => { if st.substrate.is_none() { st.substrate = c } }
+                n if n.starts_with("dielectric") => { if st.substrate.is_none() { st.substrate = c.map(|v| Rgba { a: 1.0, ..v }) } }
                 _ => {}
             }
         }
@@ -580,7 +590,7 @@ mod tests {
     #[test] fn stackup_thickness_colours_finish() {
         let b = pcb("(general (thickness 1.2)) (setup (stackup (layer \"F.SilkS\" (type \"Top Silk Screen\") (color \"White\")) (layer \"F.Mask\" (type \"Top Solder Mask\") (color \"Red\") (thickness 0.01)) (layer \"F.Cu\" (type \"copper\") (thickness 0.07)) (layer \"dielectric 1\" (type \"core\") (thickness 1.0) (color \"#102030FF\")) (layer \"B.Cu\" (type \"copper\") (thickness 0.07)) (layer \"B.Mask\" (type \"Bottom Solder Mask\") (color \"#00FF0080\") (thickness 0.01)) (copper_finish \"ENIG\")) (pad_to_mask_clearance 0.07))");
         assert!((b.stack.thickness - 1.16).abs() < 1e-12); assert_eq!(b.stack.copper, 0.07);
-        assert_eq!(b.stack.mask_top, Some(rgba(128, 0, 0, 255))); assert_eq!(b.stack.silk_top, Some(rgba(200, 200, 200, 255)));
+        assert_eq!(b.stack.mask_top, Some(rgba(140, 24, 24, 235))); assert_eq!(b.stack.silk_top, Some(rgba(244, 244, 242, 255)));
         assert_eq!(b.stack.mask_bottom, Some(rgba(0, 255, 0, 128))); assert_eq!(b.stack.substrate, Some(rgba(16, 32, 48, 255)));
         assert_eq!((b.stack.finish, b.stack.mask_margin, b.stack.silk_bottom), (Finish::Enig, 0.07, None));
         let b = pcb("(general (thickness 1.2))"); assert_eq!((b.stack.thickness, b.stack.copper, b.stack.mask_top), (1.2, 0.035, None));

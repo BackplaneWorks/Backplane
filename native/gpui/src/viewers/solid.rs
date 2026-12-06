@@ -1714,14 +1714,35 @@ mod tests {
             let b = std::fs::read(f[0]).unwrap();
             let Some(SolidFrame::Model(_, m)) = parse_frame(&b) else { panic!("{}: not a model", f[0]) };
             let t: Vec<f32> = f[2].split(',').map(|x| x.parse().unwrap()).collect();
-            let mut c = Camera::fitted_for(&m, 1.5).named(f[4]);
+            let (vname, orb) = match f[4].split_once('@') { Some((n, o)) => (n, Some(o)), None => (f[4], None) };
+            let mut c = if vname == "bot_iso" {
+                let mut b = Camera::fitted_for(&m, 1.5);
+                b.fwd[2] = -b.fwd[2]; b.up[2] = -b.up[2]; b.right = super::norm(super::cross(b.fwd, b.up));
+                b
+            } else { Camera::fitted_for(&m, 1.5).named(vname) };
+            if let Some(o) = orb {
+                let ab: Vec<f32> = o.split(',').map(|x| x.parse().unwrap()).collect();
+                c.orbit(ab[0], ab[1]);
+            }
             c.pivot = [t[0], t[1], t[2]]; c.shift = [0.0, 0.0]; c.target = c.pivot; c.dist = f[3].parse().unwrap();
             let (w, h) = (900usize, 600usize);
             let save = |px: Vec<u8>, tag: &str| { let mut px = px; for p in px.chunks_exact_mut(4) { p.swap(0, 2); } image::RgbaImage::from_raw(w as u32, h as u32, px).unwrap().save(format!("{}.{tag}.png", f[1])).unwrap(); };
             let m = Arc::new(m);
+            let t0 = std::time::Instant::now();
             save(render(&m, &c, w, h, 3, &|| true).unwrap(), "cpu");
-            #[cfg(any(target_os = "linux", target_os = "windows"))] if let Some((px, _)) = super::super::solid_gpu::mux().lock().unwrap().render_layers(super::RendererMode::Auto, m.tris.len(), &[(&m, None)], &[], &c, w, h, &super::super::raster::Backdrop::DARK) { save(px, "gpu") }
-            eprintln!("CLOSE {} tris {}", f[1], m.tris.len());
+            let cpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            #[cfg(any(target_os = "linux", target_os = "windows"))] {
+                let mut mux = super::super::solid_gpu::mux().lock().unwrap();
+                if let Some((px, tag)) = mux.render_layers(super::RendererMode::Auto, m.tris.len(), &[(&m, None)], &[], &c, w, h, &super::super::raster::Backdrop::DARK) {
+                    let t1 = std::time::Instant::now();
+                    let _ = mux.render_layers(super::RendererMode::Auto, m.tris.len(), &[(&m, None)], &[], &c, w, h, &super::super::raster::Backdrop::DARK);
+                    let gpu_ms = t1.elapsed().as_secs_f64() * 1000.0;
+                    save(px, "gpu");
+                    eprintln!("CLOSE {} tris {} cpu3x3 {:.1} ms gpu4x({tag}) {:.2} ms", f[1], m.tris.len(), cpu_ms, gpu_ms);
+                    continue;
+                }
+            }
+            eprintln!("CLOSE {} tris {} cpu3x3 {:.1} ms", f[1], m.tris.len(), cpu_ms);
         }
     }
     #[test] fn a_frames_faces_are_runs_of_triangles_and_wrong_ones_are_none() {

@@ -13,13 +13,13 @@ use rayon::prelude::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutlineFrom { /** closed Edge.Cuts loops */ Joined, /** the box of the (unclosed) edge shapes */ EdgeBox, /** the box of all copper */ CopperBox, /** nothing to go on */ Nothing }
 
-const KICAD_MASK: Rgba = Rgba { r: 20.0 / 255.0, g: 51.0 / 255.0, b: 36.0 / 255.0, a: 0.83 };
-const KICAD_SILK: Rgba = Rgba { r: 245.0 / 255.0, g: 245.0 / 255.0, b: 245.0 / 255.0, a: 1.0 };
-const KICAD_FR4: Rgba = Rgba { r: 109.0 / 255.0, g: 116.0 / 255.0, b: 75.0 / 255.0, a: 0.83 };
-const COPPER: Rgba = Rgba { r: 184.0 / 255.0, g: 115.0 / 255.0, b: 50.0 / 255.0, a: 1.0 };
-const GOLD: Rgba = Rgba { r: 178.0 / 255.0, g: 156.0 / 255.0, b: 0.0, a: 1.0 };
-const SILVER: Rgba = Rgba { r: 213.0 / 255.0, g: 213.0 / 255.0, b: 213.0 / 255.0, a: 1.0 };
-const TIN: Rgba = Rgba { r: 160.0 / 255.0, g: 160.0 / 255.0, b: 160.0 / 255.0, a: 1.0 };
+const KICAD_MASK: Rgba = Rgba { r: 22.0 / 255.0, g: 86.0 / 255.0, b: 48.0 / 255.0, a: 235.0 / 255.0 };
+const KICAD_SILK: Rgba = Rgba { r: 244.0 / 255.0, g: 244.0 / 255.0, b: 242.0 / 255.0, a: 1.0 };
+const KICAD_FR4: Rgba = Rgba { r: 124.0 / 255.0, g: 126.0 / 255.0, b: 82.0 / 255.0, a: 1.0 };
+const COPPER: Rgba = Rgba { r: 204.0 / 255.0, g: 122.0 / 255.0, b: 68.0 / 255.0, a: 1.0 };
+const GOLD: Rgba = Rgba { r: 224.0 / 255.0, g: 184.0 / 255.0, b: 64.0 / 255.0, a: 1.0 };
+const SILVER: Rgba = Rgba { r: 218.0 / 255.0, g: 218.0 / 255.0, b: 220.0 / 255.0, a: 1.0 };
+const TIN: Rgba = Rgba { r: 176.0 / 255.0, g: 178.0 / 255.0, b: 182.0 / 255.0, a: 1.0 };
 
 /// A mask this dark (display numbers) is drawn opaque and only marked a coat by transparency 1/255 (glb.rs `board_color`).
 const DARK_MASK: f32 = 0.12;
@@ -31,6 +31,23 @@ pub fn wire(c: Rgba, mask: bool) -> u32 {
     let rgb = chan(linear(c.r)) << 16 | chan(linear(c.g)) << 8 | chan(linear(c.b));
     if mask && c.r.max(c.g).max(c.b) < DARK_MASK { return rgb | 1 << 24 }
     rgb | (255 - chan(c.a)) << 24
+}
+
+/// Beer-Lambert double-pass colour of LPI solder mask over bright metallic copper (vs darker FR4 substrate):
+/// light transmits through the mask's own pigment, reflects off copper underneath, and exits through the same pigment,
+/// making traces & pours distinctly brighter and slightly warmer while preserving the mask's true hue.
+pub fn mask_over_copper_color(c: Rgba) -> Rgba {
+    let hi = c.r.max(c.g).max(c.b);
+    let lo = c.r.min(c.g).min(c.b);
+    if hi < DARK_MASK {
+        // Dark/black mask: subtle graphite sheen over raised copper traces
+        return Rgba { r: (c.r + 0.035).min(0.115), g: (c.g + 0.035).min(0.115), b: (c.b + 0.035).min(0.115), a: c.a };
+    }
+    if lo > 0.78 {
+        return Rgba { r: (c.r * 1.04).min(1.0), g: (c.g * 1.03).min(1.0), b: (c.b * 1.01).min(1.0), a: c.a };
+    }
+    let lift = |ch: f32, warm: f32| (ch * 1.18 * warm + 0.012 * ch.sqrt()).clamp(0.0, 0.95);
+    Rgba { r: lift(c.r, 1.15), g: lift(c.g, 1.08), b: lift(c.b, 0.95), a: c.a }
 }
 
 /// The finish's colour; None for bare copper (nothing is drawn over it).
@@ -197,8 +214,8 @@ fn layers_now(b: &Board) -> Vec<Layer> {
     let barrel_rgba = fin.unwrap_or(copper_rgba);
 
     #[derive(Clone, Copy)]
-    enum K { Laminate, Holes, Copper(Side), Mask(Side), Silk(Side) }
-    let tasks = [K::Copper(Side::Top), K::Copper(Side::Bottom), K::Laminate, K::Mask(Side::Top), K::Mask(Side::Bottom), K::Silk(Side::Top), K::Silk(Side::Bottom), K::Holes];
+    enum K { Laminate, Holes, Outer(Side), Silk(Side) }
+    let tasks = [K::Outer(Side::Top), K::Outer(Side::Bottom), K::Laminate, K::Silk(Side::Top), K::Silk(Side::Bottom), K::Holes];
     let mut out: Vec<Layer> = tasks.par_iter().flat_map_iter(|k| -> Vec<Layer> {
         match *k {
             K::Laminate => {
@@ -206,7 +223,8 @@ fn layers_now(b: &Board) -> Vec<Layer> {
                 m.face(&board, t, true);
                 m.face(&board, 0.0, false);
                 m.walls(&board, 0.0, t);
-                vec![m.into_layer("laminate", wire(st.substrate.unwrap_or(KICAD_FR4), false))]
+                let sub = st.substrate.unwrap_or(KICAD_FR4);
+                vec![m.into_layer("laminate", wire(Rgba { a: 1.0, ..sub }, false))]
             }
             K::Holes => {
                 let mut m = M::default();
@@ -216,25 +234,62 @@ fn layers_now(b: &Board) -> Vec<Layer> {
                 }
                 vec![m.into_layer("hole_walls", wire(barrel_rgba, false))]
             }
-            K::Copper(side) => {
+            K::Outer(side) => {
                 let top = side == Side::Top;
                 // clipped to the board, as KiCad's 3D view and kicad-cli are: a pad off the board's edge is not drawn
                 let cu_s = geom::intersect(&geom::flat(&copper_shapes(b, side, &drill_rings)), &board_rings);
+                let cu_rings = geom::flat(&cu_s);
                 let op = openings(b, side);
-                let (zc, zf) = if top { (t + cu, t + cu + WIRE) } else { (-cu, -cu - WIRE) };
-                let (a, f) = rayon::join(
-                    || { let mut m = M::default(); m.face(&cu_s, zc, top); m.into_layer(if top { "copper_top" } else { "copper_bottom" }, wire(copper_rgba, false)) },
-                    || fin.map(|fc| { let fs = geom::intersect(&geom::flat(&cu_s), &op); let mut m = M::default(); m.face(&fs, zf, top); m.into_layer(if top { "finish_top" } else { "finish_bottom" }, wire(fc, false)) }),
-                );
-                let mut v = vec![a]; v.extend(f); v
-            }
-            K::Mask(side) => {
-                let top = side == Side::Top;
                 let ms = mask_shapes(b, side, &board_rings);
-                let z = if top { t + cu + 2.0 * WIRE } else { -cu - 2.0 * WIRE };
-                let mut m = M::default(); m.face(&ms, z, top);
-                let c = if top { st.mask_top } else { st.mask_bottom }.unwrap_or(KICAD_MASK);
-                vec![m.into_layer(if top { "mask_top" } else { "mask_bottom" }, wire(c, true))]
+                let ms_rings = geom::flat(&ms);
+                // Shallow conformal solder mask relief (~20-30 um step over copper) so clearance gaps never read as harsh dark trenches
+                let mask_base = (cu - WIRE).max(WIRE);
+                let (z_lam, z_mask_lo, z_cu, z_fin, z_mask_hi) = if top {
+                    (t, t + mask_base, t + cu, t + cu + WIRE, t + cu + 2.0 * WIRE)
+                } else {
+                    (0.0, -mask_base, -cu, -cu - WIRE, -cu - 2.0 * WIRE)
+                };
+                let (cu_fin, mask_layers) = rayon::join(
+                    || {
+                        let fs = geom::intersect(&cu_rings, &op);
+                        let mut mc = M::default();
+                        mc.face(&cu_s, z_cu, top);
+                        if fin.is_none() { mc.walls(&fs, z_lam.min(z_cu), z_lam.max(z_cu)); }
+                        let cu_layer = mc.into_layer(if top { "copper_top" } else { "copper_bottom" }, wire(copper_rgba, false));
+                        let fin_layer = fin.map(|fc| {
+                            let mut mf = M::default();
+                            mf.face(&fs, z_fin, top);
+                            mf.walls(&fs, z_lam.min(z_fin), z_lam.max(z_fin));
+                            mf.into_layer(if top { "finish_top" } else { "finish_bottom" }, wire(fc, false))
+                        });
+                        (cu_layer, fin_layer)
+                    },
+                    || {
+                        // Conformal solder mask relief: mask over copper sits higher than mask over bare FR4,
+                        // with Beer-Lambert copper-reflection tinting and outward-facing relief step walls along
+                        // every covered trace, pour and tented via.
+                        let (mask_cu, mask_fr4) = rayon::join(
+                            || geom::intersect(&ms_rings, &cu_rings),
+                            || geom::difference(&ms_rings, &cu_rings),
+                        );
+                        let c = if top { st.mask_top } else { st.mask_bottom }.unwrap_or(KICAD_MASK);
+                        let c_cu = mask_over_copper_color(c);
+                        let mut m_fr4 = M::default();
+                        m_fr4.face(&mask_fr4, z_mask_lo, top);
+                        let mut m_cu = M::default();
+                        m_cu.face(&mask_cu, z_mask_hi, top);
+                        m_cu.walls(&mask_cu, z_mask_lo.min(z_mask_hi), z_mask_lo.max(z_mask_hi));
+                        let mut ml = vec![m_fr4.into_layer(if top { "mask_top" } else { "mask_bottom" }, wire(c, true))];
+                        if !m_cu.idx.is_empty() {
+                            ml.push(m_cu.into_layer(if top { "mask_cu_top" } else { "mask_cu_bottom" }, wire(c_cu, true)));
+                        }
+                        ml
+                    },
+                );
+                let mut v = vec![cu_fin.0];
+                v.extend(cu_fin.1);
+                v.extend(mask_layers);
+                v
             }
             K::Silk(side) => {
                 let top = side == Side::Top;
@@ -247,7 +302,7 @@ fn layers_now(b: &Board) -> Vec<Layer> {
             }
         }
     }).collect();
-    let rank = |n: &str| ["laminate", "hole_walls", "copper_top", "copper_bottom", "finish_top", "finish_bottom", "mask_top", "mask_bottom", "silk_top", "silk_bottom"].iter().position(|x| *x == n).unwrap_or(99);
+    let rank = |n: &str| ["laminate", "hole_walls", "copper_top", "copper_bottom", "finish_top", "finish_bottom", "mask_top", "mask_cu_top", "mask_bottom", "mask_cu_bottom", "silk_top", "silk_bottom"].iter().position(|x| *x == n).unwrap_or(99);
     out.sort_by_key(|l| rank(l.name));
     out
 }
@@ -295,9 +350,12 @@ mod tests {
                 for z in &zs { assert!((z - z.round()).abs() < 0.01, "{th}/{cu}: {n} at {z} units, not on the grid"); }
                 zs.into_iter().map(|z| z.round() as i64).fold(None, |a: Option<i64>, z| Some(a.map_or(z, |a| if top { a.max(z) } else { a.min(z) })))
             };
-            let up = ["laminate", "copper_top", "finish_top", "mask_top", "silk_top"].map(|n| plane(n, true).unwrap_or_else(|| panic!("{th}/{cu}: no {n}")));
-            let down = ["laminate", "copper_bottom", "finish_bottom", "mask_bottom", "silk_bottom"].map(|n| plane(n, false).unwrap());
+            let up = ["laminate", "copper_top", "finish_top", "mask_cu_top", "silk_top"].map(|n| plane(n, true).unwrap_or_else(|| panic!("{th}/{cu}: no {n}")));
+            let down = ["laminate", "copper_bottom", "finish_bottom", "mask_cu_bottom", "silk_bottom"].map(|n| plane(n, false).unwrap());
             assert!(up.windows(2).all(|w| w[0] < w[1]) && down.windows(2).all(|w| w[0] > w[1]), "{th}/{cu}: planes up {up:?} down {down:?}");
+            let m_top = plane("mask_top", true).unwrap(); let m_bot = plane("mask_bottom", false).unwrap();
+            assert!(up[0] < m_top && m_top < up[3], "{th}/{cu}: mask_top {m_top} between laminate {} and mask_cu_top {}", up[0], up[3]);
+            assert!(down[0] > m_bot && m_bot > down[3], "{th}/{cu}: mask_bottom {m_bot} between laminate {} and mask_cu_bottom {}", down[0], down[3]);
             assert_eq!(up[1] - down[1], (th / WIRE).round() as i64, "{th}/{cu}: copper to copper is the board's thickness");
         }
     }
@@ -439,17 +497,39 @@ mod tests {
         assert_eq!(w >> 16 & 255, 255);
         assert_eq!(w >> 8 & 255, 0);
         assert_eq!(w & 255, 55); // 0.5 sRGB is 0.2140 linear
-        assert_eq!(wire(KICAD_MASK, true) >> 24, 255 - 212); // 0.83 * 255 = 211.65
+        assert_eq!(wire(KICAD_MASK, true) >> 24, 255 - 235);
         let black = Rgba { r: 0.05, g: 0.05, b: 0.05, a: 0.5 };
         assert_eq!(wire(black, true) >> 24, 1, "a dark mask is opaque with a coat mark");
         assert_eq!(wire(black, false) >> 24, 255 - 128, "other layers keep their alpha");
         let ls = layers(&board(5.0, 5.0));
-        assert_eq!(layer(&ls, "mask_top").color >> 24, 255 - 212);
+        assert_eq!(layer(&ls, "mask_top").color >> 24, 255 - 235);
+        assert_eq!(layer(&ls, "laminate").color >> 24, 0);
         let mut b = board(5.0, 5.0);
         b.stack.mask_top = Some(black);
         assert_eq!(layer(&layers(&b), "mask_top").color >> 24, 1);
         b.stack.finish = Finish::Enig;
         assert!(layers(&b).iter().any(|l| l.name == "hole_walls" && l.color == wire(GOLD, false)));
+    }
+
+    #[test]
+    fn conformal_mask_relief_has_outward_walls_and_beer_lambert_tint_on_both_faces() {
+        let mut b = board(10.0, 10.0);
+        b.stack.finish = Finish::Enig;
+        b.copper.push((Side::Top, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.5 }));
+        b.copper.push((Side::Bottom, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.5 }));
+        b.pads.push(round_pad(5.0, 2.0, 1.2, None));
+        let ls = layers(&b);
+        let mct = layer(&ls, "mask_cu_top");
+        let mcb = layer(&ls, "mask_cu_bottom");
+        assert!(wall_tris(mct) > 0 && wall_tris(mcb) > 0, "relief step walls on both top and bottom mask_cu");
+        assert!(wall_tris(layer(&ls, "finish_top")) > 0, "exposed ENIG pads have 3D thickness sidewalls");
+        // Green over copper stays predominantly green and brighter than over FR4
+        let g_cu = mask_over_copper_color(KICAD_MASK);
+        assert!(g_cu.g > g_cu.r && g_cu.g > g_cu.b && g_cu.g > KICAD_MASK.g, "green mask over copper: {g_cu:?}");
+        // Blue over copper stays predominantly blue and brighter than over FR4
+        let blue = Rgba { r: 14.0 / 255.0, g: 42.0 / 255.0, b: 114.0 / 255.0, a: 235.0 / 255.0 };
+        let b_cu = mask_over_copper_color(blue);
+        assert!(b_cu.b > b_cu.r && b_cu.b > b_cu.g && b_cu.b > blue.b, "blue mask over copper: {b_cu:?}");
     }
 
     fn assert_round_trip(ls: &[Layer]) -> usize {
