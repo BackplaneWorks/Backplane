@@ -168,7 +168,7 @@ mod tests {
         let metric = "M48\nMETRIC\nT1C0.800\n%\nT1\nX25.400Y-50.800\nM30\n";
         let inch = "M48\nINCH\nT1C0.0315\n%\nT1\nX1.0000Y-2.0000\nM30\n";
         let r = report("mfg/gerbers", &[("top.gtl".into(), TOP_A.into()), ("b.drl".into(), inch.into())], &[("top.gtl".into(), TOP_B.into()), ("b.drl".into(), metric.into())]).unwrap();
-        assert_eq!((r["holes"]["kept"], r["holes"]["fresh"], r["holes"]["missing_n"], r["holes"]["extra_n"]), (json!(1), json!(1), json!(0), json!(0)));
+        assert_eq!((&r["holes"]["kept"], &r["holes"]["fresh"], &r["holes"]["missing_n"], &r["holes"]["extra_n"]), (&json!(1), &json!(1), &json!(0), &json!(0)));
     }
     #[test] fn a_drill_file_that_does_not_read_is_said() {
         let bad = "M48\nMETRIC\nTbad\n%\nM30\n";
