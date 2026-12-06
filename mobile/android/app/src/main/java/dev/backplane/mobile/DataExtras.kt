@@ -334,13 +334,13 @@ fun RoomScreen(room: DataClient.Room, back: () -> Unit) {
 @OptIn(ExperimentalFoundationApi::class)
 private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm?) {
     val scope = rememberCoroutineScope()
-    var posts by remember { mutableStateOf<List<DataClient.Post>>(emptyList()) }
-    var draft by remember { mutableStateOf("") }
+    var posts by remember(room.id) { mutableStateOf<List<DataClient.Post>>(emptyList()) }
+    var draft by remember(room.id) { mutableStateOf("") }
     suspend fun load() { posts = runCatching { DataClient.roomPosts(room.id) }.getOrDefault(posts) }
     LaunchedEffect(room.id) { while (true) { load(); kotlinx.coroutines.delay(2500) } }
     // Delete post (feature `delete`): a long-press on the person's or a bot's post, asked first; the hub's `room.post.removed` reads the posts again
     LaunchedEffect(DataClient.roomPostsMoved) { if (DataClient.roomPostsMoved > 0) load() }
-    var deleting by remember { mutableStateOf<DataClient.Post?>(null) }
+    var deleting by remember(room.id) { mutableStateOf<DataClient.Post?>(null) }
     deleting?.let { p -> AlertDialog(shape = dShapeDialog, onDismissRequest = { deleting = null }, title = { Text(Msg.room_post_delete_ask) }, text = { Text(Msg.thread_msg_delete_note, fontSize = 13.sp) },
         confirmButton = { TextButton({ deleting = null; scope.launch { DataClient.roomPostDelete(room.id, p.id); load() } }, Modifier.testTag("room.post.delete.yes")) { Text(Msg.common_delete, color = dcs.error) } },
         dismissButton = { TextButton({ deleting = null }) { Text(Msg.common_cancel) } }) }

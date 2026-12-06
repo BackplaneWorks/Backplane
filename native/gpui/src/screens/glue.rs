@@ -93,12 +93,22 @@ impl Backplane {
             });
         }).detach();
     }
-    /// A picture arrived: the first selection restores its saved draft; open asks get their boxes.
+    /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft; open asks get their boxes.
     pub(crate) fn picture_arrived(&mut self, selected: &str, cx: &mut Context<Self>) {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
         if !selected.is_empty() { self.screens.attacher.show(selected); }
-        if !selected.is_empty() && self.selected.is_empty() {
-            if let Some(d) = self.drafts.get(selected).cloned() { if self.input.read(cx).content.is_empty() { self.input.update(cx, |i, cx| i.set(d, cx)); } }
+        let box_now = self.input.read(cx).content.to_string();
+        if let Some(next) = super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some()) {
+            if !self.selected.is_empty() {
+                self.screens.drafts.set(&self.selected, if box_now.trim().is_empty() { "" } else { &box_now });
+                self.screens.drafts.kick();
+            }
+            self.screens.pending_draft = None;
+            self.screens.await_draft = None;
+            self.screens.last_caret = next.len();
+            self.screens.popup_off = None;
+            self.screens.popup_shut = false;
+            self.input.update(cx, |i, cx| i.set(next, cx));
         }
         self.place_restore(selected);
         asks::sync(self, cx);
@@ -106,6 +116,10 @@ impl Backplane {
     /// Leaving `self.selected` for `raw`: flush its draft and remember its place. (The picture itself is the window's `thread_cache`.)
     pub(crate) fn thread_switch(&mut self, raw: &str) {
         self.screens.drafts.kick();
+        self.screens.pending_draft = None;
+        self.screens.await_draft = None;
+        self.screens.popup_off = None;
+        self.screens.popup_shut = false;
         self.screens.paging = None; // a page on its way was the last thread's: this one asks for its own
         if !self.selected.is_empty() && self.screens.seeking.is_none() {
             match self.timeline_place() { Some(p) => { self.screens.offsets.insert(self.selected.clone(), p); } None => { self.screens.offsets.remove(&self.selected); } }

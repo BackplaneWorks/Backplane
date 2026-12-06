@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 389568,
+  "totalAssetGzipBytes": 390189,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -712,7 +712,7 @@
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "1c050f28f431ba0c14edb6ab3e3fcf2878661cf39b7a9e315a8c0441f33a0725",
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
-    "web/src/app.ts": "3601b38f06bb2598db9087bb075ce4ef0a364235aa0fe06ee85039a83e89b202",
+    "web/src/app.ts": "43a3284b76769ab417807c0877ffbb17d606e5f0e690d7607063e15f19f3f673",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/bot-tasks.css": "3432fb40976daa2cb129f454f2e12e7aaed1592254d5b8987fa34241fb350a83",
     "web/src/bot-tasks.ts": "f67c6867f4f71c8703cf112f16aaeb25fbd801f1d29627bae3b408ce461ba5a9",
@@ -722,9 +722,10 @@
     "web/src/cloud-cost-card.ts": "391ba3180574e9612b2448dadbee1d49dd32adb9b951141cab04d187d1af5100",
     "web/src/composer-pills.ts": "3923c55d7f8e14ca2e61d08f024e19e5626e9c0fee970080c12da002dafbd370",
     "web/src/composer-triggers.ts": "e75e8ef5de55fe14d1522bc80079ec4d02d1f0c80932b414ae747d8682683f38",
-    "web/src/composer.ts": "d3fbfecdcff33b374ddc3804d27e60d54ccb5c33794baf3270e2859c8b7f909a",
+    "web/src/composer.ts": "b29a68e9bb41fc140fb29e1257ce783f2ee958f25fe2fc6a74fb90cf98abca41",
     "web/src/copy-kind.ts": "7674172254e71057ef773c7050a05772891553127b109da482c7e4ac3ad16f85",
     "web/src/delivery-ladder.ts": "f1777f615b88d3b027f5b47e8cc28224476a8807ae04a16930e50f1c25c4028e",
+    "web/src/drafts.ts": "b281f59c33465f7000f2d458a7dc265e186d5c3aca5a3d6eb0a04bf4d56542f0",
     "web/src/i18n-format.ts": "8561ca443ba371ad804b1cba75c144df666b1871a8250026c9806b66318c0c7b",
     "web/src/i18n.ts": "98154073ea268e756b29a0e4539dc06b2d28c372dc771fb9d81171d0f4a33aa8",
     "web/src/index.html": "a661afef2f425bd880bccd134f90969b4d037cf455da827c921a99764ffd83a4",
@@ -811,9 +812,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 867032,
-      "gzipBytes": 246202,
-      "sha256": "d1d5727d0003a239bf791ee4b3c514f3ff3a6080a09e7a1805a9be6345ca28f4"
+      "bytes": 869165,
+      "gzipBytes": 246823,
+      "sha256": "775536ab7b2df8bf12f6548b931a53d8dc71c7ebb99964cae6533db4e7ab7907"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,

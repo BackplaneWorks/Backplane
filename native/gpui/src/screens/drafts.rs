@@ -40,6 +40,20 @@ pub fn switch(map: &mut HashMap<String, String>, old: &str, new: &str, current: 
     map.get(raw_id(new)).cloned().unwrap_or_default()
 }
 
+/// A hub picture named `selected` as the active thread (startup, or a hub-driven switch such as opening a bot):
+/// returns `Some(next_box_text)` when the composer box must be updated, or `None` when it stays as is.
+pub fn on_picture(map: &mut HashMap<String, String>, prev: &str, selected: &str, box_now: &str, page_open: bool) -> Option<String> {
+    let new = raw_id(selected);
+    if new.is_empty() { return None; }
+    let old = raw_id(prev);
+    if old.is_empty() {
+        if box_now.is_empty() { return map.get(new).cloned().filter(|d| !d.is_empty()); }
+        return None;
+    }
+    if old == new || page_open { return None; }
+    Some(switch(map, old, new, box_now))
+}
+
 /// Which drafts are kept: not blank, none over MAX_ONE, and in key order while the total stays within MAX_BYTES.
 pub fn kept(drafts: &HashMap<String, String>) -> Vec<(&String, &String)> {
     let mut all: Vec<_> = drafts.iter().filter(|(k, v)| !k.is_empty() && !v.trim().is_empty() && v.len() <= MAX_ONE).collect();
@@ -171,5 +185,31 @@ mod tests {
         assert_eq!(load(&fa).get("tB"), None, "hub B draft never leaks into hub A file");
         assert_eq!(load(&fb).get("tB").map(String::as_str), Some("draft on hub B"));
         let _ = std::fs::remove_dir_all(d);
+    }
+    #[test] fn switching_between_bots_via_picture_isolates_and_preserves_drafts() {
+        let mut map = HashMap::new();
+        // Startup on Bub with no saved draft leaves box alone
+        assert_eq!(on_picture(&mut map, "", "bot-bub", "", false), None);
+        // Same-bot picture while typing leaves box alone
+        assert_eq!(on_picture(&mut map, "bot-bub", "bot-bub", "draft for bub", false), None);
+        // Bub -> Investor-Buddy: saves Bub's draft, gives Investor-Buddy a clean empty box
+        assert_eq!(on_picture(&mut map, "bot-bub", "bot-investor", "draft for bub", false), Some(String::new()));
+        assert_eq!(map.get("bot-bub").map(String::as_str), Some("draft for bub"));
+        assert_eq!(map.get("bot-investor"), None);
+        // Investor-Buddy -> Email-Whipper: saves Investor-Buddy's draft, gives Email-Whipper empty box
+        assert_eq!(on_picture(&mut map, "bot-investor", "bot-email", "check Q4 deck", false), Some(String::new()));
+        assert_eq!(map.get("bot-investor").map(String::as_str), Some("check Q4 deck"));
+        // Email-Whipper (left empty) -> Bub: restores Bub's draft without leaking into Email-Whipper
+        assert_eq!(on_picture(&mut map, "bot-email", "bot-bub", "   ", false), Some("draft for bub".to_string()));
+        assert_eq!(map.get("bot-email"), None);
+        // Bub -> Investor-Buddy (qualified hub id): restores Investor-Buddy's draft
+        assert_eq!(on_picture(&mut map, "bot-bub", "127.0.0.1:3834|bot-investor", "draft for bub v2", false), Some("check Q4 deck".to_string()));
+        assert_eq!(map.get("bot-bub").map(String::as_str), Some("draft for bub v2"));
+        // Project page open: background picture never clobbers the project page's box or saves page text as bot draft
+        assert_eq!(on_picture(&mut map, "bot-investor", "bot-email", "project page text", true), None);
+        assert_eq!(map.get("bot-investor").map(String::as_str), Some("check Q4 deck"));
+        // Startup with saved draft restores it only when box is empty
+        assert_eq!(on_picture(&mut map, "", "bot-bub", "", false), Some("draft for bub v2".to_string()));
+        assert_eq!(on_picture(&mut map, "", "bot-bub", "already typing", false), None);
     }
 }

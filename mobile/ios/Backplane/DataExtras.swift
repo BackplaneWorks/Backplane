@@ -369,7 +369,8 @@ struct DataRoomView: View {
         // the room's own shell (`room:<id>`: home, or a swarm's project folder), for Run in terminal and the bar's Terminal
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(room: room.id), title: "#" + room.name))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { DChatTermButton(client: client, chat: ChatTerm.key(room: room.id), title: "#" + room.name) } }
-        .task { while !Task.isCancelled { posts = await client.roomPosts(room.id); try? await Task.sleep(for: .seconds(2.5)) } }
+        .task(id: room.id) { while !Task.isCancelled { posts = await client.roomPosts(room.id); try? await Task.sleep(for: .seconds(2.5)) } }
+        .onChange(of: room.id) { _, _ in draft = ""; posts = []; deleting = nil }
         // a post deleted, here or on another device (`room.post.removed`): the posts are read again at once
         .onChange(of: client.roomPostsMoved) { Task { posts = await client.roomPosts(room.id) } }
         .confirmationDialog(Tr.t("Delete this post?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { p in
