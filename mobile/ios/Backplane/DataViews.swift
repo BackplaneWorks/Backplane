@@ -1694,6 +1694,8 @@ struct DataThreadView: View {
             let queued = client.queueRows(id)
             if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued) }
             composer
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
         }
         // Edit in the strip, or a refusal: the text is back in the draft
         // (the caret goes to its end; negative revs, so they never meet dictation's)
@@ -2030,7 +2032,10 @@ struct DataThreadView: View {
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.jpegData(compressionQuality: 0.95) }) },
                            font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:])
-                    .padding(.horizontal, 8).padding(.vertical, 9).frame(minHeight: 44, alignment: .topLeading).dbox(borderColor)
+                    .padding(.horizontal, 8).padding(.vertical, 9)
+                    .frame(minHeight: 44, alignment: .topLeading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .dbox(borderColor)
                     .accessibilityLabel(Tr.t("Message"))
                 if let m = thread?.memory { MemoryBar(m: m) }
                 // the context meter, as the desktop composer's "ctx N%", once it is worth a look (from half full; amber from 80%), in the memory bar's form so
