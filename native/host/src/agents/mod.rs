@@ -518,6 +518,15 @@ impl Agents {
         let me = self.clone(); tokio::spawn(async move { me.carry_all(carry).await });
     }
     async fn carry_all(self: &Arc<Self>, carry: Vec<String>) {
+        if !carry.is_empty() {
+            // Wait briefly if Enterprise is signed in with no disk cache yet and the initial
+            // boot /v1/policy sync is still settling, so recovering turns don't fail closed at +361ms.
+            let _ = crate::enterprise::policy::wait_for_initial_sync(
+                &self.hub.cfg.home,
+                crate::enterprise::policy::INITIAL_SYNC_WAIT,
+            )
+            .await;
+        }
         let rest = carry.iter().skip(BURST).cloned().collect::<Vec<_>>();
         for th in carry.iter().take(BURST) { if self.carry_gone.load(Relaxed) { return } self.carry_on(th).await } // a shutdown (or `carry_hold`) ends the line here too
         if rest.is_empty() { return }
@@ -732,7 +741,12 @@ impl Agents {
                         let w = self.world().await;
                         w.threads.get(th).map(|t| (t.provider.clone(), t.model.clone(), w.setting(&format!("effort.{th}")).to_string()))
                     } {
-                        if let Err(denial) = crate::enterprise::policy::check_llm(&self.hub.cfg.home, &prov, &model, None, &effort) {
+                        let ent_pol = crate::enterprise::policy::wait_for_initial_sync(
+                            &self.hub.cfg.home,
+                            crate::enterprise::policy::INITIAL_SYNC_WAIT,
+                        )
+                        .await;
+                        if let Err(denial) = ent_pol.check_llm(&prov, &model, None, &effort) {
                             return Err(denial.message);
                         }
                     }
@@ -1241,7 +1255,12 @@ impl Actor {
         if let Err(e) = remake_folder(cwd, &root).await { let (why, kind) = start_failed("codex", &e); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(why, kind, &format!("spawn-{now}")).await; return }
         let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         self.model = model.clone();
-        if let Err(denial) = crate::enterprise::policy::check_llm(&self.ag.hub.cfg.home, &t.provider, &model, None, &effort) {
+        let ent_pol = crate::enterprise::policy::wait_for_initial_sync(
+            &self.ag.hub.cfg.home,
+            crate::enterprise::policy::INITIAL_SYNC_WAIT,
+        )
+        .await;
+        if let Err(denial) = ent_pol.check_llm(&t.provider, &model, None, &effort) {
             self.fail(denial.message, "policy", &format!("policy-{now}")).await;
             return;
         }
