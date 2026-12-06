@@ -24,6 +24,8 @@ while IFS= read -r line; do
   echo "call $name $cmd $path" >> "$S/log"
   case "$name" in
     inspect_design)
+      if [ -f "$S/inspect_fail" ]; then bad "$id" "editor busy"; continue; fi
+      if [ -f "$S/inspect_no_dirty" ]; then ok "$id" "{\\\"path\\\":null,\\\"timeline\\\":[]}"; continue; fi
       p=null; [ -s "$S/path" ] && p="\\\"$(cat "$S/path")\\\""
       d=false; [ -f "$S/dirty" ] && d=true
       ok "$id" "{\\\"path\\\":$p,\\\"dirty\\\":$d,\\\"timeline\\\":[{\\\"id\\\":1,\\\"name\\\":\\\"Base\\\"}],\\\"params\\\":[]}";;
@@ -230,6 +232,81 @@ async fn lock_external_serializes_behind_in_flight_edit() {
     drop(g);
     let (ok, _) = edit_task.await.unwrap();
     assert!(ok);
+}
+
+#[tokio::test]
+async fn bridged_dirty_buffer_blocks_agent_edits_and_fails_closed_on_probe_error() {
+    let mut r = rig();
+    r.pane.store(true, Ordering::SeqCst);
+    r.s.gate_wait = Some(Duration::ZERO);
+    let f = r.opened().await;
+    // Clean bridged edit succeeds and auto-saves.
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(ok, "{v}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1");
+
+    // Simulate user making unsaved in-memory edits in SolidCraft.
+    std::fs::write(r.state.join("dirty"), "1").unwrap();
+    // 1. Agent edit is blocked (never clobbers or auto-saves user edits).
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(!ok, "{v}");
+    assert_eq!(v["coedit"]["blocked"], "unsaved_user_edits", "{v}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1", "file on disk untouched");
+    // 2. Agent replace (`open`) is blocked.
+    let (ok, v) = r.call("open", json!({"path":"a.sc"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
+    // 3. Agent `save` is blocked (does not silently bake user's unsaved work).
+    let (ok, v) = r.call("save", json!({})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
+    // 4. Checkpoint restore is blocked.
+    let (ok, v) = r.s.checkpoint(&r.seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1");
+    // 5. Read-only calls still work while user has unsaved edits!
+    let (ok, v) = r.call("measure", json!({})).await;
+    assert!(ok, "reads stay allowed while user edits: {v}");
+
+    // 6. Fail-closed on inspect_design error or missing dirty boolean.
+    std::fs::remove_file(r.state.join("dirty")).unwrap();
+    std::fs::write(r.state.join("inspect_fail"), "1").unwrap();
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "busy", "must fail closed on inspect error: {v}");
+    std::fs::remove_file(r.state.join("inspect_fail")).unwrap();
+    std::fs::write(r.state.join("inspect_no_dirty"), "1").unwrap();
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "busy", "must fail closed when dirty flag omitted: {v}");
+    std::fs::remove_file(r.state.join("inspect_no_dirty")).unwrap();
+}
+
+#[tokio::test]
+async fn bridged_dirty_buffer_unblocks_on_save_and_refuses_on_keep() {
+    let mut r = rig();
+    r.pane.store(true, Ordering::SeqCst);
+    r.s.gate_wait = Some(Duration::from_secs(5));
+    let f = r.opened().await;
+    std::fs::write(r.state.join("dirty"), "1").unwrap();
+
+    // User clicks "Keep Editing" -> agent edit is refused immediately.
+    let root_str = r.root.to_string_lossy().into_owned();
+    let keep_root = root_str.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        crate::solidcraft::embed::coedit_gate(&keep_root).resolve(crate::solidcraft::embed::CoeditDecision::Keep);
+    });
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "user_kept_edits", "{v}");
+
+    // User clicks "Save & Continue" (clears dirty + resolves gate) -> agent edit proceeds cleanly!
+    let save_root = root_str.clone();
+    let dirty_flag = r.state.join("dirty");
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let _ = std::fs::remove_file(&dirty_flag);
+        crate::solidcraft::embed::coedit_gate(&save_root).resolve(crate::solidcraft::embed::CoeditDecision::Save);
+    });
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(ok, "edit should proceed after user Save & Continue: {v}");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1");
 }
 
 #[test]
