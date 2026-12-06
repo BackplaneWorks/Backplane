@@ -60,6 +60,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+      # release.yml's build job requests id-token: write for Azure Trusted Signing
+      id-token: write
   prune:
     needs: release
     runs-on: ubuntu-latest
