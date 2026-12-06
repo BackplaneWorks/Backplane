@@ -20,9 +20,29 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, e: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let id = string(e, "id");
     let (title, from, note, summary) = (string(e, "title"), string(e, "from"), string(e, "note"), string(e, "text"));
+    let (from_machine, git_branch, git_status) = (string(e, "fromMachine"), string(e, "gitBranch"), string(e, "gitStatus"));
+    let back_label = if from_machine.is_empty() {
+        crate::i18n::tf("gpui.handoff.from", &[("title", title.clone().into())])
+    } else {
+        /* i18n-ok: cross-machine handoff header */ format!("Moved from {} · {}", from_machine, title)
+    };
     let back = div().id(SharedString::from(format!("ho-back-{id}"))).flex().items_center().gap_2().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
-        .child(ic(light, "chevron-left", 12., "dim")).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::i18n::tf("gpui.handoff.from", &[("title", title.clone().into())])))
+        .child(ic(light, "chevron-left", 12., "dim")).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(back_label))
         .on_click(cx.listener(move |this, _, _, cx| { this.go("link-open", format!("backplane://thread/{from}"), cx); }));
+    let git_badge = if !git_branch.is_empty() || (!git_status.is_empty() && git_status != "clean") {
+        let mut parts = vec![];
+        if !git_branch.is_empty() { parts.push(git_branch); }
+        match git_status.as_str() {
+            /* i18n-ok: cross-machine git handoff badge */ "applied" => parts.push("patch applied".into()),
+            /* i18n-ok: cross-machine git handoff badge */ "saved_patch" => parts.push("patch saved".into()),
+            "clean" | "" => {}
+            other => parts.push(other.into()),
+        }
+        Some(div().px_2().py(px(1.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(parts.join(" · ")))
+    } else {
+        None
+    };
+    let head = div().flex().items_center().justify_between().gap_2().child(back).children(git_badge);
     let mut refs = div().flex().flex_wrap().gap_2().mt_1();
     for (i, r) in e["refs"].as_array().into_iter().flatten().enumerate() {
         let (kind, label) = (string(r, "kind"), string(r, "label"));
@@ -40,9 +60,9 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, e: &Value) -> AnyElement {
         refs = refs.child(card);
     }
     div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(
-        div().w_full().max_w(px(640.)).px_3().py_2().border_1().border_color(c("line")).bg(c("raise")).flex().flex_col().gap_1().child(back)
-            .child(div().text_size(crate::scale::tpx(13.)).child(summary))
-            .children((!note.is_empty()).then(|| div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.handoff.note", &[("note", note.clone().into())]))))
+        div().w_full().max_w(px(640.)).px_3().py_2().border_1().border_color(c("line")).bg(c("raise")).flex().flex_col().gap_2().child(head)
+            .child(div().max_w(px(614.)).text_size(crate::scale::tpx(13.)).line_height(px(20.)).child(summary))
+            .children((!note.is_empty()).then(|| div().max_w(px(614.)).text_size(crate::scale::tpx(12.)).line_height(px(18.)).text_color(c("dim")).child(crate::i18n::tf("gpui.handoff.note", &[("note", note.clone().into())]))))
             .child(refs)).into_any_element()
 }
 

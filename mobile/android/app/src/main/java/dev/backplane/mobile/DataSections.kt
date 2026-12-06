@@ -401,11 +401,12 @@ data class DMenuItem(val id: String, val label: String, val action: String, val 
     companion object {
         fun list(a: JSONArray?): List<DMenuItem> = (0 until (a?.length() ?: 0)).map { i -> a!!.getJSONObject(i).let { o ->
             DMenuItem(o.optString("id"), o.optString("label"), o.optString("action"), o.optString("value"), o.optBoolean("confirm"), list(o.optJSONArray("sub"))) } }
-        /** A chat's Move to project… (`id` "move"): its `sub` is the projects, each sent as `sidebar.act` `row-move-project`. */
+        /** A chat's Move to project… (`id` "move") or thread's Move to machine… (`id` "move_machine"): its `sub` sends `sidebar.act`. */
         const val MOVE_PROJECT = "row-move-project"
-        fun isMove(m: DMenuItem) = m.id == "move" && m.sub.isNotEmpty()
-        /** A thread row's menu: the hub's items that have words; Move to project… only while there is a project to move to. */
-        fun thread(menu: List<DMenuItem>): List<DMenuItem> = menu.filter { it.label.isNotEmpty() && (it.id != "move" || it.sub.isNotEmpty()) }
+        const val MOVE_MACHINE = "row-move-machine"
+        fun isMove(m: DMenuItem) = (m.id == "move" || m.id == "move_machine") && m.sub.isNotEmpty()
+        /** A thread row's menu: the hub's items that have words; Move to project… / Move to machine… only while there is a target. */
+        fun thread(menu: List<DMenuItem>): List<DMenuItem> = menu.filter { it.label.isNotEmpty() && ((it.id != "move" && it.id != "move_machine") || it.sub.isNotEmpty()) }
         /** What a phone's long press lists: the hub's menu without Open folder (the folder is on the hub's machine) and New swarm when swarms are off. */
         fun phone(menu: List<DMenuItem>, swarms: Boolean): List<DMenuItem> = menu.filter { it.id != "open" && (swarms || it.id != "swarm") && it.label.isNotEmpty() }
     }

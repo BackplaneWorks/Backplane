@@ -257,6 +257,8 @@ export interface SectionThreadRow {
   color?: string;
   css?: string;
   projectId?: string;
+  /** Hub-driven thread menu items (including `move_machine` targets for paired machines). */
+  menu?: Array<{ id?: string; label?: string; action?: string; value?: string; note?: string; sub?: Array<{ id?: string; label?: string; action?: string; value?: string; note?: string }> }>;
 }
 
 /** Pure metadata parts for an Inbox thread/swarm row (project, swarm active/total, model). */
@@ -592,6 +594,8 @@ export interface SidebarCallbacks {
   onNewChat?: () => void;
   /** A chat row's Move to project…: the app asks which project. */
   onMoveToProject?: (threadId: string) => void;
+  /** A thread row's Move to machine…: move/continue on another paired machine (`thread.move_machine`). */
+  onMoveToMachine?: (threadId: string, targets: Array<{ label: string; value: string; note?: string }>) => void;
   /** Dismiss a failed home move banner (`home.move.dismiss`). */
   onDismissHomeMove?: () => void;
 }
@@ -2158,7 +2162,11 @@ export class SidebarView {
     const isSwarm = row.kind === "swarm";
     const hasSettle = Boolean(row.settle) && (!isSwarm || Boolean(this.cb.onSettleSwarm));
     const hasMove = Boolean(row.chat) && Boolean(this.cb.onMoveToProject);
-    if (!hasSnooze && !hasWake && !hasSettle && !hasMove) return null;
+    const moveMachineItem = Array.isArray(row.menu)
+      ? row.menu.find((m) => m.id === "move_machine" && Array.isArray(m.sub) && m.sub.length > 0)
+      : undefined;
+    const hasMoveMachine = Boolean(moveMachineItem) && Boolean(this.cb.onMoveToMachine);
+    if (!hasSnooze && !hasWake && !hasSettle && !hasMove && !hasMoveMachine) return null;
 
     const acts = document.createElement("span");
     acts.className = "bp-row-acts";
@@ -2206,6 +2214,24 @@ export class SidebarView {
         this.cb.onMoveToProject?.(rawThreadId(row.id));
       });
       acts.appendChild(moveBtn);
+    }
+
+    if (hasMoveMachine && moveMachineItem?.sub) {
+      const mmBtn = document.createElement("button");
+      mmBtn.type = "button";
+      mmBtn.className = "bp-row-act-btn bp-move-machine-btn";
+      mmBtn.title = t("thread.move_machine", "Move to machine…");
+      mmBtn.setAttribute("aria-label", t("thread.move_machine", "Move to machine…"));
+      mmBtn.setAttribute("data-testid", `move-machine-row-${row.id}`);
+      mmBtn.textContent = "⇄";
+      mmBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const targets = (moveMachineItem.sub ?? [])
+          .filter((x) => x.label && x.value)
+          .map((x) => ({ label: x.label!, value: x.value!, note: x.note }));
+        this.cb.onMoveToMachine?.(rawThreadId(row.id), targets);
+      });
+      acts.appendChild(mmBtn);
     }
 
     if (hasSettle && row.settle) {

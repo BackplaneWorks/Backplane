@@ -16,6 +16,7 @@ pub mod enterprise_autolink;
 pub mod enterprise_hub;
 pub mod botnet;
 pub mod homemove;
+pub mod threadmove;
 pub mod home;
 pub mod presence;
 pub mod farblob;
@@ -95,11 +96,13 @@ pub fn farhttp_start(hub: std::sync::Arc<crate::hub::Hub>, peering: std::sync::A
         peerws::start(&hub, sync.clone());
         { // the person's messages to threads elsewhere wait in <home>/far-sends.json until their machine takes them (net/farsend.rs)
             let out = farsend::set_global(farsend::Outbox::open(Some(hub.cfg.home.join("far-sends.json"))));
+            farsend::bind_hub(&hub);
             hub.register_rpc(std::sync::Arc::new(farsend::Rpc(out.clone()))); let _ = crate::session::composer::UNSENT.set(farsend::rows_now);
             let r = std::sync::Arc::new(rpc::Router::with_outbox(sync.clone(), crate::copy::on(), out)); r.work(&hub);
             hub.set_far_router(r); }
         farfiles::bind(&hub, sync.clone()); // (Files of a thread whose project is on another machine, both ways)
         crate::net::registry::install(&hub);
+        crate::net::threadmove::install(&hub);
         crate::mirror::watch_origins(hub.clone()); // (each linked machine's projects' origins, for one sidebar project per repository)
         { // (the bots start on their own; the transport is handed over once they exist, looked for for ten minutes)
             let (hub, sync, peering_w) = (hub.clone(), sync.clone(), peering.clone());

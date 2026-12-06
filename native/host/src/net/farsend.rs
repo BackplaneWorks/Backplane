@@ -214,10 +214,26 @@ impl Outbox {
     }
     /// The owner's answer to a post of `msg`.
     pub fn answered(&self, msg: &str, code: u16, body: &str, now: u64) {
-        let mut v = self.items.lock().unwrap();
-        let Some(i) = v.iter().position(|h| h.msg == msg) else { return };
-        match outcome(&v[i], code, body, now) { None => { v.remove(i); } Some(h) => v[i] = h }
-        self.save(&v);
+        let mut delivered: Option<Held> = None;
+        {
+            let mut v = self.items.lock().unwrap();
+            let Some(i) = v.iter().position(|h| h.msg == msg) else { return };
+            match outcome(&v[i], code, body, now) {
+                None => { delivered = Some(v.remove(i)); }
+                Some(h) => v[i] = h,
+            }
+            self.save(&v);
+        }
+        if let Some(h) = delivered {
+            if h.m == "home.thread_adopt" {
+                if let Some(hub) = HUB.get().and_then(|m| m.lock().ok()?.upgrade()) {
+                    let body = body.to_string();
+                    tokio::spawn(async move {
+                        super::threadmove::finalize_from_outbox(hub, h.thread, h.link, h.msg, h.p, body).await;
+                    });
+                }
+            }
+        }
     }
     pub fn items(&self) -> Vec<Held> { self.items.lock().unwrap().clone() }
     pub fn rows(&self, thread: &str, now: u64) -> Vec<Value> { rows(&self.items.lock().unwrap(), thread, now) }

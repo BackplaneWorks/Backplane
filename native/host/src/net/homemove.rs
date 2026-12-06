@@ -296,6 +296,8 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     let ok = |v: Value| { let mut v = v; v["ok"] = json!(true); v };
     let no = |e: &str| json!({"ok": false, "error": e});
     match m {
+        "home.thread_adopt" => return super::threadmove::serve_adopt(hub, link, p).await,
+        "home.thread_pull" => return super::threadmove::serve_pull(hub, link, p).await,
         "home.state" => {
             let uber = uber(hub).await;
             let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();

@@ -61,9 +61,32 @@ pub fn note_of(text: &str, is_target: impl Fn(&str) -> bool) -> String {
     t.split_whitespace().filter(|w| !(w.starts_with(['>', '%', '@']) && is_target(w))).collect::<Vec<_>>().join(" ")
 }
 
+/// Optional cross-machine metadata attached to a handoff card when moving a thread between machines.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MachineMeta {
+    pub from_machine: String,
+    pub to_machine: String,
+    pub git_branch: String,
+    pub git_status: String,
+    pub patch_path: String,
+}
+
 /// The card every client draws in the receiving thread: where it came from, the person's note, the summary, the references.
 pub fn card(src: &str, title: &str, note: &str, summary: &str, refs: &[Value]) -> Value {
-    json!({"from":src,"title":title,"note":note,"summary":summary,"refs":refs})
+    card_with_meta(src, title, note, summary, refs, None)
+}
+
+/// Like `card`, attaching optional cross-machine origin and git patch state when moving between paired machines.
+pub fn card_with_meta(src: &str, title: &str, note: &str, summary: &str, refs: &[Value], meta: Option<&MachineMeta>) -> Value {
+    let mut c = json!({"from":src,"title":title,"note":note,"summary":summary,"refs":refs});
+    if let Some(m) = meta {
+        if !m.from_machine.is_empty() { c["from_machine"] = json!(m.from_machine); }
+        if !m.to_machine.is_empty() { c["to_machine"] = json!(m.to_machine); }
+        if !m.git_branch.is_empty() { c["git_branch"] = json!(m.git_branch); }
+        if !m.git_status.is_empty() { c["git_status"] = json!(m.git_status); }
+        if !m.patch_path.is_empty() { c["patch_path"] = json!(m.patch_path); }
+    }
+    c
 }
 /// The activity that carries a card into a thread's log.
 pub fn card_event(thread: &str, act: &str, at: u64, card: &Value) -> Value {
@@ -74,7 +97,19 @@ pub fn card_event(thread: &str, act: &str, at: u64, card: &Value) -> Value {
 pub fn agent_text(card: &Value) -> String {
     let s = |k: &str| card[k].as_str().unwrap_or("").to_string();
     let (src, title) = (s("from"), s("title"));
-    let mut t = format!("{HEAD}\"{title}\" ({src}).");
+    let from_m = s("from_machine");
+    let mut t = if from_m.is_empty() {
+        format!("{HEAD}\"{title}\" ({src}).")
+    } else {
+        format!("{HEAD}\"{title}\" ({src}), moved from {from_m}.")
+    };
+    if !s("git_branch").is_empty() || !s("git_status").is_empty() {
+        let mut parts = vec![];
+        if !s("git_branch").is_empty() { parts.push(format!("branch `{}`", s("git_branch"))); }
+        if !s("git_status").is_empty() { parts.push(format!("status `{}`", s("git_status"))); }
+        if !s("patch_path").is_empty() { parts.push(format!("patch `{}`", s("patch_path"))); }
+        t.push_str(&format!("\n\nGit state: {}", parts.join(", ")));
+    }
     if !s("summary").is_empty() { t.push_str(&format!("\n\nSummary: {}", s("summary"))) }
     if !s("note").is_empty() { t.push_str(&format!("\n\nThe user's note with it: {}", s("note"))) }
     let lines: Vec<String> = card["refs"].as_array().into_iter().flatten().filter(|r| r["kind"] != "thread").map(|r| match r["kind"].as_str().unwrap_or("") {

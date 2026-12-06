@@ -114,11 +114,33 @@ export interface EntryPush {
   summary?: string;
   items: EntryPushItem[];
 }
+export interface EntryHandoffRef {
+  kind: string;
+  label: string;
+  url?: string;
+  path?: string;
+  thread?: string;
+  msg?: string;
+  role?: string;
+}
+export interface EntryHandoff {
+  from: string;
+  title: string;
+  note?: string;
+  summary: string;
+  refs?: EntryHandoffRef[];
+  from_machine?: string;
+  to_machine?: string;
+  git_branch?: string;
+  git_status?: string;
+  patch_path?: string;
+}
 export interface EntryItem {
   id: string;
   h?: string;
   kind: string;
   text: string;
+  handoff?: EntryHandoff;
   label?: string;
   tone?: string;
   at: number;
@@ -1295,6 +1317,11 @@ export class ChatView {
         continue;
       }
 
+      if (entry.kind === "handoff" && entry.handoff) {
+        rows.push({ kind: "entry", key: entry.id, entry });
+        continue;
+      }
+
       if (entry.kind === "ask" && entry.ask) {
         if (entry.ask.state === "open" && parseProposal(entry.ask)) {
           continue;
@@ -1549,6 +1576,95 @@ export class ChatView {
       + (localState === "failed" ? " is-failed" : "")
       + (localState === "queued" ? " is-queued" : "");
     row.setAttribute("data-entry-id", entry.id);
+
+    if (entry.kind === "handoff" && entry.handoff) {
+      const h = entry.handoff;
+      const card = document.createElement("div");
+      card.className = "bp-handoff-card";
+      card.setAttribute("data-testid", "handoff-card");
+      card.style.cssText = "max-width:640px;padding:10px 12px;border:1px solid var(--line, #2a2f3a);background:var(--raise, #181c24);display:flex;flex-direction:column;gap:6px;";
+
+      const head = document.createElement("div");
+      head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;";
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "bp-handoff-back";
+      back.setAttribute("data-testid", "handoff-back");
+      back.style.cssText = "background:none;border:none;padding:0;color:var(--accent, #60a5fa);font-family:var(--mono, monospace);font-size:11px;cursor:pointer;text-align:left;";
+      back.textContent = h.from_machine
+        ? `‹ Moved from ${h.from_machine} · ${h.title}`
+        : `‹ Handed over from ${h.title}`;
+      back.addEventListener("click", () => {
+        if (h.from) this.cb.onOpenLink?.(`backplane://thread/${h.from}`);
+      });
+      head.appendChild(back);
+
+      const gitParts: string[] = [];
+      if (h.git_branch) gitParts.push(h.git_branch);
+      if (h.git_status === "applied") gitParts.push("patch applied");
+      else if (h.git_status === "saved_patch") gitParts.push("patch saved");
+      else if (h.git_status && h.git_status !== "clean") gitParts.push(h.git_status);
+      if (gitParts.length > 0) {
+        const badge = document.createElement("span");
+        badge.className = "bp-handoff-git";
+        badge.setAttribute("data-testid", "handoff-git");
+        badge.style.cssText = "padding:1px 6px;border:1px solid var(--line, #2a2f3a);background:var(--panel, #11151d);color:var(--accent, #60a5fa);font-family:var(--mono, monospace);font-size:11px;";
+        badge.textContent = gitParts.join(" · ");
+        head.appendChild(badge);
+      }
+      card.appendChild(head);
+
+      const summary = document.createElement("div");
+      summary.className = "bp-handoff-summary";
+      summary.setAttribute("data-testid", "handoff-summary");
+      summary.style.cssText = "font-size:13px;line-height:1.45;color:var(--text, #e5e7eb);";
+      summary.textContent = h.summary || entry.text;
+      card.appendChild(summary);
+
+      if (h.note) {
+        const note = document.createElement("div");
+        note.className = "bp-handoff-note";
+        note.style.cssText = "font-size:12px;color:var(--dim, #9ca3af);";
+        note.textContent = `Note: ${h.note}`;
+        card.appendChild(note);
+      }
+
+      if (h.patch_path) {
+        const patchEl = document.createElement("div");
+        patchEl.className = "bp-handoff-patch";
+        patchEl.style.cssText = "font-family:var(--mono, monospace);font-size:11px;color:var(--dim, #9ca3af);";
+        patchEl.textContent = `Saved patch: ${h.patch_path}`;
+        card.appendChild(patchEl);
+      }
+
+      if (Array.isArray(h.refs) && h.refs.length > 0) {
+        const refs = document.createElement("div");
+        refs.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;";
+        h.refs.forEach((r, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.setAttribute("data-testid", `handoff-ref-${idx}`);
+          btn.title = r.label || "";
+          btn.style.cssText = "display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border:1px solid var(--line, #2a2f3a);background:var(--panel, #11151d);color:var(--text, #e5e7eb);font-size:12px;cursor:pointer;max-width:280px;min-width:0;";
+          const mark = r.kind === "thread" ? "▸" : r.kind === "message" ? "“" : r.kind === "board" ? "▦" : "·";
+          const markSpan = document.createElement("span");
+          markSpan.style.cssText = "color:var(--accent, #60a5fa);flex-shrink:0;";
+          markSpan.textContent = mark;
+          const labelSpan = document.createElement("span");
+          labelSpan.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;";
+          labelSpan.textContent = r.label || "";
+          btn.append(markSpan, labelSpan);
+          btn.addEventListener("click", () => {
+            if (r.url) this.cb.onOpenLink?.(r.url);
+          });
+          refs.appendChild(btn);
+        });
+        card.appendChild(refs);
+      }
+
+      row.appendChild(card);
+      return { fp, el: row };
+    }
 
     if (entry.kind === "ask" && entry.ask) {
       const ask = entry.ask;

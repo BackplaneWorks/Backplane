@@ -288,8 +288,13 @@ struct DReplyTo: Codable, Equatable {
 /// A `/give` received (docs/PHONE-DATA.md, Handoffs): where it came from, the person's note, the summary and what the work touched; a reference opens by `link.resolve {url, thread}`.
 struct DHandoff: Codable, Equatable {
     var from: String; var title: String; var note: String; var summary: String; var refs: [DHandoffRef]
-    enum CodingKeys: String, CodingKey { case from, title, note, summary, refs }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); from = c.str(.from); title = c.str(.title); note = c.str(.note); summary = c.str(.summary); refs = (try? c.decode([DHandoffRef].self, forKey: .refs)) ?? [] }
+    var fromMachine: String = ""; var gitBranch: String = ""; var gitStatus: String = ""; var patchPath: String = ""
+    enum CodingKeys: String, CodingKey { case from, title, note, summary, refs, fromMachine = "from_machine", gitBranch = "git_branch", gitStatus = "git_status", patchPath = "patch_path" }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        from = c.str(.from); title = c.str(.title); note = c.str(.note); summary = c.str(.summary); refs = (try? c.decode([DHandoffRef].self, forKey: .refs)) ?? []
+        fromMachine = c.str(.fromMachine); gitBranch = c.str(.gitBranch); gitStatus = c.str(.gitStatus); patchPath = c.str(.patchPath)
+    }
 }
 struct DHandoffRef: Codable, Equatable {
     var kind: String; var label: String; var url: String; var thread: String
