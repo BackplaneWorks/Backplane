@@ -1749,19 +1749,27 @@ pub fn unsaved_update(pro: &str, f: impl FnOnce(Unsaved) -> Unsaved) -> Unsaved 
 static THEMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 fn themes() -> &'static Mutex<HashMap<String, String>> { THEMES.get_or_init(Default::default) }
 pub fn theme_of(pro: &str) -> String { themes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or_default() }
+
+// The polarity ("light" | "dark") whose exact American Embedded JSON was seeded into KiCad's
+// `appearance.color_theme` at launch for each project.
+static LAUNCHED_THEMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+fn launched_themes() -> &'static Mutex<HashMap<String, String>> { LAUNCHED_THEMES.get_or_init(Default::default) }
+pub fn launched_theme_of(pro: &str) -> String { launched_themes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or_default() }
+
 /// ThemeMode enum value sent to Backplane KiCad `kiapi.backplane.embed.SetTheme`.
 ///
-/// In Backplane KiCad bp.9..bp.13+, `TM_DARK` activates dark chrome and overrides the canvas
-/// color theme to `backplane_dark` (which we install as exact American Embedded Dark), while
-/// `TM_LIGHT` overrides the canvas to KiCad's hardcoded `_builtin_default`. Sending `TM_KICAD`
-/// for light mode clears the override so KiCad renders the `american-embedded-light` theme
-/// seeded in `eeschema.json`/`pcbnew.json` before launch.
-pub fn theme_mode_for_set_theme(theme: &str) -> &'static str {
-    match theme {
-        "light" => "TM_KICAD",
-        "dark" => "TM_DARK",
-        _ => "",
+/// On Backplane KiCad bp.9..bp.13.5 (before `SetTheme.color_theme` exists), `TM_KICAD` clears
+/// `ColorThemeOverride()` so KiCad renders the exact named American Embedded palette seeded in
+/// `eeschema.json`/`pcbnew.json` at launch (`launched`), while switching to the opposite polarity
+/// sends `TM_LIGHT` / `TM_DARK` for an instant live flip without restarting KiCad.
+pub fn theme_mode_for_live_switch(mode: &str, launched: &str, has_color_theme_field: bool) -> &'static str {
+    if has_color_theme_field {
+        return theme_mode(mode);
     }
+    if !launched.is_empty() && mode == launched {
+        return "TM_KICAD";
+    }
+    theme_mode(mode)
 }
 
 /// The fork's ThemeMode for Backplane's theme ("" for none).
@@ -2731,17 +2739,21 @@ impl Actor {
         // Backplane KiCad reads the person's own KiCad settings (`<config>/kicad/10.99`): its wheel zooms at the pointer (set once; a copy
         // of the log writes nothing of the person's)
         // (not while another KiCad of ours is up: it would write its own settings back over this when it closes)
+        let launch_theme = {
+            let t = theme_of(&pro);
+            if t == "light" { "light".to_string() } else { "dark".to_string() }
+        };
         if mode == "fork" && !crate::copy::on() {
             if let (Some(root), Some(ver)) = (super::libtables::config_root(), super::libtables::settings_version(&env.version)) {
                 let ver_dir = root.join(ver);
                 let _ = super::ae_theme::install_color_themes(&ver_dir);
                 if !self.sessions.values().any(|s| s.pro != pro && s.is_live()) {
                     wheel_zoom_once(&ver_dir);
-                    // Seed `american-embedded-light` in KiCad's editor configs before launch so:
-                    // - Dark mode (`--theme dark` / `SetTheme(TM_DARK)`) overrides to `backplane_dark.json` (= American Embedded Dark)
-                    // - Light mode (`SetTheme(TM_KICAD)`) clears the override and renders `american-embedded-light.json` live,
-                    // without ever rewriting KiCad's JSON configs while KiCad is running.
-                    let _ = super::ae_theme::apply_editor_color_theme(&ver_dir, true, true);
+                    // Seed the exact named American Embedded palette for the active polarity before launch
+                    // (`american-embedded-dark` `#1e1e1e` or `american-embedded-light` `#f5f5f5`) so KiCad
+                    // opens directly in the exact official theme without ever rewriting JSONs while live.
+                    let _ = super::ae_theme::apply_editor_color_theme(&ver_dir, launch_theme == "light", true);
+                    launched_themes().lock().unwrap().insert(norm_pro_key(&pro), launch_theme.clone());
                 }
             }
         }
@@ -2758,17 +2770,10 @@ impl Actor {
             sock_dir.join("kicad").join("api.sock").to_string_lossy().to_string()
         };
         let argv_vec = if mode == "fork" {
-            let mut v = fork_argv(&kicad_bin, &pro, &req_sock, container, toplevel, std::process::id());
-            // bp.9 and later: dark launches with `--theme dark` (which overrides to `backplane_dark.json` =
-            // American Embedded Dark); light launches without `--theme light` (which would force `_builtin_default`)
-            // so KiCad uses the `american-embedded-light` color theme seeded before launch.
-            let theme = theme_of(&pro);
-            if theme == "dark" && !desc.is_empty() && proto::load(&desc).has_own("kiapi.backplane.embed.SetTheme") {
-                let at = v.len() - 1;
-                v.insert(at, theme);
-                v.insert(at, "--theme".into());
-            }
-            v
+            // Launch without `--theme dark|light` override on bp.9..bp.13.5 so KiCad renders the
+            // exact named `american-embedded-dark` / `american-embedded-light` palette seeded in
+            // `eeschema.json`/`pcbnew.json` before launch rather than a built-in override.
+            fork_argv(&kicad_bin, &pro, &req_sock, container, toplevel, std::process::id())
         } else {
             stock_argv(&kicad_bin, &files)
         };
@@ -5063,10 +5068,16 @@ impl RpcHandler for EmbedRpc {
                 if gui.mode != "fork" || gui.desc.is_empty() || !proto::load(&gui.desc).has_own("kiapi.backplane.embed.SetTheme") {
                     return ok_reply(id, json!({"applied": false, "color_theme": color_theme, "why": "this KiCad cannot switch its theme (needs Backplane KiCad bp.9)"}))
                 }
-                let rpc_mode = theme_mode_for_set_theme(mode);
-                let o = gui_call(&gui, "kiapi.backplane.embed.SetTheme", json!({"mode": rpc_mode})).await;
+                let has_color_theme = proto::load(&gui.desc).has_field("kiapi.backplane.embed.SetTheme", "color_theme");
+                let launched = launched_theme_of(&resolved.pro);
+                let rpc_mode = theme_mode_for_live_switch(mode, &launched, has_color_theme);
+                let mut payload = json!({"mode": rpc_mode});
+                if has_color_theme {
+                    payload["color_theme"] = json!(color_theme);
+                }
+                let o = gui_call(&gui, "kiapi.backplane.embed.SetTheme", payload).await;
                 return if o["ok"].as_bool().unwrap_or(false) {
-                    ok_reply(id, json!({"applied": true, "color_theme": color_theme, "rpc_mode": rpc_mode, "theme": o["message"].clone()}))
+                    ok_reply(id, json!({"applied": true, "color_theme": color_theme, "rpc_mode": rpc_mode, "launched_theme": launched, "theme": o["message"].clone()}))
                 } else {
                     err_reply(id, &format!("SetTheme: {}", o["error"].as_str().unwrap_or("")))
                 }
@@ -7592,6 +7603,19 @@ mod tests {
 #[cfg(test)]
 mod theme_tests {
     #[test] fn backplanes_theme_names_the_forks_mode() { assert_eq!(super::theme_mode("light"), "TM_LIGHT"); assert_eq!(super::theme_mode("dark"), "TM_DARK"); assert_eq!(super::theme_mode("auto"), ""); }
+    #[test] fn live_switch_restores_exact_launched_ae_theme() {
+        // Without SetTheme.color_theme (bp.9..bp.13.5): returning to launched polarity sends TM_KICAD
+        // to clear ColorThemeOverride() and render the exact seeded AE Dark/Light JSON.
+        assert_eq!(super::theme_mode_for_live_switch("dark", "dark", false), "TM_KICAD");
+        assert_eq!(super::theme_mode_for_live_switch("light", "dark", false), "TM_LIGHT");
+        assert_eq!(super::theme_mode_for_live_switch("light", "light", false), "TM_KICAD");
+        assert_eq!(super::theme_mode_for_live_switch("dark", "light", false), "TM_DARK");
+        // With SetTheme.color_theme (bp.14+): always send TM_DARK/TM_LIGHT alongside explicit color_theme name.
+        assert_eq!(super::theme_mode_for_live_switch("dark", "dark", true), "TM_DARK");
+        assert_eq!(super::theme_mode_for_live_switch("light", "dark", true), "TM_LIGHT");
+        assert_eq!(super::theme_mode_for_live_switch("light", "light", true), "TM_LIGHT");
+        assert_eq!(super::theme_mode_for_live_switch("dark", "light", true), "TM_DARK");
+    }
     #[test] fn windows_pro_key_normalizes_separators_and_drive_case() {
         assert_eq!(super::norm_pro_key(r"C:\bp\proj\a.kicad_pro"), super::norm_pro_key("c:/bp/proj/a.kicad_pro"));
         assert_eq!(super::norm_pro_key(r"C:\bp\proj/a.kicad_pro"), "c:/bp/proj/a.kicad_pro");
