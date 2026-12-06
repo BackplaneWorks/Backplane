@@ -167,6 +167,7 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
     // Clone it here (the machine picker: `@proj.clone` holds the remote): the folder is confirmed first; a folder that is there is taken only when it
     // is that repository (it is added as it is), never cloned into
     let clone = drafts["@proj.clone"].as_str().unwrap_or("");
+    let mut win_err: Option<String> = None;
     if blocked.is_some() {
     } else if !clone.is_empty() {
         // the folder typed, or (the field on a folder: "~/x/") the repository's own name in it; a folder that holds something is refused,
@@ -179,7 +180,10 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
             match cl::dest_state(Path::new(&target), &origin, home) {
                 cl::Dest::Busy(why) => items.push(json!({"label": why, "action": "", "value": "", "kind": "note", "tone": "bad"})),
                 cl::Dest::Same => items.push(json!({"label": format!("Add {} (already a clone of {shown})", t(&target)), "action": "proj-clone-go", "value": format!("{clone}\u{1f}{target}"), "kind": "add"})),
-                _ => items.push(json!({"label": format!("Clone {shown} into {}", t(&target)), "action": "proj-clone-go", "value": format!("{clone}\u{1f}{target}"), "kind": "add"})),
+                _ => match crate::files::fm::check_win_name(&name) {
+                    Ok(()) => items.push(json!({"label": format!("Clone {shown} into {}", t(&target)), "action": "proj-clone-go", "value": format!("{clone}\u{1f}{target}"), "kind": "add"})),
+                    Err(e) => win_err = Some(e),
+                },
             }
         }
         items.push(cv::dest_header(drafts).1);
@@ -187,7 +191,10 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
         if is_root(whole) { items.push(json!({"label": format!("{} is a project already", t(whole)), "action": "", "value": "", "kind": "note"})) }
         else { items.push(json!({"label": format!("Add {}", t(whole)), "action": "proj-add", "value": whole, "kind": "add"})) }
     } else if name_ok(&part) && Path::new(&dir).is_dir() {
-        items.push(json!({"label": format!("Create {}", t(&format!("{dir}{part}"))), "action": "proj-new", "value": format!("{dir}{part}"), "kind": "add"}));
+        match crate::files::fm::check_win_name(&part) {
+            Ok(()) => items.push(json!({"label": format!("Create {}", t(&format!("{dir}{part}"))), "action": "proj-new", "value": format!("{dir}{part}"), "kind": "add"})),
+            Err(e) => win_err = Some(e),
+        }
     }
     // `field`: what the path field shows on going into the row (the "~/" form); `tag`: a folder that is a project here already, or looks like
     // one (older clients draw the rows without either)
@@ -205,7 +212,7 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
     }
     // `@proj.err`: why the dialog was opened on this folder (/project found it not empty), until the field changes
     let said = drafts["@proj.err"].as_str().unwrap_or("");
-    let error = if let Some(w) = blocked { w } else if !Path::new(&dir).is_dir() { format!("{} is not a folder", t(&dir)) } else { said.to_string() };
+    let error = if let Some(w) = blocked { w } else if !Path::new(&dir).is_dir() { format!("{} is not a folder", t(&dir)) } else if let Some(w) = win_err { w } else { said.to_string() };
     let hint = if clone.is_empty() { "Path of a folder, e.g. ~/projects/board, or a Git repository's address to clone it".to_string() } else { "Where to clone it: a folder, and the new folder's name".to_string() };
     // `more`: the folders that match past the rows sent (typing narrows them); `cut`: the folder holds more entries than are read, so there may be others
     let mut out = json!({"mode": if clone.is_empty() { "folder" } else { "clone" }, "tabs": cv::tabs(!clone.is_empty()), "text": text, "hint": hint, "error": error, "items": items, "more": more, "cut": cut});
@@ -355,5 +362,13 @@ mod tests {
     #[test] fn up_stops_at_the_root_and_names_are_checked() {
         assert_eq!(parent("/a/b/"), "/a/"); assert_eq!(parent("/a/"), "/"); assert_eq!(parent("/"), "/");
         assert!(name_ok("x") && !name_ok("..") && !name_ok("a/b") && !name_ok(""));
+        let home = d("winres"); let h = home.to_str().unwrap(); let c = Shared::default();
+        let f = folders_in(&c, &open("~/aux"), h, &[]);
+        assert!(f["error"].as_str().unwrap_or("").contains("AUX") && f["error"].as_str().unwrap_or("").contains("Windows"), "{f}");
+        assert!(f["items"].as_array().unwrap().iter().all(|i| i["action"] != "proj-new"), "no Create row for reserved name: {f}");
+        let f = folders_in(&c, &open("~/auxiliary"), h, &[]);
+        assert_eq!(f["error"], "");
+        assert!(f["items"].as_array().unwrap().iter().any(|i| i["action"] == "proj-new"), "valid name gets Create row: {f}");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

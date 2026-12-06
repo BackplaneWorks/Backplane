@@ -41,6 +41,9 @@ fn resolve(base: &Path, p: &str, ext: &str) -> Result<PathBuf, String> {
     let mut norm = PathBuf::new();
     for c in full.components() { match c { std::path::Component::ParentDir => { norm.pop(); } std::path::Component::CurDir => {} c => norm.push(c) } }
     if !norm.starts_with(base) { return Err(format!("{p}: outside the project folder {}", base.display())) }
+    if !std::fs::symlink_metadata(&norm).is_ok_and(|m| m.is_file()) {
+        crate::files::fm::check_win_under(base, &norm.to_string_lossy())?;
+    }
     Ok(norm)
 }
 fn existing(p: &Path) -> Result<Option<Vec<u8>>, String> { if p.is_file() { std::fs::read(p).map(Some).map_err(|e| format!("{}: {e}", p.display())) } else { Ok(None) } }
@@ -449,6 +452,10 @@ mod tests {
         let e = run(&json!({"schdoc": {"path": "Power.SchDoc", "connect": [{"pin": "U9.1", "net": "X"}]}}), &base).unwrap_err();
         assert!(e.contains("U9"), "{e}");
         assert!(run(&json!({"schlib": {"path": "../x.SchLib"}}), &base).unwrap_err().contains("outside"));
+        for bad in ["aux.SchDoc", "COM1.SchDoc", "boards/aux/Power.SchDoc"] {
+            let e = run(&json!({"schdoc": {"path": bad}}), &base).unwrap_err();
+            assert!(e.contains("Windows"), "{bad} -> {e}");
+        }
     }
     /// BP_ALTIUM_WRITE_OUT=<dir>: writes a demo project there (every package, template and sheet feature) to open in Altium.
     #[test] fn demo_project() {

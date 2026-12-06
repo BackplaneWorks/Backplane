@@ -13,24 +13,27 @@ pub const MAX_WRITE: usize = 24 << 20;
 pub fn plain_name(n: &str) -> bool { !n.is_empty() && n != "." && n != ".." && !n.starts_with('.') && !n.contains(['/', '\\', '\0', '\n', '\t', '\r']) && n.len() <= 255 }
 
 /// The folder and the final name of `rel`, the folder resolved inside `root`.
-fn split(root: &Path, rel: &str) -> Result<(PathBuf, String), String> {
+/// When `check_win` is true (creation/write), also validates every path segment for Windows compatibility.
+fn split_in(root: &Path, rel: &str, check_win: bool) -> Result<(PathBuf, String), String> {
     if !fm::files_safe(rel) || rel.is_empty() { return Err("that path is not in this project".into()) }
     let name = fm::last(rel).to_string();
     if !plain_name(&name) { return Err(format!("\"{name}\" is not a name a file may have here")) }
     let parent = fm::parent(rel);
     if parent.split('/').any(|p| p.starts_with('.')) { return Err("hidden folders are not touched".into()) }
+    if check_win { fm::check_win_path(rel)?; }
     let d = fm::contained(root, &parent).ok_or_else(|| dir::UNAVAILABLE.to_string())?;
     Ok((d, name))
 }
 
 pub fn mkdir(root: &Path, rel: &str) -> Result<String, String> {
-    let (d, n) = split(root, rel)?;
+    let (d, n) = split_in(root, rel, true)?;
     std::fs::create_dir(d.join(&n)).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("\"{n}\" already exists") } else { e.to_string() })?;
     Ok(rel.to_string())
 }
 pub fn rename(root: &Path, rel: &str, to: &str) -> Result<String, String> {
-    let (d, n) = split(root, rel)?;
+    let (d, n) = split_in(root, rel, false)?;
     if !plain_name(to) { return Err(format!("\"{to}\" is not a name a file may have here")) }
+    fm::check_win_name(to)?;
     let from = d.join(&n);
     let lm = std::fs::symlink_metadata(&from).map_err(|_| "no such file".to_string())?;
     if lm.file_type().is_symlink() { return Err("a link is not renamed here".into()) }
@@ -40,7 +43,7 @@ pub fn rename(root: &Path, rel: &str, to: &str) -> Result<String, String> {
     Ok(fm::join(&fm::parent(rel), to))
 }
 pub fn delete(root: &Path, rel: &str) -> Result<String, String> {
-    let (d, n) = split(root, rel)?;
+    let (d, n) = split_in(root, rel, false)?;
     let p = d.join(&n);
     let lm = std::fs::symlink_metadata(&p).map_err(|_| "no such file".to_string())?;
     if lm.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.map_err(|e| e.to_string())?;
@@ -48,7 +51,7 @@ pub fn delete(root: &Path, rel: &str) -> Result<String, String> {
 }
 pub fn write(root: &Path, rel: &str, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_WRITE { return Err(format!("a file over {} MB is not uploaded here", MAX_WRITE >> 20)) }
-    let (d, n) = split(root, rel)?;
+    let (d, n) = split_in(root, rel, true)?;
     use std::io::Write;
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(d.join(&n)).map_err(|e| if e.kind() == std::io::ErrorKind::AlreadyExists { format!("\"{n}\" already exists") } else { e.to_string() })?;
     f.write_all(bytes).map_err(|e| e.to_string())?;
@@ -211,6 +214,52 @@ mod tests {
         assert!(read(&b, ".backplane/worktrees/wt1/settings.local.json").is_err());
         assert!(read(&b, ".backplane/worktrees/wt1/.pypirc").is_err());
         assert!(zip_within(".backplane/worktrees/wt1/docs/POWER_TEST.md"));
+        let _ = std::fs::remove_dir_all(&b);
+    }
+    #[test] fn win_reserved_names_refused_on_create_and_rename_while_legacy_unix_reads_and_deletes_still_work() {
+        let b = tmp("winres");
+        let r = b.join("r");
+        std::fs::create_dir_all(r.join("boards")).unwrap();
+        // Creation via write and mkdir rejects reserved names and trailing dots/spaces
+        for bad in ["aux.kicad_sch", "AUX", "con.tar.gz", "COM1.sch", "lpt9", "com0.txt", "com\u{00B9}.sch", "boards/aux/main.kicad_sch", "board.", "notes "] {
+            let e = write(&r, bad, b"x").unwrap_err();
+            assert!(e.contains("Windows"), "write {bad:?} -> {e}");
+        }
+        for bad in ["aux", "AUX", "con", "COM1", "lpt9", "boards/aux", "board.", "sub "] {
+            let e = mkdir(&r, bad).unwrap_err();
+            assert!(e.contains("Windows"), "mkdir {bad:?} -> {e}");
+        }
+        // Valid similar names succeed
+        for ok in ["auxiliary.kicad_sch", "console.rs", "com10.txt"] {
+            assert_eq!(write(&r, ok, b"ok").unwrap(), ok);
+        }
+        // Renaming TO a reserved or trailing-dot/space name is refused
+        for bad in ["aux.kicad_sch", "AUX", "con.tar.gz", "COM1.sch", "lpt9", "board.", "notes "] {
+            let e = rename(&r, "console.rs", bad).unwrap_err();
+            assert!(e.contains(bad) && e.contains("Windows"), "rename -> {bad:?}: {e}");
+        }
+        // Existing legacy files on Unix can still be read, renamed to a valid name, zipped, and deleted
+        #[cfg(unix)]
+        {
+            std::fs::write(r.join("aux.kicad_sch"), b"legacy sch").unwrap();
+            std::fs::write(r.join("con.txt"), b"legacy con").unwrap();
+            std::fs::write(r.join("notes "), b"trailing space").unwrap();
+            std::fs::create_dir_all(r.join("boards/aux")).unwrap();
+            std::fs::write(r.join("boards/aux/old.txt"), b"inside aux").unwrap();
+            assert_eq!(read(&r, "aux.kicad_sch").unwrap(), b"legacy sch");
+            assert_eq!(read_text(&r, "con.txt", 64).unwrap(), "legacy con");
+            assert!(zip_dir(&r, "").is_ok());
+            assert_eq!(rename(&r, "aux.kicad_sch", "aux_sheet.kicad_sch").unwrap(), "aux_sheet.kicad_sch");
+            assert_eq!(read(&r, "aux_sheet.kicad_sch").unwrap(), b"legacy sch");
+            // Renaming a file inside an existing legacy `boards/aux/` folder to a valid name succeeds,
+            // while creating a new file inside `boards/aux/` is still refused.
+            assert_eq!(rename(&r, "boards/aux/old.txt", "new.txt").unwrap(), "boards/aux/new.txt");
+            assert!(write(&r, "boards/aux/more.txt", b"x").unwrap_err().contains("AUX"));
+            assert_eq!(delete(&r, "con.txt").unwrap(), "con.txt");
+            assert!(!r.join("con.txt").exists());
+            assert_eq!(delete(&r, "notes ").unwrap(), "notes ");
+            assert!(!r.join("notes ").exists());
+        }
         let _ = std::fs::remove_dir_all(&b);
     }
 }

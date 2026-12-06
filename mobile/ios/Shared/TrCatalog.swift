@@ -5782,6 +5782,8 @@ approval.grants.project.scope	All calls in this project	このプロジェクト
 send.queued.retrying	Queued — retrying	待機中 — 再試行します	En cola — reintentando
 send.failed	Not sent	未送信	No enviado
 send.failed.why	Not sent: {why}	未送信: {why}	No enviado: {why}
+gpui.b.files.win.reserved	"{name}" uses the Windows reserved device name "{device}", which cannot be checked out on Windows (Git for Windows). Please choose another name.	「{name}」はWindowsの予約デバイス名「{device}」を使用しているため、Windows（Git for Windows）でチェックアウトできません。別の名前を選んでください。	"{name}" usa el nombre de dispositivo reservado de Windows "{device}", que no se puede extraer en Windows (Git for Windows). Elige otro nombre.
+gpui.b.files.win.trailing	"{name}" ends with a trailing dot or space, which is invalid on Windows (Git for Windows). Please choose another name.	「{name}」は末尾がピリオドまたは空白のため、Windows（Git for Windows）では無効です。別の名前を選んでください。	"{name}" termina con un punto o espacio, lo cual no es válido en Windows (Git for Windows). Elige otro nombre.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9464,4 +9466,10 @@ send.failed.why	Not sent: {why}	未送信: {why}	No enviado: {why}
 
     /// send.failed.why = Not sent: {why}
     static func send_failed_why(why: String) -> String { f("send.failed.why", ["why": why]) }
+
+    /// gpui.b.files.win.reserved = "{name}" uses the Windows reserved device name "{device}", which cannot be checked out on Windows (Git for Windows). Please choose another name.
+    static func gpui_b_files_win_reserved(name: String, device: String) -> String { f("gpui.b.files.win.reserved", ["name": name, "device": device]) }
+
+    /// gpui.b.files.win.trailing = "{name}" ends with a trailing dot or space, which is invalid on Windows (Git for Windows). Please choose another name.
+    static func gpui_b_files_win_trailing(name: String) -> String { f("gpui.b.files.win.trailing", ["name": name]) }
 }

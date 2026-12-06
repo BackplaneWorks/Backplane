@@ -725,6 +725,7 @@ pub fn sheet_file(dir: &str, file: &str) -> Result<(String, String), String> {
     if f.is_empty() { return Err("sheet.file is the new sheet's file, e.g. \"power.kicad_sch\"".into()) }
     if !f.ends_with(".kicad_sch") || f.ends_with("/.kicad_sch") || f == ".kicad_sch" { return Err(format!("sheet.file `{file}` must be a .kicad_sch file name")) }
     if f.starts_with('/') || f.as_bytes().get(1) == Some(&b':') || f.split('/').any(|c| c == ".." || c.is_empty() || c == ".") || f.contains(['$', '{']) { return Err(format!("sheet.file `{file}` is a plain path below the schematic's folder (power.kicad_sch, sheets/power.kicad_sch): no `..`, no absolute path, no variables")) }
+    crate::files::fm::check_win_path(&f)?;
     Ok((f.clone(), format!("{}/{f}", dir.trim_end_matches('/'))))
 }
 /// What a new sheet is told when its file is already there. KiCad's API gives a new sheet symbol an empty sheet of that file name without
@@ -2586,6 +2587,13 @@ mod tests {
         assert_eq!(sheet_file("/p/boards/demo", "power.kicad_sch").unwrap(), ("power.kicad_sch".into(), "/p/boards/demo/power.kicad_sch".into()));
         assert_eq!(sheet_file("/p/boards/demo/", " sheets/leds.kicad_sch ").unwrap(), ("sheets/leds.kicad_sch".into(), "/p/boards/demo/sheets/leds.kicad_sch".into()));
         for bad in ["", "power.sch", "power", ".kicad_sch", "sheets/.kicad_sch", "../power.kicad_sch", "a/../../b.kicad_sch", "/etc/x.kicad_sch", "C:/x.kicad_sch", "C:\\x.kicad_sch", "a//b.kicad_sch", "./b.kicad_sch", "${KIPRJMOD}/b.kicad_sch"] { assert!(sheet_file("/p", bad).is_err(), "{bad}") }
+        for bad in ["aux.kicad_sch", "AUX.kicad_sch", "con.tar.kicad_sch", "COM1.kicad_sch", "lpt9.kicad_sch", "com\u{00B9}.kicad_sch", "sheets/aux/power.kicad_sch", "sheets/foo./power.kicad_sch"] {
+            let e = sheet_file("/p", bad).unwrap_err();
+            assert!(e.contains("Windows"), "{bad} -> {e}");
+        }
+        for ok in ["auxiliary.kicad_sch", "console.kicad_sch", "com10.kicad_sch", "sheets/auxiliary/power.kicad_sch"] {
+            assert!(sheet_file("/p", ok).is_ok(), "{ok}");
+        }
         // what a call without create is told of a path that is not there: the way to make it, or (a second schematic of a project) the sheet way
         let m = missing("/p/new/new.kicad_sch", ""); assert!(m.contains("new.kicad_sch does not exist") && m.contains("create: true") && m.contains("Nothing was changed"), "{m}");
         assert!(missing("/p/b/b.kicad_pcb", "/p/b/b.kicad_pro").contains("create: true"));

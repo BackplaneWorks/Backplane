@@ -63,8 +63,48 @@ pub fn step(sel: Option<usize>, len: usize, key: &str) -> Option<usize> {
         (_, None) => return None,
     })
 }
-/// A name a new file or folder may have here: the hub's `plain_name` rule (one visible component).
-pub fn valid_name(n: &str) -> bool { !n.is_empty() && n != "." && n != ".." && !n.starts_with('.') && !n.contains(['/', '\\', '\0', '\n', '\t', '\r']) && n.len() <= 255 }
+/// Returns the uppercased Windows reserved device name (e.g. `"AUX"`, `"COM1"`, `"LPT¹"`) if `n`
+/// collides with a Win32 reserved device name, matching `native/host/src/files/fm.rs`.
+pub fn win_device_stem(n: &str) -> Option<String> {
+    let trimmed = n.trim_end_matches([' ', '.']);
+    let base = trimmed.split('.').next().unwrap_or(trimmed);
+    let stem = base.trim_end_matches(' ');
+    let b = stem.as_bytes();
+    if b.len() == 3
+        && (b.eq_ignore_ascii_case(b"CON") // i18n-ok: Win32 reserved device name
+            || b.eq_ignore_ascii_case(b"PRN") // i18n-ok: Win32 reserved device name
+            || b.eq_ignore_ascii_case(b"AUX") // i18n-ok: Win32 reserved device name
+            || b.eq_ignore_ascii_case(b"NUL")) // i18n-ok: Win32 reserved device name
+    {
+        return Some(stem.to_ascii_uppercase());
+    }
+    if b.len() >= 4 && (b[..3].eq_ignore_ascii_case(b"COM") || b[..3].eq_ignore_ascii_case(b"LPT")) { // i18n-ok: Win32 reserved device names
+        let mut rest = stem[3..].chars();
+        if let (Some(c), None) = (rest.next(), rest.next()) {
+            if matches!(c, '0'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}') {
+                return Some(format!("{}{c}", stem[..3].to_ascii_uppercase()));
+            }
+        }
+    }
+    None
+}
+/// If `n` is invalid on Windows / Git for Windows, returns the localized explanation naming `n`.
+pub fn win_name_error(n: &str) -> Option<String> {
+    if n.is_empty() || n == "." || n == ".." { return None }
+    if let Some(dev) = win_device_stem(n) {
+        return Some(tf("gpui.b.files.win.reserved", &[("name", n.into()), ("device", dev.into())]));
+    }
+    if n.ends_with('.') || n.ends_with(' ') {
+        return Some(tf("gpui.b.files.win.trailing", &[("name", n.into())]));
+    }
+    None
+}
+fn plain_part(n: &str) -> bool { !n.is_empty() && n != "." && n != ".." && !n.starts_with('.') && !n.contains(['/', '\\', '\0', '\n', '\t', '\r']) && n.len() <= 255 }
+/// A name a new file or folder may have here: the hub's `plain_name` rule (one visible component)
+/// plus Windows / Git for Windows filename compatibility.
+pub fn valid_name(n: &str) -> bool {
+    plain_part(n) && win_name_error(n).is_none()
+}
 /// The folder on show: the last breadcrumb's path ("" is the project root).
 /// The folder of the project's manufacturing outputs, while the hub offers it (`mfg`: the project has mfg/ and the page is elsewhere).
 pub fn mfg_of(files: &Value) -> Option<&str> { files["mfg"].as_str().filter(|m| !m.is_empty()) }
@@ -198,8 +238,16 @@ fn commit_name(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let text = name.read(cx).content.trim().to_string();
     let dir = this.screens.files.dir.clone();
     match this.screens.files.mode.clone() {
-        Mode::NewFolder => { if !valid_name(&text) { return say(this, trs("A folder name is one plain name, not starting with a dot"), cx) } op(this, json!({"op":"mkdir","path":join(&dir, &text)})); }
-        Mode::Rename(path) => { if !valid_name(&text) { return say(this, trs("A name is one plain name, not starting with a dot"), cx) } op(this, json!({"op":"rename","path":path,"to":text})); }
+        Mode::NewFolder => {
+            if !plain_part(&text) { return say(this, trs("A folder name is one plain name, not starting with a dot"), cx) }
+            if let Some(why) = win_name_error(&text) { return say(this, why, cx) }
+            op(this, json!({"op":"mkdir","path":join(&dir, &text)}));
+        }
+        Mode::Rename(path) => {
+            if !plain_part(&text) { return say(this, trs("A name is one plain name, not starting with a dot"), cx) }
+            if let Some(why) = win_name_error(&text) { return say(this, why, cx) }
+            op(this, json!({"op":"rename","path":path,"to":text}));
+        }
         _ => return,
     }
     this.screens.files.mode = Mode::Browse; cx.notify();
@@ -290,7 +338,8 @@ fn upload(this: &mut Backplane, paths: Vec<PathBuf>, dir: &str, cx: &mut Context
         let read = cx.background_executor().spawn(async move {
             use base64::Engine;
             paths.into_iter().map(|p| { let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if !valid_name(&name) { return Err(tf("gpui.b.files.odd.name", &[("name", (&name).into())])) }
+                if !plain_part(&name) { return Err(tf("gpui.b.files.odd.name", &[("name", (&name).into())])) }
+                if let Some(why) = win_name_error(&name) { return Err(why) }
                 let md = std::fs::metadata(&p).map_err(|e| e.to_string())?; if !md.is_file() { return Err(tf("gpui.b.files.not.a.file", &[("name", (&name).into())])) }
                 if md.len() > 24 << 20 { return Err(tf("gpui.b.files.too.big", &[("name", (&name).into())])) }
                 let b = std::fs::read(&p).map_err(|e| e.to_string())?; Ok((name, base64::engine::general_purpose::STANDARD.encode(b))) }).collect::<Vec<Result<(String, String), String>>>()
@@ -526,8 +575,13 @@ mod tests {
         assert_eq!(step(Some(1), 0, "down"), None); assert_eq!(step(Some(9), 3, "x"), Some(2)); assert_eq!(step(None, 3, "x"), None);
     }
     #[test] fn names_follow_the_hubs_rule() {
-        for n in ["a", "my file.txt", "x.kicad_pcb"] { assert!(valid_name(n), "{n}") }
+        for n in ["a", "my file.txt", "x.kicad_pcb", "auxiliary.kicad_sch", "console.rs", "com10.txt"] { assert!(valid_name(n), "{n}") }
         for n in ["", ".", "..", ".env", "a/b", "a\\b", "a\tb", "a\nb"] { assert!(!valid_name(n), "{n:?}") }
+        for n in ["aux.kicad_sch", "AUX", "con.tar.gz", "COM1.sch", "lpt9", "com0.txt", "com\u{00B9}.sch", "lpt\u{00B3}", "aux.", "aux .kicad_sch", "board.", "notes "] {
+            assert!(!valid_name(n), "{n:?}");
+            let why = win_name_error(n).unwrap_or_else(|| panic!("expected win_name_error for {n:?}"));
+            assert!(why.contains(n) && why.contains("Windows"), "{n:?} -> {why}");
+        }
         assert!(!valid_name(&"x".repeat(256)));
     }
     #[test] fn manufacturing_is_offered_only_while_the_hub_says_so() {

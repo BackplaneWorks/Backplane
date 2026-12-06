@@ -199,6 +199,13 @@ impl Session {
         } }
         // the turn's snapshot of the project files this call writes (the design's own file, saved after an edit; a save's or export's target)
         let mut touched = h::written_paths(tool, &args);
+        for p in &touched {
+            if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
+                if let Err(why) = crate::files::fm::check_win_under(&self.root, p) {
+                    return fail(json!({"error": why}));
+                }
+            }
+        }
         if changing { touched.extend(inner.design.clone()) }
         touched.retain(|p| Path::new(p).starts_with(&self.root));
         if !touched.is_empty() { if let Err(why) = guard(touched).await { return fail(json!({"error": why})) } }

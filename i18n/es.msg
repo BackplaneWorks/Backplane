@@ -5934,3 +5934,5 @@ approval.grants.project.scope = Todas las llamadas en este proyecto
 send.queued.retrying = En cola — reintentando
 send.failed = No enviado
 send.failed.why = No enviado: {why}
+gpui.b.files.win.reserved = "{name}" usa el nombre de dispositivo reservado de Windows "{device}", que no se puede extraer en Windows (Git for Windows). Elige otro nombre.
+gpui.b.files.win.trailing = "{name}" termina con un punto o espacio, lo cual no es válido en Windows (Git for Windows). Elige otro nombre.

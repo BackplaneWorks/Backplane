@@ -261,3 +261,23 @@ async fn a_refusal_for_access_is_said_as_one() {
         assert!(path_eq(&canon_dest(&alias.join("sub/kit")), &canon_dest(&real.join("sub/kit"))));
     }
 }
+
+#[test] fn dest_of_refuses_new_windows_reserved_names_while_allowing_existing_legacy_dirs() {
+    let base = crate::plat::tmp::dir("clone-winres");
+    let home = base.to_string_lossy().into_owned();
+    let repo = parse("github.com/o/kit").unwrap();
+    // Both `dest` and `parent`+`name` refuse a new Windows-reserved folder name
+    let s1 = Start { dest: base.join("aux").to_string_lossy().into_owned(), ..Default::default() };
+    assert!(dest_of(&s1, &repo, &home).unwrap_err().contains("Windows"));
+    let s2 = Start { parent: home.clone(), name: "COM1".into(), ..Default::default() };
+    assert!(dest_of(&s2, &repo, &home).unwrap_err().contains("Windows"));
+    let s_ok = Start { parent: home.clone(), name: "auxiliary".into(), ..Default::default() };
+    assert_eq!(dest_of(&s_ok, &repo, &home).unwrap(), base.join("auxiliary"));
+    // Existing legacy directory on Unix remains allowed through both branches
+    #[cfg(unix)] {
+        std::fs::create_dir_all(base.join("aux")).unwrap();
+        assert_eq!(dest_of(&s1, &repo, &home).unwrap(), base.join("aux"));
+        let s3 = Start { parent: home.clone(), name: "aux".into(), ..Default::default() };
+        assert_eq!(dest_of(&s3, &repo, &home).unwrap(), base.join("aux"));
+    }
+}
