@@ -219,6 +219,9 @@ async fn run(a: Args) -> Result<()> {
     startup::mark("settings open started");
     guard::step_now("term", || term::start(hub.clone()));
     startup::mark("term started");
+    // Start Enterprise before agents::Agents::start so disk-cached policy is loaded
+    // synchronously and initial /v1/policy sync begins before agent recovery resumes turns.
+    let _enterprise = enterprise::start(&hub); // Backplane Cloud / Enterprise sign-in, settings sync, /oauth/enterprise
     let agents = { let h = hub.clone(); guard::step("agents", guard::step_budget(), async move { agents::Agents::start(h).await }).await };
     let agents = match agents { Some(Ok(a)) => Some(a), Some(Err(e)) => { guard::degraded("agents", &format!("{e:#}")); None } None => None };
     if agents.is_none() { fab::start(&hub, None) }
@@ -246,7 +249,6 @@ async fn run(a: Args) -> Result<()> {
     { let h = hub.clone(); guard::watch("writer", move || { let h = h.clone(); Box::pin(async move { let _ = h.ping_writer().await; }) }); }
     startup::mark("bots started");
     let _google = agents.as_ref().map(|ag| google::start(&hub, ag, bots.clone())); // Gmail and Calendar for bots: the sign-in, the tools, /oauth/google
-    let _enterprise = enterprise::start(&hub); // Backplane Cloud / Enterprise sign-in, settings sync, /oauth/enterprise
     let _voice = voice::session::start(&hub); // bots.voice and /voice/in, before settings::start (which then leaves bots.voice alone)
     let _push = bots.as_ref().map(|b| push::start(&hub, b.clone())); // phone push: the uberbot's gate (none without bots)
     guard::step_now("settings-start", || settings::start(hub.clone(), agents));

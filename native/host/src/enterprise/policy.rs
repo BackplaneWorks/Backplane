@@ -18,11 +18,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 pub const SETTING_KEY: &str = "enterprise.policy";
 pub const SEAT_TIER_KEY: &str = "enterprise.seat_tier";
 pub const INFO_KEY: &str = "enterprise.policy";
+pub const INITIAL_SYNC_WAIT: Duration = Duration::from_secs(8);
 const CACHE_FILE: &str = "enterprise-policy.json";
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -199,20 +201,10 @@ pub struct LlmPolicy {
 
 impl Default for LlmPolicy {
     fn default() -> Self {
-        let any = |provider| ProviderRule {
-            provider,
-            models: vec!["*".into()],
-            zdr: false,
-            base_url: None,
-        };
         Self {
-            providers: vec![
-                any(LlmProvider::Anthropic),
-                any(LlmProvider::Openai),
-                any(LlmProvider::Google),
-            ],
+            providers: Vec::new(),
             zdr_required: false,
-            allow_external_mcp: false,
+            allow_external_mcp: true,
             monthly_budget_cents: None,
         }
     }
@@ -590,7 +582,7 @@ impl Capability {
     /// Baseline default granted by each Enterprise role (matches `bp-ent-core::user_policy` + `rbac`).
     pub fn role_default(role: &str, cap: Capability) -> bool {
         match role.trim().to_ascii_lowercase().as_str() {
-            "org_admin" => true,
+            "org_admin" | "admin" | "owner" => true,
             "engineer" | "member" => matches!(
                 cap,
                 Capability::PartsRead
@@ -1010,6 +1002,23 @@ pub fn resolve_policy(
         .unwrap_or("");
     // Legacy servers that didn't emit a role or used "member" default to "engineer" for backward compat.
     let legacy_compat = policy_resp.and_then(|p| p.effective_policy.as_ref()).is_none();
+    let has_restrictive_llm = policy_resp
+        .and_then(|p| p.llm_policy.as_ref())
+        .is_some_and(|lp| !lp.providers.is_empty() || lp.zdr_required || lp.monthly_budget_cents.is_some());
+    // When the connected Enterprise server has not enabled per-user governance or restrictive
+    // policies at all (e.g. 404 /v1/policy or empty legacy payload with unrestricted scopes),
+    // treat capabilities as unrestricted rather than blocking local development.
+    let unrestricted_legacy = policy_resp.map_or(true, |p| {
+        p.effective_policy.is_none()
+            && p.governance_policy.is_none()
+            && !has_restrictive_llm
+            && p.mcp_skill_policy.is_none()
+            && p.seat_tier.is_none()
+    }) && me.map_or(true, |m| {
+        m.seat_tier.is_none()
+            && m.effective_capabilities.is_none()
+            && (m.scopes.is_empty() || m.scopes.iter().any(|s| s == "*"))
+    });
     let role = if raw_role.is_empty() && legacy_compat {
         "engineer".to_string()
     } else if raw_role.eq_ignore_ascii_case("member") {
@@ -1092,6 +1101,12 @@ pub fn resolve_policy(
                     ResolutionSource::UserOverrideDeny
                 },
                 expl,
+            )
+        } else if unrestricted_legacy {
+            (
+                true,
+                ResolutionSource::RoleDefault,
+                "Allowed (Enterprise server has not enabled per-user governance policy).".to_string(),
             )
         } else {
             // Backward-compatible synthesis from role defaults when server predates effectivePolicy.
@@ -1584,6 +1599,31 @@ impl PolicyState {
             }
             return Ok(());
         };
+
+        // If the org did not configure an explicit LLM provider allowlist and does not require ZDR,
+        // allow mapped providers while still enforcing any user-level model allowlist.
+        if p.llm_policy.providers.is_empty()
+            && !p.llm_policy.zdr_required
+            && p.effective.constraints.allowed_providers.is_empty()
+        {
+            let trimmed_model = model.trim();
+            if !trimmed_model.is_empty() && trimmed_model != "default" {
+                if let Some(ref user_models) = p.effective.constraints.allowed_models {
+                    if !user_models.iter().any(|pat| model_matches(pat, trimmed_model)) {
+                        return Err(PolicyDenial {
+                            capability: Some(Capability::AiLlmUse),
+                            source: ResolutionSource::UserOverrideDeny,
+                            seat_tier: Some(p.seat_tier),
+                            code: "enterprise_model_blocked",
+                            message: format!(
+                                "Model `{trimmed_model}` is not permitted under your effective model allowlist."
+                            ),
+                        });
+                    }
+                }
+            }
+            return Ok(());
+        }
 
         // Check org LlmPolicy provider rule + ZDR + model patterns + pinned base_url.
         let Some(rule) = p.llm_policy.providers.iter().find(|r| r.provider == lp) else {
@@ -2618,6 +2658,61 @@ fn store() -> &'static RwLock<HashMap<PathBuf, PolicyState>> {
     STORE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+fn initial_sync_gates() -> &'static Mutex<HashMap<PathBuf, Arc<tokio::sync::watch::Sender<bool>>>> {
+    static GATES: OnceLock<Mutex<HashMap<PathBuf, Arc<tokio::sync::watch::Sender<bool>>>>> =
+        OnceLock::new();
+    GATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Synchronously warm the in-memory policy store from `<home>/enterprise-policy.json` if present.
+/// Call before `agents::Agents::start` so recovering turns see a valid disk cache immediately.
+pub fn preload(home: &Path) -> PolicyState {
+    state_for(home)
+}
+
+/// Mark that the hub's initial boot `/v1/policy` sync is in flight for `home`.
+/// Callers invoking `wait_for_initial_sync` while `state_for` is `Unverified` will wait
+/// briefly for this sync to settle rather than failing closed mid-boot.
+pub(crate) fn begin_initial_sync(home: &Path) {
+    let key = home_key(home);
+    let mut g = initial_sync_gates().lock().unwrap();
+    let (tx, _) = tokio::sync::watch::channel(false);
+    g.insert(key, Arc::new(tx));
+}
+
+/// Signal that the hub's initial boot `/v1/policy` sync has settled (succeeded, legacy,
+/// revoked, invalid, or failed) so any waiting turns/RPCs proceed immediately.
+pub(crate) fn finish_initial_sync(home: &Path) {
+    let key = home_key(home);
+    let tx = initial_sync_gates().lock().unwrap().get(&key).cloned();
+    if let Some(tx) = tx {
+        let _ = tx.send(true);
+    }
+}
+
+/// Return the current `PolicyState` for `home`, waiting up to `timeout` ONLY if the hub is
+/// enrolled with no disk-cached policy yet (`PolicyState::Unverified`) AND the initial boot
+/// `/v1/policy` sync is currently in flight.
+pub async fn wait_for_initial_sync(home: &Path, timeout: Duration) -> PolicyState {
+    let st = state_for(home);
+    if !matches!(st, PolicyState::Unverified { .. }) {
+        return st;
+    }
+    let rx = {
+        let key = home_key(home);
+        let g = initial_sync_gates().lock().unwrap();
+        g.get(&key).map(|tx| tx.subscribe())
+    };
+    let Some(mut rx) = rx else {
+        return st;
+    };
+    if *rx.borrow() {
+        return state_for(home);
+    }
+    let _ = tokio::time::timeout(timeout, rx.wait_for(|done| *done)).await;
+    state_for(home)
+}
+
 fn home_key(home: &Path) -> PathBuf {
     crate::plat::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf())
 }
@@ -2700,6 +2795,8 @@ pub fn set_active(home: &Path, mut policy: ResolvedPolicy) -> PolicyTransition {
     }
     write_cache(home, &policy);
     g.insert(key, PolicyState::Active(policy));
+    drop(g);
+    finish_initial_sync(home);
     PolicyTransition {
         privileges_dropped: dropped,
         seat_downgraded,
@@ -2715,6 +2812,7 @@ pub fn set_revoked(home: &Path, reason: impl Into<String>) {
         .write()
         .unwrap()
         .insert(key, PolicyState::Revoked { reason: reason.into() });
+    finish_initial_sync(home);
 }
 
 /// Immediately fail closed on malformed/corrupted policy payload.
@@ -2724,6 +2822,7 @@ pub fn set_invalid(home: &Path, reason: impl Into<String>) {
         .write()
         .unwrap()
         .insert(key, PolicyState::Invalid { reason: reason.into() });
+    finish_initial_sync(home);
 }
 
 /// Mark an enrolled home as unverified until policy sync completes (fail-closed).
@@ -2733,6 +2832,8 @@ pub fn set_unverified(home: &Path, reason: impl Into<String>) {
     if !matches!(g.get(&key), Some(PolicyState::Active(_) | PolicyState::Revoked { .. })) {
         g.insert(key, PolicyState::Unverified { reason: reason.into() });
     }
+    drop(g);
+    finish_initial_sync(home);
 }
 
 /// Clear Enterprise policy state on sign-out (returns to `Unenrolled`).
@@ -2740,6 +2841,8 @@ pub fn clear(home: &Path) {
     let key = home_key(home);
     remove_cache(home);
     store().write().unwrap().remove(&key);
+    finish_initial_sync(home);
+    initial_sync_gates().lock().unwrap().remove(&key);
 }
 
 /// Read the authoritative `PolicyState` for a hub `home`.
@@ -3309,5 +3412,127 @@ mod tests {
         assert!(st
             .check_permission_prompt("WebFetch", &json!({"url": "https://github.com/org/repo"}))
             .is_ok());
+    }
+
+    #[test]
+    fn unrestricted_legacy_server_without_governance_allows_dev_workflows() {
+        // Legacy /v1/policy missing (None / 404) with standard /v1/me profile.
+        let me = parse_me_hints(&json!({
+            "email": "dev@example.com",
+            "tenantName": "DevOrg",
+            "role": "engineer",
+            "scopes": ["*"]
+        }))
+        .unwrap();
+        let resolved_404 = resolve_policy(Some(&me), None, 1000);
+        assert!(resolved_404.legacy_compat);
+        let st_404 = PolicyState::Active(resolved_404);
+        for cap in Capability::ALL {
+            assert!(st_404.check_capability(cap).is_ok(), "404 legacy should allow {cap:?}");
+        }
+        for prov in ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"] {
+            assert!(
+                st_404.check_llm(prov, "", None, "high").is_ok(),
+                "404 legacy should allow provider {prov}"
+            );
+        }
+
+        // Legacy /v1/policy returning empty object `{}` or empty providers list without governancePolicy.
+        for body in [
+            r#"{}"#,
+            r#"{"llmPolicy":{"providers":[],"zdrRequired":false}}"#,
+        ] {
+            let resp = parse_policy_response(body).unwrap();
+            let resolved = resolve_policy(Some(&me), Some(&resp), 1000);
+            assert!(resolved.legacy_compat);
+            let st = PolicyState::Active(resolved);
+            assert!(st.check_capability(Capability::AiLlmUse).is_ok());
+            assert!(st.check_capability(Capability::ComputeBotsManage).is_ok());
+            assert!(st.check_llm("claude", "claude-opus-4", None, "max").is_ok());
+            assert!(st.check_llm("grok", "grok-3", None, "high").is_ok());
+        }
+
+        // Legacy owner/admin roles should not fail closed as unknown roles.
+        for role in ["owner", "admin", "org_admin"] {
+            assert!(Capability::role_default(role, Capability::AiLlmUse));
+            assert!(Capability::role_default(role, Capability::AdminManage));
+        }
+    }
+
+    #[tokio::test]
+    async fn boot_race_waits_for_initial_sync_and_respects_disk_cache_and_failures() {
+        let dir = std::env::temp_dir().join(format!(
+            "bp-pol-boot-race-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sec = super::super::Secrets {
+            url: "https://enterprise.example.com".into(),
+            token: "bpe_u_boot_race_tok".into(),
+            org_slug: "acme".into(),
+            email: "dev@example.com".into(),
+            org_name: "Acme".into(),
+            display_name: "Dev".into(),
+            expires_at: String::new(),
+        };
+        super::super::write_secrets(&dir, &sec).unwrap();
+
+        // 1) Enrolled with no disk cache yet + initial sync in flight:
+        //    state_for() is Unverified, wait_for_initial_sync() waits until sync settles!
+        clear(&dir);
+        assert!(matches!(state_for(&dir), PolicyState::Unverified { .. }));
+        begin_initial_sync(&dir);
+        let dir_bg = dir.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let resolved = resolve_policy(None, None, 1000);
+            set_active(&dir_bg, resolved);
+        });
+        let settled = wait_for_initial_sync(&dir, Duration::from_secs(3)).await;
+        assert!(matches!(settled, PolicyState::Active(_)));
+        assert!(settled.check_llm("claude", "", None, "medium").is_ok());
+
+        // 2) Simulated restart with disk cache intact:
+        //    remove in-memory entry, preload() loads disk cache synchronously with zero wait!
+        store().write().unwrap().remove(&home_key(&dir));
+        let pre = preload(&dir);
+        assert!(matches!(pre, PolicyState::Active(_)));
+        let immediate = wait_for_initial_sync(&dir, Duration::from_millis(1)).await;
+        assert!(matches!(immediate, PolicyState::Active(_)));
+
+        // 3) Initial sync fails (token revoked / 401): still fails closed once settled!
+        clear(&dir);
+        begin_initial_sync(&dir);
+        let dir_rev = dir.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            set_revoked(&dir_rev, "token revoked");
+        });
+        let revoked = wait_for_initial_sync(&dir, Duration::from_secs(3)).await;
+        assert!(matches!(revoked, PolicyState::Revoked { .. }));
+        assert_eq!(
+            revoked.check_llm("claude", "", None, "").unwrap_err().code,
+            "enterprise_session_revoked"
+        );
+
+        // 4) Initial sync fails with transient network error (remains Unverified after settling):
+        //    still fails closed immediately without hanging!
+        clear(&dir);
+        begin_initial_sync(&dir);
+        let dir_err = dir.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            set_unverified(&dir_err, "offline");
+        });
+        let unv = wait_for_initial_sync(&dir, Duration::from_secs(3)).await;
+        assert!(matches!(unv, PolicyState::Unverified { .. }));
+        assert_eq!(
+            unv.check_llm("claude", "", None, "").unwrap_err().code,
+            "enterprise_policy_unverified"
+        );
+
+        clear(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

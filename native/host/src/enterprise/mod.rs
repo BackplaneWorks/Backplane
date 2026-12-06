@@ -426,14 +426,39 @@ impl Enterprise {
         });
         hub.register_rpc(Arc::new(EnterpriseRpc(Arc::downgrade(&e))));
         hub.register_http(Arc::new(Route(Arc::downgrade(&e))));
+        // Synchronously preload any disk-cached verified policy before agents::Agents::start runs.
+        let preloaded = policy::preload(&hub.cfg.home);
+        #[cfg(not(test))]
+        let wait_initial_sync = !crate::copy::on()
+            && read_secrets(&hub.cfg.home).is_some()
+            && matches!(preloaded, policy::PolicyState::Unverified { .. });
+        #[cfg(not(test))]
+        if wait_initial_sync {
+            policy::begin_initial_sync(&hub.cfg.home);
+        }
+        #[cfg(test)]
+        let _ = preloaded;
         let e2 = e.clone();
         tokio::spawn(async move {
+            #[cfg(not(test))]
+            struct InitialSyncGuard(Option<PathBuf>);
+            #[cfg(not(test))]
+            impl Drop for InitialSyncGuard {
+                fn drop(&mut self) {
+                    if let Some(home) = self.0.take() {
+                        policy::finish_initial_sync(&home);
+                    }
+                }
+            }
+            #[cfg(not(test))]
+            let mut sync_guard = InitialSyncGuard(wait_initial_sync.then(|| e2.home()));
             e2.publish_info().await;
             #[cfg(not(test))]
             if !crate::copy::on() {
                 if read_secrets(&e2.home()).is_some() {
                     let _ = e2.refresh().await;
                 }
+                drop(sync_guard.0.take().map(|h| policy::finish_initial_sync(&h)));
                 let mut iv = tokio::time::interval(std::time::Duration::from_secs(300));
                 iv.tick().await;
                 loop {
@@ -1459,6 +1484,83 @@ mod tests {
         assert_eq!(st["policy"]["status"], "invalid");
         assert!(policy::check_capability(&h.cfg.home, policy::Capability::AiLlmUse).is_err());
         assert!(policy::check_capability(&h.cfg.home, policy::Capability::ToolsShellExec).is_err());
+
+        policy::clear(&h.cfg.home);
+        let _ = tokio::task::spawn_blocking(move || srv.join().unwrap()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn boot_race_hub_rpc_waits_for_initial_policy_sync_and_allows_legacy_server() {
+        let h = test_hub("policy-boot-race").await;
+        h.hub
+            .commit_many(&[
+                json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
+                json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            ])
+            .await
+            .unwrap();
+
+        let (srv_url, srv) = mock_server(2, |method, path, _raw| {
+            // Simulate realistic network latency during boot so the RPC arrives first.
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            if method == "GET" && path == "/v1/me" {
+                (
+                    200,
+                    json!({
+                        "email": "dev@example.com",
+                        "tenantName": "DevOrg",
+                        "tenantSlug": "devorg",
+                        "role": "owner"
+                    })
+                    .to_string(),
+                )
+            } else if method == "GET" && path == "/v1/policy" {
+                // Legacy server without /v1/policy enabled.
+                (404, json!({"error": "not found"}).to_string())
+            } else {
+                (204, String::new())
+            }
+        });
+
+        // Pre-populate secrets/enterprise.json with NO enterprise-policy.json cache (first boot).
+        write_secrets(
+            &h.cfg.home,
+            &Secrets {
+                url: srv_url.clone(),
+                token: "bpe_u_boot_test_tok".into(),
+                org_slug: "devorg".into(),
+                email: "dev@example.com".into(),
+                org_name: "DevOrg".into(),
+                display_name: "Dev".into(),
+                expires_at: String::new(),
+            },
+        )
+        .unwrap();
+        policy::clear(&h.cfg.home);
+        assert!(matches!(policy::state_for(&h.cfg.home), policy::PolicyState::Unverified { .. }));
+
+        let ent = Enterprise::new(&h.hub);
+        policy::begin_initial_sync(&h.cfg.home);
+        let ent_bg = ent.clone();
+        let sync_task = tokio::spawn(async move {
+            let res = ent_bg.refresh().await;
+            policy::finish_initial_sync(&ent_bg.home());
+            res
+        });
+
+        // Governed RPC arrives immediately while initial sync is still in flight:
+        // must wait for initial sync rather than failing closed with enterprise_policy_unverified.
+        let (mut conn, _) = h.hub.connect(false);
+        let r = h
+            .hub
+            .request(&mut conn, &json!({"id": 1, "m": "thread.effort", "p": {"thread": "t1", "effort": "high"}}))
+            .await;
+        // Not blocked by enterprise_policy_unverified!
+        assert_ne!(r[0]["errorCode"], "enterprise_policy_unverified");
+        assert!(sync_task.await.unwrap().is_ok());
+        assert!(matches!(policy::state_for(&h.cfg.home), policy::PolicyState::Active(_)));
+        assert!(policy::check_llm(&h.cfg.home, "claude", "claude-opus-4", None, "high").is_ok());
+        assert!(policy::check_llm(&h.cfg.home, "grok", "", None, "high").is_ok());
 
         policy::clear(&h.cfg.home);
         let _ = tokio::task::spawn_blocking(move || srv.join().unwrap()).await.unwrap();

@@ -643,12 +643,31 @@ impl Hub {
         if crate::copy::rpc_refused(m) { return vec![json!({"t":"reply","id":id,"ok":false,"error":crate::copy::GIT_TOLD})] }
         let p = msg.get("p").unwrap_or(&Value::Null);
         // Backplane Enterprise per-user policy enforcement (fail-closed when enrolled).
-        if let Err(denial) = crate::enterprise::policy::check_rpc(&self.cfg.home, m, p) {
+        // If enrolled with no disk-cached policy yet and initial boot sync is still in flight,
+        // wait briefly for it to settle on governed RPCs (passive/lifecycle RPCs never wait).
+        let mut ent_pol = crate::enterprise::policy::state_for(&self.cfg.home);
+        if matches!(ent_pol, crate::enterprise::policy::PolicyState::Unverified { .. })
+            && ent_pol.check_rpc(m, p).is_err()
+        {
+            ent_pol = crate::enterprise::policy::wait_for_initial_sync(
+                &self.cfg.home,
+                crate::enterprise::policy::INITIAL_SYNC_WAIT,
+            )
+            .await;
+        }
+        if let Err(denial) = ent_pol.check_rpc(m, p) {
             return vec![json!({"t":"reply","id":id,"ok":false,"error":denial.message,"errorCode":denial.code})];
         }
         // a request naming a thing on a linked machine goes there (net lane: Far.rpc.go)
         if routed { if let Some(r) = self.far_router.get().cloned() { if r.wants_for(c.client, m, p) {
-            if let Err(denial) = crate::enterprise::policy::check_capability(&self.cfg.home, crate::enterprise::policy::Capability::MachinesRemoteFar) {
+            if matches!(ent_pol, crate::enterprise::policy::PolicyState::Unverified { .. }) {
+                ent_pol = crate::enterprise::policy::wait_for_initial_sync(
+                    &self.cfg.home,
+                    crate::enterprise::policy::INITIAL_SYNC_WAIT,
+                )
+                .await;
+            }
+            if let Err(denial) = ent_pol.check_capability(crate::enterprise::policy::Capability::MachinesRemoteFar) {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":denial.message,"errorCode":denial.code})];
             }
             return r.call(&self.arc(), c.client, &id, m, p).await
