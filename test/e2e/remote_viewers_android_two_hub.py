@@ -184,13 +184,20 @@ def main():
             if st.get("state") == "linked":
                 break
             time.sleep(0.15)
+        link_id = None
         for _ in range(80):
             m = rpc(port_b, tok_b, "mesh.machines", {"refresh": True})
             ms = m.get("machines") or []
-            if any(x.get("name") == "Bench" and x.get("projects") for x in ms):
+            for x in ms:
+                if x.get("name") == "Bench" and x.get("projects"):
+                    link_id = x.get("link")
+                    break
+            if link_id:
                 break
             time.sleep(0.25)
-        print("Android two-hub paired Desk <-> Bench and mirrored ECC83 Bench")
+        assert link_id, "Bench link not mirrored on Desk"
+        remote_tid = f"{link_id}~{ta}"
+        print(f"Android two-hub paired Desk <-> Bench; remote thread: {remote_tid}")
 
         # Pair Android app on emulator to Desk via emulator host alias 10.0.2.2 (reaches host 127.0.0.1 directly)
         phone.sh("settings put system accelerometer_rotation 0")
@@ -218,26 +225,46 @@ def main():
             time.sleep(0.8)
         print("Android post-pair texts:", phone.texts()[:300])
 
-        # Tap the remote project "ECC83 Bench" then its thread "ECC83 Amp Board (Bench)"
-        if not tap_contains(phone, "ECC83 Amp Board"):
-            assert tap_contains(phone, "ECC83 Bench"), f"ECC83 Bench not found: {phone.texts()[:200]}"
-            time.sleep(2.0)
-            print("Android after ECC83 Bench tap:", phone.texts()[:300])
-            tap_contains(phone, "ECC83 Amp Board")
-        time.sleep(2.5)
+        # Open remote thread directly via deep link or tap ECC83 Bench -> ECC83 Amp Board
+        phone.open_link(f"bpgpui://thread/{remote_tid}")
+        time.sleep(3.0)
+        if "Viewer" not in phone.texts() and not any("Viewer" in (n.get("desc") or "") for n in phone.nodes()):
+            if not tap_contains(phone, "ECC83 Amp Board"):
+                tap_contains(phone, "ECC83 Bench")
+                time.sleep(2.0)
+                tap_contains(phone, "ECC83 Amp Board")
+            time.sleep(2.5)
         print("Android in-thread nodes:", [(n.get("text"), n.get("desc"), n.get("bounds")) for n in phone.nodes() if n.get("text") or n.get("desc")][:25])
-        # Open Viewer from top bar (contentDescription = "Viewer: board, schematic, 3D, Mech, files, diff, browser")
-        if not tap_contains(phone, "Board"):
-            assert tap_contains(phone, "Viewer"), f"Viewer button not found: {phone.texts()[:250]}"
+        # Open Viewer from top bar (contentDescription = "Viewer" / "Viewer: board, ...")
+        viewer_node = next(
+            (n for n in phone.nodes() if "Viewer" in (n.get("desc") or "") or (n.get("text") or "") == "Viewer"),
+            None,
+        )
+        if viewer_node is not None:
+            phone.tap(viewer_node)
+        else:
+            # Top-right 4-squares Viewer icon on Pixel 6 (1080x2400)
+            phone.sh("input tap 1005 188")
         time.sleep(5.0)
-        if tap_contains(phone, "Board"):
-            time.sleep(3.5)
+        # Ensure exact "Board" tab is active (or tap ecc83-pp.kicad_pcb in Files list to open Board canvas)
+        board_tab = next((n for n in phone.nodes() if (n.get("text") or "") == "Board"), None)
+        if board_tab is not None:
+            phone.tap(board_tab)
+        else:
+            assert tap_contains(phone, "ecc83-pp.kicad_pcb"), f"Neither Board tab nor ecc83-pp.kicad_pcb found: {phone.texts()[:250]}"
+        time.sleep(5.0)
+        print("Android viewer nodes:", [(n.get("text"), n.get("desc")) for n in phone.nodes() if n.get("text") or n.get("desc")][:20])
         shot(os.path.join(OUT, "13-android-remote-board.png"))
 
-        # Switch to Schematic tab on Android
-        if tap_contains(phone, "Schematic"):
-            time.sleep(4.0)
-            shot(os.path.join(OUT, "14-android-remote-schematic.png"))
+        # Live edit on Bench (`P5` -> `P55`, `R2` -> `R99`) WITHOUT touching Android or switching tabs
+        pcb_path = os.path.join(proj_a, "ecc83-pp.kicad_pcb")
+        pcb_txt = open(pcb_path, "r", encoding="utf-8").read()
+        pcb_edited = pcb_txt.replace('"P5"', '"P55"').replace('"R2"', '"R99"')
+        assert pcb_edited != pcb_txt, "expected P5/R2 in ecc83-pp.kicad_pcb"
+        with open(pcb_path, "w", encoding="utf-8") as f:
+            f.write(pcb_edited)
+        time.sleep(4.5)
+        shot(os.path.join(OUT, "14-android-remote-live-reload.png"))
     finally:
         phone.sh("settings put system accelerometer_rotation 1")
         stop(procs)

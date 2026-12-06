@@ -197,12 +197,13 @@ def main():
         time.sleep(1.5)
         assert tunnel.poll() is None, f"SSH reverse tunnel failed: {tunnel.stderr.read().decode()}"
 
-        # Launch native iOS Backplane.app directly into the remote Board Viewer
+        # Launch native iOS Backplane.app directly into the remote Board Viewer (`BACKPLANE_VTAB=Board`)
         mac_sh(f"xcrun simctl terminate {SIM_UDID} {BID} 2>/dev/null || true")
         link_url = f"http://127.0.0.1:{port_b}/#token={tok_b}"
         launch_cmd = (
             f"SIMCTL_CHILD_BACKPLANE_LINK={shlex.quote(link_url)} "
             f"SIMCTL_CHILD_BACKPLANE_SELECT={shlex.quote('viewer:' + remote_tid)} "
+            f"SIMCTL_CHILD_BACKPLANE_VTAB=Board "
             f"xcrun simctl launch {SIM_UDID} {BID}"
         )
         lr = mac_sh(launch_cmd)
@@ -211,13 +212,29 @@ def main():
 
         # Wait for data/1 + /far/ws remote board plot to render on Metal PlotView
         time.sleep(9.0)
-        remote_png = f"/tmp/ios-remote-board-{port_b}.png"
-        sr = mac_sh(f"xcrun simctl io {SIM_UDID} screenshot {shlex.quote(remote_png)}")
-        assert sr.returncode == 0, f"simctl screenshot failed: {sr.stderr}"
-        local_png = os.path.join(OUT, "15-ios-remote-board.png")
-        subprocess.run(["scp", "-o", "BatchMode=yes", f"{MAC}:{remote_png}", local_png], check=True)
-        mac_sh(f"rm -f {shlex.quote(remote_png)}; xcrun simctl terminate {SIM_UDID} {BID} 2>/dev/null || true")
-        print("Captured iOS Simulator screenshot:", local_png, os.path.getsize(local_png), "bytes")
+        remote_png1 = f"/tmp/ios-remote-board-{port_b}.png"
+        sr = mac_sh(f"xcrun simctl io {SIM_UDID} screenshot {shlex.quote(remote_png1)}")
+        assert sr.returncode == 0, f"simctl screenshot 1 failed: {sr.stderr}"
+        local_png1 = os.path.join(OUT, "15-ios-remote-board.png")
+        subprocess.run(["scp", "-o", "BatchMode=yes", f"{MAC}:{remote_png1}", local_png1], check=True)
+        print("Captured iOS Simulator Board screenshot:", local_png1, os.path.getsize(local_png1), "bytes")
+
+        # Live edit on Bench (`P5` -> `P55`, `R2` -> `R99`) WITHOUT touching the iOS app or switching tabs
+        pcb_path = os.path.join(proj_a, "ecc83-pp.kicad_pcb")
+        pcb_txt = open(pcb_path, "r", encoding="utf-8").read()
+        pcb_edited = pcb_txt.replace('"P5"', '"P55"').replace('"R2"', '"R99"')
+        assert pcb_edited != pcb_txt, "expected P5/R2 in ecc83-pp.kicad_pcb"
+        with open(pcb_path, "w", encoding="utf-8") as f:
+            f.write(pcb_edited)
+        time.sleep(4.0)
+
+        remote_png2 = f"/tmp/ios-remote-live-reload-{port_b}.png"
+        sr2 = mac_sh(f"xcrun simctl io {SIM_UDID} screenshot {shlex.quote(remote_png2)}")
+        assert sr2.returncode == 0, f"simctl screenshot 2 failed: {sr2.stderr}"
+        local_png2 = os.path.join(OUT, "16-ios-remote-live-reload.png")
+        subprocess.run(["scp", "-o", "BatchMode=yes", f"{MAC}:{remote_png2}", local_png2], check=True)
+        mac_sh(f"rm -f {shlex.quote(remote_png1)} {shlex.quote(remote_png2)}; xcrun simctl terminate {SIM_UDID} {BID} 2>/dev/null || true")
+        print("Captured iOS Simulator Live Reload screenshot:", local_png2, os.path.getsize(local_png2), "bytes")
     finally:
         stop(procs)
 
