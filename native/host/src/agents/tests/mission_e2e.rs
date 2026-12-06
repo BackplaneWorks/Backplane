@@ -854,12 +854,13 @@ fn usage_ev(thread: &str, key: &str, cost: u64) -> Value { json!({"$":"TurnUsage
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     let (ok, st) = call(&ag, T1, "mission_status", json!({})).await; assert!(ok, "{st}");
     let sp = &st["spent"]; let w = &sp["byRole"]["worker"];
-    for k in ["totalNano", "byRole", "byProvider", "orchestrator", "validators"] { assert!(!sp[k].is_null(), "{k}: {st}") }
+    for k in ["totalNano", "byRole", "byProvider", "byHarness", "orchestrator", "validators"] { assert!(!sp[k].is_null(), "{k}: {st}") }
     assert!(w["threads"] == 1 && n(&w["turns"]) >= 1 && n(&w["tokens"]) > 0 && w["nano"].is_u64(), "the task's one thread and what it used: {st}");
     assert_eq!(w["unpriced"].as_bool(), Some(n(&w["nano"]) == 0), "tokens with no dollars for them are marked, never shown as free: {st}");
     assert!(sp["validators"]["threads"] == 1 && sp["byRole"]["validator"] == sp["validators"], "the validator at work is counted: {st}");
     assert!(sp["orchestrator"]["threads"] == 1 && sp["byRole"]["orchestrator"] == sp["orchestrator"], "and the orchestrator's own thread: {st}");
     assert!(sp["byProvider"]["codex"]["threads"] == 3 && sp["byProvider"].as_object().is_some_and(|o| o.len() == 1), "every thread of it runs on codex: {st}");
+    assert!(sp["byHarness"]["codex"]["threads"] == 3 && sp["byHarness"].as_object().is_some_and(|o| o.len() == 1), "and its CLI harness is codex: {st}");
     let total: u64 = sp["byRole"].as_object().unwrap().values().map(|r| n(&r["nano"])).sum();
     assert!(n(&sp["totalNano"]) == total && st["spentNano"] == sp["totalNano"] && total < 5_000_000_000, "the total is every role's; what the orchestrator had spent before the mission is not in it: {st}");
     assert!(st["budgetLeftNano"].is_null(), "no budget, so nothing is left of one: {st}");
@@ -1647,4 +1648,39 @@ async fn kicad_cli_found(hub: &Arc<Hub>, test: &str) -> bool {
     assert!(c2.unknown.is_empty() && c2.passed.is_empty() && c2.failed.len() == 1, "{c2:?}");
     assert!(c2.failed[0].1.iter().any(|l| l == "Copper,L2,Bot: no file in mfg/gerbers is this layer"), "{c2:?}");
     ag.shutdown();
+}
+
+/// Cross-mission spend rollup (`mission.spend` RPC) aggregates spend across completed and active missions, breaking down by CLI
+/// harness, role, provider, today, and last 7 days, with no thread argument required.
+#[tokio::test(flavor = "multi_thread")] async fn mission_spend_rollup_counts_harnesses_and_multiple_missions() {
+    let (hub, ag, sd) = mission_up("mi48", |w| codex_log(w)).await;
+    // Mission 1: runs and completes with $2.00 worker spend
+    let (m1, val1) = at_validator(&hub, &ag).await;
+    let w1 = thread_of(&m1, "w1");
+    hub.commit(&usage_ev(&w1, "m1-w1", 2_000_000_000)).await.unwrap();
+    let (ok, r) = call(&ag, &val1, "mission_verdict", json!({"failed":[]})).await; assert!(ok, "{r}");
+    let _ = said_when(&hub, "Mission complete").await;
+    std::fs::write(sd.join("release"), "").unwrap();
+    let _ = until(&hub, 0, 60, |ev| count(ev, "TaskDelivered") == 2).await;
+    let _ = std::fs::remove_file(sd.join("release"));
+    // Mission 2: starts on the same orchestrator thread and is active with $3.00 worker spend
+    let ask2 = scoped(&hub, &ag, json!({"budget_usd": 20}), json!([{"id":"w2","role":"worker","prompt":"ZQWAIT second mission.","asserts":["VAL-A-001"]}])).await;
+    ag.answer(&ask2, APPROVE_YES).await.unwrap();
+    let m2 = mission_when(&hub, "second mission task running", |m| m.id != m1.id && m.task("w2").is_some_and(|t| t.state == TaskState::Running)).await;
+    let w2 = thread_of(&m2, "w2");
+    hub.commit(&usage_ev(&w2, "m2-w2", 3_000_000_000)).await.unwrap();
+    ag.mission_tick().await;
+    let r = rpc(&hub, "mission.spend", json!({})).await;
+    assert_eq!(r["ok"], true, "mission.spend needs no thread argument: {r}");
+    let res = &r["result"];
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    assert_eq!((res["missions"].as_u64(), res["active"].as_u64()), (Some(2), Some(1)), "{res}");
+    assert!(n(&res["totalNano"]) >= 5_000_000_000 && n(&res["todayNano"]) >= 5_000_000_000 && n(&res["weekNano"]) >= 5_000_000_000, "{res}");
+    assert!(n(&res["byHarness"]["codex"]["nano"]) >= 5_000_000_000, "byHarness aggregates CLI spend across missions: {res}");
+    assert!(n(&res["byRole"]["worker"]["threads"]) >= 2, "{res}");
+    let items = res["items"].as_array().expect("items list");
+    assert_eq!(items.len(), 2, "{res}");
+    assert_eq!(items[0]["id"].as_str(), Some(m2.id.as_str()), "highest-spend mission sorts first: {res}");
+    assert_eq!(items[1]["id"].as_str(), Some(m1.id.as_str()), "{res}");
+    std::fs::write(sd.join("go"), "").unwrap(); ag.shutdown();
 }

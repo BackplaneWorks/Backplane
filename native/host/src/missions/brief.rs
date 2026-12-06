@@ -2,7 +2,7 @@
 //! the person approves it, the note a failed validation sends the orchestrator, the note that hands it a round's reports and asks for the
 //! next round, the reminder of a note it did not answer, what the hub's tick says when a mission would otherwise sit, a task's report
 //! as those after it read it, and what the mission spent and has left, in words. Pure text from the mission and its contract.
-use super::{assert_ids, doc_key, issue_id, names, Milestone, Mission, Next, Report, Row, Said, Tally, Task, TaskState, NOTE_MAX, ORCHESTRATOR, VALIDATOR};
+use super::{assert_ids, doc_key, issue_id, names, Milestone, Mission, Next, Report, Rollup, Row, Said, Tally, Task, TaskState, NOTE_MAX, ORCHESTRATOR, VALIDATOR};
 use serde_json::Value;
 
 /// The most of one handoff a later task is given. A report is given whole: it was held to REPORT_MAX when it was taken, and one whose
@@ -338,11 +338,50 @@ const LEFT_ROWS: usize = 8;
 /// validators, then the orchestrator's own thread. A `+` after a figure: turns of that role were not priced by their provider, so it
 /// used more than the dollars say (never shown as free).
 pub fn spend_text(t: &Tally) -> String {
+    role_rows_text(&t.by_role)
+}
+fn role_rows_text(by_role: &std::collections::BTreeMap<String, Row>) -> String {
     let last = [VALIDATOR, ORCHESTRATOR];
     let row = |name: &str, r: &Row| format!("{name} {}{}", money(r.nano), if r.unpriced { "+" } else { "" });
-    let mut parts: Vec<String> = t.by_role.iter().filter(|(k, _)| !last.contains(&k.as_str())).map(|(k, r)| row(k, r)).collect();
-    for k in last { if let Some(r) = t.by_role.get(k) { parts.push(row(k, r)) } }
+    let mut parts: Vec<String> = by_role.iter().filter(|(k, _)| !last.contains(&k.as_str())).map(|(k, r)| row(k, r)).collect();
+    for k in last { if let Some(r) = by_role.get(k) { parts.push(row(k, r)) } }
     if parts.is_empty() { "no thread has run yet".to_string() } else { parts.join(" \u{b7} ") }
+}
+/// Human-readable CLI harness label for a harness key (`by_harness`).
+pub fn harness_label(key: &str) -> &str {
+    match key.trim() {
+        "claude" => "Claude Code",
+        "codex" => "Codex CLI",
+        "grok" => "Grok CLI",
+        "muse" => "Muse Code",
+        "agy" | "antigravity" => "Antigravity",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        "omp" => "Oh My Pi",
+        other => other,
+    }
+}
+fn harness_rows_text(by_harness: &std::collections::BTreeMap<String, Row>) -> String {
+    if by_harness.is_empty() { return "no thread has run yet".to_string() }
+    let mut entries: Vec<(&str, &Row)> = by_harness.iter().map(|(k, r)| (harness_label(k), r)).collect();
+    entries.sort_by(|a, b| b.1.nano.cmp(&a.1.nano).then(a.0.cmp(b.0)));
+    entries.into_iter().map(|(lbl, r)| format!("{lbl} {}{}", money(r.nano), if r.unpriced { "+" } else { "" })).collect::<Vec<_>>().join(" \u{b7} ")
+}
+/// What each CLI harness spent in one mission, ordered by dollars descending.
+pub fn harness_text(t: &Tally) -> String { harness_rows_text(&t.by_harness) }
+/// What each CLI harness spent across all missions in a rollup, ordered by dollars descending.
+pub fn rollup_harness_text(r: &Rollup) -> String { harness_rows_text(&r.by_harness) }
+/// What each role spent across all missions in a rollup (working roles, then validator, then orchestrator).
+pub fn rollup_role_text(r: &Rollup) -> String { role_rows_text(&r.by_role) }
+/// One-line cross-mission spend summary: count, active count, all-time, today, and last 7 days.
+pub fn rollup_summary(r: &Rollup) -> String {
+    let plus = if r.unpriced { "+" } else { "" };
+    let count = if r.active > 0 {
+        format!("{} mission{} ({} active)", r.missions, if r.missions == 1 { "" } else { "s" }, r.active)
+    } else {
+        format!("{} mission{}", r.missions, if r.missions == 1 { "" } else { "s" })
+    };
+    format!("{count} \u{b7} All time: {}{plus} \u{b7} Today: {} \u{b7} Last 7 days: {}", money(r.total_nano), money(r.today_nano), money(r.week_nano))
 }
 /// What each account of `left` (`Mission::left`) has left, a part each: its provider (with the account's label where the mission runs
 /// on two accounts of one provider), then the percent its provider reports as left, rounded down, or "not reported" where there is

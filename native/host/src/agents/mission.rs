@@ -247,6 +247,15 @@ pub fn status_spend(m: &Mission, t: &Tally, left: Vec<Value>) -> Value {
     v
 }
 
+/// The CLI harness id that runs threads of `provider` (`claude`, `codex`, `opencode`, `pi`, `omp`, `agy`, `grok`, `muse`, `testcli`, ...).
+fn harness_cli(provider: &str) -> String {
+    match provider.trim() {
+        "claude" => "claude".into(),
+        "antigravity" => "agy".into(),
+        p => super::providers::driver(p).map(|m| m.cli).filter(|c| *c != "sh").unwrap_or_else(|| crate::missions::harness_of(p)).to_string(),
+    }
+}
+
 impl Agents {
     async fn mission_get(&self, id: &str) -> Option<Mission> { if id.is_empty() { return None } let w = self.world().await; serde_json::from_str(&w.setting(&key(id))).ok() }
     /// The mission a thread belongs to.
@@ -390,10 +399,25 @@ impl Agents {
     async fn mission_tally(&self, m: &Mission, led: Option<&Row>) -> Tally {
         let w = self.world().await;
         m.tally(&|th: &str| {
-            let mut u = w.threads.get(th).map(|t| Usage { nano: t.spent_nano, tokens: t.tokens, turns: t.turns, provider: t.provider.clone(), busy: t.turn == "running" }).unwrap_or_default();
+            let mut u = w.threads.get(th).map(|t| Usage { nano: t.spent_nano, tokens: t.tokens, turns: t.turns, provider: t.provider.clone(), harness: harness_cli(&t.provider), busy: t.turn == "running" }).unwrap_or_default();
             if let Some(r) = led.filter(|_| th == m.thread) { u.nano = m.base_nano.saturating_add(r.nano); u.tokens = m.base_tokens.saturating_add(r.tokens); u.turns = m.base_turns.saturating_add(r.turns) }
             u
         })
+    }
+    /// Cross-mission spend rollup across every mission stored in this hub: all-time, UTC today, and the last 7 UTC calendar days,
+    /// grouped by role, provider, CLI harness, UTC day, and mission. Read-only (`mission.spend` RPC).
+    pub async fn mission_spend_rollup(&self) -> crate::missions::Rollup {
+        let missions: Vec<Mission> = {
+            let w = self.world().await;
+            w.st.entries_with_prefix("mission.").into_iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(&v).ok()).collect()
+        };
+        let mut tallies: Vec<Tally> = Vec::with_capacity(missions.len());
+        for m in &missions {
+            let led = self.mission_led(m).await;
+            tallies.push(self.mission_tally(m, led.as_ref()).await);
+        }
+        let pairs: Vec<(&Mission, Option<&Tally>)> = missions.iter().zip(tallies.iter()).map(|(m, t)| (m, Some(t))).collect();
+        crate::missions::rollup(&pairs, now_s())
     }
     /// The orchestrator's row as it was kept when the mission ended (`spend_key`), for a mission that is done and was told so
     /// (`mission.done.<id>`: the pump that said it had read the spend just before), or that the person stopped (`mission_person`
@@ -428,12 +452,13 @@ impl Agents {
         let t = self.mission_tally(m, led.as_ref()).await;
         let (now, mut ev) = (now_s(), vec![]);
         let grew = m.saw(t.total_nano);
-        if grew { ev.push(save(m, now)) }
+        let day_grew = m.record_day(&crate::missions::utc_day(now), t.total_nano, now);
+        if grew || day_grew { ev.push(save(m, now)) }
         let (had, had_left) = { let w = self.world().await; (w.setting(&spend_key(&m.id)).to_string(), w.setting(&left_key(&m.id)).to_string()) };
         let text = serde_json::to_string(&t).unwrap_or_default();
         // tokens and turns move with every turn: the snapshot is written again when its dollars would read differently, not for each of those
-        let reads_same = serde_json::from_str::<Tally>(&had).is_ok_and(|old| brief::spend_text(&old) == brief::spend_text(&t));
-        if text != had && (grew || m.over() || !reads_same) { ev.push(set(spend_key(&m.id), text, now)) }
+        let reads_same = serde_json::from_str::<Tally>(&had).is_ok_and(|old| brief::spend_text(&old) == brief::spend_text(&t) && brief::harness_text(&old) == brief::harness_text(&t));
+        if text != had && (grew || day_grew || m.over() || !reads_same) { ev.push(set(spend_key(&m.id), text, now)) }
         if first {
             let left = serde_json::to_string(&self.mission_left(m).await).unwrap_or_default();
             if left != had_left { ev.push(set(left_key(&m.id), left, now)) }
@@ -465,6 +490,7 @@ impl Agents {
         let (project, (base_turns, base_tokens, base_nano)) = { let w = self.world().await; match w.threads.get(thread) { Some(t) => (t.project.clone(), w.usage_of(thread)), None => return fail("unknown thread") } };
         let now = now_s(); let id = hub_id("mi", now, self.seq_n());
         let m = Mission { id: id.clone(), project, brief, thread: thread.to_string(), roles, budget_nano, based: true, base_nano, base_tokens, base_turns,
+            created_at: now, updated_at: now,
             max_rounds: a.get("max_rounds").and_then(Value::as_u64).unwrap_or(0).min(10) as u32, max_waves: a.get("rounds_per_milestone").and_then(Value::as_u64).unwrap_or(0).min(24) as u32, parallel: a.get("parallel").and_then(Value::as_u64).unwrap_or(1).clamp(1, 4) as usize,
             sheets_together: a.get("sheets_together").and_then(Value::as_bool).unwrap_or(false), ..Default::default() };
         let mut ev = vec![save(&m, now), set(of_key(thread), id.clone(), now)];
@@ -916,9 +942,11 @@ impl Agents {
             // the parser's own words are for a thread's budget ("leave empty for unlimited"), which a mission's raise is not
             let nano = if action == "budget" { match super::budget::parse_usd(value) { Ok(Some(n)) => n, Ok(None) => 0, Err(_) => return Err(format!("{BUDGET_ASK} (at most ${})", super::budget::MAX_USD)) } } else { 0 };
             let gone = m.person(action, value, nano)?;
-            let now = now_s(); let mut ev = vec![save(&m, now)];
+            let now = now_s(); let mut ev = vec![];
             if m.state == State::Stopped {
                 let t = self.mission_tally(&m, None).await;
+                m.record_day(&crate::missions::utc_day(now), t.total_nano, now);
+                ev.push(save(&m, now));
                 ev.push(set(spend_key(&m.id), serde_json::to_string(&t).unwrap_or_default(), now)); ev.push(set(format!("mission.done.{}", m.id), "1".into(), now));
                 // and its orchestrator's thread, pinned for a role `orchestrator`, is a plain thread again from this same commit
                 if m.roles.contains_key(ORCHESTRATOR) { ev.push(set(crate::missions::pin_key(&m.thread), String::new(), now)) }
@@ -926,6 +954,8 @@ impl Agents {
                     let open: Vec<String> = { let w = self.world().await; w.asks.iter().filter(|(_, k)| k.thread == thread && k.tool == APPROVE_TOOL).map(|(i, _)| i.clone()).collect() };
                     for aid in &open { let pend = self.pending_ev(thread, 0, aid, now).await; ev.push(json!({"$":"AskClosed","id":aid,"answer":"abandoned by you","at":now})); ev.push(pend); }
                 }
+            } else {
+                ev.push(save(&m, now));
             }
             self.commit_events(ev).await;
             self.mission_say(&m.thread, if matches!(action, "pause" | "stop" | "abandon") { "warn" } else { "info" }, brief::person_note(&m, action, value, gone.len())).await;
@@ -1461,13 +1491,14 @@ mod tests {
     #[test] fn status_lists_what_was_spent_and_what_is_left() {
         let mut m = Mission { id: "mi1".into(), thread: "t0".into(), state: State::Running, based: true, base_nano: 100, ..Default::default() };
         m.milestones = vec![Milestone { id: "M1".into(), validators: vec!["v1".into()], tasks: vec![Task { id: "a".into(), role: "r".into(), state: TaskState::Done, thread: "t1".into(), spent_nano: 300, ..Default::default() }], ..Default::default() }];
-        let used = |nano: u64, tokens: u64, turns: u64, provider: &str| Usage { nano, tokens, turns, provider: provider.into(), busy: false };
+        let used = |nano: u64, tokens: u64, turns: u64, provider: &str| Usage { nano, tokens, turns, provider: provider.into(), ..Default::default() };
         let t = m.tally(&|th: &str| match th { "t0" => used(150, 9, 2, "claude"), "t1" => used(400, 40, 1, "codex"), "v1" => used(0, 7, 1, "codex"), _ => Usage::default() });
         let left = vec![json!({"provider":"codex","label":"Default account","remainingPercent":null,"held":false,"heldUntil":0,"windows":[]})];
         let v = status_spend(&m, &t, left.clone());
         assert_eq!((v["spentNano"].as_u64(), v["spent"]["totalNano"].as_u64(), v["budgetLeftNano"].is_null()), (Some(450), Some(450), true), "every thread, the orchestrator's since its baseline; no budget, nothing left of one");
         assert_eq!(v["spent"]["byRole"], json!({"orchestrator":{"nano":50,"tokens":9,"turns":2,"threads":1,"unpriced":false},"r":{"nano":400,"tokens":40,"turns":1,"threads":1,"unpriced":false},"validator":{"nano":0,"tokens":7,"turns":1,"threads":1,"unpriced":true}}));
         assert_eq!(v["spent"]["byProvider"], json!({"claude":{"nano":50,"tokens":9,"turns":2,"threads":1,"unpriced":false},"codex":{"nano":400,"tokens":47,"turns":2,"threads":2,"unpriced":true}}));
+        assert_eq!(v["spent"]["byHarness"], json!({"claude":{"nano":50,"tokens":9,"turns":2,"threads":1,"unpriced":false},"codex":{"nano":400,"tokens":47,"turns":2,"threads":2,"unpriced":true}}));
         assert_eq!((&v["spent"]["orchestrator"], &v["spent"]["validators"]), (&v["spent"]["byRole"]["orchestrator"], &v["spent"]["byRole"]["validator"]));
         assert!(v["left"] == json!(left) && v["left"][0]["remainingPercent"].is_null(), "a provider that reports nothing is null, never a figure");
         // what status always said is still there

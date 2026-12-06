@@ -313,6 +313,11 @@ pub struct Mission {
     /// what all its threads had spent when the hub last read them (`saw`; it only grows): the budget is held against this, so work
     /// that has not ended, validators and the orchestrator count too (`spent_all`)
     #[serde(default)] pub seen_nano: u64,
+    /// when the mission was created and last updated (unix seconds; 0 for missions saved before these fields existed)
+    #[serde(default)] pub created_at: u64,
+    #[serde(default)] pub updated_at: u64,
+    /// nano-dollars spent on each UTC day ("YYYY-MM-DD"), updated incrementally as spend grows so multi-day missions split across days accurately
+    #[serde(default)] pub by_day: BTreeMap<String, u64>,
 }
 
 /// The name the orchestrator's own thread is counted under in a mission's spend.
@@ -380,12 +385,21 @@ pub const BUDGET_ASK: &str = "name the new budget in dollars, for example 75";
 /// What every tool that would change a stopped mission answers, its validator's verdict included: said once and plainly, with the
 /// one thing that may still be done.
 pub const STOPPED: &str = "the person stopped this mission for good: nothing more of it runs, and it takes no plan, round, fix or verdict. Start a new mission (mission_create) only if they ask for one";
-/// What one thread has used so far, as the hub counts it: dollars (nano), tokens and finished turns, and the provider it runs on. A
-/// thread's figures are its own running totals and only grow, so a thread that is read once is counted once. `busy`: a turn of the
-/// thread is at work now, and what that turn uses is counted when it ends.
+/// What one thread has used so far, as the hub counts it: dollars (nano), tokens and finished turns, the provider it runs on, and the
+/// CLI harness that ran it (`harness`, falling back to `harness_of(provider)` when empty). A thread's figures are its own running totals
+/// and only grow, so a thread that is read once is counted once. `busy`: a turn of the thread is at work now, and what that turn uses is
+/// counted when it ends.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Usage { pub nano: u64, pub tokens: u64, pub turns: u64, pub provider: String, pub busy: bool }
-/// What a group of a mission's threads used: a role's, a provider's, the validators', the orchestrator's.
+pub struct Usage { pub nano: u64, pub tokens: u64, pub turns: u64, pub provider: String, pub harness: String, pub busy: bool }
+/// Canonical CLI harness id for a thread's provider when no explicit CLI name was passed.
+pub fn harness_of(provider: &str) -> &str {
+    match provider.trim() {
+        "" => "unknown",
+        "antigravity" => "agy",
+        p => p,
+    }
+}
+/// What a group of a mission's threads used: a role's, a provider's, a harness's, the validators', the orchestrator's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Row {
@@ -406,9 +420,17 @@ impl Row {
         self.nano = self.nano.saturating_add(u.nano); self.tokens = self.tokens.saturating_add(u.tokens); self.turns = self.turns.saturating_add(u.turns);
         self.threads += 1; if u.nano == 0 && (u.tokens > 0 || (ended && !u.busy)) { self.unpriced = true }
     }
+    /// Merge another spend row into this one (used to roll up spend across missions).
+    pub fn merge(&mut self, o: &Row) {
+        self.nano = self.nano.saturating_add(o.nano);
+        self.tokens = self.tokens.saturating_add(o.tokens);
+        self.turns = self.turns.saturating_add(o.turns);
+        self.threads = self.threads.saturating_add(o.threads);
+        self.unpriced = self.unpriced || o.unpriced;
+    }
 }
 /// What a mission's threads used, each thread once: by role (a task's role; `validator` for the threads that judged a milestone;
-/// `orchestrator` for its own thread since the mission was created) and by the provider each thread runs on. `validators` and
+/// `orchestrator` for its own thread since the mission was created), by provider, and by CLI harness (`by_harness`). `validators` and
 /// `orchestrator` are those two rows again. Dollars are what the providers reported or Backplane priced at API rates. It is what
 /// `mission_status` answers as `spent`, and what the hub keeps for the panel (`mission.spend.<id>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -417,8 +439,130 @@ pub struct Tally {
     pub total_nano: u64,
     pub by_role: BTreeMap<String, Row>,
     pub by_provider: BTreeMap<String, Row>,
+    pub by_harness: BTreeMap<String, Row>,
     pub orchestrator: Row,
     pub validators: Row,
+}
+/// One mission's entry inside a cross-mission spend rollup (`Rollup::items`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MissionSpend {
+    pub id: String,
+    pub brief: String,
+    pub thread: String,
+    pub state: State,
+    pub total_nano: u64,
+    pub budget_nano: u64,
+    pub today_nano: u64,
+    pub week_nano: u64,
+    pub unpriced: bool,
+    pub updated_at: u64,
+}
+/// Cross-mission spend summary across all known missions: all-time, UTC today, and the last 7 UTC calendar days, broken down by role,
+/// provider, CLI harness, UTC day, and per mission.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Rollup {
+    pub missions: u32,
+    pub active: u32,
+    pub total_nano: u64,
+    pub today_nano: u64,
+    pub week_nano: u64,
+    pub unpriced: bool,
+    pub by_role: BTreeMap<String, Row>,
+    pub by_provider: BTreeMap<String, Row>,
+    pub by_harness: BTreeMap<String, Row>,
+    pub by_day: BTreeMap<String, u64>,
+    pub items: Vec<MissionSpend>,
+}
+/// UTC calendar day ("YYYY-MM-DD") for unix seconds `at` (Howard Hinnant's civil-from-days, matching `state::fam::day_of`).
+pub fn utc_day(at: u64) -> String {
+    let z = (at / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y}-{m:02}-{d:02}")
+}
+/// Best-known unix timestamp (seconds) for a mission: `updated_at`, then `created_at`, then the epoch encoded in `mi<secs>-<seq>` ids.
+pub fn mission_at(m: &Mission) -> u64 {
+    if m.updated_at > 0 { return m.updated_at }
+    if m.created_at > 0 { return m.created_at }
+    if let Some(rest) = m.id.strip_prefix("mi") {
+        let digits = rest.split('-').next().unwrap_or("");
+        if let Ok(ts) = digits.parse::<u64>() {
+            if ts >= 1_000_000_000 { return ts }
+        }
+    }
+    0
+}
+/// Roll up spend across missions as of unix seconds `now`. Legacy tallies without `by_harness` fall back to `harness_of(provider)`.
+/// Missions without `by_day` attribute their total to `utc_day(mission_at(m))` when a timestamp is known.
+pub fn rollup(entries: &[(&Mission, Option<&Tally>)], now: u64) -> Rollup {
+    let today = if now > 0 { utc_day(now) } else { String::new() };
+    let week: BTreeSet<String> = if now > 0 { (0..7).map(|d| utc_day(now.saturating_sub(d * 86_400))).collect() } else { BTreeSet::new() };
+    let mut out = Rollup::default();
+    for (m, tally) in entries {
+        out.missions += 1;
+        if !m.over() { out.active += 1; }
+        let total = tally.map(|t| t.total_nano).unwrap_or(0).max(m.spent_all());
+        out.total_nano = out.total_nano.saturating_add(total);
+        let mut m_unpriced = false;
+        if let Some(t) = tally {
+            for (k, r) in &t.by_role { out.by_role.entry(k.clone()).or_default().merge(r); if r.unpriced { m_unpriced = true } }
+            for (k, r) in &t.by_provider { out.by_provider.entry(k.clone()).or_default().merge(r); if r.unpriced { m_unpriced = true } }
+            if !t.by_harness.is_empty() {
+                for (k, r) in &t.by_harness { out.by_harness.entry(k.clone()).or_default().merge(r); if r.unpriced { m_unpriced = true } }
+            } else {
+                for (p, r) in &t.by_provider { out.by_harness.entry(harness_of(p).to_string()).or_default().merge(r); }
+            }
+        }
+        if m_unpriced { out.unpriced = true; }
+        let at = mission_at(m);
+        let mut m_today = 0u64;
+        let mut m_week = 0u64;
+        let mut add_day = |day: &str, nano: u64| {
+            if nano == 0 || day.is_empty() { return }
+            let e = out.by_day.entry(day.to_string()).or_default();
+            *e = e.saturating_add(nano);
+            if !today.is_empty() && day == today { m_today = m_today.saturating_add(nano); }
+            if week.contains(day) { m_week = m_week.saturating_add(nano); }
+        };
+        if !m.by_day.is_empty() {
+            let mut sum = 0u64;
+            for (d, &nano) in &m.by_day {
+                sum = sum.saturating_add(nano);
+                add_day(d, nano);
+            }
+            let extra = total.saturating_sub(sum);
+            if extra > 0 {
+                let fallback = if !m.over() && !today.is_empty() { today.clone() } else if at > 0 { utc_day(at) } else { String::new() };
+                add_day(&fallback, extra);
+            }
+        } else if total > 0 && at > 0 {
+            add_day(&utc_day(at), total);
+        }
+        out.today_nano = out.today_nano.saturating_add(m_today);
+        out.week_nano = out.week_nano.saturating_add(m_week);
+        out.items.push(MissionSpend {
+            id: m.id.clone(),
+            brief: m.brief.clone(),
+            thread: m.thread.clone(),
+            state: m.state,
+            total_nano: total,
+            budget_nano: m.budget_nano,
+            today_nano: m_today,
+            week_nano: m_week,
+            unpriced: m_unpriced,
+            updated_at: at,
+        });
+    }
+    out.items.sort_by(|a, b| b.total_nano.cmp(&a.total_nano).then(b.updated_at.cmp(&a.updated_at)).then(a.id.cmp(&b.id)));
+    out
 }
 
 /// What the hub does now.
@@ -548,6 +692,17 @@ impl Mission {
         let reached = self.budget_nano > 0 && total >= self.budget_nano && self.seen_nano < self.budget_nano;
         if total.saturating_sub(self.seen_nano) >= CENT || reached { self.seen_nano = total; true } else { false }
     }
+    /// Record any new spend delta (`total` above the sum already recorded in `by_day`) on UTC day `day` and advance `updated_at`.
+    /// Returns true if `by_day` changed so the caller can persist the mission.
+    pub fn record_day(&mut self, day: &str, total: u64, now: u64) -> bool {
+        if now > self.updated_at { self.updated_at = now; }
+        let prev = self.by_day.values().copied().fold(0u64, u64::saturating_add);
+        let delta = total.saturating_sub(prev);
+        if delta == 0 || day.is_empty() { return false }
+        let e = self.by_day.entry(day.to_string()).or_default();
+        *e = e.saturating_add(delta);
+        true
+    }
     /// Every thread the mission ever ran, each once: the role it is counted under, the thread, whether it judged a milestone, and
     /// whether its work is over. A task's thread and the threads of its earlier runs under the task's role; every validator a
     /// milestone had, the one at work included, under `validator`. Not the orchestrator's own thread (`tally` counts it from its
@@ -566,21 +721,28 @@ impl Mission {
     /// Every thread the mission ever ran but its orchestrator's, each once: the role it is counted under (a task's role, or `validator`)
     /// and the thread.
     pub fn threads(&self) -> Vec<(String, String)> { self.parts().into_iter().map(|(role, th, ..)| (role, th)).collect() }
-    /// What the mission's threads used, by role and by provider (`usage`: what a thread has used so far, and the provider it runs on;
-    /// a thread nobody knows has used nothing). Each thread is read once. The orchestrator's thread counts from what it had used when
-    /// the mission was created, and not at all in a mission that has no such reading. The total is every role's dollars.
+    /// What the mission's threads used, by role, by provider, and by CLI harness (`usage`: what a thread has used so far, its provider,
+    /// and the CLI harness that ran it; a thread nobody knows has used nothing). Each thread is read once. The orchestrator's thread
+    /// counts from what it had used when the mission was created, and not at all in a mission that has no such reading. The total is
+    /// every role's dollars.
     pub fn tally(&self, usage: &dyn Fn(&str) -> Usage) -> Tally {
         let mut t = Tally::default();
         let by = |u: &Usage| if u.provider.is_empty() { "unknown".to_string() } else { u.provider.clone() };
+        let har = |u: &Usage| { let h = u.harness.trim(); if !h.is_empty() { h.to_string() } else { harness_of(&u.provider).to_string() } };
         for (role, th, judge, over) in self.parts() {
             let u = usage(&th);
             if judge { t.validators.add(&u, over) }
-            t.by_role.entry(role).or_default().add(&u, over); t.by_provider.entry(by(&u)).or_default().add(&u, over);
+            t.by_role.entry(role).or_default().add(&u, over);
+            t.by_provider.entry(by(&u)).or_default().add(&u, over);
+            t.by_harness.entry(har(&u)).or_default().add(&u, over);
         }
         if self.based && !self.thread.is_empty() {
             let mut u = usage(&self.thread);
             u.nano = u.nano.saturating_sub(self.base_nano); u.tokens = u.tokens.saturating_sub(self.base_tokens); u.turns = u.turns.saturating_sub(self.base_turns);
-            t.orchestrator.add(&u, false); t.by_role.entry(ORCHESTRATOR.to_string()).or_default().add(&u, false); t.by_provider.entry(by(&u)).or_default().add(&u, false);
+            t.orchestrator.add(&u, false);
+            t.by_role.entry(ORCHESTRATOR.to_string()).or_default().add(&u, false);
+            t.by_provider.entry(by(&u)).or_default().add(&u, false);
+            t.by_harness.entry(har(&u)).or_default().add(&u, false);
         }
         t.total_nano = t.by_role.values().fold(0, |n, r| n.saturating_add(r.nano));
         t
@@ -2105,7 +2267,7 @@ mod tests {
     }
     /// what stand-in threads have used so far: thread, dollars (nano), tokens, finished turns, provider
     fn used<'a>(rows: &'a [(&'a str, u64, u64, u64, &'a str)]) -> impl Fn(&str) -> Usage + 'a {
-        move |th: &str| rows.iter().find(|r| r.0 == th).map(|r| Usage { nano: r.1, tokens: r.2, turns: r.3, provider: r.4.into(), busy: false }).unwrap_or_default()
+        move |th: &str| rows.iter().find(|r| r.0 == th).map(|r| Usage { nano: r.1, tokens: r.2, turns: r.3, provider: r.4.into(), ..Default::default() }).unwrap_or_default()
     }
     fn row(nano: u64, tokens: u64, turns: u64, threads: u32, unpriced: bool) -> Row { Row { nano, tokens, turns, threads, unpriced } }
     #[test] fn a_retry_keeps_the_old_threads_spend() {
@@ -2192,6 +2354,7 @@ mod tests {
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v, serde_json::json!({"totalNano": 250, "byRole": {"schematic": {"nano": 250, "tokens": 1000, "turns": 5, "threads": 3, "unpriced": true}},
             "byProvider": {"claude": {"nano": 250, "tokens": 100, "turns": 2, "threads": 2, "unpriced": false}, "grok": {"nano": 0, "tokens": 900, "turns": 3, "threads": 1, "unpriced": true}},
+            "byHarness": {"claude": {"nano": 250, "tokens": 100, "turns": 2, "threads": 2, "unpriced": false}, "grok": {"nano": 0, "tokens": 900, "turns": 3, "threads": 1, "unpriced": true}},
             "orchestrator": {"nano": 0, "tokens": 0, "turns": 0, "threads": 0, "unpriced": false}, "validators": {"nano": 0, "tokens": 0, "turns": 0, "threads": 0, "unpriced": false}}));
         assert_eq!(serde_json::from_value::<Tally>(v).unwrap(), t); assert_eq!(serde_json::from_str::<Tally>("{\"byRole\":{\"x\":{\"nano\":3}}}").unwrap().by_role["x"], row(3, 0, 0, 0, false));
     }
@@ -2622,5 +2785,76 @@ mod tests {
         go(&mut m);
         assert_eq!(m.next(), Next::Dispatch(vec!["l1".into()]));
         assert_eq!(m.turns(), vec![vec!["l1".to_string(), "l2".to_string()]]);
+    }
+    #[test] fn tally_tracks_spend_by_harness_separately_from_provider() {
+        let mut m = Mission { thread: "t0".into(), based: true, base_nano: 100_000_000, base_tokens: 10, base_turns: 1, ..demo() };
+        go(&mut m); run(&mut m, "s1"); run(&mut m, "bom");
+        let t = m.tally(&|th: &str| match th {
+            "t0" => Usage { nano: 300_000_000, tokens: 30, turns: 3, provider: "claude".into(), harness: "claude".into(), busy: false },
+            "t-s1" => Usage { nano: 500_000_000, tokens: 50, turns: 2, provider: "antigravity".into(), harness: String::new(), busy: false },
+            "t-bom" => Usage { nano: 0, tokens: 40, turns: 1, provider: "testprov".into(), harness: "testcli".into(), busy: false },
+            _ => Usage::default(),
+        });
+        assert_eq!(t.by_harness["claude"], row(200_000_000, 20, 2, 1, false));
+        assert_eq!(t.by_harness["agy"], row(500_000_000, 50, 2, 1, false), "empty harness falls back to harness_of(provider)");
+        assert_eq!(t.by_harness["testcli"], row(0, 40, 1, 1, true), "explicit CLI harness is kept separately from provider");
+        assert_eq!(t.by_provider["testprov"], row(0, 40, 1, 1, true));
+        assert_eq!(brief::harness_text(&t), "Antigravity $0.50 \u{b7} Claude Code $0.20 \u{b7} testcli $0.00+");
+    }
+    #[test] fn record_day_splits_spend_across_utc_days_without_double_counting() {
+        let mut m = demo();
+        assert_eq!(utc_day(0), "1970-01-01");
+        assert_eq!(utc_day(1_793_900_000), "2026-11-05");
+        assert_eq!(utc_day(951_782_400), "2000-02-29");
+        assert!(m.record_day("2026-12-05", 2 * DOLLAR, 1_796_500_000));
+        assert!(!m.record_day("2026-12-05", 2 * DOLLAR, 1_796_500_100), "no delta does not report a change");
+        assert!(m.record_day("2026-12-05", 25 * DOLLAR / 10, 1_796_500_200));
+        assert!(m.record_day("2026-12-06", 4 * DOLLAR, 1_796_586_400));
+        assert!(!m.record_day("2026-12-06", 3 * DOLLAR, 1_796_586_500), "a lower total never shrinks recorded daily spend");
+        assert_eq!(m.by_day.get("2026-12-05").copied(), Some(2_500_000_000));
+        assert_eq!(m.by_day.get("2026-12-06").copied(), Some(1_500_000_000));
+        assert_eq!(m.updated_at, 1_796_586_500);
+    }
+    #[test] fn rollup_aggregates_missions_across_today_week_and_all_time() {
+        // now = 2026-12-06 12:00:00 UTC -> 1_796_558_400
+        let now: u64 = 1_796_558_400;
+        assert_eq!(utc_day(now), "2026-12-06");
+        // m1: active multi-day mission (yesterday $2, today $1.50, live extra $0.50 not yet in by_day -> today $2, week $4)
+        let mut m1 = Mission { id: "mi1".into(), brief: "Sensor board".into(), thread: "t1".into(), state: State::Running, budget_nano: 10 * DOLLAR, seen_nano: 4 * DOLLAR, created_at: now - 86_400, updated_at: now, ..Default::default() };
+        m1.by_day.insert("2026-12-05".into(), 2 * DOLLAR);
+        m1.by_day.insert("2026-12-06".into(), 1_500_000_000);
+        let mut t1 = Tally { total_nano: 4 * DOLLAR, ..Default::default() };
+        t1.by_role.insert("schematic".into(), row(3 * DOLLAR, 100, 2, 1, false));
+        t1.by_role.insert(ORCHESTRATOR.into(), row(DOLLAR, 20, 1, 1, false));
+        t1.by_provider.insert("claude".into(), row(4 * DOLLAR, 120, 3, 2, false));
+        t1.by_harness.insert("claude".into(), row(4 * DOLLAR, 120, 3, 2, false));
+
+        // m2: finished legacy mission (no by_harness, no by_day, timestamp encoded only in mi<ts>-1 id, 3 days ago -> in 7d window)
+        let ts_3d = now - 3 * 86_400;
+        let m2 = Mission { id: format!("mi{ts_3d}-1"), brief: "Power supply".into(), thread: "t2".into(), state: State::Done, seen_nano: 2 * DOLLAR, ..Default::default() };
+        assert_eq!(mission_at(&m2), ts_3d);
+        let mut t2 = Tally { total_nano: 2 * DOLLAR, ..Default::default() };
+        t2.by_role.insert("layout".into(), row(2 * DOLLAR, 80, 2, 1, true));
+        t2.by_provider.insert("antigravity".into(), row(2 * DOLLAR, 80, 2, 1, true));
+
+        // m3: old mission 10 days ago (outside 7d window, still in all-time)
+        let ts_10d = now - 10 * 86_400;
+        let m3 = Mission { id: "mi3".into(), brief: "Old case".into(), thread: "t3".into(), state: State::Stopped, seen_nano: 5 * DOLLAR, created_at: ts_10d, updated_at: ts_10d, ..Default::default() };
+        let mut t3 = Tally { total_nano: 5 * DOLLAR, ..Default::default() };
+        t3.by_role.insert("cad".into(), row(5 * DOLLAR, 200, 4, 1, false));
+        t3.by_provider.insert("codex".into(), row(5 * DOLLAR, 200, 4, 1, false));
+        t3.by_harness.insert("codex".into(), row(5 * DOLLAR, 200, 4, 1, false));
+
+        let r = rollup(&[(&m1, Some(&t1)), (&m2, Some(&t2)), (&m3, Some(&t3))], now);
+        assert_eq!((r.missions, r.active, r.unpriced), (3, 1, true));
+        assert_eq!((r.total_nano, r.today_nano, r.week_nano), (11 * DOLLAR, 2 * DOLLAR, 6 * DOLLAR));
+        assert_eq!(r.by_harness["codex"].nano, 5 * DOLLAR);
+        assert_eq!(r.by_harness["claude"].nano, 4 * DOLLAR);
+        assert_eq!(r.by_harness["agy"].nano, 2 * DOLLAR, "legacy tally without by_harness maps provider through harness_of");
+        assert!(r.by_harness["agy"].unpriced);
+        assert_eq!(r.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["mi3", "mi1", &format!("mi{ts_3d}-1")]);
+        assert_eq!(brief::rollup_summary(&r), "3 missions (1 active) \u{b7} All time: $11.00+ \u{b7} Today: $2.00 \u{b7} Last 7 days: $6.00");
+        assert_eq!(brief::rollup_harness_text(&r), "Codex CLI $5.00 \u{b7} Claude Code $4.00 \u{b7} Antigravity $2.00+");
+        assert_eq!(brief::rollup_role_text(&r), "cad $5.00 \u{b7} layout $2.00+ \u{b7} schematic $3.00 \u{b7} orchestrator $1.00");
     }
 }

@@ -92,6 +92,9 @@ fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
         // what is left is the hub's last reading too; an account whose provider reports nothing reads "not reported", never a figure
         let left: Vec<Value> = serde_json::from_str(set(st, format!("mission.left.{}", m.id))).unwrap_or_default();
         rows.push(json!({"title": "Spend by role", "kind": "spend", "state": "note", "doing": missions::brief::spend_text(&t)}));
+        if !t.by_harness.is_empty() {
+            rows.push(json!({"title": "Spend by harness", "kind": "spend", "state": "note", "doing": missions::brief::harness_text(&t)}));
+        }
         rows.push(json!({"title": "Left", "kind": "spend", "state": "note", "doing": missions::brief::left_text(m, &left)}));
     }
     let mut live = 0;
@@ -597,6 +600,26 @@ mod tests {
         m.state = Ms::Scoping; put(&mut s, &m); assert_eq!(read(&s).len(), 1, "a mission that is being scoped is one line");
         // a snapshot that cannot be read is no rows, not a broken panel
         m.state = Ms::Running; m.at = 0; m.milestones[0].passed = false; put(&mut s, &m); s.settings.insert("mission.spend.mi1".into(), "not json".into()); assert_eq!(read(&s).len(), 3);
+    }
+    #[test] fn a_mission_lists_spend_by_harness_when_present() {
+        use crate::missions::{Milestone, Row, State as Ms, Tally, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#] { s.apply_line(l); }
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, budget_nano: 50_000_000_000, seen_nano: 1_100_000_000, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![Task { id: "s1".into(), role: "schematic".into(), prompt: "p".into(), state: Ts::Done, ..Default::default() }], ..Default::default() }];
+        s.settings.insert("mission.of.t1".into(), "mi1".into());
+        s.settings.insert("mission.mi1".into(), serde_json::to_string(&m).unwrap());
+        let row = |nano: u64, unpriced: bool| Row { nano, tokens: 10, turns: 1, threads: 1, unpriced };
+        let mut t = Tally { total_nano: 1_100_000_000, ..Default::default() };
+        t.by_role.insert("schematic".into(), row(800_000_000, false));
+        t.by_role.insert("layout".into(), row(300_000_000, true));
+        t.by_harness.insert("claude".into(), row(800_000_000, false));
+        t.by_harness.insert("codex".into(), row(300_000_000, true));
+        s.settings.insert("mission.spend.mi1".into(), serde_json::to_string(&t).unwrap());
+        let rows: Vec<String> = subs_at(&s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect();
+        assert_eq!(rows[1], "Spend by role | spend | note | layout $0.30+ \u{b7} schematic $0.80");
+        assert_eq!(rows[2], "Spend by harness | spend | note | Claude Code $0.80 \u{b7} Codex CLI $0.30+");
+        assert_eq!(rows[3], "Left | spend | note | budget $48.90");
     }
     // a milestone planned in rounds: its row says the round, only that round's tasks are listed, and between two rounds it says who acts
     #[test] fn a_milestone_planned_in_rounds_lists_the_round_at_work() {
