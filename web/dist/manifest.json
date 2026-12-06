@@ -786,7 +786,7 @@
     "web/src/viewers/solidcraft-web.ts": "babae0bd2bfca57b306de35e9e8a79842621007d466173bc9d0504d1b6ea13a2",
     "web/src/viewers/terminal-state.ts": "316d9c82b63c9d7a73aa3063957b3a2b578ff2ca735a6f32cf290a92cf10ddc2",
     "web/src/viewers/terminal.ts": "c13e0b94cc010b5073d25a63756f2a5c94ba4a3284cdd578583aab1c57999188",
-    "web/src/viewers/viewer-pane.ts": "da8d16b7a1ce9b483656319aedb2ccbc10c389112832c3a9a399a9c337e97b8d",
+    "web/src/viewers/viewer-pane.ts": "9a957b6839df64c068ffa99cdffdcd59daefb6332e719a487233fe3ed83e0f6d",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "ed64db3a91f7d487cb4a719332f386ded3f64e931c72557f981d8acb93bd5ffb",
     "web/src/work-strip.ts": "8c6100a1c70dfd4e73b4339450db6a5feae6d74ad412a2985fa600f5bdf9962a",
@@ -813,7 +813,7 @@
     "assets/app.js": {
       "bytes": 867032,
       "gzipBytes": 246202,
-      "sha256": "4402f1923072572fb429bf84d717cee3f0ab77aaaecaed252082ed76a9096e22"
+      "sha256": "d1d5727d0003a239bf791ee4b3c514f3ff3a6080a09e7a1805a9be6345ca28f4"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,

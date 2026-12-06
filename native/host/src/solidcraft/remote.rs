@@ -1611,7 +1611,7 @@ done
 
         // 4. solidcraft::render::views (4 views on bracket.step with real solidcraft-cli if installed)
         let cli_path = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-            .join(".backplane-gpui-fresh/home/solidcraft/0.54.1/bin/solidcraft-cli");
+            .join(format!(".backplane-gpui-fresh/home/solidcraft/{}/bin/solidcraft-cli", super::super::runtime::VERSION));
         let mut views_ms = 0.0;
         if cli_path.is_file() {
             let step_fixture = repo_root.join("test/files/fixtures/mesh/bracket.step");
@@ -1639,8 +1639,8 @@ done
         let out_dir = PathBuf::from(std::env::var("SC_E2E_OUT").unwrap_or_else(|_| crate::plat::tmp::dir("sc-e2e").to_string_lossy().into_owned()));
         std::fs::create_dir_all(&out_dir).unwrap();
         let cli_path = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-            .join(".backplane-gpui-fresh/home/solidcraft/0.54.1/bin/solidcraft-cli");
-        assert!(cli_path.is_file(), "solidcraft-cli 0.54.1 not found at {}", cli_path.display());
+            .join(format!(".backplane-gpui-fresh/home/solidcraft/{}/bin/solidcraft-cli", super::super::runtime::VERSION));
+        assert!(cli_path.is_file(), "solidcraft-cli {} not found at {}", super::super::runtime::VERSION, cli_path.display());
 
         let work = crate::plat::tmp::dir("sc-e2e-work");
         let sc_env = super::super::embed::data_env(&work);

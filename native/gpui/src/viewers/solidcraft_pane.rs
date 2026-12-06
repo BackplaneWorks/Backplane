@@ -2763,8 +2763,8 @@ mod tests {
 
     #[test]
     fn the_install_words_say_the_size_as_settings_does() {
-        let rt = json!({"installed": false, "offer": {"available": true, "version": "0.54.1", "size": 159831501u64}});
-        assert_eq!(crate::i18n::with_lang("en", || install_words(&rt)), "Install SolidCraft 0.54.1 (about 152 MB) to view and edit STEP, SolidCraft, STL, and mesh files.");
+        let rt = json!({"installed": false, "offer": {"available": true, "version": "0.56.0", "size": 174770849u64}});
+        assert_eq!(crate::i18n::with_lang("en", || install_words(&rt)), "Install SolidCraft 0.56.0 (about 167 MB) to view and edit STEP, SolidCraft, STL, and mesh files.");
         assert_eq!(crate::i18n::with_lang("en", || install_words(&json!({"installed": false}))), "Install SolidCraft to view and edit STEP, SolidCraft, STL, and mesh files.");
     }
     #[test]
