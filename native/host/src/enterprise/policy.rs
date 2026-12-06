@@ -3461,12 +3461,7 @@ mod tests {
 
     #[tokio::test]
     async fn boot_race_waits_for_initial_sync_and_respects_disk_cache_and_failures() {
-        let dir = std::env::temp_dir().join(format!(
-            "bp-pol-boot-race-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::plat::tmp::dir("pol-boot-race");
         let sec = super::super::Secrets {
             url: "https://enterprise.example.com".into(),
             token: "bpe_u_boot_race_tok".into(),
@@ -3483,7 +3478,7 @@ mod tests {
         clear(&dir);
         assert!(matches!(state_for(&dir), PolicyState::Unverified { .. }));
         begin_initial_sync(&dir);
-        let dir_bg = dir.clone();
+        let dir_bg = dir.to_path_buf();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(60)).await;
             let resolved = resolve_policy(None, None, 1000);
@@ -3504,7 +3499,7 @@ mod tests {
         // 3) Initial sync fails (token revoked / 401): still fails closed once settled!
         clear(&dir);
         begin_initial_sync(&dir);
-        let dir_rev = dir.clone();
+        let dir_rev = dir.to_path_buf();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(40)).await;
             set_revoked(&dir_rev, "token revoked");
@@ -3520,7 +3515,7 @@ mod tests {
         //    still fails closed immediately without hanging!
         clear(&dir);
         begin_initial_sync(&dir);
-        let dir_err = dir.clone();
+        let dir_err = dir.to_path_buf();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(40)).await;
             set_unverified(&dir_err, "offline");
@@ -3533,6 +3528,5 @@ mod tests {
         );
 
         clear(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
