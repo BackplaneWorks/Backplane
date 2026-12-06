@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 383780,
+  "totalAssetGzipBytes": 383841,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -778,7 +778,7 @@
     "web/src/viewers/cbor.ts": "2f441bcf2042b3cbd8f37c926eadaeaedbfe97569bf3480661a93293924530ad",
     "web/src/viewers/mesh-worker.ts": "b7a5094d136cdcba42132ab54615a1518b7e6a13eb232e055065d9d00ba1f4ab",
     "web/src/viewers/panes.ts": "90681d84ed1d41eba0538e681e66f46e1f29007b7295ea5124c55d74d47f9a50",
-    "web/src/viewers/plot2d.ts": "891da1949e711ff5deacdb2233f9cc25213d22b4fb3d6c2ff2dce8567fdc11ec",
+    "web/src/viewers/plot2d.ts": "dfb6111c9770a8b972ac102e885bd9d60d74a9bdc15a1040bfc5101140f82387",
     "web/src/viewers/responsive.css": "1382ebafb38fdb87a5e32f94fc76838dd8d03a6f38f1322a048008cfa38a0bd3",
     "web/src/viewers/solid3d.ts": "e2dd31f0808d4ba806f00e5cdef11c2a8ac29e9273652914ff7a11fceaf6741c",
     "web/src/viewers/solidcraft-web.ts": "babae0bd2bfca57b306de35e9e8a79842621007d466173bc9d0504d1b6ea13a2",
@@ -809,9 +809,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 848237,
-      "gzipBytes": 240598,
-      "sha256": "86ecdf5b3cc8c4e9581eae5a22ad1a4b0261989349209457f10e09c39199ec90"
+      "bytes": 848512,
+      "gzipBytes": 240659,
+      "sha256": "213dd16a980a5dd28612c8e31d035cf4e035438a9738392f89df7d8c85fc0330"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,

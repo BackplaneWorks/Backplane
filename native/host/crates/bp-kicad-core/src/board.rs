@@ -143,6 +143,32 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
         let half = (big - small) / 2.0;
         let (p, q) = if horiz { (Pt { x: -half, y: 0.0 }, Pt { x: half, y: 0.0 }) } else { (Pt { x: 0.0, y: -half }, Pt { x: 0.0, y: half }) };
         Prim::Seg { a: fr.at(p), b: fr.at(q), w: if horiz { h } else { w } }
+    } else if shape == "roundrect" {
+        let rr = x.get("roundrect_rratio").f(0);
+        let ratio = if rr > 0.0 { rr.clamp(0.0, 0.5) } else { 0.25 };
+        let r = w.min(h) * ratio;
+        let (hw, hh) = (w / 2.0, h / 2.0);
+        if r <= 1e-4 {
+            Prim::Poly { ps: vec![fr.at(Pt { x: -hw, y: -hh }), fr.at(Pt { x: hw, y: -hh }), fr.at(Pt { x: hw, y: hh }), fr.at(Pt { x: -hw, y: hh })], w: 0.0, fill: true }
+        } else {
+            let (ix, iy) = (hw - r, hh - r);
+            // 8 segments per corner (32 total) so rounded SMD pads stay smooth even at 100x macro zoom
+            let segs = 8u32;
+            let corners = [
+                (ix, -iy, -fl::PI * 0.5, 0.0),
+                (ix, iy, 0.0, fl::PI * 0.5),
+                (-ix, iy, fl::PI * 0.5, fl::PI),
+                (-ix, -iy, fl::PI, fl::PI * 1.5),
+            ];
+            let mut ps = Vec::with_capacity((segs as usize + 1) * 4);
+            for (cx0, cy0, a0, a1) in corners {
+                for i in 0..=segs {
+                    let a = a0 + (a1 - a0) * (i as f32 / segs as f32);
+                    ps.push(fr.at(Pt { x: cx0 + r * fl::cos(a), y: cy0 + r * fl::sin(a) }));
+                }
+            }
+            Prim::Poly { ps, w: 0.0, fill: true }
+        }
     } else {
         let (hw, hh) = (w / 2.0, h / 2.0);
         Prim::Poly { ps: vec![fr.at(Pt { x: -hw, y: -hh }), fr.at(Pt { x: hw, y: -hh }), fr.at(Pt { x: hw, y: hh }), fr.at(Pt { x: -hw, y: hh })], w: 0.0, fill: true }
@@ -298,5 +324,13 @@ mod tests {
         let ps = arc_points(Pt { x: 1.0, y: 0.0 }, Pt { x: 0.0, y: 1.0 }, Pt { x: -1.0, y: 0.0 }); assert_eq!(ps.len(), 25);
         assert!((ps[12].y - 1.0).abs() < 1e-5 && ps[12].x.abs() < 1e-5);
         assert_eq!(arc_points(Pt { x: 0.0, y: 0.0 }, Pt { x: 1.0, y: 0.0 }, Pt { x: 2.0, y: 0.0 }).len(), 2);
+    }
+    #[test] fn a_roundrect_pad_has_smooth_rounded_corners() {
+        let fp = b"(footprint \"X\" (layer \"F.Cu\") (at 0 0) (pad \"1\" smd roundrect (at 0 0) (size 2.0 1.0) (layers \"F.Cu\") (roundrect_rratio 0.25) (uuid \"rr\")))";
+        let mut o = vec![]; form(&mut o, &parse(fp), 0, 0);
+        let poly = o.iter().find_map(|i| match &i.prim { Prim::Poly { ps, fill: true, .. } => Some(ps.clone()), _ => None }).expect("roundrect poly");
+        assert_eq!(poly.len(), 36, "4 corners x 9 points each");
+        // No vertex sits at the sharp corner (1.0, 0.5) because r = 0.25 mm trims it
+        assert!(poly.iter().all(|p| !(p.x > 0.98 && p.y > 0.48)), "sharp corner must be rounded: {poly:?}");
     }
 }
