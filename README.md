@@ -56,7 +56,7 @@ See [installation](docs/install.md) for details, Windows setup, phone pairing an
 The viewers show the design as the agent works.
 
 - **Board, Schematic, 3D.** Hierarchical schematics, layer controls in KiCad’s order and names, and cross-probing between views.
-- **Mech.** Embedded **SolidCraft** parametric CAD on desktop (1-click install of pinned `v0.50.0` in onboarding or Settings → CAD) plus STEP/GLB viewing on web and phones. Agents create and edit `.sc`/`.solidcraft` parts via `solidcraft_*` MCP tools (or optional FreeCAD scripts for `.FCStd`) and show the result live here. Mechanical-only folders need no KiCad project; see the [mechanical quickstart](docs/mechanical.md).
+- **Mech.** Embedded **SolidCraft** parametric CAD on desktop (1-click install of pinned `v0.56.0` in onboarding or Settings → CAD) plus STEP/GLB viewing on web and phones. Agents create and edit `.sc`/`.solidcraft` parts via `solidcraft_*` MCP tools (or optional FreeCAD scripts for `.FCStd`) and show the result live here. Mechanical-only folders need no KiCad project; see the [mechanical quickstart](docs/mechanical.md).
 - **History and review.** Compare versions, inspect changes by sheet and layer, pin comments to a board or schematic, and run BOM, ERC and DRC checks from the Review tab.
 - **Skills.** KiCad skills from [KiStack](https://github.com/BackplaneWorks/kistack) ship with the app: schematic, layout, footprints, BOM and fabrication exports.
 - **Ordering.** When a design has a fab file, Buy it opens a thread that checks the design and gets a quote. See [ordering](docs/order.md).
