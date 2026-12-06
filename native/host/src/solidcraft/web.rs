@@ -1643,6 +1643,7 @@ pub(crate) async fn handle_save_with(
     }
     let size = body.len();
     let rel_clone = rel.clone();
+    let rel_check = rel.clone();
     let write_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let dir = fm::contained(&root, &parent_rel).ok_or_else(|| "folder is not in this project".to_string())?;
         let root_real = crate::plat::fs::canonicalize(&root).map_err(|_| "project folder unavailable".to_string())?;
@@ -1654,6 +1655,8 @@ pub(crate) async fn handle_save_with(
             if !lm.file_type().is_file() {
                 return Err("target is not a regular file".into());
             }
+        } else {
+            fm::check_win_path(&rel_check)?;
         }
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2009,6 +2012,11 @@ mod tests {
         assert_eq!(bad_ext.status, "400 Bad Request");
         let bad_trav = handle_save_with(&hub, Some(&ag), &Req::new("POST", "/solidcraft-web/save?thread=t1&path=..%2Fescape.sc", vec![]), b"x".to_vec()).await;
         assert_eq!(bad_trav.status, "400 Bad Request");
+        // Windows reserved filename refused on create
+        let bad_win = handle_save_with(&hub, Some(&ag), &Req::new("POST", "/solidcraft-web/save?thread=t1&path=mech%2Faux.sc", vec![]), b"x".to_vec()).await;
+        assert_ne!(bad_win.status, "200 OK");
+        assert!(String::from_utf8_lossy(&bad_win.body).contains("AUX"), "{}", String::from_utf8_lossy(&bad_win.body));
+        assert!(!proj.join("mech/aux.sc").exists());
 
         // Review mode blocks design write via files_write_guard
         ag.review_set("t1", true).await.unwrap();

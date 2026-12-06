@@ -246,12 +246,22 @@ impl Start {
 }
 /// Where a start goes: `dest`, else `parent`/`name`, else the default. Err: the words.
 pub fn dest_of(s: &Start, r: &Repo, home: &str) -> Result<PathBuf, String> {
-    if !s.dest.is_empty() { return resolve(&s.dest, home) }
-    let name = if s.name.is_empty() { r.name.clone() } else { s.name.clone() };
-    if !name_ok(&name) { return Err(format!("{name:?} can't be a folder's name.")) }
-    if s.parent.is_empty() && s.name.is_empty() { return Ok(default_dest(&default_parent(home), r, home)) }
-    let parent = if s.parent.is_empty() { PathBuf::from(default_parent(home)) } else { resolve(&s.parent, home)? };
-    Ok(parent.join(name))
+    let target = if !s.dest.is_empty() {
+        resolve(&s.dest, home)?
+    } else {
+        let name = if s.name.is_empty() { r.name.clone() } else { s.name.clone() };
+        if !name_ok(&name) { return Err(format!("{name:?} can't be a folder's name.")) }
+        if s.parent.is_empty() && s.name.is_empty() {
+            default_dest(&default_parent(home), r, home)
+        } else {
+            let parent = if s.parent.is_empty() { PathBuf::from(default_parent(home)) } else { resolve(&s.parent, home)? };
+            parent.join(name)
+        }
+    };
+    if !target.is_dir() {
+        crate::files::fm::check_win_new_path(&target.to_string_lossy())?;
+    }
+    Ok(target)
 }
 
 /// Start a clone. The job is there (running) when this returns; Err: refused before anything ran (the words).

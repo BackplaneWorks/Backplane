@@ -5957,3 +5957,5 @@ approval.grants.project.scope = このプロジェクトでのすべての呼び
 send.queued.retrying = 待機中 — 再試行します
 send.failed = 未送信
 send.failed.why = 未送信: {why}
+gpui.b.files.win.reserved = 「{name}」はWindowsの予約デバイス名「{device}」を使用しているため、Windows（Git for Windows）でチェックアウトできません。別の名前を選んでください。
+gpui.b.files.win.trailing = 「{name}」は末尾がピリオドまたは空白のため、Windows（Git for Windows）では無効です。別の名前を選んでください。

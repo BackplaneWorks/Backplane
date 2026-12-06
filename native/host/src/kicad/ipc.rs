@@ -1428,6 +1428,7 @@ pub fn check(ty: &str, path: &str, pro: &str, msg: &Value, caps: &[String]) -> S
     if !crate::plat::fs::is_abs(path) { return "path must be the absolute path of the project's .kicad_pro, .kicad_pcb or .kicad_sch".into() }
     if pro.is_empty() { return format!("no KiCad project (.kicad_pro) found for {path}") }
     if ks::headless_refused(ty) { return ks::REFUSAL.into() }
+    if let Some(why) = sheet_filename_refused(ty, path, msg) { return why }
     ks::guard(ty, msg, caps)
 }
 /// Same validation as [`check`], without the headless-only command refusal when a live GUI KiCad owns `pro`.
@@ -1435,7 +1436,48 @@ pub fn check_gui(ty: &str, path: &str, pro: &str, msg: &Value, caps: &[String]) 
     if ty.is_empty() { return "type is required: the protobuf command, e.g. kiapi.board.commands.GetItems".into() }
     if !crate::plat::fs::is_abs(path) { return "path must be the absolute path of the project's .kicad_pro, .kicad_pcb or .kicad_sch".into() }
     if pro.is_empty() { return format!("no KiCad project (.kicad_pro) found for {path}") }
+    if let Some(why) = sheet_filename_refused(ty, path, msg) { return why }
     ks::guard(ty, msg, caps)
+}
+
+/// Refuses raw KiCad IPC commands that create/point a schematic `SheetSymbol` at a Windows-incompatible filename
+/// (`CreateItems`, `UpdateItems` when the target file does not already exist as a regular file) or save a copy
+/// (`SaveCopyOfDocument`) to a Windows-incompatible path.
+pub fn sheet_filename_refused(type_: &str, doc_path: &str, msg: &Value) -> Option<String> {
+    let short = type_.rsplit('.').next().unwrap_or(type_);
+    if short == "SaveCopyOfDocument" {
+        if let Some(p) = msg["path"].as_str().filter(|s| !s.is_empty()) {
+            if let Err(why) = crate::files::fm::check_win_new_path(p) {
+                return Some(why);
+            }
+        }
+        return None;
+    }
+    if short != "CreateItems" && short != "UpdateItems" { return None }
+    let doc_dir = std::path::Path::new(doc_path).parent();
+    for item in msg["items"].as_array().into_iter().flatten() {
+        let ty = item["@type"].as_str().unwrap_or("");
+        if ty == "SheetSymbol" || ty.ends_with(".SheetSymbol") {
+            if let Some(file) = item["filename_field"]["text"]["text"].as_str().filter(|s| !s.is_empty()) {
+                if let Err(why) = crate::files::fm::check_win_new_path(file) {
+                    if short == "UpdateItems" {
+                        let resolved = if crate::plat::fs::is_abs(file) {
+                            std::path::PathBuf::from(file)
+                        } else if let Some(d) = doc_dir {
+                            d.join(file)
+                        } else {
+                            std::path::PathBuf::from(file)
+                        };
+                        if std::fs::symlink_metadata(&resolved).is_ok_and(|m| m.is_file()) {
+                            continue;
+                        }
+                    }
+                    return Some(why);
+                }
+            }
+        }
+    }
+    None
 }
 
 async fn log_fallback(hub: &Arc<Hub>, thread: Option<&str>, why: &str) {
@@ -1861,6 +1903,25 @@ mod tests {
         assert_eq!(check("kiapi.board.commands.GetItems", "/p/x.kicad_pcb", "", &json!({}), &[]), "no KiCad project (.kicad_pro) found for /p/x.kicad_pcb");
         assert_eq!(check("kiapi.common.commands.GetSelection", "/p/a.kicad_pro", "/p/a.kicad_pro", &json!({}), &[]), ks::REFUSAL);
         assert_eq!(check("kiapi.board.commands.GetItems", "/p/a.kicad_pro", "/p/a.kicad_pro", &json!({}), &[]), "");
+        let bad_sheet = json!({"items": [{"@type": "type.googleapis.com/kiapi.schematic.types.SheetSymbol", "filename_field": {"text": {"text": "aux.kicad_sch"}}}]});
+        let e = check("kiapi.common.commands.CreateItems", "/p/a.kicad_sch", "/p/a.kicad_pro", &bad_sheet, &[]);
+        assert!(e.contains("aux.kicad_sch") && e.contains("AUX") && e.contains("Windows"), "{e}");
+        let e2 = check("kiapi.common.commands.UpdateItems", "/p/a.kicad_sch", "/p/a.kicad_pro", &bad_sheet, &[]);
+        assert!(e2.contains("aux.kicad_sch") && e2.contains("AUX") && e2.contains("Windows"), "{e2}");
+        let e3 = check("kiapi.common.commands.SaveCopyOfDocument", "/p/a.kicad_sch", "/p/a.kicad_pro", &json!({"path": "/p/aux.kicad_sch"}), &[]);
+        assert!(e3.contains("aux.kicad_sch") && e3.contains("AUX") && e3.contains("Windows"), "{e3}");
+        let ok_sheet = json!({"items": [{"@type": "type.googleapis.com/kiapi.schematic.types.SheetSymbol", "filename_field": {"text": {"text": "auxiliary.kicad_sch"}}}]});
+        assert_eq!(check("kiapi.common.commands.CreateItems", "/p/a.kicad_sch", "/p/a.kicad_pro", &ok_sheet, &[]), "");
+        assert_eq!(check("kiapi.common.commands.SaveCopyOfDocument", "/p/a.kicad_sch", "/p/a.kicad_pro", &json!({"path": "/p/auxiliary.kicad_sch"}), &[]), "");
+        // On Unix, updating an already-existing legacy `aux.kicad_sch` sheet symbol remains allowed
+        #[cfg(unix)]
+        {
+            let tmp = crate::plat::tmp::dir("ipc-legacy-sheet");
+            let sch = tmp.join("a.kicad_sch");
+            let pro = tmp.join("a.kicad_pro");
+            std::fs::write(tmp.join("aux.kicad_sch"), "(kicad_sch)").unwrap();
+            assert_eq!(check("kiapi.common.commands.UpdateItems", &sch.to_string_lossy(), &pro.to_string_lossy(), &bad_sheet, &[]), "");
+        }
     }
     #[test] fn err_words() {
         assert_eq!(err_of(&json!({"status":"AS_BAD_REQUEST","error":"nope"})), "KiCad answered AS_BAD_REQUEST: nope"); assert_eq!(err_of(&json!({})), "KiCad did not answer"); assert_eq!(err_of(&json!({"error":"x"})), "x");

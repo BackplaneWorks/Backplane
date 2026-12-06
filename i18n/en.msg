@@ -5934,3 +5934,5 @@ approval.grants.project.scope = All calls in this project
 send.queued.retrying = Queued — retrying
 send.failed = Not sent
 send.failed.why = Not sent: {why}
+gpui.b.files.win.reserved = "{name}" uses the Windows reserved device name "{device}", which cannot be checked out on Windows (Git for Windows). Please choose another name.
+gpui.b.files.win.trailing = "{name}" ends with a trailing dot or space, which is invalid on Windows (Git for Windows). Please choose another name.

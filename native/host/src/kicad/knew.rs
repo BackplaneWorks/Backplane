@@ -146,6 +146,7 @@ pub fn plan(path: &str, opts: &Value, exists: bool, pros: &[String]) -> Result<V
     if stem.is_empty() || stem.starts_with('.') { return Err("the new file needs a name before its extension".into()) }
     let name = format!("{stem}.{ext}");
     if exists { return Err(format!("{name} already exists, and create never overwrites or empties a file: nothing was changed. To edit it, send the call without create; for a new design choose a name that is free")) }
+    crate::files::fm::check_win_new_path(path)?;
     if !opts.is_boolean() && !opts.is_object() { return Err("create is true, or the new file's settings: {paper, portrait, title, date, rev, company, comments} and for a board {layers, thickness, size, at}".into()) }
     let known: &[&str] = if board { &["paper", "portrait", "title", "date", "rev", "company", "comments", "layers", "thickness", "size", "at"] } else { &["paper", "portrait", "title", "date", "rev", "company", "comments"] };
     if let Some(bad) = opts.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).find(|k| !known.contains(k)) { return Err(format!("create has no `{bad}` for a {}: {}", if board { "board" } else { "schematic" }, known.join(", "))) }
@@ -268,5 +269,24 @@ mod tests {
         let other = vec![(format!("{ds}/two/two.kicad_pro"), "{}".to_string()), (format!("{ds}/two/two.kicad_sch"), "x".to_string())];
         std::fs::create_dir_all(d.join("two")).unwrap(); std::fs::write(&other[1].0, "theirs").unwrap();
         assert!(write_new(&other).is_err()); assert!(!std::path::Path::new(&other[0].0).exists()); assert_eq!(std::fs::read_to_string(&other[1].0).unwrap(), "theirs");
+    }
+    #[test] fn plan_refuses_windows_reserved_names_for_schematics_boards_and_folders() {
+        for bad in [
+            "/p/aux.kicad_sch",
+            "/p/AUX.kicad_pcb",
+            "/p/con.tar.kicad_sch",
+            "/p/COM1.kicad_sch",
+            "/p/lpt9.kicad_pcb",
+            "/p/com0.kicad_sch",
+            "/p/com\u{00B9}.kicad_sch",
+            "/p/boards/aux/main.kicad_sch",
+            "/p/boards/foo./main.kicad_sch",
+        ] {
+            let e = plan(bad, &json!(true), false, &[]).unwrap_err();
+            assert!(e.contains("Windows"), "{bad} -> {e}");
+        }
+        for ok in ["/p/auxiliary.kicad_sch", "/p/console.kicad_pcb", "/p/com10.kicad_sch"] {
+            assert!(plan(ok, &json!(true), false, &[]).is_ok(), "{ok}");
+        }
     }
 }

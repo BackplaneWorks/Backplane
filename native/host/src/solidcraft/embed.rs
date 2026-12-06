@@ -582,6 +582,7 @@ async fn open_in(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
 /// A new design in the live window, in a tab of its own, saved at `file` at once so it has a path from its first second (the
 /// Files tab shows it, the agent's checkpoints and autosave have somewhere to write). The session's `file` follows.
 async fn new_in(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
+    crate::files::fm::check_win_under(Path::new(root), file)?;
     if Path::new(file).exists() { return Err(format!("{file} already exists")) }
     if let Some(d) = Path::new(file).parent() { std::fs::create_dir_all(d).map_err(|e| format!("Could not make {}: {e}", d.display()))?; }
     let name = Path::new(file).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

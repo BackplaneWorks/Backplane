@@ -44,9 +44,17 @@ fn private(path: &str, v: Value) -> Value {
     if v.get("error").is_none() && !empty { return v }
     match crate::plat::privacy_block(v["dir"].as_str().unwrap_or(path)) { Some(w) => error(&w), None => v }
 }
+/// Reject Windows-incompatible folder names before creating a new directory (`fs.mkdir`, `project.new`).
+fn check_new_dir(path: &str) -> Result<(), Value> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "~" { return Ok(()) }
+    let home = crate::plat::dirs::home_or_empty();
+    let d = native::path(&slashed(path), &home).map_err(|e| error(&e))?;
+    crate::files::fm::check_win_new_path(&d.to_string_lossy()).map_err(|e| error(&e))
+}
 pub async fn list(path: &str) -> Value { if no_sh() { return native::list(path, &crate::plat::dirs::home_or_empty()) } private(path, listed(&sh_ro(&list_sh(), path).await)) }
 /// FsJob.made: a new folder, then its listing.
-pub async fn mkdir(path: &str) -> Value { if no_sh() { return match make(path).await { Ok(d) => list(&d).await, Err(e) => e } } let r = sh(&mkdir_sh(), path).await; if r.code == 0 { list(lines(&r.out).last().map(String::as_str).unwrap_or("")).await } else { error(&r.out) } }
+pub async fn mkdir(path: &str) -> Value { if let Err(e) = check_new_dir(path) { return e } if no_sh() { return match make(path).await { Ok(d) => list(&d).await, Err(e) => e } } let r = sh(&mkdir_sh(), path).await; if r.code == 0 { list(lines(&r.out).last().map(String::as_str).unwrap_or("")).await } else { error(&r.out) } }
 pub async fn find() -> Value {
     let r = sh_ro(&find_sh(), "").await; let mut ls = lines(&r.out);
     if ls.is_empty() { json!({"found": []}) } else { let h = ls.remove(0); json!({"home": h, "found": ls}) }
@@ -55,6 +63,7 @@ pub async fn find() -> Value {
 pub async fn resolve(path: &str) -> Result<String, Value> { if no_sh() { return native::resolve(path, &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) } let r = sh_ro(&resolve_sh(), path).await; if r.code == 0 { Ok(lines(&r.out).last().cloned().unwrap_or_default()) } else { Err(private(path, error(&r.out))) } }
 /// FsJob.create's folder half for project.new: make it, then answer its path.
 pub async fn make(path: &str) -> Result<String, Value> {
+    check_new_dir(path)?;
     if no_sh() { if crate::copy::on() { return Err(error("a hub on a copy makes no folders")) } return native::make(path, &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) }
     let r = sh(&mkdir_sh(), path).await; if r.code == 0 { Ok(lines(&r.out).last().cloned().unwrap_or_default()) } else { Err(private(path, error(&r.out))) } }
 /// FsJob.register: a resolved path must be a folder.
@@ -101,6 +110,9 @@ mod native {
     }
     pub fn make(p: &str, home: &str) -> Result<String, String> {
         let d = path(p, home)?;
+        if !p.trim().is_empty() && p.trim() != "~" {
+            crate::files::fm::check_win_new_path(&d.to_string_lossy())?;
+        }
         if d.exists() || d.symlink_metadata().is_ok() { return Err(format!("already exists: {}", shown(&d))) }
         std::fs::create_dir_all(&d).map_err(|e| format!("cannot make {}: {e}", shown(&d)))?;
         resolve(&shown(&d), home)
@@ -154,6 +166,21 @@ mod native_tests {
         let l = native::list("", &home); assert_eq!(l["entries"], serde_json::json!(["a", "b"]), "{l}");
         assert!(native::resolve("f", &home).unwrap_err().starts_with("not a folder")); assert!(native::resolve("nope", &home).unwrap_err().starts_with("no such folder"));
         let m = native::make("new/proj", &home).unwrap(); assert!(m.ends_with("new/proj") && !m.contains('\\'), "{m}"); assert!(native::make("new/proj", &home).unwrap_err().starts_with("already exists"));
+        for bad in ["aux", "AUX", "COM1", "lpt9", "boards/aux", "proj."] {
+            let e = native::make(bad, &home).unwrap_err();
+            assert!(e.contains("Windows"), "{bad} -> {e}");
+        }
+        assert!(native::make("auxiliary", &home).is_ok());
+    }
+    #[tokio::test] async fn mkdir_and_make_refuse_windows_reserved_folder_names() {
+        let tmp = crate::plat::tmp::dir("fs-winres");
+        let bad = tmp.join("aux").to_string_lossy().into_owned();
+        let e1 = super::mkdir(&bad).await;
+        assert!(e1["error"].as_str().unwrap_or("").contains("AUX") && e1["error"].as_str().unwrap_or("").contains("Windows"), "{e1}");
+        let e2 = super::make(&tmp.join("boards/COM1").to_string_lossy()).await.unwrap_err();
+        assert!(e2["error"].as_str().unwrap_or("").contains("COM1") && e2["error"].as_str().unwrap_or("").contains("Windows"), "{e2}");
+        let ok = super::make(&tmp.join("auxiliary").to_string_lossy()).await.unwrap();
+        assert!(ok.ends_with("auxiliary"), "{ok}");
     }
     #[cfg(unix)]
     #[test] fn find_sh_skips_macos_tcc_protected_dirs() {
