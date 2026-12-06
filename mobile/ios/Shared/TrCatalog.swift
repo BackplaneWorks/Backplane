@@ -2773,6 +2773,25 @@ viewer.c.view.right	Right	右	Derecha
 viewer.c.view.back	Back	後	Trasera
 viewer.c.view.left	Left	左	Izquierda
 viewer.c.view.snap	Snap view	ビューを保存	Ajustar vista
+viewer.c.view.btm	Btm	下	Inf
+viewer.c.view.flip.hint	{current} view; tap to flip to {next}	{current}ビュー。タップで{next}に反転	Vista {current}; toca para cambiar a {next}
+viewer.c.view.select.hint	Switch to {view} view	{view}ビューに切り替え	Cambiar a vista {view}
+viewer.c.proj.persp	Persp	透視	Persp
+viewer.c.proj.ortho	Ortho	平行	Orto
+viewer.c.proj.hint	Projection: {mode}	投影: {mode}	Proyección: {mode}
+viewer.c.shade.shaded	Shaded	シェード	Sombreado
+viewer.c.shade.edges	Edges	エッジ	Aristas
+viewer.c.shade.xray	X-Ray	X線	Rayos X
+viewer.c.shade.wire	Wire	ワイヤ	Alambre
+viewer.c.bodies	Bodies	ボディ	Cuerpos
+viewer.c.bodies.count	Bodies ({n})	ボディ ({n})	Cuerpos ({n})
+viewer.c.body.n	Body {n}	ボディ {n}	Cuerpo {n}
+viewer.c.body.tris	{n} tris	{n} 三角形	{n} tris
+viewer.c.hud.hide	Hide	隠す	Ocultar
+viewer.c.hud.show	Controls	操作	Controles
+viewer.c.hud.hide.desc	Hide 3D controls	3Dコントロールを隠す	Ocultar controles 3D
+viewer.c.hud.show.desc	Show 3D controls	3Dコントロールを表示	Mostrar controles 3D
+viewer.c.triad.desc	Orientation axes; tap to reset to Isometric view	座標軸。タップで等角ビューにリセット	Ejes de orientación; toca para restablecer vista isométrica
 gpui.c.term.running	running	実行中	ejecutando
 gpui.c.term.stopped	stopped	停止	detenido
 gpui.c.term.failed	failed to start	起動に失敗	falló al iniciar
@@ -7258,6 +7277,24 @@ gpui.b.files.win.trailing	"{name}" ends with a trailing dot or space, which is i
 
     /// gpui.c.about.secs = (about {secs} s)
     static func gpui_c_about_secs(secs: String) -> String { f("gpui.c.about.secs", ["secs": secs]) }
+
+    /// viewer.c.view.flip.hint = {current} view; tap to flip to {next}
+    static func viewer_c_view_flip_hint(current: String, next: String) -> String { f("viewer.c.view.flip.hint", ["current": current, "next": next]) }
+
+    /// viewer.c.view.select.hint = Switch to {view} view
+    static func viewer_c_view_select_hint(view: String) -> String { f("viewer.c.view.select.hint", ["view": view]) }
+
+    /// viewer.c.proj.hint = Projection: {mode}
+    static func viewer_c_proj_hint(mode: String) -> String { f("viewer.c.proj.hint", ["mode": mode]) }
+
+    /// viewer.c.bodies.count = Bodies ({n})
+    static func viewer_c_bodies_count(n: String) -> String { f("viewer.c.bodies.count", ["n": n]) }
+
+    /// viewer.c.body.n = Body {n}
+    static func viewer_c_body_n(n: String) -> String { f("viewer.c.body.n", ["n": n]) }
+
+    /// viewer.c.body.tris = {n} tris
+    static func viewer_c_body_tris(n: String) -> String { f("viewer.c.body.tris", ["n": n]) }
 
     /// gpui.c.term.done = done · exit {code}
     static func gpui_c_term_done(code: String) -> String { f("gpui.c.term.done", ["code": code]) }
