@@ -21,7 +21,8 @@ pub const GATES: [&str; 5] = ["erc_zero", "drc_zero", "unrouted_zero", "gerber_c
 /// The checks a task may name for its own work (`Task::checks`): Backplane runs them itself on the saved files, with no agent, when
 /// the task's round ends and again when its milestone is validated (gates.rs has each one's argument and its reader).
 /// `erc_sheet:<sheet>`: KiCad's ERC has no error on that one sheet. `outline_closed`: the board has one closed outline on Edge.Cuts.
-pub const CHECKS: [&str; 2] = ["erc_sheet", "outline_closed"];
+/// `params_match:<script.py>`: the script assigns the numbers the tasks it needs reported. `parity_zero`: the board matches its schematic.
+pub const CHECKS: [&str; 4] = ["erc_sheet", "outline_closed", "params_match", "parity_zero"];
 /// The role that judges a milestone, and the gate that asks for it. It must be read-only.
 pub const VALIDATOR: &str = "validator";
 /// Fix rounds a milestone gets before the mission pauses for the person, when the mission names none.
@@ -496,7 +497,13 @@ pub fn check_of(s: &str) -> Result<(String, String), String> {
     let (name, arg) = match s.split_once(':') { Some((n, a)) => (n.trim(), a.trim()), None => (s, "") };
     if name.is_empty() { return Err(format!("a check has no name (known: {})", CHECKS.join(", "))) }
     if !CHECKS.contains(&name) { return Err(format!("unknown check {name} (known: {})", CHECKS.join(", "))) }
-    match name { "erc_sheet" => gates::sheet_arg(arg)?, "outline_closed" => gates::outline_arg(arg)?, _ => {} }
+    match name {
+        "erc_sheet" => gates::sheet_arg(arg)?,
+        "outline_closed" => gates::outline_arg(arg)?,
+        "params_match" => gates::script_arg(arg)?,
+        "parity_zero" => gates::parity_arg(arg)?,
+        _ => {}
+    }
     Ok((name.to_string(), arg.to_string()))
 }
 /// A task's checks as they are kept (a plan's, a round's, a fix round's): blank ones dropped, and each that reads (`check_of`) written
@@ -632,6 +639,7 @@ impl Mission {
                 let mut named: Vec<(String, String)> = vec![];
                 for c in &t.checks {
                     let x = check_of(c).map_err(|e| format!("task {}: {e}", t.id))?;
+                    if x.0 == "params_match" && t.needs.is_empty() { return Err(format!("task {}: params_match compares the script with what the tasks it needs reported, and it needs none", t.id)) }
                     if named.contains(&x) { return Err(format!("task {}: names the check {} twice", t.id, c.trim())) }
                     named.push(x);
                 }
@@ -806,6 +814,18 @@ impl Mission {
         for m in self.milestones.iter_mut() { m.validator.clear(); m.fixing = false }
         Ok(())
     }
+    /// The person abandons a mission that was never approved (Scoping or Awaiting): nothing of it has started, and ending it frees the
+    /// orchestrator's thread (including any pin set at create) and lets the thread start a new mission.
+    pub fn abandon(&mut self) -> Result<(), String> {
+        match self.state {
+            State::Scoping | State::Awaiting => {}
+            State::Running | State::Paused => return Err("this mission has already started: pause it and stop it instead".into()),
+            State::Done => return Err("the mission is done: there is nothing to abandon".into()),
+            State::Stopped => return Err("the mission is already stopped".into()),
+        }
+        self.state = State::Stopped; self.why = "abandoned by you".into(); self.by_person = false; self.outbox.clear();
+        Ok(())
+    }
     /// The budget the panel's Raise budget sets: half as much again as the old one, or as what was spent when a turn at work or a
     /// validation that was out ran past it (the larger of the two), up to the next whole dollar. Always more than what is spent, so
     /// the button never asks for a budget `set_budget` refuses.
@@ -850,7 +870,7 @@ impl Mission {
             State::Done => return Err("this mission is done".into()),
             _ => {}
         }
-        if matches!(action, "pause" | "resume" | "stop") && !value.is_empty() && value != self.id { return Err("that button was for an earlier mission of this thread: nothing was changed".into()) }
+        if matches!(action, "pause" | "resume" | "stop" | "abandon") && !value.is_empty() && value != self.id { return Err("that button was for an earlier mission of this thread: nothing was changed".into()) }
         let mut m = self.clone(); let mut gone = vec![];
         match action {
             "pause" => m.pause_by("paused by you", true)?,
@@ -864,7 +884,8 @@ impl Mission {
             }
             "budget" => { let was = m.budget_paused(); m.set_budget(nano)?; if was { m.resume()? } }
             "stop" => { gone = m.at_work(); m.stop()? }
-            x => return Err(format!("unknown action {x:?}: pause, resume, retry, budget or stop")),
+            "abandon" => m.abandon()?,
+            x => return Err(format!("unknown action {x:?}: pause, resume, retry, budget, stop or abandon")),
         }
         *self = m; Ok(gone)
     }
@@ -2369,21 +2390,25 @@ mod tests {
     fn checked() -> Mission { let mut m = rounds(); m.milestones[0].tasks[0].checks = vec!["erc_sheet:/Power Supply/".into(), "outline_closed".into()]; m }
     fn checking(id: &str, checks: &[&str]) -> Task { Task { checks: checks.iter().map(|c| c.to_string()).collect(), ..task(id, "schematic", &[], &[], &[]) } }
     #[test] fn a_check_is_validated_with_the_plan() {
-        assert_eq!(CHECKS, ["erc_sheet", "outline_closed"]);
+        assert_eq!(CHECKS, ["erc_sheet", "outline_closed", "params_match", "parity_zero"]);
+        let known = CHECKS.join(", ");
         let ok = |n: &str, a: &str| Ok((n.to_string(), a.to_string()));
         assert_eq!(check_of(" erc_sheet : /Power Supply/ "), ok("erc_sheet", "/Power Supply/"), "cut at the colon, the spaces around each half dropped");
         assert_eq!(check_of("outline_closed"), ok("outline_closed", "")); assert_eq!(check_of("outline_closed:"), ok("outline_closed", ""));
-        for none in ["", "  ", ":/a/", " : "] { assert_eq!(check_of(none).unwrap_err(), "a check has no name (known: erc_sheet, outline_closed)", "{none:?}") }
-        assert_eq!(check_of("vibes").unwrap_err(), "unknown check vibes (known: erc_sheet, outline_closed)");
-        assert_eq!(check_of("Erc_Sheet:/a/").unwrap_err(), "unknown check Erc_Sheet (known: erc_sheet, outline_closed)", "a name is written as it is known");
-        assert_eq!(check_of("erc_zero").unwrap_err(), "unknown check erc_zero (known: erc_sheet, outline_closed)", "a gate is a milestone's, not a task's");
+        assert_eq!(check_of("params_match:mech/case.py"), ok("params_match", "mech/case.py"));
+        assert_eq!(check_of("parity_zero"), ok("parity_zero", ""));
+        for none in ["", "  ", ":/a/", " : "] { assert_eq!(check_of(none).unwrap_err(), format!("a check has no name (known: {known})"), "{none:?}") }
+        assert_eq!(check_of("vibes").unwrap_err(), format!("unknown check vibes (known: {known})"));
+        assert_eq!(check_of("Erc_Sheet:/a/").unwrap_err(), format!("unknown check Erc_Sheet (known: {known})"), "a name is written as it is known");
+        assert_eq!(check_of("erc_zero").unwrap_err(), format!("unknown check erc_zero (known: {known})"), "a gate is a milestone's, not a task's");
         assert_eq!(check_of("outline_closed:board.kicad_pcb").unwrap_err(), "outline_closed takes no argument: it reads the project's board (the one Backplane's own DRC reads)");
+        assert_eq!(check_of("parity_zero:board.kicad_pcb").unwrap_err(), "parity_zero takes no argument: it compares the project's board with the schematic of the same name beside it");
         // in a plan: each of a task's checks must read, and the refusal names the task
         assert_eq!(checked().check_plan(), Ok(()));
         let bad = |c: &[&str]| { let mut m = checked(); m.milestones[0].tasks[0].checks = c.iter().map(|x| x.to_string()).collect(); m.check_plan().unwrap_err() };
-        assert_eq!(bad(&["vibes"]), "task a1: unknown check vibes (known: erc_sheet, outline_closed)");
+        assert_eq!(bad(&["vibes"]), format!("task a1: unknown check vibes (known: {known})"));
         assert_eq!(bad(&["outline_closed", "erc_sheet"]), "task a1: erc_sheet needs the sheet's path as KiCad's ERC names it, by sheet names with a slash at each end: erc_sheet:/Power Supply/ (the root sheet is /)");
-        assert_eq!(bad(&[""]), "task a1: a check has no name (known: erc_sheet, outline_closed)");
+        assert_eq!(bad(&[""]), format!("task a1: a check has no name (known: {known})"));
         assert_eq!(bad(&["outline_closed", "erc_sheet:/a/", "outline_closed"]), "task a1: names the check outline_closed twice");
         assert_eq!(bad(&["erc_sheet:/a/", " erc_sheet : /a/ "]), "task a1: names the check erc_sheet : /a/ twice", "however it is spaced");
         let mut two = checked(); two.milestones[0].tasks[0].checks = vec!["erc_sheet:/a/".into(), "erc_sheet:/A/".into(), "erc_sheet:/".into()]; assert_eq!(two.check_plan(), Ok(()), "three sheets are three checks");
@@ -2394,7 +2419,7 @@ mod tests {
         m.add_round("M1", vec![checking("b1", &[" erc_sheet : /Power Supply/LDO/ ", " ", "outline_closed"])]).unwrap();
         assert_eq!(m.task("b1").unwrap().checks, ["erc_sheet:/Power Supply/LDO/", "outline_closed"]); run(&mut m, "b1"); m.close("M1", vec![]).unwrap();
         m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap();
-        assert_eq!(m.add_fix("M1", vec![checking("f1", &["vibes:1"])]).unwrap_err(), "task f1: unknown check vibes (known: erc_sheet, outline_closed)"); assert!(m.milestones[0].fixing && m.task("f1").is_none());
+        assert_eq!(m.add_fix("M1", vec![checking("f1", &["vibes:1"])]).unwrap_err(), format!("task f1: unknown check vibes (known: {known})")); assert!(m.milestones[0].fixing && m.task("f1").is_none());
         m.add_fix("M1", vec![checking("f1", &[" outline_closed ", ""])]).unwrap(); assert_eq!(m.task("f1").unwrap().checks, ["outline_closed"]);
         assert_eq!(kept_checks(&[" erc_sheet : /a b/ ".to_string(), String::new(), "  ".to_string(), " vibes ".to_string(), "outline_closed:".to_string()]), ["erc_sheet:/a b/", "vibes", "outline_closed"], "one that does not read is kept for the plan's check to refuse");
         // a plan's JSON names them, and a task kept before checks existed has none
@@ -2492,5 +2517,25 @@ mod tests {
         // a task of the round that failed: the person is asked, and no check is owed over a round that has not ended well
         let mut f = checked(); go(&mut f); run(&mut f, "a2"); f.started("a1", "t-a1").unwrap(); f.ended("a1", false, 1).unwrap();
         assert!(matches!(f.next(), Next::Ask(_)) && f.round_checks().is_empty()); f.retry("a1").unwrap(); assert!(f.round_checks().is_empty()); run(&mut f, "a1"); assert_eq!(f.round_checks(), ["a1"]);
+    }
+    #[test] fn a_script_check_needs_a_task_to_compare_with() {
+        let mut m = checked(); m.milestones[0].tasks[0].checks = vec!["params_match:mech/case.py".into()];
+        assert_eq!(m.check_plan().unwrap_err(), "task a1: params_match compares the script with what the tasks it needs reported, and it needs none");
+        m.milestones[0].tasks[1].needs = vec!["a1".into()]; m.milestones[0].tasks[1].checks = vec!["params_match:mech/case.py".into()];
+        m.milestones[0].tasks[0].checks.clear();
+        assert_eq!(m.check_plan(), Ok(()));
+    }
+    #[test] fn an_unapproved_mission_can_be_abandoned() {
+        let mut m = demo(); assert_eq!(m.state, State::Scoping);
+        assert_eq!(m.person("abandon", "other", 0).unwrap_err(), "that button was for an earlier mission of this thread: nothing was changed");
+        assert_eq!(m.person("abandon", &m.id.clone(), 0), Ok(vec![]));
+        assert_eq!((m.state, m.why.as_str()), (State::Stopped, "abandoned by you")); assert!(m.over());
+        assert_eq!(m.abandon().unwrap_err(), "the mission is already stopped");
+        let mut a = demo(); a.submit().unwrap(); assert_eq!(a.state, State::Awaiting);
+        a.abandon().unwrap(); assert_eq!((a.state, a.why.as_str()), (State::Stopped, "abandoned by you"));
+        let mut r = demo(); r.submit().unwrap(); r.approve().unwrap();
+        assert!(r.abandon().unwrap_err().contains("already started"));
+        r.pause_by("paused by you", true).unwrap();
+        assert!(r.abandon().unwrap_err().contains("already started"));
     }
 }

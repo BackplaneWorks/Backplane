@@ -1361,7 +1361,7 @@ fn posted(ev: &[Value], thread: &str) -> Vec<Value> { ev.iter().filter(|e| is(e,
     ag.answer(&ask, APPROVE_YES).await.unwrap();
     let m = mission_when(&hub, "the milestone reaches its validator", |m| done(m, "s1") && !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
     let ev = log_from(&hub, 0).await; let bv = brief_of(&ev, &val);
-    assert!(bv.contains("\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n- erc_sheet:/power/ (s1): kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)\n- outline_closed (s1): the board's outline could not be read\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions"), "{bv}");
+    assert!(bv.contains("\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n- erc_sheet:/power/ (s1): kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)\n- outline_closed (s1): the board's outline could not be read\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions"), "{bv}");
     assert!(!bv.contains("Backplane ran these checks itself") && bv.contains("report by its name each one that does not pass: erc_zero."), "nothing passed, so nothing is said to have; the gate that could not be read is the validator's as it always was: {bv}");
     assert!(told(&ev).is_empty() && m.state == State::Running && !m.milestones[0].fixing && !m.milestones[0].passed, "{m:?}");
     // the validator fails one of them by the name it was handed
@@ -1433,5 +1433,117 @@ async fn kicad_cli_found(hub: &Arc<Hub>, test: &str) -> bool {
     assert!(c.unknown.is_empty(), "KiCad's report was had and every check was read: {c:?}");
     assert_eq!(c.failed, vec![("erc_sheet:/nope/ (s1)".to_string(), vec!["sheet /nope/ is not in the schematic (KiCad's ERC lists: /, /ampli_ht_vertical/, /ampli_ht_horizontal/)".to_string()])], "{c:?}");
     assert_eq!(c.passed, ["erc_zero", "erc_sheet:/ (s1)", "erc_sheet:/ampli_ht_vertical/ (s1)", "erc_sheet:/ampli_ht_horizontal/ (s1)"], "no sheet of it has an ERC error: {c:?}");
+    ag.shutdown();
+}
+
+/// A task reports a measured dimension, and a later task carries `params_match:mech/case.py`: when the saved script disagrees with the
+/// measurement the milestone goes back for fixes with what differed, and no validator is started. Once the script matches, the check
+/// passes and the validator is told so.
+#[tokio::test(flavor = "multi_thread")] async fn a_script_that_differs_from_what_was_measured_goes_back_for_fixes() {
+    let (hub, ag, sd) = mission_up("mi38", |w| codex_log(w)).await;
+    let cwd = ag.world().await.cwd(T1);
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["validator"],"tasks":[
+        {"id":"m1","role":"worker","prompt":"ZQWAIT Measure the board outline."},
+        {"id":"c1","role":"worker","prompt":"Write the case script.","needs":["m1"],"asserts":["VAL-A-001"],"checks":["params_match:mech/case.py"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "m1 is running", |m| m.task("m1").is_some_and(|t| t.state == TaskState::Running)).await;
+    let m1_th = thread_of(&m, "m1");
+    let (ok, r) = call(&ag, &m1_th, "mission_report", json!({"summary":"Measured the outline.","checks":[{"name":"outline","result":"pass","evidence":"30.0 mm"}],"values":{"outline_h_mm":"30.0"}})).await;
+    assert!(ok, "{r}");
+    std::fs::create_dir_all(Path::new(&cwd).join("mech")).unwrap();
+    std::fs::write(Path::new(&cwd).join("mech/case.py"), "outline_h_mm = 31.0\n").unwrap();
+    std::fs::write(sd.join("go"), "").unwrap();
+    let ev = until(&hub, 0, 90, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    let text = told(&ev)[0]["text"].as_str().unwrap();
+    assert!(text.contains("(fix round 1 of 3): params_match:mech/case.py (c1).\n\nparams_match:mech/case.py (c1): 1 finding in Backplane's own reading of the saved script.\n- outline_h_mm: the script has 31.0, the measurer (m1) reported 30.0\n\nPlan the fixes"), "{text}");
+    assert!(m.milestones[0].fixing && m.milestones[0].failed == ["params_match:mech/case.py (c1)"] && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 2, "m1 and c1 only: no validator started");
+    // fix the script: validation passes params_match and tells the validator
+    std::fs::write(Path::new(&cwd).join("mech/case.py"), "outline_h_mm = 30.0\n").unwrap();
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f1","role":"worker","prompt":"Fix the height constant."}]})).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "validator starts after script fix", |m| done(m, "f1") && !m.milestones[0].validator.is_empty()).await;
+    let bv = brief_of(&log_from(&hub, 0).await, &m.milestones[0].validator);
+    assert!(bv.contains("they pass: params_match:mech/case.py (c1). Do not run them again."), "{bv}");
+    ag.shutdown();
+}
+
+/// A board with a schematic-parity warning passes `drc_zero` (which reads errors only) while failing `parity_zero` (every non-excluded
+/// parity finding counts), sending the milestone back for fixes without spending a validator.
+#[tokio::test(flavor = "multi_thread")] async fn a_board_that_differs_from_its_schematic_goes_back_for_fixes_and_spends_no_validator() {
+    let (hub, ag, _sd) = mission_up("mi39", |w| codex_log(w)).await;
+    mission::report_set(&hub, "parity", Ok(json!({"schematic":"b.kicad_sch"})));
+    mission::report_set(&hub, "erc", Ok(erc(&[])));
+    mission::report_set(&hub, "drc", Ok(json!({"violations":[],"unconnected_items":[],"ignored_checks":[],
+        "schematic_parity":[{"type":"missing_footprint","severity":"warning","description":"Missing footprint R1 (1.5K)","items":[]}]})));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["drc_zero","validator"],"tasks":[{"id":"l1","role":"worker","prompt":"Update PCB.","asserts":["VAL-A-001"],"checks":["parity_zero"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    let text = told(&ev)[0]["text"].as_str().unwrap();
+    assert!(text.contains("(fix round 1 of 3): parity_zero (l1).\n\nparity_zero (l1): 1 finding in KiCad's own check of the saved files.\n- Missing footprint R1 (1.5K) [missing_footprint]\n\nPlan the fixes"), "{text}");
+    assert!(!text.contains("drc_zero"), "drc_zero passed: {text}");
+    assert!(m.milestones[0].fixing && m.milestones[0].failed == ["parity_zero (l1)"] && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 1, "no validator started");
+    ag.shutdown();
+}
+
+/// When the board has no schematic of its own name beside it, an empty `schematic_parity` list in the DRC report is not believed:
+/// `parity_zero` is handed to the validator as unread and is never listed among passed checks.
+#[tokio::test(flavor = "multi_thread")] async fn parity_is_not_believed_when_no_schematic_is_beside_the_board() {
+    let (hub, ag, _sd) = mission_up("mi40", |w| codex_log(w)).await;
+    mission::report_set(&hub, "parity", Err("the board has no schematic of its own name beside it (b.kicad_sch): KiCad compares a board only with that one".into()));
+    mission::report_set(&hub, "drc", Ok(drc(0)));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["drc_zero","validator"],"tasks":[{"id":"l1","role":"worker","prompt":"Lay out board.","asserts":["VAL-A-001"],"checks":["parity_zero"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "validator starts with unread parity", |m| done(m, "l1") && !m.milestones[0].validator.is_empty()).await;
+    let bv = brief_of(&log_from(&hub, 0).await, &m.milestones[0].validator);
+    assert!(bv.contains("they pass: drc_zero. Do not run them again."), "drc_zero passed, parity_zero did not: {bv}");
+    assert!(bv.contains("- parity_zero (l1): the board has no schematic of its own name beside it (b.kicad_sch): KiCad compares a board only with that one"), "{bv}");
+    ag.shutdown();
+}
+
+/// An unapproved mission that pinned its orchestrator thread can be abandoned by the person: it ends as Stopped, clears the
+/// orchestrator's pin, closes any open approval ask, and frees the thread to create a new mission.
+#[tokio::test(flavor = "multi_thread")] async fn an_unapproved_mission_with_a_pinned_orchestrator_can_be_abandoned() {
+    let (hub, ag, _sd) = mission_up("mi41", |w| codex_log(w)).await;
+    let (ok, c) = call(&ag, T1, "mission_create", json!({"brief":"Unapproved board.","roles":{"orchestrator":{"provider":"codex"},"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}})).await;
+    assert!(ok, "{c}");
+    let id = c["missionId"].as_str().unwrap().to_string();
+    let pin = crate::missions::pin_key(T1);
+    assert_eq!(setting(&log_from(&hub, 0).await, &pin), "1", "orchestrator thread pinned at create");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: check."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":[{"id":"M1","gates":["validator"],"tasks":[{"id":"w1","role":"worker","prompt":"Work.","asserts":["VAL-A-001"]}]}]})).await; assert!(ok, "{r}");
+    assert_eq!(open_approval(&hub).await.len(), 1, "approval ask is open");
+    assert_eq!(person(&hub, "abandon", &id).await["ok"], true);
+    let ev = log_from(&hub, 0).await; let m = mission_in(&ev).unwrap();
+    assert_eq!((m.state, m.why.as_str()), (State::Stopped, "abandoned by you"));
+    assert_eq!(setting(&ev, &pin), "", "abandoning clears the orchestrator's pin");
+    assert!(open_approval(&hub).await.is_empty(), "open approval ask is closed");
+    assert!(says(&ev, "Mission abandoned by you before it started"), "{:?}", said(&ev));
+    // the thread can now start a fresh mission
+    let (ok, c2) = call(&ag, T1, "mission_create", json!({"brief":"Fresh board.","roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}})).await;
+    assert!(ok, "new mission allowed after abandon: {c2}");
+    ag.shutdown();
+}
+
+/// Real-KiCad parity check on the tracked `ecc83-pp` board + schematic pair: KiCad emits `footprint_symbol_mismatch` warnings that
+/// fail `parity_zero`. Deleting the sibling schematic turns the check into unread with the ground-check reason rather than a pass.
+#[tokio::test(flavor = "multi_thread")] async fn kicads_own_parity_is_read_from_the_saved_pair() {
+    let (hub, ag, _sd) = mission_up("mi42", |w| codex_log(w)).await;
+    if !kicad_cli_found(&hub, "kicads_own_parity_is_read_from_the_saved_pair").await { ag.shutdown(); return }
+    let cwd = ag.world().await.cwd(T1); assert!(!cwd.is_empty());
+    let pcb_path = Path::new(&cwd).join("ecc83-pp.kicad_pcb");
+    let sch_path = Path::new(&cwd).join("ecc83-pp.kicad_sch");
+    std::fs::write(&pcb_path, include_bytes!("../../../../../test/files/fixtures/plot/ecc83-pp.kicad_pcb")).unwrap();
+    std::fs::write(&sch_path, include_bytes!("../../../../../test/files/fixtures/plot/ecc83-pp.kicad_sch")).unwrap();
+    let t1 = Task { id: "t1".into(), role: "worker".into(), prompt: "Layout.".into(), checks: vec!["parity_zero".into()], ..Default::default() };
+    let m = Mission { id: "miP".into(), thread: T1.into(), state: State::Running, milestones: vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![t1], ..Default::default() }], ..Default::default() };
+    let c = ag.mission_checks(&m, &[], &["t1".to_string()]).await;
+    assert!(c.unknown.is_empty() && c.passed.is_empty() && c.failed.len() == 1 && c.failed[0].0 == "parity_zero (t1)", "{c:?}");
+    assert!(!c.failed[0].1.is_empty() && c.failed[0].1.iter().all(|l| l.contains("[footprint_symbol_mismatch]")), "{c:?}");
+    // remove the sibling schematic: parity_zero must become unknown, never passed
+    std::fs::remove_file(&sch_path).unwrap();
+    let c2 = ag.mission_checks(&m, &[], &["t1".to_string()]).await;
+    assert!(c2.passed.is_empty() && c2.failed.is_empty() && c2.unknown.len() == 1 && c2.unknown[0].0 == "parity_zero (t1)", "{c2:?}");
+    assert!(c2.unknown[0].1.contains("no schematic of its own name beside it"), "{c2:?}");
     ag.shutdown();
 }

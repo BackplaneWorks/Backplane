@@ -101,7 +101,7 @@ pub fn wake_note(m: &Mission, w: &Task, x: &Task, said: Option<&Said>) -> String
 /// the validator's to run.
 pub fn validator_prompt(m: &Mission, contract: &str, ms: &Milestone, handoffs: &[(String, String)], checked: &[String]) -> String { validator_prompt_unread(m, contract, ms, handoffs, checked, &[]) }
 /// What the checks a task may name mean, for a validator that is handed one Backplane could not read.
-const CHECKS_MEAN: &str = "(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. A check's name is all of it, with the task in brackets.)";
+const CHECKS_MEAN: &str = "(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. A check's name is all of it, with the task in brackets.)";
 /// The most of the reason a check could not be read that the validator's brief carries (characters).
 const UNREAD_WHY: usize = 300;
 /// The same, for a milestone some of whose tasks' checks Backplane could not read (`unread`: each by its name, with why). Nothing is
@@ -271,6 +271,7 @@ pub fn person_note(m: &Mission, action: &str, value: &str, stopped: usize) -> St
         "resume" => "Mission resumed by you.".to_string(),
         "retry" => format!("Task {} runs again in a fresh thread, as you asked.{on}", cut(&one_line(value), 60)),
         "budget" => format!("Budget raised to {}.{on}", money(m.budget_nano)),
+        "abandon" => "Mission abandoned by you before it started. This thread may start a new mission when you ask for one.".to_string(),
         _ => format!("Mission stopped by you: nothing more of it runs.{} This thread may start a new mission when you ask for one.", match stopped { 0 => String::new(), 1 => " Its thread at work is being stopped.".to_string(), n => format!(" Its {n} threads at work are being stopped.") }),
     }
 }
@@ -644,7 +645,7 @@ mod tests {
         let p = validator_prompt_unread(&m, CONTRACT, &m.milestones[0], &[], &[s("erc_zero"), s("erc_sheet:/ (s1)")], &unread);
         assert!(p.contains("they pass: erc_zero, erc_sheet:/ (s1). Do not run them again.\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n\
             - erc_sheet:/Power Supply/ (s1): the project has no saved schematic\n- outline_closed (s2): www"), "{p}");
-        assert!(p.contains(&format!("{}\u{2026}\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions", "w".repeat(UNREAD_WHY))), "a long reason is cut, and what the checks mean is said once: {p}");
+        assert!(p.contains(&format!("{}\u{2026}\n{CHECKS_MEAN}\n\nThen check each of these assertions", "w".repeat(UNREAD_WHY))), "a long reason is cut, and what the checks mean is said once: {p}");
         assert!(!p.contains("they pass: erc_zero, erc_sheet:/ (s1), erc_sheet:/Power Supply/") && !p.contains("First run these checks yourself"), "what could not be read is never among what passed: {p}");
         assert_eq!(validator_prompt_unread(&m, CONTRACT, &m.milestones[0], &[], &[], &[]), validator_prompt(&m, CONTRACT, &m.milestones[0], &[], &[]), "with nothing unread the brief is the one it was");
         assert!(!validator_prompt(&m, CONTRACT, &m.milestones[0], &[], &[]).contains("could not read"));

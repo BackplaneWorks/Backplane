@@ -35,17 +35,24 @@ pub fn failures(gate: &str, report: &Value) -> Vec<String> {
     }
 }
 
-/// What a task's check reads, as the hub fetches it: KiCad's ERC of the saved schematic ("erc", the report `erc_zero` reads too), or
-/// Backplane's own reading of the saved board's outline ("outline"). None: not a check Backplane has a reader for.
-pub fn reads(check: &str) -> Option<&'static str> { match check { "erc_sheet" => Some("erc"), "outline_closed" => Some("outline"), _ => None } }
+/// What a task's check reads, as the hub fetches it: KiCad's ERC of the saved schematic ("erc", the report `erc_zero` reads too),
+/// KiCad's DRC of the saved board ("drc", shared with `drc_zero` and `unrouted_zero`), or Backplane's own reading of the saved board's
+/// outline ("outline"). None: not a check fetched by a shared kind (e.g. `params_match`, which reads its task's own needs and script).
+pub fn reads(check: &str) -> Option<&'static str> { match check { "erc_sheet" => Some("erc"), "outline_closed" => Some("outline"), "parity_zero" => Some("drc"), _ => None } }
 /// A task's check (`check`, with its argument `arg`, as `crate::missions::check_of` reads them) read from what it reads (`reads`). None:
 /// it could not be read, and nothing is assumed passed. An empty list: it passes. Else what fails it, a line each.
 pub fn read(check: &str, arg: &str, input: &Value) -> Option<Vec<String>> {
-    match check { "erc_sheet" => erc_sheet(input, arg), "outline_closed" => outline_closed(input), _ => None }
+    match check { "erc_sheet" => erc_sheet(input, arg), "outline_closed" => outline_closed(input), "parity_zero" => parity_zero(input), _ => None }
 }
 /// What is said of a check whose reader answered None, though the hub had fetched what it reads.
 pub fn unread(check: &str) -> &'static str {
-    match check { "erc_sheet" => "kicad-cli's report of the schematic could not be read", "outline_closed" => "the board's outline could not be read", _ => "Backplane has no reader for this check" }
+    match check {
+        "erc_sheet" => "kicad-cli's report of the schematic could not be read",
+        "outline_closed" => "the board's outline could not be read",
+        "params_match" => "the tasks it needs reported no number to compare",
+        "parity_zero" => "kicad-cli's report of the board has no schematic parity list",
+        _ => "Backplane has no reader for this check",
+    }
 }
 
 /// What `erc_sheet` takes: the sheet's path as KiCad's ERC names it, by the sheets' names (not their files') with a slash at each end;
@@ -58,6 +65,20 @@ pub fn sheet_arg(arg: &str) -> Result<(), String> {
 /// What `outline_closed` takes: nothing. Which board it reads is not the plan's to say.
 pub fn outline_arg(arg: &str) -> Result<(), String> {
     if arg.is_empty() { Ok(()) } else { Err("outline_closed takes no argument: it reads the project's board (the one Backplane's own DRC reads)".into()) }
+}
+/// What `params_match` takes: a Python script's path from the project's folder, forward slashes, no drive, no `..`.
+pub fn script_arg(arg: &str) -> Result<(), String> {
+    if arg.is_empty() { return Err("params_match needs the script's path from the project's folder, e.g. params_match:mech/case.py".into()) }
+    if arg.chars().count() > 200 || arg.chars().any(char::is_control) { return Err(format!("params_match: {arg} is not a path Backplane can read")) }
+    if arg.contains('\\') || arg.contains(':') || arg.starts_with('/') || arg.starts_with('~') || arg.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return Err(format!("params_match: {arg} must be a path inside the project's folder (forward slashes, no drive, no ..)"))
+    }
+    if !arg.to_ascii_lowercase().ends_with(".py") { return Err(format!("params_match reads a Python script (.py), not {arg}")) }
+    Ok(())
+}
+/// What `parity_zero` takes: nothing. It compares the project's board with the schematic of the same name beside it.
+pub fn parity_arg(arg: &str) -> Result<(), String> {
+    if arg.is_empty() { Ok(()) } else { Err("parity_zero takes no argument: it compares the project's board with the schematic of the same name beside it".into()) }
 }
 
 /// The most sheet paths the finding of a sheet that is not in the schematic names.
@@ -103,12 +124,180 @@ pub fn outline_closed(a: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// A plain decimal literal (`allow_under`: Python's `_` between digits): length consumed, or None.
+fn scan_digits(b: &[u8], i: usize, allow_under: bool) -> Option<usize> {
+    if !b.get(i).is_some_and(u8::is_ascii_digit) { return None }
+    let mut j = i + 1;
+    while j < b.len() {
+        if b[j].is_ascii_digit() { j += 1; }
+        else if allow_under && b[j] == b'_' && b.get(j + 1).is_some_and(u8::is_ascii_digit) { j += 2; }
+        else { break }
+    }
+    Some(j)
+}
+fn scan_num(b: &[u8], allow_under: bool) -> Option<usize> {
+    let mut i = if matches!(b.first(), Some(b'+' | b'-')) { 1 } else { 0 };
+    if b.get(i) == Some(&b'.') {
+        i = scan_digits(b, i + 1, allow_under)?;
+    } else {
+        i = scan_digits(b, i, allow_under)?;
+        if b.get(i) == Some(&b'.') {
+            i += 1;
+            if let Some(k) = scan_digits(b, i, allow_under) { i = k; }
+        }
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        let mut j = i + 1;
+        if matches!(b.get(j), Some(b'+' | b'-')) { j += 1; }
+        i = scan_digits(b, j, allow_under)?;
+    }
+    Some(i)
+}
+/// A reported value read as a number: plain decimal with optional trailing `mm` (any case). Anything else is not compared.
+fn reported_number(v: &str) -> Option<f64> {
+    let mut s = v.trim();
+    if s.len() >= 2 && s.is_char_boundary(s.len() - 2) && s[s.len() - 2..].eq_ignore_ascii_case("mm") {
+        s = s[..s.len() - 2].trim_end_matches(|c| c == ' ' || c == '\t');
+    }
+    let n = scan_num(s.as_bytes(), false)?;
+    if n != s.len() { return None }
+    s.parse::<f64>().ok().filter(|x| x.is_finite())
+}
+enum Assign { Num(String, f64), Calc(String) }
+/// Top-level assignments in a Python script (`NAME [: ann] = rhs` or augmented assignment at column 0, outside triple-quoted strings).
+/// The last top-level assignment of a name decides.
+fn py_assignments(text: &str) -> std::collections::BTreeMap<String, Assign> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut inside: Option<&'static str> = None;
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    for raw in body.split('\n') {
+        let line = raw.trim_end_matches('\r');
+        let start_inside = inside.is_some();
+        let mut i = 0;
+        while i < line.len() {
+            if let Some(q) = inside {
+                let Some(j) = line[i..].find(q) else { break };
+                inside = None; i += j + 3;
+            } else {
+                let a = line[i..].find("\"\"\"");
+                let b = line[i..].find("'''");
+                let hit = match (a, b) {
+                    (Some(x), Some(y)) => if x <= y { Some((x, "\"\"\"")) } else { Some((y, "'''")) },
+                    (Some(x), None) => Some((x, "\"\"\"")),
+                    (None, Some(y)) => Some((y, "'''")),
+                    (None, None) => None,
+                };
+                let Some((j, q)) = hit else { break };
+                inside = Some(q); i += j + 3;
+            }
+        }
+        if start_inside { continue }
+        let b = line.as_bytes();
+        if !b.first().is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') { continue }
+        let mut p = 1;
+        while b.get(p).is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_') { p += 1; }
+        let name = &line[..p];
+        while matches!(b.get(p), Some(b' ' | b'\t')) { p += 1; }
+        if b.get(p) == Some(&b':') {
+            p += 1;
+            while matches!(b.get(p), Some(b' ' | b'\t')) { p += 1; }
+            if !b.get(p).is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') { continue }
+            while b.get(p).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'.' | b'[' | b']' | b',' | b' ' | b'\t' | b'|')) { p += 1; }
+        }
+        const AUG: [&str; 12] = ["//=", "**=", "<<=", ">>=", "+=", "-=", "*=", "/=", "%=", "@=", "&=", "|="];
+        let rest = &line[p..];
+        let op = if rest.starts_with("^=") { Some("^=") }
+            else if let Some(a) = AUG.iter().copied().find(|a| rest.starts_with(a)) { Some(a) }
+            else if rest.starts_with('=') && !rest.starts_with("==") { Some("=") }
+            else { None };
+        let Some(op) = op else { continue };
+        let rhs = &rest[op.len()..];
+        if op != "=" {
+            out.insert(name.to_string(), Assign::Calc(format!("{name} {op}{rhs}").trim().to_string()));
+            continue
+        }
+        let r = rhs.trim();
+        let plain = scan_num(r.as_bytes(), true).and_then(|n| {
+            let tail = r[n..].trim_start_matches(|c| c == ' ' || c == '\t');
+            if tail.is_empty() || tail.starts_with('#') {
+                let lit = &r[..n];
+                lit.replace('_', "").parse::<f64>().ok().filter(|x| x.is_finite()).map(|v| (lit.to_string(), v))
+            } else { None }
+        });
+        if let Some((lit, val)) = plain {
+            out.insert(name.to_string(), Assign::Num(lit, val));
+        } else {
+            let expr = if r.starts_with('"') || r.starts_with('\'') { r } else { r.split('#').next().unwrap_or("").trim() };
+            out.insert(name.to_string(), Assign::Calc(expr.to_string()));
+        }
+    }
+    out
+}
+fn same_num(x: f64, y: f64) -> bool { (x - y).abs() <= 1e-6 * x.abs().max(y.abs()).max(1.0) }
+/// `params_match`: compare numeric values reported by needed tasks `(task, key, value)` against plain top-level assignments in a Python
+/// script. None when no reported value is numeric (nothing to compare passes nothing). Two needed tasks disagreeing on one key is a finding.
+pub fn params(reported: &[(String, String, String)], text: &str) -> Option<Vec<String>> {
+    let mut keys: Vec<&str> = vec![];
+    let mut by_key: std::collections::BTreeMap<&str, Vec<(&str, &str, f64)>> = std::collections::BTreeMap::new();
+    let mut compared = 0usize;
+    for (task, key, val) in reported {
+        let Some(y) = reported_number(val) else { continue };
+        compared += 1;
+        if !by_key.contains_key(key.as_str()) { keys.push(key.as_str()); }
+        by_key.entry(key.as_str()).or_default().push((task.as_str(), val.trim(), y));
+    }
+    if compared == 0 { return None }
+    let got = py_assignments(text);
+    let mut found = vec![];
+    for key in keys {
+        let entries = &by_key[key];
+        let (task0, val0, y0) = entries[0];
+        if let Some(&(task_b, val_b, _)) = entries[1..].iter().find(|&&(_, _, y)| !same_num(y0, y)) {
+            found.push(format!("{key}: {task0} reported {val0} and {task_b} reported {val_b}"));
+            continue
+        }
+        match got.get(key) {
+            None => found.push(format!("{key}: the script does not assign it; the measurer ({task0}) reported {val0}")),
+            Some(Assign::Calc(expr)) => {
+                let short: String = expr.chars().take(60).collect();
+                found.push(format!("{key}: the script computes it ({short}); the measurer ({task0}) reported {val0}, and only a plain number is compared"));
+            }
+            Some(Assign::Num(lit, x)) if !same_num(*x, y0) => found.push(format!("{key}: the script has {lit}, the measurer ({task0}) reported {val0}")),
+            Some(Assign::Num(..)) => {}
+        }
+    }
+    Some(found)
+}
+
+/// KiCad DRC rule keys that check schematic-to-board parity. If the board's setup ignores any of these, KiCad did not compare it.
+const PARITY: [&str; 5] = ["missing_footprint", "extra_footprint", "duplicate_footprints", "net_conflict", "footprint_symbol_mismatch"];
+/// `parity_zero`: the saved board matches the schematic of the same name beside it. Every non-excluded row of `schematic_parity`
+/// counts at any severity (KiCad emits parity rows as warnings by default), and any parity check turned off in `ignored_checks` is
+/// a finding too. None: not a DRC report with a `schematic_parity` array.
+pub fn parity_zero(report: &Value) -> Option<Vec<String>> {
+    if !is_report("drc", report) || !report["schematic_parity"].is_array() { return None }
+    let mut out = vec![];
+    for ig in report["ignored_checks"].as_array().into_iter().flatten() {
+        let key = ig["key"].as_str().unwrap_or("");
+        if PARITY.contains(&key) {
+            let desc = ig["description"].as_str().unwrap_or(key).trim();
+            out.push(format!("{desc} [{key}] is turned off in the board's setup: KiCad did not compare it"));
+        }
+    }
+    out.extend(rows(&report["schematic_parity"]).map(line));
+    Some(out)
+}
+
 /// The most findings of one gate a note carries.
 pub const SHOWN: usize = 8;
 /// Where a gate's or a check's findings come from, as the words that end the first line of its note: `name` is a gate, a check, or
 /// a check as a milestone fails on it (`erc_sheet:/Power Supply/ (s1)`), and is read up to its first colon or space.
 fn source(name: &str) -> &'static str {
-    match name.split([':', ' ']).next().unwrap_or("") { "outline_closed" => "in Backplane's own reading of the saved board.", _ => "in KiCad's own check of the saved files." }
+    match name.split([':', ' ']).next().unwrap_or("") {
+        "outline_closed" => "in Backplane's own reading of the saved board.",
+        "params_match" => "in Backplane's own reading of the saved script.",
+        _ => "in KiCad's own check of the saved files.",
+    }
 }
 /// A failed gate, or a task's failed check, as the orchestrator is told it: how many, where they come from, and the first of them.
 pub fn note(gate: &str, found: &[String]) -> String {
@@ -237,7 +426,85 @@ mod tests {
         assert_eq!(note("erc_sheet:/Power Supply/ (s1)", &one), "erc_sheet:/Power Supply/ (s1): 1 finding in KiCad's own check of the saved files.\n- Label not connected [label_dangling]: Label 'PSU_DANGLE'");
         assert_eq!(note("outline_closed (pl)", &["no closed outline: what is drawn on Edge.Cuts encloses no area".to_string(), "x".to_string()]), "outline_closed (pl): 2 findings in Backplane's own reading of the saved board.\n- no closed outline: what is drawn on Edge.Cuts encloses no area\n- x");
         assert!(note("outline_closed", &one).starts_with("outline_closed: 1 finding in Backplane's own reading of the saved board.\n"));
+        assert!(note("params_match:mech/case.py (c1)", &one).starts_with("params_match:mech/case.py (c1): 1 finding in Backplane's own reading of the saved script.\n"));
+        assert!(note("parity_zero (l1)", &one).starts_with("parity_zero (l1): 1 finding in KiCad's own check of the saved files.\n"));
         // the gates read as they always did
         for g in ["erc_zero", "drc_zero", "unrouted_zero"] { assert_eq!(note(g, &one), format!("{g}: 1 finding in KiCad's own check of the saved files.\n- {}", one[0])) }
+    }
+
+    fn rep(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> { rows.iter().map(|(t, k, v)| (t.to_string(), k.to_string(), v.to_string())).collect() }
+    const SCRIPT: &str = "WIDTH = 80.0  # mm\nBASE: float = 40.0\nUP = 30.0\nT = float(spec[\"thickness\"]) * 25.4\n";
+    #[test] fn a_parameter_typed_wrong_is_found() {
+        assert_eq!(params(&rep(&[("m1", "WIDTH", "80"), ("m1", "BASE", "40.0 mm"), ("m1", "UP", "3e1")]), SCRIPT), Some(vec![]));
+        assert_eq!(params(&rep(&[("m1", "WIDTH", "80"), ("m1", "UP", "31")]), SCRIPT), Some(vec!["UP: the script has 30.0, the measurer (m1) reported 31".to_string()]));
+    }
+    #[test] fn a_parameter_that_is_missing_is_found() {
+        assert_eq!(params(&rep(&[("m1", "WIDTH", "80"), ("m1", "hole_d", "4.5")]), SCRIPT), Some(vec!["hole_d: the script does not assign it; the measurer (m1) reported 4.5".to_string()]));
+        assert_eq!(params(&rep(&[("m1", "width", "80")]), SCRIPT), Some(vec!["width: the script does not assign it; the measurer (m1) reported 80".to_string()]), "names match case");
+    }
+    #[test] fn a_parameter_the_script_computes_is_not_believed() {
+        assert_eq!(params(&rep(&[("m1", "T", "1.6")]), SCRIPT), Some(vec!["T: the script computes it (float(spec[\"thickness\"]) * 25.4); the measurer (m1) reported 1.6, and only a plain number is compared".to_string()]));
+        let aug = "W = 10.0\nW += 2.0\n";
+        assert_eq!(params(&rep(&[("m1", "W", "12.0")]), aug), Some(vec!["W: the script computes it (W += 2.0); the measurer (m1) reported 12.0, and only a plain number is compared".to_string()]));
+    }
+    #[test] fn only_top_level_code_counts_and_the_last_assignment_decides() {
+        let s = "\"\"\"\nW = 999\n\"\"\"\nW = 10\ndef f():\n    W = 20\n    H = 5\nW = 30_0.5 # final\n";
+        assert_eq!(params(&rep(&[("m1", "W", "300.5")]), s), Some(vec![]));
+        assert_eq!(params(&rep(&[("m1", "H", "5")]), s), Some(vec!["H: the script does not assign it; the measurer (m1) reported 5".to_string()]));
+    }
+    #[test] fn numbers_are_compared_within_a_millionth() {
+        assert_eq!(params(&rep(&[("m1", "WIDTH", "80.0000004")]), SCRIPT), Some(vec![]));
+        assert_eq!(params(&rep(&[("m1", "WIDTH", "80.001")]), SCRIPT), Some(vec!["WIDTH: the script has 80.0, the measurer (m1) reported 80.001".to_string()]));
+    }
+    #[test] fn reports_without_a_number_pass_nothing() {
+        assert_eq!(params(&rep(&[("m1", "SKU", "ALU-063"), ("m1", "vout", "3.3 V")]), SCRIPT), None);
+        assert_eq!(params(&[], SCRIPT), None);
+        assert_eq!(unread("params_match"), "the tasks it needs reported no number to compare");
+    }
+    #[test] fn two_measurers_that_disagree_are_a_finding() {
+        assert_eq!(params(&rep(&[("m1", "WIDTH", "80"), ("m2", "WIDTH", "80.0 mm")]), SCRIPT), Some(vec![]), "agreeing measurers pass");
+        assert_eq!(params(&rep(&[("m1", "WIDTH", "80"), ("m2", "WIDTH", "81")]), SCRIPT), Some(vec!["WIDTH: m1 reported 80 and m2 reported 81".to_string()]));
+    }
+    #[test] fn script_and_parity_arguments_are_checked() {
+        assert_eq!(script_arg("mech/case.py"), Ok(())); assert_eq!(script_arg("case.PY"), Ok(()));
+        assert_eq!(script_arg("").unwrap_err(), "params_match needs the script's path from the project's folder, e.g. params_match:mech/case.py");
+        assert_eq!(script_arg(&format!("{}.py", "a".repeat(200))).unwrap_err(), format!("params_match: {}.py is not a path Backplane can read", "a".repeat(200)));
+        for bad in ["mech\\case.py", "C:case.py", "/etc/case.py", "~/case.py", "../case.py", "./case.py", "a//b.py"] {
+            assert_eq!(script_arg(bad).unwrap_err(), format!("params_match: {bad} must be a path inside the project's folder (forward slashes, no drive, no ..)"), "{bad}");
+        }
+        assert_eq!(script_arg("mech/case.scad").unwrap_err(), "params_match reads a Python script (.py), not mech/case.scad");
+        assert_eq!(parity_arg(""), Ok(()));
+        assert_eq!(parity_arg("board.kicad_pcb").unwrap_err(), "parity_zero takes no argument: it compares the project's board with the schematic of the same name beside it");
+    }
+
+    #[test] fn every_parity_finding_counts_whatever_its_severity() {
+        let r = json!({"violations":[],"ignored_checks":[{"description":"Footprint doesn't match symbol's footprint filters","key":"footprint_filters_mismatch"},{"description":"Footprint component type doesn't match footprint pads","key":"footprint_type_mismatch"}],
+            "schematic_parity":[
+                {"type":"missing_footprint","severity":"warning","description":"Missing footprint R1 (1.5K)","items":[]},
+                {"type":"net_conflict","severity":"warning","description":"Pad net differs","items":[{"description":"PTH pad 1 of R4"}]},
+                {"type":"extra_footprint","severity":"warning","description":"Extra","items":[],"excluded":true}]});
+        assert_eq!(parity_zero(&r), Some(vec!["Missing footprint R1 (1.5K) [missing_footprint]".to_string(), "Pad net differs [net_conflict]: PTH pad 1 of R4".to_string()]));
+        assert!(failures("drc_zero", &r).is_empty(), "drc_zero only reads errors, while parity_zero catches warnings");
+    }
+    #[test] fn a_board_that_matches_its_schematic_has_no_parity_finding() {
+        let r = json!({"violations":[],"ignored_checks":[{"description":"Footprint doesn't match symbol's footprint filters","key":"footprint_filters_mismatch"}],"schematic_parity":[]});
+        assert_eq!(parity_zero(&r), Some(vec![]));
+        assert_eq!(read("parity_zero", "", &r), Some(vec![]));
+        assert_eq!(reads("parity_zero"), Some("drc"));
+    }
+    #[test] fn a_parity_check_the_project_turned_off_is_a_finding() {
+        let r = json!({"violations":[],"ignored_checks":[{"description":"Missing footprint","key":"missing_footprint"},{"description":"Footprint doesn't match symbol's footprint filters","key":"footprint_filters_mismatch"}],"schematic_parity":[]});
+        assert_eq!(parity_zero(&r), Some(vec!["Missing footprint [missing_footprint] is turned off in the board's setup: KiCad did not compare it".to_string()]));
+    }
+    #[test] fn parity_findings_the_project_made_errors_fail_both_checks() {
+        let r = json!({"violations":[],"ignored_checks":[],"schematic_parity":[{"type":"missing_footprint","severity":"error","description":"Missing footprint R1 (1.5K)","items":[]}]});
+        assert_eq!(parity_zero(&r), Some(vec!["Missing footprint R1 (1.5K) [missing_footprint]".to_string()]));
+        assert_eq!(failures("drc_zero", &r), vec!["Missing footprint R1 (1.5K) [missing_footprint]".to_string()]);
+    }
+    #[test] fn a_report_without_a_parity_list_passes_nothing() {
+        for v in [Value::Null, json!({"violations":[]}), json!({"schematic_parity":[]}), json!({"violations":[],"schematic_parity":"no"})] {
+            assert_eq!(parity_zero(&v), None, "{v}");
+        }
+        assert_eq!(unread("parity_zero"), "kicad-cli's report of the board has no schematic parity list");
     }
 }

@@ -187,9 +187,9 @@ pub fn act<F: Facts>(f: &F, hub: &str, session: &Value, sel: &str, action: &str,
             if sel.is_empty() || value.is_empty() { return None }
             match action { "lock-release" => b.rpc("lock.release", json!({"thread": sel, "name": value})), "lock-cancel" => b.rpc("lock.cancel", json!({"thread": sel, "name": value})), "task-stop" => b.rpc("task.stop", json!({"thread": sel, "id": value})), _ => b.rpc("work.cancel", json!({"thread": sel, "id": value})) };
         }
-        // the thread's panel, on a mission its thread leads: the person's Pause, Resume and Stop (`value`: the mission the row was drawn
+        // the thread's panel, on a mission its thread leads: the person's Pause, Resume, Stop and Abandon (`value`: the mission the row was drawn
         // for), Retry (the task) and Raise budget (the new budget, dollars). The hub decides what each may do (agents `mission.control`)
-        "mission-pause" | "mission-resume" | "mission-retry" | "mission-budget" | "mission-stop" => {
+        "mission-pause" | "mission-resume" | "mission-retry" | "mission-budget" | "mission-stop" | "mission-abandon" => {
             if sel.is_empty() { return None }
             b.rpc("mission.control", json!({"thread": sel, "action": action.trim_start_matches("mission-"), "value": value}));
         }
@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(run("dismiss", "", sess()).unwrap().session_patch["error"], json!(""));
     }
     #[test] fn a_missions_row_buttons_are_one_request_each_with_the_thread_the_action_and_the_value() {
-        for (act, word, value) in [("mission-pause", "pause", "mi1700000009-1"), ("mission-resume", "resume", "mi1700000009-1"), ("mission-retry", "retry", "w1"), ("mission-budget", "budget", "75"), ("mission-stop", "stop", "mi1700000009-1")] {
+        for (act, word, value) in [("mission-pause", "pause", "mi1700000009-1"), ("mission-resume", "resume", "mi1700000009-1"), ("mission-retry", "retry", "w1"), ("mission-budget", "budget", "75"), ("mission-stop", "stop", "mi1700000009-1"), ("mission-abandon", "abandon", "mi1700000009-1")] {
             let o = run(act, value, sess()).unwrap();
             assert_eq!(text(&o, 0), format!("{{\"id\":5,\"m\":\"mission.control\",\"p\":{{\"thread\":\"t1700000002-3\",\"action\":\"{word}\",\"value\":\"{value}\"}}}}"), "{act}");
             assert_eq!((o.cmds.len(), &o.session_patch["rid"]), (1, &json!(6)), "{act}: one request, and nothing else");

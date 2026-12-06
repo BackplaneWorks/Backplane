@@ -119,6 +119,24 @@ pub(super) fn outline_of(root: &str) -> Result<Value, String> {
     let v = crate::files::kicad::outline_report::analyze(&bytes, crate::files::kicad::outline_report::SNAP_UM).map_err(|e| format!("the saved board could not be read: {e}"))?;
     if gates::is_report("outline", &v) { Ok(v) } else { Err("the board's outline could not be read".into()) }
 }
+/// Precondition for `parity_zero`: KiCad's `--schematic-parity` silently writes an empty parity list when the board has no schematic of
+/// its own name beside it, so this proves that exact sibling schematic exists and is the project's own schematic before any parity list
+/// is believed. A plain function over a folder: two path checks, no process and no lock.
+pub(super) fn parity_ground(root: &str) -> Result<Value, String> {
+    let f = crate::files::kicad::project::read(root);
+    if f.pcb.is_empty() || !std::path::Path::new(&f.pcb).is_file() { return Err("the project has no saved board".into()) }
+    if !f.pcb.ends_with(".kicad_pcb") { return Err("the project's board is not a KiCad board".into()) }
+    let pcb = crate::files::kicad::canonical::route(&f.pcb);
+    let beside = format!("{}.kicad_sch", pcb.trim_end_matches(".kicad_pcb"));
+    let name = std::path::Path::new(&beside).file_name().and_then(|n| n.to_str()).unwrap_or(&beside).to_string();
+    if !std::path::Path::new(&beside).is_file() { return Err(format!("the board has no schematic of its own name beside it ({name}): KiCad compares a board only with that one")) }
+    let sch = if f.sch.is_empty() { String::new() } else { crate::files::kicad::canonical::route(&f.sch) };
+    if sch.is_empty() || crate::files::kicad::canonical::same_file(&sch) != crate::files::kicad::canonical::same_file(&beside) {
+        let sch_name = if sch.is_empty() { "none" } else { std::path::Path::new(&sch).file_name().and_then(|n| n.to_str()).unwrap_or(&sch) };
+        return Err(format!("the project's schematic ({sch_name}) is not the one beside the board ({name}): KiCad would compare the board with another schematic"))
+    }
+    Ok(json!({"schematic": name}))
+}
 /// What Backplane's own checks found: the gates and tasks' checks that pass, those that fail (with their findings), and those it could
 /// not check (with why). A task's check goes by `check_name`.
 #[derive(Default, Debug)]
@@ -610,8 +628,27 @@ impl Agents {
                 if gates::is_report(kind, &v) { Ok(v) } else { Err(format!("kicad-cli's report of the {what} could not be read")) }
             }
             "outline" => tokio::task::spawn_blocking(move || outline_of(&root)).await.map_err(|_| "the project could not be read".to_string())?,
+            "parity" => tokio::task::spawn_blocking(move || parity_ground(&root)).await.map_err(|_| "the project could not be read".to_string())?,
             _ => Err(format!("Backplane has nothing that reads {kind}")),
         }
+    }
+    /// `params_match`: read what every needed task reported (`mission_said`) and the saved Python script (`canonical::direct` +
+    /// `files::ops::read`, bounded to 256 KiB), then compare them through `gates::params`. Never called under GATE.
+    async fn mission_params(&self, m: &Mission, t: &Task, file: &str) -> Result<Option<Vec<String>>, String> {
+        let said = self.mission_said(m, &t.needs).await;
+        let mut reported: Vec<(String, String, String)> = vec![];
+        for n in &t.needs {
+            let Some((_, Some(rep), _)) = said.iter().find(|(id, _, _)| id == n) else { return Err(format!("task {n} sent no report")) };
+            for (k, v) in &rep.values { reported.push((n.clone(), k.clone(), v.clone())) }
+        }
+        let root = self.world().await.cwd(&m.thread);
+        if root.is_empty() { return Err("the mission's thread has no project folder".into()) }
+        let (dir, rel) = crate::files::kicad::canonical::direct(&root, file);
+        let f2 = file.to_string();
+        let bytes = tokio::task::spawn_blocking(move || crate::files::ops::read(std::path::Path::new(&dir), &rel).map_err(|e| format!("{f2}: {e}"))).await.map_err(|_| "the script could not be read".to_string())??;
+        if bytes.len() > 262_144 { return Err(format!("{file} is too large to compare (over 256 KiB)")) }
+        let text = String::from_utf8(bytes).map_err(|_| format!("{file} is not text"))?;
+        Ok(gates::params(&reported, &text))
     }
     /// Backplane's own checks, read from the files as they are saved now: each of a milestone's gates that is its own (`own`: the gates'
     /// names; one ERC, one DRC at most) and every check of each of `tasks` (task ids), each under the name a milestone fails on it
@@ -634,6 +671,25 @@ impl Agents {
                 let label = check_name(c, &t.id);
                 // a check the plan's rules would refuse cannot be in a plan; one that is here all the same is not read, and says why
                 let (name, arg) = match check_of(c) { Ok(x) => x, Err(e) => { out.unknown.push((label, e)); continue } };
+                if name == "params_match" {
+                    match self.mission_params(m, t, &arg).await {
+                        Err(e) => out.unknown.push((label, e)),
+                        Ok(None) => out.unknown.push((label, gates::unread("params_match").to_string())),
+                        Ok(Some(found)) if found.is_empty() => out.passed.push(label),
+                        Ok(Some(found)) => out.failed.push((label, found)),
+                    }
+                    continue
+                }
+                if name == "parity_zero" {
+                    if !reports.contains_key("parity") { let r = self.mission_report(m, "parity").await; reports.insert("parity", r); }
+                    if let Err(e) = &reports["parity"] { out.unknown.push((label, e.clone())); continue }
+                    if !reports.contains_key("erc") { let r = self.mission_report(m, "erc").await; reports.insert("erc", r); }
+                    match &reports["erc"] {
+                        Err(e) => { out.unknown.push((label, format!("the schematic could not be read, so nothing compared the board with it: {e}"))); continue }
+                        Ok(v) if !gates::is_report("erc", v) => { out.unknown.push((label, format!("the schematic could not be read, so nothing compared the board with it: {}", gates::unread("erc_sheet")))); continue }
+                        Ok(_) => {}
+                    }
+                }
                 let Some(kind) = gates::reads(&name) else { out.unknown.push((label, gates::unread(&name).to_string())); continue };
                 if !reports.contains_key(kind) { let r = self.mission_report(m, kind).await; reports.insert(kind, r); }
                 match &reports[kind] {
@@ -720,9 +776,13 @@ impl Agents {
                 ev.push(set(spend_key(&m.id), serde_json::to_string(&t).unwrap_or_default(), now)); ev.push(set(format!("mission.done.{}", m.id), "1".into(), now));
                 // and its orchestrator's thread, pinned for a role `orchestrator`, is a plain thread again from this same commit
                 if m.roles.contains_key(ORCHESTRATOR) { ev.push(set(crate::missions::pin_key(&m.thread), String::new(), now)) }
+                if action == "abandon" {
+                    let open: Vec<String> = { let w = self.world().await; w.asks.iter().filter(|(_, k)| k.thread == thread && k.tool == APPROVE_TOOL).map(|(i, _)| i.clone()).collect() };
+                    for aid in &open { let pend = self.pending_ev(thread, 0, aid, now).await; ev.push(json!({"$":"AskClosed","id":aid,"answer":"abandoned by you","at":now})); ev.push(pend); }
+                }
             }
             self.commit_events(ev).await;
-            self.mission_say(&m.thread, if matches!(action, "pause" | "stop") { "warn" } else { "info" }, brief::person_note(&m, action, value, gone.len())).await;
+            self.mission_say(&m.thread, if matches!(action, "pause" | "stop" | "abandon") { "warn" } else { "info" }, brief::person_note(&m, action, value, gone.len())).await;
             (m, gone)
         };
         let cut: Vec<String> = if m.state == State::Stopped { m.threads().into_iter().map(|(_, th)| th).collect() } else { gone };
@@ -1129,6 +1189,18 @@ mod tests {
         // a board that is not KiCad's is not read at all
         std::fs::write(d.join("b.PcbDoc"), "x").unwrap(); std::fs::write(d.join(".backplane.json"), r#"{"pcb":"b.PcbDoc"}"#).unwrap();
         assert_eq!(read(), Err("the project's board is not a KiCad board".to_string()));
+    }
+    #[test] fn a_board_is_compared_only_with_the_schematic_of_its_own_name() {
+        let d = crate::plat::tmp::dir("mission-parity"); let root = d.to_str().unwrap().to_string();
+        assert_eq!(parity_ground(&root), Err("the project has no saved board".to_string()));
+        std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb)").unwrap();
+        assert_eq!(parity_ground(&root), Err("the board has no schematic of its own name beside it (board.kicad_sch): KiCad compares a board only with that one".to_string()));
+        std::fs::write(d.join("other.kicad_sch"), "(kicad_sch)").unwrap();
+        assert_eq!(parity_ground(&root), Err("the board has no schematic of its own name beside it (board.kicad_sch): KiCad compares a board only with that one".to_string()));
+        std::fs::write(d.join("board.kicad_sch"), "(kicad_sch)").unwrap();
+        assert_eq!(parity_ground(&root), Ok(json!({"schematic": "board.kicad_sch"})));
+        std::fs::write(d.join(".backplane.json"), r#"{"pcb":"board.kicad_pcb","schematic":"other.kicad_sch"}"#).unwrap();
+        assert_eq!(parity_ground(&root), Err("the project's schematic (other.kicad_sch) is not the one beside the board (board.kicad_sch): KiCad would compare the board with another schematic".to_string()));
     }
     #[test] fn every_milestone_is_judged_by_the_validator_or_by_backplanes_own_checks() {
         let ms = |id: &str, g: &[&str]| Milestone { id: id.into(), gates: g.iter().map(|x| x.to_string()).collect(), ..Default::default() };
