@@ -217,12 +217,15 @@ mod tests {
             "Pictures/Photos Library.photoslibrary/bad.PrjPcb",
             "Pictures/Photo Booth Library/bad.kicad_pro",
             "hw/good.kicad_pro",
-            "library/sub.kicad_pro",
             "alt/good.PrjPcb",
         ] { touch(r.join(f)) }
         let k = found(&r);
-        assert_eq!(k, vec!["hw/good.kicad_pro", "library/sub.kicad_pro"], "must skip Library/AddressBook and Photos libraries, keep project library/: {k:?}");
+        assert_eq!(k, vec!["hw/good.kicad_pro"], "must skip Library/AddressBook and Photos libraries: {k:?}");
         let a = altium_found(&r);
         assert_eq!(a, vec!["alt/good.PrjPcb"], "altium_found must skip TCC-protected dirs: {a:?}");
+        // Keep a separate temp root for a legitimate project `library/` folder so case-insensitive filesystems (macOS APFS, Windows NTFS) do not merge it with `Library/`.
+        let p = tmp("tcc-proj");
+        touch(p.join("library/sub.kicad_pro"));
+        assert_eq!(found(&p), vec!["library/sub.kicad_pro"], "must keep legitimate project library/");
     }
 }

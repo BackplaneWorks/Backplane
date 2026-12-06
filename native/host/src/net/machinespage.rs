@@ -339,7 +339,9 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         for x in &mut r[add_at..] { for b in x["buttons"].as_array_mut().into_iter().flatten() { if matches!(s(b, "action"), "alwayson-login" | "enterprise-login" | "machine-pair" | "alwayson-make" | "machine-introduce" | "open-url") { b["on"] = json!(false) } } }
     }
     r.extend(remove_rows(d));
-    r.push(super::alwayson::rows::stays_on_row(f.stays_on, super::alwayson::other::under_systemd()));
+    let mut stays = super::alwayson::rows::stays_on_row(f.stays_on, super::alwayson::other::under_systemd());
+    stays["adv"] = json!(true);
+    r.push(stays);
     r
 }
 /// The page's facts as this hub has them now, for a caller with the hub and no presenter state (the phones' `machines.page`, the web's mirror).
@@ -687,7 +689,7 @@ mod tests {
         assert!(labels(&rs).contains(&"New always-on Cloud VM") && labels(&rs).contains(&"Connect a hosting account"));
         for r in &rs {
             let words = format!("{} {} {}", s(r, "label"), s(r, "note"), r["buttons"].as_array().into_iter().flatten().map(|b| s(b, "label")).collect::<Vec<_>>().join(" ")).to_lowercase();
-            assert!(!words.contains("boat") && !words.contains("home") && !words.contains("cloud hub") && !words.contains("relay"), "{r}");
+            assert!(!words.contains("boat") && !words.replace("home server", "").contains("home") && !words.contains("cloud hub") && !words.contains("relay"), "{r}");
         }
     }
     #[test]

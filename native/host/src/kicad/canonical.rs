@@ -121,15 +121,30 @@ pub fn design_root(root: &str) -> String {
 }
 
 /// One file, however it is named: the path with every symlink resolved (macOS's `/var` is `/private/var`; a symlinked home, a
-/// project folder linked elsewhere), or, for a file not there yet, its folder resolved and its name as given; else the path as given.
+/// project folder linked elsewhere), or, for a file not there yet, its deepest existing ancestor resolved and the remaining segments as given; else the path as given.
 /// Locks and "the same document" compare this, so two spellings of one board are never two documents.
 pub fn same_file(p: &str) -> String {
     let path = std::path::Path::new(p);
-    let real = if let Ok(c) = path.canonicalize() { c.to_string_lossy().into_owned() } else {
-        match (path.parent(), path.file_name()) {
-            (Some(d), Some(n)) if !d.as_os_str().is_empty() => d.canonicalize().map(|cd| cd.join(n).to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string()),
-            _ => p.to_string(),
+    let real = if let Ok(c) = path.canonicalize() {
+        c.to_string_lossy().into_owned()
+    } else {
+        let mut tail: Vec<std::ffi::OsString> = Vec::new();
+        let mut cur = path;
+        let mut resolved = None;
+        while let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) {
+            tail.push(name.to_os_string());
+            if !parent.as_os_str().is_empty() {
+                if let Ok(mut base) = parent.canonicalize() {
+                    for seg in tail.iter().rev() {
+                        base.push(seg);
+                    }
+                    resolved = Some(base.to_string_lossy().into_owned());
+                    break;
+                }
+            }
+            cur = parent;
         }
+        resolved.unwrap_or_else(|| p.to_string())
     };
     if cfg!(windows) { windows_key(&real) } else { real }
 }
@@ -834,5 +849,15 @@ mod tests {
         assert_eq!(std::fs::read_to_string(format!("{main}/firmware/src/main.c")).unwrap(), "int main(){}", "code is not moved");
         assert!(worktree_changes(&main, &wt).is_empty());
         assert_eq!(git(&main, &["status", "--porcelain"]), "M boards/main/main.kicad_pcb", "the backup sits under .backplane, out of git's sight");
+    }
+
+    #[test] fn doc_lock_is_stable_before_and_after_creating_nested_directories() {
+        let r = tmp("doc-lock-nested");
+        let sch = format!("{}/boards/demo/demo.kicad_sch", r.display());
+        let before = doc_lock(&sch);
+        std::fs::create_dir_all(std::path::Path::new(&sch).parent().unwrap()).unwrap();
+        std::fs::write(&sch, "(kicad_sch)").unwrap();
+        let after = doc_lock(&sch);
+        assert_eq!(before, after, "lock name must not change once missing parent folders and file are created");
     }
 }
