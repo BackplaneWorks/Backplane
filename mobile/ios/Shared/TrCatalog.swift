@@ -5917,6 +5917,10 @@ onboard.welcome.usage.off	Anonymous usage: Off	匿名利用データ: オフ	Uso
 onboard.welcome.usage.on	Anonymous usage: On	匿名利用データ: オン	Uso anónimo: Activado
 gpui.tray.show	Show tray icon	トレイアイコンを表示	Mostrar icono en la bandeja
 gpui.tray.show.note	Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.	ウィンドウを閉じている間も実行中の作業や確認が必要な項目がわかるよう、システムトレイまたはメニューバーに Backplane アイコンを表示します。	Mantén un icono de Backplane en la bandeja del sistema o en la barra de menús para ver qué se está ejecutando y qué te necesita mientras la ventana está cerrada.
+ios.handoff.movedfrom	‹ Moved from {machine} · {title}	‹ {machine}から移動 · {title}	‹ Movido desde {machine} · {title}
+ios.tabs	Tabs	タブ	Pestañas
+ios.tabs.movetop	Move to top	先頭に移動	Mover arriba
+ios.tabs.movebottom	Move to bottom	末尾に移動	Mover abajo
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9644,4 +9648,7 @@ gpui.tray.show.note	Keep a Backplane icon in the system tray or menu bar, so you
 
     /// mobile.onboard.step = Step {n} of {total}
     static func mobile_onboard_step(n: String, total: String) -> String { f("mobile.onboard.step", ["n": n, "total": total]) }
+
+    /// ios.handoff.movedfrom = ‹ Moved from {machine} · {title}
+    static func ios_handoff_movedfrom(machine: String, title: String) -> String { f("ios.handoff.movedfrom", ["machine": machine, "title": title]) }
 }

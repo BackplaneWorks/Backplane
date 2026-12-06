@@ -6092,3 +6092,7 @@ onboard.welcome.usage.off = 匿名利用データ: オフ
 onboard.welcome.usage.on = 匿名利用データ: オン
 gpui.tray.show = トレイアイコンを表示
 gpui.tray.show.note = ウィンドウを閉じている間も実行中の作業や確認が必要な項目がわかるよう、システムトレイまたはメニューバーに Backplane アイコンを表示します。
+ios.handoff.movedfrom = ‹ {machine}から移動 · {title}
+ios.tabs = タブ
+ios.tabs.movetop = 先頭に移動
+ios.tabs.movebottom = 末尾に移動
