@@ -440,6 +440,10 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
             }
             return json_reply(&json!({"t":"reply","ok":true}))
         }
+        // a paired machine's browser started/completed a download: rewrite bot & id under `<link>~...` and notify local clients
+        "browser.download" => return json_reply(&crate::term::driver::far_download_event(hub, &link, &p)),
+        // fetch a kept remote browser download's bytes from the owning hub
+        "browser.download.get" => return json_reply(&crate::term::driver::far_download_get(hub, p["id"].as_str().unwrap_or("")).await),
         _ => {}
     }
     if m == "bots.mesh_code" { return super::mesh::serve_code(sync, hub, &o.get("p").cloned().unwrap_or(Value::Null)).await }
