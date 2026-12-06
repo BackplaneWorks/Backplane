@@ -226,7 +226,7 @@ jobs:
       # restored here and saved at once after the mesher is built, not at the job's end: actions/cache saves only when the whole job passes, so a job failing
       # later (packaging) built OpenCascade again on every run (Windows: 61 minutes cold)
       - id: occt
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/backplane/occt-7.9.2-static-*
           key: occt-7.9.2-${{ hashFiles('scripts/build-occt.sh') }}-${{ matrix.target }}
