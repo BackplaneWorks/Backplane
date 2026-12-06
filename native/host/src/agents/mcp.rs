@@ -688,6 +688,14 @@ mod tests {
         assert_eq!(round["inputSchema"]["required"], json!(["milestone", "tasks"])); assert_eq!(round["inputSchema"]["properties"]["tasks"]["items"]["properties"]["answers"]["type"], "array");
         assert!(sv(&close, "description").starts_with("Close a milestone planned in rounds: it is checked and validated now."), "{close}");
         assert_eq!(close["inputSchema"]["required"], json!(["milestone"])); assert_eq!(close["inputSchema"]["properties"]["dismiss"]["items"]["required"], json!(["issue", "why"]));
+        // roles are rigid (the definition says so, and what a role `orchestrator` is), and a task of a plan or of a round may watch another:
+        // the definition says that it is held, how it is woken, and what a second run of the watched task means for it. The fix tool's definition does not offer it
+        assert!(sv(&create, "description").ends_with("Each role is checked now and runs exactly as resolved; a thread the mission starts never moves to another provider or model. A role named orchestrator, if given, must match this thread, and then this thread is held to it too, until the mission is over. The answer's roles are the roles as they will run."), "{create}");
+        assert!(sv(&create["inputSchema"]["properties"]["roles"], "description").contains("A role named orchestrator is this thread itself"), "{create}");
+        for w in [&plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]["tasks"]["items"]["properties"]["watches"], &round["inputSchema"]["properties"]["tasks"]["items"]["properties"]["watches"]] {
+            assert!(w["type"] == "string" && sv(w, "description").starts_with("A task of this milestone, planned in the same round, that this task watches. Its role must be read-only.") && sv(w, "description").contains("mission_report is refused") && sv(w, "description").ends_with("a watcher still at work watches the new run; one that has ended is not started again."), "{w}");
+        }
+        assert!(tool("mission_fix")["inputSchema"]["properties"]["tasks"]["items"]["properties"]["watches"].is_null() && sv(&plan, "description").contains("A read-only task may watch another task of its milestone (watches)"));
         let ke = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "kicad_edit").unwrap();
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");

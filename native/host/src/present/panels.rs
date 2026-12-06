@@ -109,7 +109,11 @@ fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
         for t in x.tasks.iter().filter(|t| !x.open || t.wave == x.wave) {
             let title = st.threads.get(&t.thread).map(|th| th.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{}: {}", t.id, if t.title.trim().is_empty() { t.role.as_str() } else { t.title.trim() }));
             let (state, (doing, ago)) = match t.state { Ts::Pending => ("waiting", (if t.needs.is_empty() { String::new() } else { format!("after {}", t.needs.join(", ")) }, String::new())),
-                Ts::Running => { live += 1; ("working", child_live(st, &t.thread, now)) } Ts::Done => ("done", Default::default()), Ts::Failed => ("failed", Default::default()) };
+                Ts::Running => { live += 1; let (doing, ago) = child_live(st, &t.thread, now);
+                    // a watcher that is held (`Mission::held`) and does nothing of its own says what it waits for: it is parked, not stuck
+                    let parked = m.held(&t.id) && (doing.is_empty() || !st.threads.get(&t.thread).is_some_and(|th| th.turn == crate::state::Turn::Running));
+                    ("working", (if parked { format!("watching {}", t.watches) } else { doing }, ago)) }
+                Ts::Done => ("done", Default::default()), Ts::Failed => ("failed", Default::default()) };
             // Retry: a failed task, and one whose thread stopped without ending when the mission paused over it (the person gives that run up)
             let (known, retry) = (st.threads.contains_key(&t.thread), t.state == Ts::Failed || (t.state == Ts::Running && m.state == Ms::Paused && m.why == missions::brief::idle_why(&t.id)));
             let mut r = if retry { acting(title, &t.role, state, doing, "mission-retry", &t.id, "Retry") } else if known { acting(title, &t.role, state, doing, "open-thread", &t.thread, "Open") } else { json!({"title": title, "kind": t.role, "state": state, "doing": doing}) };
@@ -615,6 +619,31 @@ mod tests {
         // the next milestone begins with nothing planned
         m.milestones[0].validator.clear(); m.milestones[0].passed = true; m.at = 1; put(&mut s, &m);
         assert_eq!(read(&s)[1..], ["M1 Layout | milestone | passed | ", "M2 | milestone | in progress | nothing planned yet: the orchestrator plans its first round"]);
+    }
+    // a watcher that is held says which task it watches; once it does something of its own, or has been woken, it reads as any task
+    #[test] fn a_held_watcher_says_what_it_watches() {
+        use crate::missions::{Milestone, Role, State as Ms, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"w1: Check the route","at":2}"#] { s.apply_line(l); }
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, parallel: 2, ..Default::default() };
+        m.roles.insert("analyst".into(), Role { provider: "codex".into(), read_only: true, ..Default::default() });
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![
+            Task { id: "r1".into(), role: "layout".into(), prompt: "p".into(), state: Ts::Running, thread: "t2".into(), ..Default::default() },
+            Task { id: "w1".into(), role: "analyst".into(), prompt: "p".into(), state: Ts::Running, thread: "t3".into(), watches: "r1".into(), ..Default::default() }], ..Default::default() }];
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(s: &State) -> Vec<String> { subs_at(s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); put(&mut s, &m);
+        assert_eq!(read(&s)[2..], ["r1: layout | layout | working | ", "w1: Check the route | analyst | working | watching r1"]);
+        // its first turn looks on: what it does is said while that turn is at work, and what the turn left behind is not said after it
+        s.settings.insert("liveness.t3".into(), r#"{"last":1000,"reason":"mcp__backplane__thread_wait: t2"}"#.into());
+        s.threads.get_mut("t3").unwrap().turn = crate::state::Turn::Running; assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | mcp__backplane__thread_wait: t2");
+        s.threads.get_mut("t3").unwrap().turn = crate::state::Turn::Completed; assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | watching r1");
+        // the task it watches has ended: it is held until its wake has reached it, and then it is a task at its check
+        m.milestones[0].tasks[0].state = Ts::Done; put(&mut s, &m); assert_eq!(read(&s)[2..], ["r1: layout | layout | done | ", "w1: Check the route | analyst | working | watching r1"]);
+        m.told.push("wake-w1".into()); put(&mut s, &m); assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | mcp__backplane__thread_wait: t2");
+        // a task that watches nothing never says so
+        m.told.clear(); m.milestones[0].tasks[1].watches.clear(); put(&mut s, &m); assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | mcp__backplane__thread_wait: t2");
     }
     // 11-16: a delegated task is listed under its parent while it works, with what it does, how recently, and Open (its own thread)
     #[test] fn a_delegated_task_is_listed_with_what_it_does_and_opens_its_thread() {

@@ -44,8 +44,17 @@
 //!   started, planned or sent again, its threads at work are stopped and every thread it ran is settled with what it still owns
 //!   (`mission_cut`: nothing of it starts a turn afterwards), every tool that would change it answers that the person stopped it,
 //!   its spend stands as it was, and its thread may start a new mission.
+//! - Roles are rigid. `mission_create` reads each role's model and effort as a thread's start reads them and keeps the exact values
+//!   (`role_check`), refusing by its name a role that cannot run. Every thread the mission starts is pinned to what its role names in
+//!   the commit that creates it (`mission.pin.<thread>`), and so is the orchestrator's own thread when a role `orchestrator` names
+//!   it, until the mission is over: the limit driver (settings/driver.rs) never moves a pinned thread to another provider or model.
+//!   It waits for the reset (the tick says so once), or its task fails and the person is told which role could not run.
+//! - A task may watch another task of its round (`watches`; its role is read-only). It is started beside it and held: while the
+//!   task it watches is at work the end of the watcher's turn is not taken as its task's end (`mission_task_end`), and it may not
+//!   report. When that task ends the watcher is owed one note with what it said (the outbox again, to the watcher's own thread),
+//!   which starts the turn it checks in; the end of that turn is its task's end.
 use super::{hub_id, lines::s, now_s, Agents};
-use crate::missions::{brief, gates, issue_id, Dismissal, Milestone, Mission, Next, Report, Role, Row, Said, State, Tally, Task, TaskState, Usage, BUDGET_ASK, IDLE_TICKS, NOTE_TRIES, STOPPED, TICK_S, VALIDATOR};
+use crate::missions::{brief, gates, issue_id, Dismissal, Milestone, Mission, Next, Report, Role, Row, Said, State, Tally, Task, TaskState, Usage, BUDGET_ASK, IDLE_TICKS, NOTE_TRIES, ORCHESTRATOR, STOPPED, TICK_S, VALIDATOR};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 
@@ -77,11 +86,12 @@ static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A plan as an agent gives it, made a plan that has not started: no task is running, done or spent, and no milestone has had a round, is
 /// closed or has dismissed anything, whatever the JSON said; nor has any thread run for it (a thread an agent names would be counted
-/// in the mission's spend). What the agent plans is kept: `rounds`, `covers`, a task's `answers`.
+/// in the mission's spend). What the agent plans is kept: `rounds`, `covers`, a task's `answers`, and the task it `watches` (the name
+/// as a task's id is written, without the spaces around it).
 pub fn fresh_plan(mut milestones: Vec<Milestone>) -> Vec<Milestone> {
     for m in milestones.iter_mut() {
         m.round = 0; m.failed.clear(); m.fixing = false; m.passed = false; m.validator.clear(); m.validators.clear(); m.wave = 0; m.closing = false; m.dismissed.clear();
-        for t in m.tasks.iter_mut() { t.state = TaskState::Pending; t.thread.clear(); t.past.clear(); t.round = 0; t.spent_nano = 0; t.reported = false; t.issues.clear(); t.wave = 0; }
+        for t in m.tasks.iter_mut() { t.state = TaskState::Pending; t.thread.clear(); t.past.clear(); t.runs = 0; t.round = 0; t.spent_nano = 0; t.reported = false; t.issues.clear(); t.wave = 0; t.watches = t.watches.trim().to_string(); }
     }
     milestones
 }
@@ -105,6 +115,24 @@ pub struct Checked { pub passed: Vec<String>, pub failed: Vec<(String, Vec<Strin
 pub fn budget_arg(a: &Value) -> Result<u64, String> {
     let raw = match a.get("budget_usd") { None | Some(Value::Null) => String::new(), Some(Value::String(t)) => t.clone(), Some(v) => v.to_string() };
     super::budget::parse_usd(&raw).map(|n| n.unwrap_or(0)).map_err(str::to_string)
+}
+/// One role of a new mission (`name`, as the agent gave it in `r`), checked now and made exact (`Mission`'s `exact_role`), or why it
+/// cannot run, said by the role's name: its provider is one this hub runs, its speed is one, and its model and effort are read against
+/// the models this hub knows (`info`) exactly as the start of a delegated thread reads them (tasks.rs `delegate_bound`:
+/// settings/model_find.rs `resolve`, then the model as the provider takes it), so a role accepted here is not refused at a task's
+/// start. `on`: what the thread that creates the mission runs (provider, model, effort).
+pub fn role_check(info: &Value, name: &str, r: &Role, on: &Role) -> Result<Role, String> {
+    if r.provider != "claude" && super::providers::driver(&r.provider).is_none() { return Err(format!("role {name}: {:?} is not an agent this hub runs (model_list names them)", r.provider)) }
+    let speed = super::speed::parse(&r.speed).map_err(|e| format!("role {name}: {e}"))?;
+    let resolve = |p: &str, m: &str, e: &str| -> Result<(String, String), String> {
+        let f = crate::settings::model_find::resolve(info, p, m, e)?;
+        // a thread is started on the model as its provider takes it: one it would be started without is not what the role names
+        if !f.model.is_empty() && crate::settings::models::sanitize_model(p, &f.model, Some(info)).is_empty() { return Err(format!("model \"{}\" is not one {p} runs. Call model_list for the exact ids.", f.model)) }
+        Ok((f.model, f.effort))
+    };
+    let mut x = crate::missions::exact_role(name, r, on, &resolve)?;
+    x.speed = speed.to_string();
+    Ok(x)
 }
 /// The mission and what happens next, as its tools answer it. `spentNano`: what the mission knows it has spent (`Mission::spent_all`).
 /// `mission_status` adds the reading of its threads to this (`status_spend`).
@@ -252,6 +280,21 @@ impl Agents {
         let spend = brief::spend_line(m, &self.mission_tally(m, None).await, &self.mission_left(m).await);
         m.note_plan(&said, &spend)
     }
+    /// The watchers whose task has ended (`Mission::wakes`) are each owed their wake: one note, to the watcher's own thread, with what
+    /// that task said, put in the outbox once (`Mission::note_wake`). Called with the lock held; the caller saves the mission, and
+    /// `mission_notes` sends the note, which starts the watcher's next turn. `last`: a task whose end is being recorded by the
+    /// caller's own commit, and its last words (the log does not have them yet). Whatever the mission's state but stopped: a mission
+    /// that pauses over a failed task still wakes that task's watcher. False: no wake was owed, and nothing changed.
+    async fn mission_wake(self: &Arc<Self>, m: &mut Mission, last: Option<(&str, &str)>) -> bool {
+        let owed = m.wakes();
+        if owed.is_empty() { return false }
+        let ids: Vec<String> = owed.iter().map(|(_, x, _)| x.clone()).collect();
+        let mut said = self.mission_said(m, &ids).await;
+        if let Some((id, words)) = last { if let Some(x) = said.iter_mut().find(|x| x.0 == id) { x.2 = words.to_string() } }
+        let mut any = false;
+        for (w, ..) in &owed { if m.note_wake(w, &said) { any = true } }
+        any
+    }
     /// What the mission's threads have used, as the log has it now (`Mission::tally`): each thread's own running totals and the provider
     /// it runs on, read in one look at the world. A turn at work is not in it until it ends (`Usage::busy` says that one is). `led`: what
     /// the orchestrator's thread had used for the mission when it ended (`mission_led`); given, that thread counts as it stood then,
@@ -321,10 +364,13 @@ impl Agents {
         if brief.is_empty() { return fail("brief is required: what is to be built, for whom, and its limits") }
         let roles: BTreeMap<String, Role> = match serde_json::from_value(a.get("roles").cloned().unwrap_or(Value::Null)) { Ok(r) => r, Err(e) => return fail(&format!("roles must be an object of name -> {{provider, model?, effort?, speed?, account?, read_only?}}: {e}")) };
         if roles.is_empty() { return fail("roles is required: at least one working role and a read-only role named validator") }
-        for (name, r) in &roles {
-            if r.provider != "claude" && super::providers::driver(&r.provider).is_none() { return fail(&format!("role {name}: {:?} is not an agent this hub runs (model_list names them)", r.provider)) }
-            if let Err(e) = super::speed::parse(&r.speed) { return fail(&format!("role {name}: {e}")) }
-        }
+        // what this thread runs now: a role that names no model on its provider takes its model, and a role `orchestrator` must be it
+        let on = { let w = self.world().await; match w.threads.get(thread) { Some(t) => Role { provider: t.provider.clone(), model: t.model.clone(), effort: w.setting(&format!("effort.{thread}")).to_string(), ..Default::default() }, None => return fail("unknown thread") } };
+        // each role is checked now and kept exactly as its threads will be started: one that cannot run is refused here, by its name
+        let info = crate::settings::models::info_value();
+        let mut exact = BTreeMap::new();
+        for (name, r) in &roles { match role_check(&info, name, r, &on) { Ok(x) => { exact.insert(name.clone(), x); } Err(e) => return fail(&e) } }
+        let roles: BTreeMap<String, Role> = exact;
         if !roles.get(VALIDATOR).is_some_and(|r| r.read_only) { return fail("give a role named validator with read_only: true: it judges each milestone and must not be able to change the design") }
         let budget_nano = match budget_arg(a) { Ok(n) => n, Err(e) => return fail(&format!("budget_usd: {e}")) };
         // where the orchestrator's thread stands now: only what it uses from here on is the mission's (`Mission::tally`)
@@ -332,8 +378,14 @@ impl Agents {
         let now = now_s(); let id = hub_id("mi", now, self.seq_n());
         let m = Mission { id: id.clone(), project, brief, thread: thread.to_string(), roles, budget_nano, based: true, base_nano, base_tokens, base_turns,
             max_rounds: a.get("max_rounds").and_then(Value::as_u64).unwrap_or(0).min(10) as u32, max_waves: a.get("rounds_per_milestone").and_then(Value::as_u64).unwrap_or(0).min(24) as u32, parallel: a.get("parallel").and_then(Value::as_u64).unwrap_or(1).clamp(1, 4) as usize, ..Default::default() };
-        self.commit_events(vec![save(&m, now), set(of_key(thread), id.clone(), now)]).await;
-        (true, json!({"missionId": id, "state": "scoping", "next": "Write the validation contract first, from the brief alone: numbered, testable assertions (VAL-<GROUP>-<N>), each with how it is checked. Lock it with mission_contract. Only then plan milestones and tasks with mission_plan."}))
+        let mut ev = vec![save(&m, now), set(of_key(thread), id.clone(), now)];
+        // a role `orchestrator` names this thread, and it is what the role says: from here to the mission's end the thread is pinned to it.
+        // Without one the thread is not pinned, whatever was left on it (it was a pinned task of an earlier mission, or that mission's end
+        // never reached the commit that takes its pin off)
+        let pin = crate::missions::pin_key(thread);
+        if m.roles.contains_key(ORCHESTRATOR) { ev.push(set(pin, "1".into(), now)) } else if !self.world().await.setting(&pin).is_empty() { ev.push(set(pin, String::new(), now)) }
+        self.commit_events(ev).await;
+        (true, json!({"missionId": id, "state": "scoping", "roles": m.roles, "next": "Write the validation contract first, from the brief alone: numbered, testable assertions (VAL-<GROUP>-<N>), each with how it is checked. Lock it with mission_contract. Only then plan milestones and tasks with mission_plan."}))
     }
     /// The tool mission_contract {markdown}: the contract is locked, before the plan and once.
     pub async fn tool_mission_contract(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -351,7 +403,7 @@ impl Agents {
         let mut m = match self.mission_mine(thread).await { Ok(m) => m, Err(e) => return fail(&e) };
         if m.state == State::Awaiting { let _ = m.revise(); }
         if m.state != State::Scoping { return fail("the plan is set while the mission is being scoped; a running mission takes the next round of a milestone planned in rounds (mission_round) and fix tasks (mission_fix)") }
-        let milestones: Vec<Milestone> = match serde_json::from_value(a.get("milestones").cloned().unwrap_or(Value::Null)) { Ok(v) => v, Err(e) => return fail(&format!("milestones must be a list of {{id, title?, gates, rounds?, covers?, tasks: [{{id, role, title?, prompt, files?, asserts?, needs?}}]}}: {e}")) };
+        let milestones: Vec<Milestone> = match serde_json::from_value(a.get("milestones").cloned().unwrap_or(Value::Null)) { Ok(v) => v, Err(e) => return fail(&format!("milestones must be a list of {{id, title?, gates, rounds?, covers?, tasks: [{{id, role, title?, prompt, files?, asserts?, needs?, watches?}}]}}: {e}")) };
         m.milestones = fresh_plan(milestones); m.at = 0;
         if let Err(e) = every_milestone_judged(&m) { return fail(&e) }
         if let Some(t) = m.milestones.iter().flat_map(|x| &x.tasks).find(|t| t.prompt.trim().is_empty()) { return fail(&format!("task {} has no prompt: a fresh thread knows only what its prompt says", t.id)) }
@@ -405,7 +457,7 @@ impl Agents {
         let (m, ms, round, ids) = {
             let _g = GATE.lock().await;
             let mut m = match self.mission_mine(thread).await { Ok(m) => m, Err(e) => return fail(&e) };
-            let tasks: Vec<Task> = match serde_json::from_value(a.get("tasks").cloned().unwrap_or(Value::Null)) { Ok(v) => v, Err(e) => return fail(&format!("tasks must be a list of {{id, role, title?, prompt, files?, asserts?, needs?, answers?}}: {e}")) };
+            let tasks: Vec<Task> = match serde_json::from_value(a.get("tasks").cloned().unwrap_or(Value::Null)) { Ok(v) => v, Err(e) => return fail(&format!("tasks must be a list of {{id, role, title?, prompt, files?, asserts?, needs?, answers?, watches?}}: {e}")) };
             if let Some(t) = tasks.iter().find(|t| t.prompt.trim().is_empty()) { return fail(&format!("task {} has no prompt: a fresh thread knows only what its prompt says", t.id)) }
             let (ms, ids) = (s(a, "milestone").trim().to_string(), tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>());
             if let Err(e) = m.add_round(&ms, tasks) { return fail(&e) }
@@ -485,6 +537,9 @@ impl Agents {
         if m.thread == thread { return fail(NOT_ONE) }
         if m.milestones.iter().any(|x| !x.validator.is_empty() && x.validator == thread) { return fail("a validator answers with mission_verdict, not mission_report") }
         let Some(t) = m.task_of(thread).cloned() else { return fail(NOT_ONE) };
+        // a watcher that is held has nothing to report yet: what it is to check is not there before the task it watches has ended, and
+        // it is told that end, in this thread, by Backplane's own note
+        if let Some(why) = m.held_why(&t.id) { return fail(&why) }
         let r = Report::from_args(a);
         // first whether the task can still report (`m` is this call's own copy: nothing is kept unless the report is taken below), so that a
         // task that has ended is told so at once and not asked to mend a report that cannot be taken
@@ -597,6 +652,8 @@ impl Agents {
             if m.state == State::Stopped {
                 let t = self.mission_tally(&m, None).await;
                 ev.push(set(spend_key(&m.id), serde_json::to_string(&t).unwrap_or_default(), now)); ev.push(set(format!("mission.done.{}", m.id), "1".into(), now));
+                // and its orchestrator's thread, pinned for a role `orchestrator`, is a plain thread again from this same commit
+                if m.roles.contains_key(ORCHESTRATOR) { ev.push(set(crate::missions::pin_key(&m.thread), String::new(), now)) }
             }
             self.commit_events(ev).await;
             self.mission_say(&m.thread, if matches!(action, "pause" | "stop") { "warn" } else { "info" }, brief::person_note(&m, action, value, gone.len())).await;
@@ -636,6 +693,9 @@ impl Agents {
         for round in 0..64 {
             let g = GATE.lock().await;
             let Some(mut m) = self.mission_get(id).await else { return };
+            // a watcher whose task has ended is owed its wake. A task's end queues it in its own commit (`mission_task_end`); one that
+            // ended any other way (it could not start) is caught here, before the outbox is sent
+            if self.mission_wake(&mut m, None).await { self.commit_events(vec![save(&m, now_s())]).await }
             self.mission_notes(&mut m, &mut tried).await;
             let spent = self.mission_spend(&mut m, round == 0).await;
             match m.next() {
@@ -658,7 +718,12 @@ impl Agents {
                 }
                 Next::Done => {
                     let told = !self.world().await.setting(&format!("mission.done.{id}")).is_empty();
-                    if !told { let now = now_s(); self.commit_events(vec![set(format!("mission.done.{id}"), "1".into(), now)]).await;
+                    if !told { let now = now_s();
+                        // the mission is over: its orchestrator's thread, pinned for a role `orchestrator`, is a plain thread again (the
+                        // threads the mission started keep their pin: they are done)
+                        let mut ev = vec![set(format!("mission.done.{id}"), "1".into(), now)];
+                        if m.roles.contains_key(ORCHESTRATOR) { ev.push(set(crate::missions::pin_key(&m.thread), String::new(), now)) }
+                        self.commit_events(ev).await;
                         // the verdict that ends a mission comes in the middle of its validator's turn, and a turn is counted when it ends: the
                         // figure is not said as the total while that turn, or the orchestrator's own, is still at work
                         let (led, judged) = { let w = self.world().await; (w.running(&m.thread), m.milestones.iter().rev().find_map(|x| x.validators.last()).is_some_and(|th| w.running(th))) };
@@ -680,14 +745,23 @@ impl Agents {
     /// Start one task in a fresh thread with its role's settings. One that cannot start is a failed task (the mission then asks).
     async fn mission_start(self: &Arc<Self>, m: &mut Mission, tid: &str) {
         let Some(t) = m.task(tid).cloned() else { return };
+        // a watcher whose task could not start, in this same pass, has nothing to watch: it stays as it is, and the mission asks the
+        // person about that task (`Mission::next`); it starts beside the run they have started again
+        let watched = if t.watches.is_empty() { None } else { m.task(&t.watches).map(|x| (x.id.clone(), x.state)) };
+        if matches!(watched, Some((_, TaskState::Failed))) { return }
         let role = m.roles.get(&t.role).cloned().unwrap_or_default();
         let contract = self.world().await.setting(&contract_key(&m.id)).to_string();
-        let handoffs = self.mission_handoffs(m, &t.needs).await;
+        // a watcher that starts after its task has ended (no room beside it, or one task at a time) is handed what that task said,
+        // as its wake would have said it
+        let mut from = t.needs.clone();
+        if let Some((x, TaskState::Done)) = watched { if !from.contains(&x) { from.push(x) } }
+        let handoffs = self.mission_handoffs(m, &from).await;
         let mut args = json!({"prompt": brief::task_prompt(m, &contract, &t, &handoffs), "title": format!("{}: {}", t.id, if t.title.trim().is_empty() { t.role.as_str() } else { t.title.trim() }),
             "provider": role.provider, "model": role.model, "effort": role.effort, "speed": role.speed, "read_only": role.read_only});
         if !role.account.is_empty() { args["account"] = json!(role.account) }
-        // the thread is the mission's from the commit that creates it: its end is the hub's to take even if it comes at once
-        let (ok, v) = self.delegate_bound(&m.thread, &args, Some((m.id.as_str(), false))).await;
+        // the thread is the mission's from the commit that creates it: its end is the hub's to take even if it comes at once. And it is
+        // pinned from that commit to what its role names (`pin_key`): no limit its first turn meets moves it to another provider or model
+        let (ok, v) = self.delegate_bound(&m.thread, &args, Some((m.id.as_str(), true))).await;
         let now = now_s();
         if ok {
             let child = s(&v, "childThreadId").to_string();
@@ -711,7 +785,7 @@ impl Agents {
         let mut args = json!({"prompt": brief::validator_prompt(m, &contract, &x, &handoffs, checked), "title": format!("Validate {}{}", x.id, if x.round > 0 { format!(" (round {})", x.round + 1) } else { String::new() }),
             "provider": role.provider, "model": role.model, "effort": role.effort, "speed": role.speed, "read_only": true});
         if !role.account.is_empty() { args["account"] = json!(role.account) }
-        let (ok, v) = self.delegate_bound(&m.thread, &args, Some((m.id.as_str(), false))).await;
+        let (ok, v) = self.delegate_bound(&m.thread, &args, Some((m.id.as_str(), true))).await;
         let now = now_s();
         if ok {
             let child = s(&v, "childThreadId").to_string();
@@ -726,7 +800,8 @@ impl Agents {
         }
     }
     /// A delegated task ended (tasks.rs `task_end`). True: its thread is a mission's task or validator, and the hub took the end: the task is
-    /// finished and marked delivered in the same commit as the mission's change, and nothing is sent to the orchestrator for it.
+    /// finished and marked delivered in the same commit as the mission's change, and nothing is sent to the orchestrator for it. True
+    /// too, with nothing written, for a watcher that is held: its turn ended, its task has not.
     pub async fn mission_task_end(self: &Arc<Self>, f: &super::tasks::Finish) -> bool {
         let id = self.world().await.setting(&of_key(&f.child)).to_string();
         if id.is_empty() { return false }
@@ -734,15 +809,33 @@ impl Agents {
             let _g = GATE.lock().await;
             let Some(mut m) = self.mission_get(&id).await else { return false };
             if m.thread == f.child { return false } // the orchestrator's own thread, when it is itself someone's task
+            // a watcher that is held (`Mission::held`): the turn it ended is not its task's end. Nothing is written, so its hub task stays
+            // at work and the end of its next turn, the one its wake starts, comes here again; so does this same end at the hub's next
+            // start (`mission_repair_end`), which finds it held or not as the mission then stands. Only a turn that ended well is so
+            // taken: a watcher that failed or was cancelled has ended
+            if f.want == "done" && m.task_of(&f.child).is_some_and(|t| m.held(&t.id)) { return true }
+            // and a watcher that is no longer held while a turn of its thread is at work: its wake has started the turn it checks in, and
+            // this end is of the turn before it, read before the wake went out (a turn that ended as the task it watches did, or an end
+            // the hub's start took from the log before it sent what it owed). The end of the turn at work is the one that counts
+            let watcher = m.task_of(&f.child).is_some_and(|t| !t.watches.is_empty());
+            if f.want == "done" && watcher && self.world().await.running(&f.child) { return true }
             let spent = self.world().await.usage_of(&f.child).2;
             let now = now_s();
             let mut ev = vec![json!({"$":"TaskStateSet","task":f.id,"state":f.want,"summary":f.summary,"at":now}), json!({"$":"TaskDelivered","task":f.id,"at":now})];
-            let mut say = None;
+            // `first`: a thread that stopped while it was held at its provider, said by its role's name before anything else of this end
+            let (mut first, mut say) = (None, None);
             if let Some(tid) = m.task_of(&f.child).map(|t| t.id.clone()) {
                 if m.ended(&tid, f.want == "done", spent).is_ok() {
                     // the end that completes a round of a milestone planned in rounds: the orchestrator's note is owed from this same commit
                     self.mission_note_plan(&mut m, Some((tid.as_str(), f.summary.as_str()))).await;
-                    ev.push(save(&m, now))
+                    // and so is the wake of a watcher of this task: with what it said, to the watcher's own thread
+                    self.mission_wake(&mut m, Some((tid.as_str(), f.summary.as_str()))).await;
+                    ev.push(save(&m, now));
+                    // it failed while its thread was held at its provider's limit, and the thread is pinned, so it was not moved: the person
+                    // is told which role could not run, before the line that pauses the mission over the failed task (the pump's)
+                    if f.want == "failed" && !m.over() {
+                        if let (Some((target, reason, signin)), Some(t)) = (self.mission_pinned_wait(&f.child).await, m.task(&tid)) { first = Some(brief::pinned_note(t, &target, &reason, signin)) }
+                    }
                 }
             } else if m.unjudged(&f.child) {
                 // the validator's thread ended and gave no verdict: nothing is assumed passed
@@ -750,12 +843,25 @@ impl Agents {
                 // said only when this end paused it: a mission that was paused already (by its orchestrator, or for another reason) keeps its own why
                 let paused = m.state == State::Running && m.pause(&why).is_ok();
                 ev.push(save(&m, now)); if paused { say = Some(brief::resume_note(&why, "starts a fresh validator")) }
+                // a validator's thread is pinned as a task's is: one that stopped at its provider's limit is named by its role too, so
+                // the person does not resume into the same limit unknowing
+                if f.want == "failed" && !m.over() {
+                    if let Some((target, reason, signin)) = self.mission_pinned_wait(&f.child).await { first = Some(brief::pinned_validator_note(m.milestones.get(m.at).map(|x| x.id.as_str()).unwrap_or(""), &target, &reason, signin)) }
+                }
             }
             self.commit_events(ev).await;
-            if let Some(t) = say { self.mission_say(&m.thread, "warn", t).await }
+            for t in [first, say].into_iter().flatten() { self.mission_say(&m.thread, "warn", t).await }
         }
         let me = self.clone(); tokio::spawn(async move { me.mission_pump(&id).await });
         true
+    }
+    /// The provider wait a pinned thread of a mission stopped in, as its record has it (`provider.resume.<thread>`): what the thread
+    /// was to go on with, the provider's reason, and whether it waited for the person to sign the account in again. None: the thread
+    /// is not pinned, or it waited for nothing. The record is not among the settings the agents' world keeps: it is read from the hub.
+    async fn mission_pinned_wait(&self, child: &str) -> Option<(String, String, bool)> {
+        if self.world().await.setting(&crate::missions::pin_key(child)).is_empty() { return None }
+        let rec: Value = serde_json::from_str(&self.hub.setting(&format!("provider.resume.{child}")).await.unwrap_or_default()).ok()?;
+        rec.is_object().then(|| (rec["target"].as_str().unwrap_or("").to_string(), rec["reason"].as_str().unwrap_or("").to_string(), rec["signin"].is_string()))
     }
     /// At start, an end the hub did not take before it stopped (tasks.rs `task_repair_run`): a mission's task or validator is taken now, as a live end
     /// is, and is not delivered to the orchestrator.
@@ -768,7 +874,9 @@ impl Agents {
         self.mission_task_end(&super::tasks::Finish { id: r.id.clone(), parent: r.parent.clone(), child: r.child.clone(), want, summary, deliver: None }).await
     }
     /// At start: every mission that is running, or that still owes a thread a note, is pumped once, so what a restart interrupted between two
-    /// steps goes on and a note that was not delivered is sent. One that waits for its gap goes now: the hub that made its last try is gone,
+    /// steps goes on and a note that was not delivered is sent. So is one that is done and was never said to be (`mission.done.<id>`): the
+    /// hub went down between the verdict that ended it and the pump's commit that marks it ended and takes the pin off its
+    /// orchestrator's thread, and that commit is made now. One that waits for its gap goes now: the hub that made its last try is gone,
     /// so that try is not still on its way. (While the hub stays up it is the tick, `mission_tick`, that sends a note once its gap has
     /// passed.) Before that, a mission the person stopped: its stop is one commit and its threads are stopped after it, so a hub that
     /// went down between the two left them as they were. They are stopped now (`mission_cut`, only a thread whose task has not
@@ -776,7 +884,8 @@ impl Agents {
     pub async fn mission_repair(self: &Arc<Self>) {
         let stopped: Vec<Mission> = { let w = self.world().await; w.st.entries_with_prefix("mission.").into_iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(&v).ok()).filter(|m| m.state == State::Stopped).collect() };
         for m in &stopped { let all: Vec<String> = m.threads().into_iter().map(|(_, th)| th).collect(); self.mission_cut(m, &all, true).await }
-        let ids: Vec<String> = { let w = self.world().await; w.st.entries_with_prefix("mission.").into_iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(&v).ok()).filter(|m| m.state == State::Running || !m.outbox.is_empty()).map(|m| m.id).collect() };
+        let ids: Vec<String> = { let w = self.world().await; w.st.entries_with_prefix("mission.").into_iter().filter(|(k, _)| is_mission_key(k)).filter_map(|(_, v)| serde_json::from_str::<Mission>(&v).ok())
+            .filter(|m| m.state == State::Running || !m.outbox.is_empty() || (m.state == State::Done && w.setting(&format!("mission.done.{}", m.id)).is_empty())).map(|m| m.id).collect() };
         for id in ids {
             {
                 let _g = GATE.lock().await;
@@ -901,6 +1010,9 @@ mod tests {
         assert_eq!((t.state, t.thread.as_str(), t.spent_nano, t.round), (TaskState::Pending, "", 0, 0)); assert!(!t.reported && t.issues.is_empty(), "and has reported nothing");
         // a milestone the agent plans in rounds (`rounds`) keeps that and what it answers for; it has had no round, is not closed and has dismissed nothing
         assert!(m.open && m.covers == ["VAL-A-001"] && m.wave == 0 && !m.closing && m.dismissed.is_empty() && t.wave == 0 && t.answers == ["a#1"]);
+        // and a task keeps the task it watches, by the name as an id is written
+        let ms: Vec<Milestone> = serde_json::from_value(json!([{"id":"M1","gates":["validator"],"tasks":[{"id":"r","role":"layout","prompt":"p"},{"id":"w","role":"analyst","prompt":"p","watches":" r "}]}])).unwrap();
+        let f = fresh_plan(ms); assert_eq!((f[0].tasks[0].watches.as_str(), f[0].tasks[1].watches.as_str()), ("", "r"));
     }
     #[test] fn every_milestone_is_judged_by_the_validator_or_by_backplanes_own_checks() {
         let ms = |id: &str, g: &[&str]| Milestone { id: id.into(), gates: g.iter().map(|x| x.to_string()).collect(), ..Default::default() };
@@ -970,5 +1082,46 @@ mod tests {
         m.budget_nano = 1_000; assert_eq!(status_spend(&m, &t, vec![])["budgetLeftNano"], 550); assert_eq!(status_spend(&m, &t, vec![])["left"], json!([]));
         m.seen_nano = 2_000; let v = status_spend(&m, &t, vec![]); assert_eq!((v["spentNano"].as_u64(), v["budgetLeftNano"].as_u64()), (Some(2_000), Some(0)));
         assert_eq!(status_json(&m)["spentNano"], 2_000);
+    }
+    /// what a hub knows of its providers' models, for a role's check: two Codex models and the efforts each takes, two of Claude's aliases,
+    /// and a provider whose models it does not know
+    fn models() -> Value {
+        json!({"claude": ["opus", "haiku"], "codex": ["gpt-6.2-sol", "gpt-6-luna"], "grok": [],
+            "about": {"claude": {"efforts": {"default": ["low", "medium", "high"], "haiku": []}}, "codex": {"efforts": {"gpt-6.2-sol": ["low", "medium", "high"], "gpt-6-luna": ["low", "medium"]}}}})
+    }
+    fn runs(provider: &str, model: &str, effort: &str) -> Role { Role { provider: provider.into(), model: model.into(), effort: effort.into(), ..Default::default() } }
+    #[test] fn a_role_is_resolved_and_stored() {
+        let (info, on) = (models(), runs("codex", "gpt-6-luna", "medium"));
+        // a loose name with its effort word is the one exact id and that effort; a speed is kept as the hub writes it, the rest as given
+        let r = role_check(&info, "layout", &Role { speed: "Fast".into(), read_only: true, account: "work".into(), ..runs("codex", "sol 6.2 high", "") }, &on);
+        assert_eq!(r, Ok(Role { provider: "codex".into(), model: "gpt-6.2-sol".into(), effort: "high".into(), speed: "fast".into(), account: "work".into(), read_only: true }));
+        // no model on the orchestrator's provider: its model, and the effort is read against that; on another provider: its default, by that word
+        assert_eq!(role_check(&info, "schematic", &runs("codex", "", "Low"), &on), Ok(runs("codex", "gpt-6-luna", "low")));
+        assert_eq!(role_check(&info, "review", &runs("claude", "", "high"), &on), Ok(runs("claude", "default", "high")));
+        assert_eq!(role_check(&info, "validator", &Role { read_only: true, ..runs("claude", "", "") }, &on), Ok(Role { read_only: true, ..runs("claude", "default", "") }));
+        // what was kept reads back as itself, whatever the orchestrator's thread runs by then: a thread's start reads the same values
+        for r in [runs("codex", "gpt-6.2-sol", "high"), runs("claude", "default", "high"), runs("codex", "gpt-6-luna", "low")] { assert_eq!(role_check(&info, "x", &r, &runs("claude", "opus", "")), Ok(r.clone())) }
+        // the orchestrator's own role: kept when it is what the thread runs, with the thread's effort
+        assert_eq!(role_check(&info, ORCHESTRATOR, &runs("codex", "luna 6", ""), &on), Ok(runs("codex", "gpt-6-luna", "medium")));
+        // a hub that knows no model of a provider keeps a name shaped as one of its ids, as a thread's start does
+        assert_eq!(role_check(&Value::Null, "layout", &runs("codex", "gpt-9-new", ""), &on), Ok(runs("codex", "gpt-9-new", "")));
+    }
+    #[test] fn a_bad_model_is_refused_by_role_name() {
+        let (info, on) = (models(), runs("codex", "gpt-6-luna", "medium"));
+        let bad = |name: &str, r: Role| role_check(&info, name, &r, &on).unwrap_err();
+        // no such model: the hub's own words, with the closest exact ids, under the role's name
+        let e = bad("layout", runs("codex", "sol 9", "")); assert!(e.starts_with("role layout: model \"sol 9\" is not one codex lists here") && e.contains("gpt-6.2-sol") && e.contains("model_list"), "{e}");
+        // an effort the model it will run does not take (the orchestrator's model, for a role that names none), and one no model takes
+        assert!(bad("schematic", runs("codex", "", "high")).starts_with("role schematic: gpt-6-luna takes the efforts low, medium"));
+        assert!(bad("review", runs("claude", "haiku", "high")).starts_with("role review: haiku takes no effort level"));
+        // a model of another provider, and one its provider would be started without
+        let e = bad("review", runs("claude", "luna 6", "")); assert!(e.starts_with("role review: model \"luna 6\" is not a claude model; gpt-6-luna is codex's"), "{e}");
+        assert_eq!(bad("scout", runs("grok", "gpt-6.2-sol", "")), "role scout: model \"gpt-6.2-sol\" is not one grok runs. Call model_list for the exact ids.");
+        // a provider and a speed nobody has
+        assert_eq!(bad("worker", runs("nope", "", "")), "role worker: \"nope\" is not an agent this hub runs (model_list names them)");
+        assert!(bad("worker", Role { speed: "warp".into(), ..runs("codex", "", "") }).starts_with("role worker: unknown speed \"warp\""));
+        // the orchestrator's own role, when this thread runs something else
+        assert_eq!(bad(ORCHESTRATOR, runs("codex", "sol 6.2", "")), "role orchestrator: this thread runs codex/gpt-6-luna; the mission wants codex/gpt-6.2-sol. Start the mission from a thread on that model or change the role.");
+        assert!(bad(ORCHESTRATOR, runs("claude", "opus", "")).contains("this thread runs codex/gpt-6-luna; the mission wants claude/opus."));
     }
 }

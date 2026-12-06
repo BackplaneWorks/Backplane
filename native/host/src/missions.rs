@@ -93,6 +93,12 @@ pub struct Task {
     #[serde(default)] pub answers: Vec<String>,
     /// the threads of its earlier runs, which failed and were run again (`retry`): what they spent is still the mission's
     #[serde(default)] pub past: Vec<String>,
+    /// the task of its milestone and round it watches ("": none). Such a task is a watcher: read-only, started beside that task, held
+    /// while it works (`Mission::held`) and woken with what it said when it ends (`Mission::wakes`)
+    #[serde(default)] pub watches: String,
+    /// how often it was run again (`retry`), counted whether or not the run that failed had a thread: a watcher's wake is of one run
+    /// of it and one of the task it watches (`Mission::wake_key`)
+    #[serde(default)] pub runs: u32,
 }
 
 /// One check a worker says it ran, in its report. Its own word: it passes and fails nothing (Backplane's checks and the validator do).
@@ -290,6 +296,55 @@ pub struct Mission {
 
 /// The name the orchestrator's own thread is counted under in a mission's spend.
 pub const ORCHESTRATOR: &str = "orchestrator";
+/// The setting that pins a thread of a mission ("1") to the provider and model it was started on: the hub's limit driver
+/// (settings/driver.rs) never moves a pinned thread to another provider or model. It waits for its provider's reset, or its turn fails.
+/// Another account of the same provider is still the same provider and model. Every thread a mission starts is pinned in the commit
+/// that creates it; its orchestrator's thread only when the mission names a role `orchestrator`, and until the mission is over.
+pub fn pin_key(thread: &str) -> String { format!("mission.pin.{thread}") }
+/// The model of a role that names none, as it is kept: the provider's own default, by the word every tool that takes a model reads so.
+pub const DEFAULT_MODEL: &str = "default";
+/// A role as a new mission keeps it (`name`, as the agent gave it in `r`): checked now, and exact, so that every thread of the role is
+/// started with what the person approved and a role that cannot run is refused here, by its name, not at a task's start. `on`: the
+/// provider, model and effort of the thread that creates the mission. `resolve`: the hub's own reading of a model and an effort for a
+/// provider, the one a thread's start uses (settings/model_find.rs: the exact id and effort, or why not).
+/// A role that names no model runs on its orchestrator's model when it is on the same provider (what a delegated thread does), else on
+/// the provider's default; a default is kept as the word `default`, so the role does not follow a model its orchestrator's thread is
+/// given later. The model and effort are then read as a thread's start reads them, and kept as read.
+/// The role `orchestrator` starts no thread: it says what the mission's own thread must be running, and is refused when that thread
+/// runs something else. It names a provider, a model and an effort only; without a model or an effort it takes the thread's, and
+/// the thread's model as it stands even where the hub cannot read it. A task's role is refused there: its thread could not start.
+pub fn exact_role(name: &str, r: &Role, on: &Role, resolve: &dyn Fn(&str, &str, &str) -> Result<(String, String), String>) -> Result<Role, String> {
+    let or_default = |m: &str| if m.trim().is_empty() { DEFAULT_MODEL.to_string() } else { m.trim().to_string() };
+    let same = |a: &str, b: &str| or_default(a).eq_ignore_ascii_case(&or_default(b));
+    let given = r.model.trim();
+    let model = if !given.is_empty() { given.to_string() } else if r.provider == on.provider { on.model.trim().to_string() } else { String::new() };
+    let (model, effort) = if model.is_empty() && r.effort.trim().is_empty() { (model, String::new()) } else {
+        // `theirs`: the model is its orchestrator's thread's, not one the role named
+        let theirs = given.is_empty() && !model.is_empty();
+        match resolve(&r.provider, &model, r.effort.trim()) {
+            Ok(x) => x,
+            // the orchestrator's role starts no thread: what its thread already runs is what it runs, however the hub reads that model
+            Err(_) if theirs && name == ORCHESTRATOR => (model, r.effort.trim().to_ascii_lowercase()),
+            // a task's thread is started on the model by name, and its start reads it as it was read here: refused now, saying whose model it is
+            Err(e) if theirs => return Err(format!("role {name}: {e} (the role names no model, so it takes this thread's, {model})")),
+            Err(e) => return Err(format!("role {name}: {e}")),
+        }
+    };
+    let mut x = Role { model: or_default(&model), effort, ..r.clone() };
+    if name != ORCHESTRATOR { return Ok(x) }
+    if !r.account.trim().is_empty() || !r.speed.trim().is_empty() || r.read_only { return Err(format!("role {ORCHESTRATOR}: it is this thread, which is already running: give it a provider, a model and an effort only (no account, speed or read_only)")) }
+    // the thread's own model, read the same way: two spellings of one model are one model
+    let runs = if on.model.trim().is_empty() { String::new() } else { resolve(&on.provider, on.model.trim(), "").map(|f| f.0).unwrap_or_else(|_| on.model.trim().to_string()) };
+    if r.provider != on.provider || !same(&x.model, &runs) {
+        return Err(format!("role {ORCHESTRATOR}: this thread runs {}/{}; the mission wants {}/{}. Start the mission from a thread on that model or change the role.", on.provider, or_default(&runs), r.provider, x.model))
+    }
+    let has = on.effort.trim();
+    if !r.effort.trim().is_empty() && !x.effort.eq_ignore_ascii_case(has) {
+        return Err(format!("role {ORCHESTRATOR}: this thread runs {}/{} at {}; the mission wants effort {}. Set this thread's effort to that or change the role.", on.provider, or_default(&runs), if has.is_empty() { "its default effort".to_string() } else { format!("effort {has}") }, x.effort))
+    }
+    x.effort = has.to_string();
+    Ok(x)
+}
 /// One cent, in nano-dollars: the mission's record of what was spent is written again when the reading has grown by this much (`saw`).
 pub const CENT: u64 = 10_000_000;
 /// One dollar, in nano-dollars.
@@ -529,11 +584,30 @@ impl Mission {
             let raised: BTreeSet<String> = m.raised().into_iter().map(|(id, ..)| id).collect();
             for t in &m.tasks {
                 if t.id.trim().is_empty() { return Err(format!("a task of milestone {} has no id", m.id)) }
+                // two role names are the mission's own: its spend is counted by role, and a task under either would be counted as the
+                // orchestrator's thread or as a validator. Asked of a task that has not started: one an older mission ran keeps its record
+                if t.state == TaskState::Pending && t.role == ORCHESTRATOR { return Err(format!("task {}: {ORCHESTRATOR} is the mission's own thread, not a task's role: give the task a role of its own", t.id)) }
+                if t.state == TaskState::Pending && t.role == VALIDATOR { return Err(format!("task {}: {VALIDATOR} is read-only and judges each milestone, it is not a task's role: give the task a role of its own", t.id)) }
                 let Some(r) = self.roles.get(&t.role) else { return Err(format!("task {} names an unknown role {:?}", t.id, t.role)) };
                 if r.read_only && !t.files.is_empty() { return Err(format!("task {} writes files but its role {} is read-only", t.id, t.role)) }
                 for a in &t.asserts { if !self.contract.contains(a) { return Err(format!("task {} names {a}, which the contract does not have", t.id)) } covered.insert(a.as_str()); }
                 for n in &t.needs { if n == &t.id || !(here.contains(n.as_str()) || earlier.contains(n.as_str())) { return Err(format!("task {} needs {n}, which is not a task of its milestone or an earlier one", t.id)) } }
                 if let Some(x) = t.answers.iter().find(|x| !raised.contains(*x)) { return Err(format!("task {} answers {x}, which no report raised (an issue is named <task>#<n>, as Backplane's note lists it, and is answered in its own milestone)", t.id)) }
+                // a watcher is started beside the one task it watches: that task is of its milestone and its round, works itself (it is no
+                // watcher), and neither waits for the other; and a watcher changes nothing, or it could not run beside a writer
+                if !t.watches.is_empty() {
+                    let x = t.watches.as_str();
+                    if x == t.id { return Err(format!("task {} watches itself: name the task of its round it is to watch", t.id)) }
+                    let Some(o) = m.tasks.iter().find(|o| o.id == x) else { return Err(format!("task {} watches {x}, which is not a task of milestone {}", t.id, m.id)) };
+                    if !r.read_only { return Err(format!("task {} watches: its role must be read-only", t.id)) }
+                    if !o.watches.is_empty() { return Err(format!("task {} watches {x}, which is itself a watcher", t.id)) }
+                    if (o.wave, o.round) != (t.wave, t.round) {
+                        let of = if o.round != t.round { if o.round == 0 { "the milestone's own plan, not of this fix round".to_string() } else { format!("fix round {}, not of this one", o.round) } } else { format!("round {}, not of round {}", o.wave + 1, t.wave + 1) };
+                        return Err(format!("task {} watches {x}, which is a task of {of}: a watcher is started beside the task it watches, so plan both in one round", t.id))
+                    }
+                    if self.waits_for(t, x) { return Err(format!("task {} watches {x} and also needs it done first: a watcher starts beside the task it watches. Drop the need, or drop watches and let it check {x} afterwards", t.id)) }
+                    if self.waits_for(o, &t.id) { return Err(format!("task {} watches {x}, which needs {} done first: a watcher ends after the task it watches", t.id, t.id)) }
+                }
             }
             // within a milestone the needs must resolve in some order: a ring of tasks waiting on each other never starts
             let mut done: BTreeSet<&str> = earlier.clone(); let mut left: Vec<&Task> = m.tasks.iter().collect();
@@ -594,7 +668,8 @@ impl Mission {
     }
 
     /// What the hub does now. It never starts two tasks that write the same document (`doc_key`; a writer that names no files runs alone
-    /// among writers, a read-only role's task beside any), never more than `parallel`, and no task before what it needs. A mission with
+    /// among writers, a read-only role's task beside any), never more than `parallel`, no task before what it needs, and no watcher
+    /// before the task it watches (`Task::watches`; a watcher at work counts in `parallel` like any task, held or not). A mission with
     /// a budget starts and validates nothing more once all its threads have spent it (`spent_all`: the hub's last reading, which it
     /// takes whenever it looks at the mission, its tick included); what is at work then still ends. A validation that is out is
     /// waited for first: a paused mission takes no verdict (`validated`), so the judgement that was paid for would be lost, and with
@@ -607,9 +682,13 @@ impl Mission {
         let at_work: Vec<&Task> = m.tasks.iter().filter(|t| t.state == TaskState::Running).collect();
         let mut held: BTreeSet<String> = at_work.iter().flat_map(|t| self.keys(t)).collect();
         let room = self.parallel.max(1).saturating_sub(at_work.len()); let mut go = vec![];
-        for t in m.tasks.iter().filter(|t| t.state == TaskState::Pending) {
+        // the tasks that work first, then their watchers: a watcher starts in the pass that starts the task it watches, or later
+        let pending = |watcher: bool| m.tasks.iter().filter(move |t| t.state == TaskState::Pending && t.watches.is_empty() != watcher);
+        for t in pending(false).chain(pending(true)) {
             if go.len() >= room { break }
             if !t.needs.iter().all(|n| self.task(n).is_some_and(|x| x.state == TaskState::Done)) { continue }
+            // a watcher never starts before the task it watches: beside it, or (no room then, or one task at a time) after it, as a plain check
+            if !t.watches.is_empty() && self.task(&t.watches).is_some_and(|x| x.state == TaskState::Pending) && !go.contains(&t.watches) { continue }
             // a task whose document is taken stays as it is, waiting: it starts with the pump after the holder's end
             let ks = self.keys(t);
             if conflict(&ks, &held) { continue }
@@ -748,19 +827,29 @@ impl Mission {
         *self = m; Ok(gone)
     }
 
-    /// A task's thread was started.
+    /// A task's thread was started. (A task that cannot start is recorded so with no thread, and then as failed.)
     pub fn started(&mut self, task: &str, thread: &str) -> Result<(), String> {
         self.running()?;
         let t = self.task_mut(task).ok_or_else(|| format!("no task {task}"))?;
         if t.state != TaskState::Pending { return Err(format!("task {task} is not waiting to start")) }
-        t.state = TaskState::Running; t.thread = thread.to_string(); Ok(())
+        t.state = TaskState::Running; t.thread = thread.to_string();
+        // a watcher that starts when the task it watches has already ended is a plain check: its brief says how that task ended, and
+        // it is owed no wake for it
+        let woken = self.task(task).filter(|w| self.watched(w).is_some_and(|x| matches!(x.state, TaskState::Done | TaskState::Failed))).map(|w| self.wake_key(w));
+        if let Some(key) = woken { self.remember(key) }
+        Ok(())
     }
     /// A task's thread ended, and what it spent. Recorded whatever the mission's state: work that was at work when it paused still ends,
     /// and so does work the person's stop cancelled. It is that task's record only: in a stopped mission nothing follows from it.
     pub fn ended(&mut self, task: &str, ok: bool, spent_nano: u64) -> Result<(), String> {
+        let wake = self.task(task).filter(|t| !t.watches.is_empty()).map(|w| self.wake_key(w));
         let t = self.task_mut(task).ok_or_else(|| format!("no task {task}"))?;
         if t.state != TaskState::Running { return Err(format!("task {task} is not at work")) }
-        t.state = if ok { TaskState::Done } else { TaskState::Failed }; t.spent_nano = spent_nano; Ok(())
+        t.state = if ok { TaskState::Done } else { TaskState::Failed }; t.spent_nano = spent_nano;
+        // a watcher that has ended (it failed, or was stopped, before its wake reached it) is owed no wake: the note would start a turn
+        // in a thread whose task is over
+        if let Some(key) = wake { self.outbox.retain(|n| n.key != key) }
+        Ok(())
     }
     /// A task at work sent its report up: it is marked, and what the report leaves open is the task's open issues. A second report while it
     /// is at work replaces the first; once it has ended its result stands. Whatever the mission's state, as its end is. It changes nothing
@@ -771,13 +860,18 @@ impl Mission {
         t.reported = true; t.issues = issues; Ok(())
     }
     /// A failed task is to run again, in a fresh thread. What the failed run reported is not the new run's; its thread is remembered
-    /// (`past`), because what it spent is.
+    /// (`past`), because what it spent is. A watcher of it that is still at work watches the new run.
     pub fn retry(&mut self, task: &str) -> Result<(), String> {
+        // the wakes its watchers are still owed for the run that failed (`wake_key`: a wake is of one run)
+        let stale: Vec<String> = self.milestones.iter().flat_map(|m| &m.tasks).filter(|w| w.state == TaskState::Running && w.watches == task).map(|w| self.wake_key(w)).collect();
         let t = self.task_mut(task).ok_or_else(|| format!("no task {task}"))?;
         if t.state != TaskState::Failed { return Err(format!("task {task} did not fail")) }
         // the failed run's thread is kept: what it spent is still the mission's (`tally`)
         if !t.thread.is_empty() { let old = std::mem::take(&mut t.thread); if !t.past.contains(&old) { t.past.push(old) } }
-        t.state = TaskState::Pending; t.reported = false; t.issues.clear(); Ok(())
+        t.state = TaskState::Pending; t.reported = false; t.issues.clear(); t.runs = t.runs.saturating_add(1);
+        // that run is given up: a watcher still at work is not woken for it (a wake that did not reach it yet is dropped). It is held
+        // again and woken when the new run ends; a watcher that has ended is not started a second time
+        self.outbox.retain(|n| !stale.contains(&n.key)); Ok(())
     }
     /// The milestone at work was validated: `failed` is every gate that did not pass and every assertion the validator failed. Nothing failed:
     /// the next milestone, or the mission is done. Otherwise a fix round, or, the rounds used up, the person.
@@ -839,7 +933,7 @@ impl Mission {
         let mut next = self.clone();
         let m = next.milestones.get_mut(self.at).filter(|m| m.id == milestone && m.fixing).ok_or_else(|| format!("milestone {milestone} is not waiting for fix tasks"))?;
         let (round, wave) = (m.round, m.wave);
-        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], spent_nano: 0, reported: false, issues: vec![], round, wave, ..t }));
+        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], runs: 0, spent_nano: 0, reported: false, issues: vec![], round, wave, watches: t.watches.trim().to_string(), ..t }));
         m.fixing = false;
         next.check_plan()?;
         // the fixes are planned: the note that asked for them has nothing left to say, delivered or not (it must not start a turn later),
@@ -873,8 +967,8 @@ impl Mission {
         let mut next = self.clone();
         let m = &mut next.milestones[self.at];
         let (round, wave) = (m.round, had);
-        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], spent_nano: 0, reported: false, issues: vec![], round, wave,
-            answers: t.answers.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(), ..t }));
+        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], runs: 0, spent_nano: 0, reported: false, issues: vec![], round, wave,
+            answers: t.answers.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(), watches: t.watches.trim().to_string(), ..t }));
         m.wave = wave;
         next.check_plan()?;
         // the round is planned: the note that asked for it has nothing left to say, delivered or not (it must not start a turn later),
@@ -982,7 +1076,60 @@ impl Mission {
     /// their ids. Such a task has not ended and is not working. The hub's tick looks at each: its thread may wait for its provider, or
     /// it stopped without ending, and then nothing but the tick would ever say so.
     pub fn idle(&self, running: &dyn Fn(&str) -> bool) -> Vec<String> {
-        self.milestones.iter().flat_map(|m| &m.tasks).filter(|t| t.state == TaskState::Running && !t.thread.is_empty() && !running(&t.thread)).map(|t| t.id.clone()).collect()
+        self.milestones.iter().flat_map(|m| &m.tasks).filter(|t| t.state == TaskState::Running && !t.thread.is_empty() && !running(&t.thread) && !self.held(&t.id)).map(|t| t.id.clone()).collect()
+    }
+
+    /// The task a watcher watches (`Task::watches`), where the plan has it.
+    fn watched(&self, t: &Task) -> Option<&Task> { if t.watches.is_empty() { None } else { self.task(&t.watches) } }
+    /// The key of the note that wakes the watcher `w` when the task it watches has ended: `wake-<watcher>` (also the tail of the
+    /// note's message id), and a new one for each later run of either task (`wake-w1~1`: one of them was run again once). A wake is
+    /// of one run of the watcher and one run of what it watches, so a marker left by an earlier run never stands for a later one.
+    /// A run is counted by `Task::runs`, not by the threads of earlier runs: a run that could not start had none.
+    pub fn wake_key(&self, w: &Task) -> String {
+        let runs = w.runs + self.watched(w).map_or(0, |x| x.runs);
+        if runs == 0 { format!("wake-{}", w.id) } else { format!("wake-{}~{runs}", w.id) }
+    }
+    /// Why a task is held, as its own thread reads it, or None when it is not: it is a watcher at work by the record, and the wake
+    /// of this run (`wake_key`) has not reached its thread. That is so while the task it watches has not ended, and after that until
+    /// the note that says so has arrived. While it is held the end of its turn is not its task's end (the hub records nothing for
+    /// it), it sends no report up, and a thread of it that has no turn is not idle (`idle`): it is parked, which costs nothing. From
+    /// the moment its wake has arrived it is a task like any other, and so is a watcher that started after its task had ended
+    /// (`started`). A mission the person stopped holds nobody.
+    pub fn held_why(&self, task: &str) -> Option<String> {
+        if self.state == State::Stopped { return None }
+        let w = self.task(task).filter(|t| t.state == TaskState::Running)?; let x = self.watched(w)?;
+        if self.told.contains(&self.wake_key(w)) { return None }
+        Some(match x.state {
+            TaskState::Running => format!("task {}, which you watch, is still at work: end your turn. Backplane holds your task and wakes you with its report the moment it ends; check and report then", x.id),
+            TaskState::Pending => format!("task {}, which you watch, is being run again: end your turn. Backplane holds your task and wakes you with its report the moment it ends; check and report then", x.id),
+            _ => format!("task {}, which you watch, has ended and Backplane's note with its report is on its way to this thread: end your turn, and check and report when the note has arrived", x.id),
+        })
+    }
+    /// Whether a task is a watcher that is held (`held_why`).
+    pub fn held(&self, task: &str) -> bool { self.held_why(task).is_some() }
+    /// The watchers that are owed their wake now: (watcher, the task it watches, whether that task is done) for each watcher at work
+    /// whose task has ended, done or failed, and for whose run no wake waits in the outbox or was delivered (`wake_key`). The hub queues
+    /// one note for each (`note_wake`), with the change that ended the task where it can, and whenever it next looks at the mission.
+    /// None of a stopped mission.
+    pub fn wakes(&self) -> Vec<(String, String, bool)> {
+        if self.state == State::Stopped { return vec![] }
+        self.milestones.iter().flat_map(|m| &m.tasks).filter(|w| w.state == TaskState::Running && !w.thread.is_empty()).filter_map(|w| {
+            let x = self.watched(w)?;
+            if !matches!(x.state, TaskState::Done | TaskState::Failed) || self.noted(&self.wake_key(w)) { return None }
+            Some((w.id.clone(), x.id.clone(), x.state == TaskState::Done))
+        }).collect()
+    }
+    /// The task `watcher` watches has ended: the watcher is owed one note, in its own thread, with what that task said (`said`: its
+    /// report or its last words, as the hub read them; missions/brief.rs `wake_note`), from that task's thread. The note starts the
+    /// turn the watcher checks in. Whatever the mission's state but stopped: a mission that paused over the task that failed still
+    /// wakes its watcher. False: no wake is owed it now (`wakes`), and nothing changed.
+    pub fn note_wake(&mut self, watcher: &str, said: &[Said]) -> bool {
+        if !self.wakes().iter().any(|(w, ..)| w == watcher) { return false }
+        let Some(w) = self.task(watcher).cloned() else { return false };
+        let Some(x) = self.watched(&w).cloned() else { return false };
+        let text = brief::wake_note(self, &w, &x, said.iter().find(|s| s.0 == x.id));
+        let from = if x.thread.is_empty() { self.thread.clone() } else { x.thread.clone() };
+        self.note(&self.wake_key(&w), &w.thread, &from, &text)
     }
     /// The key of the note the mission waits for its orchestrator to answer: it is running, `next` says Plan or Fix, and neither the note
     /// that asks for it (`plan_key` of the milestone at work, or `fix_key` of its fix round) nor a reminder of it waits in the outbox.
@@ -1089,7 +1236,89 @@ mod tests {
         assert!(bad(&|m| m.milestones[1].tasks[0].id = "s1".into()).contains("two tasks are named s1"));
         assert!(bad(&|m| m.milestones[0].gates.push("vibes".into())).contains("unknown gate"));
         assert!(bad(&|m| m.roles.get_mut(VALIDATOR).unwrap().read_only = false).contains("read-only role named validator"));
-        assert!(bad(&|m| m.milestones[0].tasks[0].role = VALIDATOR.into()).contains("is read-only"), "a read-only role writes no file");
+        assert_eq!(bad(&|m| { m.roles.insert("analyst".into(), role(true)); m.milestones[0].tasks[0].role = "analyst".into() }), "task s1 writes files but its role analyst is read-only", "a read-only role writes no file");
+    }
+    #[test] fn orchestrator_is_not_a_task_role() {
+        let bad = |f: &dyn Fn(&mut Mission)| { let mut m = demo(); f(&mut m); m.check_plan().unwrap_err() };
+        // whether or not the mission names such a role: the name is the mission's own thread
+        assert_eq!(bad(&|m| m.milestones[0].tasks[2].role = ORCHESTRATOR.into()), "task bom: orchestrator is the mission's own thread, not a task's role: give the task a role of its own");
+        assert!(bad(&|m| { m.roles.insert(ORCHESTRATOR.into(), role(false)); m.milestones[0].tasks[2].role = ORCHESTRATOR.into() }).contains("orchestrator is the mission's own thread, not a task's role"));
+        // nor is the validator's: a task under that name would be counted as a validator
+        assert!(bad(&|m| { m.milestones[0].tasks[2].role = VALIDATOR.into(); m.milestones[0].tasks[2].files.clear() }).starts_with("task bom: validator is read-only and judges each milestone, it is not a task's role"));
+        // a role orchestrator among the roles is no task's and breaks no plan; a task that ran under such a name before this was asked keeps its record
+        let mut m = demo(); m.roles.insert(ORCHESTRATOR.into(), role(false)); assert_eq!(m.check_plan(), Ok(()));
+        m.milestones[0].tasks[2].role = VALIDATOR.into(); m.milestones[0].tasks[2].files.clear(); m.milestones[0].tasks[2].state = TaskState::Done; assert_eq!(m.check_plan(), Ok(()));
+        // and it is asked of a round's tasks too
+        let mut r = rounds(); go(&mut r); run(&mut r, "a1"); run(&mut r, "a2");
+        assert!(r.add_round("M1", vec![task("b1", ORCHESTRATOR, &[], &[], &[])]).unwrap_err().contains("not a task's role") && r.task("b1").is_none());
+        assert_eq!(pin_key("t1"), "mission.pin.t1");
+    }
+    /// a stand-in for the hub's reading of a model and an effort: `sol` is the loose name of sol-6, which takes the efforts low and high;
+    /// a provider's default model takes none; anything else but opus is no model
+    fn reads(p: &str, m: &str, e: &str) -> Result<(String, String), String> {
+        let model = match m.to_ascii_lowercase().as_str() { "" | "default" => String::new(), "sol" | "sol-6" => "sol-6".to_string(), "opus" => "opus".to_string(), x => return Err(format!("model \"{x}\" is not one {p} lists here")) };
+        if !e.is_empty() && (model.is_empty() || !["low", "high"].contains(&e)) { return Err(format!("{} takes no effort {e}", if model.is_empty() { "the default model" } else { model.as_str() })) }
+        Ok((model, e.to_string()))
+    }
+    fn runs(provider: &str, model: &str, effort: &str) -> Role { Role { provider: provider.into(), model: model.into(), effort: effort.into(), ..Default::default() } }
+    #[test] fn a_role_is_kept_exactly_as_its_threads_will_start() {
+        let on = runs("codex", "sol-6", "low");
+        let kept = |name: &str, r: &Role| exact_role(name, r, &on, &reads).map(|x| (x.model, x.effort));
+        let ok = |m: &str, e: &str| -> Result<(String, String), String> { Ok((m.to_string(), e.to_string())) };
+        // a loose name is the one exact id, with its effort
+        assert_eq!(kept("layout", &runs("codex", " Sol ", "high")), ok("sol-6", "high"));
+        // no model, on the orchestrator's provider: its model, as a delegated thread takes it, and the effort is read against that model
+        assert_eq!(kept("layout", &runs("codex", "", "")), ok("sol-6", "")); assert_eq!(kept("layout", &runs("codex", "", "high")), ok("sol-6", "high"));
+        // no model, on another provider: that provider's default, kept by that word, so the role follows nothing its orchestrator's thread is given later
+        assert_eq!(kept("review", &runs("claude", "", "")), ok("default", "")); assert_eq!(kept("review", &runs("claude", "Default", "")), ok("default", ""));
+        let plain = runs("codex", "", ""); assert_eq!(exact_role("layout", &runs("codex", "", ""), &plain, &reads).map(|x| x.model), Ok("default".to_string()), "an orchestrator on its provider's default");
+        // a role that cannot run is refused by its name, with the reason as the hub gives it
+        assert_eq!(kept("layout", &runs("codex", "gpt-nope", "")).unwrap_err(), "role layout: model \"gpt-nope\" is not one codex lists here");
+        assert_eq!(kept("review", &runs("claude", "", "high")).unwrap_err(), "role review: the default model takes no effort high");
+        // so is one that would take a model of its orchestrator's thread that the hub cannot read (its start would be refused): the refusal says whose model it is
+        let odd = runs("codex", "gpt-nope", "");
+        assert_eq!(exact_role("layout", &runs("codex", "", ""), &odd, &reads).unwrap_err(), "role layout: model \"gpt-nope\" is not one codex lists here (the role names no model, so it takes this thread's, gpt-nope)");
+        assert_eq!(exact_role("review", &runs("claude", "", ""), &odd, &reads).map(|x| x.model), Ok("default".to_string()), "a role on another provider takes nothing of it");
+        // everything else of the role is kept as given
+        let full = Role { speed: "fast".into(), account: "work".into(), read_only: true, ..runs("codex", "sol", "low") };
+        assert_eq!(exact_role("check", &full, &on, &reads), Ok(Role { model: "sol-6".into(), ..full.clone() }));
+        // kept once, it reads back as itself: what a thread's start reads is what was approved
+        let again = exact_role("check", &full, &on, &reads).unwrap(); assert_eq!(exact_role("check", &again, &runs("claude", "opus", ""), &reads), Ok(again.clone()));
+    }
+    #[test] fn the_orchestrators_role_must_be_what_its_thread_runs() {
+        let on = runs("codex", "Sol-6", "low");
+        let kept = |r: &Role| exact_role(ORCHESTRATOR, r, &on, &reads).map(|x| (x.model, x.effort));
+        let ok = |m: &str, e: &str| -> Result<(String, String), String> { Ok((m.to_string(), e.to_string())) };
+        // it matches: kept with the thread's model and effort, whether it names them or not
+        assert_eq!(kept(&runs("codex", "", "")), ok("sol-6", "low")); assert_eq!(kept(&runs("codex", "sol", "low")), ok("sol-6", "low"));
+        // another model, another provider, another effort: refused, and the agent is told what to do
+        assert_eq!(kept(&runs("codex", "opus", "")).unwrap_err(), "role orchestrator: this thread runs codex/sol-6; the mission wants codex/opus. Start the mission from a thread on that model or change the role.");
+        assert_eq!(kept(&runs("claude", "opus", "")).unwrap_err(), "role orchestrator: this thread runs codex/sol-6; the mission wants claude/opus. Start the mission from a thread on that model or change the role.");
+        assert!(kept(&runs("claude", "", "")).unwrap_err().contains("the mission wants claude/default."));
+        assert_eq!(kept(&runs("codex", "", "high")).unwrap_err(), "role orchestrator: this thread runs codex/sol-6 at effort low; the mission wants effort high. Set this thread's effort to that or change the role.");
+        assert!(exact_role(ORCHESTRATOR, &runs("codex", "sol", "high"), &runs("codex", "sol-6", ""), &reads).unwrap_err().contains("at its default effort; the mission wants effort high"));
+        // a thread on its provider's default model: the role may say so or say nothing, and a model it names is not taken for the default
+        let plain = runs("codex", "", "");
+        for r in [runs("codex", "", ""), runs("codex", "default", "")] { assert_eq!(exact_role(ORCHESTRATOR, &r, &plain, &reads).map(|x| (x.model, x.effort)), ok("default", "")) }
+        assert!(exact_role(ORCHESTRATOR, &runs("codex", "sol", ""), &plain, &reads).unwrap_err().contains("this thread runs codex/default; the mission wants codex/sol-6"));
+        // a thread on a model the hub cannot read: the role that names no model is that thread as it runs (it starts none), with its effort
+        let odd = runs("codex", "gpt-nope", "low");
+        for r in [runs("codex", "", ""), runs("codex", "", "Low")] { assert_eq!(exact_role(ORCHESTRATOR, &r, &odd, &reads).map(|x| (x.model, x.effort)), ok("gpt-nope", "low")) }
+        assert!(exact_role(ORCHESTRATOR, &runs("codex", "", "high"), &odd, &reads).unwrap_err().contains("this thread runs codex/gpt-nope at effort low; the mission wants effort high"));
+        // it starts no thread: an account, a speed or read-only would say nothing of the thread that is already running
+        for r in [Role { account: "work".into(), ..runs("codex", "", "") }, Role { speed: "fast".into(), ..runs("codex", "", "") }, Role { read_only: true, ..runs("codex", "", "") }] {
+            assert!(exact_role(ORCHESTRATOR, &r, &on, &reads).unwrap_err().contains("a provider, a model and an effort only"), "{r:?}");
+        }
+    }
+    #[test] fn a_role_named_orchestrator_adds_no_thread_and_no_account() {
+        let mut m = Mission { thread: "t0".into(), based: true, ..demo() }; go(&mut m); run(&mut m, "s1");
+        let rows = [("t0", 800, 90, 7, "claude"), ("t-s1", 1000, 10, 1, "claude")];
+        let acc = serde_json::json!([{"id": "", "label": "default login", "provider": "claude", "remainingPercent": 62.5, "current": true, "default": true}, {"id": "a1", "label": "spare", "provider": "claude", "remainingPercent": 90.0}]);
+        let before = (m.tally(&used(&rows)), m.left("claude", acc.as_array().unwrap()), m.threads());
+        // the role says what the mission's own thread runs: its spend is still that thread's, since its baseline, and what is left lists its provider once
+        m.roles.insert(ORCHESTRATOR.into(), runs("claude", "opus", "high"));
+        assert_eq!((m.tally(&used(&rows)), m.left("claude", acc.as_array().unwrap()), m.threads()), before);
+        assert_eq!((before.0.by_role[ORCHESTRATOR].clone(), before.1.len(), before.2.len()), (row(800, 90, 7, 1, false), 1, 1));
     }
     #[test] fn nothing_starts_before_the_person_approves() {
         let mut m = demo(); assert_eq!(m.next(), Next::Wait); assert!(m.started("s1", "t").is_err());
@@ -1908,5 +2137,166 @@ mod tests {
         let mut d = demo(); d.roles.insert("review".into(), Role { provider: "codex".into(), account: "Default".into(), ..role(true) });
         let on = |m: &Mission| m.left("", acc.as_array().unwrap()).iter().filter(|r| r["provider"] == "codex").map(|r| r["remainingPercent"].as_i64().unwrap_or(-1)).collect::<Vec<_>>();
         assert_eq!(on(&d), [40, 70]); d.roles.get_mut("review").unwrap().account.clear(); assert_eq!(on(&d), [70]);
+    }
+
+    /// a read-only task that watches the task `of`
+    fn watcher(id: &str, of: &str) -> Task { Task { watches: of.into(), ..task(id, "analyst", &[], &[], &[]) } }
+    /// a board's task `r` and its watcher `w`, `parallel` at a time
+    fn routed(parallel: usize) -> Mission { one(parallel, vec![writes("r", "layout", &["board.kicad_pcb"]), watcher("w", "r")]) }
+    fn both(m: &mut Mission) { m.started("r", "t-r").unwrap(); m.started("w", "t-w").unwrap() }
+    fn woke(w: &str, x: &str, done: bool) -> (String, String, bool) { (w.to_string(), x.to_string(), done) }
+    #[test] fn a_watcher_starts_with_its_target_and_not_before() {
+        // listed after the task it watches, whatever the plan's order
+        let mut m = one(3, vec![watcher("w", "r"), writes("r", "layout", &["board.kicad_pcb"]), writes("s", "schematic", &["a.kicad_sch"])]);
+        assert_eq!(m.check_plan(), Ok(())); assert_eq!(m.next(), Next::Dispatch(vec!["r".into(), "s".into(), "w".into()]));
+        for id in ["r", "s", "w"] { m.started(id, &format!("t-{id}")).unwrap() } assert_eq!(m.next(), Next::Wait);
+        // a task that waits for its document keeps its watcher waiting with it
+        let mut m = one(3, vec![writes("l0", "layout", &["board.kicad_pcb"]), watcher("w", "r"), writes("r", "layout", &["board.kicad_dru"])]);
+        assert_eq!(m.next(), Next::Dispatch(vec!["l0".into()]), "r waits for the board's task, and nothing is watched yet");
+        m.started("l0", "t-l0").unwrap(); assert_eq!(m.next(), Next::Wait);
+        m.ended("l0", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["r".into(), "w".into()]));
+        // and so does a task that waits for what it needs
+        let mut m = one(3, vec![writes("s", "schematic", &["a.kicad_sch"]), task("r", "layout", &["board.kicad_pcb"], &[], &["s"]), watcher("w", "r")]);
+        assert_eq!(m.next(), Next::Dispatch(vec!["s".into()])); run(&mut m, "s"); assert_eq!(m.next(), Next::Dispatch(vec!["r".into(), "w".into()]));
+        // no room beside it when it starts: the watcher starts when there is, beside the task still at work
+        let mut m = one(2, vec![writes("r", "layout", &["board.kicad_pcb"]), watcher("w", "r"), writes("s", "schematic", &["a.kicad_sch"])]);
+        assert_eq!(m.next(), Next::Dispatch(vec!["r".into(), "s".into()]), "the tasks that work come first");
+        m.started("r", "t-r").unwrap(); m.started("s", "t-s").unwrap(); assert_eq!(m.next(), Next::Wait);
+        m.ended("s", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["w".into()])); m.started("w", "t-w").unwrap(); assert!(m.held("w"));
+        // a task kept before there were watchers reads back as one that watches nothing
+        assert!(serde_json::from_str::<Task>("{\"id\":\"a\",\"role\":\"b\"}").unwrap().watches.is_empty());
+    }
+    #[test] fn a_watcher_is_held_until_its_target_ends() {
+        let mut m = routed(2); assert!(!m.held("w"), "it has not started");
+        both(&mut m);
+        assert!(m.held("w") && !m.held("r") && !m.held("nobody"));
+        assert_eq!(m.held_why("w").unwrap(), "task r, which you watch, is still at work: end your turn. Backplane holds your task and wakes you with its report the moment it ends; check and report then");
+        assert_eq!(m.idle(&|_| false), ["r"], "a parked watcher is not a task that stopped without ending");
+        assert!(m.wakes().is_empty()); assert_eq!(m.next(), Next::Wait);
+        // the task has ended: the watcher is held until the note that says so has reached its thread
+        m.ended("r", true, 5).unwrap();
+        assert!(m.held_why("w").unwrap().starts_with("task r, which you watch, has ended and Backplane's note with its report is on its way to this thread: end your turn"), "{:?}", m.held_why("w"));
+        assert!(m.note_wake("w", &[]) && m.held("w") && m.idle(&|_| false).is_empty()); assert_eq!(m.next(), Next::Wait);
+        m.delivered("wake-w");
+        assert!(!m.held("w") && m.held_why("w").is_none()); assert_eq!(m.idle(&|_| false), ["w"], "woken, it is watched like any task");
+        assert!(m.idle(&|t| t == "t-w").is_empty());
+        m.ended("w", true, 2).unwrap(); assert_eq!(m.next(), Next::Validate("M1".into()));
+        // a mission the person stopped holds nobody: an end that arrives then is that task's record
+        let mut s = routed(2); both(&mut s); s.pause("x").unwrap(); assert!(s.held("w"), "a pause holds it still"); s.stop().unwrap();
+        assert!(!s.held("w") && s.wakes().is_empty()); s.ended("r", true, 1).unwrap(); assert!(!s.note_wake("w", &[]) && s.outbox.is_empty());
+    }
+    #[test] fn wakes_lists_a_watcher_once() {
+        let mut m = routed(2); both(&mut m);
+        assert!(m.wakes().is_empty() && !m.note_wake("w", &[]), "the task it watches is at work");
+        m.ended("r", true, 5).unwrap(); assert_eq!(m.wakes(), [woke("w", "r", true)]);
+        let said: Vec<Said> = vec![("r".into(), None, "routed 41 of 41 nets".into())];
+        assert!(m.note_wake("w", &said) && !m.note_wake("r", &said) && !m.note_wake("nobody", &said));
+        let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.to.as_str(), n.from.as_str(), n.msg().as_str()), ("wake-w", "t-w", "t-r", "t:t-r:mi-wake-w"), "to the watcher's own thread, from the thread of the task that ended");
+        assert_eq!(m.note_to(&n), "t-w"); assert!(n.text.starts_with("[Backplane mission m1] Task r has ended (done).") && n.text.contains("Its last message: routed 41 of 41 nets"), "{}", n.text);
+        assert!(m.wakes().is_empty() && !m.note_wake("w", &said) && m.outbox.len() == 1, "queued once");
+        m.delivered("wake-w"); assert!(m.wakes().is_empty() && m.outbox.is_empty() && !m.note_wake("w", &said), "and never again once it arrived");
+        assert!(m.waits_on_orchestrator().is_none(), "a wake is no note to the orchestrator: the mission does not wait on it for one");
+        // a task that failed wakes its watcher too, though the mission asks the person about the task and pauses
+        let mut f = routed(2); both(&mut f); f.ended("r", false, 0).unwrap();
+        assert_eq!(f.wakes(), [woke("w", "r", false)]); assert_eq!(f.next(), Next::Ask(failed_why("r")));
+        f.pause(&failed_why("r")).unwrap(); assert!(f.note_wake("w", &[]) && f.due(0).len() == 1 && f.outbox[0].text.contains("Task r has ended (failed)."), "what is owed is owed while it is paused");
+        // a task that could not start has no thread: its watcher, at work, is woken from the orchestrator's
+        let mut c = routed(2); c.started("w", "t-w").unwrap(); c.started("r", "").unwrap(); c.ended("r", false, 0).unwrap();
+        assert!(c.note_wake("w", &[]) && c.outbox[0].from == "t0", "{:?}", c.outbox);
+    }
+    #[test] fn with_one_task_at_a_time_a_watcher_is_a_plain_check_after_its_target() {
+        for parallel in [1, 0] {
+            let mut m = one(parallel, vec![watcher("w", "r"), writes("r", "layout", &["board.kicad_pcb"])]);
+            assert_eq!(m.next(), Next::Dispatch(vec!["r".into()])); m.started("r", "t-r").unwrap(); assert_eq!(m.next(), Next::Wait, "no room beside it");
+            m.ended("r", true, 1).unwrap(); assert!(m.wakes().is_empty(), "nobody watches yet");
+            assert_eq!(m.next(), Next::Dispatch(vec!["w".into()])); m.started("w", "t-w").unwrap();
+            assert!(!m.held("w") && m.wakes().is_empty() && m.noted("wake-w") && m.outbox.is_empty() && !m.note_wake("w", &[]), "it started after the end: it is owed no wake and is not held");
+            assert_eq!(m.idle(&|_| false), ["w"]); m.ended("w", true, 1).unwrap(); assert_eq!(m.next(), Next::Validate("M1".into()));
+        }
+    }
+    #[test] fn a_watcher_runs_beside_the_writer_it_watches() {
+        let none: Vec<Vec<String>> = vec![];
+        // it holds no document: it starts beside the board's writer and takes turns with nobody, while a second writer of the board waits
+        let mut m = one(3, vec![writes("r", "layout", &["board.kicad_pcb"]), watcher("w", "r"), writes("l2", "layout", &["board.kicad_dru"])]);
+        assert_eq!(m.turns(), [["r", "l2"]]); assert_eq!(m.next(), Next::Dispatch(vec!["r".into(), "w".into()]));
+        both(&mut m); assert_eq!(m.next(), Next::Wait, "the rules file's task waits for the board's, not for the watcher");
+        m.ended("r", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["l2".into()]), "and starts beside the watcher, which is still at work");
+        // beside a writer that names no files, which runs alone among writers
+        let any = one(2, vec![writes("r", "layout", &[]), watcher("w", "r")]);
+        assert_eq!(any.turns(), none); assert_eq!(any.next(), Next::Dispatch(vec!["r".into(), "w".into()]));
+        // a watcher at work counts in what runs at once like any task, held or not
+        let mut full = one(2, vec![writes("r", "layout", &["board.kicad_pcb"]), watcher("w", "r"), writes("s", "schematic", &["a.kicad_sch"])]);
+        full.started("r", "t-r").unwrap(); full.started("w", "t-w").unwrap(); assert_eq!(full.next(), Next::Wait, "s has its document free and no room");
+    }
+    #[test] fn watches_names_a_working_task_of_the_same_milestone_and_round() {
+        let bad = |f: &dyn Fn(&mut Mission)| { let mut m = routed(2); f(&mut m); m.check_plan().unwrap_err() };
+        assert_eq!(routed(2).check_plan(), Ok(()));
+        assert_eq!(bad(&|m| m.milestones[0].tasks[1].watches = "zz".into()), "task w watches zz, which is not a task of milestone M1");
+        assert_eq!(bad(&|m| m.milestones[0].tasks[1].watches = "w".into()), "task w watches itself: name the task of its round it is to watch");
+        assert_eq!(bad(&|m| m.milestones[0].tasks[1].role = "schematic".into()), "task w watches: its role must be read-only");
+        assert_eq!(bad(&|m| m.milestones[0].tasks.push(watcher("w2", "w"))), "task w2 watches w, which is itself a watcher");
+        assert!(bad(&|m| m.milestones[0].tasks[1].needs = vec!["r".into()]).starts_with("task w watches r and also needs it done first: a watcher starts beside the task it watches."));
+        assert_eq!(bad(&|m| m.milestones[0].tasks[0].needs = vec!["w".into()]), "task w watches r, which needs w done first: a watcher ends after the task it watches");
+        // a task of another milestone is not one it can start beside
+        let mut d = demo(); d.roles.insert("analyst".into(), role(true)); d.milestones[1].tasks.push(watcher("w", "s1"));
+        assert_eq!(d.check_plan().unwrap_err(), "task w watches s1, which is not a task of milestone M2");
+        d.milestones[1].tasks[1].watches = "l1".into(); assert_eq!(d.check_plan(), Ok(()));
+        // nor is a task of an earlier round of its own milestone: mission_round's rule
+        let mut m = rounds(); m.roles.insert("analyst".into(), role(true)); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); let before = m.clone();
+        assert_eq!(m.add_round("M1", vec![watcher("w", "a1")]).unwrap_err(), "task w watches a1, which is a task of round 1, not of round 2: a watcher is started beside the task it watches, so plan both in one round");
+        assert_eq!(m, before, "a refused round changes nothing");
+        m.add_round("M1", vec![Task { watches: " b1 ".into(), ..watcher("w", "") }, writes("b1", "schematic", &["a.kicad_sch"])]).unwrap();
+        assert_eq!(m.task("w").unwrap().watches, "b1", "the name is kept as the task's id is written"); assert_eq!(m.next(), Next::Dispatch(vec!["b1".into(), "w".into()]));
+        // and a fix task watches a fix task of its own fix round only
+        run(&mut m, "b1"); run(&mut m, "w"); m.close("M1", vec![]).unwrap(); m.validating("M1", "v1").unwrap(); m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap();
+        assert_eq!(m.add_fix("M1", vec![watcher("fw", "b1")]).unwrap_err(), "task fw watches b1, which is a task of the milestone's own plan, not of this fix round: a watcher is started beside the task it watches, so plan both in one round");
+        m.add_fix("M1", vec![writes("f1", "schematic", &["a.kicad_sch"]), watcher("fw", "f1")]).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["f1".into(), "fw".into()]));
+    }
+    #[test] fn a_watcher_is_not_woken_for_a_run_that_was_given_up() {
+        const AGAIN: &str = "task r, which you watch, is being run again: end your turn. Backplane holds your task and wakes you with its report the moment it ends; check and report then";
+        // the run stopped without ending and the person gives it up: nobody is woken, and the watcher watches the new run
+        let mut m = routed(2); both(&mut m); m.pause(&brief::idle_why("r")).unwrap();
+        assert_eq!(m.person("retry", "r", 0).unwrap(), ["t-r"]);
+        assert!(m.wakes().is_empty() && m.outbox.is_empty(), "{:?}", m.outbox); assert_eq!(m.held_why("w").unwrap(), AGAIN);
+        assert_eq!(m.next(), Next::Dispatch(vec!["r".into()]), "beside its watcher, which is still at work"); m.started("r", "t-r2").unwrap(); assert!(m.idle(&|t| t == "t-r2").is_empty());
+        m.ended("r", true, 1).unwrap(); assert_eq!(m.wakes(), [woke("w", "r", true)]); assert!(m.note_wake("w", &[]));
+        assert_eq!((m.outbox[0].key.as_str(), m.outbox[0].from.as_str(), m.outbox[0].msg().as_str()), ("wake-w~1", "t-r2", "t:t-r2:mi-wake-w~1"), "the wake of the new run is a note of its own");
+        // a run that failed woke its watcher; run again before that note arrived, the note is dropped and the watcher is held again
+        let mut f = routed(2); both(&mut f); f.ended("r", false, 0).unwrap(); assert!(f.note_wake("w", &[])); f.pause(&failed_why("r")).unwrap();
+        assert_eq!(f.person("retry", "r", 0).unwrap(), Vec::<String>::new());
+        assert!(f.outbox.is_empty() && f.wakes().is_empty() && f.state == State::Running); assert_eq!(f.held_why("w").unwrap(), AGAIN);
+        f.started("r", "t-r2").unwrap(); f.ended("r", true, 1).unwrap(); assert!(f.note_wake("w", &[]) && f.outbox[0].key == "wake-w~1");
+        // woken for the failed run and still at its check when the task is run again: held again, and woken again when that run ends
+        let mut g = routed(2); both(&mut g); g.ended("r", false, 0).unwrap(); assert!(g.note_wake("w", &[])); g.delivered("wake-w"); assert!(!g.held("w"));
+        g.retry("r").unwrap(); assert_eq!(g.held_why("w").unwrap(), AGAIN); g.started("r", "t-r2").unwrap(); assert!(g.held("w") && g.wakes().is_empty());
+        g.ended("r", true, 1).unwrap(); assert_eq!(g.wakes(), [woke("w", "r", true)]);
+        // a watcher that has ended is not started a second time: the new run is watched by nobody
+        let mut d = routed(2); both(&mut d); d.ended("r", false, 0).unwrap(); assert!(d.note_wake("w", &[])); d.delivered("wake-w"); d.ended("w", true, 1).unwrap();
+        d.retry("r").unwrap(); assert_eq!(d.next(), Next::Dispatch(vec!["r".into()])); d.started("r", "t-r2").unwrap(); assert!(!d.held("w"));
+        d.ended("r", true, 1).unwrap(); assert!(d.wakes().is_empty() && !d.note_wake("w", &[])); assert_eq!(d.next(), Next::Validate("M1".into()));
+        // a watcher that failed before its wake reached it is owed none; run again after its task has ended, it is a plain check
+        let mut x = routed(2); both(&mut x); x.ended("r", true, 1).unwrap(); assert!(x.note_wake("w", &[])); x.ended("w", false, 0).unwrap();
+        assert!(x.outbox.is_empty() && x.wakes().is_empty(), "no turn is started in a thread whose task is over");
+        x.retry("w").unwrap(); assert_eq!(x.next(), Next::Dispatch(vec!["w".into()])); x.started("w", "t-w2").unwrap();
+        assert!(!x.held("w") && x.wakes().is_empty() && x.noted("wake-w~1") && x.outbox.is_empty());
+        // every run is counted, one that could not start (it had no thread) too: woken for it, the watcher is held again for the next run
+        let mut n = routed(2); both(&mut n); n.ended("r", false, 0).unwrap(); assert!(n.note_wake("w", &[])); n.delivered("wake-w");
+        n.retry("r").unwrap(); n.started("r", "").unwrap(); n.ended("r", false, 0).unwrap(); assert!(n.note_wake("w", &[]) && n.outbox[0].key == "wake-w~1"); n.delivered("wake-w~1"); assert!(!n.held("w"));
+        n.retry("r").unwrap(); assert!(n.task("r").unwrap().past == ["t-r"] && n.task("r").unwrap().runs == 2, "no thread is made up for the run that had none");
+        assert_eq!(n.held_why("w").unwrap(), AGAIN); n.started("r", "t-r3").unwrap(); n.ended("r", true, 1).unwrap();
+        assert_eq!(n.wakes(), [woke("w", "r", true)]); assert!(n.note_wake("w", &[]) && n.outbox[0].key == "wake-w~2");
+    }
+    #[test] fn a_parked_watcher_is_counted_once_and_misses_no_price() {
+        let mut m = routed(2); both(&mut m);
+        // parked: its first turn has ended and the hub counted it with nothing in it, as it does for a task still at work
+        let t = m.tally(&used(&[("t-w", 0, 0, 1, "claude")]));
+        assert_eq!(t.by_role["analyst"], row(0, 0, 1, 1, false), "held is not ended: nothing of it is taken for a turn without a price");
+        assert_eq!(m.spent_nano(), 0, "and nothing is recorded for it while it is held");
+        m.ended("r", true, 100).unwrap(); assert!(m.note_wake("w", &[])); m.delivered("wake-w"); m.ended("w", true, 30).unwrap();
+        // the turn it was woken for is a turn of the same thread: one thread, read once
+        let rows = [("t-r", 100, 10, 1, "claude"), ("t-w", 30, 3, 2, "claude")]; let t = m.tally(&used(&rows));
+        assert_eq!((t.total_nano, t.by_role["analyst"].clone(), t.by_provider["claude"].clone()), (130, row(30, 3, 2, 1, false), row(130, 13, 3, 2, false)));
+        assert_eq!(m.threads(), [("layout", "t-r"), ("analyst", "t-w")].map(|(r, t)| (r.to_string(), t.to_string()))); assert_eq!(m.spent_nano(), 130);
     }
 }

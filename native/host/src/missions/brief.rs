@@ -61,9 +61,39 @@ pub fn task_prompt(m: &Mission, contract: &str, t: &Task, handoffs: &[(String, S
     if !a.is_empty() { s += &format!("\n\nYour work must make these assertions of the validation contract true. A read-only validator that did not do this work checks them after you:\n{a}") }
     let h = handoff_text(handoffs);
     if !h.is_empty() { s += &format!("\n\nHandoffs from the tasks this one builds on:\n\n{h}") }
+    // a watcher is told what it watches and that it is held: its first turn observes or ends, and its check comes with its wake
+    if let Some(x) = m.task(&t.watches).filter(|_| !t.watches.is_empty()) { s += &format!("\n\n{}", watcher_part(x)) }
     s += "\n\nBefore you end, call mission_report: a short summary, every check you ran with how you ran it and what it showed, any value a later task needs by name, and anything still open. The tasks after this one and the validator are given that report, not your last message. Your report is recorded as your word; Backplane and a validator check the work itself.";
     s += "\n\nWhen you are done, end with a short handoff as your last message: what you changed, the files you touched, the checks you ran and what they said, and any open risk. If you sent no report, it is all the next task sees of this one.";
     s
+}
+/// What a watcher's brief says of the task it watches (`x`, as the mission has it when the watcher starts). At work: where it works,
+/// that the watcher may look on or simply end its turn, and that Backplane holds its task and wakes it, so it neither polls nor
+/// reports before that. Already ended (no room beside it, or a mission that runs one task at a time): the watcher is a plain check,
+/// and what the task said is among its handoffs.
+fn watcher_part(x: &Task) -> String {
+    let name = if x.title.trim().is_empty() { format!("task {}", x.id) } else { format!("task {} ({})", x.id, cut(&one_line(&x.title), 80)) };
+    if matches!(x.state, TaskState::Done | TaskState::Failed) {
+        return format!("You are the watcher of {name}, which has already ended ({}): there is nothing to wait for. You change nothing. Do your check now, from the files as they are saved; what {} said, if anything, is among the handoffs above.", state_word(x.state), x.id)
+    }
+    let (at, look) = if x.thread.is_empty() { ("is about to start".to_string(), "") } else { (format!("is at work now in thread {}", x.thread), " If there is something to observe, call thread_wait on that thread (at most 240 s a call). Otherwise end your turn:") };
+    format!("You are the watcher of {name}, which {at}. You change nothing.{}{} Backplane holds your task and wakes you the moment {} ends, with its report. Do not call wake_on. What follows about mission_report is for when you have been woken and have done your check, from the files as they are saved: before that it is refused.",
+        look, if look.is_empty() { " End your turn:" } else { "" }, x.id)
+}
+/// What a watcher is told, in its own thread, when the task it watches (`x`) has ended: how it ended, what it said (`said`: its report,
+/// or its last message when it sent none), and that the watcher's check is due now. It starts the turn the watcher checks in. A
+/// long last message is cut and says so.
+pub fn wake_note(m: &Mission, w: &Task, x: &Task, said: Option<&Said>) -> String {
+    let ok = x.state == TaskState::Done;
+    let head = format!("[Backplane mission {}] Task {}{} has ended ({}).", m.id, x.id, if x.title.trim().is_empty() { String::new() } else { format!(" ({})", cut(&one_line(&x.title), 80)) }, if ok { "done" } else { "failed" });
+    let tail = if ok { format!("Now do your check, from the files as they are saved, and call mission_report with what you found. You are task {} and you change nothing.", w.id) }
+        else { format!("It did not finish its work, and the mission asks the person whether it is run again. Now check what it left, from the files as they are saved, and call mission_report with what you found. You are task {} and you change nothing. If {} is run again before you have reported, Backplane holds your task again and wakes you when that run ends.", w.id, x.id) };
+    let body = match said {
+        Some((_, Some(r), _)) => format!("Its report:\n{}", report_text(r, &x.id)),
+        Some((_, None, words)) if !words.trim().is_empty() => format!("It sent no report. Its last message: {}", words.trim()),
+        _ => "It sent no report and left no last message.".to_string(),
+    };
+    format!("{head}\n\n{}\n\n{tail}", held(body, head.chars().count() + tail.chars().count()))
 }
 
 /// The validator's first message. `handoffs`: what the milestone's tasks said they did (to be checked, not believed). `checked`: the gates
@@ -105,10 +135,14 @@ pub fn plan_summary(m: &Mission) -> String {
         if !r.effort.is_empty() { bits.push(r.effort.clone()) } if !r.speed.is_empty() { bits.push(r.speed.clone()) } if r.read_only { bits.push("read-only".into()) }
         s += &format!("\n- {name}: {}", bits.join(" \u{b7} "));
     }
+    // what a role names is what its threads run, to the end: said, so that a task that waits or fails at a provider's limit is no surprise
+    s += "\nRoles are pinned: a thread that meets its provider's limit waits for the reset or fails; it is never moved to another provider or model.";
     // what the budget is held against is more than the tasks: said, so that a pause for it is no surprise
     if m.budget_nano > 0 { s += "\n\nThe budget counts every thread of the mission: its tasks, its validators and this thread since the mission was created. Backplane reads it at least once a minute, so a turn at work may pass it before the mission pauses." }
     for ms in &m.milestones {
-        let tasks = ms.tasks.iter().map(|t| format!("{} ({})", if t.title.trim().is_empty() { t.id.as_str() } else { t.title.trim() }, t.role)).collect::<Vec<_>>().join(", ");
+        // a watcher is shown as one: it runs beside the task it names and checks it when that ends. That task is named as this line names it
+        let shown = |t: &Task| if t.title.trim().is_empty() { t.id.clone() } else { t.title.trim().to_string() };
+        let tasks = ms.tasks.iter().map(|t| format!("{} ({}{})", shown(t), t.role, if t.watches.is_empty() { String::new() } else { format!(", watches {}", ms.tasks.iter().find(|o| o.id == t.watches).map(shown).unwrap_or_else(|| t.watches.clone())) })).collect::<Vec<_>>().join(", ");
         // a milestone planned in rounds: the person approves its bound and what it answers for, not tasks that are not planned yet
         let what = if ms.open && ms.tasks.is_empty() { format!("planned in rounds when it is reached (at most {}); answers for {}", m.waves(), ms.covers.join(", ")) }
             else if ms.open { format!("planned in rounds (at most {}); first round: {tasks}", m.waves()) } else { tasks };
@@ -231,6 +265,27 @@ pub fn person_note(m: &Mission, action: &str, value: &str, stopped: usize) -> St
 pub fn provider_note(task: &str, reason: &str) -> String {
     let r = one_line(reason); let r = r.trim_end_matches('.');
     if r.is_empty() { format!("Mission task {task} waits for its provider.") } else { format!("Mission task {task} waits for its provider: {}.", cut(r, 300)) }
+}
+/// What the person reads when a task ended, not done, while its thread was held at its provider's limit: which role could not run, by
+/// its name, what the role is pinned to (`target`: the provider and model its thread runs, as the wait's record names them) and the
+/// provider's own reason. A mission's thread is never moved to another provider or model (`pin_key`), so this is where it stops; the
+/// line that pauses the mission over the failed task follows and says how it is run again. `signin`: the wait was for the person
+/// to sign the account in again (the record says so), not for a limit: no reset will come, and the line says what will help.
+pub fn pinned_note(t: &Task, target: &str, reason: &str, signin: bool) -> String {
+    pinned(&format!("Mission task {}", t.id), &t.role, target, reason, signin, "Run it again when the provider has reset, or start a new mission with another role for this work.", "run the task again.")
+}
+/// The same for the validator of a milestone, whose thread is pinned as a task's is: its role is named too. The line that pauses
+/// the mission over the validator that gave no verdict follows; a fresh validator starts when the mission is resumed.
+pub fn pinned_validator_note(milestone: &str, target: &str, reason: &str, signin: bool) -> String {
+    pinned(&format!("The validator of milestone {milestone}"), VALIDATOR, target, reason, signin, "Resume the mission when the provider has reset: a fresh validator starts.", "resume the mission: a fresh validator starts.")
+}
+/// `what` stopped while its pinned thread was held: at its provider's limit (then `reset`: what to do once the provider has reset),
+/// or over a sign-in that expired (then `signed`: what to do once the person has signed the account in again).
+fn pinned(what: &str, role: &str, target: &str, reason: &str, signin: bool, reset: &str, signed: &str) -> String {
+    let (to, r) = (one_line(target), one_line(reason)); let (to, r) = (to.trim_end_matches('/'), r.trim_end_matches('.'));
+    let to = if to.is_empty() { "its provider" } else { to };
+    if signin { return format!("{what} stopped: the sign-in of its provider's account expired. Its role {role} is pinned to {to}; it was not moved to another provider. Sign that account in again, then {signed}") }
+    format!("{what} stopped at its provider's limit. Its role {role} is pinned to {to}: {}; it was not moved to another provider. {reset}", if r.is_empty() { "no reason was given".to_string() } else { cut(r, 300) })
 }
 
 /// The most of the line about spend a note carries (characters), and the most accounts the words about what is left name.
@@ -678,5 +733,76 @@ mod tests {
         let s = plan_summary(&mission());
         assert!(s.contains("\n\nThe budget counts every thread of the mission: its tasks, its validators and this thread since the mission was created. Backplane reads it at least once a minute, so a turn at work may pass it before the mission pauses."), "{s}");
         let mut free = mission(); free.budget_nano = 0; assert!(!plan_summary(&free).contains("The budget counts"));
+    }
+    #[test] fn the_person_reads_that_roles_are_pinned_and_which_role_could_not_run() {
+        const PINNED: &str = "Roles are pinned: a thread that meets its provider's limit waits for the reset or fails; it is never moved to another provider or model.";
+        let mut m = mission(); let s = plan_summary(&m);
+        assert!(s.contains(&format!("\n- validator: codex \u{b7} read-only\n{PINNED}\n\nThe budget counts")), "after the roles, before what the budget counts: {s}");
+        // the roles are shown as they were resolved: a role with no model of its own names its provider's default, and one for the
+        // orchestrator's own thread stands among them
+        m.roles.insert("layout".into(), Role { provider: "codex".into(), model: "default".into(), ..Default::default() });
+        m.roles.insert(ORCHESTRATOR.into(), Role { provider: "claude".into(), model: "opus".into(), effort: "high".into(), ..Default::default() });
+        let s = plan_summary(&m);
+        assert!(s.contains(&format!("\n\nRoles:\n- layout: codex / default\n- orchestrator: claude / opus \u{b7} high\n- schematic: claude / opus \u{b7} high\n- validator: codex \u{b7} read-only\n{PINNED}")), "{s}");
+        // a task that ended at its provider's limit: the role is named, with what it is pinned to and the provider's own reason
+        let t = &m.milestones[0].tasks[0];
+        assert_eq!(pinned_note(t, "codex/sol-6", " usage limit\nreached. ", false), "Mission task s1 stopped at its provider's limit. Its role schematic is pinned to codex/sol-6: usage limit reached; it was not moved to another provider. Run it again when the provider has reset, or start a new mission with another role for this work.");
+        assert_eq!(pinned_note(t, "codex/", "", false), "Mission task s1 stopped at its provider's limit. Its role schematic is pinned to codex: no reason was given; it was not moved to another provider. Run it again when the provider has reset, or start a new mission with another role for this work.");
+        assert!(pinned_note(t, "", "x", false).contains("is pinned to its provider: x; it was not moved"), "a record that names no target");
+        // the wait was for a sign-in, not for a limit: no reset is promised, and the person reads what will help
+        assert_eq!(pinned_note(t, "claude/opus", "sign-in expired", true), "Mission task s1 stopped: the sign-in of its provider's account expired. Its role schematic is pinned to claude/opus; it was not moved to another provider. Sign that account in again, then run the task again.");
+        // a validator is a role too: named when its thread stopped so, with what resuming the mission does
+        assert_eq!(pinned_validator_note("M1", "codex/", "You've hit your usage limit.", false), "The validator of milestone M1 stopped at its provider's limit. Its role validator is pinned to codex: You've hit your usage limit; it was not moved to another provider. Resume the mission when the provider has reset: a fresh validator starts.");
+        assert_eq!(pinned_validator_note("M1", "claude/opus", "sign-in expired", true), "The validator of milestone M1 stopped: the sign-in of its provider's account expired. Its role validator is pinned to claude/opus; it was not moved to another provider. Sign that account in again, then resume the mission: a fresh validator starts.");
+    }
+    /// The mission with a watcher: w1 (read-only) watches s1.
+    fn watched() -> Mission {
+        let mut m = mission();
+        m.roles.insert("analyst".into(), Role { provider: "codex".into(), read_only: true, ..Default::default() });
+        m.milestones[0].tasks.push(Task { id: "w1".into(), role: "analyst".into(), title: "Check the rail".into(), prompt: "Measure the 3V3 rail's width.".into(), watches: "s1".into(), ..Default::default() });
+        m
+    }
+    /// The words the stand-in agents of the hub's tests act on: no text of Backplane's own to a watcher may hold one.
+    fn plain(t: &str) -> bool { !["ZQWAIT", "ZQFAIL", "You are the validator"].iter().any(|w| t.contains(w)) }
+    #[test] fn a_watcher_is_told_what_it_watches_and_that_it_is_held() {
+        const REPORT: &str = "\n\nBefore you end, call mission_report: a short summary";
+        let mut m = watched(); m.milestones[0].tasks[0].state = TaskState::Running; m.milestones[0].tasks[0].thread = "t-s1".into();
+        let w = m.milestones[0].tasks[2].clone(); let p = task_prompt(&m, CONTRACT, &w, &[]);
+        assert!(p.contains(&format!("Task w1 (role analyst): Check the rail\n\nMeasure the 3V3 rail's width.\n\nYou are the watcher of task s1 (Power), which is at work now in thread t-s1. You change nothing. If there is something to observe, call thread_wait on that thread (at most 240 s a call). Otherwise end your turn: Backplane holds your task and wakes you the moment s1 ends, with its report. Do not call wake_on. What follows about mission_report is for when you have been woken and have done your check, from the files as they are saved: before that it is refused.{REPORT}")), "{p}");
+        assert!(p.ends_with("the next task sees of this one.") && plain(&p), "{p}");
+        // the task it watches has not started (the hub starts it first, so this is said only of a plan nobody runs yet)
+        m.milestones[0].tasks[0].state = TaskState::Pending; m.milestones[0].tasks[0].thread.clear(); let p = task_prompt(&m, CONTRACT, &w, &[]);
+        assert!(p.contains("You are the watcher of task s1 (Power), which is about to start. You change nothing. End your turn: Backplane holds your task and wakes you the moment s1 ends, with its report. Do not call wake_on.") && !p.contains("thread_wait"), "{p}");
+        // started after it has ended (no room beside it, or one task at a time): a plain check, with what that task said among its handoffs
+        m.milestones[0].tasks[0].state = TaskState::Done; m.milestones[0].tasks[0].thread = "t-s1".into();
+        let p = task_prompt(&m, CONTRACT, &w, &[("s1".into(), "drew it".into())]);
+        assert!(p.contains(&format!("--- s1 ---\ndrew it\n\nYou are the watcher of task s1 (Power), which has already ended (done): there is nothing to wait for. You change nothing. Do your check now, from the files as they are saved; what s1 said, if anything, is among the handoffs above.{REPORT}")) && !p.contains("thread_wait") && !p.contains("wakes you") && plain(&p), "{p}");
+        m.milestones[0].tasks[0].state = TaskState::Failed; m.milestones[0].tasks[0].title.clear();
+        assert!(task_prompt(&m, CONTRACT, &w, &[]).contains("You are the watcher of task s1, which has already ended (failed): there is nothing to wait for."));
+        // no other task is told any of it, and the person sees which task is a watcher
+        assert!(!task_prompt(&m, CONTRACT, &m.milestones[0].tasks[1], &[]).contains("watcher"));
+        let s = plan_summary(&watched());
+        assert!(s.contains("M1 Schematic: Power (schematic), s2 (schematic), Check the rail (analyst, watches Power)\nGates: erc_zero, validator"), "{s}");
+    }
+    #[test] fn a_watcher_is_woken_with_what_its_task_said() {
+        let mut m = watched(); m.milestones[0].tasks[0].state = TaskState::Done;
+        let (x, w) = (m.milestones[0].tasks[0].clone(), m.milestones[0].tasks[2].clone());
+        let r = Report { summary: " Drew the rail. ".into(), issues: vec!["C3 has no footprint".into()], ..Default::default() };
+        let n = wake_note(&m, &w, &x, Some(&("s1".to_string(), Some(r), "its last words".to_string())));
+        assert_eq!(n, "[Backplane mission mi1] Task s1 (Power) has ended (done).\n\nIts report:\nDrew the rail.\n\nStill open:\n- s1#1: C3 has no footprint\n\nNow do your check, from the files as they are saved, and call mission_report with what you found. You are task w1 and you change nothing.");
+        assert!(plain(&n));
+        // it sent no report: its last message; it said nothing at all: that
+        let n = wake_note(&m, &w, &x, Some(&("s1".to_string(), None, " routed 41 of 41 nets ".to_string())));
+        assert!(n.contains("has ended (done).\n\nIt sent no report. Its last message: routed 41 of 41 nets\n\nNow do your check"), "{n}");
+        assert!(wake_note(&m, &w, &x, Some(&("s1".to_string(), None, " ".to_string()))).contains("\n\nIt sent no report and left no last message.\n\nNow do your check"));
+        assert!(wake_note(&m, &w, &x, None).contains("\n\nIt sent no report and left no last message.\n\nNow do your check"));
+        // it failed: the watcher is told so, checks what was left, and knows it may be held again
+        m.milestones[0].tasks[0].state = TaskState::Failed; let mut x = m.milestones[0].tasks[0].clone(); x.title.clear();
+        let n = wake_note(&m, &w, &x, Some(&("s1".to_string(), None, "the router died".to_string())));
+        assert_eq!(n, "[Backplane mission mi1] Task s1 has ended (failed).\n\nIt sent no report. Its last message: the router died\n\nIt did not finish its work, and the mission asks the person whether it is run again. Now check what it left, from the files as they are saved, and call mission_report with what you found. You are task w1 and you change nothing. If s1 is run again before you have reported, Backplane holds your task again and wakes you when that run ends.");
+        assert!(plain(&n));
+        // a last message longer than a note holds is cut, and says so; the instruction is still the note's last word
+        let n = wake_note(&m, &w, &x, Some(&("s1".to_string(), None, "q".repeat(NOTE_MAX * 2))));
+        assert!(n.chars().count() <= NOTE_MAX && n.contains("\n[Backplane cut the note here: it was longer than a note holds.]\n\nIt did not finish its work") && n.ends_with("wakes you when that run ends."), "{}", n.chars().count());
     }
 }

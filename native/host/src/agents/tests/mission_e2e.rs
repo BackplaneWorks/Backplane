@@ -108,7 +108,11 @@ async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) ->
         let bound = pos(&ev, "the thread is bound", |e| is(e, "SettingSet") && e["key"] == mission::of_key(t).as_str());
         assert!(bound > pos(&ev, "the thread", |e| is(e, "ThreadCreated") && e["id"] == t.as_str()) && bound < pos(&ev, "its first message", |e| is(e, "MessagePosted") && e["thread"] == t.as_str()), "{t}");
         assert_eq!(ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == mission::of_key(t).as_str()).count(), 1, "{t} is bound once");
+        // and pinned there to what its role names: a limit its first turn meets moves it to no other provider
+        let pinned = pos(&ev, "the thread is pinned", |e| is(e, "SettingSet") && e["key"] == crate::missions::pin_key(t).as_str());
+        assert!(pinned > pos(&ev, "the thread", |e| is(e, "ThreadCreated") && e["id"] == t.as_str()) && pinned < pos(&ev, "its first message", |e| is(e, "MessagePosted") && e["thread"] == t.as_str()) && ev[pinned]["value"] == "1", "{t}");
     }
+    assert!(!ev.iter().any(|e| is(e, "SettingSet") && e["key"] == crate::missions::pin_key(T1).as_str()), "no role named orchestrator: the mission's own thread is not pinned");
     // each is told its own part only; a later task gets the handoff of the task it needs; the validator gets the milestone's assertions and handoffs
     let (b1, b3, bv) = (brief_of(&ev, &s1), brief_of(&ev, &s3), brief_of(&ev, &val));
     assert!(b1.starts_with(&format!("[Backplane mission {id}] You are doing one task")) && b1.contains("Mission: A small sensor board.") && b1.contains("Task s1 (role schematic): Power\n\nDraw the power sheet."), "{b1}");
@@ -1030,5 +1034,223 @@ fn refused(r: &Value, why: &str) -> bool { r["ok"] == false && r["error"].as_str
     assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["task"] == "k1" && e["state"] == "cancelled"), "the run that was given up is stopped");
     // (the second delegation is the fresh run; the validator's, which follows it, may be in the log by now)
     assert!(count(&ev, "TaskDelegated") >= 2 && told(&ev).is_empty() && !says(&ev, "task w1 failed"), "its end failed nothing: {:?}", said(&ev));
+    ag.shutdown();
+}
+
+/// Roles are rigid: a role `orchestrator` must be what the creating thread runs and pins it until the mission is over; every thread the
+/// mission starts is pinned between its creation and its first message; the person approves roles as they were read.
+#[tokio::test(flavor = "multi_thread")] async fn every_mission_thread_is_pinned_in_its_first_commit() {
+    let (hub, ag, _sd) = mission_up("mi27", |w| codex_log(w)).await;
+    let pin = |t: &str| crate::missions::pin_key(t);
+    let roles = |orchestrator: Value| json!({"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true},"orchestrator":orchestrator});
+    // a role `orchestrator` that is not what this thread runs is refused by its name, and nothing is created or pinned
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"A small board.","roles":roles(json!({"provider":"claude"}))})).await;
+    assert!(!ok && err(&r).starts_with("role orchestrator: this thread runs codex/default; the mission wants claude/default. Start the mission from a thread on that model or change the role."), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"A small board.","roles":roles(json!({"provider":"codex","read_only":true}))})).await; assert!(!ok && err(&r).contains("a provider, a model and an effort only"), "{r}");
+    let ev = log_from(&hub, 0).await; assert!(mission_in(&ev).is_none() && !ev.iter().any(|e| is(e, "SettingSet") && e["key"] == pin(T1).as_str()), "nothing was created or pinned");
+    // one that is: the thread is pinned with the mission, and the answer says how each role was read (no model named: the provider's default)
+    let (ok, c) = call(&ag, T1, "mission_create", json!({"brief":"A small board.","roles":roles(json!({"provider":"codex"}))})).await; assert!(ok, "{c}");
+    let id = c["missionId"].as_str().unwrap().to_string();
+    assert_eq!(c["roles"]["orchestrator"], json!({"provider":"codex","model":"default","effort":"","speed":"","account":"","read_only":false}), "{c}");
+    assert_eq!((c["roles"]["worker"]["model"].as_str(), c["roles"]["validator"]["read_only"].as_bool()), (Some("default"), Some(true)), "{c}");
+    let ev = log_from(&hub, 0).await;
+    assert!(setting(&ev, &pin(T1)) == "1" && pos(&ev, "the pin", |e| is(e, "SettingSet") && e["key"] == pin(T1).as_str()) > pos(&ev, "the mission", |e| is(e, "SettingSet") && e["key"] == mission::key(&id).as_str()));
+    // its name is no task's role
+    let plan = |role: &str| json!({"milestones":[{"id":"M1","gates":["validator"],"tasks":[{"id":"w1","role":role,"prompt":"Do the work.","asserts":["VAL-A-001"]}]}]});
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: it works (try it)."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_plan", plan("orchestrator")).await; assert!(!ok && err(&r).contains("orchestrator is the mission's own thread, not a task's role"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_plan", plan("validator")).await; assert!(!ok && err(&r).contains("validator is read-only and judges each milestone, it is not a task's role"), "{r}");
+    let (ok, r) = call(&ag, T1, "mission_plan", plan("worker")).await; assert!(ok, "{r}");
+    // the person approves roles as they were read, and reads that they are pinned
+    let ev = log_from(&hub, 0).await; let ask = ev.iter().find(|e| is(e, "AskOpened") && e["tool"] == APPROVE_TOOL).expect("the person is asked").clone();
+    assert!(ask["detail"].as_str().unwrap().contains("\n- orchestrator: codex / default\n- validator: codex / default \u{b7} read-only\n- worker: codex / default\nRoles are pinned: a thread that meets its provider's limit waits for the reset or fails; it is never moved to another provider or model."), "{ask}");
+    ag.answer(ask["id"].as_str().unwrap(), APPROVE_YES).await.unwrap();
+    // every thread the mission starts, its validator's too, is pinned between its creation and its first message
+    let m = mission_when(&hub, "M1 reaches its validator", |m| !m.milestones[0].validator.is_empty()).await;
+    let ev = log_from(&hub, 0).await; let (w1, val) = (thread_of(&m, "w1"), m.milestones[0].validator.clone());
+    for t in [&w1, &val] {
+        let pinned = pos(&ev, "the thread is pinned", |e| is(e, "SettingSet") && e["key"] == pin(t).as_str());
+        assert!(pinned > pos(&ev, "the thread", |e| is(e, "ThreadCreated") && e["id"] == t.as_str()) && pinned < pos(&ev, "its first message", |e| is(e, "MessagePosted") && e["thread"] == t.as_str()) && ev[pinned]["value"] == "1", "{t}");
+        assert_eq!(ev.iter().filter(|e| is(e, "SettingSet") && e["key"] == pin(t).as_str()).count(), 1, "{t} is pinned once");
+    }
+    // the threads start as they did before roles were kept exact: on the provider's default model
+    assert!(ev.iter().filter(|e| is(e, "ThreadCreated") && (e["id"] == w1.as_str() || e["id"] == val.as_str())).all(|e| e["provider"] == "codex" && e["model"] == ""), "a role's `default` is the provider's default model");
+    // the mission ends: its orchestrator's thread is a plain thread again, with the commit that says the mission is done; the threads it started keep their pin
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":[]})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| says(ev, "Mission complete")).await; assert!(says(&ev, "Mission complete"), "{:?}", said(&ev));
+    let over = pos(&ev, "the mission is done", |e| is(e, "SettingSet") && e["key"] == format!("mission.done.{id}").as_str());
+    let cleared = ev.iter().rposition(|e| is(e, "SettingSet") && e["key"] == pin(T1).as_str()).unwrap();
+    assert!(cleared > over && ev[cleared]["value"] == "" && setting(&ev, &pin(T1)).is_empty(), "{}", ev[cleared]);
+    assert_eq!((setting(&ev, &pin(&w1)), setting(&ev, &pin(&val))), ("1".to_string(), "1".to_string()));
+    // a new mission of the thread that names no such role pins nothing
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"The next board.","roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}})).await; assert!(ok, "{r}");
+    assert!(setting(&log_from(&hub, 0).await, &pin(T1)).is_empty()); ag.shutdown();
+}
+
+/// A task whose thread met its provider's limit with no reset to wait for has ended: its thread is pinned, so it was moved nowhere.
+/// The person reads which role could not run and what it is pinned to, then the pause over the failed task.
+#[tokio::test(flavor = "multi_thread")] async fn a_pinned_task_that_ends_at_its_providers_limit_names_its_role() {
+    let child = tid(1);
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Running, thread: child.clone(), ..Default::default() };
+    let m = kept(State::Running, vec![w1]);
+    // the hub stopped after the turn was interrupted at the limit (no reset known: nothing starts it again) and before it took the task's end
+    let extra = ev_line(json!({"$":"SettingSet","key":format!("mission.of.{child}"),"value":"miA","at":1700000051}))
+        + &ev_line(json!({"$":"SettingSet","key":crate::missions::pin_key(&child),"value":"1","at":1700000051}))
+        + &ev_line(json!({"$":"TaskDelegated","task":"k1","parent":T1,"child":child,"depth":1,"provider":"codex","model":"","at":1700000052}))
+        + &ev_line(json!({"$":"TaskStateSet","task":"k1","state":"running","summary":"","at":1700000052}))
+        + &ev_line(json!({"$":"MessagePosted","thread":child,"msg":"m1","role":"user","text":"First.","at":1700000053}))
+        + &ev_line(json!({"$":"TurnChanged","thread":child,"state":"running","at":1700000053}))
+        + &ev_line(json!({"$":"SettingSet","key":format!("provider.resume.{child}"),"value":json!({"target":"codex/","reset":0,"reason":"You've hit your usage limit."}).to_string(),"at":1700000054}))
+        + &ev_line(json!({"$":"TurnChanged","thread":child,"state":"interrupted","at":1700000054}));
+    let (hub, ag, _sd) = mission_up("mi30", |w| kept_log(w, 2, &m, &extra)).await;
+    let ev = said_when(&hub, "Mission paused: task w1 failed.").await;
+    let lines = said(&ev); let named = lines.iter().position(|t| t == "Mission task w1 stopped at its provider's limit. Its role worker is pinned to codex: You've hit your usage limit; it was not moved to another provider. Run it again when the provider has reset, or start a new mission with another role for this work.");
+    assert!(named.is_some_and(|i| i < lines.iter().position(|t| t.starts_with("Mission paused: task w1 failed.")).unwrap()), "the role is named before the pause: {lines:?}");
+    let now = mission_in(&ev).unwrap(); assert!(now.state == State::Paused && now.task("w1").is_some_and(|t| t.state == TaskState::Failed), "{now:?}");
+    assert!(told(&ev).is_empty() && count(&ev, "TaskDelegated") == 1 && ev.iter().any(|e| is(e, "TaskStateSet") && e["task"] == "k1" && e["state"] == "failed"), "nothing is sent to the orchestrator, and nothing started elsewhere: {lines:?}");
+    ag.shutdown();
+}
+
+/// What the hub posted in a thread of the mission that is not its orchestrator's (a watcher's wake is one).
+fn posted(ev: &[Value], thread: &str) -> Vec<Value> { ev.iter().filter(|e| is(e, "MessagePosted") && e["thread"] == thread && e["role"] == "system").cloned().collect() }
+/// A watcher beside the task it watches: started after it in the same pass and told where that task works; its first turn ends at once
+/// and is not its task's end (nothing is recorded, its report is refused, and the tick does not take it for a task that stopped). When
+/// the task ends, Backplane's note with that task's report reaches the watcher's own thread and starts the turn it checks in; the end
+/// of that turn is its task's end, and the milestone goes on. The orchestrator is sent nothing of it.
+#[tokio::test(flavor = "multi_thread")] async fn a_watcher_is_parked_and_woken() {
+    let (hub, ag, sd) = mission_up("mi28", |w| codex_log(w)).await;
+    let roles = json!({"worker":{"provider":"codex"},"analyst":{"provider":"codex","read_only":true},"validator":{"provider":"codex","read_only":true}});
+    let ask = scoped(&hub, &ag, json!({"roles": roles, "parallel": 2}), json!([
+        {"id":"w1","role":"analyst","title":"Check the route","prompt":"Check what was routed.","watches":"r1"},
+        {"id":"r1","role":"worker","title":"Route","prompt":"ZQWAIT route the board.","files":["board.kicad_pcb"],"asserts":["VAL-A-001"]}])).await;
+    let ev = log_from(&hub, 0).await; let detail = ev.iter().find(|e| is(e, "AskOpened") && e["tool"] == APPROVE_TOOL).map(|e| e["detail"].as_str().unwrap_or("").to_string()).unwrap_or_default();
+    assert!(detail.contains("M1: Check the route (analyst, watches Route), Route (worker)"), "the person sees which task is a watcher: {detail}");
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+
+    let running = |m: &Mission, t: &str| m.task(t).is_some_and(|x| x.state == TaskState::Running);
+    let m = mission_when(&hub, "the task and its watcher are at work", |m| running(m, "r1") && running(m, "w1")).await;
+    let (id, r1, w1) = (m.id.clone(), thread_of(&m, "r1"), thread_of(&m, "w1"));
+    // the watcher's first turn has nothing to wait for (the stand-in answers at once): it ends, and its task does not
+    let ev = until(&hub, 0, 60, |ev| ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == w1.as_str())).await;
+    assert!(ev.iter().any(|e| turn_is(e, "completed") && e["thread"] == w1.as_str()), "the watcher's first turn ends: {:?}", said(&ev));
+    let (k_r1, k_w1) = (task_id_of(&ev, &r1), task_id_of(&ev, &w1));
+    assert!(pos(&ev, "r1 started", |e| is(e, "TaskDelegated") && e["child"] == r1.as_str()) < pos(&ev, "w1 started", |e| is(e, "TaskDelegated") && e["child"] == w1.as_str()), "the task it watches is started first, whatever the plan's order");
+    let b = brief_of(&ev, &w1);
+    assert!(b.contains(&format!("You are the watcher of task r1 (Route), which is at work now in thread {r1}. You change nothing. If there is something to observe, call thread_wait on that thread")) && b.contains("Backplane holds your task and wakes you the moment r1 ends, with its report. Do not call wake_on."), "{b}");
+    assert!(!b.contains("ZQWAIT") && !b.contains("You are the validator"), "nothing in its brief is a word the stand-in acts on: {b}");
+    for _ in 0..crate::missions::IDLE_TICKS + 1 { ag.mission_tick().await }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = log_from(&hub, 0).await; let now = mission_in(&ev).unwrap();
+    assert!(!ev.iter().any(|e| (is(e, "TaskStateSet") && e["task"] == k_w1.as_str() && e["state"] == "done") || (is(e, "TaskDelivered") && e["task"] == k_w1.as_str())), "a held watcher's turn end is not its task's end");
+    assert!(running(&now, "w1") && now.held("w1") && now.outbox.is_empty() && now.state == State::Running && posted(&ev, &w1).is_empty(), "{now:?}");
+    assert!(!says(&ev, "stopped without ending") && !says(&ev, "Mission paused"), "a parked watcher is not a task that stopped: {:?}", said(&ev));
+    let (ok, r) = call(&ag, &w1, "mission_report", json!({"summary":"Looks fine."})).await;
+    assert!(!ok && err(&r) == "task r1, which you watch, is still at work: end your turn. Backplane holds your task and wakes you with its report the moment it ends; check and report then", "{r}");
+    assert!(setting(&log_from(&hub, 0).await, &mission::report_key(&id, "w1")).is_empty(), "and nothing of it is kept");
+
+    // the task reports and ends: its watcher is woken in its own thread, with that report, by a note of the outbox
+    let check = json!({"name":"unrouted","how":"kicad_edit run_drc","result":"pass","evidence":"0 unrouted"});
+    let (ok, r) = call(&ag, &r1, "mission_report", json!({"summary":"Routed 41 of 41 nets.","checks":[check]})).await; assert!(ok, "{r}");
+    std::fs::write(sd.join("go"), "").unwrap();
+    let m = mission_when(&hub, "the watcher was woken, has checked and ended, and the milestone goes on", |m| done(m, "r1") && done(m, "w1") && !m.milestones[0].validator.is_empty()).await;
+    let ev = log_from(&hub, 0).await; let wakes = posted(&ev, &w1);
+    assert_eq!(wakes.len(), 1, "one wake: {wakes:?}"); assert_eq!(wakes[0]["msg"], format!("t:{r1}:mi-wake-w1"), "from the thread of the task that ended");
+    let text = wakes[0]["text"].as_str().unwrap();
+    assert!(text.starts_with(&format!("[Backplane mission {id}] Task r1 (Route) has ended (done).\n\nIts report:\nRouted 41 of 41 nets.\n\nChecks the worker ran (its own word, not verified by Backplane):\n- unrouted: pass. kicad_edit run_drc. 0 unrouted\n\nNow do your check")), "{text}");
+    assert!(text.ends_with("call mission_report with what you found. You are task w1 and you change nothing.") && !text.contains("ZQWAIT") && !text.contains("ZQFAIL") && !text.contains("You are the validator"), "{text}");
+    assert_eq!(setting(&ev, &mission::told_key(&id, "wake-w1")), "1", "its marker is in the log");
+    let at = |what: &str, task: &str| pos(&ev, what, |e| is(e, "TaskStateSet") && e["task"] == task && e["state"] == "done");
+    let woke = pos(&ev, "the wake", |e| is(e, "MessagePosted") && e["thread"] == w1.as_str() && e["role"] == "system");
+    assert!(at("r1 done", &k_r1) < woke && woke < at("w1 done", &k_w1), "woken by its task's end, and ended by the turn its wake started");
+    assert_eq!(ev.iter().filter(|e| turn_is(e, "completed") && e["thread"] == w1.as_str()).count(), 2, "its first turn, and the one it checked in");
+    assert!(m.outbox.is_empty() && m.told.iter().any(|k| k == "wake-w1") && told(&ev).is_empty(), "the orchestrator is sent nothing: {:?}", told(&ev));
+    assert_eq!(count(&ev, "TaskDelegated"), 3, "the task, its watcher and the validator: nothing was started twice");
+    ag.shutdown();
+}
+
+/// The hub stopped while a watcher was parked: its first turn had ended and the task it watches had not. At the next start that turn's
+/// end is found in the log as an end the hub never took, and it is still not the watcher's end: the watcher stays held, may not report,
+/// and when the task ends it is woken, checks and ends, as if the hub had never stopped.
+#[tokio::test(flavor = "multi_thread")] async fn a_restart_keeps_a_parked_watcher_held() {
+    let (c1, c2) = (tid(1), tid(2));
+    let r1 = Task { id: "r1".into(), role: "worker".into(), title: "Route".into(), prompt: "Route the board.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Running, thread: c1.clone(), ..Default::default() };
+    let w1 = Task { id: "w1".into(), role: "analyst".into(), prompt: "Check what was routed.".into(), state: TaskState::Running, thread: c2.clone(), watches: "r1".into(), ..Default::default() };
+    let mut m = kept(State::Running, vec![r1, w1]); m.parallel = 2;
+    m.roles.insert("analyst".into(), Role { provider: "codex".into(), read_only: true, ..Default::default() });
+    // the task's thread is at work by the record and was never given a turn; the watcher's first turn has ended, and nothing was recorded for it
+    let child = |th: &str, k: &str, at: u64| ev_line(json!({"$":"SettingSet","key":format!("mission.of.{th}"),"value":"miA","at":at}))
+        + &ev_line(json!({"$":"TaskDelegated","task":k,"parent":T1,"child":th,"depth":1,"provider":"codex","model":"","at":at}))
+        + &ev_line(json!({"$":"TaskStateSet","task":k,"state":"running","summary":"","at":at}));
+    let extra = child(&c1, "k1", 1700000051) + &child(&c2, "k2", 1700000052)
+        + &ev_line(json!({"$":"MessagePosted","thread":c2,"msg":"m1","role":"user","text":"Check what was routed.","at":1700000053}))
+        + &ev_line(json!({"$":"TurnChanged","thread":c2,"state":"running","at":1700000053}))
+        + &ev_line(json!({"$":"MessagePosted","thread":c2,"msg":"m2","role":"assistant","text":"I end my turn and wait for r1.","at":1700000054}))
+        + &ev_line(json!({"$":"TurnChanged","thread":c2,"state":"completed","at":1700000054}));
+    let (hub, ag, _sd) = mission_up("mi29", |w| kept_log(w, 3, &m, &extra)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let ev = log_from(&hub, 0).await; let now = mission_in(&ev).unwrap();
+    assert!(!ev.iter().any(|e| (is(e, "TaskStateSet") && e["task"] == "k2" && e["state"] == "done") || is(e, "TaskDelivered")), "the end the start found in the log is not the watcher's end");
+    assert!(now.held("w1") && now.task("w1").is_some_and(|t| t.state == TaskState::Running) && now.state == State::Running && now.outbox.is_empty() && posted(&ev, &c2).is_empty(), "{now:?}");
+    let (ok, r) = call(&ag, &c2, "mission_report", json!({"summary":"Looks fine."})).await; assert!(!ok && err(&r).starts_with("task r1, which you watch, is still at work: end your turn."), "{r}");
+    // the task ends (its thread is given its turn): the watcher is woken with its last words, checks and ends, and the milestone goes on
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":c1,"text":"Route the board."})).await["ok"], true);
+    let m = mission_when(&hub, "the watcher was woken, has checked and ended", |m| done(m, "r1") && done(m, "w1") && !m.milestones[0].validator.is_empty()).await;
+    let ev = log_from(&hub, 0).await; let wakes = posted(&ev, &c2);
+    assert_eq!(wakes.len(), 1, "one wake: {wakes:?}"); assert_eq!(wakes[0]["msg"], format!("t:{c1}:mi-wake-w1"));
+    assert!(wakes[0]["text"].as_str().unwrap().contains("Task r1 (Route) has ended (done).\n\nIt sent no report. Its last message: re: "), "{}", wakes[0]["text"]);
+    let at = |what: &str, task: &str| pos(&ev, what, |e| is(e, "TaskStateSet") && e["task"] == task && e["state"] == "done");
+    let woke = pos(&ev, "the wake", |e| is(e, "MessagePosted") && e["thread"] == c2.as_str() && e["role"] == "system");
+    assert!(at("r1 done", "k1") < woke && woke < at("w1 done", "k2"), "woken by its task's end, and ended after its wake");
+    assert!(m.outbox.is_empty() && told(&ev).is_empty() && m.state == State::Running, "the orchestrator is sent nothing: {:?}", told(&ev));
+    ag.shutdown();
+}
+
+/// The hub stopped between the verdict that ended a mission and the commit that says so. At the next start that commit is made, once:
+/// the mission is marked ended and its orchestrator's thread, pinned for a role `orchestrator`, is a plain thread again. And a
+/// mission that names no such role leaves its thread unpinned from its first commit, whatever the thread was left with.
+#[tokio::test(flavor = "multi_thread")] async fn a_restart_after_the_last_verdict_ends_the_mission_and_unpins_its_thread() {
+    let child = tid(1);
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Done, thread: child.clone(), ..Default::default() };
+    let mut m = kept(State::Done, vec![w1]); m.milestones[0].passed = true; m.at = 1;
+    m.roles.insert("orchestrator".into(), Role { provider: "codex".into(), model: "default".into(), ..Default::default() });
+    let pin = crate::missions::pin_key(T1);
+    let extra = ev_line(json!({"$":"SettingSet","key":pin,"value":"1","at":1700000050}));
+    let (hub, ag, _sd) = mission_up("mi31", |w| kept_log(w, 2, &m, &extra)).await;
+    let ev = said_when(&hub, "Mission complete").await;
+    let over = pos(&ev, "the mission is marked ended", |e| is(e, "SettingSet") && e["key"] == "mission.done.miA");
+    let cleared = ev.iter().rposition(|e| is(e, "SettingSet") && e["key"] == pin.as_str()).unwrap();
+    assert!(ev[over]["value"] == "1" && cleared > over && ev[cleared]["value"] == "" && mission_in(&ev).is_some_and(|m| m.state == State::Done), "{}", ev[cleared]);
+    ag.mission_pump("miA").await; tokio::time::sleep(Duration::from_millis(300)).await;
+    let ev = log_from(&hub, 0).await; assert_eq!(said(&ev).iter().filter(|t| t.starts_with("Mission complete")).count(), 1, "said once: {:?}", said(&ev));
+    // a thread that was left pinned (it was a pinned task of an earlier mission): its own mission, with no role orchestrator, unpins it
+    hub.commit(&json!({"$":"SettingSet","key":pin,"value":"1","at":now_s()})).await.unwrap();
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"The next board.","roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}})).await; assert!(ok, "{r}");
+    let ev = log_from(&hub, 0).await; let made = pos(&ev, "the new mission", |e| is(e, "SettingSet") && e["key"] == mission::key(r["missionId"].as_str().unwrap()).as_str());
+    assert!(setting(&ev, &pin).is_empty() && ev.iter().rposition(|e| is(e, "SettingSet") && e["key"] == pin.as_str()).unwrap() > made, "unpinned with the mission's first commit");
+    ag.shutdown();
+}
+
+/// A validator's thread is pinned as a task's is. One that met its provider's limit with no reset to wait for has ended without a
+/// verdict: the person reads which role could not run and what it is pinned to, then the pause that a resume answers with a fresh
+/// validator.
+#[tokio::test(flavor = "multi_thread")] async fn a_pinned_validator_that_ends_at_its_providers_limit_names_its_role() {
+    let (c1, c2) = (tid(1), tid(2));
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "First.".into(), asserts: vec!["VAL-A-001".into()], state: TaskState::Done, thread: c1.clone(), ..Default::default() };
+    let mut m = kept(State::Running, vec![w1]); m.milestones[0].validator = c2.clone(); m.milestones[0].validators = vec![c2.clone()];
+    // the hub stopped after the validator's turn was interrupted at the limit (no reset known) and before it took that end
+    let extra = ev_line(json!({"$":"SettingSet","key":format!("mission.of.{c2}"),"value":"miA","at":1700000051}))
+        + &ev_line(json!({"$":"SettingSet","key":crate::missions::pin_key(&c2),"value":"1","at":1700000051}))
+        + &ev_line(json!({"$":"TaskDelegated","task":"k2","parent":T1,"child":c2,"depth":1,"provider":"codex","model":"","at":1700000052}))
+        + &ev_line(json!({"$":"TaskStateSet","task":"k2","state":"running","summary":"","at":1700000052}))
+        + &ev_line(json!({"$":"MessagePosted","thread":c2,"msg":"m1","role":"user","text":"Judge the milestone.","at":1700000053}))
+        + &ev_line(json!({"$":"TurnChanged","thread":c2,"state":"running","at":1700000053}))
+        + &ev_line(json!({"$":"SettingSet","key":format!("provider.resume.{c2}"),"value":json!({"target":"codex/","reset":0,"reason":"You've hit your usage limit."}).to_string(),"at":1700000054}))
+        + &ev_line(json!({"$":"TurnChanged","thread":c2,"state":"interrupted","at":1700000054}));
+    let (hub, ag, _sd) = mission_up("mi32", |w| kept_log(w, 3, &m, &extra)).await;
+    let ev = said_when(&hub, "Mission paused: the validator of milestone M1 ended without a verdict.").await;
+    let lines = said(&ev); let named = lines.iter().position(|t| t == "The validator of milestone M1 stopped at its provider's limit. Its role validator is pinned to codex: You've hit your usage limit; it was not moved to another provider. Resume the mission when the provider has reset: a fresh validator starts.");
+    assert!(named.is_some_and(|i| i < lines.iter().position(|t| t.starts_with("Mission paused: the validator of milestone M1 ended without a verdict.")).unwrap()), "the role is named before the pause: {lines:?}");
+    let now = mission_in(&ev).unwrap(); assert!(now.state == State::Paused && now.milestones[0].validator.is_empty() && !now.milestones[0].passed, "{now:?}");
+    assert!(told(&ev).is_empty() && count(&ev, "TaskDelegated") == 1, "nothing is sent to the orchestrator, and no validator started elsewhere: {lines:?}");
     ag.shutdown();
 }
