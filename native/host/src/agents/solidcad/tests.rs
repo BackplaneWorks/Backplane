@@ -309,6 +309,110 @@ async fn bridged_dirty_buffer_unblocks_on_save_and_refuses_on_keep() {
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "saved 1");
 }
 
+#[tokio::test]
+async fn inactive_dirty_tab_blocks_replace_save_and_checkpoint_restore() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mut r = rig();
+    r.pane.store(true, Ordering::SeqCst);
+    r.s.gate_wait = Some(Duration::ZERO);
+    let fa = r.opened().await;
+    let fb = r.root.join("b.sc").to_string_lossy().into_owned();
+    std::fs::write(&fb, "b-v0").unwrap();
+    // Create a checkpoint of b.sc so we can test checkpoint restore targeting inactive dirty tab b.sc
+    r.s.checkpoint_file(&fb, "initial b", true).unwrap();
+
+    // Mock SolidCraft control server reporting A.sc active+clean and B.sc inactive+dirty!
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (fa_c, fb_c) = (fa.clone(), fb.clone());
+    let fail_list = Arc::new(AtomicBool::new(false));
+    let fl_c = fail_list.clone();
+    let srv = tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let (fa_c, fb_c, fl_c) = (fa_c.clone(), fb_c.clone(), fl_c.clone());
+            tokio::spawn(async move {
+                let mut rd = BufReader::new(&mut s);
+                let mut line = String::new();
+                if rd.read_line(&mut line).await.unwrap_or(0) == 0 { return }
+                let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
+                let res = if fl_c.load(Ordering::SeqCst) {
+                    json!({"ok": false, "id": v["id"], "error": "control busy"})
+                } else {
+                    json!({"ok": true, "id": v["id"], "result": {"documents": [
+                        {"document_id": "doc-a", "path": fa_c, "active": true, "dirty": false},
+                        {"document_id": "doc-b", "path": fb_c, "active": false, "dirty": true}
+                    ]}})
+                };
+                let _ = s.write_all(format!("{res}\n").as_bytes()).await;
+            });
+        }
+    });
+    let root_str = r.root.to_string_lossy().into_owned();
+    crate::solidcraft::embed::set_control_for_test(&root_str, port, "tok", &fa);
+
+    // 1. Replacing/opening inactive dirty tab b.sc is blocked!
+    let (ok, v) = r.call("open", json!({"path":"b.sc"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
+    // 2. Saving over inactive dirty tab b.sc is blocked!
+    let (ok, v) = r.call("save", json!({"path":"b.sc"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
+    // 3. Checkpoint restore targeting inactive dirty tab b.sc is blocked BEFORE restore_file touches disk!
+    std::fs::write(&fb, "b-disk-preserved").unwrap();
+    let (ok, v) = r.s.checkpoint(&r.seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
+    assert_eq!(std::fs::read_to_string(&fb).unwrap(), "b-disk-preserved");
+    // 4. Editing active clean tab a.sc still succeeds!
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(ok, "clean active tab edit should succeed: {v}");
+    // 5. Control document.list failure fails closed on write/replace!
+    fail_list.store(true, Ordering::SeqCst);
+    let (ok, v) = r.call("open", json!({"path":"b.sc"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "busy", "must fail closed on tab list error: {v}");
+
+    crate::solidcraft::embed::set_live_for_test(&root_str, false);
+    srv.abort();
+}
+
+#[tokio::test]
+async fn waiting_save_clears_on_timeout_and_drop() {
+    let base = crate::plat::tmp::short_dir("sc-clr");
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+
+    let mut r = rig();
+    r.pane.store(true, Ordering::SeqCst);
+    r.s.hub = Some(hub);
+    r.s.gate_wait = Some(Duration::from_millis(60));
+    let _f = r.opened().await;
+    let root_str = r.root.to_string_lossy().into_owned();
+    crate::solidcraft::embed::set_live_for_test(&root_str, true);
+    std::fs::write(r.state.join("dirty"), "1").unwrap();
+
+    // Gate timeout clears coedit back to Null (no stale waiting_save banner)
+    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
+    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
+    assert!(crate::solidcraft::embed::coedit_state_for_test(&root_str).is_null(), "waiting_save must clear on timeout");
+
+    // Task cancellation (drop mid-wait) also clears coedit back to Null via CoeditClear drop guard
+    r.s.gate_wait = Some(Duration::from_secs(10));
+    let r = Arc::new(r);
+    let r2 = r.clone();
+    let h = tokio::spawn(async move { r2.call("execute", json!({"command":"solid.box"})).await });
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(crate::solidcraft::embed::coedit_state_for_test(&root_str)["state"], "waiting_save");
+    h.abort();
+    let _ = h.await;
+    for _ in 0..40 {
+        if crate::solidcraft::embed::coedit_state_for_test(&root_str).is_null() { break }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(crate::solidcraft::embed::coedit_state_for_test(&root_str).is_null(), "waiting_save must clear on drop/cancel");
+    crate::solidcraft::embed::set_live_for_test(&root_str, false);
+}
+
 #[test]
 fn a_bridged_server_gets_the_port_and_the_folders() {
     let a = args(&Spawn { program: "x".into(), mode: Mode::Bridged { port: 7, token: "secret".into() }, allow: vec!["/p".into(), "/h/ck".into()], env: vec![] });

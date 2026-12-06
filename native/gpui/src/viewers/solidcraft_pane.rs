@@ -1146,7 +1146,7 @@ impl SolidCraftPane {
 
     pub fn reload_remote(&mut self, cx: &mut Context<Self>) {
         let Some(ref r) = self.remote else { return };
-        self.rpc("solidcraft.remote.reload", json!({"project": r, "force": true}));
+        self.rpc("solidcraft.remote.reload", json!({"remote": r, "force": true}));
         cx.notify();
     }
 
@@ -1157,14 +1157,14 @@ impl SolidCraftPane {
             .map_or(0, |d| d.as_secs());
         self.rpc(
             "solidcraft.remote.push",
-            json!({"project": r, "copyLabel": format!("copy-{ts}")}),
+            json!({"remote": r, "copyLabel": format!("copy-{ts}")}),
         );
         cx.notify();
     }
 
     pub fn retry_remote_sync(&mut self, cx: &mut Context<Self>) {
         let Some(ref r) = self.remote else { return };
-        self.rpc("solidcraft.remote.sync", json!({"project": r}));
+        self.rpc("solidcraft.remote.sync", json!({"remote": r}));
         cx.notify();
     }
 
@@ -1986,8 +1986,52 @@ impl Render for SolidCraftPane {
         };
 
         let ce_state = coedit_banner(&self.info);
-        let agent_editing = matches!(ce_state, Some(CoeditBanner::Editing { .. }));
+        // Permanent fixed-height (30px) status strip so transitions between idle, active agent editing,
+        // waiting_save, and conflict NEVER shift or resize the embedded X11 SolidCraft viewport (0px delta).
+        let bar_base = |el: Stateful<Div>| {
+            el.h(px(30.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .bg(c("panel"))
+                .border_b_1()
+                .text_size(crate::scale::tpx(12.))
+        };
         let coedit_el: Option<AnyElement> = match ce_state {
+            Some(CoeditBanner::Editing { tool }) => {
+                let label = if tool.is_empty() {
+                    "Applying change…".to_string()
+                } else {
+                    format!("Applying {tool}…")
+                };
+                Some(
+                    bar_base(crate::ui::with_rect(
+                        div().id("solidcraft-coedit-editing"),
+                        || "solidcraft:coedit_editing".to_string(),
+                    ))
+                    .border_color(c("accent"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .py(px(1.))
+                                    .bg(c("accent"))
+                                    .text_color(c("bg"))
+                                    .text_size(crate::scale::tpx(10.))
+                                    .child("AGENT EDITING"),
+                            )
+                            .child(div().text_color(c("text")).child(label)),
+                    )
+                    .into_any_element(),
+                )
+            }
             Some(CoeditBanner::WaitingSave { file, reason }) => {
                 let msg = if file.is_empty() {
                     reason
@@ -1995,25 +2039,16 @@ impl Render for SolidCraftPane {
                     format!("Unsaved edits in {file} — save to let the agent continue")
                 };
                 Some(
-                    crate::ui::with_rect(
+                    bar_base(crate::ui::with_rect(
                         div().id("solidcraft-coedit-waiting"),
                         || "solidcraft:coedit_waiting".to_string(),
-                    )
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(c("panel"))
-                    .border_b_1()
+                    ))
                     .border_color(c("accent"))
-                    .text_size(crate::scale::tpx(12.))
-                    .child(div().flex_1().min_w_0().text_color(c("text")).child(msg))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("text")).child(msg))
                     .child(
                         div()
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .gap_2()
                             .child(
@@ -2058,25 +2093,16 @@ impl Render for SolidCraftPane {
                     format!("{file}: {reason}")
                 };
                 Some(
-                    crate::ui::with_rect(
+                    bar_base(crate::ui::with_rect(
                         div().id("solidcraft-coedit-conflict"),
                         || "solidcraft:coedit_conflict".to_string(),
-                    )
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .bg(c("panel"))
-                    .border_b_1()
+                    ))
                     .border_color(c("bad"))
-                    .text_size(crate::scale::tpx(12.))
-                    .child(div().flex_1().min_w_0().text_color(c("bad")).child(msg))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("bad")).child(msg))
                     .child(
                         div()
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .gap_2()
                             .child(
@@ -2102,9 +2128,9 @@ impl Render for SolidCraftPane {
                                 .px_2()
                                 .py(px(2.))
                                 .border_1()
-                                .border_color(c("line"))
+                                .border_color(c("bad"))
                                 .bg(c("raise"))
-                                .text_color(c("text"))
+                                .text_color(c("bad"))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c("panel")))
                                 .child("Discard & Reload")
@@ -2130,12 +2156,11 @@ impl Render for SolidCraftPane {
                     .into_any_element(),
                 )
             }
-            Some(CoeditBanner::Editing { .. }) | None => None,
+            None => None,
         };
 
-        let banner_el: Option<AnyElement> = coedit_el.or_else(|| {
-            self.remote.as_ref().and_then(|_| {
-                match sync_banner(&self.info)? {
+        let remote_el: Option<AnyElement> = self.remote.as_ref().and_then(|_| {
+            match sync_banner(&self.info)? {
                 SyncBanner::Conflict { files } => {
                     let names = if files.is_empty() {
                         t("viewer.history.changed")
@@ -2143,90 +2168,95 @@ impl Render for SolidCraftPane {
                         tf("gpui.c.kicad.changed", &[("files", Arg::Str(files.join(", ")))])
                     };
                     Some(
-                        div()
-                            .id("solidcraft-sync-conflict")
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .px_3()
-                            .py_1()
-                            .bg(c("panel"))
-                            .border_b_1()
-                            .border_color(c("bad"))
-                            .text_size(crate::scale::tpx(12.))
-                            .child(div().flex_1().min_w_0().text_color(c("bad")).child(names))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .id("solidcraft-conflict-reload")
-                                            .px_2()
-                                            .py(px(2.))
-                                            .border_1()
-                                            .border_color(c("line"))
-                                            .bg(c("raise"))
-                                            .text_color(c("text"))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(c("panel")))
-                                            .child("Discard & Reload")
-                                            .on_click(cx.listener(|this, _, _, cx| this.reload_remote(cx))),
+                        bar_base(crate::ui::with_rect(
+                            div().id("solidcraft-sync-conflict"),
+                            || "solidcraft:sync_conflict".to_string(),
+                        ))
+                        .border_color(c("bad"))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("bad")).child(names))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    crate::ui::with_rect(
+                                        div().id("solidcraft-conflict-reload"),
+                                        || "solidcraft:conflict_reload".to_string(),
                                     )
-                                    .child(
-                                        div()
-                                            .id("solidcraft-conflict-copy")
-                                            .px_2()
-                                            .py(px(2.))
-                                            .border_1()
-                                            .border_color(c("line"))
-                                            .bg(c("raise"))
-                                            .text_color(c("text"))
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(c("panel")))
-                                            .child(t("gpui.c.kicad.keep.yours"))
-                                            .on_click(cx.listener(|this, _, _, cx| this.save_remote_copy(cx))),
-                                    ),
-                            )
-                            .into_any_element(),
+                                    .px_2()
+                                    .py(px(2.))
+                                    .border_1()
+                                    .border_color(c("bad"))
+                                    .bg(c("raise"))
+                                    .text_color(c("bad"))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c("panel")))
+                                    .child("Discard & Reload")
+                                    .on_click(cx.listener(|this, _, _, cx| this.reload_remote(cx))),
+                                )
+                                .child(
+                                    crate::ui::with_rect(
+                                        div().id("solidcraft-conflict-copy"),
+                                        || "solidcraft:conflict_copy".to_string(),
+                                    )
+                                    .px_2()
+                                    .py(px(2.))
+                                    .border_1()
+                                    .border_color(c("line"))
+                                    .bg(c("raise"))
+                                    .text_color(c("text"))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c("panel")))
+                                    .child(t("gpui.c.kicad.keep.yours"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_remote_copy(cx))),
+                                ),
+                        )
+                        .into_any_element(),
                     )
                 }
                 SyncBanner::Offline(msg) => Some(
-                    div()
-                        .id("solidcraft-sync-offline")
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .bg(c("panel"))
-                        .border_b_1()
-                        .border_color(c("rule"))
-                        .text_size(crate::scale::tpx(12.))
-                        .child(div().flex_1().min_w_0().text_color(c("dim")).child(msg))
-                        .child(
-                            div()
-                                .id("solidcraft-sync-retry")
-                                .px_2()
-                                .py(px(2.))
-                                .border_1()
-                                .border_color(c("line"))
-                                .bg(c("raise"))
-                                .text_color(c("text"))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c("panel")))
-                                .child(trs("Retry"))
-                                .on_click(cx.listener(|this, _, _, cx| this.retry_remote_sync(cx))),
+                    bar_base(crate::ui::with_rect(
+                        div().id("solidcraft-sync-offline"),
+                        || "solidcraft:sync_offline".to_string(),
+                    ))
+                    .border_color(c("rule"))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(msg))
+                    .child(
+                        crate::ui::with_rect(
+                            div().id("solidcraft-sync-retry"),
+                            || "solidcraft:sync_retry".to_string(),
                         )
-                        .into_any_element(),
+                        .px_2()
+                        .py(px(2.))
+                        .border_1()
+                        .border_color(c("line"))
+                        .bg(c("raise"))
+                        .text_color(c("text"))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c("panel")))
+                        .child(trs("Retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_remote_sync(cx))),
+                    )
+                    .into_any_element(),
                 ),
             }
-            })
+        });
+
+        let idle_label = if self.remote.is_some() {
+            "Remote sync · Ready"
+        } else {
+            "Co-edit · Ready"
+        };
+        let banner_el: AnyElement = coedit_el.or(remote_el).unwrap_or_else(|| {
+            bar_base(crate::ui::with_rect(
+                div().id("solidcraft-coedit-idle"),
+                || "solidcraft:coedit_idle".to_string(),
+            ))
+            .border_color(c("rule"))
+            .child(div().text_color(c("dim")).child(idle_label))
+            .into_any_element()
         });
 
         let body = crate::ui::with_rect(div().id("solidcraft-pane"), || "solidcraft:pane".to_string())
@@ -2237,7 +2267,7 @@ impl Render for SolidCraftPane {
             .bg(if light { c("view") } else { Rgba::from(rgb(0x282b35)) })
             .track_focus(&focus)
             .border_2()
-            .border_color(if keys || agent_editing {
+            .border_color(if keys {
                 c("accent")
             } else {
                 Rgba { a: 0., ..c("accent") }
@@ -2288,7 +2318,7 @@ impl Render for SolidCraftPane {
                 .inset_0()
             });
 
-        div().size_full().flex().flex_col().children(banner_el).child(body)
+        div().size_full().flex().flex_col().child(banner_el).child(body)
     }
 }
 

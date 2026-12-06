@@ -721,7 +721,28 @@ pub fn set_live_for_test(root: &str, live: bool) {
     with(root, |s| {
         s.pid = if live { 1 } else { 0 };
         s.state = if live { "ready".into() } else { "stopped".into() };
+        if !live {
+            s.port = 0;
+            s.token.clear();
+            s.file.clear();
+            s.coedit = Value::Null;
+        }
     });
+}
+#[cfg(test)]
+pub fn set_control_for_test(root: &str, port: u16, token: &str, file: &str) {
+    with(root, |s| {
+        s.pid = 4242;
+        s.state = "ready".into();
+        s.port = port;
+        s.token = token.into();
+        s.file = file.into();
+        s.coedit = Value::Null;
+    });
+}
+#[cfg(test)]
+pub fn coedit_state_for_test(root: &str) -> Value {
+    snapshot(root).coedit
 }
 /// Currently open file in the SolidCraft session for `root` ("" if none).
 pub fn open_file_of(root: &str) -> String {
@@ -892,6 +913,8 @@ async fn resolve_target_root(hub: &Arc<Hub>, p: &Value) -> Result<(String, Optio
             let m = hub.model().await;
             m.projects.get(rem).is_some_and(|p| !p.removed)
                 || m.threads.values().any(|t| !t.deleted && t.project == rem)
+                || crate::net::peerws::connected(&hub.cfg.home, link)
+                || super::remote::cache_dir(&hub.cfg.home, link, proj_id).is_dir()
         };
         if !known {
             return Err(format!("{rem} is not in a project this hub knows"));
