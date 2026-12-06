@@ -819,3 +819,93 @@ fn drc(unrouted: usize) -> Value { json!({"violations":[{"type":"silk_overlap","
     let m = mission_when(&hub, "the second reminder left the outbox", |m| m.outbox.is_empty() && m.told.last().is_some_and(|k| k == "again-plan-M1-w1~1")).await;
     assert!(m.state == State::Running && m.resumed == 1 && paused(&log_from(&hub, 0).await) == 1, "{m:?}"); ag.shutdown();
 }
+
+/// A turn's usage as a provider reports it with its own dollars, for a thread of a test's mission.
+fn usage_ev(thread: &str, key: &str, cost: u64) -> Value { json!({"$":"TurnUsage","thread":thread,"provider":"codex","model":"m","key":key,"input":1000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":cost,"known":"co","basis":"b","at":now_s()}) }
+
+/// What a mission spent is read from its own threads and answered by role and by provider: its task's thread, its validator's, and its
+/// orchestrator's since the mission was created (what that thread had used before is not the mission's, nor what it uses once the
+/// mission is done). What the accounts its roles run on have left comes with it, and both are kept beside the mission for the panel.
+#[tokio::test(flavor = "multi_thread")] async fn status_lists_spend_by_role() {
+    let (hub, ag, sd) = mission_up("mi21", |w| codex_log(w)).await;
+    hub.commit(&usage_ev(T1, "before", 5_000_000_000)).await.unwrap();
+    let (m, val) = at_validator(&hub, &ag).await; let w1 = thread_of(&m, "w1");
+    assert!(m.based && m.base_nano >= 5_000_000_000 && m.base_tokens >= 1_500 && m.base_turns >= 1, "where the orchestrator's thread stood when it created the mission: {m:?}");
+    assert!(m.milestones[0].validators == [val.clone()] && done(&m, "w1"), "the validator's thread is kept for the count: {m:?}");
+    let ev = until(&hub, 0, 60, |ev| ev.iter().any(|e| is(e, "TurnUsage") && e["thread"] == w1.as_str())).await;
+    assert!(ev.iter().any(|e| is(e, "TurnUsage") && e["thread"] == w1.as_str()), "the task's turn was counted");
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let (ok, st) = call(&ag, T1, "mission_status", json!({})).await; assert!(ok, "{st}");
+    let sp = &st["spent"]; let w = &sp["byRole"]["worker"];
+    for k in ["totalNano", "byRole", "byProvider", "orchestrator", "validators"] { assert!(!sp[k].is_null(), "{k}: {st}") }
+    assert!(w["threads"] == 1 && n(&w["turns"]) >= 1 && n(&w["tokens"]) > 0 && w["nano"].is_u64(), "the task's one thread and what it used: {st}");
+    assert_eq!(w["unpriced"].as_bool(), Some(n(&w["nano"]) == 0), "tokens with no dollars for them are marked, never shown as free: {st}");
+    assert!(sp["validators"]["threads"] == 1 && sp["byRole"]["validator"] == sp["validators"], "the validator at work is counted: {st}");
+    assert!(sp["orchestrator"]["threads"] == 1 && sp["byRole"]["orchestrator"] == sp["orchestrator"], "and the orchestrator's own thread: {st}");
+    assert!(sp["byProvider"]["codex"]["threads"] == 3 && sp["byProvider"].as_object().is_some_and(|o| o.len() == 1), "every thread of it runs on codex: {st}");
+    let total: u64 = sp["byRole"].as_object().unwrap().values().map(|r| n(&r["nano"])).sum();
+    assert!(n(&sp["totalNano"]) == total && st["spentNano"] == sp["totalNano"] && total < 5_000_000_000, "the total is every role's; what the orchestrator had spent before the mission is not in it: {st}");
+    assert!(st["budgetLeftNano"].is_null(), "no budget, so nothing is left of one: {st}");
+    // what is left: a list, of the accounts its roles run on only, each with what its provider reports or null
+    let left = st["left"].as_array().cloned().unwrap_or_else(|| panic!("left is a list: {st}"));
+    let cx = left.iter().find(|r| r["provider"] == "codex").unwrap_or_else(|| panic!("the codex login is listed: {st}"));
+    assert!(left.iter().all(|r| r["provider"] == "codex"), "no account of a provider the mission does not run on: {st}");
+    assert!(cx["label"].is_string() && (cx["remainingPercent"].is_number() || cx["remainingPercent"].is_null()) && cx["held"].is_boolean() && cx["heldUntil"].is_u64() && cx["windows"].is_array(), "{cx}");
+    // a task's or validator's thread reads the same
+    let (ok, st) = call(&ag, &val, "mission_status", json!({})).await; assert!(ok && st["spent"]["byRole"]["worker"]["threads"] == 1 && st["left"].is_array(), "{st}");
+    // both are kept beside the mission by the pump, for the person's panel
+    let key = mission::spend_key(&m.id);
+    let ev = until(&hub, 0, 60, |ev| serde_json::from_str::<Value>(&setting(ev, &key)).is_ok_and(|v| v["byRole"]["validator"]["threads"] == 1)).await;
+    let kept: Value = serde_json::from_str(&setting(&ev, &key)).unwrap_or_default();
+    assert!(kept["byRole"]["validator"]["threads"] == 1 && kept["byRole"]["worker"]["threads"] == 1 && kept["orchestrator"]["threads"] == 1, "the spend by role: {kept}");
+    let kept: Value = serde_json::from_str(&setting(&ev, &mission::left_key(&m.id))).unwrap_or_default();
+    assert!(kept.as_array().is_some_and(|l| l.iter().any(|r| r["provider"] == "codex")), "what is left: {kept}");
+    // it passes and is done: it says what it spent, and what its orchestrator's thread uses afterwards is not the mission's
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":[]})).await; assert!(ok, "{r}");
+    let ev = said_when(&hub, "Mission complete").await; assert!(said(&ev).iter().any(|t| t.starts_with("Mission complete: every milestone passed its validation. Spent ")), "{:?}", said(&ev));
+    hub.commit(&usage_ev(T1, "after", 7_000_000_000)).await.unwrap();
+    std::fs::write(sd.join("release"), "").unwrap();
+    let ev = until(&hub, 0, 60, |ev| count(ev, "TaskDelivered") == 2).await; assert_eq!(count(&ev, "TaskDelivered"), 2, "the validator's task ends");
+    let (ok, st) = call(&ag, T1, "mission_status", json!({})).await;
+    assert!(ok && st["state"] == "done" && st["next"] == "done" && st["spentNano"].as_u64().is_some_and(|x| x < 5_000_000_000) && st["spent"]["orchestrator"]["threads"] == 1, "{st}");
+    ag.shutdown();
+}
+
+/// The budget is held against what all the mission's threads have spent by now, read each time the mission is pumped (the tick does
+/// it every minute): what a task at work has spent stops the mission though no task has recorded anything yet.
+#[tokio::test(flavor = "multi_thread")] async fn the_budget_counts_what_no_task_recorded() {
+    let (hub, ag, sd) = mission_up("mi22", |w| codex_log(w)).await;
+    let ask = scoped(&hub, &ag, json!({"budget_usd": 2}), json!([{"id":"w1","role":"worker","prompt":"ZQWAIT do the work.","asserts":["VAL-A-001"]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "the task is at work", |m| m.task("w1").is_some_and(|t| t.state == TaskState::Running)).await; let w1 = thread_of(&m, "w1");
+    assert!(m.state == State::Running && m.budget_nano == 2_000_000_000 && m.spent_all() < m.budget_nano, "{m:?}");
+    // the task's provider says its turn cost $3 so far; the tick looks at the mission
+    hub.commit(&usage_ev(&w1, "k1", 3_000_000_000)).await.unwrap();
+    ag.mission_tick().await;
+    let ev = said_when(&hub, "the mission's budget is spent").await; let m = mission_in(&ev).unwrap();
+    assert!(m.state == State::Paused && m.why == "the mission's budget is spent" && m.seen_nano >= 3_000_000_000 && m.spent_nano() < 2_000_000_000, "paused on the reading, not on what its task recorded: {m:?}");
+    let kept: Value = serde_json::from_str(&setting(&ev, &mission::spend_key(&m.id))).unwrap_or_default();
+    assert!(kept["byRole"]["worker"]["nano"].as_u64().is_some_and(|x| x >= 3_000_000_000) && kept["byRole"]["worker"]["unpriced"] == false, "the panel's record has the task's spend: {kept}");
+    let (ok, st) = call(&ag, T1, "mission_status", json!({})).await;
+    assert!(ok && st["next"] == "paused: the mission's budget is spent" && st["budgetLeftNano"] == 0 && st["spentNano"].as_u64().is_some_and(|x| x >= 3_000_000_000), "{st}");
+    std::fs::write(sd.join("go"), "").unwrap(); ag.shutdown();
+}
+
+/// The note that hands a round's reports to the orchestrator also says what the mission has spent so far against its budget and what
+/// its accounts have left, after the reports and before the instruction that ends the note.
+#[tokio::test(flavor = "multi_thread")] async fn a_rounds_note_says_what_was_spent_and_what_is_left() {
+    let (hub, ag, _sd) = mission_up("mi23", |w| codex_log(w)).await;
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"A small board.","budget_usd":50,"roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}}})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: it works (try it)."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":[{"id":"M1","rounds":true,"gates":["validator"],"tasks":[{"id":"a1","role":"worker","prompt":"Do the work.","asserts":["VAL-A-001"]}]}]})).await; assert!(ok, "{r}");
+    let open = open_approval(&hub).await; assert_eq!(open.len(), 1, "one approval is open");
+    let ev = log_from(&hub, 0).await; let ask = ev.iter().find(|e| is(e, "AskOpened") && e["tool"] == APPROVE_TOOL).expect("the person is asked");
+    assert!(ask["detail"].as_str().unwrap().contains("\n\nThe budget counts every thread of the mission: its tasks, its validators and this thread since the mission was created."), "the person approves a budget knowing what it counts: {ask}");
+    ag.answer(&open[0], APPROVE_YES).await.unwrap();
+    let ev = until(&hub, 0, 90, |ev| told(ev).len() == 1).await;
+    let note = told(&ev).first().cloned().cloned().unwrap_or_else(|| panic!("no round note: {:?}", said(&ev))); let text = note["text"].as_str().unwrap();
+    assert!(text.contains("\n\nSpent so far: $") && text.contains(" of $50.00.") && text.contains(" Left: codex: "), "{text}");
+    let (line, last) = (text.find("\n\nSpent so far: $").unwrap(), text.find("\n\nOpen issues not yet answered: none.\nNow either plan the next round (mission_round").unwrap_or_else(|| panic!("the instruction: {text}")));
+    assert!(text.find("--- a1 ---").is_some_and(|at| at < line) && line < last && text.ends_with("The next round would be round 2 of at most 12."), "after the reports, before the instruction, which stays the note's last word: {text}");
+    ag.shutdown();
+}

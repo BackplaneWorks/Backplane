@@ -47,13 +47,16 @@ fn mission_word(m: &Mission) -> &'static str {
 }
 /// A mission in its orchestrator's thread: the mission in a line (what is at work, how far, what it spent, or why it waits), each milestone with
 /// how it stands, and the tasks of the milestone at work with their threads to open. Also how many of its threads are at work now.
+/// Once the hub has read what its threads spent (`mission.spend.<id>`, with `mission.left.<id>`: agents/mission.rs keeps both while the
+/// mission is pumped), two rows follow the head: what each role spent, and what is left of the budget and of each account its roles
+/// run on. They are notes (state `note`): nothing is at work in them, nothing opens, and they are not counted as work that ended.
 /// A milestone planned in rounds says which round it is at and lists that round's tasks only; between two rounds it says that the
 /// orchestrator plans the next. (A person reads "round"; in the mission's data that is `wave`, and `round` is the fix round.)
 fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
     use missions::{State as Ms, TaskState as Ts};
     let name = |x: &missions::Milestone| if x.title.trim().is_empty() { x.id.clone() } else { format!("{} {}", x.id, x.title.trim()) };
     let all: Vec<&missions::Task> = m.milestones.iter().flat_map(|x| &x.tasks).collect();
-    let (total, done, spent) = (all.len(), all.iter().filter(|t| t.state == Ts::Done).count(), m.spent_nano());
+    let (total, done, spent) = (all.len(), all.iter().filter(|t| t.state == Ts::Done).count(), m.spent_all());
     let cost = if m.budget_nano > 0 { format!(" \u{b7} {} of {}", usd(spent), usd(m.budget_nano)) } else if spent > 0 { format!(" \u{b7} {} spent", usd(spent)) } else { String::new() };
     let cur = m.milestones.get(m.at);
     let doing = match m.state {
@@ -65,6 +68,12 @@ fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
     };
     let mut rows = vec![json!({"title": format!("Mission: {}", first_line(&m.brief, 80)), "kind": "mission", "state": mission_word(m), "doing": doing})];
     if m.state == Ms::Scoping { return (rows, 0) }
+    if let Ok(t) = serde_json::from_str::<missions::Tally>(set(st, format!("mission.spend.{}", m.id))) {
+        // what is left is the hub's last reading too; an account whose provider reports nothing reads "not reported", never a figure
+        let left: Vec<Value> = serde_json::from_str(set(st, format!("mission.left.{}", m.id))).unwrap_or_default();
+        rows.push(json!({"title": "Spend by role", "kind": "spend", "state": "note", "doing": missions::brief::spend_text(&t)}));
+        rows.push(json!({"title": "Left", "kind": "spend", "state": "note", "doing": missions::brief::left_text(m, &left)}));
+    }
     let mut live = 0;
     for (i, x) in m.milestones.iter().enumerate() {
         let here = i == m.at && m.state != Ms::Done && m.state != Ms::Awaiting;
@@ -274,7 +283,7 @@ pub fn subs_at(st: &State, thread: &str, log: &Value, now: u64) -> Value {
         }
     }
     if rows.is_empty() { return Value::Null }
-    let word = if live > 0 { format!("{live} at work") } else if let Some(m) = mission.as_ref().filter(|m| m.state != missions::State::Done) { format!("mission {}", mission_word(m)) } else { format!("{} done", rows.len()) };
+    let word = if live > 0 { format!("{live} at work") } else if let Some(m) = mission.as_ref().filter(|m| m.state != missions::State::Done) { format!("mission {}", mission_word(m)) } else { format!("{} done", rows.iter().filter(|r| r["state"] != "note").count()) };
     json!({"busy": if live > 0 { format!("{live} at work") } else { String::new() }, "word": word, "live": live, "rows": rows})
 }
 /// Subs.view.window: how many entries of the subagent log one subagent's view reads (newest first); Subs.view.shown: the entries it sends, newest kept.
@@ -477,6 +486,39 @@ mod tests {
         assert_eq!(read(&v), ["Mission: A small sensor board. | mission | waiting for approval | waiting for approval: 2 milestones, 4 tasks", "M1 Schematic | milestone | waiting | ", "M2 | milestone | waiting | "]);
         m.state = Ms::Done; for x in m.milestones.iter_mut() { x.passed = true } m.at = 2; put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
         assert_eq!(read(&v), ["Mission: A small sensor board. | mission | done | done: 2 milestones passed \u{b7} $1.25 of $50.00", "M1 Schematic | milestone | passed | ", "M2 | milestone | passed | "]); assert_eq!(v["word"], "3 done");
+    }
+    // what a mission spent by role and what is left: two rows after the head, from what the hub last read; none before it has read anything
+    #[test] fn a_mission_lists_spend_and_what_is_left() {
+        use crate::missions::{Milestone, Row, State as Ms, Tally, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#] { s.apply_line(l); }
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, budget_nano: 50_000_000_000, seen_nano: 1_250_000_000, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![Task { id: "s1".into(), role: "schematic".into(), prompt: "p".into(), state: Ts::Done, ..Default::default() }], ..Default::default() }];
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(s: &State) -> Vec<String> { subs_at(s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); put(&mut s, &m);
+        // nothing read yet: the mission's rows are as they always were, and the head has what the mission knows it spent
+        assert_eq!(read(&s), ["Mission: A small board. | mission | working | M1 \u{b7} 1 of 1 tasks done \u{b7} $1.25 of $50.00", "M1 | milestone | in progress | ", "s1: schematic | schematic | done | "]);
+        // read: who spent what (a role with turns its provider gave no price for is marked, never shown as free), then what is left
+        let row = |nano: u64, unpriced: bool| Row { nano, tokens: 10, turns: 1, threads: 1, unpriced };
+        let mut t = Tally { total_nano: 1_250_000_000, ..Default::default() };
+        for (k, r) in [("schematic", row(800_000_000, false)), ("layout", row(300_000_000, true)), ("validator", row(100_000_000, false)), ("orchestrator", row(50_000_000, false))] { t.by_role.insert(k.into(), r); }
+        s.settings.insert("mission.spend.mi1".into(), serde_json::to_string(&t).unwrap());
+        s.settings.insert("mission.left.mi1".into(), r#"[{"provider":"claude","label":"Default account","remainingPercent":62.4,"held":false,"heldUntil":0,"windows":[]},{"provider":"codex","label":"Default account","remainingPercent":null,"held":false,"heldUntil":0,"windows":[]}]"#.into());
+        let rows = read(&s);
+        assert_eq!(rows[..3], ["Mission: A small board. | mission | working | M1 \u{b7} 1 of 1 tasks done \u{b7} $1.25 of $50.00",
+            "Spend by role | spend | note | layout $0.30+ \u{b7} schematic $0.80 \u{b7} validator $0.10 \u{b7} orchestrator $0.05", "Left | spend | note | budget $48.75 \u{b7} claude 62% \u{b7} codex not reported"]);
+        assert_eq!(rows[3..], ["M1 | milestone | in progress | ", "s1: schematic | schematic | done | "], "the mission's own rows follow, unchanged");
+        let v = subs_at(&s, "t1", &Value::Null, 1012); assert!(v["rows"][1]["act"].is_null() && v["rows"][2]["act"].is_null() && v["live"] == 0, "a note opens nothing and is not at work");
+        // no reading of the accounts: the budget alone; no budget: said so
+        s.settings.remove("mission.left.mi1"); assert_eq!(read(&s)[2], "Left | spend | note | budget $48.75");
+        m.budget_nano = 0; put(&mut s, &m); assert_eq!(read(&s)[2], "Left | spend | note | no budget cap");
+        // done: the notes are not counted as work that ended; while it waits for approval or is scoped again it has no such rows
+        m.state = Ms::Done; m.milestones[0].passed = true; m.at = 1; put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!((v["rows"].as_array().unwrap().len(), v["word"].as_str()), (4, Some("2 done")));
+        m.state = Ms::Scoping; put(&mut s, &m); assert_eq!(read(&s).len(), 1, "a mission that is being scoped is one line");
+        // a snapshot that cannot be read is no rows, not a broken panel
+        m.state = Ms::Running; m.at = 0; m.milestones[0].passed = false; put(&mut s, &m); s.settings.insert("mission.spend.mi1".into(), "not json".into()); assert_eq!(read(&s).len(), 3);
     }
     // a milestone planned in rounds: its row says the round, only that round's tasks are listed, and between two rounds it says who acts
     #[test] fn a_milestone_planned_in_rounds_lists_the_round_at_work() {

@@ -1,8 +1,9 @@
 //! What a mission's threads and the person are told: a task's whole brief (a fresh thread knows nothing else), the validator's, the plan as
 //! the person approves it, the note a failed validation sends the orchestrator, the note that hands it a round's reports and asks for the
-//! next round, the reminder of a note it did not answer, what the hub's tick says when a mission would otherwise sit, and a task's report
-//! as those after it read it. Pure text from the mission and its contract.
-use super::{assert_ids, doc_key, issue_id, Milestone, Mission, Next, Report, Said, Task, TaskState, NOTE_MAX, VALIDATOR};
+//! next round, the reminder of a note it did not answer, what the hub's tick says when a mission would otherwise sit, a task's report
+//! as those after it read it, and what the mission spent and has left, in words. Pure text from the mission and its contract.
+use super::{assert_ids, doc_key, issue_id, Milestone, Mission, Next, Report, Row, Said, Tally, Task, TaskState, NOTE_MAX, ORCHESTRATOR, VALIDATOR};
+use serde_json::Value;
 
 /// The most of one handoff a later task is given. A report is given whole: it was held to REPORT_MAX when it was taken, and one whose
 /// text (longer than its JSON by its headings and by the task's id on each open line) would be cut here was refused then (the hub's
@@ -103,6 +104,8 @@ pub fn plan_summary(m: &Mission) -> String {
         if !r.effort.is_empty() { bits.push(r.effort.clone()) } if !r.speed.is_empty() { bits.push(r.speed.clone()) } if r.read_only { bits.push("read-only".into()) }
         s += &format!("\n- {name}: {}", bits.join(" \u{b7} "));
     }
+    // what the budget is held against is more than the tasks: said, so that a pause for it is no surprise
+    if m.budget_nano > 0 { s += "\n\nThe budget counts every thread of the mission: its tasks, its validators and this thread since the mission was created. Backplane reads it at least once a minute, so a turn at work may pass it before the mission pauses." }
     for ms in &m.milestones {
         let tasks = ms.tasks.iter().map(|t| format!("{} ({})", if t.title.trim().is_empty() { t.id.as_str() } else { t.title.trim() }, t.role)).collect::<Vec<_>>().join(", ");
         // a milestone planned in rounds: the person approves its bound and what it answers for, not tasks that are not planned yet
@@ -189,6 +192,55 @@ pub fn provider_note(task: &str, reason: &str) -> String {
     if r.is_empty() { format!("Mission task {task} waits for its provider.") } else { format!("Mission task {task} waits for its provider: {}.", cut(r, 300)) }
 }
 
+/// The most of the line about spend a note carries (characters), and the most accounts the words about what is left name.
+const SPEND_LINE: usize = 600;
+const LEFT_ROWS: usize = 8;
+/// What each role's threads spent, in a line, as the person reads it in the mission's panel: the working roles by name, then the
+/// validators, then the orchestrator's own thread. A `+` after a figure: turns of that role were not priced by their provider, so it
+/// used more than the dollars say (never shown as free).
+pub fn spend_text(t: &Tally) -> String {
+    let last = [VALIDATOR, ORCHESTRATOR];
+    let row = |name: &str, r: &Row| format!("{name} {}{}", money(r.nano), if r.unpriced { "+" } else { "" });
+    let mut parts: Vec<String> = t.by_role.iter().filter(|(k, _)| !last.contains(&k.as_str())).map(|(k, r)| row(k, r)).collect();
+    for k in last { if let Some(r) = t.by_role.get(k) { parts.push(row(k, r)) } }
+    if parts.is_empty() { "no thread has run yet".to_string() } else { parts.join(" \u{b7} ") }
+}
+/// What each account of `left` (`Mission::left`) has left, a part each: its provider (with the account's label where the mission runs
+/// on two accounts of one provider), then the percent its provider reports as left, rounded down, or "not reported" where there is
+/// no such number: a figure is never made up. `sep` stands between the name and the figure.
+fn left_parts(left: &[Value], sep: &str) -> Vec<String> {
+    let of = |r: &Value, k: &str| r[k].as_str().unwrap_or("").trim().to_string();
+    let mut out: Vec<String> = left.iter().take(LEFT_ROWS).map(|r| {
+        let p = of(r, "provider");
+        let name = if left.iter().filter(|x| of(x, "provider") == p).count() > 1 && !of(r, "label").is_empty() { format!("{p} ({})", cut(&one_line(&of(r, "label")), 30)) } else { p };
+        let what = match r["remainingPercent"].as_f64() { Some(x) => format!("{}%", x.clamp(0.0, 100.0).floor() as u64), None => "not reported".to_string() };
+        format!("{name}{sep}{what}{}", if r["held"] == true { " (on hold)" } else { "" })
+    }).collect();
+    if left.len() > LEFT_ROWS { out.push(format!("and {} more", left.len() - LEFT_ROWS)) }
+    out
+}
+/// What is left, in a line, as the person reads it in the mission's panel: of the budget (what the mission knows it spent taken off;
+/// "no budget cap" for a mission without one), then of each account its roles run on (`left`: `Mission::left`).
+pub fn left_text(m: &Mission, left: &[Value]) -> String {
+    let budget = if m.budget_nano > 0 { format!("budget {}", money(m.budget_nano.saturating_sub(m.spent_all()))) } else { "no budget cap".to_string() };
+    std::iter::once(budget).chain(left_parts(left, " ")).collect::<Vec<_>>().join(" \u{b7} ")
+}
+/// The line a round's note carries after its reports: what the mission's threads have spent so far (`t`: the hub's reading now)
+/// against its budget, and what the accounts its roles run on have left (`left`: `Mission::left`), so that the orchestrator plans
+/// the next round knowing both. Dollars are API-equivalent; a `+` says turns were not priced, and the line says what it means. An
+/// account whose provider reports nothing reads "not reported".
+pub fn spend_line(m: &Mission, t: &Tally, left: &[Value]) -> String {
+    let plus = t.by_role.values().any(|r| r.unpriced);
+    let mut s = format!("Spent so far: {}{} {}.", money(t.total_nano.max(m.spent_all())), if plus { "+" } else { "" }, if m.budget_nano > 0 { format!("of {}", money(m.budget_nano)) } else { "(no cap of its own)".to_string() });
+    if plus { s += " The + says some turns were not priced by their provider." }
+    let parts = left_parts(left, ": ");
+    s += &if parts.is_empty() { " Left: not reported.".to_string() } else { format!(" Left: {}.", parts.join(", ")) };
+    s
+}
+/// The line about spend as a note carries it (`spend`: `spend_line`, or "" for none): on one line, held to SPEND_LINE, a paragraph
+/// of its own after the note's reports and before the part that ends it, so the instruction stays the note's last word.
+fn spend_part(spend: &str) -> String { let s = cut(&one_line(spend), SPEND_LINE); if s.is_empty() { s } else { format!("{s}\n\n") } }
+
 /// The most of one report a round's note carries (characters): three reports at their limit are more than a note holds.
 pub const ROUND_REPORT: usize = 3500;
 /// The most of a task's summary in the note that begins a milestone with nothing planned (characters).
@@ -207,8 +259,9 @@ fn held(body: String, around: usize) -> String {
 }
 /// What the orchestrator is told when a round of a milestone planned in rounds has ended: what each task of the round reported (`said`; a
 /// long report is cut and says so, a task that sent none gives its last message), every issue of any round still unanswered, and what
-/// it may do now: plan the next round or close the milestone. In a text for an agent a wave is a "round" and a fix round a "fix round".
-pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said]) -> String {
+/// it may do now: plan the next round or close the milestone. `spend`: the line about what was spent and what is left, which stands
+/// after the reports ("" leaves it out). In a text for an agent a wave is a "round" and a fix round a "fix round".
+pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said], spend: &str) -> String {
     let tasks: Vec<&Task> = ms.tasks.iter().filter(|t| t.wave == ms.wave).collect();
     let (had, most) = (ms.rounds_had(), m.waves());
     let head = format!("[Backplane mission {}] Round {had} of milestone {}{} has ended: {} task{} done.", m.id, ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" ({})", ms.title.trim()) }, tasks.len(), if tasks.len() == 1 { "" } else { "s" });
@@ -219,7 +272,8 @@ pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said]) -> String {
     tail += "\nNow either plan the next round (mission_round: small tasks, each naming its files, what it needs and the issue it answers) or close the milestone (mission_close) so it is checked and validated. Do not do the work yourself.";
     tail += &if had < most { format!(" The next round would be round {} of at most {most}.", had + 1) }
         else { format!(" This was round {had} of at most {most}, the last this mission allows the milestone: close it (every open issue dismissed with a reason), or pause the mission for the person (mission_control).") };
-    let around = head.chars().count() + tail.chars().count();
+    let spend = spend_part(spend);
+    let around = head.chars().count() + tail.chars().count() + spend.chars().count();
     // each report has its share of the room, less what stands around it (its heading, and the line that says it was cut)
     let over = 120 + tasks.iter().map(|t| t.id.chars().count()).max().unwrap_or(0);
     let per = (NOTE_MAX.saturating_sub(around + 120) / tasks.len().max(1)).saturating_sub(over).clamp(200, ROUND_REPORT);
@@ -232,17 +286,19 @@ pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said]) -> String {
         };
         format!("--- {} ---\n{text}", t.id)
     }).collect::<Vec<_>>().join("\n\n");
-    format!("{head}\n\n{}\n\n{tail}", held(body, around))
+    format!("{head}\n\n{}\n\n{spend}{tail}", held(body, around))
 }
 /// What the orchestrator is told when the mission reaches a milestone that begins with nothing planned: what the milestone before it
-/// (`before`) delivered, a line a task (`said`: its report's summary, or its last message), and that it now plans the first round, from
-/// the design as it is and not from a guess made before the work was done.
-pub fn start_note(m: &Mission, ms: &Milestone, before: &Milestone, said: &[Said]) -> String {
+/// (`before`) delivered, a line a task (`said`: its report's summary, or its last message), what was spent and what is left (`spend`,
+/// as in `round_note`), and that it now plans the first round, from the design as it is and not from a guess made before the work
+/// was done.
+pub fn start_note(m: &Mission, ms: &Milestone, before: &Milestone, said: &[Said], spend: &str) -> String {
     let mut head = format!("[Backplane mission {}] Milestone {}{} begins: nothing is planned for it yet.", m.id, ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" ({})", ms.title.trim()) });
     let covers = assertion_ids(m, ms);
     if !covers.is_empty() { head += &format!(" It answers for {}.", covers.join(", ")) }
     let tail = format!("Now plan its first round (mission_round: small tasks, each naming its files and what it needs), from the design as it is now. Do not do the work yourself. The milestone may have at most {} rounds; when its work is done, close it (mission_close) so it is checked and validated.", m.waves());
-    let around = head.chars().count() + tail.chars().count();
+    let spend = spend_part(spend);
+    let around = head.chars().count() + tail.chars().count() + spend.chars().count();
     let per = (NOTE_MAX.saturating_sub(around + 120) / before.tasks.len().max(1)).saturating_sub(140).min(START_SUMMARY);
     let lines = before.tasks.iter().map(|t| {
         let what = match said.iter().find(|x| x.0 == t.id) {
@@ -253,7 +309,7 @@ pub fn start_note(m: &Mission, ms: &Milestone, before: &Milestone, said: &[Said]
         format!("- {} ({}): {what}", named(t), state_word(t.state))
     }).collect::<Vec<_>>().join("\n");
     let body = if before.tasks.is_empty() { "No milestone before it delivered anything.".to_string() } else { format!("What milestone {} delivered:\n{lines}", before.id) };
-    format!("{head}\n\n{}\n\n{tail}", held(body, around))
+    format!("{head}\n\n{}\n\n{spend}{tail}", held(body, around))
 }
 fn assertion_ids(m: &Mission, ms: &Milestone) -> Vec<String> { m.contract.iter().filter(|a| ms.covers.contains(a)).cloned().collect() }
 /// The tasks of a milestone that the validator is given no handoff of (those of its earlier rounds, and of fix rounds before the last), a
@@ -370,43 +426,43 @@ mod tests {
         let mut m = rounds(); m.milestones[0].tasks[0].issues = vec!["C4 has no\nfootprint yet".into()];
         for t in m.milestones[0].tasks.iter_mut() { t.state = TaskState::Done }
         let r = Report { summary: "Drew the 3V3 rail.".into(), issues: vec!["C4 has no footprint yet".into()], ..Default::default() };
-        let n = round_note(&m, &m.milestones[0], &[("s1".into(), Some(r.clone()), "re: the rail".into()), ("s2".into(), None, " wired the MCU ".into())]);
+        let n = round_note(&m, &m.milestones[0], &[("s1".into(), Some(r.clone()), "re: the rail".into()), ("s2".into(), None, " wired the MCU ".into())], "");
         assert_eq!(n, "[Backplane mission mi1] Round 1 of milestone M1 (Schematic) has ended: 2 tasks done.\n\n--- s1 ---\nDrew the 3V3 rail.\n\nStill open:\n- s1#1: C4 has no footprint yet\n\n--- s2 ---\nNo report. Its last message: wired the MCU\n\n\
             Open issues not yet answered:\n- s1#1: C4 has no footprint yet\nNow either plan the next round (mission_round: small tasks, each naming its files, what it needs and the issue it answers) or close the milestone (mission_close) so it is checked and validated. \
             Do not do the work yourself. The next round would be round 2 of at most 12.");
         // a later round: only its own tasks are handed up, an issue of an earlier round that nobody answered is still listed, and the last round says so
         m.milestones[0].tasks.push(Task { id: "s3".into(), role: "schematic".into(), wave: 1, state: TaskState::Done, ..Default::default() }); m.milestones[0].wave = 1; m.max_waves = 2;
-        let n = round_note(&m, &m.milestones[0], &[]);
+        let n = round_note(&m, &m.milestones[0], &[], "");
         assert!(n.starts_with("[Backplane mission mi1] Round 2 of milestone M1 (Schematic) has ended: 1 task done.\n\n--- s3 ---\nNo report, and no last message.\n\nOpen issues not yet answered:\n- s1#1: C4 has no footprint yet\nNow either") && !n.contains("--- s1 ---"), "{n}");
         assert!(n.ends_with("This was round 2 of at most 2, the last this mission allows the milestone: close it (every open issue dismissed with a reason), or pause the mission for the person (mission_control)."), "{n}");
-        m.milestones[0].tasks[2].answers = vec!["s1#1".into()]; assert!(round_note(&m, &m.milestones[0], &[]).contains("\n\nOpen issues not yet answered: none.\nNow either"), "answered by a later round's done task");
+        m.milestones[0].tasks[2].answers = vec!["s1#1".into()]; assert!(round_note(&m, &m.milestones[0], &[], "").contains("\n\nOpen issues not yet answered: none.\nNow either"), "answered by a later round's done task");
         // a report longer than a round's note has room for is cut and says so; many long reports and many open issues still leave the note its last lines
         let mut big = rounds(); let long = Report { summary: "x".repeat(crate::missions::REPORT_SUMMARY), checks: vec![Ran { name: "c".into(), how: "h".into(), result: "pass".into(), evidence: "e".repeat(300) }; 10], ..Default::default() };
         assert!(long.check(true).is_ok() && report_text(&long, "s1").chars().count() > ROUND_REPORT);
-        let n = round_note(&big, &big.milestones[0], &[("s1".into(), Some(long.clone()), String::new()), ("s2".into(), Some(r.clone()), String::new())]);
+        let n = round_note(&big, &big.milestones[0], &[("s1".into(), Some(long.clone()), String::new()), ("s2".into(), Some(r.clone()), String::new())], "");
         assert!(n.contains(&format!("--- s1 ---\n{}\n[Backplane cut this report here: it was longer than a round's note holds.]\n\n--- s2 ---\nDrew the 3V3 rail.", report_text(&long, "s1").chars().take(ROUND_REPORT).collect::<String>())) && n.chars().count() <= NOTE_MAX, "{}", n.chars().count());
         big.milestones[0].tasks = (0..40).map(|i| Task { id: format!("w{i:02}"), role: "schematic".into(), state: TaskState::Done, issues: vec!["y".repeat(crate::missions::REPORT_ISSUE); 2], ..Default::default() }).collect();
         let said: Vec<Said> = (0..40).map(|i| (format!("w{i:02}"), Some(long.clone()), String::new())).collect();
-        let n = round_note(&big, &big.milestones[0], &said);
+        let n = round_note(&big, &big.milestones[0], &said, "");
         assert!(n.chars().count() <= NOTE_MAX && n.contains("\n[Backplane cut the note here: it was longer than a note holds.]\n\nOpen issues not yet answered:\n- w00#1: yyy") && n.contains("\n- and 50 more (mission_status lists every task's issues)\nNow either plan the next round") && n.ends_with("The next round would be round 2 of at most 12."), "{}", n.chars().count());
         // a dozen long reports: each is given its share of the note, and every task is in it
         big.milestones[0].tasks.truncate(12); for t in big.milestones[0].tasks.iter_mut() { t.issues.clear() }
-        let n = round_note(&big, &big.milestones[0], &said);
+        let n = round_note(&big, &big.milestones[0], &said, "");
         assert!(n.chars().count() <= NOTE_MAX && n.contains("--- w00 ---\nxxx") && n.contains("--- w11 ---\nxxx") && !n.contains("cut the note here") && n.contains("Open issues not yet answered: none.\nNow either"), "{}", n.chars().count());
     }
     #[test] fn a_milestone_that_begins_with_nothing_planned_is_told_what_came_before_it() {
         let mut m = rounds(); m.milestones[0].tasks[0].state = TaskState::Done; m.milestones[0].tasks[1].state = TaskState::Failed;
         let r = Report { summary: format!("Drew the rail.\n{}", "z".repeat(400)), ..Default::default() };
-        let n = start_note(&m, &m.milestones[1], &m.milestones[0], &[("s1".into(), Some(r), String::new()), ("s2".into(), None, "it\nbroke".into())]);
+        let n = start_note(&m, &m.milestones[1], &m.milestones[0], &[("s1".into(), Some(r), String::new()), ("s2".into(), None, "it\nbroke".into())], "");
         assert!(n.starts_with("[Backplane mission mi1] Milestone M2 (Layout) begins: nothing is planned for it yet. It answers for VAL-FAB-001.\n\nWhat milestone M1 delivered:\n- s1: Power (done): Drew the rail. zzz"), "{n}");
         assert!(n.contains(&format!("{}\u{2026}\n- s2 (failed): no report; its last message: it broke\n\nNow plan its first round (mission_round: small tasks, each naming its files and what it needs), from the design as it is now.", "z".repeat(START_SUMMARY - 15))), "a summary is given in its first 300 characters, on one line: {n}");
         assert!(n.ends_with("The milestone may have at most 12 rounds; when its work is done, close it (mission_close) so it is checked and validated."), "{n}");
         // many tasks before it: each gets less, and the instruction that ends the note is kept
         let mut big = rounds(); big.milestones[0].tasks = (0..80).map(|i| Task { id: format!("w{i:02}"), role: "schematic".into(), title: "t".repeat(200), state: TaskState::Done, ..Default::default() }).collect();
         let said: Vec<Said> = (0..80).map(|i| (format!("w{i:02}"), None, "q".repeat(900))).collect();
-        let n = start_note(&big, &big.milestones[1], &big.milestones[0], &said);
+        let n = start_note(&big, &big.milestones[1], &big.milestones[0], &said, "");
         assert!(n.chars().count() <= NOTE_MAX && n.contains("\n- w79: ttt") && n.ends_with("so it is checked and validated."), "{}", n.chars().count());
-        assert!(start_note(&m, &m.milestones[1], &Milestone::default(), &[]).contains("yet. It answers for VAL-FAB-001.\n\nNo milestone before it delivered anything.\n\nNow plan"));
+        assert!(start_note(&m, &m.milestones[1], &Milestone::default(), &[], "").contains("yet. It answers for VAL-FAB-001.\n\nNo milestone before it delivered anything.\n\nNow plan"));
     }
     #[test] fn the_validator_of_a_milestone_planned_in_rounds_is_told_of_its_earlier_rounds_and_of_what_was_dismissed() {
         let mut m = rounds(); let plain = validator_prompt(&mission(), CONTRACT, &mission().milestones[0], &[("s1".into(), "drew it".into())], &[]);
@@ -475,5 +531,72 @@ mod tests {
         assert_eq!(idle_note("s1"), "Mission paused: task s1 stopped without ending (its thread is idle). Open its thread to see why. The mission goes on when that thread has ended a turn (send it a message) and the agent in this thread has then resumed the mission (mission_control).");
         assert_eq!(provider_note("s1", " You have hit\nyour limit. "), "Mission task s1 waits for its provider: You have hit your limit.");
         assert_eq!(provider_note("s1", " "), "Mission task s1 waits for its provider."); assert!(provider_note("s1", &"x".repeat(900)).chars().count() < 360);
+    }
+    /// a stand-in reading: role, dollars (nano), and whether turns of it had no price
+    fn tally(rows: &[(&str, u64, bool)]) -> Tally {
+        let mut t = Tally::default();
+        for (k, nano, unpriced) in rows { t.by_role.insert(k.to_string(), Row { nano: *nano, turns: 1, threads: 1, unpriced: *unpriced, ..Default::default() }); t.total_nano += nano }
+        t
+    }
+    fn account(provider: &str, label: &str, left: Value) -> Value { serde_json::json!({"provider": provider, "label": label, "remainingPercent": left, "held": false, "heldUntil": 0, "windows": []}) }
+    #[test] fn spend_is_read_by_role_and_a_turn_without_a_price_is_never_free() {
+        let t = tally(&[(VALIDATOR, 100_000_000, false), (ORCHESTRATOR, 50_000_000, false), ("schematic", 800_000_000, false), ("layout", 0, true)]);
+        assert_eq!(spend_text(&t), "layout $0.00+ \u{b7} schematic $0.80 \u{b7} validator $0.10 \u{b7} orchestrator $0.05", "the working roles, then who judged, then who led");
+        assert_eq!(spend_text(&tally(&[(ORCHESTRATOR, 0, false)])), "orchestrator $0.00");
+        assert_eq!(spend_text(&Tally::default()), "no thread has run yet");
+    }
+    #[test] fn what_is_left_reads_the_budget_and_each_account() {
+        let mut m = mission(); m.seen_nano = 1_250_000_000;
+        let left = [account("claude", "default login", serde_json::json!(62.9)), account("codex", "default login", Value::Null)];
+        assert_eq!(left_text(&m, &left), "budget $11.25 \u{b7} claude 62% \u{b7} codex not reported", "a percent is rounded down; no number is never a figure");
+        m.seen_nano = 99_000_000_000; assert_eq!(left_text(&m, &[]), "budget $0.00", "spent past it, nothing is left: not less than nothing");
+        m.budget_nano = 0; assert_eq!(left_text(&m, &[]), "no budget cap");
+        // two accounts of one provider are told apart by their labels; one on hold says so; what is not a number is not reported
+        let mut held = account("claude", "spare", serde_json::json!("7")); held["held"] = serde_json::json!(true);
+        let two = [account("claude", "default login", serde_json::json!(100)), held, account("codex", "", serde_json::json!(250.5)), account("grok", "x", serde_json::json!(-3))];
+        assert_eq!(left_text(&m, &two), "no budget cap \u{b7} claude (default login) 100% \u{b7} claude (spare) not reported (on hold) \u{b7} codex 100% \u{b7} grok 0%");
+        // many accounts: the first of them, and how many more
+        let many: Vec<Value> = (0..11).map(|i| account(&format!("p{i:02}"), "", serde_json::json!(i))).collect();
+        assert!(left_text(&m, &many).ends_with("p07 7% \u{b7} and 3 more"), "{}", left_text(&m, &many));
+    }
+    #[test] fn a_note_says_what_was_spent_and_what_is_left() {
+        let mut m = mission(); let t = tally(&[("schematic", 1_150_000_000, false), (VALIDATOR, 100_000_000, false)]);
+        let left = [account("claude", "default login", serde_json::json!(62)), account("codex", "default login", Value::Null)];
+        assert_eq!(spend_line(&m, &t, &left), "Spent so far: $1.25 of $12.50. Left: claude: 62%, codex: not reported.");
+        // the mission never says less than it already knows it spent
+        m.seen_nano = 2_000_000_000; assert!(spend_line(&m, &t, &left).starts_with("Spent so far: $2.00 of $12.50."));
+        m.seen_nano = 0; m.budget_nano = 0; assert_eq!(spend_line(&m, &t, &[]), "Spent so far: $1.25 (no cap of its own). Left: not reported.");
+        // turns without a price: the dollars are marked as less than what was used, and the mark is explained
+        let t = tally(&[("schematic", 0, true)]);
+        assert_eq!(spend_line(&m, &t, &left[..1]), "Spent so far: $0.00+ (no cap of its own). The + says some turns were not priced by their provider. Left: claude: 62%.");
+    }
+    #[test] fn a_note_carries_the_spend_before_its_instruction() {
+        let line = "Spent so far: $1.25 of $12.50. Left: claude: 62%, codex: not reported.";
+        let mut m = rounds(); for t in m.milestones[0].tasks.iter_mut() { t.state = TaskState::Done }
+        let (with, without) = (round_note(&m, &m.milestones[0], &[], line), round_note(&m, &m.milestones[0], &[], ""));
+        assert!(with.contains(&format!("--- s2 ---\nNo report, and no last message.\n\n{line}\n\nOpen issues not yet answered: none.\nNow either plan the next round (mission_round")), "{with}");
+        assert!(with.ends_with("Do not do the work yourself. The next round would be round 2 of at most 12."), "the instruction is still the note's last word: {with}");
+        assert_eq!(with.replace(&format!("{line}\n\n"), ""), without, "nothing else of the note changes");
+        let (with, without) = (start_note(&m, &m.milestones[1], &m.milestones[0], &[], line), start_note(&m, &m.milestones[1], &m.milestones[0], &[], " "));
+        assert!(with.contains(&format!("\n- s2 (done): no report\n\n{line}\n\nNow plan its first round (mission_round")) && with.ends_with("so it is checked and validated."), "{with}");
+        assert_eq!(with.replace(&format!("{line}\n\n"), ""), without);
+        // a line that is too long or broken is one short line; a note that is cut keeps it, and its instruction
+        let wild = format!("Spent so far:\n$9.00.\n{}", "w".repeat(5_000));
+        let long = Report { summary: "x".repeat(crate::missions::REPORT_SUMMARY), checks: vec![Ran { name: "c".into(), how: "h".into(), result: "pass".into(), evidence: "e".repeat(300) }; 10], ..Default::default() };
+        let mut big = rounds(); big.milestones[0].tasks = (0..40).map(|i| Task { id: format!("w{i:02}"), role: "schematic".into(), state: TaskState::Done, issues: vec!["y".repeat(crate::missions::REPORT_ISSUE); 2], ..Default::default() }).collect();
+        let said: Vec<Said> = (0..40).map(|i| (format!("w{i:02}"), Some(long.clone()), String::new())).collect();
+        let n = round_note(&big, &big.milestones[0], &said, &wild);
+        assert!(n.chars().count() <= NOTE_MAX && n.ends_with("The next round would be round 2 of at most 12."), "{}", n.chars().count());
+        assert!(n.contains(&format!("\n[Backplane cut the note here: it was longer than a note holds.]\n\nSpent so far: $9.00. {}\u{2026}\n\nOpen issues not yet answered:\n- w00#1: yyy", "w".repeat(SPEND_LINE - "Spent so far: $9.00. ".len()))), "{}", n.chars().count());
+        let said: Vec<Said> = (0..40).map(|i| (format!("w{i:02}"), None, "q".repeat(900))).collect(); for t in big.milestones[0].tasks.iter_mut() { t.title = "t".repeat(200) }
+        let n = start_note(&big, &big.milestones[1], &big.milestones[0], &said, &wild);
+        assert!(n.chars().count() <= NOTE_MAX && n.contains("\n\nSpent so far: $9.00. www") && n.contains("\u{2026}\n\nNow plan its first round") && n.ends_with("so it is checked and validated."), "{}", n.chars().count());
+    }
+    #[test] fn a_reminder_carries_no_spend_and_a_plan_with_a_budget_says_what_it_counts() {
+        let mut m = waiting(); m.told = vec!["plan-M1-w0".into()]; m.seen_nano = 3_000_000_000;
+        assert!(!again_note(&m, "plan-M1-w0").contains("Spent so far"), "a reminder says only what the mission waits for");
+        let s = plan_summary(&mission());
+        assert!(s.contains("\n\nThe budget counts every thread of the mission: its tasks, its validators and this thread since the mission was created. Backplane reads it at least once a minute, so a turn at work may pass it before the mission pauses."), "{s}");
+        let mut free = mission(); free.budget_nano = 0; assert!(!plan_summary(&free).contains("The budget counts"));
     }
 }

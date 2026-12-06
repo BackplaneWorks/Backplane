@@ -302,7 +302,7 @@ mod tests {
         for k in ["alwayson.choice", "alwayson.other"] { assert!(lean_keeps(k), "{k}: setup's always-on step reads it to know a choice was made"); }
         for k in ["enterprise.policy", "enterprise.seat_tier"] { assert!(lean_keeps(k), "{k}: presenters read enterprise policy and seat tier from lean state"); }
         for k in ["ride.t1", "tok.basis.t1", "uber.op.u.m.1", "todos.base.t1", "session.t1.claude"] { assert!(!lean_keeps(k), "{k}"); }
-        for k in ["mission.mi1-2", "mission.of.t1", "mission.done.mi1-2", "mission.told.mi1-2.M1-r1"] { assert!(lean_keeps(k), "{k}: the orchestrator's thread lists its mission from it"); }
+        for k in ["mission.mi1-2", "mission.of.t1", "mission.done.mi1-2", "mission.told.mi1-2.M1-r1", "mission.spend.mi1-2", "mission.left.mi1-2"] { assert!(lean_keeps(k), "{k}: the orchestrator's thread lists its mission from it"); }
         for k in ["mission.contract.mi1-2", "mission.report.mi1-2.s1"] { assert!(!lean_keeps(k), "{k}: only the hub reads it, and it is long"); }
     }
     #[test] fn lean_thread_screen_gate_preserves_exact_values_and_only_thread_key_presence() {

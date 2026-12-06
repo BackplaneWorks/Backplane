@@ -12,14 +12,15 @@ pub struct Panels { pub todos_open: HashMap<String, bool>, pub subs_open: HashMa
     /** that view's scroll, the steps it last drew, and the results opened whole */ pub sub_scroll: ScrollHandle, pub sub_seen: usize, pub sub_results: std::collections::HashSet<String> }
 
 /// The mark in front of a row of the work panel: at work, failed, not there yet (a mission's milestone or task that waits, is being
-/// validated or needs fixes), else ended well. A row that has not ended is not drawn as done.
+/// validated or needs fixes), a note (a mission's spend and what is left: nothing that runs or ends), else ended well. A row that has
+/// not ended is not drawn as done.
 pub(crate) fn row_mark(state: &str) -> &'static str {
-    match state { "working" => "\u{25b8}", "failed" => "\u{2717}", "waiting" | "in progress" | "validating" | "needs fixes" => "\u{25cb}", _ => "\u{2713}" }
+    match state { "working" => "\u{25b8}", "failed" => "\u{2717}", "waiting" | "in progress" | "validating" | "needs fixes" => "\u{25cb}", "note" => "\u{b7}", _ => "\u{2713}" }
 }
 #[cfg(test)] mod row_mark_tests {
     #[test] fn a_row_that_has_not_ended_is_not_marked_done() {
-        assert_eq!(["working", "failed", "waiting", "in progress", "validating", "needs fixes", "done", "passed", ""].map(super::row_mark),
-            ["\u{25b8}", "\u{2717}", "\u{25cb}", "\u{25cb}", "\u{25cb}", "\u{25cb}", "\u{2713}", "\u{2713}", "\u{2713}"]);
+        assert_eq!(["working", "failed", "waiting", "in progress", "validating", "needs fixes", "note", "done", "passed", ""].map(super::row_mark),
+            ["\u{25b8}", "\u{2717}", "\u{25cb}", "\u{25cb}", "\u{25cb}", "\u{25cb}", "\u{b7}", "\u{2713}", "\u{2713}", "\u{2713}"]);
     }
 }
 

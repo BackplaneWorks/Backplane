@@ -91,6 +91,8 @@ pub struct Task {
     #[serde(default)] pub wave: u32,
     /// the open issues of earlier rounds it answers, by name (`s1#2`): done, it has answered them
     #[serde(default)] pub answers: Vec<String>,
+    /// the threads of its earlier runs, which failed and were run again (`retry`): what they spent is still the mission's
+    #[serde(default)] pub past: Vec<String>,
 }
 
 /// One check a worker says it ran, in its report. Its own word: it passes and fails nothing (Backplane's checks and the validator do).
@@ -190,6 +192,9 @@ pub struct Milestone {
     #[serde(default)] pub closing: bool,
     /// the reported issues the orchestrator set aside when it closed it, each with its reason
     #[serde(default)] pub dismissed: Vec<Dismissal>,
+    /// every thread that was started to judge it, the one judging it now included: `validator` is cleared at a verdict, and what its
+    /// thread spent is still the mission's
+    #[serde(default)] pub validators: Vec<String>,
 }
 impl Milestone {
     /// Every issue its tasks' reports left open: the name it goes by (`s1#2`), the task that raised it, and its line.
@@ -251,7 +256,8 @@ pub struct Mission {
     #[serde(default)] pub milestones: Vec<Milestone>,
     /// the milestone at work (index)
     #[serde(default)] pub at: usize,
-    /// what the mission may spend (0: no cap of its own; the thread and plan guardrails still apply)
+    /// what the mission may spend, all its threads together: its tasks, its validators and its orchestrator since the mission was
+    /// created (0: no cap of its own; the thread and plan guardrails still apply)
     #[serde(default)] pub budget_nano: u64,
     /// 0: MAX_ROUNDS
     #[serde(default)] pub max_rounds: u32,
@@ -265,6 +271,61 @@ pub struct Mission {
     #[serde(default)] pub told: Vec<String>,
     /// times it went on after a pause: the orchestrator is reminded of a note it did not answer once per note and per such time (`again`)
     #[serde(default)] pub resumed: u32,
+    /// the orchestrator's thread was read when the mission was created (`base_*`): only what it used since then is the mission's. A
+    /// mission kept before there was such a reading has none, and its orchestrator is not counted: nobody knows where it began
+    #[serde(default)] pub based: bool,
+    /// what the orchestrator's thread had used when the mission was created: dollars (nano), tokens and finished turns
+    #[serde(default)] pub base_nano: u64,
+    #[serde(default)] pub base_tokens: u64,
+    #[serde(default)] pub base_turns: u64,
+    /// what all its threads had spent when the hub last read them (`saw`; it only grows): the budget is held against this, so work
+    /// that has not ended, validators and the orchestrator count too (`spent_all`)
+    #[serde(default)] pub seen_nano: u64,
+}
+
+/// The name the orchestrator's own thread is counted under in a mission's spend.
+pub const ORCHESTRATOR: &str = "orchestrator";
+/// One cent, in nano-dollars: the mission's record of what was spent is written again when the reading has grown by this much (`saw`).
+pub const CENT: u64 = 10_000_000;
+/// What one thread has used so far, as the hub counts it: dollars (nano), tokens and finished turns, and the provider it runs on. A
+/// thread's figures are its own running totals and only grow, so a thread that is read once is counted once. `busy`: a turn of the
+/// thread is at work now, and what that turn uses is counted when it ends.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Usage { pub nano: u64, pub tokens: u64, pub turns: u64, pub provider: String, pub busy: bool }
+/// What a group of a mission's threads used: a role's, a provider's, the validators', the orchestrator's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Row {
+    pub nano: u64,
+    pub tokens: u64,
+    pub turns: u64,
+    pub threads: u32,
+    /// one of its threads has no dollars though it used tokens or its work has ended: its provider reported no cost (or nothing at
+    /// all), so the dollars here are less than what was used, never "free"
+    pub unpriced: bool,
+}
+impl Row {
+    /// `ended`: the thread's work is over (a task that ended, an earlier run, a validator that is no longer the one at work). A thread
+    /// still at work with nothing counted yet is not unpriced: its first turn has not ended. Nor is one whose work is over while a
+    /// turn of it is still at work (`Usage::busy`: a validator gives its verdict in the middle of its turn, which is counted when it
+    /// ends). (Turns alone say nothing: the hub counts a session it first sees as a turn with nothing in it.)
+    fn add(&mut self, u: &Usage, ended: bool) {
+        self.nano = self.nano.saturating_add(u.nano); self.tokens = self.tokens.saturating_add(u.tokens); self.turns = self.turns.saturating_add(u.turns);
+        self.threads += 1; if u.nano == 0 && (u.tokens > 0 || (ended && !u.busy)) { self.unpriced = true }
+    }
+}
+/// What a mission's threads used, each thread once: by role (a task's role; `validator` for the threads that judged a milestone;
+/// `orchestrator` for its own thread since the mission was created) and by the provider each thread runs on. `validators` and
+/// `orchestrator` are those two rows again. Dollars are what the providers reported or Backplane priced at API rates. It is what
+/// `mission_status` answers as `spent`, and what the hub keeps for the panel (`mission.spend.<id>`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Tally {
+    pub total_nano: u64,
+    pub by_role: BTreeMap<String, Row>,
+    pub by_provider: BTreeMap<String, Row>,
+    pub orchestrator: Row,
+    pub validators: Row,
 }
 
 /// What the hub does now.
@@ -348,7 +409,77 @@ impl Mission {
     pub fn rounds(&self) -> u32 { if self.max_rounds == 0 { MAX_ROUNDS } else { self.max_rounds } }
     /// The rounds a milestone that is planned in rounds may have.
     pub fn waves(&self) -> u32 { if self.max_waves == 0 { MAX_WAVES } else { self.max_waves } }
+    /// What its tasks had spent when each ended (a task that ran again: its last run only). `spent_all` is what the budget is held to.
     pub fn spent_nano(&self) -> u64 { self.milestones.iter().flat_map(|m| &m.tasks).map(|t| t.spent_nano).sum() }
+    /// What the mission has spent, as far as it knows: the hub's last reading of all its threads (`seen_nano`), and never less than
+    /// what its ended tasks recorded. The budget is held against this.
+    pub fn spent_all(&self) -> u64 { self.seen_nano.max(self.spent_nano()) }
+    /// The hub read what all the mission's threads have spent (`Tally::total_nano`). The reading is kept when it has grown by a cent,
+    /// or reaches the budget for the first time: it only grows, and a mission is not written again for less. True: it changed, and the
+    /// mission is to be saved.
+    pub fn saw(&mut self, total: u64) -> bool {
+        let reached = self.budget_nano > 0 && total >= self.budget_nano && self.seen_nano < self.budget_nano;
+        if total.saturating_sub(self.seen_nano) >= CENT || reached { self.seen_nano = total; true } else { false }
+    }
+    /// Every thread the mission ever ran, each once: the role it is counted under, the thread, whether it judged a milestone, and
+    /// whether its work is over. A task's thread and the threads of its earlier runs under the task's role; every validator a
+    /// milestone had, the one at work included, under `validator`. Not the orchestrator's own thread (`tally` counts it from its
+    /// baseline).
+    fn parts(&self) -> Vec<(String, String, bool, bool)> {
+        let mut seen: BTreeSet<&str> = [self.thread.as_str()].into(); let mut out = vec![];
+        for m in &self.milestones {
+            for t in &m.tasks {
+                let over = matches!(t.state, TaskState::Done | TaskState::Failed);
+                for th in t.past.iter().chain([&t.thread]) { if !th.is_empty() && seen.insert(th.as_str()) { out.push((t.role.clone(), th.clone(), false, over || *th != t.thread)) } }
+            }
+            for th in m.validators.iter().chain([&m.validator]) { if !th.is_empty() && seen.insert(th.as_str()) { out.push((VALIDATOR.to_string(), th.clone(), true, *th != m.validator)) } }
+        }
+        out
+    }
+    /// Every thread the mission ever ran but its orchestrator's, each once: the role it is counted under (a task's role, or `validator`)
+    /// and the thread.
+    pub fn threads(&self) -> Vec<(String, String)> { self.parts().into_iter().map(|(role, th, ..)| (role, th)).collect() }
+    /// What the mission's threads used, by role and by provider (`usage`: what a thread has used so far, and the provider it runs on;
+    /// a thread nobody knows has used nothing). Each thread is read once. The orchestrator's thread counts from what it had used when
+    /// the mission was created, and not at all in a mission that has no such reading. The total is every role's dollars.
+    pub fn tally(&self, usage: &dyn Fn(&str) -> Usage) -> Tally {
+        let mut t = Tally::default();
+        let by = |u: &Usage| if u.provider.is_empty() { "unknown".to_string() } else { u.provider.clone() };
+        for (role, th, judge, over) in self.parts() {
+            let u = usage(&th);
+            if judge { t.validators.add(&u, over) }
+            t.by_role.entry(role).or_default().add(&u, over); t.by_provider.entry(by(&u)).or_default().add(&u, over);
+        }
+        if self.based && !self.thread.is_empty() {
+            let mut u = usage(&self.thread);
+            u.nano = u.nano.saturating_sub(self.base_nano); u.tokens = u.tokens.saturating_sub(self.base_tokens); u.turns = u.turns.saturating_sub(self.base_turns);
+            t.orchestrator.add(&u, false); t.by_role.entry(ORCHESTRATOR.to_string()).or_default().add(&u, false); t.by_provider.entry(by(&u)).or_default().add(&u, false);
+        }
+        t.total_nano = t.by_role.values().fold(0, |n, r| n.saturating_add(r.nano));
+        t
+    }
+    /// What the accounts the mission runs on have left, from the rows the hub's `account_list` gives for the orchestrator's thread
+    /// (`accounts`): those of a provider one of its roles names, or its orchestrator's thread runs on (`orchestrator`), that are the
+    /// login new threads start on (`default`), the one the orchestrator's thread is on (`current`), or an account a role names (its
+    /// id, label or email, the case aside; `default` is the provider's own login, the row without an id, whichever login new threads
+    /// start on). Of each: provider, label, remainingPercent, held, heldUntil, windows, as the row has them. The percent is the one
+    /// `account_list` gave, which it works out for the model of the thread it was asked for: the orchestrator's, not each role's.
+    /// A remainingPercent that is not a number is null: the provider did not report it, and no figure is made up for it. A provider
+    /// the mission runs on that has no such row is listed all the same, with no figure: it is never left out as if nothing were known.
+    pub fn left(&self, orchestrator: &str, accounts: &[Value]) -> Vec<Value> {
+        let text = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+        let mut out: Vec<Value> = accounts.iter().filter(|r| {
+            let p = text(r, "provider");
+            if p.is_empty() || !(p == orchestrator || self.roles.values().any(|x| x.provider == p)) { return false }
+            let named = |a: &str| { let a = a.trim(); !a.is_empty() && ((a.eq_ignore_ascii_case("default") && text(r, "id").is_empty()) || ["id", "label", "email"].iter().any(|k| { let v = text(r, k); !v.is_empty() && v.eq_ignore_ascii_case(a) })) };
+            r["default"] == true || r["current"] == true || self.roles.values().any(|x| x.provider == p && named(&x.account))
+        }).map(|r| serde_json::json!({"provider": text(r, "provider"), "label": text(r, "label"), "remainingPercent": if r["remainingPercent"].is_number() { r["remainingPercent"].clone() } else { Value::Null },
+            "held": r["held"] == true, "heldUntil": r["heldUntil"].as_u64().unwrap_or(0), "windows": if r["windows"].is_array() { r["windows"].clone() } else { serde_json::json!([]) }})).collect();
+        for p in self.roles.values().map(|x| x.provider.as_str()).chain([orchestrator]) {
+            if !p.is_empty() && !out.iter().any(|r| r["provider"] == p) { out.push(serde_json::json!({"provider": p, "label": "", "remainingPercent": null, "held": false, "heldUntil": 0, "windows": []})) }
+        }
+        out
+    }
     pub fn task(&self, id: &str) -> Option<&Task> { self.milestones.iter().flat_map(|m| &m.tasks).find(|t| t.id == id) }
     fn task_mut(&mut self, id: &str) -> Option<&mut Task> { self.milestones.iter_mut().flat_map(|m| &mut m.tasks).find(|t| t.id == id) }
     fn running(&self) -> Result<(), String> { if self.state == State::Running { Ok(()) } else { Err(format!("the mission is not running ({:?})", self.state).to_lowercase()) } }
@@ -446,11 +577,15 @@ impl Mission {
     }
 
     /// What the hub does now. It never starts two tasks that write the same document (`doc_key`; a writer that names no files runs alone
-    /// among writers, a read-only role's task beside any), never more than `parallel`, and no task before what it needs.
+    /// among writers, a read-only role's task beside any), never more than `parallel`, and no task before what it needs. A mission with
+    /// a budget starts and validates nothing more once all its threads have spent it (`spent_all`: the hub's last reading, which it
+    /// takes whenever it looks at the mission, its tick included); what is at work then still ends. A validation that is out is
+    /// waited for first: a paused mission takes no verdict (`validated`), so the judgement that was paid for would be lost, and with
+    /// it a mission whose last milestone it passes.
     pub fn next(&self) -> Next {
         match self.state { State::Done => return Next::Done, State::Running => {} _ => return Next::Wait }
         let Some(m) = self.milestones.get(self.at) else { return Next::Done };
-        if self.budget_nano > 0 && self.spent_nano() >= self.budget_nano { return Next::Ask("the mission's budget is spent".into()) }
+        if self.budget_nano > 0 && self.spent_all() >= self.budget_nano && m.validator.is_empty() { return Next::Ask("the mission's budget is spent".into()) }
         if let Some(t) = m.tasks.iter().find(|t| t.state == TaskState::Failed) { return Next::Ask(format!("task {} failed", t.id)) }
         let at_work: Vec<&Task> = m.tasks.iter().filter(|t| t.state == TaskState::Running).collect();
         let mut held: BTreeSet<String> = at_work.iter().flat_map(|t| self.keys(t)).collect();
@@ -519,11 +654,14 @@ impl Mission {
         match t.state { TaskState::Running => {} TaskState::Pending => return Err(format!("task {task} is not at work")), _ => return Err(format!("task {task} has already ended")) }
         t.reported = true; t.issues = issues; Ok(())
     }
-    /// A failed task is to run again, in a fresh thread. What the failed run reported is not the new run's.
+    /// A failed task is to run again, in a fresh thread. What the failed run reported is not the new run's; its thread is remembered
+    /// (`past`), because what it spent is.
     pub fn retry(&mut self, task: &str) -> Result<(), String> {
         let t = self.task_mut(task).ok_or_else(|| format!("no task {task}"))?;
         if t.state != TaskState::Failed { return Err(format!("task {task} did not fail")) }
-        t.state = TaskState::Pending; t.thread.clear(); t.reported = false; t.issues.clear(); Ok(())
+        // the failed run's thread is kept: what it spent is still the mission's (`tally`)
+        if !t.thread.is_empty() { let old = std::mem::take(&mut t.thread); if !t.past.contains(&old) { t.past.push(old) } }
+        t.state = TaskState::Pending; t.reported = false; t.issues.clear(); Ok(())
     }
     /// The milestone at work was validated: `failed` is every gate that did not pass and every assertion the validator failed. Nothing failed:
     /// the next milestone, or the mission is done. Otherwise a fix round, or, the rounds used up, the person.
@@ -543,12 +681,16 @@ impl Mission {
         if m.round > rounds { self.state = State::Paused; self.why = format!("milestone {milestone} still fails after {rounds} fix rounds: {}", m.failed.join(", ")); }
         Ok(())
     }
-    /// The milestone at work is being judged by `thread`: its tasks are done and no validation is out.
+    /// The milestone at work is being judged by `thread`: its tasks are done and no validation is out. The thread is also added to
+    /// the milestone's `validators`, which keeps every thread that ever judged it.
     pub fn validating(&mut self, milestone: &str, thread: &str) -> Result<(), String> {
         self.running()?;
         let m = self.milestones.get_mut(self.at).filter(|m| m.id == milestone).ok_or_else(|| format!("{milestone} is not the milestone at work"))?;
         if m.fixing || !m.validator.is_empty() || !m.tasks.iter().all(|t| t.state == TaskState::Done) || (m.open && !m.closing) { return Err(format!("milestone {milestone} is not ready to be validated")) }
-        m.validator = thread.to_string(); Ok(())
+        m.validator = thread.to_string();
+        // it is kept after its verdict too: what it spent is still the mission's (`tally`)
+        if !thread.is_empty() && !m.validators.iter().any(|v| v == thread) { m.validators.push(thread.to_string()) }
+        Ok(())
     }
     /// The validation that was out gave no verdict (its thread ended or could not start): the milestone can be validated again.
     pub fn unjudged(&mut self, thread: &str) -> bool {
@@ -581,7 +723,7 @@ impl Mission {
         let mut next = self.clone();
         let m = next.milestones.get_mut(self.at).filter(|m| m.id == milestone && m.fixing).ok_or_else(|| format!("milestone {milestone} is not waiting for fix tasks"))?;
         let (round, wave) = (m.round, m.wave);
-        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), spent_nano: 0, reported: false, issues: vec![], round, wave, ..t }));
+        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], spent_nano: 0, reported: false, issues: vec![], round, wave, ..t }));
         m.fixing = false;
         next.check_plan()?;
         // the fixes are planned: the note that asked for them has nothing left to say, delivered or not (it must not start a turn later),
@@ -615,7 +757,7 @@ impl Mission {
         let mut next = self.clone();
         let m = &mut next.milestones[self.at];
         let (round, wave) = (m.round, had);
-        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), spent_nano: 0, reported: false, issues: vec![], round, wave,
+        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], spent_nano: 0, reported: false, issues: vec![], round, wave,
             answers: t.answers.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(), ..t }));
         m.wave = wave;
         next.check_plan()?;
@@ -702,15 +844,17 @@ impl Mission {
     }
     /// A round of the milestone at work has ended, or the milestone begins with nothing planned: the orchestrator is owed one note for it,
     /// with what the tasks of `plan_tasks` said (`said`), from the thread of the last of them. It is queued with the change that made
-    /// `next` say Plan, so it is owed from that moment and sent once. False: no such note is owed now, and nothing changed.
-    pub fn note_plan(&mut self, said: &[Said]) -> bool {
+    /// `next` say Plan, so it is owed from that moment and sent once. `spend`: the line that says what the mission has spent and what
+    /// is left, as the hub read it now (missions/brief.rs `spend_line`; "" says nothing of it). False: no such note is owed now, and
+    /// nothing changed.
+    pub fn note_plan(&mut self, said: &[Said], spend: &str) -> bool {
         if self.plan_tasks().is_none() { return false }
         let Some(x) = self.milestones.get(self.at).cloned() else { return false };
         let last = |ts: &[Task], wave: Option<u32>| ts.iter().rev().find(|t| !t.thread.is_empty() && wave.map_or(true, |w| t.wave == w)).map(|t| t.thread.clone()).unwrap_or_default();
         let (from, text) = if x.tasks.is_empty() {
             let p = self.at.checked_sub(1).and_then(|i| self.milestones.get(i)).cloned().unwrap_or_default();
-            (last(&p.tasks, None), brief::start_note(self, &x, &p, said))
-        } else { (last(&x.tasks, Some(x.wave)), brief::round_note(self, &x, said)) };
+            (last(&p.tasks, None), brief::start_note(self, &x, &p, said, spend))
+        } else { (last(&x.tasks, Some(x.wave)), brief::round_note(self, &x, said, spend)) };
         self.note(&plan_key(&x), "", &from, &text)
     }
 
@@ -1139,35 +1283,35 @@ mod tests {
     #[test] fn an_old_plan_without_open_milestones_never_returns_plan() {
         let mut m = demo(); go(&mut m); let mut steps = vec![];
         loop {
-            let n = m.next(); assert!(!matches!(n, Next::Plan(_)), "{n:?}"); assert!(m.plan_tasks().is_none() && !m.note_plan(&[]) && m.outbox.is_empty());
+            let n = m.next(); assert!(!matches!(n, Next::Plan(_)), "{n:?}"); assert!(m.plan_tasks().is_none() && !m.note_plan(&[], "") && m.outbox.is_empty());
             match n { Next::Dispatch(ids) => for id in ids { steps.push(id.clone()); run(&mut m, &id) }, Next::Validate(x) => { steps.push(x.clone()); m.validated(&x, vec![]).unwrap() } Next::Done => break, other => panic!("{other:?}") }
         }
         assert_eq!(steps, ["s1", "bom", "s2", "M1", "l1", "M2"], "exactly as before rounds existed"); assert_eq!(m.state, State::Done);
         assert!(m.milestones.iter().all(|x| !x.open && !x.closing && x.wave == 0 && x.tasks.iter().all(|t| t.wave == 0)));
     }
     #[test] fn the_end_of_a_round_owes_the_orchestrator_one_note() {
-        let mut m = rounds(); go(&mut m); m.started("a1", "t-a1").unwrap(); assert!(m.plan_tasks().is_none() && !m.note_plan(&[]), "not while the round is at work");
+        let mut m = rounds(); go(&mut m); m.started("a1", "t-a1").unwrap(); assert!(m.plan_tasks().is_none() && !m.note_plan(&[], ""), "not while the round is at work");
         m.reported("a1", vec!["C4 has no footprint".into()]).unwrap(); m.ended("a1", true, 1).unwrap(); run(&mut m, "a2");
         assert_eq!(m.plan_tasks(), Some(vec!["a1".to_string(), "a2".to_string()]), "the note carries the word of the round's tasks");
         let said: Vec<Said> = vec![("a1".into(), Some(Report { summary: "Drew the rail.".into(), issues: vec!["C4 has no footprint".into()], ..Default::default() }), "re: the rail".into()), ("a2".into(), None, "drew the MCU".into())];
-        assert!(m.note_plan(&said) && !m.note_plan(&said) && m.plan_tasks().is_none(), "one note for the round"); let n = m.outbox[0].clone();
+        assert!(m.note_plan(&said, "") && !m.note_plan(&said, "") && m.plan_tasks().is_none(), "one note for the round"); let n = m.outbox[0].clone();
         assert_eq!((n.key.as_str(), n.to.as_str(), n.msg()), ("plan-M1-w0", "", "t:t-a2:mi-plan-M1-w0".to_string()), "from the thread of the round's last task, to the orchestrator");
         assert!(n.text.starts_with("[Backplane mission m1] Round 1 of milestone M1 has ended: 2 tasks done.\n\n--- a1 ---\nDrew the rail.\n\nStill open:\n- a1#1: C4 has no footprint\n\n--- a2 ---\nNo report. Its last message: drew the MCU\n\nOpen issues not yet answered:\n- a1#1: C4 has no footprint\nNow either plan the next round (mission_round"), "{}", n.text);
         // the round is planned: its note has nothing left to say, delivered or not; the next round owes its own
         m.add_round("M1", vec![answering("b1", &["a1#1"])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("plan-M1-w0") && m.plan_tasks().is_none());
         run(&mut m, "b1"); assert_eq!(m.plan_tasks(), Some(vec!["b1".to_string()]));
         // paused, nothing is owed; resumed, it is
-        m.pause("you paused it").unwrap(); assert!(m.plan_tasks().is_none() && !m.note_plan(&[])); m.resume().unwrap();
-        assert!(m.note_plan(&[("b1".into(), None, String::new())])); let n = m.outbox[0].clone(); assert_eq!(n.msg(), "t:t-b1:mi-plan-M1-w1");
+        m.pause("you paused it").unwrap(); assert!(m.plan_tasks().is_none() && !m.note_plan(&[], "")); m.resume().unwrap();
+        assert!(m.note_plan(&[("b1".into(), None, String::new())], "")); let n = m.outbox[0].clone(); assert_eq!(n.msg(), "t:t-b1:mi-plan-M1-w1");
         assert!(n.text.contains("Round 2 of milestone M1 has ended: 1 task done.\n\n--- b1 ---\nNo report, and no last message.\n\nOpen issues not yet answered: none.\nNow either") && n.text.ends_with("The next round would be round 3 of at most 12."), "{}", n.text);
         // closed, that note is answered too; validated, the milestone that begins empty owes its own, with what the one before it delivered
         m.close("M1", vec![]).unwrap(); assert!(m.outbox.is_empty() && m.noted("plan-M1-w1") && m.plan_tasks().is_none(), "a closed milestone asks for no round");
         m.validated("M1", vec![]).unwrap(); assert_eq!(m.plan_tasks(), Some(vec!["a1".to_string(), "a2".to_string(), "b1".to_string()]));
-        assert!(m.note_plan(&said) && !m.note_plan(&said)); let n = m.outbox[0].clone();
+        assert!(m.note_plan(&said, "") && !m.note_plan(&said, "")); let n = m.outbox[0].clone();
         assert_eq!((n.key.as_str(), n.msg()), ("plan-M2-start", "t:t-b1:mi-plan-M2-start".to_string()), "from the last task of the milestone before it");
         assert!(n.text.starts_with("[Backplane mission m1] Milestone M2 begins: nothing is planned for it yet. It answers for VAL-DRC-001.\n\nWhat milestone M1 delivered:\n- a1 (done): Drew the rail.\n- a2 (done): no report; its last message: drew the MCU\n- b1 (done): no report\n\nNow plan its first round (mission_round"), "{}", n.text);
         m.add_round("M2", vec![task("l1", "layout", &[], &[], &[])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("plan-M2-start"));
-        run(&mut m, "l1"); assert!(m.note_plan(&[])); assert_eq!(m.outbox[0].key, "plan-M2-w0");
+        run(&mut m, "l1"); assert!(m.note_plan(&[], "")); assert_eq!(m.outbox[0].key, "plan-M2-w0");
     }
     #[test] fn idle_lists_running_tasks_without_a_turn() {
         let mut m = demo(); go(&mut m); assert!(m.idle(&|_| false).is_empty(), "nothing is at work yet");
@@ -1184,12 +1328,12 @@ mod tests {
         let mut m = rounds(); assert_eq!(m.waits_on_orchestrator(), None, "not approved"); go(&mut m); assert_eq!(m.waits_on_orchestrator(), None, "its tasks are to start");
         run(&mut m, "a1"); m.started("a2", "t-a2").unwrap(); assert_eq!(m.waits_on_orchestrator(), None, "a task is at work"); m.ended("a2", true, 1).unwrap();
         // the round has ended: while its note is still owed the note's own tries are in charge; delivered, the mission waits on its orchestrator
-        assert!(m.note_plan(&[])); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Plan("M1".into()), None), "the note is still owed");
+        assert!(m.note_plan(&[], "")); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Plan("M1".into()), None), "the note is still owed");
         m.delivered("plan-M1-w0"); assert_eq!(m.waits_on_orchestrator(), key("plan-M1-w0"));
         m.pause("you paused it").unwrap(); assert_eq!(m.waits_on_orchestrator(), None, "a paused mission waits for the person"); m.resume().unwrap(); assert_eq!(m.waits_on_orchestrator(), key("plan-M1-w0"));
         // planned, it waits on its tasks; the next round's end is a note of its own
         m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); assert_eq!(m.waits_on_orchestrator(), None); run(&mut m, "b1");
-        assert!(m.note_plan(&[])); assert_eq!(m.waits_on_orchestrator(), None); m.delivered("plan-M1-w1"); assert_eq!(m.waits_on_orchestrator(), key("plan-M1-w1"));
+        assert!(m.note_plan(&[], "")); assert_eq!(m.waits_on_orchestrator(), None); m.delivered("plan-M1-w1"); assert_eq!(m.waits_on_orchestrator(), key("plan-M1-w1"));
         // closed, it waits on Backplane's checks and then on its validator, not on its orchestrator
         m.close("M1", vec![]).unwrap(); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Validate("M1".into()), None));
         m.validating("M1", "v1").unwrap(); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Wait, None));
@@ -1199,7 +1343,7 @@ mod tests {
         m.delivered("M1-r1"); assert_eq!(m.waits_on_orchestrator(), key("M1-r1"));
         m.add_fix("M1", vec![task("f1", "schematic", &[], &[], &[])]).unwrap(); assert_eq!(m.waits_on_orchestrator(), None); run(&mut m, "f1");
         // the milestone that begins with nothing planned
-        m.validated("M1", vec![]).unwrap(); assert!(m.note_plan(&[])); assert_eq!(m.waits_on_orchestrator(), None); m.delivered("plan-M2-start"); assert_eq!(m.waits_on_orchestrator(), key("plan-M2-start"));
+        m.validated("M1", vec![]).unwrap(); assert!(m.note_plan(&[], "")); assert_eq!(m.waits_on_orchestrator(), None); m.delivered("plan-M2-start"); assert_eq!(m.waits_on_orchestrator(), key("plan-M2-start"));
         // a plan without rounds never waits on its orchestrator between its tasks and its validator
         let mut d = demo(); go(&mut d); for id in ["s1", "bom", "s2"] { run(&mut d, id) }
         assert_eq!((d.next(), d.waits_on_orchestrator()), (Next::Validate("M1".into()), None)); d.validating("M1", "v1").unwrap(); assert_eq!((d.next(), d.waits_on_orchestrator()), (Next::Wait, None));
@@ -1210,7 +1354,7 @@ mod tests {
     }
     #[test] fn an_unanswered_note_is_reminded_once_and_once_more_after_a_resume() {
         assert_eq!(again_key("plan-M1-w0"), "again-plan-M1-w0"); assert!(is_again("again-M1-r1", "M1-r1") && is_again("again-M1-r1~2", "M1-r1") && !is_again("again-M1-r10", "M1-r1") && !is_again("M1-r1", "M1-r1"));
-        let mut m = rounds(); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); assert!(m.note_plan(&[]));
+        let mut m = rounds(); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); assert!(m.note_plan(&[], ""));
         assert!(!m.note_again("plan-M1-w0"), "the note itself is still owed"); m.delivered("plan-M1-w0");
         assert!(!m.note_again("plan-M1-w1") && !m.note_again("M1-r1") && m.outbox.is_empty(), "only the note it waits on");
         assert!(m.note_again("plan-M1-w0") && !m.note_again("plan-M1-w0"), "one reminder"); let n = m.outbox[0].clone();
@@ -1228,13 +1372,13 @@ mod tests {
         // answered: the reminder that still waits is not sent late, and only what was delivered is remembered
         m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); assert!(m.outbox.is_empty()); assert_eq!(m.told, ["plan-M1-w0", "again-plan-M1-w0"]);
         // closing answers too, and so do planned fixes; a fix round's reminder comes from the orchestrator's own thread (its validator's is not kept)
-        run(&mut m, "b1"); assert!(m.note_plan(&[])); m.delivered("plan-M1-w1"); assert!(m.note_again("plan-M1-w1")); assert_eq!(m.outbox[0].from, "t-b1");
+        run(&mut m, "b1"); assert!(m.note_plan(&[], "")); m.delivered("plan-M1-w1"); assert!(m.note_again("plan-M1-w1")); assert_eq!(m.outbox[0].from, "t-b1");
         m.close("M1", vec![]).unwrap(); assert!(m.outbox.is_empty() && !m.told.iter().any(|k| k.starts_with("again-plan-M1-w1")));
         m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap(); assert!(m.note_fix("M1", "v1", "The cap is missing.")); m.delivered("M1-r1"); assert!(m.note_again("M1-r1")); let n = m.outbox[0].clone();
         assert_eq!((n.key.as_str(), n.from.as_str(), n.msg()), ("again-M1-r1~2", "t0", "t:t0:mi-again-M1-r1~2".to_string())); assert!(n.text.contains("Call `mission_fix` now"), "{}", n.text);
         m.add_fix("M1", vec![task("f1", "schematic", &[], &[], &[])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("M1-r1") && !m.noted("again-M1-r1~2")); run(&mut m, "f1");
         // a milestone that begins with nothing planned: from the last task of the milestone before it
-        m.validated("M1", vec![]).unwrap(); assert!(m.note_plan(&[])); m.delivered("plan-M2-start"); assert!(m.note_again("plan-M2-start")); assert_eq!(m.outbox[0].msg(), "t:t-f1:mi-again-plan-M2-start~2");
+        m.validated("M1", vec![]).unwrap(); assert!(m.note_plan(&[], "")); m.delivered("plan-M2-start"); assert!(m.note_again("plan-M2-start")); assert_eq!(m.outbox[0].msg(), "t:t-f1:mi-again-plan-M2-start~2");
         // kept as JSON it reads back the same, and a mission kept before this has never gone on after a pause
         let text = serde_json::to_string(&m).unwrap(); assert!(text.contains("\"resumed\":2"), "{text}"); assert_eq!(serde_json::from_str::<Mission>(&text).unwrap(), m);
         let old: Mission = serde_json::from_str(r#"{"id":"m2"}"#).unwrap(); assert_eq!((old.resumed, old.again("k")), (0, "again-k".to_string()));
@@ -1382,5 +1526,147 @@ mod tests {
         // and once the mission is done nobody is held to its plan
         assert!(m.may_write("t-s1", "board.kicad_pcb").unwrap_err().contains("board.kicad_pcb belongs to task l1"));
         run(&mut m, "l1"); m.validated("M2", vec![]).unwrap(); assert_eq!((m.state, m.may_write("t-s1", "board.kicad_pcb")), (State::Done, Ok(())));
+    }
+    /// what stand-in threads have used so far: thread, dollars (nano), tokens, finished turns, provider
+    fn used<'a>(rows: &'a [(&'a str, u64, u64, u64, &'a str)]) -> impl Fn(&str) -> Usage + 'a {
+        move |th: &str| rows.iter().find(|r| r.0 == th).map(|r| Usage { nano: r.1, tokens: r.2, turns: r.3, provider: r.4.into(), busy: false }).unwrap_or_default()
+    }
+    fn row(nano: u64, tokens: u64, turns: u64, threads: u32, unpriced: bool) -> Row { Row { nano, tokens, turns, threads, unpriced } }
+    #[test] fn a_retry_keeps_the_old_threads_spend() {
+        let mut m = demo(); go(&mut m);
+        m.started("s1", "t1").unwrap(); m.ended("s1", false, 400).unwrap(); m.retry("s1").unwrap();
+        assert!(m.task("s1").unwrap().thread.is_empty() && m.task("s1").unwrap().past == ["t1"], "the failed run's thread is remembered");
+        m.started("s1", "t2").unwrap(); m.ended("s1", false, 300).unwrap(); m.retry("s1").unwrap(); m.started("s1", "t3").unwrap();
+        assert_eq!(m.idle(&|th: &str| th == "t1" || th == "t2"), ["s1"], "whether a task sits idle is asked of the thread it runs in now, not of an earlier run's");
+        assert!(m.idle(&|th: &str| th == "t3").is_empty()); m.ended("s1", true, 200).unwrap();
+        assert_eq!(m.spent_nano(), 200, "a task records its last run only");
+        let rows = [("t1", 400, 40, 2, "claude"), ("t2", 300, 30, 1, "claude"), ("t3", 200, 20, 1, "claude")]; let t = m.tally(&used(&rows));
+        assert_eq!((t.total_nano, t.by_role["schematic"].clone()), (900, row(900, 90, 4, 3, false)), "every run's thread counts, each once");
+        assert_eq!(m.threads(), [("schematic", "t1"), ("schematic", "t2"), ("schematic", "t3")].map(|(r, t)| (r.to_string(), t.to_string())));
+        assert!(m.task_of("t1").is_none() && m.task_of("t3").is_some(), "an old thread is no longer the task's own: only its spend is kept");
+    }
+    #[test] fn validators_are_counted_once_each() {
+        let mut m = demo(); go(&mut m); for id in ["s1", "bom", "s2"] { run(&mut m, id) }
+        m.validating("M1", "v1").unwrap(); m.validated("M1", vec!["erc_zero".into()]).unwrap();
+        m.add_fix("M1", vec![task("f1", "schematic", &[], &[], &[])]).unwrap(); run(&mut m, "f1");
+        // a validation that gave no verdict spent something too, and a thread asked twice is one thread
+        m.validating("M1", "v2").unwrap(); assert!(m.unjudged("v2")); m.validating("M1", "v2").unwrap(); m.validated("M1", vec![]).unwrap();
+        run(&mut m, "l1"); m.validating("M2", "v3").unwrap();
+        assert_eq!((m.milestones[0].validators.join(" "), m.milestones[0].validator.as_str(), m.milestones[1].validators.join(" "), m.milestones[1].validator.as_str()), ("v1 v2".to_string(), "", "v3".to_string(), "v3"));
+        let rows = [("v1", 100, 10, 1, "codex"), ("v2", 200, 20, 2, "codex"), ("v3", 50, 5, 1, "codex"), ("t-s1", 1000, 7, 1, "claude")]; let t = m.tally(&used(&rows));
+        assert_eq!(t.validators, row(350, 35, 4, 3, false), "the two that judged M1 and the one at work on M2");
+        assert_eq!((&t.by_role[VALIDATOR], &t.by_provider["codex"]), (&t.validators, &t.validators));
+        assert_eq!((t.total_nano, t.orchestrator.clone(), t.by_role.contains_key(ORCHESTRATOR)), (1350, Row::default(), false));
+        // a thread nobody knows is counted with nothing, under no provider's name; its work ended, so what it spent is not known: never free
+        assert_eq!((t.by_role["schematic"].clone(), t.by_role["layout"].clone(), t.by_provider["unknown"].clone()), (row(1000, 7, 1, 4, true), row(0, 0, 0, 1, true), row(0, 0, 0, 4, true)));
+        assert_eq!(m.threads().len(), 8);
+        // a validator gives its verdict in the middle of its turn, which is counted when it ends: until then nothing is not "no price"
+        let mut n = demo(); go(&mut n); for id in ["s1", "bom", "s2"] { run(&mut n, id) } n.validating("M1", "v1").unwrap(); n.validated("M1", vec![]).unwrap();
+        let judged = |busy: bool| n.tally(&|th: &str| Usage { nano: if th == "v1" { 0 } else { 5 }, busy: busy && th == "v1", ..Default::default() }).validators;
+        assert_eq!((judged(true), judged(false)), (row(0, 0, 0, 1, false), row(0, 0, 0, 1, true)));
+    }
+    #[test] fn the_orchestrator_counts_from_its_baseline() {
+        let mut m = Mission { thread: "t0".into(), based: true, base_nano: 500, base_tokens: 50, base_turns: 5, ..demo() }; go(&mut m); run(&mut m, "s1");
+        let rows = [("t0", 800, 90, 7, "claude"), ("t-s1", 1000, 10, 1, "codex")]; let t = m.tally(&used(&rows));
+        assert_eq!(t.orchestrator, row(300, 40, 2, 1, false), "only what it used since the mission was created");
+        assert_eq!((t.total_nano, &t.by_role[ORCHESTRATOR], &t.by_provider["claude"], t.by_provider["codex"].clone()), (1300, &t.orchestrator, &t.orchestrator, row(1000, 10, 1, 1, false)));
+        // nothing used since: that is nothing, not a turn without a price
+        let rows = [("t0", 500, 50, 5, "claude")]; assert_eq!(m.tally(&used(&rows)).orchestrator, row(0, 0, 0, 1, false));
+        // a thread that reads below its baseline counts as nothing, never as less
+        let rows = [("t0", 100, 10, 1, "claude")]; let t = m.tally(&used(&rows)); assert_eq!((t.orchestrator.clone(), t.total_nano), (row(0, 0, 0, 1, false), 0));
+        // tokens since, and no dollars for them: unpriced
+        let rows = [("t0", 500, 80, 6, "grok"), ("t-s1", 1000, 10, 1, "codex")]; assert_eq!(m.tally(&used(&rows)).orchestrator, row(0, 30, 1, 1, true));
+        // its thread is never counted as a task's or a validator's too
+        m.milestones[0].tasks[1].thread = "t0".into(); m.milestones[0].validators.push("t0".into()); assert!(m.threads().iter().all(|(_, th)| th != "t0"));
+        // a mission with no reading of where its orchestrator began, or with no orchestrator, counts none
+        m.based = false; let rows = [("t0", 800, 90, 7, "claude")]; let t = m.tally(&used(&rows)); assert!(t.orchestrator == Row::default() && !t.by_role.contains_key(ORCHESTRATOR) && t.total_nano == 0);
+        let n = Mission { based: true, ..demo() }; assert!(!n.tally(&used(&rows)).by_role.contains_key(ORCHESTRATOR));
+    }
+    #[test] fn the_budget_stops_on_the_live_total() {
+        let ask = Next::Ask("the mission's budget is spent".into());
+        let mut m = demo(); m.budget_nano = 3 * CENT; go(&mut m); m.started("s1", "t-s1").unwrap(); assert!(m.next() != ask && m.spent_all() == 0);
+        // less than a cent more is not worth writing the mission again; and the reading only grows
+        assert!(!m.saw(CENT - 1) && m.seen_nano == 0); assert!(m.saw(CENT) && m.seen_nano == CENT); assert!(!m.saw(CENT + 5) && !m.saw(0) && m.seen_nano == CENT);
+        assert!(m.saw(2 * CENT + 1) && m.next() != ask);
+        // reaching the budget is kept at once, and stops the mission though no task has ended
+        assert!(m.saw(3 * CENT) && m.spent_nano() == 0 && m.spent_all() == 3 * CENT); assert_eq!(m.next(), ask);
+        assert!(!m.saw(3 * CENT + 1) && m.saw(4 * CENT), "past the budget it is kept by the cent again");
+        // what its ended tasks recorded is never forgotten for a smaller reading
+        let mut n = demo(); go(&mut n); run(&mut n, "s1"); n.seen_nano = 10; assert_eq!((n.spent_nano(), n.spent_all()), (1_000, 1_000));
+        // no budget: nothing is reached, and nothing stops
+        let mut f = demo(); go(&mut f); assert!(!f.saw(5) && f.saw(CENT) && f.saw(u64::MAX) && !f.saw(u64::MAX)); assert!(f.next() != ask);
+        // a validation that is out is waited for: the budget stops the mission once its verdict is in, before anything new starts
+        let mut v = demo(); v.budget_nano = CENT; go(&mut v); for id in ["s1", "bom", "s2"] { run(&mut v, id) } v.validating("M1", "v1").unwrap();
+        assert!(v.saw(CENT)); assert_eq!(v.next(), Next::Wait); let mut last = v.clone();
+        v.validated("M1", vec![]).unwrap(); assert_eq!(v.next(), ask, "it passed; the next milestone does not start");
+        // and a mission whose last milestone that validation passes is done, not stopped one verdict short
+        last.milestones.truncate(1); last.validated("M1", vec![]).unwrap(); assert_eq!((last.state, last.next()), (State::Done, Next::Done));
+    }
+    #[test] fn turns_without_dollars_are_unpriced() {
+        let mut m = demo(); go(&mut m); run(&mut m, "s1"); run(&mut m, "bom"); m.started("s2", "t-s2").unwrap();
+        // s1 used tokens and has no dollars; s2 is at work, and the hub counted a turn of it with nothing in it yet
+        let rows = [("t-s1", 0, 900, 3, "grok"), ("t-bom", 250, 100, 1, "claude"), ("t-s2", 0, 0, 1, "claude")]; let t = m.tally(&used(&rows));
+        assert_eq!(t.by_role["schematic"], row(250, 1000, 5, 3, true), "one thread without a price marks its role");
+        assert!(t.by_provider["grok"].unpriced && !t.by_provider["claude"].unpriced, "a thread at work that has used nothing yet misses no price");
+        // a task that ended and has nothing at all (its provider reports no usage) is not free either; at work with tokens and no dollars, the same
+        let quiet = [("t-bom", 250, 100, 1, "claude")]; assert_eq!(m.tally(&used(&quiet)).by_provider["unknown"], row(0, 0, 0, 2, true));
+        let busy = [("t-s1", 5, 900, 3, "grok"), ("t-bom", 250, 100, 1, "claude"), ("t-s2", 0, 40, 1, "pi")]; let b = m.tally(&used(&busy)); assert!(!b.by_provider["grok"].unpriced && b.by_provider["pi"].unpriced);
+        let mut fresh = demo(); go(&mut fresh); fresh.started("s1", "t-s1").unwrap(); assert_eq!(fresh.tally(&used(&[])).by_role["schematic"], row(0, 0, 0, 1, false), "nothing has ended and nothing was used");
+        // as the tools and the panel read it
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v, serde_json::json!({"totalNano": 250, "byRole": {"schematic": {"nano": 250, "tokens": 1000, "turns": 5, "threads": 3, "unpriced": true}},
+            "byProvider": {"claude": {"nano": 250, "tokens": 100, "turns": 2, "threads": 2, "unpriced": false}, "grok": {"nano": 0, "tokens": 900, "turns": 3, "threads": 1, "unpriced": true}},
+            "orchestrator": {"nano": 0, "tokens": 0, "turns": 0, "threads": 0, "unpriced": false}, "validators": {"nano": 0, "tokens": 0, "turns": 0, "threads": 0, "unpriced": false}}));
+        assert_eq!(serde_json::from_value::<Tally>(v).unwrap(), t); assert_eq!(serde_json::from_str::<Tally>("{\"byRole\":{\"x\":{\"nano\":3}}}").unwrap().by_role["x"], row(3, 0, 0, 0, false));
+    }
+    #[test] fn a_mission_kept_before_spend_was_counted_still_loads() {
+        let mut m = Mission { thread: "t0".into(), based: true, base_nano: 7, budget_nano: 2_500, ..demo() }; go(&mut m);
+        m.started("s1", "t1").unwrap(); m.ended("s1", false, 400).unwrap(); m.retry("s1").unwrap(); run(&mut m, "s1"); run(&mut m, "bom");
+        // as it was written before any of this was kept
+        let mut v = serde_json::to_value(&m).unwrap();
+        for k in ["based", "base_nano", "base_tokens", "base_turns", "seen_nano"] { assert!(v.as_object_mut().unwrap().remove(k).is_some(), "{k}") }
+        for ms in v["milestones"].as_array_mut().unwrap() {
+            assert!(ms.as_object_mut().unwrap().remove("validators").is_some());
+            for t in ms["tasks"].as_array_mut().unwrap() { assert!(t.as_object_mut().unwrap().remove("past").is_some()) }
+        }
+        let mut old: Mission = serde_json::from_value(v).unwrap();
+        assert_eq!((old.based, old.base_nano, old.seen_nano, old.spent_nano(), old.spent_all()), (false, 0, 0, 2_000, 2_000));
+        assert!(old.task("s1").unwrap().past.is_empty() && old.milestones[0].validators.is_empty());
+        // its tasks' threads are counted; its orchestrator is not (nobody knows where it began); what an earlier run spent is not known
+        let rows = [("t0", 9_000, 90, 9, "claude"), ("t1", 400, 4, 1, "claude"), ("t-s1", 1_000, 10, 1, "claude"), ("t-bom", 1_000, 10, 1, "claude")]; let t = old.tally(&used(&rows));
+        assert_eq!((t.total_nano, t.by_role["schematic"].threads, t.by_role.contains_key(ORCHESTRATOR)), (2_000, 2, false));
+        // it goes on as it would have, and its budget is held to what is read from now on
+        assert_eq!(old.next(), m.next()); assert!(old.next() != Next::Ask("the mission's budget is spent".into()));
+        assert!(old.saw(2_500)); assert_eq!(old.next(), Next::Ask("the mission's budget is spent".into()));
+    }
+    #[test] fn what_is_left_is_of_the_accounts_the_mission_runs_on() {
+        let mut m = demo(); m.roles.insert("review".into(), Role { provider: "codex".into(), account: " Work ".into(), ..role(true) });
+        let acc = serde_json::json!([
+            {"id": "", "label": "default login", "provider": "claude", "remainingPercent": 62.5, "held": false, "heldUntil": 0, "windows": [{"label": "5h", "usedPercent": 37.5}], "current": true, "default": true},
+            {"id": "a1", "label": "spare", "provider": "claude", "remainingPercent": 90.0, "current": false, "default": false},
+            {"id": "a2", "label": "work", "provider": "codex", "remainingPercent": null, "held": true, "heldUntil": 99, "current": false, "default": false},
+            {"id": "", "label": "default login", "provider": "codex", "remainingPercent": "soon", "current": false, "default": true},
+            {"id": "", "label": "default login", "provider": "grok", "remainingPercent": 10, "default": true},
+            {"label": "nobody's", "remainingPercent": 1, "default": true}]);
+        let left = m.left("claude", acc.as_array().unwrap());
+        assert_eq!(left, vec![
+            serde_json::json!({"provider": "claude", "label": "default login", "remainingPercent": 62.5, "held": false, "heldUntil": 0, "windows": [{"label": "5h", "usedPercent": 37.5}]}),
+            serde_json::json!({"provider": "codex", "label": "work", "remainingPercent": null, "held": true, "heldUntil": 99, "windows": []}),
+            serde_json::json!({"provider": "codex", "label": "default login", "remainingPercent": null, "held": false, "heldUntil": 0, "windows": []})],
+            "the logins it starts threads on and the account a role names: not a spare nobody uses, not a provider it does not run on; what is not a number is not reported");
+        // the provider its orchestrator's thread runs on counts though no role names it
+        let left = m.left("grok", acc.as_array().unwrap()); assert_eq!((left.len(), left[3]["provider"].as_str(), left[3]["remainingPercent"].as_i64()), (4, Some("grok"), Some(10)));
+        assert!(Mission::default().left("", acc.as_array().unwrap()).is_empty());
+        // a provider it runs on that has no row is listed with no figure (it reads "not reported"), each once, never left out
+        let none = |p: &str| serde_json::json!({"provider": p, "label": "", "remainingPercent": null, "held": false, "heldUntil": 0, "windows": []});
+        assert_eq!(m.left("", &[]), [none("claude"), none("codex")]);
+        m.roles.insert("scout".into(), Role { provider: "pi".into(), ..role(true) });
+        let left = m.left("omp", acc.as_array().unwrap()); assert_eq!((left.len(), &left[3], &left[4]), (5, &none("pi"), &none("omp")));
+        // a role on the account `default` runs on the provider's own login (the row without an id), though new threads start on another
+        let acc = serde_json::json!([{"id": "", "label": "Default account", "provider": "codex", "remainingPercent": 40, "current": false, "default": false},
+            {"id": "a2", "label": "work", "provider": "codex", "remainingPercent": 70, "current": false, "default": true}, {"id": "a3", "label": "spare", "provider": "codex", "remainingPercent": 5}]);
+        let mut d = demo(); d.roles.insert("review".into(), Role { provider: "codex".into(), account: "Default".into(), ..role(true) });
+        let on = |m: &Mission| m.left("", acc.as_array().unwrap()).iter().filter(|r| r["provider"] == "codex").map(|r| r["remainingPercent"].as_i64().unwrap_or(-1)).collect::<Vec<_>>();
+        assert_eq!(on(&d), [40, 70]); d.roles.get_mut("review").unwrap().account.clear(); assert_eq!(on(&d), [70]);
     }
 }
