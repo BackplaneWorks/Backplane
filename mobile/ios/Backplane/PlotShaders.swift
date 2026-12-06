@@ -136,7 +136,7 @@ fragment float4 quad_f(QOut i [[stage_in]], texture2d<float> cov [[texture(0)]],
 // Authored linear RGB plus colour-estimated materials; no material identity
 // or process physics is inferred. Matches solid-materials.js presentation.
 struct MV { packed_float3 p; packed_float3 n; };
-struct MOut { float4 pos [[position]]; float3 vc; float3 vn; float3 vp; float3 vm; };
+struct MOut { float4 pos [[position]]; float3 vc; float3 vn; float3 vp; float3 vm; float3 bary; };
 float3 estimate(float3 c) {
   float hi=max(c.r,max(c.g,c.b)), lo=min(c.r,min(c.g,c.b));
   if(hi<0.12 && hi-lo<max(0.015,hi*0.45)) return float3(0.52,0.0,0.18);
@@ -195,12 +195,14 @@ vertex MOut mesh_v(uint vid [[vertex_id]], const device MV *vs [[buffer(0)]], co
     float3 m = estimate(o.vc);
     if (((c >> 24) & 255) != 0 && m.x < 0.74) m = float3(0.26, 0.0, 1.0);
     o.vm = m;
+    uint corner = vid % 3;
+    o.bary = float3(corner == 0 ? 1.0 : 0.0, corner == 1 ? 1.0 : 0.0, corner == 2 ? 1.0 : 0.0);
     return o;
 }
 static float3 shade(MOut i, constant U &u) {
     float3 vc=i.vc, vn=i.vn, vp=i.vp, vm=i.vm;
     float3 eye=u.eye.xyz, right=u.right.xyz, up=u.up.xyz, forward=u.forward.xyz, thermal=u.thermal.xyz;
-    float exposure=u.thermal.w, orthographic=0.0;
+    float exposure=u.thermal.w, orthographic=u.eye.w;
 
   float3 V = orthographic > 0.5 ? normalize(-forward) : normalize(eye-vp), N = normalize(vn);
   // The wire has double-sided CAD faces. Light whichever side is visible;
@@ -224,10 +226,42 @@ static float3 shade(MOut i, constant U &u) {
   rgb*=exp2(exposure);
   // Soft highlight shoulder; retain diffuse whites and dark material detail.
   rgb=rgb/(float3(1.0)+max(rgb-float3(0.8),float3(0.0))*0.28);
-  return clamp(srgb(rgb),0.0,1.0);
+  rgb=clamp(srgb(rgb),0.0,1.0);
+  // Mode 1 (Edges): crisp CAD feature-crease & silhouette edge highlight (zero diagonals on flat faces).
+  if (u.right.w > 0.5 && u.right.w < 1.5) {
+    float3 dn = fwidth(vn);
+    float crease = smoothstep(0.02, 0.16, length(dn));
+    float sil = smoothstep(0.62, 0.90, 1.0 - nv);
+    float edge = clamp(max(crease, sil * 0.72), 0.0, 1.0);
+    float3 edgeColor = u.up.w > 0.5 ? float3(0.06, 0.09, 0.14) : float3(0.92, 0.96, 1.0);
+    rgb = mix(rgb, edgeColor, edge * 0.90);
+  }
+  return rgb;
 }
 fragment float4 mesh_f(MOut i [[stage_in]], constant U &u [[buffer(1)]]) {
     return float4(shade(i, u), 1.0);
+}
+// X-Ray inspection mode: translucent ghosted surface with Fresnel rim emphasis (premultiplied alpha).
+fragment float4 mesh_fxray(MOut i [[stage_in]], constant U &u [[buffer(1)]]) {
+    float3 V = u.eye.w > 0.5 ? normalize(-u.forward.xyz) : normalize(u.eye.xyz - i.vp);
+    float3 N = normalize(i.vn);
+    if (dot(N, V) < 0.0) N = -N;
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 2.0);
+    float3 col = shade(i, u);
+    float3 rimTint = u.up.w > 0.5 ? float3(0.12, 0.36, 0.72) : float3(0.55, 0.82, 1.0);
+    float3 rgb = mix(col, rimTint, rim * 0.55);
+    float a = clamp(0.20 + 0.52 * rim, 0.18, 0.74);
+    return float4(rgb * a, a);
+}
+// Wireframe inspection mode: anti-aliased barycentric edges with high contrast on dark & light backgrounds.
+fragment float4 mesh_fwire(MOut i [[stage_in]], constant U &u [[buffer(1)]]) {
+    float3 d = fwidth(i.bary);
+    float3 a3 = smoothstep(float3(0.0), max(d * 1.35, float3(1e-5)), i.bary);
+    float edge = 1.0 - min(a3.x, min(a3.y, a3.z));
+    if (edge < 0.05) discard_fragment();
+    float3 wireTint = u.up.w > 0.5 ? mix(i.vc * 0.55, float3(0.10, 0.20, 0.34), 0.45) : mix(i.vc, float3(0.78, 0.90, 1.0), 0.45);
+    float a = clamp(edge, 0.0, 1.0);
+    return float4(wireTint * a, a);
 }
 // a part fading in: premultiplied by u.fade, blended over the frame
 fragment float4 mesh_fa(MOut i [[stage_in]], constant U &u [[buffer(1)]]) {
