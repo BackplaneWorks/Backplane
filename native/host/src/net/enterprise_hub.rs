@@ -2644,8 +2644,11 @@ mod tests {
         );
 
         let cred_path = secret_path(&th.cfg.home);
-        let meta = std::fs::metadata(&cred_path).unwrap();
-        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            let meta = std::fs::metadata(&cred_path).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
         let cred_json: Value = serde_json::from_str(&std::fs::read_to_string(&cred_path).unwrap()).unwrap();
         assert_eq!(cred_json["token"], tok);
 

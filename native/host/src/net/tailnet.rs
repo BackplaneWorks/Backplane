@@ -129,6 +129,11 @@ fn join_windows_path(dir: &str, suffix: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(format!(r"{trimmed}\{suffix}"))
 }
 
+fn join_unix_path(dir: &str, suffix: &str) -> std::path::PathBuf {
+    let trimmed = dir.trim_end_matches('/');
+    std::path::PathBuf::from(format!("{trimmed}/{suffix}"))
+}
+
 /// Locate the Tailscale CLI on Linux, macOS (App Store / standalone app and Homebrew/CLI), or Windows.
 pub fn resolve_tailscale_in(
     os: &str,
@@ -146,7 +151,7 @@ pub fn resolve_tailscale_in(
             candidates.push("/usr/local/bin/tailscale".into());
             if let Some(path) = path_env {
                 for dir in path.split(':').filter(|d| !d.is_empty()) {
-                    candidates.push(std::path::Path::new(dir).join("tailscale"));
+                    candidates.push(join_unix_path(dir, "tailscale"));
                 }
             }
         }
@@ -155,15 +160,15 @@ pub fn resolve_tailscale_in(
                 "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
             )];
             if let Some(home) = home_dir.map(str::trim).filter(|h| !h.is_empty()) {
-                app_candidates.push(
-                    std::path::Path::new(home.trim_end_matches('/'))
-                        .join("Applications/Tailscale.app/Contents/MacOS/Tailscale"),
-                );
+                app_candidates.push(join_unix_path(
+                    home,
+                    "Applications/Tailscale.app/Contents/MacOS/Tailscale",
+                ));
             }
             let mut cli_candidates = Vec::new();
             if let Some(path) = path_env {
                 for dir in path.split(':').filter(|d| !d.is_empty()) {
-                    cli_candidates.push(std::path::Path::new(dir).join("tailscale"));
+                    cli_candidates.push(join_unix_path(dir, "tailscale"));
                 }
             }
             cli_candidates.push("/opt/homebrew/bin/tailscale".into());

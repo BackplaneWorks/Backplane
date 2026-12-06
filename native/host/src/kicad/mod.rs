@@ -207,7 +207,7 @@ mod tests {
         assert!(is_far_kicad_root(home, "/home/user/.backplane/far-kicad/link1/p1"));
         assert!(is_far_kicad_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp"));
         assert_eq!(
-            far_kicad_mirror_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp").as_deref(),
+            far_kicad_mirror_root(home, "/home/user/.backplane/far-kicad/link1/p1/boards/amp").map(crate::plat::tmp::sl).as_deref(),
             Some("/home/user/.backplane/far-kicad/link1/p1")
         );
         // Reject shallow or invalid mirror paths
