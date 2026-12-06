@@ -98,7 +98,7 @@ fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
         let here = i == m.at && !m.over() && m.state != Ms::Awaiting;
         let state = if x.passed { "passed" } else if m.state == Ms::Stopped { "stopped" } else if !here { "waiting" } else if x.fixing { "needs fixes" } else if !x.validator.is_empty() { "validating" } else { "in progress" };
         let earlier = x.tasks.iter().filter(|t| t.wave < x.wave).count();
-        let doing = if here && x.round > 0 && !x.failed.is_empty() { format!("fix round {} of {}: {}", x.round, m.rounds(), x.failed.join(", ")) }
+        let doing = if here && x.round > 0 && !x.failed.is_empty() { format!("fix round {} of {}: {}", x.round, m.rounds(), missions::names(&x.failed)) }
             else if !here || !x.open { String::new() }
             else if x.tasks.is_empty() { "nothing planned yet: the orchestrator plans its first round".to_string() }
             else if matches!(m.next(), missions::Next::Plan(_)) { if x.rounds_had() >= m.waves() { format!("round {} ended (the last): the orchestrator closes it", x.wave + 1) } else { format!("round {} ended: the orchestrator plans the next", x.wave + 1) } }

@@ -704,6 +704,23 @@ mod tests {
             assert!(desc.contains(op), "kicad_edit description should document `{op}`");
         }
     }
+    // a task's checks (agents/mission.rs `mission_checks`): a task of a plan, of a round and of a fix round may name them, each definition
+    // says when Backplane runs them and what one that fails or cannot be read means, and names only the checks there are
+    #[test] fn the_plan_tools_take_a_tasks_checks() {
+        let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let tools = all["result"]["tools"].as_array().unwrap();
+        let tool = |n: &str| tools.iter().find(|t| sv(t, "name") == n).unwrap_or_else(|| panic!("{n} is defined")).clone();
+        let (plan, round, fix) = (tool("mission_plan"), tool("mission_round"), tool("mission_fix"));
+        for it in [&plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]["tasks"]["items"], &round["inputSchema"]["properties"]["tasks"]["items"], &fix["inputSchema"]["properties"]["tasks"]["items"]] {
+            let c = &it["properties"]["checks"];
+            assert!(c["type"] == "array" && c["items"]["type"] == "string", "{c}");
+            assert_eq!(sv(c, "description"), "Checks Backplane itself runs on the saved files for this task, when its round ends and again when the milestone is validated. One that fails sends the milestone back for fixes before any validator runs; one that cannot be read passes nothing. Only the project's own schematic and board are read. Known: erc_sheet:<sheet path as KiCad's ERC names it, e.g. /Power Supply/ (the root sheet is /)>; outline_closed (the board has one closed outline on Edge.Cuts).");
+            for name in crate::missions::CHECKS { assert!(sv(c, "description").contains(name), "{name} is a check a task may name, and the definition says so") }
+            assert_eq!(it["required"], json!(["id", "role", "prompt"]), "a task names checks only if it wants them");
+            assert_eq!(it["properties"].as_object().unwrap().keys().last().map(String::as_str), Some("checks"), "{it}");
+        }
+        // the example the definition gives is a check the plan's rules take, and what it does not name they refuse
+        assert_eq!(crate::missions::check_of("erc_sheet:/Power Supply/"), Ok(("erc_sheet".to_string(), "/Power Supply/".to_string()))); assert!(crate::missions::check_of("outline_closed").is_ok() && crate::missions::check_of("erc_sheet").is_err());
+    }
     #[test] fn altium_schdoc_lint_flags_wall_of_labels_and_stays_quiet_when_wired() {
         let wall = json!({
             "schdoc": {

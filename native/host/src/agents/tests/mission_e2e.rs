@@ -458,6 +458,19 @@ fn erc(errors: &[&str]) -> Value {
     v.push(json!({"type":"lib_symbol_issues","severity":"warning","description":"a warning"}));
     json!({"sheets":[{"path":"/","violations":v}]})
 }
+/// KiCad's ERC report of a hierarchy: each sheet by its path, with these errors and a warning (which fails nothing).
+fn erc_sheets(sheets: &[(&str, &[&str])]) -> Value {
+    json!({"sheets": sheets.iter().map(|(path, errors)| {
+        let mut v: Vec<Value> = errors.iter().map(|d| json!({"type":"pin_not_connected","severity":"error","description":d,"items":[{"description":"Symbol U1 Pin 3"}]})).collect();
+        v.push(json!({"type":"lib_symbol_issues","severity":"warning","description":"a warning"}));
+        json!({"path":path,"violations":v})
+    }).collect::<Vec<_>>()})
+}
+/// Backplane's own reading of a saved board whose Edge.Cuts holds `faces` separate closed shapes and nothing else, as kicad/outline_report.rs writes it.
+fn outline(faces: usize) -> Value {
+    json!({"edge_cuts_items":faces,"unread_edge_items":0,"snap_um_used":1.0,"face_count":faces,"micron_seams":[],"open_gaps":[],"self_intersections":[],"min_radius_mm":null,"arc_count":0,
+        "faces":(0..faces).map(|i| json!({"area_mm2":1200.0,"perimeter_mm":140.0,"bbox":[100.0 + 50.0 * i as f64,100.0,140.0 + 50.0 * i as f64,130.0],"vertices":4,"holes":[]})).collect::<Vec<_>>()})
+}
 fn drc(unrouted: usize) -> Value { json!({"violations":[{"type":"silk_overlap","severity":"warning","description":"a warning"}],"schematic_parity":[],
     "unconnected_items":(0..unrouted).map(|_| json!({"type":"unconnected_items","severity":"error","description":"Missing connection between items","items":[{"description":"Pad 1 [GND] of J5"}]})).collect::<Vec<_>>()}) }
 
@@ -1252,5 +1265,173 @@ fn posted(ev: &[Value], thread: &str) -> Vec<Value> { ev.iter().filter(|e| is(e,
     assert!(named.is_some_and(|i| i < lines.iter().position(|t| t.starts_with("Mission paused: the validator of milestone M1 ended without a verdict.")).unwrap()), "the role is named before the pause: {lines:?}");
     let now = mission_in(&ev).unwrap(); assert!(now.state == State::Paused && now.milestones[0].validator.is_empty() && !now.milestones[0].passed, "{now:?}");
     assert!(told(&ev).is_empty() && count(&ev, "TaskDelegated") == 1, "nothing is sent to the orchestrator, and no validator started elsewhere: {lines:?}");
+    ag.shutdown();
+}
+
+/// A task names a check of its own sheet. When the milestone is validated KiCad's ERC faults that sheet: the milestone goes back for
+/// fixes with what KiCad found on that one sheet, under the check's own name, and no validator is spent on it. An error on another
+/// sheet is not this check's. Fixed, the validator is told that the check passes, and may still fail it by its name. A fix task
+/// carries checks too, and one that fails sends the milestone back as any other does.
+#[tokio::test(flavor = "multi_thread")] async fn a_failed_sheet_check_comes_back_as_a_fix_round_and_spends_no_validator() {
+    let (hub, ag, sd) = mission_up("mi33", |w| codex_log(w)).await;
+    mission::report_set(&hub, "erc", Ok(erc_sheets(&[("/", &["Label not connected"]), ("/power/", &["Pin not connected"])])));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["validator"],"tasks":[{"id":"s1","role":"worker","prompt":"Draw the supply.","asserts":["VAL-A-001"],"checks":[" erc_sheet : /power/ "]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    let note = told(&ev).first().cloned().cloned().unwrap_or_else(|| panic!("no fix note: {:?} {m:?}", said(&ev))); let text = note["text"].as_str().unwrap();
+    assert!(text.contains("Milestone M1 failed its validation (fix round 1 of 3): erc_sheet:/power/ (s1).\n\nerc_sheet:/power/ (s1): 1 finding in KiCad's own check of the saved files.\n- Pin not connected [pin_not_connected]: Symbol U1 Pin 3\n\nPlan the fixes"), "{note}");
+    assert!(!text.contains("Label not connected"), "the root sheet's error is not this check's, and no gate of the milestone reads the whole schematic: {note}");
+    assert_eq!(note["msg"], format!("t:{}:mi-M1-r1", thread_of(&m, "s1")));
+    assert!(m.state == State::Running && m.milestones[0].fixing && m.milestones[0].failed == ["erc_sheet:/power/ (s1)"] && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(m.task("s1").unwrap().checks, ["erc_sheet:/power/"], "the check is kept the one way it is told by");
+    assert_eq!(count(&ev, "TaskDelegated"), 1, "no validator was started for a sheet KiCad already faults");
+    let (ok, st) = call(&ag, T1, "mission_status", json!({})).await; assert!(ok && st["next"] == "milestone M1 needs fix tasks (mission_fix) for: erc_sheet:/power/ (s1)", "{st}");
+    // a fix task's check is held to the rules of every check, and the refusal names the task
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f1","role":"worker","prompt":"Connect the pin.","checks":["erc_sheet:power"]}]})).await;
+    assert!(!ok && err(&r) == "task f1: erc_sheet needs the sheet's path as KiCad's ERC names it, by sheet names with a slash at each end: erc_sheet:/Power Supply/ (the root sheet is /)", "{r}");
+    // fixed: the check runs again, passes, and the validator is told so
+    mission::report_set(&hub, "erc", Ok(erc_sheets(&[("/", &["Label not connected"]), ("/power/", &[])])));
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f1","role":"worker","prompt":"Connect the pin.","asserts":["VAL-A-001"]}]})).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "the fixed milestone reaches its validator", |m| done(m, "f1") && !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
+    let bv = brief_of(&log_from(&hub, 0).await, &val);
+    assert!(bv.contains("Backplane ran these checks itself on the saved files and they pass: erc_sheet:/power/ (s1). Do not run them again.") && !bv.contains("First run these checks yourself") && !bv.contains("Backplane could not read"), "{bv}");
+    // the validator may still fail the check, by the whole name it was told; the check without its task is nobody's name
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["erc_sheet:/power/"],"notes":"The regulator's output is open."})).await; assert!(!ok && err(&r) == "erc_sheet:/power/ is neither a gate nor an assertion of the contract", "{r}");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":[" erc_sheet:/power/ (s1) "],"notes":"The regulator's output is open."})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| told(ev).len() == 2).await; assert!(told(&ev).len() == 2 && told(&ev)[1]["text"].as_str().unwrap().contains("(fix round 2 of 3): erc_sheet:/power/ (s1).\n\nThe regulator's output is open."), "{:?}", told(&ev));
+    std::fs::write(sd.join("release"), "").unwrap();
+    let ev = until(&hub, 0, 60, |ev| count(ev, "TaskDelivered") == 3).await; assert_eq!(count(&ev, "TaskDelivered"), 3, "the validator's task ends");
+    std::fs::remove_file(sd.join("release")).unwrap();
+    // the second fix task names the root sheet, which KiCad still faults: back for fixes on that check, and no second validator
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f2","role":"worker","prompt":"Close the output.","checks":["erc_sheet:/"]}]})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| told(ev).len() == 3).await; let m = mission_in(&ev).unwrap();
+    assert!(told(&ev).len() == 3 && told(&ev)[2]["text"].as_str().unwrap().contains("(fix round 3 of 3): erc_sheet:/ (f2).\n\nerc_sheet:/ (f2): 1 finding in KiCad's own check of the saved files.\n- Label not connected [pin_not_connected]: Symbol U1 Pin 3\n\nPlan the fixes"), "{:?}", told(&ev));
+    assert!(m.milestones[0].failed == ["erc_sheet:/ (f2)"] && m.milestones[0].validator.is_empty() && m.state == State::Running, "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 4, "three tasks and the one validator");
+    ag.shutdown();
+}
+
+/// A round of a milestone planned in rounds has ended, and one of its tasks named checks: Backplane runs them before the round's note
+/// is queued, and the note carries what they found, after the tasks' reports: the one that failed with its finding, the one that could
+/// not be read with why (it passes nothing), and the one that passed. The note is sent once. Nothing else changes: the milestone is
+/// still open and no validator runs. Closed, the same checks run again, and the one that fails sends the milestone back for fixes.
+#[tokio::test(flavor = "multi_thread")] async fn a_round_note_carries_the_hubs_findings() {
+    let (hub, ag, _sd) = mission_up("mi34", |w| codex_log(w)).await;
+    // KiCad faults the supply's sheet and not the root; no board is saved, so the outline cannot be read
+    mission::report_set(&hub, "erc", Ok(erc_sheets(&[("/", &[]), ("/power/", &["Pin not connected"])])));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","rounds":true,"gates":["validator"],"tasks":[
+        {"id":"s1","role":"worker","prompt":"Draw the supply.","asserts":["VAL-A-001"],"checks":["erc_sheet:/power/","erc_sheet:/","outline_closed"]}, {"id":"s2","role":"worker","prompt":"Draw the rest."}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let turns = |ev: &[Value]| ev.iter().filter(|e| turn_is(e, "completed") && e["thread"] == T1).count();
+    let ev = until(&hub, 0, 90, |ev| told(ev).len() == 1 && turns(ev) >= 1).await; let m = mission_in(&ev).unwrap();
+    let note = told(&ev).first().cloned().cloned().unwrap_or_else(|| panic!("no round note: {:?} {m:?}", said(&ev))); let text = note["text"].as_str().unwrap();
+    assert_eq!(note["msg"], format!("t:{}:mi-plan-M1-w0", thread_of(&m, "s2")));
+    const FOUND: &str = "\n\nBackplane's own checks of the saved files after this round:\n- erc_sheet:/power/ (s1): FAILED. 1 finding: Pin not connected [pin_not_connected]: Symbol U1 Pin 3\n- outline_closed (s1): could not be read (the project has no saved board); nothing is assumed passed\n- erc_sheet:/ (s1): passed\nThese run again when the milestone is validated; one that fails then sends it back for fixes.\n\n";
+    assert!(text.contains(FOUND), "{text}");
+    let (reports, found, last) = (text.find("--- s2 ---").expect("the reports"), text.find(FOUND).unwrap(), text.find("Open issues not yet answered: none.\nNow either plan the next round (mission_round").unwrap_or_else(|| panic!("the instruction: {text}")));
+    assert!(reports < found && found < last && text.ends_with("The next round would be round 2 of at most 12."), "after the reports, before the instruction, which stays the note's last word: {text}");
+    // a failing check at a round's end changes nothing but the note: the milestone is still open, nothing failed, no validator ran
+    assert!(done(&m, "s1") && done(&m, "s2") && !m.milestones[0].fixing && m.milestones[0].failed.is_empty() && m.milestones[0].validator.is_empty() && !m.milestones[0].closing && m.next() == crate::missions::Next::Plan("M1".into()), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 2, "two tasks, no validator");
+    // the commit that recorded the end of the round's last task queued no note: the round's checks were owed first. The pump ran them
+    // with the lock open and queued the note with what they found
+    let saves: Vec<Mission> = ev.iter().filter(|e| is(e, "SettingSet") && e["key"].as_str().is_some_and(mission::is_mission_key)).filter_map(|e| serde_json::from_str(e["value"].as_str()?).ok()).collect();
+    let ended = saves.iter().find(|x| done(x, "s1") && done(x, "s2")).expect("the round's end is saved");
+    assert!(ended.outbox.is_empty() && ended.round_checks() == ["s1"] && ended.waits_on_orchestrator().is_none(), "{ended:?}");
+    assert!(saves.iter().any(|x| x.outbox.iter().any(|n| n.key == "plan-M1-w0")) && m.round_checks().is_empty(), "queued once the checks had run, and then no check is owed: {m:?}");
+    // pumped again and ticked: the round has its note, and it is not sent a second time
+    ag.mission_pump(&m.id).await; ag.mission_tick().await; tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(told(&log_from(&hub, 0).await).len(), 1, "one note for the round");
+    // closed: the checks run again. The sheet KiCad faults sends the milestone back for fixes, and no validator is spent on it
+    let (ok, r) = call(&ag, T1, "mission_close", json!({"milestone":"M1"})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| told(ev).len() == 2).await; let m = mission_in(&ev).unwrap();
+    assert!(told(&ev).len() == 2 && told(&ev)[1]["text"].as_str().unwrap().contains("Milestone M1 failed its validation (fix round 1 of 3): erc_sheet:/power/ (s1).\n\nerc_sheet:/power/ (s1): 1 finding in KiCad's own check of the saved files.\n- Pin not connected [pin_not_connected]: Symbol U1 Pin 3\n\nPlan the fixes"), "{:?}", told(&ev));
+    assert!(m.milestones[0].fixing && m.milestones[0].failed == ["erc_sheet:/power/ (s1)"] && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 2, "still no validator");
+    ag.shutdown();
+}
+
+/// Backplane could not read a task's checks (KiCad gave no report; the reading of the board is not one a reader takes). Nothing is
+/// assumed passed: the validator is handed each by its name, with why, and fails one by that name.
+#[tokio::test(flavor = "multi_thread")] async fn a_check_that_could_not_be_read_is_the_validators_to_judge() {
+    let (hub, ag, _sd) = mission_up("mi35", |w| codex_log(w)).await;
+    mission::report_set(&hub, "erc", Err("kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)".into()));
+    mission::report_set(&hub, "outline", Ok(json!({"face_count":1})));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["erc_zero","validator"],"tasks":[{"id":"s1","role":"worker","prompt":"Draw the supply.","asserts":["VAL-A-001"],"checks":["erc_sheet:/power/","outline_closed"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "the milestone reaches its validator", |m| done(m, "s1") && !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
+    let ev = log_from(&hub, 0).await; let bv = brief_of(&ev, &val);
+    assert!(bv.contains("\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n- erc_sheet:/power/ (s1): kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)\n- outline_closed (s1): the board's outline could not be read\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions"), "{bv}");
+    assert!(!bv.contains("Backplane ran these checks itself") && bv.contains("report by its name each one that does not pass: erc_zero."), "nothing passed, so nothing is said to have; the gate that could not be read is the validator's as it always was: {bv}");
+    assert!(told(&ev).is_empty() && m.state == State::Running && !m.milestones[0].fixing && !m.milestones[0].passed, "{m:?}");
+    // the validator fails one of them by the name it was handed
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["outline_closed"],"notes":"The outline is open."})).await; assert!(!ok && err(&r) == "outline_closed is neither a gate nor an assertion of the contract", "{r}");
+    let (ok, r) = call(&ag, &val, "mission_verdict", json!({"failed":["outline_closed (s1)"],"notes":"The outline is open at its top left corner."})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    assert!(!told(&ev).is_empty() && told(&ev)[0]["text"].as_str().unwrap().contains("Milestone M1 failed its validation (fix round 1 of 3): outline_closed (s1).\n\nThe outline is open at its top left corner.\n\nPlan the fixes"), "{:?}", told(&ev));
+    assert!(m.milestones[0].fixing && m.milestones[0].failed == ["outline_closed (s1)"], "{m:?}");
+    ag.shutdown();
+}
+
+/// A milestone judged by Backplane's own checks alone has no validator to hand an unread check to: the mission pauses and says which
+/// check, as it does for a gate, and nothing passes. Resumed with a board whose outline is two separate shapes, the check fails and
+/// the milestone goes back for fixes with what Backplane read; with one closed outline it passes, and the milestone with it.
+#[tokio::test(flavor = "multi_thread")] async fn a_check_that_could_not_be_read_holds_a_milestone_that_has_no_validator() {
+    let (hub, ag, _sd) = mission_up("mi36", |w| codex_log(w)).await;
+    mission::report_set(&hub, "erc", Ok(erc(&[])));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["erc_zero"],"tasks":[{"id":"a1","role":"worker","prompt":"Draw it and outline the board.","asserts":["VAL-A-001"],"checks":["outline_closed"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let m = mission_when(&hub, "the outline cannot be read: it pauses", |m| m.state == State::Paused).await;
+    assert_eq!(m.why, "outline_closed (a1) of milestone M1 could not be checked: the project has no saved board"); assert!(!m.milestones[0].passed && !m.milestones[0].fixing && done(&m, "a1"), "{m:?}");
+    let ev = said_when(&hub, "Mission paused: outline_closed (a1) of milestone M1 could not be checked").await; assert!(!says(&ev, "passed Backplane's own checks"), "{:?}", said(&ev));
+    assert_eq!((count(&ev, "TaskDelegated"), told(&ev).len()), (1, 0), "one task, no validator, no note");
+    // the board is there now, with two separate outlines: a fix round, told what Backplane read
+    mission::report_set(&hub, "outline", Ok(outline(2)));
+    let (ok, r) = call(&ag, T1, "mission_control", json!({"action":"resume"})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; assert!(!told(&ev).is_empty(), "{:?}", said(&ev));
+    assert!(told(&ev)[0]["text"].as_str().unwrap().contains("(fix round 1 of 3): outline_closed (a1).\n\noutline_closed (a1): 1 finding in Backplane's own reading of the saved board.\n- 2 separate closed outlines, where one board shape is expected\n\nPlan the fixes"), "{:?}", told(&ev));
+    mission::report_set(&hub, "outline", Ok(outline(1)));
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f1","role":"worker","prompt":"Join the two outlines."}]})).await; assert!(ok, "{r}");
+    let ev = until(&hub, 0, 60, |ev| says(ev, "Mission complete")).await;
+    assert!(says(&ev, "Mission complete") && says(&ev, "Milestone M1 passed Backplane's own checks: erc_zero, outline_closed (a1)."), "{:?}", said(&ev));
+    assert_eq!((count(&ev, "TaskDelegated"), told(&ev).len()), (2, 1), "two tasks and never a validator"); ag.shutdown();
+}
+
+/// Whether the hub of a test that needs KiCad's own answer found a kicad-cli. Where there is none the test is skipped, with a printed
+/// line. Where the environment says that this machine must have one (BACKPLANE_TEST_KICAD_REQUIRED is exactly `1`) the test fails
+/// instead, in a plain sentence that lists every place the hub looked: there a test of KiCad never passes by not running.
+async fn kicad_cli_found(hub: &Arc<Hub>, test: &str) -> bool {
+    if !crate::files::kicad::ipc::runtime(hub).await.cli.is_empty() { return true }
+    if std::env::var("BACKPLANE_TEST_KICAD_REQUIRED").is_ok_and(|v| v == "1") {
+        let looked = crate::files::kicad::ipc::candidates(&crate::files::kicad::ipc::places(&hub.cfg.home, hub.setting("kicad.path").await));
+        panic!("{test} needs a kicad-cli, and BACKPLANE_TEST_KICAD_REQUIRED=1 says this machine has one, but the hub found none. It looked for: {}", looked.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
+    }
+    eprintln!("skipping {test}: the hub found no kicad-cli on this machine (BACKPLANE_TEST_KICAD_REQUIRED=1 makes that a failure)");
+    false
+}
+
+/// KiCad's own ERC of a real hierarchy, read sheet by sheet. The schematic is KiCad's `complex_hierarchy` demo as KiCad saved it
+/// (test/files/fixtures/broken-toplevel: a root sheet and one file drawn twice below it), with its project file and its symbol
+/// library, in the mission thread's folder. kicad-cli runs once for the gate and for every check. The sheets go by the paths KiCad's
+/// report gives them; none of them has an ERC error, so each of their checks passes, and a sheet that is not in the schematic fails
+/// with the sheets there are. Nothing is unknown: every check was read.
+#[tokio::test(flavor = "multi_thread")] async fn kicads_own_erc_is_read_sheet_by_sheet() {
+    let (hub, ag, _sd) = mission_up("mi37", |w| codex_log(w)).await;
+    if !kicad_cli_found(&hub, "kicads_own_erc_is_read_sheet_by_sheet").await { ag.shutdown(); return }
+    let cwd = ag.world().await.cwd(T1); assert!(!cwd.is_empty(), "the mission's thread has a project folder");
+    let files: [(&str, &[u8]); 5] = [
+        ("complex_hierarchy.kicad_pro", include_bytes!("../../../../../test/files/fixtures/broken-toplevel/complex_hierarchy.kicad_pro")),
+        ("complex_hierarchy.kicad_sch", include_bytes!("../../../../../test/files/fixtures/broken-toplevel/complex_hierarchy.kicad_sch")),
+        ("ampli_ht.kicad_sch", include_bytes!("../../../../../test/files/fixtures/broken-toplevel/ampli_ht.kicad_sch")),
+        ("complex_hierarchy.kicad_sym", include_bytes!("../../../../../test/files/fixtures/broken-toplevel/complex_hierarchy.kicad_sym")),
+        ("sym-lib-table", include_bytes!("../../../../../test/files/fixtures/broken-toplevel/sym-lib-table"))];
+    for (name, bytes) in files { std::fs::write(Path::new(&cwd).join(name), bytes).unwrap() }
+    let checks = ["erc_sheet:/", "erc_sheet:/ampli_ht_vertical/", "erc_sheet:/ampli_ht_horizontal/", "erc_sheet:/nope/"];
+    let s1 = Task { id: "s1".into(), role: "worker".into(), prompt: "Draw the amplifiers.".into(), checks: checks.iter().map(|c| c.to_string()).collect(), ..Default::default() };
+    let m = Mission { id: "miK".into(), thread: T1.into(), state: State::Running, milestones: vec![Milestone { id: "M1".into(), gates: vec!["erc_zero".into(), "validator".into()], tasks: vec![s1], ..Default::default() }], ..Default::default() };
+    let c = ag.mission_checks(&m, &m.milestones[0].gates, &["s1".to_string()]).await;
+    assert!(c.unknown.is_empty(), "KiCad's report was had and every check was read: {c:?}");
+    assert_eq!(c.failed, vec![("erc_sheet:/nope/ (s1)".to_string(), vec!["sheet /nope/ is not in the schematic (KiCad's ERC lists: /, /ampli_ht_vertical/, /ampli_ht_horizontal/)".to_string()])], "{c:?}");
+    assert_eq!(c.passed, ["erc_zero", "erc_sheet:/ (s1)", "erc_sheet:/ampli_ht_vertical/ (s1)", "erc_sheet:/ampli_ht_horizontal/ (s1)"], "no sheet of it has an ERC error: {c:?}");
     ag.shutdown();
 }

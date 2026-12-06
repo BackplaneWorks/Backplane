@@ -2,7 +2,7 @@
 //! the person approves it, the note a failed validation sends the orchestrator, the note that hands it a round's reports and asks for the
 //! next round, the reminder of a note it did not answer, what the hub's tick says when a mission would otherwise sit, a task's report
 //! as those after it read it, and what the mission spent and has left, in words. Pure text from the mission and its contract.
-use super::{assert_ids, doc_key, issue_id, Milestone, Mission, Next, Report, Row, Said, Tally, Task, TaskState, NOTE_MAX, ORCHESTRATOR, VALIDATOR};
+use super::{assert_ids, doc_key, issue_id, names, Milestone, Mission, Next, Report, Row, Said, Tally, Task, TaskState, NOTE_MAX, ORCHESTRATOR, VALIDATOR};
 use serde_json::Value;
 
 /// The most of one handoff a later task is given. A report is given whole: it was held to REPORT_MAX when it was taken, and one whose
@@ -97,14 +97,28 @@ pub fn wake_note(m: &Mission, w: &Task, x: &Task, said: Option<&Said>) -> String
 }
 
 /// The validator's first message. `handoffs`: what the milestone's tasks said they did (to be checked, not believed). `checked`: the gates
-/// Backplane ran itself and found passing; the milestone's other checks are the validator's to run.
-pub fn validator_prompt(m: &Mission, contract: &str, ms: &Milestone, handoffs: &[(String, String)], checked: &[String]) -> String {
+/// Backplane ran itself and found passing, and the checks of the milestone's tasks it found passing; the milestone's other gates are
+/// the validator's to run.
+pub fn validator_prompt(m: &Mission, contract: &str, ms: &Milestone, handoffs: &[(String, String)], checked: &[String]) -> String { validator_prompt_unread(m, contract, ms, handoffs, checked, &[]) }
+/// What the checks a task may name mean, for a validator that is handed one Backplane could not read.
+const CHECKS_MEAN: &str = "(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. A check's name is all of it, with the task in brackets.)";
+/// The most of the reason a check could not be read that the validator's brief carries (characters).
+const UNREAD_WHY: usize = 300;
+/// The same, for a milestone some of whose tasks' checks Backplane could not read (`unread`: each by its name, with why). Nothing is
+/// assumed passed: each is handed to the validator by its name, to check itself and to fail by that name. (A gate Backplane could not
+/// read needs no word here: every gate that is not in `checked` is the validator's already.)
+pub fn validator_prompt_unread(m: &Mission, contract: &str, ms: &Milestone, handoffs: &[(String, String)], checked: &[String], unread: &[(String, String)]) -> String {
     let checks: Vec<&str> = ms.gates.iter().map(String::as_str).filter(|g| *g != VALIDATOR && !checked.iter().any(|c| c == g)).collect();
     let mut s = format!("[Backplane mission {}] You are the validator of milestone {}{}. You did not do this work and you cannot change it: this thread is read-only. Judge it; do not fix it.\n\nMission: {}",
         m.id, ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" ({})", ms.title.trim()) }, m.brief.trim());
-    if !checked.is_empty() { s += &format!("\n\nBackplane ran these checks itself on the saved files and they pass: {}. Do not run them again.", checked.join(", ")) }
+    if !checked.is_empty() { s += &format!("\n\nBackplane ran these checks itself on the saved files and they pass: {}. Do not run them again.", names(checked)) }
     if !checks.is_empty() {
         s += &format!("\n\nFirst run these checks yourself with Backplane's tools, and report by its name each one that does not pass: {}. (erc_zero: the schematic's ERC has no error. drc_zero: the board's DRC has no error. unrouted_zero: no connection is left unrouted. gerber_clean: the fab outputs match the board as it is.)", checks.join(", "));
+    }
+    if !unread.is_empty() {
+        s += "\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:";
+        for (name, why) in unread { s += &format!("\n- {name}: {}", cut(&one_line(why), UNREAD_WHY)) }
+        s += &format!("\n{CHECKS_MEAN}");
     }
     let a = assertion_lines(contract, &milestone_asserts(m, ms));
     if !a.is_empty() { s += &format!("\n\nThen check each of these assertions against the design as it is now:\n{a}") }
@@ -167,7 +181,7 @@ pub fn turns_note(groups: &[Vec<String>]) -> String {
 /// What the orchestrator is told when a milestone fails its validation and has a fix round left.
 pub fn fix_note(m: &Mission, ms: &Milestone, notes: &str) -> String {
     format!("[Backplane mission {}] Milestone {} failed its validation (fix round {} of {}): {}.\n\n{}\n\nPlan the fixes with `mission_fix`: small tasks, each naming the files it writes and the assertions it fixes. Do not make the fixes yourself.",
-        m.id, ms.id, ms.round, m.rounds(), ms.failed.join(", "), if notes.trim().is_empty() { "The validator gave no notes." } else { notes.trim() })
+        m.id, ms.id, ms.round, m.rounds(), names(&ms.failed), if notes.trim().is_empty() { "The validator gave no notes." } else { notes.trim() })
 }
 /// What the person reads when a note did not reach a thread of the mission (`to`) in all its tries, and the mission paused for it.
 pub fn lost_note(to: &str, key: &str) -> String {
@@ -183,7 +197,7 @@ pub fn again_note(m: &Mission, key: &str) -> String {
     let had = ms.rounds_had();
     let (what, call, has) = match m.next() {
         // a mission that still failed after its last fix round paused, and was resumed for one more: its count is past the limit
-        Next::Fix(_, failed) => (format!("{name} failed its validation ({}) and its fixes are not planned: {}", if ms.round <= m.rounds() { format!("fix round {} of {}", ms.round, m.rounds()) } else { format!("fix round {}, past the {} this mission allows", ms.round, m.rounds()) }, failed.join(", ")),
+        Next::Fix(_, failed) => (format!("{name} failed its validation ({}) and its fixes are not planned: {}", if ms.round <= m.rounds() { format!("fix round {} of {}", ms.round, m.rounds()) } else { format!("fix round {}, past the {} this mission allows", ms.round, m.rounds()) }, names(&failed)),
             "Call `mission_fix` now: small tasks, each naming the files it writes and the assertions it fixes. Do not make the fixes yourself.", "what failed and why"),
         Next::Plan(_) if ms.tasks.is_empty() => (format!("{name} has begun and nothing is planned for it"),
             "Call mission_round now with its first round: small tasks, each naming its files and what it needs. Do not do the work yourself.", "what was delivered before it"),
@@ -353,11 +367,54 @@ fn held(body: String, around: usize) -> String {
     let keep = NOTE_MAX.saturating_sub(around + 120);
     if body.chars().count() > keep { format!("{}\n[Backplane cut the note here: it was longer than a note holds.]", body.chars().take(keep).collect::<String>()) } else { body }
 }
+/// The most checks a round's note lists, the most findings it shows of one that failed, the most of a check's name and of one finding
+/// or reason (characters), and the most all its lines about checks hold together (characters): a note holds NOTE_MAX, and the tasks'
+/// reports and the instruction that ends it need their room.
+const CHECK_LINES: usize = 24;
+const CHECK_FOUND: usize = 3;
+const CHECK_NAME: usize = 300;
+const CHECK_TEXT: usize = 200;
+pub const CHECKS_ROOM: usize = 4000;
+/// What Backplane's own checks of a round's tasks found, as the round's note carries it ("" when none ran): first those that failed,
+/// each with how many findings and the first of them; then those that could not be read, each with why (nothing is assumed passed);
+/// then those that passed. Each check by the name a milestone fails on it (`check_name`). When one failed or could not be read the
+/// last line says what follows: nothing yet, the milestone is still open; they run again when it is validated. Plain lists, because
+/// what the hub's checks found is the hub's own type.
+pub fn check_lines(passed: &[String], failed: &[(String, Vec<String>)], unknown: &[(String, String)]) -> String {
+    let mut lines: Vec<String> = vec![];
+    for (name, found) in failed {
+        let mut shown: Vec<String> = found.iter().take(CHECK_FOUND).map(|f| cut(&one_line(f), CHECK_TEXT)).collect();
+        if found.len() > CHECK_FOUND { shown.push(format!("and {} more", found.len() - CHECK_FOUND)) }
+        lines.push(format!("- {}: FAILED. {} finding{}: {}", cut(name, CHECK_NAME), found.len(), if found.len() == 1 { "" } else { "s" }, shown.join("; ")));
+    }
+    for (name, why) in unknown { lines.push(format!("- {}: could not be read ({}); nothing is assumed passed", cut(name, CHECK_NAME), cut(&one_line(why), CHECK_TEXT))) }
+    for name in passed { lines.push(format!("- {}: passed", cut(name, CHECK_NAME))) }
+    if lines.is_empty() { return String::new() }
+    let (head, tail) = ("Backplane's own checks of the saved files after this round:", "These run again when the milestone is validated; one that fails then sends it back for fixes.");
+    let (mut s, mut room, mut n) = (head.to_string(), CHECKS_ROOM.saturating_sub(head.chars().count() + tail.chars().count() + 40), 0);
+    for l in &lines {
+        let c = l.chars().count() + 1;
+        if n >= CHECK_LINES || c > room { break }
+        s.push('\n'); s += l; room -= c; n += 1;
+    }
+    if n < lines.len() { s += &format!("\n- and {} more check{}", lines.len() - n, if lines.len() - n == 1 { "" } else { "s" }) }
+    if !failed.is_empty() || !unknown.is_empty() { s.push('\n'); s += tail }
+    s
+}
+/// The lines about checks as a round's note carries them (`checks`: `check_lines`, or "" for none): a paragraph of its own after the
+/// tasks' reports. They are held to CHECKS_ROOM here too, and say so, so that whatever is handed in never costs the note its last words.
+fn checks_part(checks: &str) -> String {
+    let c = checks.trim();
+    if c.is_empty() { String::new() } else if c.chars().count() > CHECKS_ROOM { format!("{}\n[Backplane cut its checks here: they were longer than a note holds.]\n\n", c.chars().take(CHECKS_ROOM).collect::<String>()) } else { format!("{c}\n\n") }
+}
 /// What the orchestrator is told when a round of a milestone planned in rounds has ended: what each task of the round reported (`said`; a
 /// long report is cut and says so, a task that sent none gives its last message), every issue of any round still unanswered, and what
 /// it may do now: plan the next round or close the milestone. `spend`: the line about what was spent and what is left, which stands
 /// after the reports ("" leaves it out). In a text for an agent a wave is a "round" and a fix round a "fix round".
-pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said], spend: &str) -> String {
+pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said], spend: &str) -> String { round_note_checked(m, ms, said, spend, "") }
+/// The same, with what Backplane's own checks of the round's tasks found (`checks`: `check_lines`; "" none ran): it stands after the
+/// reports and before the line about spend, and is never what a long report costs the note: the reports are cut first.
+pub fn round_note_checked(m: &Mission, ms: &Milestone, said: &[Said], spend: &str, checks: &str) -> String {
     let tasks: Vec<&Task> = ms.tasks.iter().filter(|t| t.wave == ms.wave).collect();
     let (had, most) = (ms.rounds_had(), m.waves());
     let head = format!("[Backplane mission {}] Round {had} of milestone {}{} has ended: {} task{} done.", m.id, ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" ({})", ms.title.trim()) }, tasks.len(), if tasks.len() == 1 { "" } else { "s" });
@@ -368,8 +425,8 @@ pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said], spend: &str) -> St
     tail += "\nNow either plan the next round (mission_round: small tasks, each naming its files, what it needs and the issue it answers) or close the milestone (mission_close) so it is checked and validated. Do not do the work yourself.";
     tail += &if had < most { format!(" The next round would be round {} of at most {most}.", had + 1) }
         else { format!(" This was round {had} of at most {most}, the last this mission allows the milestone: close it (every open issue dismissed with a reason), or pause the mission for the person (mission_control).") };
-    let spend = spend_part(spend);
-    let around = head.chars().count() + tail.chars().count() + spend.chars().count();
+    let (spend, checks) = (spend_part(spend), checks_part(checks));
+    let around = head.chars().count() + tail.chars().count() + spend.chars().count() + checks.chars().count();
     // each report has its share of the room, less what stands around it (its heading, and the line that says it was cut)
     let over = 120 + tasks.iter().map(|t| t.id.chars().count()).max().unwrap_or(0);
     let per = (NOTE_MAX.saturating_sub(around + 120) / tasks.len().max(1)).saturating_sub(over).clamp(200, ROUND_REPORT);
@@ -382,7 +439,7 @@ pub fn round_note(m: &Mission, ms: &Milestone, said: &[Said], spend: &str) -> St
         };
         format!("--- {} ---\n{text}", t.id)
     }).collect::<Vec<_>>().join("\n\n");
-    format!("{head}\n\n{}\n\n{spend}{tail}", held(body, around))
+    format!("{head}\n\n{}\n\n{checks}{spend}{tail}", held(body, around))
 }
 /// What the orchestrator is told when the mission reaches a milestone that begins with nothing planned: what the milestone before it
 /// (`before`) delivered, a line a task (`said`: its report's summary, or its last message), what was spent and what is left (`spend`,
@@ -545,6 +602,55 @@ mod tests {
         big.milestones[0].tasks.truncate(12); for t in big.milestones[0].tasks.iter_mut() { t.issues.clear() }
         let n = round_note(&big, &big.milestones[0], &said, "");
         assert!(n.chars().count() <= NOTE_MAX && n.contains("--- w00 ---\nxxx") && n.contains("--- w11 ---\nxxx") && !n.contains("cut the note here") && n.contains("Open issues not yet answered: none.\nNow either"), "{}", n.chars().count());
+    }
+    #[test] fn a_round_note_lists_what_backplane_checked() {
+        let s = |x: &str| x.to_string();
+        assert_eq!(check_lines(&[], &[], &[]), "", "no check ran: the note carries no word of checks");
+        assert_eq!(check_lines(&[s("outline_closed (s2)")], &[], &[]), "Backplane's own checks of the saved files after this round:\n- outline_closed (s2): passed", "all passed: nothing follows, so nothing is said to follow");
+        let failed = vec![(s("erc_sheet:/Power Supply/ (s1)"), vec![s("Pin not connected [pin_not_connected]:\n  Symbol U1 Pin 3"), s("b"), s("c"), s("d"), s("e")])];
+        let unknown = vec![(s("erc_sheet:/ (s1)"), s("the project has no\nsaved board"))];
+        let lines = check_lines(&[s("outline_closed (s2)")], &failed, &unknown);
+        assert_eq!(lines, "Backplane's own checks of the saved files after this round:\n\
+            - erc_sheet:/Power Supply/ (s1): FAILED. 5 findings: Pin not connected [pin_not_connected]: Symbol U1 Pin 3; b; c; and 2 more\n\
+            - erc_sheet:/ (s1): could not be read (the project has no saved board); nothing is assumed passed\n\
+            - outline_closed (s2): passed\n\
+            These run again when the milestone is validated; one that fails then sends it back for fixes.");
+        assert!(check_lines(&[], &[(s("outline_closed (s2)"), vec![s("the outline is open at (1.000, 2.000) mm")])], &[]).contains("- outline_closed (s2): FAILED. 1 finding: the outline is open at (1.000, 2.000) mm\nThese run again"), "one finding is one finding");
+        // in the round's note they stand after the reports and before the spend and the instruction that ends it
+        let mut m = rounds(); for t in m.milestones[0].tasks.iter_mut() { t.state = TaskState::Done }
+        let n = round_note_checked(&m, &m.milestones[0], &[], "Spent so far: $1.00.", &lines);
+        assert!(n.contains("--- s2 ---\nNo report, and no last message.\n\nBackplane's own checks of the saved files after this round:\n- erc_sheet:/Power Supply/ (s1): FAILED.") && n.contains("sends it back for fixes.\n\nSpent so far: $1.00.\n\nOpen issues not yet answered: none.\nNow either"), "{n}");
+        assert_eq!(round_note_checked(&m, &m.milestones[0], &[], "", ""), round_note(&m, &m.milestones[0], &[], ""), "without checks the note is the one it was");
+        // many checks: the first are listed and the rest counted; findings and names of any length never take more than the checks' room
+        let many: Vec<String> = (0..40).map(|i| format!("erc_sheet:/s{i}/ (t{i})")).collect();
+        let l = check_lines(&many, &[], &[]);
+        assert!(l.lines().count() == CHECK_LINES + 2 && l.contains("- erc_sheet:/s23/ (t23): passed\n- and 16 more checks") && !l.contains("/s24/"), "{l}");
+        let wide: Vec<(String, Vec<String>)> = (0..40).map(|i| (format!("erc_sheet:/{}{i}/ (t{i})", "n".repeat(400)), vec!["f".repeat(900); 9])).collect();
+        let l = check_lines(&many, &wide, &unknown);
+        assert!(l.chars().count() <= CHECKS_ROOM && l.contains(" more checks\nThese run again when the milestone is validated") && l.contains(&format!("{}\u{2026}; {}\u{2026}; {}\u{2026}; and 6 more", "f".repeat(CHECK_TEXT), "f".repeat(CHECK_TEXT), "f".repeat(CHECK_TEXT))), "{}", l.chars().count());
+        // long reports are what is cut, not the checks and not the note's last words
+        let long = Report { summary: "x".repeat(crate::missions::REPORT_SUMMARY), checks: vec![Ran { name: "c".into(), how: "h".into(), result: "pass".into(), evidence: "e".repeat(300) }; 10], ..Default::default() };
+        m.milestones[0].tasks = (0..40).map(|i| Task { id: format!("w{i:02}"), role: "schematic".into(), state: TaskState::Done, issues: vec!["y".repeat(crate::missions::REPORT_ISSUE); 2], ..Default::default() }).collect();
+        let said: Vec<Said> = (0..40).map(|i| (format!("w{i:02}"), Some(long.clone()), String::new())).collect();
+        let n = round_note_checked(&m, &m.milestones[0], &said, "Spent so far: $1.00.", &l);
+        assert!(n.chars().count() <= NOTE_MAX && n.contains(&format!("\n[Backplane cut the note here: it was longer than a note holds.]\n\n{l}\n\nSpent so far: $1.00.\n\nOpen issues not yet answered:")) && n.ends_with("The next round would be round 2 of at most 12."), "{}", n.chars().count());
+        // lines that were not made by check_lines are held to the same room
+        let n = round_note_checked(&m, &m.milestones[0], &said, "", &"z".repeat(3 * CHECKS_ROOM));
+        assert!(n.chars().count() <= NOTE_MAX && n.contains("z\n[Backplane cut its checks here: they were longer than a note holds.]\n\nOpen issues not yet answered:") && n.ends_with("The next round would be round 2 of at most 12."), "{}", n.chars().count());
+    }
+    #[test] fn a_validator_is_told_what_backplane_could_not_read() {
+        let m = mission(); let s = |x: &str| x.to_string();
+        let unread = vec![(s("erc_sheet:/Power Supply/ (s1)"), s("the project has\nno saved schematic")), (s("outline_closed (s2)"), "w".repeat(UNREAD_WHY + 50))];
+        let p = validator_prompt_unread(&m, CONTRACT, &m.milestones[0], &[], &[s("erc_zero"), s("erc_sheet:/ (s1)")], &unread);
+        assert!(p.contains("they pass: erc_zero, erc_sheet:/ (s1). Do not run them again.\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n\
+            - erc_sheet:/Power Supply/ (s1): the project has no saved schematic\n- outline_closed (s2): www"), "{p}");
+        assert!(p.contains(&format!("{}\u{2026}\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions", "w".repeat(UNREAD_WHY))), "a long reason is cut, and what the checks mean is said once: {p}");
+        assert!(!p.contains("they pass: erc_zero, erc_sheet:/ (s1), erc_sheet:/Power Supply/") && !p.contains("First run these checks yourself"), "what could not be read is never among what passed: {p}");
+        assert_eq!(validator_prompt_unread(&m, CONTRACT, &m.milestones[0], &[], &[], &[]), validator_prompt(&m, CONTRACT, &m.milestones[0], &[], &[]), "with nothing unread the brief is the one it was");
+        assert!(!validator_prompt(&m, CONTRACT, &m.milestones[0], &[], &[]).contains("could not read"));
+        // names that hold a comma are told apart by semicolons, in the validator's brief and in the note that asks for fixes
+        let q = validator_prompt_unread(&m, CONTRACT, &m.milestones[0], &[], &[s("erc_zero"), s("erc_sheet:/A, B/ (s1)")], &[]);
+        assert!(q.contains("they pass: erc_zero; erc_sheet:/A, B/ (s1). Do not run them again."), "{q}");
     }
     #[test] fn a_milestone_that_begins_with_nothing_planned_is_told_what_came_before_it() {
         let mut m = rounds(); m.milestones[0].tasks[0].state = TaskState::Done; m.milestones[0].tasks[1].state = TaskState::Failed;

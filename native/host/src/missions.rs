@@ -18,6 +18,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The gates a milestone may name. `erc_zero`, `drc_zero` and `unrouted_zero` are Backplane's own checks (gates.rs: no agent runs);
 /// `gerber_clean` is checked by the validator, and `validator` is the read-only agent's verdict.
 pub const GATES: [&str; 5] = ["erc_zero", "drc_zero", "unrouted_zero", "gerber_clean", VALIDATOR];
+/// The checks a task may name for its own work (`Task::checks`): Backplane runs them itself on the saved files, with no agent, when
+/// the task's round ends and again when its milestone is validated (gates.rs has each one's argument and its reader).
+/// `erc_sheet:<sheet>`: KiCad's ERC has no error on that one sheet. `outline_closed`: the board has one closed outline on Edge.Cuts.
+pub const CHECKS: [&str; 2] = ["erc_sheet", "outline_closed"];
 /// The role that judges a milestone, and the gate that asks for it. It must be read-only.
 pub const VALIDATOR: &str = "validator";
 /// Fix rounds a milestone gets before the mission pauses for the person, when the mission names none.
@@ -99,6 +103,10 @@ pub struct Task {
     /// how often it was run again (`retry`), counted whether or not the run that failed had a thread: a watcher's wake is of one run
     /// of it and one of the task it watches (`Mission::wake_key`)
     #[serde(default)] pub runs: u32,
+    /// the checks that prove its work, each `name` or `name:argument` (`CHECKS`, `check_of`): Backplane runs them itself on the saved
+    /// files when its round ends, for the round's note, and again when its milestone is validated, where one that fails sends the
+    /// milestone back for fixes (as `check_name` names it) before any validator runs. One that cannot be read passes nothing
+    #[serde(default)] pub checks: Vec<String>,
 }
 
 /// One check a worker says it ran, in its report. Its own word: it passes and fails nothing (Backplane's checks and the validator do).
@@ -215,6 +223,8 @@ impl Milestone {
     }
     /// The rounds it has had (none: nothing was planned for it yet).
     pub fn rounds_had(&self) -> u32 { if self.tasks.is_empty() { 0 } else { self.wave + 1 } }
+    /// Every check its tasks name, of every round and fix round, each by the name it fails the milestone under (`check_name`).
+    pub fn check_names(&self) -> Vec<String> { self.tasks.iter().flat_map(|t| t.checks.iter().map(move |c| check_name(c, &t.id))).collect() }
 }
 
 /// How a mission stands. `Stopped`: the person ended it for good (`Mission::stop`): nothing of it runs or is planned again, and its
@@ -477,6 +487,31 @@ pub fn assert_ids(contract: &str) -> Vec<String> {
     out
 }
 
+/// A task's check as a plan writes it, `name` or `name:argument`, read: its name (one of `CHECKS`) and its argument, cut at the first
+/// colon with the spaces around each dropped. The argument is otherwise the plan's own: a sheet's path keeps its case and its inner
+/// spaces. Or why it is no check, said so that the orchestrator can mend the plan: no name, a name nobody knows, or an argument its
+/// check does not take (gates.rs has each check's rule).
+pub fn check_of(s: &str) -> Result<(String, String), String> {
+    let s = s.trim();
+    let (name, arg) = match s.split_once(':') { Some((n, a)) => (n.trim(), a.trim()), None => (s, "") };
+    if name.is_empty() { return Err(format!("a check has no name (known: {})", CHECKS.join(", "))) }
+    if !CHECKS.contains(&name) { return Err(format!("unknown check {name} (known: {})", CHECKS.join(", "))) }
+    match name { "erc_sheet" => gates::sheet_arg(arg)?, "outline_closed" => gates::outline_arg(arg)?, _ => {} }
+    Ok((name.to_string(), arg.to_string()))
+}
+/// A task's checks as they are kept (a plan's, a round's, a fix round's): blank ones dropped, and each that reads (`check_of`) written
+/// `name` or `name:argument` with nothing around its colon, so that a check has one name however the plan spaced it. One that does not
+/// read is kept as it was given, without the spaces around it: `Mission::check_plan` refuses it in its own words.
+pub fn kept_checks(list: &[String]) -> Vec<String> {
+    list.iter().map(|c| match check_of(c) { Ok((name, arg)) if arg.is_empty() => name, Ok((name, arg)) => format!("{name}:{arg}"), Err(_) => c.trim().to_string() }).filter(|c| !c.is_empty()).collect()
+}
+/// The one name a task's check goes by wherever it is told or kept: in what Backplane's own checks found, in a milestone's `failed`,
+/// in the notes and in the validator's brief (`erc_sheet:/Power Supply/ (s1)`: the check as the task names it, then the task).
+pub fn check_name(check: &str, task: &str) -> String { format!("{check} ({task})") }
+/// Names in one sentence (the gates, assertions and checks a milestone failed on, the checks that passed): with commas between
+/// them, or with semicolons when a name holds a comma itself, so that the reader can tell where one ends.
+pub fn names(list: &[String]) -> String { list.join(if list.iter().any(|n| n.contains(',')) { "; " } else { ", " }) }
+
 impl Mission {
     pub fn rounds(&self) -> u32 { if self.max_rounds == 0 { MAX_ROUNDS } else { self.max_rounds } }
     /// The rounds a milestone that is planned in rounds may have.
@@ -593,6 +628,13 @@ impl Mission {
                 for a in &t.asserts { if !self.contract.contains(a) { return Err(format!("task {} names {a}, which the contract does not have", t.id)) } covered.insert(a.as_str()); }
                 for n in &t.needs { if n == &t.id || !(here.contains(n.as_str()) || earlier.contains(n.as_str())) { return Err(format!("task {} needs {n}, which is not a task of its milestone or an earlier one", t.id)) } }
                 if let Some(x) = t.answers.iter().find(|x| !raised.contains(*x)) { return Err(format!("task {} answers {x}, which no report raised (an issue is named <task>#<n>, as Backplane's note lists it, and is answered in its own milestone)", t.id)) }
+                // the checks a task names are Backplane's own (`CHECKS`): each must read (`check_of`), and a task names none twice
+                let mut named: Vec<(String, String)> = vec![];
+                for c in &t.checks {
+                    let x = check_of(c).map_err(|e| format!("task {}: {e}", t.id))?;
+                    if named.contains(&x) { return Err(format!("task {}: names the check {} twice", t.id, c.trim())) }
+                    named.push(x);
+                }
                 // a watcher is started beside the one task it watches: that task is of its milestone and its round, works itself (it is no
                 // watcher), and neither waits for the other; and a watcher changes nothing, or it could not run beside a writer
                 if !t.watches.is_empty() {
@@ -873,14 +915,16 @@ impl Mission {
         // again and woken when the new run ends; a watcher that has ended is not started a second time
         self.outbox.retain(|n| !stale.contains(&n.key)); Ok(())
     }
-    /// The milestone at work was validated: `failed` is every gate that did not pass and every assertion the validator failed. Nothing failed:
+    /// The milestone at work was validated: `failed` is every gate that did not pass, every assertion the validator failed, and every
+    /// check of one of its tasks that did not pass, by the name it goes by (`Milestone::check_names`). Nothing failed:
     /// the next milestone, or the mission is done. Otherwise a fix round, or, the rounds used up, the person.
     pub fn validated(&mut self, milestone: &str, failed: Vec<String>) -> Result<(), String> {
         self.running()?; let rounds = self.rounds();
         let m = self.milestones.get_mut(self.at).filter(|m| m.id == milestone).ok_or_else(|| format!("{milestone} is not the milestone at work"))?;
         if m.fixing || !m.tasks.iter().all(|t| t.state == TaskState::Done) { return Err(format!("milestone {milestone} still has work to do")) }
         if m.open && !m.closing { return Err(format!("milestone {milestone} is planned in rounds and is not closed yet (mission_close)")) }
-        if let Some(x) = failed.iter().find(|f| !GATES.contains(&f.as_str()) && !self.contract.contains(*f)) { return Err(format!("{x} is neither a gate nor an assertion of the contract")) }
+        let checks = m.check_names();
+        if let Some(x) = failed.iter().find(|f| !GATES.contains(&f.as_str()) && !self.contract.contains(*f) && !checks.contains(*f)) { return Err(format!("{x} is neither a gate nor an assertion of the contract")) }
         m.validator.clear();
         if failed.is_empty() {
             m.passed = true; m.failed.clear(); self.at += 1;
@@ -888,7 +932,7 @@ impl Mission {
             return Ok(())
         }
         m.round += 1; m.failed = failed; m.fixing = true;
-        if m.round > rounds { self.state = State::Paused; self.why = format!("milestone {milestone} still fails after {rounds} fix rounds: {}", m.failed.join(", ")); }
+        if m.round > rounds { self.state = State::Paused; self.why = format!("milestone {milestone} still fails after {rounds} fix rounds: {}", names(&m.failed)); }
         Ok(())
     }
     /// The milestone at work is being judged by `thread`: its tasks are done and no validation is out. The thread is also added to
@@ -933,7 +977,7 @@ impl Mission {
         let mut next = self.clone();
         let m = next.milestones.get_mut(self.at).filter(|m| m.id == milestone && m.fixing).ok_or_else(|| format!("milestone {milestone} is not waiting for fix tasks"))?;
         let (round, wave) = (m.round, m.wave);
-        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], runs: 0, spent_nano: 0, reported: false, issues: vec![], round, wave, watches: t.watches.trim().to_string(), ..t }));
+        m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], runs: 0, spent_nano: 0, reported: false, issues: vec![], round, wave, watches: t.watches.trim().to_string(), checks: kept_checks(&t.checks), ..t }));
         m.fixing = false;
         next.check_plan()?;
         // the fixes are planned: the note that asked for them has nothing left to say, delivered or not (it must not start a turn later),
@@ -968,7 +1012,7 @@ impl Mission {
         let m = &mut next.milestones[self.at];
         let (round, wave) = (m.round, had);
         m.tasks.extend(tasks.into_iter().map(|t| Task { state: TaskState::Pending, thread: String::new(), past: vec![], runs: 0, spent_nano: 0, reported: false, issues: vec![], round, wave,
-            answers: t.answers.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(), watches: t.watches.trim().to_string(), ..t }));
+            answers: t.answers.iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect(), watches: t.watches.trim().to_string(), checks: kept_checks(&t.checks), ..t }));
         m.wave = wave;
         next.check_plan()?;
         // the round is planned: the note that asked for it has nothing left to say, delivered or not (it must not start a turn later),
@@ -1056,19 +1100,37 @@ impl Mission {
         let of = |ts: &mut dyn Iterator<Item = &Task>| ts.map(|t| t.id.clone()).collect::<Vec<_>>();
         Some(if x.tasks.is_empty() { self.at.checked_sub(1).and_then(|i| self.milestones.get(i)).map(|p| of(&mut p.tasks.iter())).unwrap_or_default() } else { of(&mut x.tasks.iter().filter(|t| t.wave == x.wave)) })
     }
+    /// The tasks whose checks Backplane still owes the round that has ended (`Task::checks`), before the round's note: `next` says
+    /// Plan, the milestone at work has tasks of its present round, the note of that round neither waits nor was delivered, and
+    /// these of the round's tasks name checks. The hub runs them, which takes KiCad its time, and only then queues the note, with
+    /// what they found (`note_plan_checked`). None while a task of the round, a watcher included, is still at work, held or not
+    /// (`next` says Wait then); none of a mission that is paused, stopped or done (it owes the note no sooner either: a paused one
+    /// owes both again when it goes on); and none of a milestone that begins with nothing planned: the tasks its note tells of
+    /// are the milestone's before it, whose checks its own validation ran.
+    pub fn round_checks(&self) -> Vec<String> {
+        let Next::Plan(_) = self.next() else { return vec![] };
+        let Some(x) = self.milestones.get(self.at) else { return vec![] };
+        if self.noted(&plan_key(x)) { return vec![] }
+        x.tasks.iter().filter(|t| t.wave == x.wave && !t.checks.is_empty()).map(|t| t.id.clone()).collect()
+    }
     /// A round of the milestone at work has ended, or the milestone begins with nothing planned: the orchestrator is owed one note for it,
     /// with what the tasks of `plan_tasks` said (`said`), from the thread of the last of them. It is queued with the change that made
     /// `next` say Plan, so it is owed from that moment and sent once. `spend`: the line that says what the mission has spent and what
     /// is left, as the hub read it now (missions/brief.rs `spend_line`; "" says nothing of it). False: no such note is owed now, and
-    /// nothing changed.
-    pub fn note_plan(&mut self, said: &[Said], spend: &str) -> bool {
+    /// nothing changed. Nor is it owed yet while Backplane's own checks of the round are (`round_checks`): the note carries what
+    /// they found, and is queued when they have run (`note_plan_checked`).
+    pub fn note_plan(&mut self, said: &[Said], spend: &str) -> bool { if self.round_checks().is_empty() { self.note_plan_checked(said, spend, "") } else { false } }
+    /// The same note, queued now whether or not checks of the round are owed: the hub has run them. `checks`: what they found, as
+    /// the note carries it after the tasks' reports (missions/brief.rs `check_lines`; "" none ran). The note of a milestone that
+    /// begins with nothing planned carries none.
+    pub fn note_plan_checked(&mut self, said: &[Said], spend: &str, checks: &str) -> bool {
         if self.plan_tasks().is_none() { return false }
         let Some(x) = self.milestones.get(self.at).cloned() else { return false };
         let last = |ts: &[Task], wave: Option<u32>| ts.iter().rev().find(|t| !t.thread.is_empty() && wave.map_or(true, |w| t.wave == w)).map(|t| t.thread.clone()).unwrap_or_default();
         let (from, text) = if x.tasks.is_empty() {
             let p = self.at.checked_sub(1).and_then(|i| self.milestones.get(i)).cloned().unwrap_or_default();
             (last(&p.tasks, None), brief::start_note(self, &x, &p, said, spend))
-        } else { (last(&x.tasks, Some(x.wave)), brief::round_note(self, &x, said, spend)) };
+        } else { (last(&x.tasks, Some(x.wave)), brief::round_note_checked(self, &x, said, spend, checks)) };
         self.note(&plan_key(&x), "", &from, &text)
     }
 
@@ -1135,8 +1197,11 @@ impl Mission {
     /// that asks for it (`plan_key` of the milestone at work, or `fix_key` of its fix round) nor a reminder of it waits in the outbox.
     /// None while one of them is still owed (a note that does not arrive has its own tries, then its own pause), and whenever the
     /// mission waits for something else. A mission resumed at a fix round was sent no note: it waits on its orchestrator all the same.
+    /// None too while Backplane's own checks of the round that ended are still owed (`round_checks`): the round's note is not queued
+    /// before they have run, so the orchestrator has nothing to answer yet and is not reminded of it.
     pub fn waits_on_orchestrator(&self) -> Option<String> {
         let x = self.milestones.get(self.at)?;
+        if !self.round_checks().is_empty() { return None }
         let key = match self.next() { Next::Plan(_) => plan_key(x), Next::Fix(..) => fix_key(&x.id, x.round), _ => return None };
         if self.outbox.iter().any(|n| n.key == key || is_again(&n.key, &key)) { None } else { Some(key) }
     }
@@ -2298,5 +2363,134 @@ mod tests {
         let rows = [("t-r", 100, 10, 1, "claude"), ("t-w", 30, 3, 2, "claude")]; let t = m.tally(&used(&rows));
         assert_eq!((t.total_nano, t.by_role["analyst"].clone(), t.by_provider["claude"].clone()), (130, row(30, 3, 2, 1, false), row(130, 13, 3, 2, false)));
         assert_eq!(m.threads(), [("layout", "t-r"), ("analyst", "t-w")].map(|(r, t)| (r.to_string(), t.to_string()))); assert_eq!(m.spent_nano(), 130);
+    }
+
+    /// the mission planned in rounds (`rounds`), its first task naming two checks of its own
+    fn checked() -> Mission { let mut m = rounds(); m.milestones[0].tasks[0].checks = vec!["erc_sheet:/Power Supply/".into(), "outline_closed".into()]; m }
+    fn checking(id: &str, checks: &[&str]) -> Task { Task { checks: checks.iter().map(|c| c.to_string()).collect(), ..task(id, "schematic", &[], &[], &[]) } }
+    #[test] fn a_check_is_validated_with_the_plan() {
+        assert_eq!(CHECKS, ["erc_sheet", "outline_closed"]);
+        let ok = |n: &str, a: &str| Ok((n.to_string(), a.to_string()));
+        assert_eq!(check_of(" erc_sheet : /Power Supply/ "), ok("erc_sheet", "/Power Supply/"), "cut at the colon, the spaces around each half dropped");
+        assert_eq!(check_of("outline_closed"), ok("outline_closed", "")); assert_eq!(check_of("outline_closed:"), ok("outline_closed", ""));
+        for none in ["", "  ", ":/a/", " : "] { assert_eq!(check_of(none).unwrap_err(), "a check has no name (known: erc_sheet, outline_closed)", "{none:?}") }
+        assert_eq!(check_of("vibes").unwrap_err(), "unknown check vibes (known: erc_sheet, outline_closed)");
+        assert_eq!(check_of("Erc_Sheet:/a/").unwrap_err(), "unknown check Erc_Sheet (known: erc_sheet, outline_closed)", "a name is written as it is known");
+        assert_eq!(check_of("erc_zero").unwrap_err(), "unknown check erc_zero (known: erc_sheet, outline_closed)", "a gate is a milestone's, not a task's");
+        assert_eq!(check_of("outline_closed:board.kicad_pcb").unwrap_err(), "outline_closed takes no argument: it reads the project's board (the one Backplane's own DRC reads)");
+        // in a plan: each of a task's checks must read, and the refusal names the task
+        assert_eq!(checked().check_plan(), Ok(()));
+        let bad = |c: &[&str]| { let mut m = checked(); m.milestones[0].tasks[0].checks = c.iter().map(|x| x.to_string()).collect(); m.check_plan().unwrap_err() };
+        assert_eq!(bad(&["vibes"]), "task a1: unknown check vibes (known: erc_sheet, outline_closed)");
+        assert_eq!(bad(&["outline_closed", "erc_sheet"]), "task a1: erc_sheet needs the sheet's path as KiCad's ERC names it, by sheet names with a slash at each end: erc_sheet:/Power Supply/ (the root sheet is /)");
+        assert_eq!(bad(&[""]), "task a1: a check has no name (known: erc_sheet, outline_closed)");
+        assert_eq!(bad(&["outline_closed", "erc_sheet:/a/", "outline_closed"]), "task a1: names the check outline_closed twice");
+        assert_eq!(bad(&["erc_sheet:/a/", " erc_sheet : /a/ "]), "task a1: names the check erc_sheet : /a/ twice", "however it is spaced");
+        let mut two = checked(); two.milestones[0].tasks[0].checks = vec!["erc_sheet:/a/".into(), "erc_sheet:/A/".into(), "erc_sheet:/".into()]; assert_eq!(two.check_plan(), Ok(()), "three sheets are three checks");
+        let mut m = checked(); m.milestones[0].tasks[1].checks = vec!["erc_sheet:power".into()]; assert_eq!(m.submit().unwrap_err(), "task a2: erc_sheet needs the sheet's path as KiCad's ERC names it, by sheet names with a slash at each end: erc_sheet:/Power Supply/ (the root sheet is /)"); assert_eq!(m.state, State::Scoping);
+        // a round's tasks and a fix round's carry checks too: kept without the spaces around them, blank ones dropped; a bad one refuses the round and changes nothing
+        let mut m = checked(); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2");
+        assert_eq!(m.add_round("M1", vec![checking("b1", &["erc_sheet:power/"])]).unwrap_err(), "task b1: erc_sheet needs the sheet's path as KiCad's ERC names it, by sheet names with a slash at each end: erc_sheet:/Power Supply/ (the root sheet is /)"); assert!(m.task("b1").is_none() && m.milestones[0].wave == 0);
+        m.add_round("M1", vec![checking("b1", &[" erc_sheet : /Power Supply/LDO/ ", " ", "outline_closed"])]).unwrap();
+        assert_eq!(m.task("b1").unwrap().checks, ["erc_sheet:/Power Supply/LDO/", "outline_closed"]); run(&mut m, "b1"); m.close("M1", vec![]).unwrap();
+        m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap();
+        assert_eq!(m.add_fix("M1", vec![checking("f1", &["vibes:1"])]).unwrap_err(), "task f1: unknown check vibes (known: erc_sheet, outline_closed)"); assert!(m.milestones[0].fixing && m.task("f1").is_none());
+        m.add_fix("M1", vec![checking("f1", &[" outline_closed ", ""])]).unwrap(); assert_eq!(m.task("f1").unwrap().checks, ["outline_closed"]);
+        assert_eq!(kept_checks(&[" erc_sheet : /a b/ ".to_string(), String::new(), "  ".to_string(), " vibes ".to_string(), "outline_closed:".to_string()]), ["erc_sheet:/a b/", "vibes", "outline_closed"], "one that does not read is kept for the plan's check to refuse");
+        // a plan's JSON names them, and a task kept before checks existed has none
+        let t: Task = serde_json::from_str(r#"{"id":"a","role":"r","checks":["outline_closed"]}"#).unwrap(); assert_eq!(t.checks, ["outline_closed"]);
+        let old: Task = serde_json::from_str(r#"{"id":"a","role":"r"}"#).unwrap(); assert!(old.checks.is_empty());
+        let text = serde_json::to_string(&m).unwrap(); assert!(text.contains(r#""checks":["erc_sheet:/Power Supply/","outline_closed"]"#), "{text}"); assert_eq!(serde_json::from_str::<Mission>(&text).unwrap(), m);
+    }
+    #[test] fn a_sheet_check_needs_its_path_between_slashes() {
+        for bad in ["erc_sheet", "erc_sheet:", "erc_sheet:power", "erc_sheet:/power", "erc_sheet:power/", "erc_sheet: Power Supply "] { assert_eq!(check_of(bad).unwrap_err(), "erc_sheet needs the sheet's path as KiCad's ERC names it, by sheet names with a slash at each end: erc_sheet:/Power Supply/ (the root sheet is /)", "{bad}") }
+        assert_eq!(check_of("erc_sheet:/a//b/").unwrap_err(), "erc_sheet:/a//b/ has an empty sheet name");
+        // the path is the sheet's own: its capitals and inner spaces are kept, and a colon in a sheet's name is part of it
+        assert_eq!(check_of("erc_sheet:/Power Supply/LDO/"), Ok(("erc_sheet".to_string(), "/Power Supply/LDO/".to_string())));
+        assert_eq!(check_of("erc_sheet:/"), Ok(("erc_sheet".to_string(), "/".to_string())), "the root sheet");
+        assert_eq!(check_of("erc_sheet:/USB: host/"), Ok(("erc_sheet".to_string(), "/USB: host/".to_string())), "cut at the first colon only");
+    }
+    #[test] fn a_failed_check_is_a_name_a_milestone_can_fail_on() {
+        assert_eq!(check_name("outline_closed", "pl"), "outline_closed (pl)");
+        let mut m = checked(); go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); m.close("M1", vec![]).unwrap();
+        assert_eq!(m.milestones[0].check_names(), ["erc_sheet:/Power Supply/ (a1)", "outline_closed (a1)"]); assert!(m.milestones[1].check_names().is_empty());
+        // only a check a task of this milestone names, by its whole name; a stranger is refused in the words it always was
+        for x in ["erc_sheet:/Power Supply/ (a2)", "erc_sheet:/Power Supply/", "erc_sheet:/mcu/ (a1)", "outline_closed", "vibes (a1)"] {
+            assert_eq!(m.validated("M1", vec![x.to_string()]).unwrap_err(), format!("{x} is neither a gate nor an assertion of the contract")); assert!(!m.milestones[0].fixing && m.milestones[0].round == 0);
+        }
+        let failed = vec!["erc_sheet:/Power Supply/ (a1)".to_string(), "VAL-SCH-001".to_string()];
+        m.validated("M1", failed.clone()).unwrap(); assert_eq!(m.next(), Next::Fix("M1".into(), failed.clone())); assert_eq!(m.milestones[0].failed, failed);
+        // the fix note names it and carries its findings; the note's key and the fix round's bookkeeping never read the name
+        assert!(m.note_fix("M1", "t-a2", &gates::note(&failed[0], &["Label not connected [label_dangling]: Label 'PSU_DANGLE'".to_string()]))); let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.msg()), ("M1-r1", "t:t-a2:mi-M1-r1".to_string()));
+        assert!(n.text.contains("Milestone M1 failed its validation (fix round 1 of 3): erc_sheet:/Power Supply/ (a1), VAL-SCH-001.\n\nerc_sheet:/Power Supply/ (a1): 1 finding in KiCad's own check of the saved files.\n- Label not connected [label_dangling]: Label 'PSU_DANGLE'\n\nPlan the fixes with `mission_fix`"), "{}", n.text);
+        m.delivered("M1-r1"); assert_eq!(m.waits_on_orchestrator(), Some("M1-r1".to_string()));
+        m.add_fix("M1", vec![checking("f1", &["erc_sheet:/Power Supply/"])]).unwrap(); assert!(m.outbox.is_empty() && m.noted("M1-r1") && !m.milestones[0].fixing); run(&mut m, "f1");
+        // a fix task's own check is a name of its milestone too, and a check that passed the first time may fail the second
+        assert_eq!(m.next(), Next::Validate("M1".into())); assert_eq!(m.milestones[0].check_names(), ["erc_sheet:/Power Supply/ (a1)", "outline_closed (a1)", "erc_sheet:/Power Supply/ (f1)"]);
+        m.validated("M1", vec!["erc_sheet:/Power Supply/ (f1)".to_string(), "outline_closed (a1)".to_string()]).unwrap(); assert_eq!((m.milestones[0].round, fix_key("M1", m.milestones[0].round)), (2, "M1-r2".to_string()));
+        m.add_fix("M1", vec![checking("f2", &[])]).unwrap(); run(&mut m, "f2"); m.validated("M1", vec![]).unwrap(); assert!(m.milestones[0].passed && m.milestones[0].failed.is_empty() && m.at == 1);
+    }
+    #[test] fn names_with_a_comma_are_told_apart_by_semicolons() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&v(&["erc_zero", "VAL-SCH-001", "outline_closed (pl)"])), "erc_zero, VAL-SCH-001, outline_closed (pl)"); assert_eq!(names(&[]), ""); assert_eq!(names(&v(&["erc_zero"])), "erc_zero");
+        assert_eq!(names(&v(&["erc_sheet:/Power, 5V/ (a1)", "erc_zero"])), "erc_sheet:/Power, 5V/ (a1); erc_zero");
+        // a sheet's name may hold a comma: every sentence that lists what a milestone failed on then reads with semicolons
+        let mut m = checked(); m.max_rounds = 1; m.milestones[0].tasks[0].checks = vec!["erc_sheet:/Power, 5V/".into()]; go(&mut m); run(&mut m, "a1"); run(&mut m, "a2"); m.close("M1", vec![]).unwrap();
+        let failed = v(&["erc_sheet:/Power, 5V/ (a1)", "VAL-SCH-001"]); m.validated("M1", failed.clone()).unwrap();
+        assert!(m.note_fix("M1", "t-a2", "notes") && m.outbox[0].text.contains("(fix round 1 of 1): erc_sheet:/Power, 5V/ (a1); VAL-SCH-001.\n\nnotes"), "{}", m.outbox[0].text);
+        m.delivered("M1-r1"); assert!(brief::again_note(&m, "M1-r1").contains("failed its validation (fix round 1 of 1) and its fixes are not planned: erc_sheet:/Power, 5V/ (a1); VAL-SCH-001. Call `mission_fix` now"), "{}", brief::again_note(&m, "M1-r1"));
+        m.add_fix("M1", vec![checking("f1", &[])]).unwrap(); run(&mut m, "f1"); m.validated("M1", failed).unwrap();
+        assert_eq!((m.state, m.why.as_str()), (State::Paused, "milestone M1 still fails after 1 fix rounds: erc_sheet:/Power, 5V/ (a1); VAL-SCH-001"));
+    }
+    #[test] fn a_round_that_ended_owes_its_checks_before_its_note() {
+        let mut m = checked(); assert!(m.round_checks().is_empty(), "not approved"); go(&mut m); assert!(m.round_checks().is_empty(), "its tasks are to start");
+        m.started("a1", "t-a1").unwrap(); m.started("a2", "t-a2").unwrap(); m.ended("a1", true, 1).unwrap();
+        assert!(m.round_checks().is_empty() && m.next() == Next::Wait, "a task of the round is still at work: nothing is checked before the round has ended");
+        m.ended("a2", true, 1).unwrap();
+        assert_eq!((m.next(), m.round_checks()), (Next::Plan("M1".into()), vec!["a1".to_string()]), "the round has ended: the checks of its tasks that name some are owed");
+        // the change that ended the round queues no note, and the mission does not wait on its orchestrator yet, so nobody is reminded of a note that was never sent
+        assert!(m.plan_tasks().is_some() && !m.note_plan(&[], "") && m.outbox.is_empty() && m.told.is_empty(), "{m:?}");
+        assert!(m.waits_on_orchestrator().is_none() && !m.note_again("plan-M1-w0") && m.outbox.is_empty());
+        // a paused mission owes neither the checks nor the note, exactly as it owes no note today; when it goes on it owes both again. A stopped one owes nothing
+        let mut p = m.clone(); p.pause("you paused it").unwrap(); assert!(p.round_checks().is_empty() && !p.note_plan(&[], "") && !p.note_plan_checked(&[], "", "x") && p.outbox.is_empty());
+        p.resume().unwrap(); assert_eq!(p.round_checks(), ["a1"]); p.pause("you paused it").unwrap(); p.stop().unwrap(); assert!(p.round_checks().is_empty() && !p.note_plan_checked(&[], "", "x") && p.outbox.is_empty());
+        // an orchestrator that plans the next round before the checks have run has answered the round: nothing is owed for it any more
+        let mut early = m.clone(); early.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); assert!(early.round_checks().is_empty() && early.noted("plan-M1-w0") && early.outbox.is_empty());
+        // the hub ran them: the note is queued once, with what they found after the reports and before its last words
+        let found = brief::check_lines(&["outline_closed (a1)".to_string()], &[("erc_sheet:/Power Supply/ (a1)".to_string(), vec!["Label not connected [label_dangling]: Label 'PSU_DANGLE'".to_string()])], &[]);
+        assert!(m.note_plan_checked(&[], "", &found) && !m.note_plan_checked(&[], "", &found) && !m.note_plan(&[], "") && m.outbox.len() == 1, "one note for the round"); let n = m.outbox[0].clone();
+        assert_eq!((n.key.as_str(), n.msg()), ("plan-M1-w0", "t:t-a2:mi-plan-M1-w0".to_string()));
+        assert!(n.text.contains("--- a2 ---\nNo report, and no last message.\n\nBackplane's own checks of the saved files after this round:\n- erc_sheet:/Power Supply/ (a1): FAILED. 1 finding: Label not connected [label_dangling]: Label 'PSU_DANGLE'\n- outline_closed (a1): passed\n\
+            These run again when the milestone is validated; one that fails then sends it back for fixes.\n\nOpen issues not yet answered: none.\nNow either plan the next round"), "{}", n.text);
+        // queued, nothing more is owed; delivered, the mission waits on its orchestrator as after any round. A failed check changed nothing else: the milestone is open
+        assert!(m.round_checks().is_empty() && m.waits_on_orchestrator().is_none(), "the note's own tries are in charge"); m.delivered("plan-M1-w0");
+        assert!(m.round_checks().is_empty()); assert_eq!((m.next(), m.waits_on_orchestrator()), (Next::Plan("M1".into()), Some("plan-M1-w0".to_string()))); assert!(!m.milestones[0].fixing && m.milestones[0].failed.is_empty());
+        // only the round that ended: a later round whose tasks name none owes its note at once, as it always did, though a1's checks are still the milestone's
+        m.add_round("M1", vec![task("b1", "schematic", &[], &[], &[])]).unwrap(); run(&mut m, "b1");
+        assert!(m.round_checks().is_empty() && m.milestones[0].check_names().len() == 2); assert!(m.note_plan(&[], "")); assert_eq!(m.outbox[0].key, "plan-M1-w1");
+        // closed, it is validated (every task's checks run again there, the hub's part); the milestone that begins with nothing planned owes no check
+        m.close("M1", vec![]).unwrap(); assert!(m.round_checks().is_empty() && m.next() == Next::Validate("M1".into())); m.validated("M1", vec![]).unwrap();
+        assert_eq!((m.next(), m.round_checks()), (Next::Plan("M2".into()), vec![])); assert!(m.note_plan(&[], "")); assert_eq!(m.outbox[0].key, "plan-M2-start");
+        // and a mission that is done owes none
+        m.add_round("M2", vec![Task { checks: vec!["outline_closed".into()], ..task("l1", "layout", &[], &[], &[]) }]).unwrap(); run(&mut m, "l1"); assert_eq!(m.round_checks(), ["l1"]);
+        m.close("M2", vec![]).unwrap(); m.validated("M2", vec![]).unwrap(); assert!(m.state == State::Done && m.round_checks().is_empty() && !m.note_plan_checked(&[], "", "x"));
+    }
+    #[test] fn no_check_is_owed_while_a_watcher_of_the_round_is_held_or_at_work() {
+        // a round of a writer and its watcher, both naming checks: a watcher is a task like any other
+        let mut m = Mission { id: "m1".into(), thread: "t0".into(), parallel: 2, ..Default::default() };
+        m.roles.insert("layout".into(), role(false)); m.roles.insert("analyst".into(), role(true)); m.roles.insert(VALIDATOR.into(), role(true)); m.lock(CONTRACT).unwrap();
+        m.milestones = vec![Milestone { id: "M1".into(), open: true, gates: vec![VALIDATOR.into()], covers: vec!["VAL-SCH-001".into(), "VAL-DRC-001".into()],
+            tasks: vec![Task { checks: vec!["outline_closed".into()], ..writes("r", "layout", &["board.kicad_pcb"]) }, Task { checks: vec!["erc_sheet:/".into()], ..watcher("w", "r") }], ..Default::default() }];
+        assert_eq!(m.check_plan(), Ok(())); go(&mut m); both(&mut m); assert!(m.held("w") && m.round_checks().is_empty());
+        // the task it watches has ended: the watcher is still held, then woken and at work. The round has not ended, and nothing is checked
+        m.ended("r", true, 1).unwrap(); assert!(m.held("w") && m.next() == Next::Wait && m.round_checks().is_empty(), "held until its wake arrives");
+        assert!(m.note_wake("w", &[])); m.delivered("wake-w"); assert!(!m.held("w") && m.next() == Next::Wait && m.round_checks().is_empty() && !m.note_plan(&[], ""), "woken and at work");
+        // the watcher has ended, and with it the round: both tasks' checks are owed, then the note
+        m.ended("w", true, 1).unwrap(); assert_eq!((m.next(), m.round_checks()), (Next::Plan("M1".into()), vec!["r".to_string(), "w".to_string()]));
+        assert!(!m.note_plan(&[], "") && m.note_plan_checked(&[], "", "") && m.round_checks().is_empty()); assert_eq!(m.outbox[0].msg(), "t:t-w:mi-plan-M1-w0");
+        // a task of the round that failed: the person is asked, and no check is owed over a round that has not ended well
+        let mut f = checked(); go(&mut f); run(&mut f, "a2"); f.started("a1", "t-a1").unwrap(); f.ended("a1", false, 1).unwrap();
+        assert!(matches!(f.next(), Next::Ask(_)) && f.round_checks().is_empty()); f.retry("a1").unwrap(); assert!(f.round_checks().is_empty()); run(&mut f, "a1"); assert_eq!(f.round_checks(), ["a1"]);
     }
 }
