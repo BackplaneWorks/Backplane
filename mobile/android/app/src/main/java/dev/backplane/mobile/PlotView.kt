@@ -14,10 +14,12 @@ import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -153,7 +155,7 @@ precision mediump float;
 in vec3 vc; in vec3 vn; in vec3 vp; in vec3 vm;
 out vec4 o;
 uniform vec3 eye; uniform vec3 right; uniform vec3 up; uniform vec3 forward;
-uniform float exposure; uniform float orthographic; uniform vec3 thermal; uniform float alpha;
+uniform float exposure; uniform float orthographic; uniform vec3 thermal; uniform float alpha; uniform float xray;
 const float PI = 3.14159265;
 vec3 fresnel(vec3 f0, float h) { return f0 + (1.0 - f0) * pow(1.0 - h, 5.0); }
 vec3 light(vec3 N, vec3 V, vec3 L, vec3 base, vec3 f0, float rough, float metal) {
@@ -204,8 +206,44 @@ void main() {
   rgb*=exp2(exposure);
   // Soft highlight shoulder; retain diffuse whites and dark material detail.
   rgb=rgb/(vec3(1.0)+max(rgb-vec3(0.8),vec3(0.0))*0.28);
-  o=vec4(clamp(srgb(rgb),0.0,1.0),alpha);
+  float outA = alpha;
+  if (xray > 0.5) {
+    float rim = pow(1.0 - nv, 2.2);
+    outA = alpha * clamp(0.24 + 0.54 * rim, 0.24, 0.82);
+  }
+  o=vec4(clamp(srgb(rgb),0.0,1.0),outA);
 }"""
+
+private const val EDGE_V = """#version 300 es
+precision highp float;
+layout(location = 0) in vec3 pa;
+layout(location = 1) in vec3 pb;
+uniform mat4 mvp;
+uniform vec2 size;
+uniform float halfWidth;
+void main() {
+  vec4 ca = mvp * vec4(pa, 1.0);
+  vec4 cb = mvp * vec4(pb, 1.0);
+  vec2 na = ca.xy / max(abs(ca.w), 1e-5);
+  vec2 nb = cb.xy / max(abs(cb.w), 1e-5);
+  vec2 sa = (na * 0.5 + 0.5) * size;
+  vec2 sb = (nb * 0.5 + 0.5) * size;
+  vec2 d = sb - sa;
+  float l = length(d);
+  vec2 dir = l > 0.001 ? d / l : vec2(1.0, 0.0);
+  vec2 n = vec2(-dir.y, dir.x);
+  bool end = (gl_VertexID & 1) == 1;
+  float side = (gl_VertexID & 2) == 2 ? 1.0 : -1.0;
+  vec4 base = end ? cb : ca;
+  vec2 off = (n * side * halfWidth) / max(size, vec2(1.0)) * 2.0;
+  gl_Position = vec4(base.xy + off * base.w, base.z, base.w);
+}"""
+
+private const val EDGE_F = """#version 300 es
+precision mediump float;
+uniform vec4 color;
+out vec4 o;
+void main() { o = color; }"""
 
 private const val QUAD_V = """#version 300 es
 void main() {
@@ -277,25 +315,182 @@ private fun turned(v: FloatArray, k: FloatArray, a: Float): FloatArray {
     return FloatArray(3) { v[it] * c + kv[it] * s + k[it] * d }
 }
 
+enum class ViewPreset {
+    ISO, TOP, BOTTOM, FRONT, BACK, RIGHT, LEFT;
+
+    fun opposite(): ViewPreset = when (this) {
+        TOP -> BOTTOM
+        BOTTOM -> TOP
+        FRONT -> BACK
+        BACK -> FRONT
+        RIGHT -> LEFT
+        LEFT -> RIGHT
+        ISO -> ISO
+    }
+
+    fun isAxisPair(): Boolean = this != ISO
+}
+
+enum class ShadingMode { SHADED, EDGES, XRAY, WIRE }
+
+// Pure column-major OpenGL 4x4 matrix math (identical to android.opengl.Matrix, JVM unit-testable).
+private fun matMul4(a: FloatArray, b: FloatArray): FloatArray {
+    val out = FloatArray(16)
+    for (col in 0..3) {
+        for (row in 0..3) {
+            out[col * 4 + row] =
+                a[0 * 4 + row] * b[col * 4 + 0] +
+                a[1 * 4 + row] * b[col * 4 + 1] +
+                a[2 * 4 + row] * b[col * 4 + 2] +
+                a[3 * 4 + row] * b[col * 4 + 3]
+        }
+    }
+    return out
+}
+
+private fun matPerspective(fovDeg: Float, aspect: Float, near: Float, far: Float): FloatArray {
+    val f = 1f / tan(fovDeg * Math.PI.toFloat() / 360f)
+    val nf = 1f / (near - far)
+    val m = FloatArray(16)
+    m[0] = f / max(aspect, 1e-4f)
+    m[5] = f
+    m[10] = (far + near) * nf
+    m[11] = -1f
+    m[14] = 2f * far * near * nf
+    return m
+}
+
+private fun matOrtho(left: Float, right: Float, bottom: Float, top: Float, near: Float, far: Float): FloatArray {
+    val m = FloatArray(16)
+    val rw = 1f / max(right - left, 1e-6f)
+    val rh = 1f / max(top - bottom, 1e-6f)
+    val rd = 1f / max(far - near, 1e-6f)
+    m[0] = 2f * rw
+    m[5] = 2f * rh
+    m[10] = -2f * rd
+    m[12] = -(right + left) * rw
+    m[13] = -(top + bottom) * rh
+    m[14] = -(far + near) * rd
+    m[15] = 1f
+    return m
+}
+
+private fun matLookAt(e: FloatArray, t: FloatArray, up: FloatArray): FloatArray {
+    val f = floatArrayOf(t[0] - e[0], t[1] - e[1], t[2] - e[2]); norm(f)
+    val s = cross(f, up); norm(s)
+    val u = cross(s, f)
+    val m = FloatArray(16)
+    m[0] = s[0]; m[4] = s[1]; m[8] = s[2]
+    m[1] = u[0]; m[5] = u[1]; m[9] = u[2]
+    m[2] = -f[0]; m[6] = -f[1]; m[10] = -f[2]
+    m[12] = -(s[0] * e[0] + s[1] * e[1] + s[2] * e[2])
+    m[13] = -(u[0] * e[0] + u[1] * e[1] + u[2] * e[2])
+    m[14] = (f[0] * e[0] + f[1] * e[1] + f[2] * e[2])
+    m[15] = 1f
+    return m
+}
+
+// Orthonormal basis [r, u, -f] <-> unit quaternion (x, y, z, w) for shortest-arc SLERP.
+private fun basisToQuat(r: FloatArray, u: FloatArray, f: FloatArray): FloatArray {
+    val m00 = r[0]; val m01 = u[0]; val m02 = -f[0]
+    val m10 = r[1]; val m11 = u[1]; val m12 = -f[1]
+    val m20 = r[2]; val m21 = u[2]; val m22 = -f[2]
+    val tr = m00 + m11 + m22
+    val q = FloatArray(4)
+    if (tr > 0f) {
+        val s = sqrt(tr + 1f) * 2f
+        q[3] = 0.25f * s; q[0] = (m21 - m12) / s; q[1] = (m02 - m20) / s; q[2] = (m10 - m01) / s
+    } else if (m00 > m11 && m00 > m22) {
+        val s = sqrt(max(1f + m00 - m11 - m22, 1e-12f)) * 2f
+        q[3] = (m21 - m12) / s; q[0] = 0.25f * s; q[1] = (m01 + m10) / s; q[2] = (m02 + m20) / s
+    } else if (m11 > m22) {
+        val s = sqrt(max(1f + m11 - m00 - m22, 1e-12f)) * 2f
+        q[3] = (m02 - m20) / s; q[0] = (m01 + m10) / s; q[1] = 0.25f * s; q[2] = (m12 + m21) / s
+    } else {
+        val s = sqrt(max(1f + m22 - m00 - m11, 1e-12f)) * 2f
+        q[3] = (m10 - m01) / s; q[0] = (m02 + m20) / s; q[1] = (m12 + m21) / s; q[2] = 0.25f * s
+    }
+    val l = max(sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]), 1e-12f)
+    for (i in 0..3) q[i] /= l
+    return q
+}
+
+private fun quatToBasis(q: FloatArray): Triple<FloatArray, FloatArray, FloatArray> {
+    val x = q[0]; val y = q[1]; val z = q[2]; val w = q[3]
+    val r = floatArrayOf(1f - 2f * (y * y + z * z), 2f * (x * y + z * w), 2f * (x * z - y * w))
+    val u = floatArrayOf(2f * (x * y - z * w), 1f - 2f * (x * x + z * z), 2f * (y * z + x * w))
+    val f = floatArrayOf(-(2f * (x * z + y * w)), -(2f * (y * z - x * w)), -(1f - 2f * (x * x + y * y)))
+    return Triple(r, u, f)
+}
+
+private fun slerpQuat(a: FloatArray, b: FloatArray, t: Float): FloatArray {
+    var dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+    val b2 = if (dot < 0f) { dot = -dot; floatArrayOf(-b[0], -b[1], -b[2], -b[3]) } else b
+    val out = FloatArray(4)
+    if (dot > 0.9995f) {
+        for (i in 0..3) out[i] = a[i] + (b2[i] - a[i]) * t
+    } else {
+        val theta0 = acos(dot.coerceIn(-1f, 1f))
+        val sin0 = sin(theta0)
+        val s0 = sin((1f - t) * theta0) / sin0
+        val s1 = sin(t * theta0) / sin0
+        for (i in 0..3) out[i] = a[i] * s0 + b2[i] * s1
+    }
+    val l = max(sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3]), 1e-12f)
+    for (i in 0..3) out[i] /= l
+    return out
+}
+
 // a 3D camera turning freely about a pivot (a board's rectangle's centre), like
 // SolidWorks, in a right-handed world where the board's y is flipped
 // (KiCad's y points down the screen), micrometres. r, u, f: the view's
 // right, up and forward; sx, sy: the pan in the view plane; dist: from the
 // eye to the pivot's depth. Gestures copy it, change the copy and swap it in.
-class Orbit(val pivot: FloatArray = floatArrayOf(0f, 0f, 0f), var r: FloatArray = floatArrayOf(1f, 0f, 0f),
-            var u: FloatArray = floatArrayOf(0f, 0f, 1f), var f: FloatArray = floatArrayOf(0f, 1f, 0f),
-            var sx: Float = 0f, var sy: Float = 0f, var dist: Float = 100_000f, var fov: Float = 35f, var home: Float = 0f) {
-    fun copy() = Orbit(pivot.copyOf(), r.copyOf(), u.copyOf(), f.copyOf(), sx, sy, dist, fov, home)
+class Orbit(
+    val pivot: FloatArray = floatArrayOf(0f, 0f, 0f),
+    var r: FloatArray = floatArrayOf(1f, 0f, 0f),
+    var u: FloatArray = floatArrayOf(0f, 0f, 1f),
+    var f: FloatArray = floatArrayOf(0f, 1f, 0f),
+    var sx: Float = 0f,
+    var sy: Float = 0f,
+    var dist: Float = 100_000f,
+    var fov: Float = 35f,
+    var home: Float = 0f,
+    var orthographic: Boolean = false,
+) {
+    fun copy() = Orbit(pivot.copyOf(), r.copyOf(), u.copyOf(), f.copyOf(), sx, sy, dist, fov, home, orthographic)
     fun target() = FloatArray(3) { pivot[it] + r[it] * sx + u[it] * sy }
     fun eye(): FloatArray { val t = target(); return FloatArray(3) { t[it] - f[it] * dist } }
 
-    // world units per pixel at the pivot's depth
-    fun unit(h: Int) = dist * 2 * tan(fov * Math.PI.toFloat() / 360f) / max(h, 1)
+    // world units per pixel at the pivot's depth (identical for perspective and orthographic)
+    fun unit(h: Int) = dist * 2f * tan(fov * Math.PI.toFloat() / 360f) / max(h, 1)
 
-    // looking at the pivot from yaw and pitch (radians), world z up
+    // looking at the pivot from yaw and pitch (radians), world z up; pole-safe at ±pi/2
     fun aim(yaw: Float, pitch: Float): Orbit {
         f = floatArrayOf(-sin(yaw) * cos(pitch), cos(yaw) * cos(pitch), -sin(pitch))
-        u = floatArrayOf(0f, 0f, 1f)
+        u = if (abs(f[2]) > 0.999f) {
+            val s = if (f[2] < 0f) 1f else -1f
+            floatArrayOf(-sin(yaw) * s, cos(yaw) * s, 0f)
+        } else {
+            floatArrayOf(0f, 0f, 1f)
+        }
+        return square()
+    }
+
+    // Explicit pole-safe orthonormal CAD presets; resets pan to pivot, optionally resets dist to home
+    fun preset(p: ViewPreset, resetDist: Boolean = false): Orbit {
+        when (p) {
+            ViewPreset.ISO -> aim(0.5f, 0.75f)
+            ViewPreset.TOP -> { f = floatArrayOf(0f, 0f, -1f); u = floatArrayOf(0f, 1f, 0f); r = floatArrayOf(1f, 0f, 0f) }
+            ViewPreset.BOTTOM -> { f = floatArrayOf(0f, 0f, 1f); u = floatArrayOf(0f, 1f, 0f); r = floatArrayOf(-1f, 0f, 0f) }
+            ViewPreset.FRONT -> { f = floatArrayOf(0f, 1f, 0f); u = floatArrayOf(0f, 0f, 1f); r = floatArrayOf(1f, 0f, 0f) }
+            ViewPreset.BACK -> { f = floatArrayOf(0f, -1f, 0f); u = floatArrayOf(0f, 0f, 1f); r = floatArrayOf(-1f, 0f, 0f) }
+            ViewPreset.RIGHT -> { f = floatArrayOf(-1f, 0f, 0f); u = floatArrayOf(0f, 0f, 1f); r = floatArrayOf(0f, 1f, 0f) }
+            ViewPreset.LEFT -> { f = floatArrayOf(1f, 0f, 0f); u = floatArrayOf(0f, 0f, 1f); r = floatArrayOf(0f, -1f, 0f) }
+        }
+        sx = 0f
+        sy = 0f
+        if (resetDist && home > 0f) dist = home
         return square()
     }
 
@@ -340,15 +535,282 @@ class Orbit(val pivot: FloatArray = floatArrayOf(0f, 0f, 0f), var r: FloatArray 
 
     // board micrometres to clip space
     fun mvp(aspect: Float): FloatArray {
-        val p = FloatArray(16); val v = FloatArray(16); val pv = FloatArray(16); val m = FloatArray(16); val out = FloatArray(16)
-        Matrix.perspectiveM(p, 0, fov, aspect, max(dist * 0.01f, 1f), dist * 20f + 1_000_000f)
-        val e = eye(); val t = target()
-        Matrix.setLookAtM(v, 0, e[0], e[1], e[2], t[0], t[1], t[2], u[0], u[1], u[2])
-        Matrix.multiplyMM(pv, 0, p, 0, v, 0)
-        Matrix.setIdentityM(m, 0)
-        Matrix.scaleM(m, 0, 1f, -1f, 1f)
-        Matrix.multiplyMM(out, 0, pv, 0, m, 0)
-        return out
+        val p = if (orthographic) {
+            val halfH = dist * tan(fov * Math.PI.toFloat() / 360f)
+            val halfW = halfH * max(aspect, 1e-4f)
+            val span = max(max(home, dist) * 4f, 100_000f)
+            matOrtho(-halfW, halfW, -halfH, halfH, dist - span, dist + span)
+        } else {
+            matPerspective(fov, aspect, max(dist * 0.01f, 1f), dist * 20f + 1_000_000f)
+        }
+        val v = matLookAt(eye(), target(), u)
+        val pv = matMul4(p, v)
+        val m = FloatArray(16).apply { this[0] = 1f; this[5] = -1f; this[10] = 1f; this[15] = 1f }
+        return matMul4(pv, m)
+    }
+
+    companion object {
+        fun slerp(from: Orbit, to: Orbit, rawT: Float): Orbit {
+            val t = rawT.coerceIn(0f, 1f)
+            val e = 1f - (1f - t) * (1f - t) * (1f - t) // cubic ease-out
+            val q0 = basisToQuat(from.r, from.u, from.f)
+            val q1 = basisToQuat(to.r, to.u, to.f)
+            val (r, u, f) = quatToBasis(slerpQuat(q0, q1, e))
+            val piv = FloatArray(3) { from.pivot[it] + (to.pivot[it] - from.pivot[it]) * e }
+            val d0 = max(from.dist, 1f)
+            val d1 = max(to.dist, 1f)
+            val d = exp(ln(d0) + (ln(d1) - ln(d0)) * e)
+            return Orbit(
+                pivot = piv,
+                r = r,
+                u = u,
+                f = f,
+                sx = from.sx + (to.sx - from.sx) * e,
+                sy = from.sy + (to.sy - from.sy) * e,
+                dist = d,
+                fov = from.fov + (to.fov - from.fov) * e,
+                home = if (to.home > 0f) to.home else from.home,
+                orthographic = to.orthographic,
+            ).square()
+        }
+    }
+}
+
+/** Smooth SLERP camera transition over [durationMs] ms. Pure so unit tests verify convergence. */
+class OrbitAnim(val from: Orbit, val to: Orbit, val startNs: Long, val durationNs: Long = 260_000_000L) {
+    fun sample(nowNs: Long): Pair<Orbit, Boolean> {
+        val raw = if (durationNs <= 0L) 1f else ((nowNs - startNs).toFloat() / durationNs.toFloat()).coerceIn(0f, 1f)
+        return Orbit.slerp(from, to, raw) to (raw >= 1f)
+    }
+}
+
+/** Pure multi-touch 3D camera gesture state machine:
+ *  - 1-finger drag: orbit with velocity tracking for smooth damped inertia.
+ *  - 2-finger drag + pinch: simultaneous pan + zoom-to-pinch-center (no 2-finger twist).
+ *  - 2->1 lift-off: re-anchors remaining finger immediately (zero centroid jump) and
+ *    transitions back to 1-finger orbit once the remaining finger moves deliberately past slop.
+ *  - Double-tap: triggers Fit/Reset; single-tap triggers PCB 3D pick. */
+class TouchCameraController(
+    private val density: Float,
+    private val orbitSensitivity: Float = 0.008f,
+) {
+    data class Pointer(val id: Int, val x: Float, val y: Float)
+    enum class Action { DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP, CANCEL }
+    enum class Mode { IDLE, ORBIT_1F, TWO_FINGER, REANCHOR_2TO1 }
+
+    data class Output(
+        val orbitChanged: Boolean = false,
+        val startInertiaX: Float = 0f,
+        val startInertiaY: Float = 0f,
+        val cancelInertiaAndAnim: Boolean = false,
+        val doubleTap: Boolean = false,
+        val singleTap: Pair<Float, Float>? = null,
+    )
+
+    var mode: Mode = Mode.IDLE
+        private set
+    private var activeId = -1
+    private var lastX = 0f
+    private var lastY = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var downNs = 0L
+    private var movedBeyondTap = false
+    private var lastMoveNs = 0L
+    private var velX = 0f
+    private var velY = 0f
+
+    // 2-finger state
+    private var p0Id = -1
+    private var p1Id = -1
+    private var lastMidX = 0f
+    private var lastMidY = 0f
+    private var lastSpan = 0f
+
+    // 2->1 re-anchor state
+    private var reanchorX = 0f
+    private var reanchorY = 0f
+
+    // Double-tap tracking
+    private var lastTapUpNs = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+
+    private val tapSlopPx get() = 16f * density
+    private val doubleTapSlopPx get() = 36f * density
+    private val reanchorSlopPx get() = 6f * density
+
+    fun reset() {
+        mode = Mode.IDLE
+        activeId = -1
+        p0Id = -1
+        p1Id = -1
+        velX = 0f
+        velY = 0f
+    }
+
+    fun onEvent(
+        action: Action,
+        pointers: List<Pointer>,
+        actionPointerId: Int,
+        nowNs: Long,
+        orbit: Orbit,
+        viewWidth: Int,
+        viewHeight: Int,
+    ): Output {
+        when (action) {
+            Action.DOWN -> {
+                val p = pointers.firstOrNull() ?: return Output()
+                mode = Mode.ORBIT_1F
+                activeId = p.id
+                lastX = p.x; lastY = p.y
+                downX = p.x; downY = p.y
+                downNs = nowNs
+                lastMoveNs = nowNs
+                movedBeyondTap = false
+                velX = 0f; velY = 0f
+                return Output(cancelInertiaAndAnim = true)
+            }
+            Action.POINTER_DOWN -> {
+                if (pointers.size >= 2) {
+                    val a = pointers[0]; val b = pointers[1]
+                    mode = Mode.TWO_FINGER
+                    p0Id = a.id; p1Id = b.id
+                    lastMidX = (a.x + b.x) * 0.5f
+                    lastMidY = (a.y + b.y) * 0.5f
+                    lastSpan = hypot(b.x - a.x, b.y - a.y)
+                    movedBeyondTap = true
+                    velX = 0f; velY = 0f
+                    return Output(cancelInertiaAndAnim = true)
+                }
+                return Output()
+            }
+            Action.MOVE -> {
+                when (mode) {
+                    Mode.ORBIT_1F -> {
+                        val p = pointers.firstOrNull { it.id == activeId } ?: pointers.firstOrNull() ?: return Output()
+                        if (p.id != activeId) {
+                            activeId = p.id; lastX = p.x; lastY = p.y; velX = 0f; velY = 0f
+                            return Output()
+                        }
+                        val dx = p.x - lastX
+                        val dy = p.y - lastY
+                        lastX = p.x; lastY = p.y
+                        if (hypot(p.x - downX, p.y - downY) > tapSlopPx) movedBeyondTap = true
+                        if (hypot(dx, dy) < 1e-4f) return Output()
+                        orbit.spin(dx / density, dy / density, orbitSensitivity)
+                        val dtSec = ((nowNs - lastMoveNs) / 1e9f).coerceIn(0.004f, 0.08f)
+                        lastMoveNs = nowNs
+                        val ivx = dx / dtSec
+                        val ivy = dy / dtSec
+                        velX = velX * 0.45f + ivx * 0.55f
+                        velY = velY * 0.45f + ivy * 0.55f
+                        return Output(orbitChanged = true)
+                    }
+                    Mode.TWO_FINGER -> {
+                        val a = pointers.firstOrNull { it.id == p0Id }
+                        val b = pointers.firstOrNull { it.id == p1Id }
+                        if (a == null || b == null) {
+                            if (pointers.size >= 2) {
+                                val n0 = pointers[0]; val n1 = pointers[1]
+                                p0Id = n0.id; p1Id = n1.id
+                                lastMidX = (n0.x + n1.x) * 0.5f; lastMidY = (n0.y + n1.y) * 0.5f
+                                lastSpan = hypot(n1.x - n0.x, n1.y - n0.y)
+                            }
+                            return Output()
+                        }
+                        val midX = (a.x + b.x) * 0.5f
+                        val midY = (a.y + b.y) * 0.5f
+                        val span = hypot(b.x - a.x, b.y - a.y)
+                        val mdx = midX - lastMidX
+                        val mdy = midY - lastMidY
+                        var changed = false
+                        // Simultaneous pan
+                        if (hypot(mdx, mdy) > 1e-4f) {
+                            orbit.pan(mdx, mdy, orbit.unit(viewHeight))
+                            changed = true
+                        }
+                        // Simultaneous zoom-to-pinch-center
+                        if (lastSpan > 12f * density && span > 12f * density) {
+                            val ratio = (span / lastSpan).coerceIn(0.5f, 2.0f)
+                            if (abs(ratio - 1f) > 1e-4f) {
+                                val s = orbit.unit(viewHeight)
+                                orbit.zoom(ratio, (midX - viewWidth * 0.5f) * s, (viewHeight * 0.5f - midY) * s)
+                                changed = true
+                            }
+                        }
+                        lastMidX = midX; lastMidY = midY; lastSpan = span
+                        velX = 0f; velY = 0f
+                        return Output(orbitChanged = changed)
+                    }
+                    Mode.REANCHOR_2TO1 -> {
+                        val p = pointers.firstOrNull { it.id == activeId } ?: pointers.firstOrNull() ?: return Output()
+                        if (p.id != activeId) {
+                            activeId = p.id; reanchorX = p.x; reanchorY = p.y; lastX = p.x; lastY = p.y
+                            return Output()
+                        }
+                        // Wait for deliberate movement past reanchorSlopPx before resuming 1-finger orbit
+                        if (hypot(p.x - reanchorX, p.y - reanchorY) >= reanchorSlopPx) {
+                            mode = Mode.ORBIT_1F
+                            lastX = p.x; lastY = p.y
+                            lastMoveNs = nowNs
+                            velX = 0f; velY = 0f
+                        }
+                        return Output()
+                    }
+                    Mode.IDLE -> return Output()
+                }
+            }
+            Action.POINTER_UP -> {
+                val remaining = pointers.filter { it.id != actionPointerId }
+                velX = 0f; velY = 0f
+                if (remaining.size >= 2) {
+                    val a = remaining[0]; val b = remaining[1]
+                    mode = Mode.TWO_FINGER
+                    p0Id = a.id; p1Id = b.id
+                    lastMidX = (a.x + b.x) * 0.5f
+                    lastMidY = (a.y + b.y) * 0.5f
+                    lastSpan = hypot(b.x - a.x, b.y - a.y)
+                } else if (remaining.size == 1) {
+                    // 2->1 lift-off: re-anchor remaining finger with ZERO jump!
+                    val rem = remaining[0]
+                    mode = Mode.REANCHOR_2TO1
+                    activeId = rem.id
+                    reanchorX = rem.x; reanchorY = rem.y
+                    lastX = rem.x; lastY = rem.y
+                    movedBeyondTap = true
+                } else {
+                    mode = Mode.IDLE
+                    activeId = -1
+                }
+                return Output()
+            }
+            Action.UP -> {
+                val prevMode = mode
+                val wasTap = prevMode == Mode.ORBIT_1F && !movedBeyondTap && (nowNs - downNs) < 280_000_000L
+                val recentMove = (nowNs - lastMoveNs) < 85_000_000L
+                val outVx = if (prevMode == Mode.ORBIT_1F && movedBeyondTap && recentMove) velX else 0f
+                val outVy = if (prevMode == Mode.ORBIT_1F && movedBeyondTap && recentMove) velY else 0f
+                reset()
+                if (wasTap) {
+                    val isDouble = lastTapUpNs != 0L &&
+                        (nowNs - lastTapUpNs) < 320_000_000L &&
+                        hypot(downX - lastTapX, downY - lastTapY) < doubleTapSlopPx
+                    if (isDouble) {
+                        lastTapUpNs = 0L
+                        return Output(doubleTap = true)
+                    } else {
+                        lastTapUpNs = nowNs; lastTapX = downX; lastTapY = downY
+                        return Output(singleTap = downX to downY)
+                    }
+                }
+                return Output(startInertiaX = outVx, startInertiaY = outVy)
+            }
+            Action.CANCEL -> {
+                reset()
+                return Output(cancelInertiaAndAnim = true)
+            }
+        }
     }
 }
 
@@ -372,6 +834,8 @@ class PlotRenderer : GLSurfaceView.Renderer {
     private fun dimmed(layer: Int) = layer in 0..31 && (dim shr layer) and 1 == 1
     @Volatile var three = false
     @Volatile var orbit = Orbit()
+    @Volatile var shadingMode = ShadingMode.SHADED
+    @Volatile var hiddenBodies: Set<Int> = emptySet()
     @Volatile var thermal = floatArrayOf(0f, 25f, 0f)
     @Volatile var exposure = 0f
     @Volatile var thick = 1600f
@@ -383,8 +847,9 @@ class PlotRenderer : GLSurfaceView.Renderer {
     private lateinit var copy: Program
     private lateinit var meshP: Program
     private lateinit var gradP: Program
-    // capsules, fill vertices, the model, the slab, the highlight's capsules and fills
-    private val bufs = IntArray(6)
+    private lateinit var edgeP: Program
+    // capsules, fill vertices, the model, the slab, the highlight's capsules and fills, feature edges
+    private val bufs = IntArray(7)
     private val vao = IntArray(1)
     // the scene, coverage, the 3D multisampled target, and the 2D coverage multisampled target
     private val fbo = IntArray(4)
@@ -401,6 +866,8 @@ class PlotRenderer : GLSurfaceView.Renderer {
     private var h = 0
     private var layers: List<Layer> = emptyList()
     private var meshCount = 0
+    private var edgeCount = 0
+    private var meshBodies: List<MeshBody> = emptyList()
     private var slabCount = 0
     private var hiCaps = 0
     private var hiTris = 0
@@ -413,7 +880,8 @@ class PlotRenderer : GLSurfaceView.Renderer {
         copy = Program(QUAD_V, COPY_F)
         meshP = Program(MESH_V, MESH_F)
         gradP = Program(QUAD_V, GRAD_F)
-        glGenBuffers(6, bufs, 0)
+        edgeP = Program(EDGE_V, EDGE_F)
+        glGenBuffers(7, bufs, 0)
         glGenVertexArrays(1, vao, 0)
         glGenFramebuffers(4, fbo, 0)
         glGenTextures(2, tex, 0)
@@ -516,9 +984,22 @@ class PlotRenderer : GLSurfaceView.Renderer {
 
     // the 3D model (GL thread)
     fun mesh(m: PlotMesh?) {
-        if (m == null || m.colors.isEmpty()) { meshCount = 0; return }
-        put(bufs[2], packSolid(m.verts, m.colors))
+        if (m == null || m.colors.isEmpty()) {
+            meshCount = 0
+            edgeCount = 0
+            meshBodies = emptyList()
+            return
+        }
+        val data = if (m.packed.isNotEmpty()) m.packed else packSolid(m.verts, m.colors)
+        put(bufs[2], data)
         meshCount = m.colors.size
+        meshBodies = m.bodies
+        if (m.edges.isNotEmpty()) {
+            put(bufs[6], m.edges)
+            edgeCount = m.edges.size / 3
+        } else {
+            edgeCount = 0
+        }
     }
 
     // The parts that came after the board: one buffer a part frame, appended on
@@ -597,7 +1078,8 @@ class PlotRenderer : GLSurfaceView.Renderer {
         glUniform1i(p.at("three"), if (three) 1 else 0)
         glUniformMatrix4fv(p.at("mvp"), 1, false, mvp, 0)
         glUniform1f(p.at("z"), z)
-        glUniform1f(p.at("focal"), 1f / tan(orbit.fov * Math.PI.toFloat() / 360f) * h / 2f)
+        val focal = if (cam.orthographic) 1f / max(cam.unit(h), 1e-6f) else 1f / tan(cam.fov * Math.PI.toFloat() / 360f) * h / 2f
+        glUniform1f(p.at("focal"), focal)
     }
 
     // one layer's coverage (fills by stencil, then capsules), laid over the scene
@@ -696,21 +1178,65 @@ class PlotRenderer : GLSurfaceView.Renderer {
         layer(if (light) floatArrayOf(0.114f, 0.435f, 0.839f, 1f) else floatArrayOf(1f, 1f, 1f, 0.8f), bufs[4], listOf(0 until hiCaps to 1f), bufs[5], listOf(0 until hiTris to 1f))
     }
 
-    private fun model(buf: Int, count: Int, alpha: Float = 1f) {
+    private fun model(buf: Int, count: Int, alpha: Float = 1f, xray: Boolean = false, bodies: List<MeshBody> = emptyList(), hidden: Set<Int> = emptySet()) {
         glUseProgram(meshP.id)
         glUniformMatrix4fv(meshP.at("mvp"), 1, false, mvp, 0)
         for ((name, v) in listOf("eye" to cam.eye(), "right" to cam.r, "up" to cam.u, "forward" to cam.f, "thermal" to thermal))
             glUniform3f(meshP.at(name), v[0], v[1], v[2])
         glUniform1f(meshP.at("exposure"), exposure)
-        glUniform1f(meshP.at("orthographic"), 0f)
+        glUniform1f(meshP.at("orthographic"), if (cam.orthographic) 1f else 0f)
         glUniform1f(meshP.at("alpha"), alpha)
+        glUniform1f(meshP.at("xray"), if (xray) 1f else 0f)
         glBindBuffer(GL_ARRAY_BUFFER, buf)
         for (k in 0..2) { glEnableVertexAttribArray(k); glVertexAttribDivisor(k, 0) }
         glVertexAttribPointer(0, 3, GL_FLOAT, false, 36, 0)
         glVertexAttribPointer(1, 3, GL_FLOAT, false, 36, 12)
         glVertexAttribPointer(2, 3, GL_FLOAT, false, 36, 24)
-        glDrawArrays(GL_TRIANGLES, 0, count)
+        if (bodies.isEmpty() || hidden.isEmpty()) {
+            glDrawArrays(GL_TRIANGLES, 0, count)
+        } else {
+            for (b in bodies) {
+                if (b.id !in hidden && b.vertCount > 0) glDrawArrays(GL_TRIANGLES, b.vertStart, b.vertCount)
+            }
+        }
         for (k in 0..2) glDisableVertexAttribArray(k)
+    }
+
+    private fun drawEdges(alpha: Float, hidden: Set<Int>) {
+        if (edgeCount < 2) return
+        val g = grad
+        val lum = if (g != null) 0.299f * ((g[0] + g[3]) * 0.5f) + 0.587f * ((g[1] + g[4]) * 0.5f) + 0.114f * ((g[2] + g[5]) * 0.5f)
+        else 0.299f * bg[0] + 0.587f * bg[1] + 0.114f * bg[2]
+        val lightBg = lum > 0.5f
+        glUseProgram(edgeP.id)
+        glUniformMatrix4fv(edgeP.at("mvp"), 1, false, mvp, 0)
+        glUniform2f(edgeP.at("size"), w.toFloat(), h.toFloat())
+        glUniform1f(edgeP.at("halfWidth"), 1.0f)
+        if (lightBg) glUniform4f(edgeP.at("color"), 0.08f, 0.10f, 0.14f, alpha)
+        else glUniform4f(edgeP.at("color"), 0.88f, 0.92f, 0.98f, alpha)
+        glBindBuffer(GL_ARRAY_BUFFER, bufs[6])
+        glEnableVertexAttribArray(0)
+        glEnableVertexAttribArray(1)
+        glVertexAttribDivisor(0, 1)
+        glVertexAttribDivisor(1, 1)
+        if (meshBodies.isEmpty() || hidden.isEmpty()) {
+            glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, 0)
+            glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, 12)
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, edgeCount / 2)
+        } else {
+            for (b in meshBodies) {
+                if (b.id !in hidden && b.edgeCount >= 2) {
+                    val byteOff = b.edgeStart * 12
+                    glVertexAttribPointer(0, 3, GL_FLOAT, false, 24, byteOff)
+                    glVertexAttribPointer(1, 3, GL_FLOAT, false, 24, byteOff + 12)
+                    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, b.edgeCount / 2)
+                }
+            }
+        }
+        glVertexAttribDivisor(0, 0)
+        glVertexAttribDivisor(1, 0)
+        glDisableVertexAttribArray(0)
+        glDisableVertexAttribArray(1)
     }
 
     // debug builds: frame times while something moves, to logcat (tag bp3d): the gap between frames and the GPU's time for one (glFinish)
@@ -757,8 +1283,57 @@ class PlotRenderer : GLSurfaceView.Renderer {
             glDepthFunc(GL_LESS)
             glDisable(GL_BLEND)
             val now = android.os.SystemClock.uptimeMillis()
-            if (mc > 0) model(mb, mc)
-            for (g in groups) if (now - g.at >= PlotMesh.FADE_MS) model(g.buf, g.count)
+            val mode = shadingMode
+            val hidden = hiddenBodies
+            val useMeshBodies = if (meshCount > 0) meshBodies else emptyList()
+            when (mode) {
+                ShadingMode.SHADED -> {
+                    if (mc > 0) model(mb, mc, bodies = useMeshBodies, hidden = hidden)
+                    for (g in groups) if (now - g.at >= PlotMesh.FADE_MS) model(g.buf, g.count)
+                }
+                ShadingMode.EDGES -> {
+                    glEnable(GL_POLYGON_OFFSET_FILL)
+                    glPolygonOffset(1.2f, 1.2f)
+                    if (mc > 0) model(mb, mc, bodies = useMeshBodies, hidden = hidden)
+                    for (g in groups) if (now - g.at >= PlotMesh.FADE_MS) model(g.buf, g.count)
+                    glDisable(GL_POLYGON_OFFSET_FILL)
+                    if (meshCount > 0) {
+                        glEnable(GL_BLEND)
+                        glBlendEquation(GL_FUNC_ADD)
+                        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                        glDepthFunc(GL_LEQUAL)
+                        drawEdges(0.72f, hidden)
+                        glDepthFunc(GL_LESS)
+                        glDisable(GL_BLEND)
+                    }
+                }
+                ShadingMode.XRAY -> {
+                    glEnable(GL_BLEND)
+                    glBlendEquation(GL_FUNC_ADD)
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                    glDepthMask(false)
+                    if (mc > 0) model(mb, mc, alpha = 1f, xray = true, bodies = useMeshBodies, hidden = hidden)
+                    for (g in groups) if (now - g.at >= PlotMesh.FADE_MS) model(g.buf, g.count, alpha = 1f, xray = true)
+                    if (meshCount > 0) drawEdges(0.45f, hidden)
+                    glDepthMask(true)
+                    glDisable(GL_BLEND)
+                }
+                ShadingMode.WIRE -> {
+                    glEnable(GL_BLEND)
+                    glBlendEquation(GL_FUNC_ADD)
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+                    if (meshCount > 0 && edgeCount > 0) {
+                        glDepthMask(false)
+                        drawEdges(0.92f, hidden)
+                        glDepthMask(true)
+                    } else if (mc > 0) {
+                        glDepthMask(false)
+                        model(mb, mc, alpha = 0.28f, xray = true, bodies = useMeshBodies, hidden = hidden)
+                        glDepthMask(true)
+                    }
+                    glDisable(GL_BLEND)
+                }
+            }
             if (ms > 0) {
                 // resolve the colour; the layers test against depth drawn again
                 // single-sampled (cheaper on tilers than storing and resolving
@@ -769,8 +1344,8 @@ class PlotRenderer : GLSurfaceView.Renderer {
                 glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 2, intArrayOf(GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT), 0)
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo[0])
                 glColorMask(false, false, false, false)
-                if (mc > 0) model(mb, mc)
-                for (g in groups) if (now - g.at >= PlotMesh.FADE_MS) model(g.buf, g.count)
+                if (mc > 0 && mode != ShadingMode.WIRE) model(mb, mc, bodies = useMeshBodies, hidden = hidden)
+                for (g in groups) if (now - g.at >= PlotMesh.FADE_MS && mode != ShadingMode.WIRE) model(g.buf, g.count)
                 glColorMask(true, true, true, true)
             }
             glDisable(GL_DEPTH_TEST)
@@ -834,6 +1409,14 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     // note; the pins follow the camera (offX, offY, scale) via onCamera
     var onNote: (Float, Float) -> Unit = { _, _ -> }
     var onCamera: (Float, Float, Float) -> Unit = { _, _, _ -> }
+    /** Notified whenever 3D orbit basis or active preset changes (for live XYZ triad & preset HUD). */
+    var onOrbitChanged: (Orbit, ViewPreset?) -> Unit = { _, _ -> }
+    private var activePreset: ViewPreset? = ViewPreset.ISO
+    private var orbitAnim: OrbitAnim? = null
+    private var orbitVelX = 0f
+    private var orbitVelY = 0f
+    private val density = context.resources.displayMetrics.density
+    private val touch3d = TouchCameraController(density)
     private var fitted = false
     private var shownFam = ""
     private var fadeFrom = 0L
@@ -844,7 +1427,6 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     private var shown: PlotFrame? = null
     private var shownMesh: MeshFrame? = null
     private var picked = ""
-    private val density = context.resources.displayMetrics.density
 
     private data class Pose(val scale: Float, val x: Float, val y: Float, val orbit: Orbit, val width: Int, val height: Int)
     private companion object { val poses = LinkedHashMap<String, Pose>() }
@@ -859,7 +1441,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         if (key == stateKey) return
         savePose(); stateKey = key; pendingPose = poses[key]
         fitted = false; box = FloatArray(0); edge = FloatArray(0); chunks = emptyList(); shown = null; shownMesh = null; picked = ""; lit = emptyList(); shownGen = -1; shownParts = 0; focusBox = null
-        flingX = 0f; flingY = 0f
+        flingX = 0f; flingY = 0f; orbitVelX = 0f; orbitVelY = 0f; orbitAnim = null; activePreset = ViewPreset.ISO; touch3d.reset()
         queueEvent { renderer.load(emptyList(), emptySet()); renderer.mesh(null); renderer.partsReset(); renderer.highlight(null, null); renderer.slab(FloatArray(0), 0) }
     }
     private fun restorePose() {
@@ -900,6 +1482,79 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     override fun requestRender() {
         super.requestRender()
         onCamera(renderer.offX, renderer.offY, if (three) 0f else renderer.scale)
+        if (three) onOrbitChanged(renderer.orbit, activePreset)
+    }
+
+    /** Compute the fitted home ISO Orbit for either a PCB 3D board or a standalone SolidCraft/Mech mesh. */
+    private fun computeHomeOrbit(): Orbit? {
+        if (width <= 0 || height <= 0) return null
+        val o = renderer.orbit
+        val half = tan(o.fov * Math.PI.toFloat() / 360f)
+        val aspectMin = min(width.toFloat() / max(height, 1), 1f)
+        if (box.size >= 4) {
+            val e = if (edge.size == 4) edge else box
+            val cx = (e[0] + e[2]) / 2f
+            val cy = (e[1] + e[3]) / 2f
+            val reach = hypot(max(abs(box[0] - cx), abs(box[2] - cx)), max(abs(box[1] - cy), abs(box[3] - cy)))
+            val d = max(reach / (half * aspectMin) * 1.1f, 2_000f)
+            return Orbit(floatArrayOf(cx, -cy, renderer.thick / 2f), dist = d, fov = o.fov, home = d, orthographic = o.orthographic).preset(ViewPreset.ISO)
+        }
+        val b = shownMesh?.mesh?.box
+        if (b != null && b.size == 6) {
+            val diag = sqrt((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2]))
+            val d = max(diag / 2f / (half * aspectMin) * 1.1f, 2_000f)
+            return Orbit(floatArrayOf((b[0] + b[3]) / 2f, -(b[1] + b[4]) / 2f, (b[2] + b[5]) / 2f),
+                dist = d, fov = o.fov, home = d, orthographic = o.orthographic).preset(ViewPreset.ISO)
+        }
+        return null
+    }
+
+    private fun startOrbitAnim(target: Orbit, preset: ViewPreset?, animated: Boolean) {
+        orbitVelX = 0f; orbitVelY = 0f
+        activePreset = preset
+        if (!animated || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            orbitAnim = null
+            renderer.orbit = target
+            requestRender()
+            return
+        }
+        orbitAnim = OrbitAnim(renderer.orbit.copy(), target, System.nanoTime())
+        run()
+        requestRender()
+    }
+
+    fun applyPreset(preset: ViewPreset, animated: Boolean = true) {
+        if (!three) return
+        val base = if (fitted) renderer.orbit.copy() else (computeHomeOrbit() ?: renderer.orbit.copy())
+        val target = base.copy().preset(preset, resetDist = preset == ViewPreset.ISO)
+        fitted = true
+        startOrbitAnim(target, preset, animated)
+    }
+
+    fun fitAnimated(animated: Boolean = true) {
+        if (!three) { refit(); return }
+        val target = computeHomeOrbit() ?: return
+        fitted = true
+        startOrbitAnim(target, ViewPreset.ISO, animated)
+    }
+
+    fun setOrthographic(ortho: Boolean) {
+        if (renderer.orbit.orthographic == ortho) return
+        renderer.orbit = renderer.orbit.copy().also { it.orthographic = ortho }
+        orbitAnim = orbitAnim?.let { OrbitAnim(it.from.copy().also { o -> o.orthographic = ortho }, it.to.copy().also { o -> o.orthographic = ortho }, it.startNs, it.durationNs) }
+        requestRender()
+    }
+
+    fun setShadingMode(mode: ShadingMode) {
+        if (renderer.shadingMode == mode) return
+        renderer.shadingMode = mode
+        requestRender()
+    }
+
+    fun setHiddenBodies(hidden: Set<Int>) {
+        if (renderer.hiddenBodies == hidden) return
+        renderer.hiddenBodies = hidden
+        requestRender()
     }
 
     // the zoom that shows the whole box, and the range around it (pixels)
@@ -933,6 +1588,17 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         if (!fitted) { if (box.size < 4 && b != null && b.size == 6) fitSolid(b) else refit() }
         // a board still as it was fitted stays fitted in the new room (a panel opening under it, the keyboard): what a row lights is then on show, not under the panel
         else if (atFit(ow, oh)) refit()
+        else if (three && ow > 0 && oh > 0 && w > 0 && h > 0 && (w > h) != (ow > oh)) {
+            // Preserve hero framing when rotating between Portrait and Landscape
+            val oldMin = min(ow.toFloat() / max(oh, 1), 1f)
+            val newMin = min(w.toFloat() / max(h, 1), 1f)
+            val ratio = oldMin / max(newMin, 1e-3f)
+            renderer.orbit = renderer.orbit.copy().also {
+                it.dist *= ratio
+                if (it.home > 0f) it.home *= ratio
+            }
+            requestRender()
+        }
         restorePose()
         centreFocus()
     }
@@ -1018,8 +1684,10 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         val o = renderer.orbit
         val diag = sqrt((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2]))
         val half = tan(o.fov * Math.PI.toFloat() / 360f)
-        renderer.orbit = Orbit(floatArrayOf((b[0] + b[3]) / 2, -(b[1] + b[4]) / 2, (b[2] + b[5]) / 2),
-            dist = diag / 2 / (half * min(width.toFloat() / max(height, 1), 1f)) * 1.1f, fov = o.fov).aim(0.5f, 0.75f).also { it.home = it.dist }
+        val d = max(diag / 2f / (half * min(width.toFloat() / max(height, 1), 1f)) * 1.1f, 2_000f)
+        renderer.orbit = Orbit(floatArrayOf((b[0] + b[3]) / 2f, -(b[1] + b[4]) / 2f, (b[2] + b[5]) / 2f),
+            dist = d, fov = o.fov, home = d, orthographic = o.orthographic).preset(ViewPreset.ISO)
+        activePreset = ViewPreset.ISO
         fitted = true
     }
 
@@ -1195,21 +1863,6 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         }
     })
 
-    // two fingers twisting roll the model about the view axis
-    private var twist = Float.NaN
-
-    private fun twisted(e: MotionEvent) {
-        if (!three || e.pointerCount != 2 || e.actionMasked != MotionEvent.ACTION_MOVE) { twist = Float.NaN; return }
-        val a = atan2(e.getY(1) - e.getY(0), e.getX(1) - e.getX(0))
-        val t = twist
-        twist = a
-        if (t.isNaN()) return
-        var d = a - t
-        if (d > Math.PI) d -= 2 * Math.PI.toFloat() else if (d < -Math.PI) d += 2 * Math.PI.toFloat()
-        renderer.orbit = renderer.orbit.copy().roll(d)
-        requestRender()
-    }
-
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
         val delta = when (keyCode) {
             android.view.KeyEvent.KEYCODE_DPAD_LEFT -> -12f to 0f
@@ -1226,8 +1879,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
             android.view.KeyEvent.KEYCODE_PLUS, android.view.KeyEvent.KEYCODE_EQUALS -> zoom(1.15f, width / 2f, height / 2f)
             android.view.KeyEvent.KEYCODE_MINUS -> zoom(1 / 1.15f, width / 2f, height / 2f)
             android.view.KeyEvent.KEYCODE_F, android.view.KeyEvent.KEYCODE_MOVE_HOME -> {
-                val b = shownMesh?.mesh?.box
-                if (box.size < 4 && b != null && b.size == 6) fitSolid(b) else refit()
+                if (three) fitAnimated(animated = true) else refit()
             }
             else -> return super.onKeyDown(keyCode, event)
         }
@@ -1236,8 +1888,50 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) { requestFocus(); focusBox = null }
-        twisted(e)
+        val act = e.actionMasked
+        if (act == MotionEvent.ACTION_DOWN) {
+            requestFocus()
+            focusBox = null
+            if (three) parent?.requestDisallowInterceptTouchEvent(true)
+        } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+            if (three) parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        if (three) {
+            val mapped = when (act) {
+                MotionEvent.ACTION_DOWN -> TouchCameraController.Action.DOWN
+                MotionEvent.ACTION_POINTER_DOWN -> TouchCameraController.Action.POINTER_DOWN
+                MotionEvent.ACTION_MOVE -> TouchCameraController.Action.MOVE
+                MotionEvent.ACTION_POINTER_UP -> TouchCameraController.Action.POINTER_UP
+                MotionEvent.ACTION_UP -> TouchCameraController.Action.UP
+                MotionEvent.ACTION_CANCEL -> TouchCameraController.Action.CANCEL
+                else -> return true
+            }
+            val ptrs = ArrayList<TouchCameraController.Pointer>(e.pointerCount)
+            for (i in 0 until e.pointerCount) ptrs.add(TouchCameraController.Pointer(e.getPointerId(i), e.getX(i), e.getY(i)))
+            val actionPid = if (act == MotionEvent.ACTION_POINTER_UP || act == MotionEvent.ACTION_POINTER_DOWN) e.getPointerId(e.actionIndex) else -1
+            val nextOrbit = renderer.orbit.copy()
+            val out = touch3d.onEvent(mapped, ptrs, actionPid, System.nanoTime(), nextOrbit, width, height)
+            if (out.cancelInertiaAndAnim) {
+                orbitAnim = null
+                orbitVelX = 0f
+                orbitVelY = 0f
+            }
+            if (out.orbitChanged) {
+                renderer.orbit = nextOrbit
+                activePreset = null
+                requestRender()
+            }
+            if (out.doubleTap) {
+                fitAnimated(animated = true)
+            } else if (out.singleTap != null) {
+                pick(out.singleTap.first, out.singleTap.second)
+            } else if (hypot(out.startInertiaX, out.startInertiaY) > 40f && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                orbitVelX = out.startInertiaX.coerceIn(-4000f, 4000f)
+                orbitVelY = out.startInertiaY.coerceIn(-4000f, 4000f)
+                run()
+            }
+            return true
+        }
         scaler.onTouchEvent(e)
         gestures.onTouchEvent(e)
         return true
@@ -1245,13 +1939,30 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(now: Long) {
-            val dt = if (last == 0L) 0f else (now - last) / 1e9f
+            val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
             last = now
             var busy = false
             if (fadeFrom != 0L) {
                 val f = min(1f, (System.currentTimeMillis() - fadeFrom) / fadeMs)
                 renderer.fade = f
                 if (f >= 1f) fadeFrom = 0 else busy = true
+            }
+            val anim = orbitAnim
+            if (anim != null) {
+                val (o, done) = anim.sample(now)
+                renderer.orbit = o
+                if (done) orbitAnim = null else busy = true
+            } else if (three && android.animation.ValueAnimator.areAnimatorsEnabled() && hypot(orbitVelX, orbitVelY) > 6f) {
+                if (dt > 0f) {
+                    renderer.orbit = renderer.orbit.copy().spin(orbitVelX * dt / density, orbitVelY * dt / density, 0.008f)
+                    val k = exp(-6.5f * dt)
+                    orbitVelX *= k
+                    orbitVelY *= k
+                }
+                busy = true
+            } else {
+                orbitVelX = 0f
+                orbitVelY = 0f
             }
             if (android.animation.ValueAnimator.areAnimatorsEnabled() && hypot(flingX, flingY) > 8f) {
                 renderer.offX += flingX * dt
