@@ -1772,6 +1772,17 @@ pub fn theme_mode_for_live_switch(mode: &str, launched: &str, has_color_theme_fi
     theme_mode(mode)
 }
 
+/// Whether a live `editor.kicad.theme` switch should cleanly restart the embedded KiCad session
+/// to apply the exact named American Embedded JSON palette (`american-embedded-dark` `#1e1e1e` /
+/// `american-embedded-light` `#f5f5f5`).
+///
+/// Needed only on Backplane KiCad `bp.9..bp.13.5` where `SetTheme` lacks a `color_theme` field
+/// (`TM_LIGHT` would force KiCad's hardcoded `_builtin_default` navy PCB canvas, and `TM_DARK`
+/// would force built-in `backplane_dark`). Never restarts if there are unsaved edits.
+pub fn should_restart_for_exact_ae_theme(mode: &str, launched: &str, has_color_theme_field: bool, has_unsaved: bool) -> bool {
+    !has_color_theme_field && !has_unsaved && !launched.is_empty() && !theme_mode(mode).is_empty() && mode != launched
+}
+
 /// The fork's ThemeMode for Backplane's theme ("" for none).
 pub fn theme_mode(theme: &str) -> &'static str { match theme { "light" => "TM_LIGHT", "dark" => "TM_DARK", _ => "" } }
 
@@ -5070,6 +5081,23 @@ impl RpcHandler for EmbedRpc {
                 }
                 let has_color_theme = proto::load(&gui.desc).has_field("kiapi.backplane.embed.SetTheme", "color_theme");
                 let launched = launched_theme_of(&resolved.pro);
+                let has_unsaved = !unsaved_docs_for(&resolved.pro).is_empty()
+                    || unsaved().lock().unwrap().get(&norm_pro_key(&resolved.pro)).is_some_and(|u| u.modified);
+                if should_restart_for_exact_ae_theme(mode, &launched, has_color_theme, has_unsaved) {
+                    let (tx, rx) = oneshot::channel();
+                    let env = ipc::runtime(hub).await;
+                    if actor_tx.send(Msg::Restart { client, pro: resolved.pro.clone(), env, reply: tx }).is_ok() {
+                        if let Ok(Ok(res)) = rx.await {
+                            return ok_reply(id, json!({
+                                "applied": true,
+                                "restarted": true,
+                                "color_theme": color_theme,
+                                "launched_theme": mode,
+                                "session": res,
+                            }));
+                        }
+                    }
+                }
                 let rpc_mode = theme_mode_for_live_switch(mode, &launched, has_color_theme);
                 let mut payload = json!({"mode": rpc_mode});
                 if has_color_theme {
@@ -7615,6 +7643,13 @@ mod theme_tests {
         assert_eq!(super::theme_mode_for_live_switch("light", "dark", true), "TM_LIGHT");
         assert_eq!(super::theme_mode_for_live_switch("light", "light", true), "TM_LIGHT");
         assert_eq!(super::theme_mode_for_live_switch("dark", "light", true), "TM_DARK");
+        // Clean session on bp.9..bp.13.5 switching to opposite polarity restarts to load exact AE JSON;
+        // modified session or bp.14+ never restarts.
+        assert!(super::should_restart_for_exact_ae_theme("light", "dark", false, false));
+        assert!(super::should_restart_for_exact_ae_theme("dark", "light", false, false));
+        assert!(!super::should_restart_for_exact_ae_theme("dark", "dark", false, false));
+        assert!(!super::should_restart_for_exact_ae_theme("light", "dark", false, true));
+        assert!(!super::should_restart_for_exact_ae_theme("light", "dark", true, false));
     }
     #[test] fn windows_pro_key_normalizes_separators_and_drive_case() {
         assert_eq!(super::norm_pro_key(r"C:\bp\proj\a.kicad_pro"), super::norm_pro_key("c:/bp/proj/a.kicad_pro"));
