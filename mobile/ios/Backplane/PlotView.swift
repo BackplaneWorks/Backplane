@@ -807,13 +807,7 @@ final class PlotCanvas: MTKView {
 
     func show(_ f: PlotFrame, bg: UInt32, slab: UInt32, look: [UInt32]) {
         let br = Float((bg >> 16) & 255) / 255, bgc = Float((bg >> 8) & 255) / 255, bb = Float(bg & 255) / 255
-        let lum = 0.299 * br + 0.587 * bgc + 0.114 * bb
-        // Normalize dark viewer canvas to BackplaneDesign.view (#08090b) so board/schematic never show purple-black.
-        if lum < 0.2 {
-            renderer.bg = SIMD4(Float(0x08) / 255, Float(0x09) / 255, Float(0x0b) / 255, 1)
-        } else {
-            renderer.bg = SIMD4(br, bgc, bb, 1)
-        }
+        renderer.bg = SIMD4(br, bgc, bb, 1)
         renderer.look = look
         renderer.thick = f.thick > 0 ? f.thick : 1600
         renderer.load(f.chunks, fresh: f.fresh)
