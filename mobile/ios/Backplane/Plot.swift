@@ -216,12 +216,30 @@ final class PlotChunk: @unchecked Sendable {
     }
 }
 
+// A connected solid body inside a 3D mesh (same-color spatially disconnected bodies split cleanly).
+struct MeshBody: Equatable, Identifiable, Sendable {
+    let id: Int
+    let name: String
+    let color: UInt32
+    let vertexStart: Int
+    let vertexCount: Int
+    var triangleCount: Int { vertexCount / 3 }
+}
+
 // A 3D model (Solid): triangles in board axes, micrometres, with a colour
 // each; normals are the triangles' own.
 struct PlotMesh: @unchecked Sendable {
     let verts: [Float]      // x y z nx ny nz, per vertex
     let colors: [UInt32]    // per vertex, 0xRRGGBB
     let box: [Float]        // x0 y0 z0 x1 y1 z1
+    let bodies: [MeshBody]
+
+    init(verts: [Float], colors: [UInt32], box: [Float], bodies: [MeshBody] = []) {
+        self.verts = verts
+        self.colors = colors
+        self.box = box
+        self.bodies = bodies
+    }
 
     static func decode(_ o: [String: Any], cancelled: () -> Bool = { false }) throws -> PlotMesh {
         let n = o["n"] as? Int ?? 0
@@ -246,7 +264,124 @@ struct PlotMesh: @unchecked Sendable {
             colors[triangle * 3] = color; colors[triangle * 3 + 1] = color; colors[triangle * 3 + 2] = color
         }
         guard !v.more, v.valid else { throw NSError(domain: "PlotMesh", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unexpected model bytes"]) }
-        return PlotMesh(verts: verts, colors: colors, box: b.count == 6 ? b : [])
+        let (packedVerts, packedColors, bodies) = Self.extractBodies(verts: verts, colors: colors, cancelled: cancelled)
+        return PlotMesh(verts: packedVerts, colors: packedColors, box: b.count == 6 ? b : [], bodies: bodies)
+    }
+
+    /// Splits a mesh into connected solid bodies by quantized vertex positions + RGB color so even
+    /// spatially disconnected bodies with the same color can be toggled independently. Reorders
+    /// vertices/colors so each body is a single contiguous range for zero-overhead GPU draws.
+    static func extractBodies(verts: [Float], colors: [UInt32], cancelled: () -> Bool = { false }) -> ([Float], [UInt32], [MeshBody]) {
+        let triCount = colors.count / 3
+        guard triCount > 0, triCount <= 200_000, verts.count == triCount * 18 else {
+            return (verts, colors, [])
+        }
+        struct VertKey: Hashable {
+            let x: Int32
+            let y: Int32
+            let z: Int32
+            let rgb: UInt32
+        }
+        var parent = Array(0..<triCount)
+        var rank = [UInt8](repeating: 0, count: triCount)
+        func find(_ x: Int) -> Int {
+            var r = x
+            while parent[r] != r { r = parent[r] }
+            var c = x
+            while parent[c] != r { let n = parent[c]; parent[c] = r; c = n }
+            return r
+        }
+        func unite(_ a: Int, _ b: Int) {
+            let ra = find(a), rb = find(b)
+            guard ra != rb else { return }
+            if rank[ra] < rank[rb] { parent[ra] = rb }
+            else if rank[ra] > rank[rb] { parent[rb] = ra }
+            else { parent[rb] = ra; rank[ra] &+= 1 }
+        }
+        var owner: [VertKey: Int] = [:]
+        owner.reserveCapacity(min(triCount * 2, 131_072))
+        for t in 0..<triCount {
+            if t & 1023 == 0 && cancelled() { return (verts, colors, []) }
+            let rgb = colors[t * 3] & 0x00FF_FFFF
+            let base = t * 18
+            for k in 0..<3 {
+                let o = base + k * 6
+                let key = VertKey(
+                    x: Int32(clamping: Int64(verts[o].rounded())),
+                    y: Int32(clamping: Int64(verts[o + 1].rounded())),
+                    z: Int32(clamping: Int64(verts[o + 2].rounded())),
+                    rgb: rgb
+                )
+                if let prev = owner[key] { unite(prev, t) } else { owner[key] = t }
+            }
+        }
+        var compTris: [Int: [Int]] = [:]
+        var compSum: [Int: SIMD3<Double>] = [:]
+        for t in 0..<triCount {
+            let r = find(t)
+            compTris[r, default: []].append(t)
+            let base = t * 18
+            let cx = Double(verts[base] + verts[base + 6] + verts[base + 12]) / 3.0
+            let cy = Double(verts[base + 1] + verts[base + 7] + verts[base + 13]) / 3.0
+            let cz = Double(verts[base + 2] + verts[base + 8] + verts[base + 14]) / 3.0
+            compSum[r, default: .zero] += SIMD3(cx, cy, cz)
+        }
+        guard compTris.count > 1 else {
+            let c0 = colors[0] & 0x00FF_FFFF
+            return (verts, colors, [MeshBody(id: 0, name: "Body 1", color: c0, vertexStart: 0, vertexCount: triCount * 3)])
+        }
+        struct RawComp {
+            let root: Int
+            let tris: [Int]
+            let color: UInt32
+            let centroid: SIMD3<Double>
+        }
+        var comps = compTris.map { root, tris -> RawComp in
+            let sum = compSum[root] ?? .zero
+            let inv = 1.0 / Double(max(tris.count, 1))
+            return RawComp(root: root, tris: tris, color: colors[tris[0] * 3] & 0x00FF_FFFF, centroid: sum * inv)
+        }
+        // Deterministic order: largest body first, then spatial centroid (X, Y, Z), then color.
+        comps.sort { a, b in
+            if a.tris.count != b.tris.count { return a.tris.count > b.tris.count }
+            if abs(a.centroid.x - b.centroid.x) > 1.0 { return a.centroid.x < b.centroid.x }
+            if abs(a.centroid.y - b.centroid.y) > 1.0 { return a.centroid.y < b.centroid.y }
+            if abs(a.centroid.z - b.centroid.z) > 1.0 { return a.centroid.z < b.centroid.z }
+            return a.color < b.color
+        }
+        let maxBodies = 24
+        var groups: [(name: String, color: UInt32, tris: [Int])] = []
+        if comps.count <= maxBodies {
+            for (idx, c) in comps.enumerated() {
+                groups.append(("Body \(idx + 1)", c.color, c.tris))
+            }
+        } else {
+            for idx in 0..<(maxBodies - 1) {
+                let c = comps[idx]
+                groups.append(("Body \(idx + 1)", c.color, c.tris))
+            }
+            let rest = comps[(maxBodies - 1)...].flatMap { $0.tris }
+            groups.append(("Other", comps[maxBodies - 1].color, rest))
+        }
+        var outVerts = [Float](repeating: 0, count: verts.count)
+        var outColors = [UInt32](repeating: 0, count: colors.count)
+        var bodies: [MeshBody] = []
+        bodies.reserveCapacity(groups.count)
+        var dstTri = 0
+        for (idx, g) in groups.enumerated() {
+            let vStart = dstTri * 3
+            for srcTri in g.tris {
+                let sV = srcTri * 18, dV = dstTri * 18
+                for k in 0..<18 { outVerts[dV + k] = verts[sV + k] }
+                let sC = srcTri * 3, dC = dstTri * 3
+                outColors[dC] = colors[sC]
+                outColors[dC + 1] = colors[sC + 1]
+                outColors[dC + 2] = colors[sC + 2]
+                dstTri += 1
+            }
+            bodies.append(MeshBody(id: idx, name: g.name, color: g.color, vertexStart: vStart, vertexCount: g.tris.count * 3))
+        }
+        return (outVerts, outColors, bodies)
     }
     /// A model's id: FNV-1a, 64 bits, of its wire bytes, as 16 hex digits (the hub's plot::mesh_id). `viewer.watch {kept}` names the
     /// cached model with it, and the hub sends the model only if it is another.
@@ -617,6 +752,375 @@ final class PlotStore {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Standard CAD camera presets with explicit pole-safe orthonormal bases.
+enum CameraPreset: String, CaseIterable, Equatable, Sendable {
+    case iso, top, bottom, front, back, right, left
+
+    var shortLabel: String {
+        switch self {
+        case .iso: return "Iso"
+        case .top: return "Top"
+        case .bottom: return "Btm"
+        case .front: return "Front"
+        case .back: return "Back"
+        case .right: return "Right"
+        case .left: return "Left"
+        }
+    }
+
+    var fullName: String {
+        switch self {
+        case .iso: return "Isometric"
+        case .top: return "Top"
+        case .bottom: return "Bottom"
+        case .front: return "Front"
+        case .back: return "Back"
+        case .right: return "Right"
+        case .left: return "Left"
+        }
+    }
+
+    var opposite: CameraPreset? {
+        switch self {
+        case .top: return .bottom
+        case .bottom: return .top
+        case .front: return .back
+        case .back: return .front
+        case .right: return .left
+        case .left: return .right
+        case .iso: return nil
+        }
+    }
+
+    /// Explicit pole-safe (forward, up) vectors in the world right-handed Z-up frame.
+    var basis: (f: SIMD3<Float>, u: SIMD3<Float>) {
+        switch self {
+        case .iso:
+            let yaw: Float = 0.5, pitch: Float = 0.6154797 // atan(1/sqrt(2)) true isometric elevation
+            return (SIMD3(-sin(yaw) * cos(pitch), cos(yaw) * cos(pitch), -sin(pitch)), SIMD3(0, 0, 1))
+        case .top:    return (SIMD3(0, 0, -1), SIMD3(0, 1, 0))
+        case .bottom: return (SIMD3(0, 0, 1), SIMD3(0, -1, 0))
+        case .front:  return (SIMD3(0, 1, 0), SIMD3(0, 0, 1))
+        case .back:   return (SIMD3(0, -1, 0), SIMD3(0, 0, 1))
+        case .right:  return (SIMD3(-1, 0, 0), SIMD3(0, 0, 1))
+        case .left:   return (SIMD3(1, 0, 0), SIMD3(0, 0, 1))
+        }
+    }
+}
+
+/// CAD 3D display modes (matched 1:1 with Android GLES 3.0).
+enum CADShadingMode: Int, CaseIterable, Equatable, Sendable {
+    case shaded = 0
+    case edges = 1
+    case xray = 2
+    case wire = 3
+
+    var label: String {
+        switch self {
+        case .shaded: return "Shaded"
+        case .edges: return "Edges"
+        case .xray: return "X-Ray"
+        case .wire: return "Wire"
+        }
+    }
+
+    var next: CADShadingMode {
+        CADShadingMode(rawValue: (rawValue + 1) % CADShadingMode.allCases.count) ?? .shaded
+    }
+}
+
+/// Live camera basis snapshot for the HUD's mini XYZ orientation triad.
+struct OrbitTriad: Equatable, Sendable {
+    var r: SIMD3<Float> = SIMD3(1, 0, 0)
+    var u: SIMD3<Float> = SIMD3(0, 0, 1)
+    var f: SIMD3<Float> = SIMD3(0, 1, 0)
+
+    init(r: SIMD3<Float> = SIMD3(1, 0, 0), u: SIMD3<Float> = SIMD3(0, 0, 1), f: SIMD3<Float> = SIMD3(0, 1, 0)) {
+        self.r = r; self.u = u; self.f = f
+    }
+    init(_ o: Orbit) { self.r = o.r; self.u = o.u; self.f = o.f }
+
+    /// Projects a world unit axis into 2D screen space (+x right, +y down) plus depth (+z toward viewer).
+    func project(_ axis: SIMD3<Float>) -> (x: Float, y: Float, depth: Float) {
+        (simd_dot(axis, r), -simd_dot(axis, u), -simd_dot(axis, f))
+    }
+}
+
+// a 3D camera turning freely about a pivot (a board's rectangle's centre), like
+// SolidWorks, in a right-handed world where the board's y is flipped
+// (KiCad's y points down the screen), micrometres. r, u, f: the view's
+// right, up and forward; pan: in the view plane; dist: from the eye to the
+// pivot's depth
+struct Orbit {
+    var pivot = SIMD3<Float>(0, 0, 0)
+    var r = SIMD3<Float>(1, 0, 0)
+    var u = SIMD3<Float>(0, 0, 1)
+    var f = SIMD3<Float>(0, 1, 0)
+    var pan = SIMD2<Float>(0, 0)
+    var dist: Float = 100_000
+    var fov: Float = 35
+    var ortho: Bool = false
+
+    var target: SIMD3<Float> { pivot + r * pan.x + u * pan.y }
+    var eye: SIMD3<Float> { target - f * dist }
+
+    // world units per point (or pixel) at the pivot's depth, in a view h tall
+    // Identical in Perspective and Orthographic so switching preserves screen scale.
+    func unit(_ h: Float) -> Float { dist * 2 * tan(fov * .pi / 360) / max(h, 1) }
+
+    // looking at the pivot from yaw and pitch (radians), world z up (pole-safe at ±pi/2)
+    mutating func aim(yaw: Float, pitch: Float) {
+        let cp = cos(pitch)
+        f = SIMD3(-sin(yaw) * cp, cos(yaw) * cp, -sin(pitch))
+        if abs(cp) < 1e-4 {
+            // At the poles, choose a continuous reference up aligned with yaw so cross(f, u) never degenerates.
+            let sign: Float = pitch >= 0 ? 1 : -1
+            u = SIMD3(-sin(yaw) * sign, cos(yaw) * sign, 0)
+        } else {
+            u = SIMD3(0, 0, 1)
+        }
+        square()
+    }
+
+    mutating func applyPreset(_ preset: CameraPreset) {
+        let b = preset.basis
+        f = b.f
+        u = b.u
+        pan = .zero
+        square()
+    }
+
+    /// Proper right-handed orientation quaternion for (r, u, -f) basis (det == +1).
+    var orientation: simd_quatf {
+        simd_quatf(float3x3(columns: (r, u, -f)))
+    }
+
+    mutating func setOrientation(_ q: simd_quatf) {
+        let m = float3x3(simd_normalize(q))
+        r = m.columns.0
+        u = m.columns.1
+        f = -m.columns.2
+        square()
+    }
+
+    // orthonormal again (no drift, pole-safe): f, then r = f x u, u = r x f
+    private mutating func square() {
+        let fl = simd_length(f)
+        f = fl > 1e-6 ? f / fl : SIMD3(0, 1, 0)
+        var cr = simd_cross(f, u)
+        if simd_length_squared(cr) < 1e-8 {
+            let fallback = abs(f.y) < 0.9 ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(1, 0, 0)
+            cr = simd_cross(f, fallback)
+        }
+        r = simd_normalize(cr)
+        u = simd_normalize(simd_cross(r, f))
+    }
+
+    // the view turned by a about a unit axis (the model turns by -a)
+    private mutating func turn(_ k: SIMD3<Float>, _ a: Float) {
+        let q = simd_quatf(angle: a, axis: k)
+        r = q.act(r)
+        u = q.act(u)
+        f = q.act(f)
+        square()
+    }
+
+    // a finger moved m on screen, radians per unit: the model under it follows
+    mutating func spin(_ m: SIMD2<Float>, _ k: Float) {
+        let l = simd_length(m)
+        guard l > 1e-6 else { return }
+        turn((u * m.x + r * m.y) / l, -l * k)
+    }
+
+    // the model turned clockwise on screen by a
+    mutating func roll(_ a: Float) { turn(f, -a) }
+
+    // the point under the fingers at the pivot's depth moves with them (s: world per unit)
+    mutating func move(_ m: SIMD2<Float>, _ s: Float) { pan += SIMD2(-m.x, m.y) * s }
+
+    // dist over k, keeping the point at p (world units from the view's centre) where it is
+    // within 1/60 and 20 times the fitted distance (home), so any model's
+    // size zooms alike
+    var home: Float = 0
+
+    mutating func zoom(_ k: Float, _ p: SIMD2<Float>) {
+        guard k.isFinite, k > 0.01 else { return }
+        let d = min(max(dist / k, home > 0 ? home / 60 : 2_000), home > 0 ? home * 20 : 5_000_000)
+        pan += p * (1 - d / dist)
+        dist = d
+    }
+
+    func proj(_ aspect: Float) -> float4x4 {
+        let safeAspect = max(aspect, 0.01)
+        if ortho {
+            let hh = max(dist * tan(fov * .pi / 360), 1)
+            let hw = max(hh * safeAspect, 1)
+            let span = max(home > 0 ? home * 12 : dist * 12, dist * 10, 500_000)
+            let n = dist - span
+            let fa = dist + span
+            let invSpan = 1 / max(fa - n, 1)
+            return float4x4(columns: (
+                SIMD4(1 / hw, 0, 0, 0),
+                SIMD4(0, 1 / hh, 0, 0),
+                SIMD4(0, 0, -invSpan, 0),
+                SIMD4(0, 0, -n * invSpan, 1)
+            ))
+        }
+        let f = 1 / tan(fov * .pi / 360), n = max(dist * 0.01, 1), fa = dist * 20 + 1_000_000
+        return float4x4(columns: (SIMD4(f / safeAspect, 0, 0, 0), SIMD4(0, f, 0, 0), SIMD4(0, 0, fa / (n - fa), -1), SIMD4(0, 0, n * fa / (n - fa), 0)))
+    }
+
+    var view: float4x4 {
+        let e = eye
+        return float4x4(columns: (SIMD4(r.x, u.x, -f.x, 0), SIMD4(r.y, u.y, -f.y, 0), SIMD4(r.z, u.z, -f.z, 0),
+                                  SIMD4(-simd_dot(r, e), -simd_dot(u, e), simd_dot(f, e), 1)))
+    }
+
+    // board micrometres to clip space
+    func mvp(_ aspect: Float) -> float4x4 {
+        proj(aspect) * view * float4x4(diagonal: SIMD4(1, -1, 1, 1))
+    }
+}
+
+/// Smooth shortest-arc SLERP camera transition with cubic ease-out.
+struct OrbitTransition {
+    let from: Orbit
+    let to: Orbit
+    let startTime: Double
+    let duration: Double
+
+    init(from: Orbit, to: Orbit, startTime: Double, duration: Double = 0.28) {
+        self.from = from
+        self.to = to
+        self.startTime = startTime
+        self.duration = max(duration, 0)
+    }
+
+    func sample(at now: Double) -> (orbit: Orbit, done: Bool) {
+        let raw: Float = duration > 0 ? Float(min(max((now - startTime) / duration, 0), 1)) : 1
+        if raw >= 1 { return (to, true) }
+        let inv = 1 - raw
+        let ease = 1 - inv * inv * inv
+        var out = to
+        out.pivot = simd_mix(from.pivot, to.pivot, SIMD3(repeating: ease))
+        out.pan = simd_mix(from.pan, to.pan, SIMD2(repeating: ease))
+        out.dist = from.dist + (to.dist - from.dist) * ease
+        out.setOrientation(simd_slerp(from.orientation, to.orientation, ease))
+        return (out, false)
+    }
+}
+
+/// Pure, unit-testable multi-touch gesture state machine for 3D CAD navigation:
+/// - 1-finger drag: orbit + smoothed release inertia velocity
+/// - 2-finger drag + pinch: simultaneous pan + zoom-to-pinch-center
+/// - 1->2 and 2->1 touch-count transitions: zero centroid-jump spike; on 2->1 re-anchors the remaining
+///   finger with a small deliberate-movement deadzone (6pt) so subsequent dragging orbits smoothly.
+enum OrbitGestureAction: Equatable {
+    case none
+    case orbit(SIMD2<Float>)
+    case pan(SIMD2<Float>)
+}
+
+struct OrbitGestureEngine {
+    static let reanchorDeadzone: Float = 6.0
+    static let maxInertiaSpeed: Float = 2400.0
+    static let minInertiaSpeed: Float = 45.0
+    static let stopInertiaSpeed: Float = 6.0
+
+    private(set) var activeTouches: Int = 0
+    private(set) var wasMultiTouch: Bool = false
+    private(set) var reanchorRemaining: Float = 0
+    private var reanchorAccum = SIMD2<Float>(0, 0)
+    private(set) var smoothedVelocity = SIMD2<Float>(0, 0)
+
+    mutating func begin(touches: Int) {
+        activeTouches = max(touches, 0)
+        wasMultiTouch = touches >= 2
+        reanchorRemaining = 0
+        reanchorAccum = .zero
+        smoothedVelocity = .zero
+    }
+
+    mutating func pan(delta: SIMD2<Float>, touches: Int, dt: Float) -> OrbitGestureAction {
+        guard touches > 0 else { return .none }
+        if touches != activeTouches {
+            let prev = activeTouches
+            activeTouches = touches
+            smoothedVelocity = .zero
+            if touches >= 2 {
+                wasMultiTouch = true
+                reanchorRemaining = 0
+                reanchorAccum = .zero
+            } else if prev >= 2 && touches == 1 {
+                // Re-anchor remaining finger: discard centroid-jump frame and require deliberate travel before orbiting.
+                reanchorRemaining = Self.reanchorDeadzone
+                reanchorAccum = .zero
+            }
+            return .none
+        }
+        if touches >= 2 {
+            wasMultiTouch = true
+            return .pan(delta)
+        }
+        // Single finger
+        if reanchorRemaining > 0 {
+            reanchorAccum += delta
+            let mag = simd_length(reanchorAccum)
+            if mag <= reanchorRemaining { return .none }
+            // Emit only the deliberate travel past the deadzone so there is zero snap.
+            let excess = reanchorAccum * ((mag - reanchorRemaining) / mag)
+            reanchorRemaining = 0
+            reanchorAccum = .zero
+            wasMultiTouch = false
+            updateVelocity(delta: excess, dt: dt)
+            return .orbit(excess)
+        }
+        updateVelocity(delta: delta, dt: dt)
+        return .orbit(delta)
+    }
+
+    mutating func pinch(scale: Float, touches: Int) -> Float? {
+        guard touches >= 2, scale.isFinite, scale > 0.01 else { return nil }
+        wasMultiTouch = true
+        return scale
+    }
+
+    mutating func end(velocity: SIMD2<Float>, reduceMotion: Bool) -> SIMD2<Float> {
+        defer {
+            activeTouches = 0
+            reanchorRemaining = 0
+            reanchorAccum = .zero
+            smoothedVelocity = .zero
+        }
+        guard !reduceMotion, !wasMultiTouch, reanchorRemaining <= 0 else { return .zero }
+        let candidate = simd_length(smoothedVelocity) > 1 ? smoothedVelocity : velocity
+        let speed = simd_length(candidate)
+        guard speed >= Self.minInertiaSpeed else { return .zero }
+        if speed > Self.maxInertiaSpeed {
+            return candidate * (Self.maxInertiaSpeed / speed)
+        }
+        return candidate
+    }
+
+    mutating func reset() {
+        activeTouches = 0
+        wasMultiTouch = false
+        reanchorRemaining = 0
+        reanchorAccum = .zero
+        smoothedVelocity = .zero
+    }
+
+    private mutating func updateVelocity(delta: SIMD2<Float>, dt: Float) {
+        let clampedDt = max(dt, 1.0 / 240.0)
+        let inst = delta / clampedDt
+        if simd_length(smoothedVelocity) < 1e-3 {
+            smoothedVelocity = inst
+        } else {
+            smoothedVelocity = smoothedVelocity * 0.65 + inst * 0.35
         }
     }
 }

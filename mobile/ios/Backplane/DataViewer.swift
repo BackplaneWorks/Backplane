@@ -610,6 +610,7 @@ struct DataPlotTab: View {
     @State private var info = ""
     @State private var menu = false
     @State private var error = ""
+    @State private var cameraController = PlotCameraController()
     private var three: Bool { kind == "3d" }
     var body: some View {
         let head = three ? "0|" : kind == "schematic" ? "1|" : "0|"
@@ -620,14 +621,23 @@ struct DataPlotTab: View {
         let bits = present.filter { $0 >= 0 && $0 < 32 }.reduce(UInt32(0)) { $0 | (1 << UInt32($1)) }
         ZStack(alignment: .topLeading) {
             if let v = plainViewer(open: three ? "3d" : kind, source: kind + "|" + path, picked: picked, off: layers?.off ?? 0, dim: layers?.dim ?? 0, lift: layers?.lift ?? 255, light: scheme == .light) {
-                PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: parts, scope: thread.id, viewer: v, pick: { p in
+                PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: parts, scope: thread.id, viewer: v, cameraController: three ? cameraController : nil, pick: { p in
                     // the canvas says what lies under the finger as candidates; the smallest is what the tap means. Nothing there: deselect.
                     guard let (at, idx) = DPick.best(p), let f = frame else { info = ""; picked = ""; return }
                     picked = "\(at),\(idx)"
                     Task { let t = await client.info(f.key, at: at, idx: idx); if picked == "\(at),\(idx)" { info = t.isEmpty ? "piece \(at),\(idx)" : t } }
                 })
+                .ignoresSafeArea(.container, edges: .bottom)
                 .accessibilityIdentifier("data.viewer.surface")
                 .accessibilityValue([frame?.key, mesh?.mesh == nil ? nil : mesh?.key].compactMap { $0 }.joined(separator: "\n")) // what is on show, by the hub's keys (the switch tests read it)
+            }
+            if three && mesh?.mesh != nil {
+                CADViewerHUD(
+                    controller: cameraController,
+                    bodies: [],
+                    suppressBottomBar: !info.isEmpty || !(parts?.progress ?? "").isEmpty,
+                    resetKey: path
+                )
             }
             let say = !has ? none : !error.isEmpty ? error : (frame?.none ?? "").isEmpty ? (mesh.map { $0.decoding ? "" : $0.none } ?? "") : frame!.none
             if let progress = parts?.progress, !progress.isEmpty {
@@ -672,7 +682,6 @@ struct DataPlotTab: View {
             }
         }
         .background(BackplaneDesign.view)
-        .ignoresSafeArea(.container, edges: .bottom)
         .task(id: kind + "|" + path + "|\(has)|\(client.conn == .online)") {
             guard has else { return }
             error = ""; layers = nil; refs = nil; comparing = ""; info = ""; picked = ""
@@ -812,7 +821,6 @@ struct DataMechTab: View {
             } else { ProgressView().padding(24); Spacer(minLength: 0) }
         }
         .background(BackplaneDesign.view)
-        .ignoresSafeArea(.container, edges: .bottom)
         .task { parts = await client.mech(thread.id); if let o = open { part = o } }
         .fullScreenCover(item: $solidCraftTarget) { t in
             DataSolidCraftWebSheet(client: client, thread: thread, path: t.id)
@@ -824,18 +832,537 @@ struct DataMechSolid: View {
     let thread: DThread
     let path: String
     @State private var error = ""
+    @State private var cameraController = PlotCameraController()
     var body: some View {
         let mesh = client.plots.mesh.flatMap { $0.key.hasSuffix("/" + path) ? $0 : nil } // the part asked for, never the board's model of the 3D tab
+        let bodies = mesh?.mesh?.bodies ?? []
         ZStack {
             if let v = plainViewer(open: "mech", source: "mech|" + path, picked: "", off: 0, dim: 0, lift: 255) {
-                PlotCanvasView(frame: nil, mesh: mesh, scope: thread.id, viewer: v, pick: { _ in }).accessibilityIdentifier("data.mech.surface")
+                PlotCanvasView(frame: nil, mesh: mesh, scope: thread.id, viewer: v, cameraController: cameraController, pick: { _ in })
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .accessibilityIdentifier("data.mech.surface")
                     .accessibilityValue(mesh?.mesh == nil ? "" : mesh!.key) // what is drawn, by its key (the tests read it)
+            }
+            if mesh?.mesh != nil {
+                CADViewerHUD(
+                    controller: cameraController,
+                    bodies: bodies,
+                    suppressBottomBar: false,
+                    resetKey: path
+                )
             }
             let say = !error.isEmpty ? error : (mesh.map { $0.decoding ? "" : $0.none } ?? "")
             if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24) }
             else if mesh?.mesh == nil || mesh?.decoding == true { DLoading(text: Tr.t("Loading 3D model…")) }
         }
         .task(id: path) { error = ""; do { try await client.watch(thread.id, kind: "3d", path: path) } catch { self.error = error.localizedDescription } }
+    }
+}
+
+private enum CADHudPopover: Equatable { case shading, bodies }
+
+/// Pure label/accessibility helpers for the CAD HUD (matched 1:1 with Android).
+private enum CADHudCopy {
+    static let fitShort = "Fit"
+    static let fitLabel = "Fit to view"
+    static let fitHint = "Reset camera to fit the entire model"
+    static let perspShort = "Persp"
+    static let orthoShort = "Ortho"
+    static let bodiesShort = "Bodies"
+    static let showAll = "Show All"
+    static let hideHudLabel = "Hide viewer controls"
+    static let showHudLabel = "Show viewer controls"
+    static let hideHudHint = "Collapse controls for unobstructed 3D inspection"
+    static let showHudHint = "Expand 3D viewer controls"
+
+    static func projectionLabel(_ ortho: Bool) -> String {
+        ortho ? "Projection: Orthographic" : "Projection: Perspective"
+    }
+    static func projectionHint(_ ortho: Bool) -> String {
+        ortho ? "Switch to Perspective projection" : "Switch to Orthographic projection"
+    }
+    static func shadingLabel(_ mode: CADShadingMode) -> String {
+        "Display mode: \(mode.label)"
+    }
+    static func shadingHint() -> String { "Choose 3D shading mode" }
+    static func presetLabel(_ preset: CameraPreset) -> String { "\(preset.fullName) view" }
+    static func presetHint(_ preset: CameraPreset, active: Bool) -> String {
+        if active, let opp = preset.opposite { return "Tap again to flip to \(opp.fullName) view" }
+        return "Switch to \(preset.fullName) view"
+    }
+    static func bodyRowLabel(_ body: MeshBody, visible: Bool) -> String {
+        "\(body.name), \(visible ? "visible" : "hidden")"
+    }
+    static func bodyRowHint(_ visible: Bool) -> String {
+        visible ? "Tap to hide this body" : "Tap to show this body"
+    }
+    static func bodiesButtonLabel(visible: Int, total: Int) -> String {
+        "Bodies, \(visible) of \(total) visible"
+    }
+}
+
+/// Live mini XYZ orientation triad drawn from the camera's orthonormal basis.
+private struct CADTriadView: View {
+    let triad: OrbitTriad
+    let activePreset: CameraPreset?
+    @Environment(\.colorScheme) private var scheme
+
+    private struct AxisDraw {
+        let name: String
+        let dx: CGFloat
+        let dy: CGFloat
+        let depth: Float
+        let color: Color
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ZStack {
+                Circle()
+                    .fill(BackplaneDesign.panel.opacity(0.88))
+                    .overlay(Circle().stroke(BackplaneDesign.line, lineWidth: 1))
+                Canvas { ctx, size in
+                    let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                    let r: CGFloat = 14
+                    let px = triad.project(SIMD3(1, 0, 0))
+                    let py = triad.project(SIMD3(0, 1, 0))
+                    let pz = triad.project(SIMD3(0, 0, 1))
+                    let axes: [AxisDraw] = [
+                        AxisDraw(name: "X", dx: CGFloat(px.x), dy: CGFloat(px.y), depth: px.depth, color: Color(red: 0.90, green: 0.28, blue: 0.26)),
+                        AxisDraw(name: "Y", dx: CGFloat(py.x), dy: CGFloat(py.y), depth: py.depth, color: Color(red: 0.20, green: 0.72, blue: 0.36)),
+                        AxisDraw(name: "Z", dx: CGFloat(pz.x), dy: CGFloat(pz.y), depth: pz.depth, color: Color(red: 0.22, green: 0.54, blue: 0.96)),
+                    ].sorted { $0.depth < $1.depth }
+                    for a in axes {
+                        let end = CGPoint(x: c.x + a.dx * r, y: c.y + a.dy * r)
+                        var path = Path()
+                        path.move(to: c)
+                        path.addLine(to: end)
+                        ctx.stroke(path, with: .color(a.color.opacity(a.depth < -0.2 ? 0.55 : 1.0)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        let tip = CGPoint(x: c.x + a.dx * (r + 5), y: c.y + a.dy * (r + 5))
+                        ctx.draw(
+                            Text(a.name).font(.system(size: 8, weight: .bold, design: .monospaced)).foregroundColor(a.color),
+                            at: tip,
+                            anchor: .center
+                        )
+                    }
+                    let dot = CGRect(x: c.x - 1.5, y: c.y - 1.5, width: 3, height: 3)
+                    ctx.fill(Path(ellipseIn: dot), with: .color(scheme == .dark ? .white.opacity(0.8) : .black.opacity(0.6)))
+                }
+            }
+            .frame(width: 44, height: 44)
+            .accessibilityHidden(true)
+
+            if let preset = activePreset {
+                Text(preset.fullName)
+                    .dmono(10, bold: true)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .foregroundStyle(BackplaneDesign.text)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(BackplaneDesign.panel.opacity(0.88), in: RoundedRectangle(cornerRadius: DRadius.pill))
+                    .overlay(RoundedRectangle(cornerRadius: DRadius.pill).stroke(BackplaneDesign.line, lineWidth: 1))
+                    .accessibilityIdentifier("cad.hud.activeView")
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Thumb-reachable, safe-area-compliant, collapsible CAD HUD overlay for SolidCraft & 3D views.
+private struct CADViewerHUD: View {
+    let controller: PlotCameraController
+    let bodies: [MeshBody]
+    let suppressBottomBar: Bool
+    let resetKey: String
+
+    @Environment(\.verticalSizeClass) private var vSizeClass
+    @State private var activePreset: CameraPreset? = .iso
+    @State private var topChoice: CameraPreset = .top
+    @State private var frontChoice: CameraPreset = .front
+    @State private var rightChoice: CameraPreset = .right
+    @State private var ortho = false
+    @State private var shading: CADShadingMode = .shaded
+    @State private var hiddenBodies: Set<Int> = []
+    @State private var triad = OrbitTriad()
+    @State private var hudCollapsed = false
+    @State private var openPopover: CADHudPopover? = nil
+
+    private var isLandscape: Bool { vSizeClass == .compact }
+
+    var body: some View {
+        ZStack {
+            if hudCollapsed {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button {
+                            hudCollapsed = false
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(BackplaneDesign.text)
+                                .frame(width: 44, height: 44)
+                                .background(BackplaneDesign.panel.opacity(0.92), in: RoundedRectangle(cornerRadius: DRadius.control))
+                                .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(BackplaneDesign.line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("cad.hud.collapse")
+                        .accessibilityLabel(CADHudCopy.showHudLabel)
+                        .accessibilityHint(CADHudCopy.showHudHint)
+                    }
+                    Spacer()
+                }
+                .padding(.top, 10)
+                .padding(.horizontal, 12)
+            } else {
+                VStack(spacing: 8) {
+                    // Top row: live orientation triad (leading) + utility controls (trailing)
+                    HStack(alignment: .top, spacing: 8) {
+                        CADTriadView(triad: triad, activePreset: activePreset)
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 6) {
+                            utilityBar
+                            if openPopover == .shading { shadingPopover }
+                            if openPopover == .bodies && bodies.count > 1 { bodiesPopover }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    // Bottom row: thumb-reachable view presets + Fit
+                    if !suppressBottomBar {
+                        HStack {
+                            if isLandscape { Spacer(minLength: 0) }
+                            presetBar
+                            if !isLandscape { EmptyView() }
+                        }
+                    }
+                }
+                .padding(.top, 10)
+                .padding(.bottom, isLandscape ? 8 : 12)
+                .padding(.horizontal, 12)
+            }
+        }
+        .dChromeCap()
+        .onAppear {
+            wireController()
+        }
+        .onChange(of: resetKey) { _, _ in
+            hiddenBodies = []
+            openPopover = nil
+            activePreset = .iso
+            topChoice = .top
+            frontChoice = .front
+            rightChoice = .right
+            controller.setHiddenBodies([])
+            wireController()
+        }
+    }
+
+    private func wireController() {
+        controller.onTriadChanged = { next in
+            triad = next
+        }
+        controller.onUserOrbit = {
+            if activePreset != nil { activePreset = nil }
+        }
+        triad = controller.currentTriad()
+    }
+
+    private var utilityBar: some View {
+        HStack(spacing: 2) {
+            Button {
+                openPopover = nil
+                ortho.toggle()
+                controller.setOrtho(ortho)
+                Haptics.impact()
+            } label: {
+                Text(ortho ? CADHudCopy.orthoShort : CADHudCopy.perspShort)
+                    .dmono(12, bold: ortho)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: true)
+                    .foregroundStyle(ortho ? BackplaneDesign.accent : BackplaneDesign.text)
+                    .padding(.horizontal, 9)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(ortho ? BackplaneDesign.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("cad.hud.projection")
+            .accessibilityLabel(CADHudCopy.projectionLabel(ortho))
+            .accessibilityHint(CADHudCopy.projectionHint(ortho))
+
+            Divider().frame(height: 20).overlay(BackplaneDesign.line)
+
+            Button {
+                openPopover = openPopover == .shading ? nil : .shading
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: shadingIcon(shading))
+                        .font(.system(size: 13, weight: .medium))
+                    Text(shading.label)
+                        .dmono(12, bold: shading != .shaded)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: true)
+                }
+                .foregroundStyle((openPopover == .shading || shading != .shaded) ? BackplaneDesign.accent : BackplaneDesign.text)
+                .padding(.horizontal, 9)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(openPopover == .shading ? BackplaneDesign.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("cad.hud.shading")
+            .accessibilityLabel(CADHudCopy.shadingLabel(shading))
+            .accessibilityHint(CADHudCopy.shadingHint())
+
+            if bodies.count > 1 {
+                Divider().frame(height: 20).overlay(BackplaneDesign.line)
+                let visibleCount = bodies.count - hiddenBodies.count
+                let badge = hiddenBodies.isEmpty ? "\(bodies.count)" : "\(visibleCount)/\(bodies.count)"
+                Button {
+                    openPopover = openPopover == .bodies ? nil : .bodies
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(badge)
+                            .dmono(12, bold: !hiddenBodies.isEmpty)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: true)
+                    }
+                    .foregroundStyle((openPopover == .bodies || !hiddenBodies.isEmpty) ? BackplaneDesign.accent : BackplaneDesign.text)
+                    .padding(.horizontal, 9)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .background(openPopover == .bodies ? BackplaneDesign.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("cad.hud.bodies")
+                .accessibilityLabel(CADHudCopy.bodiesButtonLabel(visible: visibleCount, total: bodies.count))
+            }
+
+            Divider().frame(height: 20).overlay(BackplaneDesign.line)
+
+            Button {
+                openPopover = nil
+                hudCollapsed = true
+            } label: {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(BackplaneDesign.dim)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("cad.hud.collapse")
+            .accessibilityLabel(CADHudCopy.hideHudLabel)
+            .accessibilityHint(CADHudCopy.hideHudHint)
+        }
+        .padding(.horizontal, 4)
+        .fixedSize(horizontal: true, vertical: true)
+        .background(BackplaneDesign.panel.opacity(0.92), in: RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+    }
+
+    private var shadingPopover: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(CADShadingMode.allCases, id: \.rawValue) { mode in
+                let selected = shading == mode
+                Button {
+                    shading = mode
+                    controller.setShading(mode)
+                    openPopover = nil
+                    Haptics.impact()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: shadingIcon(mode))
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 18)
+                        Text(mode.label)
+                            .dui(14, weight: selected ? .semibold : .regular)
+                        Spacer(minLength: 12)
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                    }
+                    .foregroundStyle(selected ? BackplaneDesign.accent : BackplaneDesign.text)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: 136, minHeight: 44)
+                    .background(selected ? BackplaneDesign.accent.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("cad.hud.shading.\(mode.label.lowercased())")
+            }
+        }
+        .padding(4)
+        .background(BackplaneDesign.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cad.hud.shading.menu")
+    }
+
+    private var bodiesPopover: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(CADHudCopy.bodiesShort)
+                    .dmono(12, bold: true)
+                    .foregroundStyle(BackplaneDesign.dim)
+                Spacer(minLength: 8)
+                if !hiddenBodies.isEmpty {
+                    Button {
+                        hiddenBodies = []
+                        controller.setHiddenBodies([])
+                        Haptics.impact()
+                    } label: {
+                        Text(CADHudCopy.showAll)
+                            .dui(12, weight: .semibold)
+                            .foregroundStyle(BackplaneDesign.accent)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 32)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("cad.hud.bodies.showall")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(bodies) { body in
+                        let visible = !hiddenBodies.contains(body.id)
+                        Button {
+                            if visible { hiddenBodies.insert(body.id) } else { hiddenBodies.remove(body.id) }
+                            controller.setHiddenBodies(hiddenBodies)
+                            Haptics.impact()
+                        } label: {
+                            HStack(spacing: 10) {
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(Color(rgb: body.color))
+                                    .frame(width: 14, height: 14)
+                                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(BackplaneDesign.line, lineWidth: 1))
+                                    .opacity(visible ? 1.0 : 0.35)
+                                Text(body.name)
+                                    .dui(14, weight: visible ? .medium : .regular)
+                                    .foregroundStyle(visible ? BackplaneDesign.text : BackplaneDesign.dim)
+                                    .strikethrough(!visible)
+                                Spacer(minLength: 12)
+                                Image(systemName: visible ? "eye" : "eye.slash")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(visible ? BackplaneDesign.accent : BackplaneDesign.faint)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 170, minHeight: 44)
+                            .background(visible ? Color.clear : BackplaneDesign.view.opacity(0.4), in: RoundedRectangle(cornerRadius: DRadius.pill))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("cad.hud.body.\(body.id)")
+                        .accessibilityLabel(CADHudCopy.bodyRowLabel(body, visible: visible))
+                        .accessibilityHint(CADHudCopy.bodyRowHint(visible))
+                    }
+                }
+                .padding(.horizontal, 4)
+                .padding(.bottom, 4)
+            }
+            .frame(maxHeight: isLandscape ? 160 : 240)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .background(BackplaneDesign.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cad.hud.bodies.menu")
+    }
+
+    private var presetBar: some View {
+        HStack(spacing: 2) {
+            presetButton(preset: .iso, id: "cad.hud.preset.iso", flippable: false) {
+                selectPreset(.iso)
+            }
+            presetButton(preset: topChoice, id: "cad.hud.preset.top", flippable: true) {
+                if activePreset == topChoice, let opp = topChoice.opposite { topChoice = opp }
+                selectPreset(topChoice)
+            }
+            presetButton(preset: frontChoice, id: "cad.hud.preset.front", flippable: true) {
+                if activePreset == frontChoice, let opp = frontChoice.opposite { frontChoice = opp }
+                selectPreset(frontChoice)
+            }
+            presetButton(preset: rightChoice, id: "cad.hud.preset.right", flippable: true) {
+                if activePreset == rightChoice, let opp = rightChoice.opposite { rightChoice = opp }
+                selectPreset(rightChoice)
+            }
+            Divider().frame(height: 20).overlay(BackplaneDesign.line).padding(.horizontal, 2)
+            Button {
+                openPopover = nil
+                activePreset = .iso
+                topChoice = .top; frontChoice = .front; rightChoice = .right
+                controller.fit(animated: true)
+                Haptics.impact()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(CADHudCopy.fitShort)
+                        .dmono(12, bold: true)
+                }
+                .foregroundStyle(BackplaneDesign.text)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("cad.hud.fit")
+            .accessibilityLabel(CADHudCopy.fitLabel)
+            .accessibilityHint(CADHudCopy.fitHint)
+        }
+        .padding(.horizontal, 4)
+        .fixedSize(horizontal: true, vertical: true)
+        .background(BackplaneDesign.panel.opacity(0.92), in: RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("cad.hud.presets")
+    }
+
+    private func presetButton(preset: CameraPreset, id: String, flippable: Bool, action: @escaping () -> Void) -> some View {
+        let active = activePreset == preset
+        return Button(action: action) {
+            HStack(spacing: 3) {
+                Text(preset.shortLabel)
+                    .dmono(12, bold: active)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: true)
+                if active && flippable {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 9, weight: .bold))
+                }
+            }
+            .foregroundStyle(active ? BackplaneDesign.accent : BackplaneDesign.text)
+            .padding(.horizontal, 9)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(active ? BackplaneDesign.accent.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(id)
+        .accessibilityLabel(CADHudCopy.presetLabel(preset))
+        .accessibilityHint(CADHudCopy.presetHint(preset, active: active))
+        .accessibilityAddTraits(active ? [.isSelected] : [])
+    }
+
+    private func selectPreset(_ preset: CameraPreset) {
+        openPopover = nil
+        activePreset = preset
+        controller.applyPreset(preset, animated: true)
+        Haptics.impact()
+    }
+
+    private func shadingIcon(_ mode: CADShadingMode) -> String {
+        switch mode {
+        case .shaded: return "cube.fill"
+        case .edges: return "cube"
+        case .xray: return "cube.transparent"
+        case .wire: return "square.grid.3x3"
+        }
     }
 }
 

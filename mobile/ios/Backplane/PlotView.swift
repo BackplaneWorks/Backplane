@@ -35,90 +35,6 @@ private struct LayerDraw {
     var freshTris: Range<Int>
 }
 
-// a 3D camera turning freely about a pivot (a board's rectangle's centre), like
-// SolidWorks, in a right-handed world where the board's y is flipped
-// (KiCad's y points down the screen), micrometres. r, u, f: the view's
-// right, up and forward; pan: in the view plane; dist: from the eye to the
-// pivot's depth
-struct Orbit {
-    var pivot = SIMD3<Float>(0, 0, 0)
-    var r = SIMD3<Float>(1, 0, 0)
-    var u = SIMD3<Float>(0, 0, 1)
-    var f = SIMD3<Float>(0, 1, 0)
-    var pan = SIMD2<Float>(0, 0)
-    var dist: Float = 100_000
-    var fov: Float = 35
-
-    var target: SIMD3<Float> { pivot + r * pan.x + u * pan.y }
-    var eye: SIMD3<Float> { target - f * dist }
-
-    // world units per point (or pixel) at the pivot's depth, in a view h tall
-    func unit(_ h: Float) -> Float { dist * 2 * tan(fov * .pi / 360) / max(h, 1) }
-
-    // looking at the pivot from yaw and pitch (radians), world z up
-    mutating func aim(yaw: Float, pitch: Float) {
-        f = SIMD3(-sin(yaw) * cos(pitch), cos(yaw) * cos(pitch), -sin(pitch))
-        u = SIMD3(0, 0, 1)
-        square()
-    }
-
-    // orthonormal again (no drift): f, then r = f x u, u = r x f
-    private mutating func square() {
-        f = simd_normalize(f)
-        r = simd_normalize(simd_cross(f, u))
-        u = simd_normalize(simd_cross(r, f))
-    }
-
-    // the view turned by a about a unit axis (the model turns by -a)
-    private mutating func turn(_ k: SIMD3<Float>, _ a: Float) {
-        let q = simd_quatf(angle: a, axis: k)
-        r = q.act(r)
-        u = q.act(u)
-        f = q.act(f)
-        square()
-    }
-
-    // a finger moved m on screen, radians per unit: the model under it follows
-    mutating func spin(_ m: SIMD2<Float>, _ k: Float) {
-        let l = simd_length(m)
-        guard l > 1e-6 else { return }
-        turn((u * m.x + r * m.y) / l, -l * k)
-    }
-
-    // the model turned clockwise on screen by a
-    mutating func roll(_ a: Float) { turn(f, -a) }
-
-    // the point under the fingers at the pivot's depth moves with them (s: world per unit)
-    mutating func move(_ m: SIMD2<Float>, _ s: Float) { pan += SIMD2(-m.x, m.y) * s }
-
-    // dist over k, keeping the point at p (world units from the view's centre) where it is
-    // within 1/60 and 20 times the fitted distance (home), so any model's
-    // size zooms alike
-    var home: Float = 0
-
-    mutating func zoom(_ k: Float, _ p: SIMD2<Float>) {
-        let d = min(max(dist / k, home > 0 ? home / 60 : 2_000), home > 0 ? home * 20 : 5_000_000)
-        pan += p * (1 - d / dist)
-        dist = d
-    }
-
-    func proj(_ aspect: Float) -> float4x4 {
-        let f = 1 / tan(fov * .pi / 360), n = max(dist * 0.01, 1), fa = dist * 20 + 1_000_000
-        return float4x4(columns: (SIMD4(f / aspect, 0, 0, 0), SIMD4(0, f, 0, 0), SIMD4(0, 0, fa / (n - fa), -1), SIMD4(0, 0, n * fa / (n - fa), 0)))
-    }
-
-    var view: float4x4 {
-        let e = eye
-        return float4x4(columns: (SIMD4(r.x, u.x, -f.x, 0), SIMD4(r.y, u.y, -f.y, 0), SIMD4(r.z, u.z, -f.z, 0),
-                                  SIMD4(-simd_dot(r, e), -simd_dot(u, e), simd_dot(f, e), 1)))
-    }
-
-    // board micrometres to clip space
-    func mvp(_ aspect: Float) -> float4x4 {
-        proj(aspect) * view * float4x4(diagonal: SIMD4(1, -1, 1, 1))
-    }
-}
-
 @MainActor
 final class PlotRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
@@ -129,6 +45,9 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private var capBuf, triBuf, meshBuf, colorBuf, hiCaps, hiTris, slabBuf, colorSlab: MTLBuffer?
     private var layers: [LayerDraw] = []
     private var meshCount = 0
+    private(set) var meshBodies: [MeshBody] = []
+    var hiddenBodies: Set<Int> = []
+    var shadingMode: CADShadingMode = .shaded
     // the parts: one buffer that grows by appending, a range per arrived group (never the board's buffer)
     private var partBuf, partColors: MTLBuffer?
     private var partCapacity = 0     // vertices
@@ -307,10 +226,11 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     }
 
     func load(mesh m: PlotMesh?) {
-        guard let m, !m.colors.isEmpty else { meshBuf = nil; colorBuf = nil; meshCount = 0; return }
+        guard let m, !m.colors.isEmpty else { meshBuf = nil; colorBuf = nil; meshCount = 0; meshBodies = []; return }
         meshBuf = buffer(m.verts)
         colorBuf = device.makeBuffer(bytes: m.colors, length: m.colors.count * 4, options: .storageModeShared)
         meshCount = m.colors.count
+        meshBodies = m.bodies
     }
 
     /// The parts held: groups past the ones already in the buffer are appended; another epoch (the parts started again) starts over.
@@ -506,29 +426,42 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         var u = Uniforms(size: SIMD2(Float(w), Float(h)), off: camCenter, scale: scale * k, fade: 1, color: .zero)
         let t = drawable.texture
         if three {
+            let lightBg: Float = (0.299 * ground.top.x + 0.587 * ground.top.y + 0.114 * ground.top.z) > 0.5 ? 1.0 : 0.0
             u.mvp = orbit.mvp(Float(w) / Float(h))
             u.focal = 1 / tan(orbit.fov * .pi / 360) * Float(h) / 2
-            u.eye = SIMD4(orbit.eye, 0); u.right = SIMD4(orbit.r, 0)
-            u.up = SIMD4(orbit.u, 0); u.forward = SIMD4(orbit.f, 0)
+            u.eye = SIMD4(orbit.eye, orbit.ortho ? 1.0 : 0.0)
+            u.right = SIMD4(orbit.r, Float(shadingMode.rawValue))
+            u.up = SIMD4(orbit.u, lightBg)
+            u.forward = SIMD4(orbit.f, 0)
             u.thermal = thermal
             // the model (or a slab) with depth, then the faces' layers over it
-            let (mb, cbuf, mc) = meshCount > 0 ? (meshBuf, colorBuf, meshCount) : (slabBuf, colorSlab, slabCount)
-            let dw = depthWrite
+            let useMesh = meshCount > 0
+            let (mb, cbuf, mc) = useMesh ? (meshBuf, colorBuf, meshCount) : (slabBuf, colorSlab, slabCount)
+            let isXray = useMesh && shadingMode == .xray
+            let isWire = useMesh && shadingMode == .wire
+            let meshFrag = isXray ? "mesh_fxray" : isWire ? "mesh_fwire" : "mesh_f"
+            let modelDepthState = isXray ? plain : depthWrite
             let now = CACurrentMediaTime()
             var solidGroups = 0
             while solidGroups < partRanges.count, now - partRanges[solidGroups].at >= PartFade.ms / 1000 { solidGroups += 1 }
             let opaque = solidGroups < partRanges.count ? partRanges[solidGroups].start : partCount
-            func model(_ e: MTLRenderCommandEncoder, _ p: MTLRenderPipelineState) {
+            func model(_ e: MTLRenderCommandEncoder, _ p: MTLRenderPipelineState, _ ds: MTLDepthStencilState) {
                 e.setFrontFacing(.counterClockwise)
                 e.setCullMode(.none)
-                e.setDepthStencilState(dw)
+                e.setDepthStencilState(ds)
                 e.setRenderPipelineState(p)
                 e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
                 e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
                 guard mc > 0, let mb, let cbuf else { return }
                 e.setVertexBuffer(mb, offset: 0, index: 0)
                 e.setVertexBuffer(cbuf, offset: 0, index: 2)
-                e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mc)
+                if useMesh && !hiddenBodies.isEmpty && !meshBodies.isEmpty {
+                    for b in meshBodies where !hiddenBodies.contains(b.id) && b.vertexCount > 0 {
+                        e.drawPrimitives(type: .triangle, vertexStart: b.vertexStart, vertexCount: b.vertexCount)
+                    }
+                } else {
+                    e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mc)
+                }
                 // the parts that have finished fading (arrival order, so they are a prefix), with the opaque model
                 if opaque > 0, let pb = partBuf, let pc = partColors {
                     e.setVertexBuffer(pb, offset: 0, index: 0)
@@ -549,17 +482,17 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
                 pass.depthAttachment.loadAction = .clear
                 pass.depthAttachment.clearDepth = 1
                 pass.depthAttachment.storeAction = .dontCare
-                let ms = pipe("mesh_v", "mesh_f", cov: false, three: true, samples: samples)
+                let ms = pipe("mesh_v", meshFrag, cov: false, three: true, samples: samples)
                 if let e = cb.makeRenderCommandEncoder(descriptor: pass) {
                     drawGround(e, w, h, samples: samples)
-                    model(e, ms)
+                    model(e, ms, modelDepthState)
                     e.endEncoding()
                 }
                 let dp = pipe("mesh_v", "mesh_f", cov: false, write: false, three: true)
-                frame(cb, t, clear: false, depth: true) { e in model(e, dp) }
+                frame(cb, t, clear: false, depth: true) { e in model(e, dp, depthWrite) }
             } else {
-                let mp = pipe("mesh_v", "mesh_f", cov: false, three: true)
-                frame(cb, t, clear: true, depth: true) { e in drawGround(e, w, h, samples: 1); model(e, mp) }
+                let mp = pipe("mesh_v", meshFrag, cov: false, three: true)
+                frame(cb, t, clear: true, depth: true) { e in drawGround(e, w, h, samples: 1); model(e, mp, modelDepthState) }
             }
             // the board's layers lie on a plain slab until its model comes,
             // which has its own mask, silk and pads (a picked piece still shows)
@@ -609,9 +542,42 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     }
 }
 
+/// Lightweight bridge letting SwiftUI CAD HUD controls drive a live `PlotCanvas`.
+@MainActor
+final class PlotCameraController {
+    weak var canvas: PlotCanvas?
+    var onTriadChanged: ((OrbitTriad) -> Void)?
+    var onUserOrbit: (() -> Void)?
+
+    func applyPreset(_ preset: CameraPreset, animated: Bool = true) {
+        canvas?.applyPreset(preset, animated: animated)
+    }
+
+    func fit(animated: Bool = true) {
+        canvas?.fitCurrent(animated: animated)
+    }
+
+    func setOrtho(_ ortho: Bool) {
+        canvas?.setOrtho(ortho)
+    }
+
+    func setShading(_ mode: CADShadingMode) {
+        canvas?.setShadingMode(mode)
+    }
+
+    func setHiddenBodies(_ hidden: Set<Int>) {
+        canvas?.setHiddenBodies(hidden)
+    }
+
+    func currentTriad() -> OrbitTriad {
+        guard let c = canvas else { return OrbitTriad() }
+        return OrbitTriad(c.renderer.orbit)
+    }
+}
+
 // The view: gestures move the transform; a display link runs only while
-// something moves by itself (a fade, a fling). A tap asks what lies under
-// the finger.
+// something moves by itself (a fade, a fling, orbit inertia, or a camera transition).
+// A tap asks what lies under the finger.
 final class PlotCanvas: MTKView {
     var renderer: PlotRenderer!
     var box: [Float] = []
@@ -631,6 +597,7 @@ final class PlotCanvas: MTKView {
     // note; a pin is a button over the plot that follows the camera
     var onNote: (Double, Double) -> Void = { _, _ in }
     var onPin: (String) -> Void = { _ in }
+    weak var cameraController: PlotCameraController?
     private var pins: [ReviewPin] = []
     private var pinLanguage = ""
     private var pinViews: [String: UIButton] = [:]
@@ -638,8 +605,17 @@ final class PlotCanvas: MTKView {
     private var shownFam = ""
     private var fadeFrom: Date?
     private var fling = SIMD2<Float>(0, 0)
+    private var orbitVel = SIMD2<Float>(0, 0)
+    private var orbitTransition: OrbitTransition?
+    private var gestureEngine = OrbitGestureEngine()
+    private var lastPanTime = CACurrentMediaTime()
+    private var panGesture: UIPanGestureRecognizer?
+    private var pinchGesture: UIPinchGestureRecognizer?
     private var link: CADisplayLink?
     private var lastTick = CACurrentMediaTime()
+    private var lastReportedTriad = OrbitTriad()
+    private var lastLayoutSize: CGSize = .zero
+    private static let orbitSensitivity: Float = 0.008
 
     private struct Pose { let scale: Float; let off: SIMD2<Float>; let orbit: Orbit; let size: CGSize }
     private static var poses: [String: Pose] = [:]
@@ -658,13 +634,14 @@ final class PlotCanvas: MTKView {
         savePose(); stateKey = key; pendingPose = Self.poses[key]
         fitted = false; box = []; edge = []; solid = []; chunks = []
         renderer.load([], fresh: []); renderer.load(mesh: nil); renderer.load(parts: nil); renderer.slab([], color: 0)
-        renderer.highlight(nil, nil); fling = .zero
+        renderer.highlight(nil, nil); renderer.hiddenBodies = []; fling = .zero; orbitVel = .zero; orbitTransition = nil; gestureEngine.reset()
     }
     private func restorePose() {
         guard let pose = pendingPose, bounds.width > 0 else { return }
         renderer.scale = pose.scale
         renderer.off = pose.off + SIMD2(Float(bounds.width - pose.size.width), Float(bounds.height - pose.size.height)) / 2
         renderer.orbit = pose.orbit; fitted = true; pendingPose = nil
+        notifyTriad()
     }
     /// Parts arrived (or started again): appended to the parts buffer, and the display link runs for their fade
     func showParts(_ p: PartsFrame?) {
@@ -693,17 +670,25 @@ final class PlotCanvas: MTKView {
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 2
-        let twist = UIRotationGestureRecognizer(target: self, action: #selector(twisted(_:)))
         let twice = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         twice.numberOfTapsRequired = 2
         let once = UITapGestureRecognizer(target: self, action: #selector(picked(_:)))
         once.require(toFail: twice)
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(held(_:)))
         hold.minimumPressDuration = 0.6
-        for g in [pinch, pan, twist, twice, once, hold] as [UIGestureRecognizer] {
+        panGesture = pan
+        pinchGesture = pinch
+        for g in [pinch, pan, twice, once, hold] as [UIGestureRecognizer] {
             g.delegate = self
             addGestureRecognizer(g)
         }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        // Any finger down stops coasting inertia or an in-flight camera preset transition immediately.
+        orbitVel = .zero
+        orbitTransition = nil
     }
 
     required init(coder: NSCoder) { fatalError() }
@@ -729,7 +714,7 @@ final class PlotCanvas: MTKView {
         case UIKeyCommand.inputDownArrow: delta = SIMD2(0, 12)
         case "+", "=": zoom(by: 1.15, at: CGPoint(x: bounds.midX, y: bounds.midY)); setNeedsDisplay(); return
         case "-": zoom(by: 1 / 1.15, at: CGPoint(x: bounds.midX, y: bounds.midY)); setNeedsDisplay(); return
-        case "f": if box.count < 4, solid.count == 6 { fitSolid(solid) } else { refit() }; setNeedsDisplay(); return
+        case "f": fitCurrent(animated: true); return
         default: return
         }
         if three {
@@ -751,23 +736,45 @@ final class PlotCanvas: MTKView {
         return margin * min(w / max(box[2] - box[0], 1), h / max(box[3] - box[1], 1))
     }
 
+    private func makeBoardFitOrbit() -> Orbit? {
+        guard box.count == 4, bounds.width > 0 else { return nil }
+        var o = Orbit(fov: renderer.orbit.fov)
+        o.ortho = renderer.orbit.ortho
+        let e = edge.count == 4 ? edge : box
+        let cx = (e[0] + e[2]) / 2, cy = (e[1] + e[3]) / 2
+        o.pivot = SIMD3(cx, -cy, renderer.thick / 2)
+        o.applyPreset(.iso)
+        // far enough to show the whole box round the pivot
+        let reach = simd_length(SIMD2(max(abs(box[0] - cx), abs(box[2] - cx)), max(abs(box[1] - cy), abs(box[3] - cy))))
+        // the narrower of the two fields of view takes the whole board
+        let half = tan(o.fov * .pi / 360), aspect = Float(bounds.width) / Float(max(bounds.height, 1))
+        o.dist = max(reach / (half * min(aspect, 1)) * 1.1, 1000)
+        o.home = o.dist
+        return o
+    }
+
+    private func makeSolidFitOrbit(_ b: [Float]) -> Orbit? {
+        guard b.count == 6, bounds.width > 0 else { return nil }
+        var o = Orbit(fov: renderer.orbit.fov)
+        o.ortho = renderer.orbit.ortho
+        o.pivot = SIMD3((b[0] + b[3]) / 2, -(b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
+        o.applyPreset(.iso)
+        let diag = simd_length(SIMD3(b[3] - b[0], b[4] - b[1], b[5] - b[2]))
+        let half = tan(o.fov * .pi / 360), aspect = Float(bounds.width) / Float(max(bounds.height, 1))
+        o.dist = max(diag / 2 / (half * min(aspect, 1)) * 1.1, 1000)
+        o.home = o.dist
+        return o
+    }
+
     func refit() {
         guard box.count == 4, bounds.width > 0 else { return }
         let s = fit
         renderer.scale = s
         renderer.off = SIMD2(Float(bounds.width) / 2 - (box[0] + box[2]) / 2 * s, Float(bounds.height) / 2 - (box[1] + box[3]) / 2 * s)
-        var o = Orbit(fov: renderer.orbit.fov)
-        let e = edge.count == 4 ? edge : box
-        let cx = (e[0] + e[2]) / 2, cy = (e[1] + e[3]) / 2
-        o.pivot = SIMD3(cx, -cy, renderer.thick / 2)
-        o.aim(yaw: 0.5, pitch: 0.75)
-        // far enough to show the whole box round the pivot
-        let reach = simd_length(SIMD2(max(abs(box[0] - cx), abs(box[2] - cx)), max(abs(box[1] - cy), abs(box[3] - cy))))
-        // the narrower of the two fields of view takes the whole board
-        let half = tan(o.fov * .pi / 360), aspect = Float(bounds.width) / Float(max(bounds.height, 1))
-        o.dist = reach / (half * min(aspect, 1)) * 1.1
-        o.home = o.dist
-        renderer.orbit = o
+        if let o = makeBoardFitOrbit() {
+            renderer.orbit = o
+            notifyTriad()
+        }
         fitted = true
         setNeedsDisplay()
     }
@@ -778,22 +785,98 @@ final class PlotCanvas: MTKView {
     var solid: [Float] = []
 
     func fitSolid(_ b: [Float]) {
-        guard bounds.width > 0 else { return }
-        var o = Orbit(fov: renderer.orbit.fov)
-        o.pivot = SIMD3((b[0] + b[3]) / 2, -(b[1] + b[4]) / 2, (b[2] + b[5]) / 2)
-        o.aim(yaw: 0.5, pitch: 0.75)
-        let diag = simd_length(SIMD3(b[3] - b[0], b[4] - b[1], b[5] - b[2]))
-        let half = tan(o.fov * .pi / 360), aspect = Float(bounds.width) / Float(max(bounds.height, 1))
-        o.dist = diag / 2 / (half * min(aspect, 1)) * 1.1
-        o.home = o.dist
+        guard let o = makeSolidFitOrbit(b) else { return }
         renderer.orbit = o
         fitted = true
+        notifyTriad()
+    }
+
+    /// Fits either a standalone 3D solid (`solid`) or a board (`box`), smoothly animating when requested.
+    func fitCurrent(animated: Bool = true) {
+        if !three {
+            refit()
+            return
+        }
+        let target: Orbit?
+        if box.count < 4, solid.count == 6 {
+            target = makeSolidFitOrbit(solid)
+        } else if box.count == 4 {
+            target = makeBoardFitOrbit()
+        } else {
+            target = nil
+        }
+        guard let target else { return }
+        animateOrbit(to: target, animated: animated)
+    }
+
+    func applyPreset(_ preset: CameraPreset, animated: Bool = true) {
+        guard three else { return }
+        var target = renderer.orbit
+        if !fitted {
+            if box.count < 4, solid.count == 6, let o = makeSolidFitOrbit(solid) { target = o }
+            else if box.count == 4, let o = makeBoardFitOrbit() { target = o }
+        }
+        target.applyPreset(preset)
+        if target.home > 0 { target.dist = target.home }
+        animateOrbit(to: target, animated: animated)
+    }
+
+    func setOrtho(_ ortho: Bool) {
+        guard renderer.orbit.ortho != ortho else { return }
+        renderer.orbit.ortho = ortho
+        if let tr = orbitTransition {
+            var to = tr.to
+            to.ortho = ortho
+            orbitTransition = OrbitTransition(from: renderer.orbit, to: to, startTime: CACurrentMediaTime(), duration: tr.duration)
+        }
+        setNeedsDisplay()
+    }
+
+    func setShadingMode(_ mode: CADShadingMode) {
+        guard renderer.shadingMode != mode else { return }
+        renderer.shadingMode = mode
+        setNeedsDisplay()
+    }
+
+    func setHiddenBodies(_ hidden: Set<Int>) {
+        guard renderer.hiddenBodies != hidden else { return }
+        renderer.hiddenBodies = hidden
+        setNeedsDisplay()
+    }
+
+    private func animateOrbit(to target: Orbit, animated: Bool) {
+        orbitVel = .zero
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            orbitTransition = OrbitTransition(from: renderer.orbit, to: target, startTime: CACurrentMediaTime(), duration: 0.28)
+            fitted = true
+            run()
+        } else {
+            orbitTransition = nil
+            renderer.orbit = target
+            fitted = true
+            notifyTriad()
+            setNeedsDisplay()
+        }
+    }
+
+    private func notifyTriad() {
+        guard three else { return }
+        let t = OrbitTriad(renderer.orbit)
+        if simd_distance(t.r, lastReportedTriad.r) > 0.002 ||
+            simd_distance(t.u, lastReportedTriad.u) > 0.002 ||
+            simd_distance(t.f, lastReportedTriad.f) > 0.002 {
+            lastReportedTriad = t
+            cameraController?.onTriadChanged?(t)
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        let sizeChanged = bounds.size != lastLayoutSize
+        if sizeChanged { lastLayoutSize = bounds.size }
         if !fitted { if box.count < 4, solid.count == 6 { fitSolid(solid) } else { refit() } }
         if pendingPose != nil { restorePose(); setNeedsDisplay() }
+        else if sizeChanged && bounds.width > 0 && bounds.height > 0 { setNeedsDisplay() }
     }
 
     /// the 3D viewers' background; redraws only when it changed
@@ -890,22 +973,74 @@ final class PlotCanvas: MTKView {
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
-        zoom(by: Float(g.scale), at: g.location(in: self))
+        if g.state == .began {
+            orbitVel = .zero
+            orbitTransition = nil
+            g.scale = 1
+            return
+        }
+        guard g.state == .changed else { g.scale = 1; return }
+        let rawScale = Float(g.scale)
         g.scale = 1
+        if three {
+            guard let s = gestureEngine.pinch(scale: rawScale, touches: g.numberOfTouches) else { return }
+            zoom(by: s, at: g.location(in: self))
+            cameraController?.onUserOrbit?()
+            setNeedsDisplay()
+            return
+        }
+        zoom(by: rawScale, at: g.location(in: self))
         setNeedsDisplay()
     }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
-        if g.state == .began { becomeFirstResponder() }
+        let now = CACurrentMediaTime()
+        if g.state == .began {
+            becomeFirstResponder()
+            orbitVel = .zero
+            orbitTransition = nil
+            lastPanTime = now
+            if three {
+                gestureEngine.begin(touches: g.numberOfTouches)
+                g.setTranslation(.zero, in: self)
+                return
+            }
+        }
         let t = g.translation(in: self)
         g.setTranslation(.zero, in: self)
         if three {
-            // one finger turns the model under it, two move it with them
-            var o = renderer.orbit
+            if g.state == .ended || g.state == .cancelled {
+                let v = g.velocity(in: self)
+                let coast = gestureEngine.end(
+                    velocity: SIMD2(Float(v.x), Float(v.y)),
+                    reduceMotion: UIAccessibility.isReduceMotionEnabled
+                )
+                if simd_length(coast) > OrbitGestureEngine.stopInertiaSpeed {
+                    orbitVel = coast
+                    run()
+                }
+                return
+            }
+            let dt = Float(max(now - lastPanTime, 1.0 / 240.0))
+            lastPanTime = now
             let m = SIMD2(Float(t.x), Float(t.y))
-            if g.numberOfTouches >= 2 { o.move(m, o.unit(Float(bounds.height))) } else { o.spin(m, 0.008) }
-            renderer.orbit = o
-            setNeedsDisplay()
+            switch gestureEngine.pan(delta: m, touches: g.numberOfTouches, dt: dt) {
+            case .none:
+                break
+            case .orbit(let d):
+                var o = renderer.orbit
+                o.spin(d, Self.orbitSensitivity)
+                renderer.orbit = o
+                cameraController?.onUserOrbit?()
+                notifyTriad()
+                setNeedsDisplay()
+            case .pan(let d):
+                var o = renderer.orbit
+                o.move(d, o.unit(Float(bounds.height)))
+                renderer.orbit = o
+                cameraController?.onUserOrbit?()
+                setNeedsDisplay()
+            }
             return
         }
         renderer.off += SIMD2(Float(t.x), Float(t.y))
@@ -918,17 +1053,13 @@ final class PlotCanvas: MTKView {
         setNeedsDisplay()
     }
 
-    // two fingers twisting roll the model about the view axis
-    @objc private func twisted(_ g: UIRotationGestureRecognizer) {
-        let a = Float(g.rotation)
-        g.rotation = 0
-        guard three else { return }
-        renderer.orbit.roll(a)
-        setNeedsDisplay()
-    }
-
     @objc private func tapped(_ g: UITapGestureRecognizer) {
-        if three || renderer.scale > fit * 1.5 { refit() } else { zoom(by: 3, at: g.location(in: self)) }
+        if three {
+            fitCurrent(animated: true)
+            cameraController?.onUserOrbit?()
+            return
+        }
+        if renderer.scale > fit * 1.5 { refit() } else { zoom(by: 3, at: g.location(in: self)) }
         setNeedsDisplay()
     }
 
@@ -1063,7 +1194,7 @@ final class PlotCanvas: MTKView {
 
     @objc private func tick() {
         let now = CACurrentMediaTime()
-        let dt = Float(now - lastTick)
+        let dt = Float(min(max(now - lastTick, 0), 0.1))
         lastTick = now
         var busy = false
         if let t0 = fadeFrom {
@@ -1078,6 +1209,21 @@ final class PlotCanvas: MTKView {
             busy = true
         } else {
             fling = .zero
+        }
+        if let tr = orbitTransition {
+            let (sampled, done) = tr.sample(at: now)
+            renderer.orbit = sampled
+            notifyTriad()
+            if done { orbitTransition = nil } else { busy = true }
+        } else if simd_length(orbitVel) > OrbitGestureEngine.stopInertiaSpeed {
+            var o = renderer.orbit
+            o.spin(orbitVel * dt, Self.orbitSensitivity)
+            renderer.orbit = o
+            orbitVel *= pow(0.002, dt)
+            notifyTriad()
+            busy = true
+        } else {
+            orbitVel = .zero
         }
         setNeedsDisplay()
         if !busy {
@@ -1095,7 +1241,17 @@ final class PlotCanvas: MTKView {
 }
 
 extension PlotCanvas: UIGestureRecognizerDelegate {
-    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+    // Allow simultaneous pinch + pan ONLY among PlotCanvas's own gesture recognizers;
+    // never share touches with parent ScrollViews, sheets, or UINavigationController's interactive pop.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        other.view === self
+    }
+
+    // Ensure 1-finger orbit/pan inside the 3D canvas always wins over parent drawers, sheets, or edge-pop gestures.
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        if g === panGesture && other.view !== self { return true }
+        return false
+    }
 }
 
 struct PlotCanvasView: UIViewRepresentable {
@@ -1108,6 +1264,7 @@ struct PlotCanvasView: UIViewRepresentable {
     var scope = ""
     var thermal = SIMD4<Float>(0, 25, 0, 0)
     let viewer: Viewer
+    var cameraController: PlotCameraController? = nil
     let pick: (String) -> Void
     var sheet: (String) -> Void = { _ in }
     var onNote: (Double, Double) -> Void = { _, _ in }
@@ -1150,6 +1307,8 @@ struct PlotCanvasView: UIViewRepresentable {
         }
         c.onNote = onNote
         c.onPin = onPin
+        c.cameraController = cameraController
+        cameraController?.canvas = c
         c.setPins(viewer.comments?.pins ?? [], lang: lang)
         c.renderer.top = viewer.top
         c.renderer.bottom = viewer.bottom
