@@ -1047,6 +1047,16 @@ pub fn viewer_state(thread: &str) -> (u64, Value) { let (n, _, s) = viewer_snaps
 pub fn viewer_snapshot(thread: &str) -> (u64, u64, Value) { vs().lock().unwrap().get(thread).cloned().unwrap_or((0, 0, Value::Null)) }
 
 pub struct KicadRpc(pub Arc<Plots>);
+/// Whether `board` sits strictly inside `root` without `..` traversal or NUL bytes, accepting `/` and `\` separators on Windows.
+pub fn board_under_root(root: &str, board: &str) -> bool {
+    let r = root.replace('\\', "/");
+    let r = r.trim_end_matches('/');
+    let b = board.replace('\\', "/");
+    if r.is_empty() || b.contains('\0') || b.split('/').any(|x| x == "..") { return false }
+    let prefix = format!("{r}/");
+    if cfg!(windows) { b.len() > prefix.len() && b.is_char_boundary(prefix.len()) && b[..prefix.len()].eq_ignore_ascii_case(&prefix) } else { b.starts_with(&prefix) }
+}
+
 impl RpcHandler for KicadRpc {
     fn methods(&self) -> &'static [&'static str] { &["kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "kicad.install", "viewer.state", "history.steps"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
@@ -1062,7 +1072,7 @@ impl RpcHandler for KicadRpc {
                     // kept: "<key>\t<id>" (an older phone sends the id alone)
                     let k = s("kept");
                     // (a board picked in the Boards menu must be a file of this folder)
-                    let board = s("board"); if !board.is_empty() && !((board.ends_with(".kicad_pcb") || is_altium_board(&board)) && !board.contains("..") && board.starts_with(&format!("{root}/"))) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that board is not in this project"})] }
+                    let board = s("board"); if !board.is_empty() && !((board.ends_with(".kicad_pcb") || is_altium_board(&board)) && board_under_root(&root, &board)) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that board is not in this project"})] }
                     let force = p.get("force").and_then(Value::as_bool) == Some(true);
                     if p.get("fresh").and_then(Value::as_bool) == Some(true) { self.0.forget(who.client) }
                     // a connection's set is let go by the presenter's leave to one tile, or when the connection shows another thread; any other plain watch is folded into it
