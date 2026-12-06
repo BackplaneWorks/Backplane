@@ -251,7 +251,7 @@ impl Bots {
     async fn t_post_a(&self, w: &World, b: &Bot, now: u64, room: &RoomRef, a: &Value, before: Vec<Value>, later: &mut Option<(Pending, u64)>, said: impl Fn(&RoomRef) -> Res) -> Res {
         let hop = w.hops.get(&b.id).map_or(0, |h| h.now) + 1;
         let who = super::swarm::Who { member: b.id.clone(), meta: b.name.to_lowercase(), name: b.name.clone(), thread: b.thread.clone(), hop, bot: true };
-        let (ans, pending) = match self.member_post(w, now, &who, room, a, before).await { Ok(x) => x, Err(e) => return fail(&e) };
+        let (ans, pending, _claim) = match self.member_post(w, now, &who, room, a, before).await { Ok(x) => x, Err(e) => return fail(&e) };
         *later = Some((pending, hop));
         let r = said(room);
         if ans["held"] == true { return (true, json!({"ok":true,"held":true,"closed":ans["closed"] == true,"note":ans["note"]})) }
