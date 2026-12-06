@@ -118,6 +118,11 @@ pub fn move_item(menu: &Value) -> Option<Item> {
     let m = menu.as_array()?.iter().find(|x| x["id"] == "move" && x["sub"].as_array().map_or(false, |a| !a.is_empty()))?;
     section_items(&Value::Array(vec![m.clone()])).into_iter().next()
 }
+/// A thread's Move to machine…: the hub's `menu` item `move_machine`, whose `sub` lists paired machines (each sends `row-move-machine`).
+pub fn move_machine_item(menu: &Value) -> Option<Item> {
+    let m = menu.as_array()?.iter().find(|x| x["id"] == "move_machine" && x["sub"].as_array().map_or(false, |a| !a.is_empty()))?;
+    section_items(&Value::Array(vec![m.clone()])).into_iter().next()
+}
 /// Task-folder items from the hub's thread `menu`: `Move to folder…` (`file` submenu) and `Remove from folder` (`unfile`).
 pub fn folder_items(menu: &Value) -> Vec<Item> {
     let picked: Vec<Value> = menu.as_array().into_iter().flatten()
@@ -138,6 +143,7 @@ pub fn thread_items(t: &Value, project: &str) -> Vec<Item> {
     // a chat in no project (the hub's `chat`): Move to project… (the hub's `menu` item, a second menu of the projects), and no subthread: it has no project to be under
     let chat = t["chat"] == true;
     v.extend(move_item(&t["menu"]));
+    v.extend(move_machine_item(&t["menu"]));
     v.extend(folder_items(&t["menu"]));
     /* i18n-ok: menu labels, tested; drawn through trs in render */ if !chat && t["canChild"].as_bool().unwrap_or(true) { v.push(item("New subthread", "thread-child", &format!("{}|{}", raw(&qid), project), false)); }
     /* i18n-ok: menu labels, tested; drawn through trs in render */ if t["depth"].as_u64().unwrap_or(0) > 0 { v.push(item("Move to top level", "row-detach", raw(&qid), false)); }
@@ -184,9 +190,19 @@ pub fn title_items(data: &Value) -> Vec<Item> {
     /* i18n-ok: menu labels, drawn through trs in render */ if row.map_or(false, |r| r["depth"].as_u64().unwrap_or(0) > 0) { v.push(item("Move to top level", "row-detach", &rid, false)); }
     // a chat in no project: Move to project… here too (the hub's `thread.menu` or its row's)
     v.extend(move_item(&thread["menu"]).or_else(|| chat_row(data, &rid).and_then(|r| move_item(&r["menu"]))));
+    // multi-machine thread mobility: Move to machine… from the thread's menu, section row menu, or project row
+    v.extend(
+        move_machine_item(&thread["menu"])
+            .or_else(|| section_row(data, &rid).and_then(|r| move_machine_item(&r["menu"])))
+            .or_else(|| row.and_then(|r| move_machine_item(&r["menu"]))),
+    );
     /* i18n-ok: menu label translated in render */ v.push(item("Context & Prompt", "local:thread-context", &rid, false));
     v.extend(super::tools::context_items(thread));
     v
+}
+/// Any thread row in `data["sections"]` (including nested `threads` under project rows), by its raw id.
+pub fn section_row<'a>(data: &'a Value, rid: &str) -> Option<&'a Value> {
+    find_row(&data["sections"], rid)
 }
 /// The row of a chat in no project in the sections (`id` "chats"), by its raw id.
 pub fn chat_row<'a>(data: &'a Value, rid: &str) -> Option<&'a Value> {

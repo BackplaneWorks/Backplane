@@ -1980,7 +1980,15 @@ private fun HandoffCard(tid: String, e: DEntry) {
     val h = e.handoff ?: return
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(10.dp).testTag("handoff.card")) {
         val from = "backplane://thread/${h.from}"
-        DMono(Msg.android_handoff_from(h.title), dcs.primary, 11, Modifier.clickable { DataClient.openLink(from, tid) }.testTag("handoff.back"))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val backLabel = if (h.fromMachine.isEmpty()) Msg.android_handoff_from(h.title) else "‹ Moved from ${h.fromMachine} · ${h.title}"
+            DMono(backLabel, dcs.primary, 11, Modifier.weight(1f).clickable { DataClient.openLink(from, tid) }.testTag("handoff.back"))
+            val gitStatus = when (h.gitStatus) { "applied" -> "patch applied"; "saved_patch" -> "patch saved"; "clean", "" -> ""; else -> h.gitStatus }
+            val gitBadge = listOf(h.gitBranch, gitStatus).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (gitBadge.isNotEmpty()) {
+                DMono(gitBadge, dcs.primary, 10, Modifier.clip(dShape).background(dcs.surfaceContainer).padding(horizontal = 6.dp, vertical = 2.dp).testTag("handoff.git"))
+            }
+        }
         Text(h.summary, color = dcs.onSurface, fontSize = 14.sp, fontFamily = BpUi, modifier = Modifier.padding(top = 6.dp).testTag("handoff.summary"))
         if (h.note.isNotEmpty()) DMono(Msg.android_handoff_note(h.note), dcs.onSurfaceVariant, 12, Modifier.padding(top = 4.dp), lines = 4)
         h.refs.forEachIndexed { i, r ->

@@ -215,6 +215,23 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 }
             }
         }
+        "thread.move_machine" => {
+            let th = {
+                let x = s(p, "source");
+                if x.is_empty() { s(p, "thread") } else { x }
+            };
+            let to = s(p, "to");
+            if th.is_empty() || to.is_empty() { Err(err("thread and to")) } else {
+                let mut q = p.clone();
+                if crate::net::far::is(th) {
+                    if let Some(o) = q.as_object_mut() {
+                        o.remove("thread");
+                        o.insert("source".into(), json!(th));
+                    }
+                }
+                rpc(hub, c, "thread.move_machine", q).await.map(|r| r["result"].clone())
+            }
+        }
         "chats.list" => chats(hub, p).await,
         "device.register" | "device.drop" | "device.prefs" | "push.seen" | "desk.look" => rpc(hub, c, m, p.clone()).await.map(|_| json!({})),
         "push.state" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),

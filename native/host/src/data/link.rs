@@ -112,7 +112,16 @@ pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
                     let m = hub.mirrors(); let here = m.here();
                     let named = m.shown(|far| crate::mirror::thread_ref(&id, &here, &|t| g.threads.get(t).map_or(false, |x| !x.deleted), far));
                     if let Some(t) = named { Ok(json!({"kind":"thread","thread":t,"msg":r.frag})) }
-                    else if id.contains('~') && hub.far().map_or(false, |f| f.has(&id)) { Ok(json!({"kind":"thread","thread":id})) }
+                    else if id.contains('~') && hub.far().map_or(false, |f| f.has(&id)) { Ok(json!({"kind":"thread","thread":id,"msg":r.frag})) }
+                    else if th.contains('~') {
+                        if let Some((_, local_id)) = id.split_once('~').filter(|(_, l)| g.threads.get(*l).map_or(false, |x| !x.deleted)) {
+                            Ok(json!({"kind":"thread","thread":local_id,"msg":r.frag}))
+                        } else if id.contains('~') {
+                            none("That thread is on a machine this hub does not mirror (yet).")
+                        } else {
+                            none("That thread is not on this hub.")
+                        }
+                    }
                     else if id.contains('~') { none("That thread is on a machine this hub does not mirror (yet).") } else { none("That thread is not on this hub.") }
                 }
                 "project" => if g.projects.get(&id).map_or(false, |p| !p.removed) { Ok(json!({"kind":"project","project":id})) } else if id.contains('~') { none("That project is on another machine.") } else { none("That project is not on this hub.") },

@@ -2851,8 +2851,18 @@ struct DataHandoffCard: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Button { if let u = URL(string: "backplane://thread/\(handoff.from)") { client.openLink(u, thread: thread) } } label: { Text(Tr.ios_handoff_from(title: handoff.title)).dmono(11).foregroundStyle(BackplaneDesign.accent).lineLimit(1) }
-                .accessibilityIdentifier("handoff.back")
+            HStack(spacing: 6) {
+                Button { if let u = URL(string: "backplane://thread/\(handoff.from)") { client.openLink(u, thread: thread) } } label: {
+                    Text(handoff.fromMachine.isEmpty ? Tr.ios_handoff_from(title: handoff.title) : "‹ Moved from \(handoff.fromMachine) · \(handoff.title)")
+                        .dmono(11).foregroundStyle(BackplaneDesign.accent).lineLimit(1)
+                }.accessibilityIdentifier("handoff.back")
+                Spacer(minLength: 0)
+                if !handoff.gitBranch.isEmpty || (!handoff.gitStatus.isEmpty && handoff.gitStatus != "clean") {
+                    let st = handoff.gitStatus == "applied" ? "patch applied" : handoff.gitStatus == "saved_patch" ? "patch saved" : handoff.gitStatus == "clean" ? "" : handoff.gitStatus
+                    let badge = [handoff.gitBranch, st].filter { !$0.isEmpty }.joined(separator: " · ")
+                    Text(badge).dmono(10).foregroundStyle(BackplaneDesign.accent).padding(.horizontal, 6).padding(.vertical, 2).dbox(fill: BackplaneDesign.panel).accessibilityIdentifier("handoff.git")
+                }
+            }
             Text(handoff.summary).dmono(13).foregroundStyle(BackplaneDesign.text).accessibilityIdentifier("handoff.summary")
             if !handoff.note.isEmpty { Text(Tr.ios_handoff_note(note: handoff.note)).dmono(12).foregroundStyle(BackplaneDesign.dim) }
             ForEach(Array(handoff.refs.enumerated()), id: \.offset) { i, r in

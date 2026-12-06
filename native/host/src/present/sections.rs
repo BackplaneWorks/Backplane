@@ -126,7 +126,7 @@ fn thread_row_with(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[Ta
         // another machine's thread can be hidden here (its menu's first item on the desktop, a long press on the phones)
         "hide":hide_of(hub,t),"lead":if hide_of(hub,t).is_empty() { json!([]) } else { json!([{"label":"Hide","action":"thread-hide","value":hide_of(hub,t),"tone":"settle","options":[]}]) },
         "label":badge(f.word,want(t,f.word)).0,"tone":badge(f.word,want(t,f.word)).1,"glyph":glyph(f.word,want(t,f.word)),"snooze":snooze_of(hub,f),
-        "settle":settle_of(hub,f),"menu":thread_menu_with(hub,f,&p.key,folders,folder_id)});
+        "settle":settle_of(hub,f),"menu":thread_menu_for(hub,f,p,folders,folder_id)});
     // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
     super::home::enrich(&mut row, t.src, &t.id, f.word, &p.origin);
     row["checks"] = json!("");
@@ -226,6 +226,57 @@ fn settle_of(hub: &str, f: &Th) -> String {
 pub fn thread_menu(hub: &str, f: &Th) -> Value {
     thread_menu_with(hub, f, "", &[], "")
 }
+/// Machines a thread in `p` can move to (`row-move-machine` submenu items):
+/// - local thread -> every paired remote machine in `p` (with `<link>~<id>`), tagging offline ones with a note
+/// - remote thread -> this machine (`@here`) if `p.here.is_some()`, plus any other paired remote machine in `p`
+pub fn move_machine_targets(hub: &str, p: &MergedProject, t: &MergedThread) -> Vec<Value> {
+    if t.src.is_none() || t.archived { return vec![] }
+    let q = qid(hub, &t.id);
+    let mut out = vec![];
+    // For a remote thread, offer "Move here" (`@here`) when this machine also has the project.
+    // Moving a remote thread to a third machine is done from its owning machine.
+    if !t.machine.is_empty() {
+        if p.here.is_some() {
+            let here_label = p.machines.iter().find(|m| m["here"] == true).and_then(|m| m["name"].as_str()).filter(|s| !s.is_empty()).unwrap_or("This machine");
+            out.push(json!({"id":"machine","label":format!("{here_label} (here)"),"action":"row-move-machine","value":format!("{q}\u{1f}@here")}));
+        }
+        return out;
+    }
+    let mut seen_links: Vec<String> = vec![];
+    for (m_name, pid) in &p.ids {
+        if m_name.is_empty() { continue }
+        let Some((link, _)) = pid.split_once('~') else { continue };
+        seen_links.push(link.to_string());
+        let dim = p.machines.iter().find(|m| m["name"].as_str() == Some(m_name.as_str())).map_or(false, |m| m["dim"] == true);
+        let mut item = json!({"id":"machine","label":m_name,"action":"row-move-machine","value":format!("{q}\u{1f}{link}")});
+        if dim { item["note"] = json!("Offline — will queue until back"); }
+        out.push(item);
+    }
+    // Plug-and-play: also include verified paired machines immediately after pairing (before watch_origins' 60s tick merges p.ids).
+    if let Some(peering) = crate::net::start::peering() {
+        let extra: Vec<(String, String)> = peering.table.with(|pt| {
+            pt.live()
+                .into_iter()
+                .filter(|r| pt.verified(&r.id) && !pt.sync_off(&r.name) && !seen_links.contains(&r.id))
+                .map(|r| (r.id, r.name))
+                .collect()
+        });
+        for (link, m_name) in extra {
+            out.push(json!({"id":"machine","label":m_name,"action":"row-move-machine","value":format!("{q}\u{1f}{link}")}));
+        }
+    }
+    out
+}
+
+pub fn thread_menu_for(hub: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str) -> Value {
+    let mut v = thread_menu_with(hub, f, &p.key, folders, folder_id).as_array().cloned().unwrap_or_default();
+    let targets = move_machine_targets(hub, p, f.t);
+    if !targets.is_empty() {
+        v.push(json!({"id":"move_machine","label":"Move to machine\u{2026}","action":"","value":"","sub":targets}));
+    }
+    json!(v)
+}
+
 pub fn thread_menu_with(hub: &str, f: &Th, project_key: &str, folders: &[TaskFolder], folder_id: &str) -> Value {
     let t = f.t;
     if !t.machine.is_empty() || t.src.is_none() || t.archived { return json!([]) }

@@ -31,5 +31,15 @@ check(chatMenu.map(\.id) == ["pin", "settle", "move"], "a chat's menu: pin, sett
 check(chatMenu[2].isMove && !chatMenu[0].isMove && chatMenu[2].sub[0].action == DMenuItem.moveProject && chatMenu[2].sub[0].value == "c1\u{1f}p1", "Move to project lists the projects", chatMenu[2].sub)
 check(DMenuItem.thread([DMenuItem(id: "move", label: "Move to project…")]).isEmpty, "no project to move to: no item")
 
+// a paired machine move submenu (`move_machine` with `row-move-machine` items)
+let machJson = """
+[{"id":"pin","label":"Pin","action":"row-pin","value":"t1"},
+ {"id":"move_machine","label":"Move to machine…","action":"","value":"","sub":[{"id":"machine","label":"laptop-b","action":"row-move-machine","value":"t1\\u001flaptop-b"}]}]
+"""
+let machMenu = DMenuItem.thread(try! JSONDecoder().decode([DMenuItem].self, from: Data(machJson.utf8)))
+check(machMenu.map(\.id) == ["pin", "move_machine"], "thread menu preserves move_machine", machMenu.map(\.id))
+check(machMenu[1].isMove && !machMenu[0].isMove && machMenu[1].sub[0].action == DMenuItem.moveMachine && machMenu[1].sub[0].value == "t1\u{1f}laptop-b", "Move to machine lists paired targets", machMenu[1].sub)
+check(DMenuItem.thread([DMenuItem(id: "move_machine", label: "Move to machine…")]).isEmpty, "no paired machine target: item omitted")
+
 print("section-menu: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

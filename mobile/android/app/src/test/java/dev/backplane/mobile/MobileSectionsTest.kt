@@ -91,6 +91,22 @@ class MobileSectionsTest {
         assertTrue(DMenuItem.thread(DMenuItem.list(JSONArray("""[{"id":"move","label":"Move to project…","sub":[]}]"""))).isEmpty())
     }
 
+    @Test fun threadMenuPreservesMoveToMachineSubmenu() {
+        val raw = JSONArray(
+            """[
+                {"id":"pin","label":"Pin","action":"row-pin","value":"t1"},
+                {"id":"move_machine","label":"Move to machine…","action":"","value":"","sub":[{"id":"machine","label":"laptop-b","action":"row-move-machine","value":"t1\u001flaptop-b"}]}
+            ]"""
+        )
+        val menu = DMenuItem.thread(DMenuItem.list(raw))
+        assertEquals(listOf("pin", "move_machine"), menu.map { it.id })
+        assertTrue(DMenuItem.isMove(menu[1]))
+        assertFalse(DMenuItem.isMove(menu[0]))
+        assertEquals(DMenuItem.MOVE_MACHINE, menu[1].sub[0].action)
+        assertEquals("t1\u001flaptop-b", menu[1].sub[0].value)
+        assertTrue(DMenuItem.thread(DMenuItem.list(JSONArray("""[{"id":"move_machine","label":"Move to machine…","sub":[]}]"""))).isEmpty())
+    }
+
     @Test fun partitionsInboxAndBenchAndComputesQuickJump() {
         val raw = JSONArray(
             """[

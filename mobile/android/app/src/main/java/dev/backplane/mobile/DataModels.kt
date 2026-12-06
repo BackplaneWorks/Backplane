@@ -139,10 +139,11 @@ fun pushJson(p: DPush): JSONObject = JSONObject().put("urgent", p.urgent).put("a
         .put("links", JSONArray(it.links.map { l -> JSONObject().put("label", l.label).put("url", l.url) }))
 }))
 /** A `/give` received: where it came from, the person's note, the summary and what the work touched; a reference opens by `link.resolve {url, thread}`. */
-data class DHandoff(val from: String, val title: String, val note: String, val summary: String, val refs: List<DRef>)
+data class DHandoff(val from: String, val title: String, val note: String, val summary: String, val refs: List<DRef>, val fromMachine: String = "", val gitBranch: String = "", val gitStatus: String = "", val patchPath: String = "")
 data class DRef(val kind: String, val label: String, val url: String, val thread: String)
-fun parseHandoff(o: JSONObject) = DHandoff(o.str("from"), o.str("title"), o.str("note"), o.str("summary"), o.optJSONArray("refs").list { DRef(it.str("kind"), it.str("label"), it.str("url"), it.str("thread")) })
+fun parseHandoff(o: JSONObject) = DHandoff(o.str("from"), o.str("title"), o.str("note"), o.str("summary"), o.optJSONArray("refs").list { DRef(it.str("kind"), it.str("label"), it.str("url"), it.str("thread")) }, o.str("from_machine"), o.str("git_branch"), o.str("git_status"), o.str("patch_path"))
 fun handoffJson(h: DHandoff): JSONObject = JSONObject().put("from", h.from).put("title", h.title).put("note", h.note).put("summary", h.summary)
+    .put("from_machine", h.fromMachine).put("git_branch", h.gitBranch).put("git_status", h.gitStatus).put("patch_path", h.patchPath)
     .put("refs", JSONArray(h.refs.map { JSONObject().put("kind", it.kind).put("label", it.label).put("url", it.url).put("thread", it.thread) }))
 /** The `term` of a kind:"term" entry: the key its screen is read and watched under, and what it ran. */
 data class DTermRef(val key: String, val id: String, val title: String, val cols: Int, val rows: Int, val cmd: String)

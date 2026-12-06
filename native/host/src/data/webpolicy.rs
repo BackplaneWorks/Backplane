@@ -59,6 +59,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "thread.create"
         | "thread.model"
         | "thread.move_project"
+        | "thread.move_machine"
         | "thread.planonce"
         | "thread.review"
         | "plan.approve"

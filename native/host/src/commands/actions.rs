@@ -126,6 +126,13 @@ pub fn act(req: &Req) -> Option<ActOut> {
             if th.is_empty() || project.is_empty() { return None }
             a.rpc("thread.move_project", json!({"thread": th, "project": project})); a.set("@del", ""); a.set("@menu", "");
         }
+        // move/continue a thread on another paired machine (`<thread>\u{1f}<link_or_@here>`, thread.move_machine)
+        "row-move-machine" => {
+            let Some((raw_th, to)) = v.split_once('\u{1f}') else { return None };
+            let th = raw_th.rsplit_once('|').map_or(raw_th, |(_, r)| r);
+            if th.is_empty() || to.is_empty() { return None }
+            a.rpc("thread.move_machine", json!({"source": th, "to": to, "queue_if_away": true})); a.set("@del", ""); a.set("@menu", "");
+        }
         // the project's menu: Rename opens the same rename box a thread's does, on the project (rename-save sends project.rename)
         "proj-rename" => {
             if v.is_empty() { return None }

@@ -465,9 +465,13 @@ pub(crate) fn plain_act(e: &Ent) -> Value {
     // a chat terminal (term/emb.rs): a card in the timeline, its screen streamed by `term` frames under `key` (set by thread_object_checked)
     if e.role == "term" && e.akind == "terminal" { let (title, cols, rows, cmd) = term_summary(&e.text);
         return json!({"id": e.id, "kind": "term", "text": title, "title": title, "cols": cols, "rows": rows, "cmd": cmd}) }
-    // a `/give` handoff received: the summary, what the work touched and the way back to its source (commands/handoff.rs)
+    // a `/give` or cross-machine move handoff received: the summary, what the work touched and the way back to its source (commands/handoff.rs)
     if e.role == HANDOFF_TONE { if let Some(c) = handoff_card(&e.text) {
-        return json!({"id": e.id, "kind": "handoff", "text": c["summary"], "title": c["title"], "from": c["from"], "note": c["note"], "refs": c["refs"]}) } }
+        let mut out = json!({"id": e.id, "kind": "handoff", "text": c["summary"], "title": c["title"], "from": c["from"], "note": c["note"], "refs": c["refs"]});
+        for (src_k, dst_k) in [("from_machine", "fromMachine"), ("to_machine", "toMachine"), ("git_branch", "gitBranch"), ("git_status", "gitStatus"), ("patch_path", "patchPath")] {
+            if let Some(v) = c.get(src_k).and_then(Value::as_str).filter(|s| !s.is_empty()) { out[dst_k] = json!(v); }
+        }
+        return out } }
     let text = if e.akind == "result" && e.text.trim().is_empty() { "The turn ended with an error; the agent gave no reason.".to_string() } else if e.text == e.akind { String::new() } else { e.text.clone() };
     let tone = if e.akind == "restart" { "info restart".to_string() } else { e.role.clone() };
     let mut a = json!({"id": e.id, "kind": "act", "tone": tone, "label": shown_name(&e.akind), "text": text});

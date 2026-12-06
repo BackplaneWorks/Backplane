@@ -992,6 +992,13 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
                 rpc(hub, c, "thread.move_project", json!({"thread":th,"project":proj})).await?;
                 return Ok(json!({}))
             }
+            if a == "row-move-machine" {
+                let (raw_th, to) = v.split_once('\u{1f}').unwrap_or(("", ""));
+                let th = raw_th.rsplit('|').next().unwrap_or(raw_th);
+                if th.is_empty() || to.is_empty() { return Err(err("value: <thread>\u{1f}<machine>")) }
+                let r = rpc(hub, c, "thread.move_machine", json!({"source":th,"to":to,"queue_if_away":true})).await?;
+                return Ok(r["result"].clone())
+            }
             // `project-page` <key>: the person opened a project's page on this client, a visit (the bench orders by it; at most one write in ten minutes)
             if !matches!(a, "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-move" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "project-page" | "recent-read-all" | "tabs-order" | "pane-fold" | "pane-size" | "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file") { return Err(err("no such action")) }
             let Some(pol) = crate::statehost::policies() else { return Err(err("state is starting")) };

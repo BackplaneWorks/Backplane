@@ -708,6 +708,7 @@ function mountApp(): void {
     },
     onNewChat: () => { void createThread(CHATS); },
     onMoveToProject: (id) => openMoveToProject(id),
+    onMoveToMachine: (id, targets) => openMoveToMachine(id, targets),
     onDismissHomeMove: () => {
       void hub.rpc<{ home?: HomeInfo }>("home.move.dismiss", {})
         .then((res) => {
@@ -1362,6 +1363,7 @@ function mountApp(): void {
   );
 
   let homeInfo: HomeInfo | null = null;
+  let fleetInfo: FleetInfo | null = null;
   let presenceInfo: PresenceInfo | null = null;
   let noProvider: NoProviderNotice | null = null;
   const settings = new SettingsModal(root, {
@@ -1512,10 +1514,37 @@ function mountApp(): void {
       threadMenuPop.classList.add("bp-hidden");
       return;
     }
-    const items: Array<{ label: string; danger?: boolean; run: () => void }> = [
+    const items: Array<{ label: string; danger?: boolean; testId?: string; run: () => void }> = [
       {
         label: "Rename…",
         run: () => renameThread(th),
+      },
+      {
+        label: t("thread.move_machine", "Move to machine…"),
+        testId: "thread-menu-move-machine",
+        run: () => {
+          const isRemote = th.id.includes("~");
+          const targets: Array<{ label: string; value: string; note?: string }> = [];
+          if (isRemote) {
+            targets.push({ label: "This machine (here)", value: `${th.id}\u001f@here` });
+          } else {
+            const hereName = (hub.hello?.hubName || "").toLowerCase();
+            for (const m of fleetInfo?.machines ?? []) {
+              const name = (m.name || "").trim();
+              const mid = (m.mid || "").trim();
+              if (!name && !mid) continue;
+              if (mid === "here" || mid === "local" || (hereName && name.toLowerCase() === hereName)) continue;
+              const to = name || mid;
+              const offline = m.state === "away" || m.state === "off" || m.state === "offline";
+              targets.push({
+                label: name || mid,
+                value: `${th.id}\u001f${to}`,
+                note: offline ? "Offline — will queue until back" : undefined,
+              });
+            }
+          }
+          openMoveToMachine(th.id, targets);
+        },
       },
       { label: th.pinned ? t("menu.unpin", "Unpin") : t("menu.pin", "Pin"), run: () => { void runThreadAct(th.id, th.pinned ? "unpin" : "pin"); } },
       { label: th.settled ? t("phone.unsettle", "Unsettle") : t("menu.settle", "Settle"), run: () => { void runThreadAct(th.id, th.settled ? "unsettle" : "settle"); } },
@@ -1534,6 +1563,7 @@ function mountApp(): void {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "bp-popover-item" + (it.danger ? " danger" : "");
+      if (it.testId) btn.setAttribute("data-testid", it.testId);
       btn.textContent = it.label;
       btn.addEventListener("click", () => {
         threadMenuPop.classList.add("bp-hidden");
@@ -1654,6 +1684,83 @@ function mountApp(): void {
       });
       bodyEl.appendChild(row);
     }
+    bodyEl.appendChild(err);
+    modal.append(head, bodyEl);
+    backdrop.appendChild(modal);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) backdrop.remove(); });
+    root?.appendChild(backdrop);
+  }
+
+  /** Move to machine…: move or continue a thread on another paired machine (`thread.move_machine`). */
+  function openMoveToMachine(
+    threadId: string,
+    targets: Array<{ label: string; value: string; note?: string }>,
+  ): void {
+    const th = threads.find((x) => x.id === threadId);
+    const backdrop = document.createElement("div");
+    backdrop.className = "bp-modal-backdrop";
+    backdrop.setAttribute("data-testid", "move-machine-modal");
+    const modal = document.createElement("div");
+    modal.className = "bp-modal";
+    const head = document.createElement("div");
+    head.className = "bp-modal-head";
+    const h2 = document.createElement("h2");
+    h2.textContent = t("thread.move_machine", "Move to machine…");
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "bp-modal-close";
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => backdrop.remove());
+    head.append(h2, closeBtn);
+
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "bp-modal-body";
+    const intro = document.createElement("p");
+    intro.className = "bp-move-note";
+    intro.textContent = th?.title
+      ? `Move "${th.title}" with its conversation context and git state to another paired machine.`
+      : "Move this thread with its conversation context and git state to another paired machine.";
+    const noteInput = document.createElement("input");
+    noteInput.type = "text";
+    noteInput.placeholder = "Optional handoff note for the agent…";
+    noteInput.className = "bp-input";
+    noteInput.setAttribute("data-testid", "move-machine-note");
+    noteInput.style.cssText = "width:100%;margin-bottom:10px;padding:6px 8px;box-sizing:border-box;";
+    const err = document.createElement("div");
+    err.className = "bp-form-err";
+    bodyEl.append(intro, noteInput);
+
+    for (const target of targets) {
+      const to = target.value.includes("\u001f") ? target.value.split("\u001f")[1] : target.value;
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "bp-move-row";
+      row.setAttribute("data-testid", `move-machine-target-${to}`);
+      row.textContent = target.note ? `${target.label} (${target.note})` : target.label;
+      row.addEventListener("click", () => {
+        row.disabled = true;
+        err.textContent = "";
+        void hub.rpc<{ state?: string; thread?: string; note?: string; machine?: string }>("thread.move_machine", {
+          thread: threadId,
+          to,
+          note: noteInput.value.trim(),
+          queue_if_away: true,
+        })
+          .then((res) => {
+            backdrop.remove();
+            void refreshSections();
+            if (res.state === "moved" && res.thread) {
+              void selectThread(res.thread);
+            }
+          })
+          .catch((e) => {
+            row.disabled = false;
+            err.textContent = e instanceof Error ? e.message : "Could not move thread";
+          });
+      });
+      bodyEl.appendChild(row);
+    }
+
     bodyEl.appendChild(err);
     modal.append(head, bodyEl);
     backdrop.appendChild(modal);
@@ -2919,7 +3026,8 @@ function mountApp(): void {
       homeInfo = hello.home ?? null;
       presenceInfo = hello.presence ?? null;
       sidebar.setHome(homeInfo, presenceInfo);
-      sidebar.setFleet(hello.fleet ?? null);
+      fleetInfo = hello.fleet ?? null;
+      sidebar.setFleet(fleetInfo);
       void refreshM7Live();
       applyNoProvider(parseNoProvider(hello.noProvider));
       if (settings.isOpen()) void settings.refresh();
@@ -3096,7 +3204,8 @@ function mountApp(): void {
         break;
       }
       case "fleet": {
-        sidebar.setFleet((p.fleet as FleetInfo | null | undefined) ?? null);
+        fleetInfo = (p.fleet as FleetInfo | null | undefined) ?? null;
+        sidebar.setFleet(fleetInfo);
         void refreshM7Live();
         break;
       }
