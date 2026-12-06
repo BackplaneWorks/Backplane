@@ -36,7 +36,7 @@ import kotlin.math.tan
 
 private const val VIEW = """
 uniform vec2 size;
-uniform vec2 off;
+uniform vec2 camCenter;
 uniform float scale;
 uniform int three;
 uniform mat4 mvp;
@@ -49,7 +49,8 @@ layout(location = 0) in vec4 ab;
 layout(location = 1) in float rr;
 $VIEW
 flat out vec2 A;
-flat out vec2 B;
+flat out vec2 D;
+flat out float L;
 flat out float R;
 void main() {
   vec2 a; vec2 b; float r; vec4 ca = vec4(0.0, 0.0, 0.0, 1.0); vec4 cb = ca;
@@ -61,8 +62,10 @@ void main() {
     b = vec2(cb.x / cb.w * 0.5 + 0.5, 0.5 - cb.y / cb.w * 0.5) * size;
     r = max(rr * focal / min(ca.w, cb.w), 0.5);
   } else {
-    a = ab.xy * scale + off;
-    b = ab.zw * scale + off;
+    // Camera-center-relative subtraction before scaling eliminates float32 jitter at extreme deep zoom.
+    vec2 halfSize = size * 0.5;
+    a = (ab.xy - camCenter) * scale + halfSize;
+    b = (ab.zw - camCenter) * scale + halfSize;
     // never thinner than a pixel (a zero-width KiCad line is a hairline)
     r = max(rr * scale, 0.5);
   }
@@ -73,7 +76,7 @@ void main() {
   float pad = r + 1.0;
   bool bend = (gl_VertexID & 1) == 1;
   vec2 q = (bend ? b + dir * pad : a - dir * pad) + n * (((gl_VertexID & 2) == 2 ? 1.0 : -1.0) * pad);
-  A = a; B = b; R = r;
+  A = a; D = dir; L = l; R = r;
   vec2 c = q / size * 2.0 - 1.0;
   if (three == 1) {
     vec4 e = bend ? cb : ca;
@@ -83,20 +86,21 @@ void main() {
   }
 }"""
 
-// the edge is measured at the pixel itself
+// the edge is measured at the pixel itself; normalized direction avoids dot(ba, ba) overflow on long deep-zoom traces
 private const val CAP_F = """#version 300 es
 precision highp float;
 flat in vec2 A;
-flat in vec2 B;
+flat in vec2 D;
+flat in float L;
 flat in float R;
 uniform vec2 size;
 uniform float fade;
 out vec4 o;
 void main() {
   vec2 p = vec2(gl_FragCoord.x, size.y - gl_FragCoord.y);
-  vec2 pa = p - A, ba = B - A;
-  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-  float d = length(pa - ba * h);
+  vec2 pa = p - A;
+  float h = clamp(dot(pa, D), 0.0, L);
+  float d = length(pa - D * h);
   o = vec4(clamp(R + 0.5 - d, 0.0, 1.0) * fade);
 }"""
 
@@ -107,7 +111,7 @@ void main() {
   if (three == 1) {
     gl_Position = mvp * vec4(pt, z, 1.0);
   } else {
-    vec2 c = (pt * scale + off) / size * 2.0 - 1.0;
+    vec2 c = ((pt - camCenter) * scale + size * 0.5) / size * 2.0 - 1.0;
     gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
   }
 }"""
@@ -376,13 +380,14 @@ class PlotRenderer : GLSurfaceView.Renderer {
     // capsules, fill vertices, the model, the slab, the highlight's capsules and fills
     private val bufs = IntArray(6)
     private val vao = IntArray(1)
-    // the scene, coverage, and the model's multisampled target
-    private val fbo = IntArray(3)
+    // the scene, coverage, the 3D multisampled target, and the 2D coverage multisampled target
+    private val fbo = IntArray(4)
     private val tex = IntArray(2)
-    // depth and stencil; the multisampled colour, depth and stencil
-    private val rb = IntArray(3)
+    // depth and stencil; 3D multisampled colour/depth; 2D coverage multisampled R8/stencil
+    private val rb = IntArray(5)
     private var samples = 0
     private var ms = 0
+    private var msCov = 0
     private var msSize = 0L
     // the camera this frame is drawn with
     private var cam = Orbit()
@@ -404,9 +409,9 @@ class PlotRenderer : GLSurfaceView.Renderer {
         gradP = Program(QUAD_V, GRAD_F)
         glGenBuffers(6, bufs, 0)
         glGenVertexArrays(1, vao, 0)
-        glGenFramebuffers(3, fbo, 0)
+        glGenFramebuffers(4, fbo, 0)
         glGenTextures(2, tex, 0)
-        glGenRenderbuffers(3, rb, 0)
+        glGenRenderbuffers(5, rb, 0)
         val n = IntArray(1)
         glGetIntegerv(GL_MAX_SAMPLES, n, 0)
         samples = if (n[0] >= 2) min(n[0], 4) else 0
@@ -434,6 +439,18 @@ class PlotRenderer : GLSurfaceView.Renderer {
             glBindFramebuffer(GL_FRAMEBUFFER, fbo[i])
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex[i], 0)
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rb[0])
+        }
+        // 4x MSAA 2D coverage FBO: gives rotated SMD pads, pours, and schematic fills smooth anti-aliased edges
+        msCov = samples
+        if (msCov >= 2) {
+            glBindRenderbuffer(GL_RENDERBUFFER, rb[3])
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, msCov, GL_R8, w, h)
+            glBindRenderbuffer(GL_RENDERBUFFER, rb[4])
+            glRenderbufferStorageMultisample(GL_RENDERBUFFER, msCov, GL_DEPTH24_STENCIL8, w, h)
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo[3])
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb[3])
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, rb[4])
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) msCov = 0
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
     }
@@ -566,7 +583,10 @@ class PlotRenderer : GLSurfaceView.Renderer {
 
     private fun view(p: Program) {
         glUniform2f(p.at("size"), w.toFloat(), h.toFloat())
-        glUniform2f(p.at("off"), offX, offY)
+        val s = scale.toDouble().coerceAtLeast(1e-9)
+        val cx = ((w * 0.5 - offX.toDouble()) / s).toFloat()
+        val cy = ((h * 0.5 - offY.toDouble()) / s).toFloat()
+        glUniform2f(p.at("camCenter"), cx, cy)
         glUniform1f(p.at("scale"), scale)
         glUniform1i(p.at("three"), if (three) 1 else 0)
         glUniformMatrix4fv(p.at("mvp"), 1, false, mvp, 0)
@@ -576,7 +596,8 @@ class PlotRenderer : GLSurfaceView.Renderer {
 
     // one layer's coverage (fills by stencil, then capsules), laid over the scene
     private fun layer(color: FloatArray, capBuf: Int, caps: List<Pair<IntRange, Float>>, triBuf: Int, tris: List<Pair<IntRange, Float>>) {
-        glBindFramebuffer(GL_FRAMEBUFFER, fbo[1])
+        val useMsaa2D = !three && msCov >= 2
+        glBindFramebuffer(GL_FRAMEBUFFER, if (useMsaa2D) fbo[3] else fbo[1])
         glClearColor(0f, 0f, 0f, 0f)
         glClearStencil(0)
         glStencilMask(0xFF)
@@ -628,6 +649,11 @@ class PlotRenderer : GLSurfaceView.Renderer {
         glDisableVertexAttribArray(0)
         glDisableVertexAttribArray(1)
         glDisable(GL_DEPTH_TEST)
+        if (useMsaa2D) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[3])
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo[1])
+            glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST)
+        }
         // the layer over the scene
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[0])
         glBlendEquation(GL_FUNC_ADD)
@@ -1049,12 +1075,13 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
             renderer.orbit = o.copy().zoom(by, (x - width / 2f) * s, (height / 2f - y) * s)
             return
         }
-        val s0 = renderer.scale
-        val s = min(max(s0 * by, fit * zmin), max(zmax, fit))
+        val s0 = renderer.scale.toDouble()
+        val maxZoom = max(zmax.toDouble(), max(2.0, fit.toDouble() * 200.0))
+        val s = min(max(s0 * by.toDouble(), (fit * zmin).toDouble()), maxZoom)
         val k = s / s0
-        renderer.offX = x - (x - renderer.offX) * k
-        renderer.offY = y - (y - renderer.offY) * k
-        renderer.scale = s
+        renderer.offX = (x.toDouble() - (x.toDouble() - renderer.offX.toDouble()) * k).toFloat()
+        renderer.offY = (y.toDouble() - (y.toDouble() - renderer.offY.toDouble()) * k).toFloat()
+        renderer.scale = s.toFloat()
     }
 
     // where on the board a point of the view lands (micrometres), and on

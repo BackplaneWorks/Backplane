@@ -119,6 +119,9 @@ impl Varints<'_> {
 /// One chunk, decoded once: strokes as capsules (ax ay bx by r) and fills as fan triangles (6 floats each), micrometres.
 #[derive(Debug, Default, PartialEq)]
 pub struct Chunk { pub layer: u32, pub color: u32, pub alpha: f32, pub own: bool, pub caps: Vec<f32>, pub tris: Vec<f32>, pub polys: Vec<Vec<f32>>,
+    /// Precomputed per-polygon bounding boxes (micrometres, aligned with `polys`) and chunk-wide AABB (`has_bbox` = true when populated),
+    /// enabling O(1) viewport culling at deep zoom without scanning every polygon vertex.
+    pub poly_bboxes: Vec<[f32; 4]>, pub bbox: [f32; 4], pub has_bbox: bool,
     /// What a tap can pick: each piece's info index (its line in the hub's info file), its box and its points (`pts[at..at+n]`, x y pairs) as a dot, a stroke or a fill.
     pub pieces: Vec<Piece>, pub pts: Vec<f32>, pub r: f32 }
 /// kind: 0 a fill (polygon), 1 a stroke (polyline of radius `Chunk::r`), 2 a dot.
@@ -135,26 +138,32 @@ impl Chunk {
         let data = match o.get("d") { Some(C::Bytes(b)) => b, _ => &empty };
         let mut v = Varints { b: data, i: 0, ok: true };
         let (mut px, mut py) = (0i32, 0i32);
+        let mut cb = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         while v.more() {
             let info = v.next();
             let mut pts: Vec<f32> = Vec::new();
             let mut point = |v: &mut Varints| { px = px.wrapping_add(v.signed()); py = py.wrapping_add(v.signed()); (px as f32, py as f32) };
+            let mut is_poly = false;
             if mode == 2 { let (x, y) = point(&mut v); pts = vec![x, y]; c.caps.extend([x, y, x, y, r]); }
             else {
                 let n = v.next() as usize;
                 for _ in 0..n.min(1 << 20) { if !v.more() { break; } let (x, y) = point(&mut v); pts.extend([x, y]); }
-                if mode == 0 { fan(&pts, &mut c.tris); if pts.len() >= 6 { c.polys.push(pts.clone()); } } else { path(&pts, r, &mut c.caps); }
+                if mode == 0 { fan(&pts, &mut c.tris); if pts.len() >= 6 { c.polys.push(pts.clone()); is_poly = true; } } else { path(&pts, r, &mut c.caps); }
             }
             if !pts.is_empty() {
                 let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
                 for q in pts.chunks_exact(2) { x0 = x0.min(q[0]); x1 = x1.max(q[0]); y0 = y0.min(q[1]); y1 = y1.max(q[1]); }
+                if is_poly { c.poly_bboxes.push([x0, y0, x1, y1]); }
                 let kind = if mode == 2 || pts.len() == 2 { 2 } else if mode == 0 { 0 } else { 1 };
                 // a fill's box is its outline's (a tint's `w` is its colour, not a width: padded by it, a comparison's mark boxed the whole world)
                 let r = if mode == 0 { 0. } else { r };
-                c.pieces.push(Piece { info, bbox: [x0 - r, y0 - r, x1 + r, y1 + r], at: c.pts.len() as u32, n: (pts.len() / 2) as u32, kind });
+                let pbox = [x0 - r, y0 - r, x1 + r, y1 + r];
+                cb = [cb[0].min(pbox[0]), cb[1].min(pbox[1]), cb[2].max(pbox[2]), cb[3].max(pbox[3])];
+                c.pieces.push(Piece { info, bbox: pbox, at: c.pts.len() as u32, n: (pts.len() / 2) as u32, kind });
                 c.pts.extend_from_slice(&pts);
             }
         }
+        if cb[0] <= cb[2] && cb[1] <= cb[3] { c.bbox = cb; c.has_bbox = true; }
         c
     }
 }
@@ -288,6 +297,7 @@ pub fn hit(f: &Frame, x: f32, y: f32, tol: f32, off: u32) -> Option<Pick> {
     let (mut best, mut best_on): (Option<Pick>, bool) = (None, false);
     for (ci, c) in f.chunks.iter().enumerate() {
         if c.layer < 32 && (off >> c.layer) & 1 == 1 { continue }
+        if c.has_bbox && (x < c.bbox[0] - tol || x > c.bbox[2] + tol || y < c.bbox[1] - tol || y > c.bbox[3] + tol) { continue }
         for p in &c.pieces {
             let b = p.bbox;
             if x < b[0] - tol || x > b[2] + tol || y < b[1] - tol || y > b[3] + tol { continue }
@@ -361,14 +371,30 @@ impl View {
         let scale = ((w * 0.94) / bw).min((h * 0.94) / bh);
         View { cx: (bbox[0] + bbox[2]) / 2., cy: (bbox[1] + bbox[3]) / 2., scale: if scale.is_finite() && scale > 0. { scale } else { 1e-3 } }
     }
-    /// Plot micrometres to viewport pixels (y down, as the board's y does).
-    pub fn to_px(&self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) { (w / 2. + (x - self.cx) * self.scale, h / 2. + (y - self.cy) * self.scale) }
-    pub fn to_plot(&self, px: f32, py: f32, w: f32, h: f32) -> (f32, f32) { (self.cx + (px - w / 2.) / self.scale, self.cy + (py - h / 2.) / self.scale) }
-    /// Zoom by `factor` keeping the plot point under the pointer fixed; bounded to 1/60 .. 20 of the fitted scale.
+    /// Plot micrometres to viewport pixels (y down, as the board's y does), using f64 subtraction for deep-zoom precision.
+    pub fn to_px(&self, x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
+        (
+            (w as f64 * 0.5 + (x as f64 - self.cx as f64) * self.scale as f64) as f32,
+            (h as f64 * 0.5 + (y as f64 - self.cy as f64) * self.scale as f64) as f32,
+        )
+    }
+    pub fn to_plot(&self, px: f32, py: f32, w: f32, h: f32) -> (f32, f32) {
+        (
+            (self.cx as f64 + (px as f64 - w as f64 * 0.5) / self.scale as f64) as f32,
+            (self.cy as f64 + (py as f64 - h as f64 * 0.5) / self.scale as f64) as f32,
+        )
+    }
+    /// Deep-zoom ceiling: allows inspecting fine-pitch pads/vias/silkscreen up to 200x fit or 2.0 px/um (2000 px/mm).
+    pub fn max_scale(fitted: f32) -> f32 { (fitted * 200.).max(2.0) }
+    /// Zoom by `factor` keeping the plot point under the pointer fixed; bounded to 1/60 .. max(200x fitted, 2.0 px/um).
     pub fn zoom(&self, factor: f32, px: f32, py: f32, w: f32, h: f32, fitted: f32) -> View {
-        let scale = (self.scale * factor).clamp(fitted / 60., fitted * 20.);
+        let scale = (self.scale * factor).clamp(fitted / 60., Self::max_scale(fitted));
         let (x, y) = self.to_plot(px, py, w, h);
-        View { cx: x - (px - w / 2.) / scale, cy: y - (py - h / 2.) / scale, scale }
+        View {
+            cx: (x as f64 - (px as f64 - w as f64 * 0.5) / scale as f64) as f32,
+            cy: (y as f64 - (py as f64 - h as f64 * 0.5) / scale as f64) as f32,
+            scale,
+        }
     }
     pub fn pan(&self, dx: f32, dy: f32) -> View { View { cx: self.cx - dx / self.scale, cy: self.cy - dy / self.scale, scale: self.scale } }
 }
@@ -533,7 +559,7 @@ mod tests {
         let z = v.zoom(2., 100., 80., 940., 500., v.scale);
         let (x2, y2) = z.to_plot(100., 80., 940., 500.);
         assert!((x - x2).abs() < 1e-2 && (y - y2).abs() < 1e-2);
-        assert!(v.zoom(1e9, 0., 0., 940., 500., v.scale).scale <= v.scale * 20.001); assert!(v.zoom(1e-9, 0., 0., 940., 500., v.scale).scale >= v.scale / 60.001);
+        assert!(v.zoom(1e9, 0., 0., 940., 500., v.scale).scale <= View::max_scale(v.scale) * 1.001); assert!(v.zoom(1e-9, 0., 0., 940., 500., v.scale).scale >= v.scale / 60.001);
         let p = v.pan(10., 0.); assert!(p.cx < v.cx);
     }
 

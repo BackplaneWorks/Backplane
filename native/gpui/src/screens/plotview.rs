@@ -98,6 +98,34 @@ impl Geo {
     /// fits whole serves the camera wherever it goes.
     fn tessellate(chunks: &[std::sync::Arc<Chunk>], v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> Geo {
         let key = TessKey::of(chunks, v, Bounds::new(o, size(px(w), px(h))), pad);
+        let n_threads = if sp.is_none() && chunks.len() >= 8 {
+            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6).min(chunks.len())
+        } else {
+            1
+        };
+        if n_threads > 1 {
+            let step = (chunks.len() + n_threads - 1) / n_threads;
+            let parts: Vec<Vec<(Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>> = std::thread::scope(|s| {
+                let hs: Vec<_> = chunks.chunks(step).map(|slice| {
+                    s.spawn(move || {
+                        slice.iter().map(|c| {
+                            let (paths, out) = chunk_paths(c, v, o, w, h, pad, None);
+                            ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)), out)
+                        }).collect::<Vec<_>>()
+                    })
+                }).collect();
+                hs.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+            });
+            let mut per = Vec::with_capacity(chunks.len());
+            let mut culled = false;
+            for part in parts {
+                for (entry, out) in part {
+                    culled |= out;
+                    per.push(entry);
+                }
+            }
+            return Geo { key, chunks: per, culled, _src: chunks.to_vec() };
+        }
         let mut per: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>> = Vec::with_capacity(chunks.len());
         let mut culled = false;
         for c in chunks {
@@ -186,6 +214,38 @@ fn finish_tess(running: &std::cell::Cell<bool>, current: bool) -> bool {
 
 fn color(c: &Chunk, factor: f32) -> Hsla { let mut r = rgb(c.color); r.a = c.alpha * factor; r.into() }
 
+/// Adaptive circle segment count for screen-space radius `rpx` (chord error <= 0.2 px, 10..=128 segments)
+/// so round pads, vias, and drill holes stay razor-smooth even at extreme deep zoom.
+pub fn circle_segments(rpx: f32) -> usize {
+    if rpx <= 1.0 { return 10; }
+    let cos_a = (1.0 - (0.2 / rpx).min(0.5)).clamp(-1.0, 1.0);
+    ((std::f32::consts::PI / cos_a.acos()).ceil() as usize).clamp(12, 128)
+}
+
+/// Liang-Barsky 2D segment clip against `[x0, x1] x [y0, y1]` in f64 precision. Keeps off-screen coordinates
+/// bounded at extreme deep zoom (zero f32 cancellation on 10^6 px spans) and rejects diagonal misses.
+pub fn clip_segment(a: (f32, f32), b: (f32, f32), x0: f32, y0: f32, x1: f32, y1: f32) -> Option<((f32, f32), (f32, f32))> {
+    let (ax, ay, bx, by) = (a.0 as f64, a.1 as f64, b.0 as f64, b.1 as f64);
+    let (dx, dy) = (bx - ax, by - ay);
+    let mut t0 = 0.0f64;
+    let mut t1 = 1.0f64;
+    for (p, q) in [(-dx, ax - x0 as f64), (dx, x1 as f64 - ax), (-dy, ay - y0 as f64), (dy, y1 as f64 - ay)] {
+        if p == 0.0 {
+            if q < 0.0 { return None; }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 { return None; }
+                if r > t0 { t0 = r; }
+            } else {
+                if r < t0 { return None; }
+                if r < t1 { t1 = r; }
+            }
+        }
+    }
+    Some((((ax + t0 * dx) as f32, (ay + t0 * dy) as f32), ((ax + t1 * dx) as f32, (ay + t1 * dy) as f32)))
+}
+
 /// A chunk's geometry as paths in canvas pixels (its colour is the caller's: one chunk, one colour), and whether anything of it was culled
 /// for lying outside the canvas and `pad`. The chunk's stroke width is in micrometres on the capsule (radius = width / 2).
 fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> (Vec<Path<Pixels>>, bool) {
@@ -194,34 +254,100 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
     // (script mode only) ms since the last lap, added to the culling/tessellation/submission split
     let mut t = sp.as_ref().map(|_| std::time::Instant::now());
     let mut lap = |k: usize, sp: &mut Option<&mut [f32; 3]>| { if let (Some(t), Some(sp)) = (t.as_mut(), sp.as_mut()) { let n = std::time::Instant::now(); sp[k] += n.duration_since(*t).as_secs_f32() * 1000.0; *t = n; } };
+
+    let cap_width = if !c.caps.is_empty() { (c.caps[4] * 2. * v.scale).max(1.0) } else { 1.0 };
+    let rpx = cap_width * 0.5;
+    let margin = 50. + rpx + pad;
+    // World-space viewport + margin box for O(1) chunk / piece / polygon AABB rejection
+    let (vx0, vy0) = v.to_plot(-margin, -margin, w, h);
+    let (vx1, vy1) = v.to_plot(w + margin, h + margin, w, h);
+    if c.has_bbox && (c.bbox[2] < vx0 || c.bbox[0] > vx1 || c.bbox[3] < vy0 || c.bbox[1] > vy1) {
+        lap(0, &mut sp);
+        return (out, true);
+    }
+
     if !c.caps.is_empty() {
-        let width = (c.caps[4] * 2. * v.scale).max(1.0);
-        let rpx = width / 2.;
-        // a dot (a round pad, a via, a hole) is a zero-length capsule: a butt-capped stroke of no length draws nothing, so it is a filled circle;
-        // a stroke wide enough to see gets round ends the same way
-        let round_ends = width >= 3.0;
-        let n = ((6. + rpx * 2.) as usize).clamp(8, 32);
+        let n = circle_segments(rpx);
         let circle = |pb: &mut PathBuilder, x: f32, y: f32| {
             for k in 0..n { let t = std::f32::consts::TAU * k as f32 / n as f32; let q = point(o.x + px(x + rpx * t.cos()), o.y + px(y + rpx * t.sin())); if k == 0 { pb.move_to(q) } else { pb.line_to(q) } }
             pb.close();
         };
-        let mut pb = PathBuilder::stroke(px(width)); let mut any = false;
-        let mut dots = PathBuilder::fill(); let mut any_dot = false;
-        let margin = 50. + rpx + pad;
+        // Native lyon Round caps & Round joins: eliminates double-alpha bullseyes at trace bends/endpoints
+        // and notched corners on thin silkscreen/schematic strokes.
+        let stroke_opts = lyon::tessellation::StrokeOptions::default()
+            .with_line_width(cap_width)
+            .with_line_cap(lyon::tessellation::LineCap::Round)
+            .with_line_join(lyon::tessellation::LineJoin::Round)
+            .with_tolerance(0.25);
+        let mut pb = PathBuilder::stroke(px(cap_width)).with_style(PathStyle::Stroke(stroke_opts));
+        let mut any = false;
+        let mut dots = PathBuilder::fill();
+        let mut any_dot = false;
         let near = |x: f32, y: f32| x >= -margin && x <= w + margin && y >= -margin && y <= h + margin;
-        // where the last piece ended (plot units) and the pixel last drawn to: a polyline's pieces follow one another (plot.rs `path`)
-        let mut last: Option<((f32, f32), (f32, f32))> = None;
-        for s in c.caps.chunks_exact(5) {
-            let (a, b) = (v.to_px(s[0], s[1], w, h), v.to_px(s[2], s[3], w, h));
-            if s[0] == s[2] && s[1] == s[3] { last = None; if near(a.0, a.1) { circle(&mut dots, a.0, a.1); any_dot = true; } else { culled = true; } continue; }
-            // (a piece of a polyline that ends within `FINE` of the pixel last drawn to adds nothing at this zoom: an arc's or a letter's many short pieces)
-            let Some(a) = step(last, (s[0], s[1]), a, b) else { last = last.map(|l| ((s[2], s[3]), l.1)); continue };
-            last = Some(((s[2], s[3]), b));
-            if !crosses(a, b, w, h, margin) { culled = true; continue; }
-            pb.move_to(point(o.x + px(a.0), o.y + px(a.1)));
-            pb.line_to(point(o.x + px(b.0), o.y + px(b.1)));
-            any = true;
-            if round_ends { circle(&mut dots, a.0, a.1); circle(&mut dots, b.0, b.1); any_dot = true; }
+        let (cx0, cy0, cx1, cy1) = (-margin, -margin, w + margin, h + margin);
+
+        if !c.pieces.is_empty() {
+            // Fast path for decoded chunks: O(1) piece-bbox culling + continuous polyline subpaths for clean round joins.
+            for p in &c.pieces {
+                if p.kind == 0 { continue; }
+                let b = p.bbox;
+                if b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1 { culled = true; continue; }
+                let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
+                if p.kind == 2 || p.n == 1 {
+                    let a = v.to_px(pts[0], pts[1], w, h);
+                    if near(a.0, a.1) { circle(&mut dots, a.0, a.1); any_dot = true; } else { culled = true; }
+                    continue;
+                }
+                let mut pen: Option<(f32, f32)> = None;
+                let mut prev_drawn = v.to_px(pts[0], pts[1], w, h);
+                let mut k = 2usize;
+                while k + 1 < pts.len() {
+                    let b_px = v.to_px(pts[k], pts[k + 1], w, h);
+                    if k + 2 < pts.len() && (b_px.0 - prev_drawn.0).abs() < FINE && (b_px.1 - prev_drawn.1).abs() < FINE {
+                        k += 2;
+                        continue;
+                    }
+                    let a_px = prev_drawn;
+                    prev_drawn = b_px;
+                    match clip_segment(a_px, b_px, cx0, cy0, cx1, cy1) {
+                        Some((ca, cb)) => {
+                            if pen != Some(ca) {
+                                pb.move_to(point(o.x + px(ca.0), o.y + px(ca.1)));
+                            }
+                            pb.line_to(point(o.x + px(cb.0), o.y + px(cb.1)));
+                            pen = Some(cb);
+                            any = true;
+                        }
+                        None => { culled = true; pen = None; }
+                    }
+                    k += 2;
+                }
+            }
+        } else {
+            // Fallback for manually constructed chunks without `pieces` (unit tests / lit_chunks).
+            let mut last: Option<((f32, f32), (f32, f32))> = None;
+            let mut pen: Option<(f32, f32)> = None;
+            for s in c.caps.chunks_exact(5) {
+                let (a, b) = (v.to_px(s[0], s[1], w, h), v.to_px(s[2], s[3], w, h));
+                if s[0] == s[2] && s[1] == s[3] {
+                    last = None; pen = None;
+                    if near(a.0, a.1) { circle(&mut dots, a.0, a.1); any_dot = true; } else { culled = true; }
+                    continue;
+                }
+                let Some(a) = step(last, (s[0], s[1]), a, b) else { last = last.map(|l| ((s[2], s[3]), l.1)); continue };
+                last = Some(((s[2], s[3]), b));
+                match clip_segment(a, b, cx0, cy0, cx1, cy1) {
+                    Some((ca, cb)) => {
+                        if pen != Some(ca) {
+                            pb.move_to(point(o.x + px(ca.0), o.y + px(ca.1)));
+                        }
+                        pb.line_to(point(o.x + px(cb.0), o.y + px(cb.1)));
+                        pen = Some(cb);
+                        any = true;
+                    }
+                    None => { culled = true; pen = None; }
+                }
+            }
         }
         lap(0, &mut sp);
         if any { if let Ok(path) = pb.build() { lap(1, &mut sp); out.push(path); } }
@@ -230,10 +356,19 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
     if !c.polys.is_empty() {
         let mut pb = PathBuilder::fill(); let mut any = false;
         let mut pts: Vec<(f32, f32)> = Vec::new();
-        for poly in &c.polys {
-            let (mut minx, mut maxx, mut miny, mut maxy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-            for p in poly.chunks_exact(2) { let q = v.to_px(p[0], p[1], w, h); minx = minx.min(q.0); maxx = maxx.max(q.0); miny = miny.min(q.1); maxy = maxy.max(q.1); }
-            if maxx < -50. - pad || minx > w + 50. + pad || maxy < -50. - pad || miny > h + 50. + pad { culled = true; continue; }
+        let has_pb = c.poly_bboxes.len() == c.polys.len();
+        let poly_margin = 50. + pad;
+        let (pvx0, pvy0) = v.to_plot(-poly_margin, -poly_margin, w, h);
+        let (pvx1, pvy1) = v.to_plot(w + poly_margin, h + poly_margin, w, h);
+        for (idx, poly) in c.polys.iter().enumerate() {
+            if has_pb {
+                let b = c.poly_bboxes[idx];
+                if b[2] < pvx0 || b[0] > pvx1 || b[3] < pvy0 || b[1] > pvy1 { culled = true; continue; }
+            } else {
+                let (mut minx, mut maxx, mut miny, mut maxy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for p in poly.chunks_exact(2) { let q = v.to_px(p[0], p[1], w, h); minx = minx.min(q.0); maxx = maxx.max(q.0); miny = miny.min(q.1); maxy = maxy.max(q.1); }
+                if maxx < -poly_margin || minx > w + poly_margin || maxy < -poly_margin || miny > h + poly_margin { culled = true; continue; }
+            }
             outline(poly, v, w, h, &mut pts);
             if pts.len() < 3 { continue; }
             for (i, p) in pts.iter().enumerate() { let q = point(o.x + px(p.0), o.y + px(p.1)); if i == 0 { pb.move_to(q) } else { pb.line_to(q) } }
@@ -335,7 +470,7 @@ fn lit_paths(chunks: &[std::sync::Arc<Chunk>], order: &[(usize, f32)], lit: &[(u
     for d in &dots {
         let (c, r) = (v.to_px(d[0], d[1], w, h), d[2] * v.scale);
         if !seen(c.0, c.1, r + 20.) { continue }
-        let n = ((6. + r * 2.) as usize).clamp(8, 32);
+        let n = circle_segments(r);
         for k in 0..=n { let t = std::f32::consts::TAU * k as f32 / n as f32; let q = point(o.x + px(c.0 + r * t.cos()), o.y + px(c.1 + r * t.sin())); if k == 0 { pb.move_to(q) } else { pb.line_to(q) } }
         any = true;
     }
@@ -410,7 +545,7 @@ fn paint_lit(window: &mut Window, p: &super::plot::Pick, v: &View, o: Point<Pixe
     if pts.is_empty() { return }
     let col: Hsla = rgb(0xffe066).into();
     if pts.len() == 1 || p.kind == 2 {
-        let r = (p.r * v.scale).max(4.0) + 3.0; let mut pb = PathBuilder::stroke(px(2.0)); let n = 24;
+        let r = (p.r * v.scale).max(4.0) + 3.0; let mut pb = PathBuilder::stroke(px(2.0)); let n = circle_segments(r);
         for k in 0..=n { let t = std::f32::consts::TAU * k as f32 / n as f32; let q = point(o.x + px(pts[0].0 + r * t.cos()), o.y + px(pts[0].1 + r * t.sin())); if k == 0 { pb.move_to(q) } else { pb.line_to(q) } }
         if let Ok(path) = pb.build() { window.paint_path(path, col); }
         return
@@ -845,7 +980,7 @@ pub fn frame_on(app: &mut Backplane, slot: usize, pieces: &[(usize, usize)]) {
     let (Some(b), Some(bounds)) = (lit_box(&chunks, pieces), pv.bounds) else { return };
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let mut v = View::fit(b, w.max(10.), h.max(10.));
-    if pv.fitted > 0. { v.scale = v.scale.min(pv.fitted * 12.); }
+    if pv.fitted > 0. { v.scale = v.scale.min(pv.fitted * 40.); }
     pv.view = Some(v); pv.touched = true;
 }
 /// What the viewer shows now, for the hub's `viewer.state` (an agent's viewer_show answers with it): the page, its source, the part (Mech), the sheet (schematic), the active layer and the tapped piece. Sent only on change.
@@ -1233,5 +1368,42 @@ mod tests {
         assert_eq!((s["open"].as_str(), s["gerbers"].as_bool(), s["empty"].as_str()), (Some("board"), Some(true), Some("No Gerber files in this project yet")));
         let plain = state_json(&serde_json::json!({"open": "board", "key": "0|/p|"}), None, 0);
         assert!(plain.get("gerbers").is_none() && plain.get("empty").is_none());
+    }
+    #[test] fn circle_segments_scales_smoothly_with_deep_zoom_radius() {
+        assert_eq!(circle_segments(0.5), 10);
+        assert!(circle_segments(3.0) >= 12 && circle_segments(3.0) <= 16);
+        assert!(circle_segments(50.0) >= 34);
+        assert!(circle_segments(200.0) >= 64);
+        assert_eq!(circle_segments(5000.0), 128);
+    }
+    #[test] fn clip_segment_bounds_long_deep_zoom_tracks_and_rejects_diagonal_misses() {
+        // Long horizontal track crossing [0, 800] x [0, 600] from -500_000 to +500_000
+        let (a, b) = clip_segment((-500_000., 300.), (500_000., 300.), -50., -50., 850., 650.).unwrap();
+        assert!((a.0 - (-50.)).abs() < 1e-2 && (a.1 - 300.).abs() < 1e-2);
+        assert!((b.0 - 850.).abs() < 1e-2 && (b.1 - 300.).abs() < 1e-2);
+        // Diagonal segment whose AABB overlaps the box, but the line itself misses the top-left corner
+        assert!(clip_segment((-100., 40.), (40., -100.), 0., 0., 800., 600.).is_none());
+        // Interior segment unchanged
+        let (a, b) = clip_segment((10., 20.), (30., 40.), 0., 0., 800., 600.).unwrap();
+        assert_eq!((a, b), ((10., 20.), (30., 40.)));
+    }
+    #[test] fn stroke_chunk_emits_single_round_capped_path_with_no_double_alpha_dot_overlay() {
+        // A wide connected polyline (width = 20 px at scale 1.0): previously emitted a stroke path + a separate dots fill path (causing double-alpha bullseyes)
+        let c = Chunk {
+            layer: 3, color: 0xc83434, alpha: 0.78, r: 10.,
+            caps: vec![0., 0., 100., 0., 10., 100., 0., 200., 100., 10.],
+            pts: vec![0., 0., 100., 0., 200., 100.],
+            pieces: vec![super::super::plot::Piece { info: 1, bbox: [-10., -10., 210., 110.], at: 0, n: 3, kind: 1 }],
+            bbox: [-10., -10., 210., 110.], has_bbox: true,
+            ..Default::default()
+        };
+        let v = View { cx: 100., cy: 50., scale: 1.0 };
+        let (paths, culled) = chunk_paths(&c, &v, point(px(0.), px(0.)), 800., 600., 0.0, None);
+        assert!(!culled);
+        assert_eq!(paths.len(), 1, "connected wide stroke must emit one round-capped/joined path, never a separate overlapping dots path");
+        // Off-screen chunk is rejected in O(1) via chunk bbox
+        let far_v = View { cx: 100_000., cy: 100_000., scale: 1.0 };
+        let (far_paths, far_culled) = chunk_paths(&c, &far_v, point(px(0.), px(0.)), 800., 600., 0.0, None);
+        assert!(far_paths.is_empty() && far_culled);
     }
 }

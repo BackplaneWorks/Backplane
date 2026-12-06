@@ -138,7 +138,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private var hiCount = (0, 0)
     private var hiLayer = -1
     private var slabCount = 0
-    private var cov, stencil, depth, msColor, msDepth: MTLTexture?
+    private var cov, stencil, depth, msColor, msDepth, msCov, msStencil: MTLTexture?
     // the model's multisampling (4x where the GPU has it)
     private let samples: Int
     var bg = SIMD4<Float>(0, 0, 0, 1)
@@ -255,10 +255,14 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
                 c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
             }
         }
-        if n > 1 {
+        if n > 1 && !cov {
             // the model's multisampled pass: depth, no stencil
             p.rasterSampleCount = n
             p.depthAttachmentPixelFormat = .depth32Float
+        } else if cov && n > 1 && !three {
+            // 2D coverage pass with hardware MSAA: crisp anti-aliased polygon fills (pads, zones, symbols)
+            p.rasterSampleCount = n
+            p.stencilAttachmentPixelFormat = .stencil8
         } else if three {
             p.depthAttachmentPixelFormat = .depth32Float_stencil8
             p.stencilAttachmentPixelFormat = .depth32Float_stencil8
@@ -387,6 +391,8 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         if samples > 1 {
             msColor = tex(.bgra8Unorm, .renderTarget, .memoryless, samples: samples)
             msDepth = tex(.depth32Float, .renderTarget, .memoryless, samples: samples)
+            msCov = tex(.r8Unorm, .renderTarget, .memoryless, samples: samples)
+            msStencil = tex(.stencil8, .renderTarget, .memoryless, samples: samples)
         }
     }
 
@@ -421,18 +427,21 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     // one layer's coverage (fills by stencil, then capsules), laid over the frame
     private func layer(_ cb: MTLCommandBuffer, _ drawable: MTLTexture, _ u: inout Uniforms, color: SIMD4<Float>,
                        caps: [(MTLBuffer?, Range<Int>, Float)], tris: [(MTLBuffer?, Range<Int>, Float)]) {
+        let useMsaa2D = !three && samples > 1 && msCov != nil && msStencil != nil
+        let covSamples = useMsaa2D ? samples : 1
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = cov
+        pass.colorAttachments[0].texture = useMsaa2D ? msCov : cov
+        pass.colorAttachments[0].resolveTexture = useMsaa2D ? cov : nil
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].storeAction = useMsaa2D ? .multisampleResolve : .store
         if three {
             pass.depthAttachment.texture = depth
             pass.depthAttachment.loadAction = .load
             pass.depthAttachment.storeAction = .store
             pass.stencilAttachment.texture = depth
         } else {
-            pass.stencilAttachment.texture = stencil
+            pass.stencilAttachment.texture = useMsaa2D ? msStencil : stencil
         }
         pass.stencilAttachment.loadAction = .clear
         pass.stencilAttachment.storeAction = three ? .store : .dontCare
@@ -445,14 +454,14 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
             e.setVertexBuffer(b, offset: r.lowerBound * 8, index: 0)
             e.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
             e.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-            e.setRenderPipelineState(pipe(fillV, "fill_f", cov: true, write: false, three: three))
+            e.setRenderPipelineState(pipe(fillV, "fill_f", cov: true, write: false, three: three, samples: covSamples))
             e.setDepthStencilState(three ? depthStencilWrite : stencilWrite)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: r.count)
-            e.setRenderPipelineState(pipe(fillV, "fill_f", cov: true, three: three))
+            e.setRenderPipelineState(pipe(fillV, "fill_f", cov: true, three: three, samples: covSamples))
             e.setDepthStencilState(three ? depthStencilCover : stencilCover)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: r.count)
         }
-        e.setRenderPipelineState(pipe(capV, "cap_f", cov: true, three: three))
+        e.setRenderPipelineState(pipe(capV, "cap_f", cov: true, three: three, samples: covSamples))
         e.setDepthStencilState(three ? depthRead : plain)
         for (b, r, f) in caps where !r.isEmpty && b != nil {
             u.fade = f
@@ -871,12 +880,13 @@ final class PlotCanvas: MTKView {
             renderer.orbit.zoom(f, SIMD2(Float(p.x - bounds.width / 2), Float(bounds.height / 2 - p.y)) * s)
             return
         }
-        let s0 = renderer.scale
-        let s = min(max(s0 * f, fit * zmin), max(zmax, fit))
+        let s0 = Double(renderer.scale)
+        let maxZoom = max(Double(zmax), 2.0, Double(fit) * 200.0)
+        let s = min(max(s0 * Double(f), Double(fit * zmin)), maxZoom)
         let k = s / s0
-        let a = SIMD2(Float(p.x), Float(p.y))
-        renderer.off = a - (a - renderer.off) * k
-        renderer.scale = s
+        let ax = Double(p.x), ay = Double(p.y)
+        renderer.off = SIMD2(Float(ax - (ax - Double(renderer.off.x)) * k), Float(ay - (ay - Double(renderer.off.y)) * k))
+        renderer.scale = Float(s)
     }
 
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
