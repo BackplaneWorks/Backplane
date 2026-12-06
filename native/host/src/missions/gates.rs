@@ -7,9 +7,17 @@ use serde_json::Value;
 /// The report a gate is read from: the schematic's ERC or the board's DRC. None: not a gate Backplane checks itself (the validator's).
 pub fn report_of(gate: &str) -> Option<&'static str> { match gate { "erc_zero" => Some("erc"), "drc_zero" | "unrouted_zero" => Some("drc"), _ => None } }
 /// Whether `report` is a report of that kind at all. kicad-cli's error text or an empty file passes nothing, and neither does a kind
-/// nobody reads. "outline": Backplane's own reading of the board's Edge.Cuts (`is_outline`).
+/// nobody reads. "outline": Backplane's own reading of the board's Edge.Cuts (`is_outline`). "netlist": pin-to-net map object.
+/// "bom": Backplane's own reading of the schematic's parts (`parts` array).
 pub fn is_report(kind: &str, report: &Value) -> bool {
-    match kind { "erc" => report["sheets"].is_array(), "drc" => report["violations"].is_array(), "outline" => is_outline(report), _ => false }
+    match kind {
+        "erc" => report["sheets"].is_array(),
+        "drc" => report["violations"].is_array(),
+        "outline" => is_outline(report),
+        "netlist" => report.is_object(),
+        "bom" => report["parts"].is_array(),
+        _ => false,
+    }
 }
 
 /// A list's findings that count: what the person excluded in KiCad is theirs to exclude.
@@ -35,14 +43,30 @@ pub fn failures(gate: &str, report: &Value) -> Vec<String> {
     }
 }
 
-/// What a task's check reads, as the hub fetches it: KiCad's ERC of the saved schematic ("erc", the report `erc_zero` reads too),
-/// KiCad's DRC of the saved board ("drc", shared with `drc_zero` and `unrouted_zero`), or Backplane's own reading of the saved board's
-/// outline ("outline"). None: not a check fetched by a shared kind (e.g. `params_match`, which reads its task's own needs and script).
-pub fn reads(check: &str) -> Option<&'static str> { match check { "erc_sheet" => Some("erc"), "outline_closed" => Some("outline"), "parity_zero" => Some("drc"), _ => None } }
+/// What a task's check reads, as the hub fetches it: KiCad's ERC ("erc"), KiCad's DRC ("drc"), KiCad's netlist ("netlist"),
+/// Backplane's own reading of the saved board's outline ("outline"), or Backplane's reading of the schematic's BOM ("bom").
+/// None: not a check fetched by a shared kind (e.g. `params_match`).
+pub fn reads(check: &str) -> Option<&'static str> {
+    match check {
+        "erc_sheet" => Some("erc"),
+        "outline_closed" => Some("outline"),
+        "parity_zero" => Some("drc"),
+        "net" => Some("netlist"),
+        "bom_complete" => Some("bom"),
+        _ => None,
+    }
+}
 /// A task's check (`check`, with its argument `arg`, as `crate::missions::check_of` reads them) read from what it reads (`reads`). None:
 /// it could not be read, and nothing is assumed passed. An empty list: it passes. Else what fails it, a line each.
 pub fn read(check: &str, arg: &str, input: &Value) -> Option<Vec<String>> {
-    match check { "erc_sheet" => erc_sheet(input, arg), "outline_closed" => outline_closed(input), "parity_zero" => parity_zero(input), _ => None }
+    match check {
+        "erc_sheet" => erc_sheet(input, arg),
+        "outline_closed" => outline_closed(input),
+        "parity_zero" => parity_zero(input),
+        "net" => net(input, arg),
+        "bom_complete" => bom_fields(arg).ok().and_then(|fs| bom_complete(input, &fs)),
+        _ => None,
+    }
 }
 /// What is said of a check whose reader answered None, though the hub had fetched what it reads.
 pub fn unread(check: &str) -> &'static str {
@@ -51,6 +75,8 @@ pub fn unread(check: &str) -> &'static str {
         "outline_closed" => "the board's outline could not be read",
         "params_match" => "the tasks it needs reported no number to compare",
         "parity_zero" => "kicad-cli's report of the board has no schematic parity list",
+        "net" => "kicad-cli's netlist of the schematic could not be read",
+        "bom_complete" => "Backplane's reading of the schematic could not be read",
         _ => "Backplane has no reader for this check",
     }
 }
@@ -79,6 +105,44 @@ pub fn script_arg(arg: &str) -> Result<(), String> {
 /// What `parity_zero` takes: nothing. It compares the project's board with the schematic of the same name beside it.
 pub fn parity_arg(arg: &str) -> Result<(), String> {
     if arg.is_empty() { Ok(()) } else { Err("parity_zero takes no argument: it compares the project's board with the schematic of the same name beside it".into()) }
+}
+/// What `net` takes: `<NET>=<REF.PIN>[,<REF.PIN>...]`. Split at the last `=` so net names may contain `=`, `,`, `/`, `:`, spaces.
+pub fn net_arg(arg: &str) -> Result<(&str, Vec<(&str, &str)>), String> {
+    let Some((net, pins_str)) = arg.rsplit_once('=') else { return Err("net needs a net and the pins on it, e.g. net:GND=U1.4,C3.2".into()) };
+    let (net, pins_str) = (net.trim(), pins_str.trim());
+    if net.is_empty() || pins_str.is_empty() { return Err("net needs a net and the pins on it, e.g. net:GND=U1.4,C3.2".into()) }
+    let mut pins = vec![];
+    for raw in pins_str.split(',') {
+        let tok = raw.trim();
+        if tok.is_empty() || tok.chars().any(char::is_whitespace) {
+            return Err(format!("net: {tok} is not a pin (write REF.PIN with the pin's number, e.g. U1.4)"))
+        }
+        let Some((r, p)) = tok.rsplit_once('.') else {
+            return Err(format!("net: {tok} is not a pin (write REF.PIN with the pin's number, e.g. U1.4)"))
+        };
+        if r.is_empty() || p.is_empty() {
+            return Err(format!("net: {tok} is not a pin (write REF.PIN with the pin's number, e.g. U1.4)"))
+        }
+        pins.push((r, p));
+    }
+    Ok((net, pins))
+}
+/// The seven BOM field names Backplane's schematic reader keeps.
+pub const BOM_FIELDS: [&str; 7] = ["mpn", "manufacturer", "lcsc", "mouser", "digikey", "value", "footprint"];
+/// What `bom_complete` takes: a comma-separated list of field names from `BOM_FIELDS` (matched ASCII case-insensitively, shown as written).
+pub fn bom_fields(arg: &str) -> Result<Vec<String>, String> {
+    let arg = arg.trim();
+    if arg.is_empty() { return Err("bom_complete needs the fields every part of the BOM must have, e.g. bom_complete:MPN or bom_complete:MPN,LCSC".into()) }
+    let (mut out, mut seen) = (vec![], vec![]);
+    for raw in arg.split(',') {
+        let f = raw.trim();
+        if f.is_empty() { return Err(format!("bom_complete: a field name is missing in \"{arg}\"")) }
+        let low = f.to_ascii_lowercase();
+        if !BOM_FIELDS.contains(&low.as_str()) { return Err(format!("bom_complete does not read the field {f}: it reads MPN, Manufacturer, LCSC, Mouser, DigiKey, Value and Footprint")) }
+        if seen.contains(&low) { return Err(format!("bom_complete names {f} twice")) }
+        seen.push(low); out.push(f.to_string());
+    }
+    Ok(out)
 }
 
 /// The most sheet paths the finding of a sheet that is not in the schematic names.
@@ -288,6 +352,58 @@ pub fn parity_zero(report: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// `net`: every named pin is on the named net in KiCad's schematic netlist ("at least" rule: other pins may be on the net too).
+/// A net without a leading `/` also matches `/<net>` if that exists. None: not a netlist object or invalid argument.
+pub fn net(netlist: &Value, arg: &str) -> Option<Vec<String>> {
+    let obj = netlist.as_object()?;
+    let (want, pins) = net_arg(arg).ok()?;
+    let has_net = |target: &str| obj.values().any(|m| m.as_object().is_some_and(|ps| ps.values().any(|v| v.as_str() == Some(target))));
+    let (exists, shown) = if has_net(want) { (true, want.to_string()) }
+        else if !want.starts_with('/') && has_net(&format!("/{want}")) { (true, format!("/{want}")) }
+        else { (false, want.to_string()) };
+    let mut out = vec![];
+    if !exists { out.push(format!("the schematic has no net named {want}")); }
+    for (r, p) in pins {
+        let Some(pmap) = obj.get(r).and_then(Value::as_object) else {
+            out.push(format!("{r}.{p}: the schematic has no part {r}"));
+            continue
+        };
+        match pmap.get(p).and_then(Value::as_str) {
+            None => {
+                let mut ks: Vec<&str> = pmap.keys().map(String::as_str).collect();
+                ks.sort();
+                let list = if ks.is_empty() { "none".to_string() } else {
+                    let head = ks.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+                    if ks.len() > 8 { format!("{head} and {} more", ks.len() - 8) } else { head }
+                };
+                out.push(format!("{r}.{p}: {r} has no pin {p} in the netlist (its pins: {list})"));
+            }
+            Some(actual) if actual == shown => {}
+            Some(actual) if actual.starts_with("unconnected-(") => out.push(format!("{r}.{p} is not connected to anything ({actual}), not on {shown}")),
+            Some(actual) => out.push(format!("{r}.{p} is on net {actual}, not on {shown}")),
+        }
+    }
+    Some(out)
+}
+
+/// `bom_complete`: every fitted (`dnp != true`) BOM part has a non-blank, non-`~` value in each named field. None: not a BOM object.
+pub fn bom_complete(parts: &Value, fields: &[String]) -> Option<Vec<String>> {
+    let list = parts["parts"].as_array()?;
+    if list.is_empty() { return Some(vec!["the saved schematic has no part in its BOM".to_string()]) }
+    let mut out = vec![];
+    for p in list {
+        if p["dnp"].as_bool() == Some(true) { continue }
+        let r = p["ref"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("a part without a reference");
+        let missing: Vec<&str> = fields.iter().filter(|f| {
+            let v = p["fields"][f.to_ascii_lowercase()].as_str().map(str::trim).unwrap_or("");
+            v.is_empty() || v == "~"
+        }).map(String::as_str).collect();
+        if missing.len() == 1 { out.push(format!("{r}: no value in field {}", missing[0])); }
+        else if missing.len() > 1 { out.push(format!("{r}: no value in fields {}", missing.join(", "))); }
+    }
+    Some(out)
+}
+
 /// The most findings of one gate a note carries.
 pub const SHOWN: usize = 8;
 /// Where a gate's or a check's findings come from, as the words that end the first line of its note: `name` is a gate, a check, or
@@ -296,6 +412,8 @@ fn source(name: &str) -> &'static str {
     match name.split([':', ' ']).next().unwrap_or("") {
         "outline_closed" => "in Backplane's own reading of the saved board.",
         "params_match" => "in Backplane's own reading of the saved script.",
+        "net" => "in KiCad's own netlist of the saved schematic.",
+        "bom_complete" => "in Backplane's own reading of the saved schematic.",
         _ => "in KiCad's own check of the saved files.",
     }
 }
@@ -428,6 +546,8 @@ mod tests {
         assert!(note("outline_closed", &one).starts_with("outline_closed: 1 finding in Backplane's own reading of the saved board.\n"));
         assert!(note("params_match:mech/case.py (c1)", &one).starts_with("params_match:mech/case.py (c1): 1 finding in Backplane's own reading of the saved script.\n"));
         assert!(note("parity_zero (l1)", &one).starts_with("parity_zero (l1): 1 finding in KiCad's own check of the saved files.\n"));
+        assert!(note("net:GND=U1.4,C3.2 (w1)", &one).starts_with("net:GND=U1.4,C3.2 (w1): 1 finding in KiCad's own netlist of the saved schematic.\n"));
+        assert!(note("bom_complete:MPN (b1)", &one).starts_with("bom_complete:MPN (b1): 1 finding in Backplane's own reading of the saved schematic.\n"));
         // the gates read as they always did
         for g in ["erc_zero", "drc_zero", "unrouted_zero"] { assert_eq!(note(g, &one), format!("{g}: 1 finding in KiCad's own check of the saved files.\n- {}", one[0])) }
     }
@@ -506,5 +626,60 @@ mod tests {
             assert_eq!(parity_zero(&v), None, "{v}");
         }
         assert_eq!(unread("parity_zero"), "kicad-cli's report of the board has no schematic parity list");
+    }
+
+    fn rect_pins() -> Value { json!({"C1":{"1":"/rect_out","2":"GND"},"D1":{"1":"/rect_out","2":"Net-(D1-A)"},"R1":{"1":"/signal_in","2":"Net-(D1-A)"},"R2":{"1":"/rect_out","2":"GND"},"V1":{"1":"/signal_in","2":"GND"}}) }
+    #[test] fn the_named_pins_must_all_be_on_the_net() {
+        assert_eq!(net(&rect_pins(), "GND=C1.2,R2.2,V1.2"), Some(vec![]));
+        assert_eq!(read("net", "GND=C1.2,R2.2", &rect_pins()), Some(vec![]), "at-least rule: V1.2 may also be on GND");
+        assert_eq!(reads("net"), Some("netlist"));
+    }
+    #[test] fn a_net_may_be_named_without_its_leading_slash() {
+        assert_eq!(net(&rect_pins(), "rect_out=C1.1,D1.1,R2.1"), Some(vec![]));
+        assert_eq!(net(&rect_pins(), "/rect_out=C1.1,D1.1,R2.1"), Some(vec![]));
+    }
+    #[test] fn a_pin_on_another_net_or_on_none_is_said_with_where_it_is() {
+        assert_eq!(net(&rect_pins(), "VBUS=C1.1,D1.1"), Some(vec![
+            "the schematic has no net named VBUS".to_string(),
+            "C1.1 is on net /rect_out, not on VBUS".to_string(),
+            "D1.1 is on net /rect_out, not on VBUS".to_string()]));
+        let mut cut = rect_pins(); cut["C1"]["1"] = json!("unconnected-(C1-Pad1)");
+        assert_eq!(net(&cut, "rect_out=C1.1,D1.1"), Some(vec!["C1.1 is not connected to anything (unconnected-(C1-Pad1)), not on /rect_out".to_string()]));
+    }
+    #[test] fn a_part_or_a_pin_the_netlist_does_not_have_is_a_finding() {
+        assert_eq!(net(&rect_pins(), "GND=C1.2,R9.1,D1.3"), Some(vec![
+            "R9.1: the schematic has no part R9".to_string(),
+            "D1.3: D1 has no pin 3 in the netlist (its pins: 1, 2)".to_string()]));
+    }
+    #[test] fn a_net_name_may_hold_commas_and_equal_signs() {
+        let p = json!({"C201":{"1":"/ampli_ht_vertical/Vpil_0_3,3V"},"U201":{"3":"/ampli_ht_vertical/Vpil_0_3,3V","4":"V=3.3"}});
+        assert_eq!(net(&p, "/ampli_ht_vertical/Vpil_0_3,3V=C201.1,U201.3"), Some(vec![]));
+        assert_eq!(net(&p, "V=3.3=U201.4"), Some(vec![]));
+    }
+    #[test] fn what_is_no_netlist_passes_nothing() {
+        for v in [Value::Null, json!("err"), json!([])] { assert_eq!(net(&v, "GND=C1.2"), None, "{v}"); assert!(!is_report("netlist", &v)) }
+        assert_eq!(net(&rect_pins(), "bad"), None);
+        assert_eq!(unread("net"), "kicad-cli's netlist of the schematic could not be read");
+    }
+
+    fn mini_bom() -> Value { json!({"parts":[
+        {"ref":"R1","dnp":false,"fields":{"lcsc":"C98220","value":"10k","footprint":"R_0603","mpn":"RC0603FR-0710KL"}},
+        {"ref":"R2","dnp":false,"fields":{"value":"10k","footprint":"R_0603","mpn":"RC0603FR-0710KL"}},
+        {"ref":"R3","dnp":false,"fields":{"value":"4k7","footprint":"R_0603"}},
+        {"ref":"R4","dnp":true,"fields":{"value":"0R","footprint":"R_0603"}}]}) }
+    #[test] fn every_fitted_part_needs_each_named_field() {
+        assert_eq!(read("bom_complete", "Value,Footprint", &mini_bom()), Some(vec![]));
+        assert_eq!(read("bom_complete", "MPN", &mini_bom()), Some(vec!["R3: no value in field MPN".to_string()]));
+        assert_eq!(read("bom_complete", "MPN,LCSC", &mini_bom()), Some(vec!["R2: no value in field LCSC".to_string(), "R3: no value in fields MPN, LCSC".to_string()]));
+        assert_eq!(reads("bom_complete"), Some("bom"));
+    }
+    #[test] fn a_blank_value_is_no_value_and_a_name_is_read_whatever_its_case() {
+        let b = json!({"parts":[{"ref":"U1","dnp":false,"fields":{"mpn":"~","lcsc":"   "}},{"ref":"","dnp":false,"fields":{}}]});
+        assert_eq!(read("bom_complete", "mpn,lcsc", &b), Some(vec!["U1: no value in fields mpn, lcsc".to_string(), "a part without a reference: no value in fields mpn, lcsc".to_string()]));
+    }
+    #[test] fn a_schematic_with_no_part_and_a_reading_that_is_none_pass_nothing() {
+        assert_eq!(bom_complete(&json!({"parts":[]}), &["MPN".to_string()]), Some(vec!["the saved schematic has no part in its BOM".to_string()]));
+        for v in [Value::Null, json!({}), json!({"parts":"no"})] { assert_eq!(bom_complete(&v, &["MPN".to_string()]), None, "{v}"); assert!(!is_report("bom", &v)) }
+        assert_eq!(unread("bom_complete"), "Backplane's reading of the schematic could not be read");
     }
 }

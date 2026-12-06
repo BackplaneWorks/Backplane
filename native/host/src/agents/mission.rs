@@ -137,6 +137,44 @@ pub(super) fn parity_ground(root: &str) -> Result<Value, String> {
     }
     Ok(json!({"schematic": name}))
 }
+/// Backplane's own reading of the saved schematic's BOM parts (`root`: the project's folder), as `gates::bom_complete` reads it.
+/// Every sheet reached must parse as a finished KiCad file (or Altium CFB) and every referenced sub-sheet file must be readable so a
+/// half-read hierarchy never passes as a short BOM. Plain function over a folder: file reads only, no process and no lock.
+pub(super) fn bom_of(root: &str) -> Result<Value, String> {
+    let f = crate::files::kicad::project::read(root);
+    if f.sch.is_empty() || !std::path::Path::new(&f.sch).is_file() { return Err("the project has no saved schematic".into()) }
+    let sch = crate::files::kicad::canonical::route(&f.sch);
+    let sheets = crate::files::kicad::bompanel::read_sheets(&sch);
+    if sheets.is_empty() { return Err("the project's schematic could not be read".into()) }
+    for sh in &sheets {
+        if !crate::files::altium::is_cfb(&sh.text) && crate::files::kicad::sexpr::forms(&sh.text).is_none() {
+            let name = std::path::Path::new(&sh.path).file_name().and_then(|n| n.to_str()).unwrap_or(&sh.path);
+            return Err(format!("{name} is not a finished KiCad file"))
+        }
+    }
+    for sh in &sheets {
+        for (_, kf) in crate::files::kicad::plotread::kids(&sh.path, &sh.text).sheets {
+            if !sheets.iter().any(|s| s.path == kf || crate::files::kicad::canonical::same_file(&s.path) == crate::files::kicad::canonical::same_file(&kf)) {
+                let name = std::path::Path::new(&kf).file_name().and_then(|n| n.to_str()).unwrap_or(&kf);
+                return Err(format!("the sheet file {name} could not be read"))
+            }
+        }
+    }
+    let ps = crate::files::kicad::bom::parts(&crate::files::kicad::bompanel::project_name(&f.pro), &sheets);
+    let rows: Vec<Value> = ps.into_iter().map(|p| {
+        let mut fields = serde_json::Map::new();
+        if !p.value.is_empty() { fields.insert("value".into(), json!(p.value)); }
+        if !p.footprint.is_empty() { fields.insert("footprint".into(), json!(p.footprint)); }
+        if !p.mpn.is_empty() { fields.insert("mpn".into(), json!(p.mpn)); }
+        if !p.mfr.is_empty() { fields.insert("manufacturer".into(), json!(p.mfr)); }
+        for fld in &p.fields {
+            let k = fld.k.to_ascii_lowercase();
+            if matches!(k.as_str(), "lcsc" | "mouser" | "digikey") && !fld.v.is_empty() { fields.entry(k).or_insert_with(|| json!(fld.v)); }
+        }
+        json!({"ref": p.reference, "dnp": p.dnp, "fields": Value::Object(fields)})
+    }).collect();
+    Ok(json!({"parts": rows}))
+}
 /// What Backplane's own checks found: the gates and tasks' checks that pass, those that fail (with their findings), and those it could
 /// not check (with why). A task's check goes by `check_name`.
 #[derive(Default, Debug)]
@@ -629,6 +667,13 @@ impl Agents {
             }
             "outline" => tokio::task::spawn_blocking(move || outline_of(&root)).await.map_err(|_| "the project could not be read".to_string())?,
             "parity" => tokio::task::spawn_blocking(move || parity_ground(&root)).await.map_err(|_| "the project could not be read".to_string())?,
+            "netlist" => {
+                let f = tokio::task::spawn_blocking(move || crate::files::kicad::project::read(&root)).await.map_err(|_| "the project could not be read".to_string())?;
+                if f.sch.is_empty() || !std::path::Path::new(&f.sch).is_file() { return Err("the project has no saved schematic".into()) }
+                let v = crate::files::kicad::checkrun::netlist_of(&self.hub, &crate::files::kicad::canonical::route(&f.sch)).await.ok_or_else(|| "kicad-cli gave no netlist of the schematic (is KiCad installed where the hub runs?)".to_string())?;
+                if gates::is_report("netlist", &v) { Ok(v) } else { Err(gates::unread("net").to_string()) }
+            }
+            "bom" => tokio::task::spawn_blocking(move || bom_of(&root)).await.map_err(|_| "the project could not be read".to_string())?,
             _ => Err(format!("Backplane has nothing that reads {kind}")),
         }
     }
@@ -1201,6 +1246,46 @@ mod tests {
         assert_eq!(parity_ground(&root), Ok(json!({"schematic": "board.kicad_sch"})));
         std::fs::write(d.join(".backplane.json"), r#"{"pcb":"board.kicad_pcb","schematic":"other.kicad_sch"}"#).unwrap();
         assert_eq!(parity_ground(&root), Err("the project's schematic (other.kicad_sch) is not the one beside the board (board.kicad_sch): KiCad would compare the board with another schematic".to_string()));
+    }
+    #[test] fn kicads_netlist_is_read_into_pins() {
+        let xml = r#"<export version="E"><nets>
+            <net code="1" name="/rect_out"><node ref="C1" pin="1"/><node ref="D1" pin="1"/><node ref="R2" pin="1"/></net>
+            <net code="2" name="GND"><node ref="C1" pin="2"/><node ref="R2" pin="2"/><node ref="V1" pin="2"/></net>
+            <net code="3" name="Net-(D1-A)"><node ref="D1" pin="2"/><node ref="R1" pin="2"/></net>
+            <net code="4" name="/signal_in"><node ref="R1" pin="1"/><node ref="V1" pin="1"/></net>
+        </nets></export>"#;
+        let got = crate::files::kicad::checkrun::netlist_pins(xml);
+        assert_eq!(got, json!({"C1":{"1":"/rect_out","2":"GND"},"D1":{"1":"/rect_out","2":"Net-(D1-A)"},"R1":{"1":"/signal_in","2":"Net-(D1-A)"},"R2":{"1":"/rect_out","2":"GND"},"V1":{"1":"/signal_in","2":"GND"}}));
+    }
+    #[test] fn the_saved_schematics_parts_are_read_with_their_fields() {
+        let d = crate::plat::tmp::dir("mission-bom"); let root = d.to_str().unwrap().to_string();
+        assert_eq!(bom_of(&root), Err("the project has no saved schematic".to_string()));
+        let rect = std::fs::read(format!("{}/../../test/files/fixtures/plot/rectifier.kicad_sch", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        std::fs::write(d.join("rectifier.kicad_sch"), &rect).unwrap();
+        let v = bom_of(&root).unwrap();
+        assert!(gates::is_report("bom", &v) && v["parts"].as_array().unwrap().len() >= 4, "{v}");
+        // truncated KiCad file must error, never pass as an empty/short BOM
+        std::fs::write(d.join("rectifier.kicad_sch"), &rect[..rect.len() / 2]).unwrap();
+        assert_eq!(bom_of(&root), Err("rectifier.kicad_sch is not a finished KiCad file".to_string()));
+        // missing child sub-sheet must error
+        let d2 = crate::plat::tmp::dir("mission-bom-miss");
+        std::fs::write(d2.join("complex_hierarchy.kicad_sch"), std::fs::read(format!("{}/../../test/files/fixtures/broken-toplevel/complex_hierarchy.kicad_sch", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+        assert_eq!(bom_of(d2.to_str().unwrap()), Err("the sheet file ampli_ht.kicad_sch could not be read".to_string()));
+        // inline minimal schematic with MPN, LCSC, DNP and exclude-from-BOM
+        let d3 = crate::plat::tmp::dir("mission-bom-fields");
+        let sch = r#"(kicad_sch (version 20250114) (generator "eeschema")
+            (symbol (lib_id "Device:R") (at 0 0 0) (unit 1) (in_bom yes) (dnp no)
+                (property "Reference" "R1") (property "Value" "10k") (property "Footprint" "R_0603") (property "MPN" "RC0603") (property "LCSC" "C98220"))
+            (symbol (lib_id "Device:R") (at 0 0 0) (unit 1) (in_bom yes) (dnp no)
+                (property "Reference" "R2") (property "Value" "4k7") (property "Footprint" "R_0603"))
+            (symbol (lib_id "Device:R") (at 0 0 0) (unit 1) (in_bom yes) (dnp yes)
+                (property "Reference" "R3") (property "Value" "0R") (property "Footprint" "R_0603"))
+            (symbol (lib_id "Mechanical:MountingHole") (at 0 0 0) (unit 1) (in_bom no) (dnp no)
+                (property "Reference" "H1") (property "Value" "MH")))"#;
+        std::fs::write(d3.join("s.kicad_sch"), sch).unwrap();
+        let v3 = bom_of(d3.to_str().unwrap()).unwrap();
+        assert_eq!(gates::read("bom_complete", "MPN,LCSC", &v3), Some(vec!["R2: no value in fields MPN, LCSC".to_string()]));
+        assert_eq!(gates::read("bom_complete", "Value,Footprint", &v3), Some(vec![]));
     }
     #[test] fn every_milestone_is_judged_by_the_validator_or_by_backplanes_own_checks() {
         let ms = |id: &str, g: &[&str]| Milestone { id: id.into(), gates: g.iter().map(|x| x.to_string()).collect(), ..Default::default() };

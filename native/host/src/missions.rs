@@ -22,7 +22,8 @@ pub const GATES: [&str; 5] = ["erc_zero", "drc_zero", "unrouted_zero", "gerber_c
 /// the task's round ends and again when its milestone is validated (gates.rs has each one's argument and its reader).
 /// `erc_sheet:<sheet>`: KiCad's ERC has no error on that one sheet. `outline_closed`: the board has one closed outline on Edge.Cuts.
 /// `params_match:<script.py>`: the script assigns the numbers the tasks it needs reported. `parity_zero`: the board matches its schematic.
-pub const CHECKS: [&str; 4] = ["erc_sheet", "outline_closed", "params_match", "parity_zero"];
+/// `net:<NET>=<REF.PIN>,...`: those pins are on that net in KiCad's netlist. `bom_complete:<field>[,...]`: every fitted part has each field.
+pub const CHECKS: [&str; 6] = ["erc_sheet", "outline_closed", "params_match", "parity_zero", "net", "bom_complete"];
 /// The role that judges a milestone, and the gate that asks for it. It must be read-only.
 pub const VALIDATOR: &str = "validator";
 /// Fix rounds a milestone gets before the mission pauses for the person, when the mission names none.
@@ -502,6 +503,8 @@ pub fn check_of(s: &str) -> Result<(String, String), String> {
         "outline_closed" => gates::outline_arg(arg)?,
         "params_match" => gates::script_arg(arg)?,
         "parity_zero" => gates::parity_arg(arg)?,
+        "net" => { gates::net_arg(arg)?; }
+        "bom_complete" => { gates::bom_fields(arg)?; }
         _ => {}
     }
     Ok((name.to_string(), arg.to_string()))
@@ -2390,7 +2393,7 @@ mod tests {
     fn checked() -> Mission { let mut m = rounds(); m.milestones[0].tasks[0].checks = vec!["erc_sheet:/Power Supply/".into(), "outline_closed".into()]; m }
     fn checking(id: &str, checks: &[&str]) -> Task { Task { checks: checks.iter().map(|c| c.to_string()).collect(), ..task(id, "schematic", &[], &[], &[]) } }
     #[test] fn a_check_is_validated_with_the_plan() {
-        assert_eq!(CHECKS, ["erc_sheet", "outline_closed", "params_match", "parity_zero"]);
+        assert_eq!(CHECKS, ["erc_sheet", "outline_closed", "params_match", "parity_zero", "net", "bom_complete"]);
         let known = CHECKS.join(", ");
         let ok = |n: &str, a: &str| Ok((n.to_string(), a.to_string()));
         assert_eq!(check_of(" erc_sheet : /Power Supply/ "), ok("erc_sheet", "/Power Supply/"), "cut at the colon, the spaces around each half dropped");
@@ -2537,5 +2540,21 @@ mod tests {
         assert!(r.abandon().unwrap_err().contains("already started"));
         r.pause_by("paused by you", true).unwrap();
         assert!(r.abandon().unwrap_err().contains("already started"));
+    }
+    #[test] fn a_net_check_needs_a_net_and_pins() {
+        assert_eq!(check_of("net:GND=U1.4,C3.2"), Ok(("net".to_string(), "GND=U1.4,C3.2".to_string())));
+        for bad in ["net", "net:", "net:GND", "net:=U1.4", "net:GND="] {
+            assert_eq!(check_of(bad).unwrap_err(), "net needs a net and the pins on it, e.g. net:GND=U1.4,C3.2", "{bad}");
+        }
+        for bad in ["net:GND=U1", "net:GND=U1.", "net:GND=.4", "net:GND=U1 4.1", "net:GND=U1.4,"] {
+            assert!(check_of(bad).unwrap_err().contains("is not a pin (write REF.PIN with the pin's number, e.g. U1.4)"), "{bad}");
+        }
+    }
+    #[test] fn a_bom_check_names_fields_backplane_reads() {
+        assert_eq!(check_of("bom_complete:MPN,LCSC"), Ok(("bom_complete".to_string(), "MPN,LCSC".to_string())));
+        assert_eq!(check_of("bom_complete").unwrap_err(), "bom_complete needs the fields every part of the BOM must have, e.g. bom_complete:MPN or bom_complete:MPN,LCSC");
+        assert_eq!(check_of("bom_complete:MPN,").unwrap_err(), "bom_complete: a field name is missing in \"MPN,\"");
+        assert_eq!(check_of("bom_complete:Voltage").unwrap_err(), "bom_complete does not read the field Voltage: it reads MPN, Manufacturer, LCSC, Mouser, DigiKey, Value and Footprint");
+        assert_eq!(check_of("bom_complete:MPN,mpn").unwrap_err(), "bom_complete names mpn twice");
     }
 }

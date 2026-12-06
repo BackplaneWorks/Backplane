@@ -101,7 +101,7 @@ pub fn wake_note(m: &Mission, w: &Task, x: &Task, said: Option<&Said>) -> String
 /// the validator's to run.
 pub fn validator_prompt(m: &Mission, contract: &str, ms: &Milestone, handoffs: &[(String, String)], checked: &[String]) -> String { validator_prompt_unread(m, contract, ms, handoffs, checked, &[]) }
 /// What the checks a task may name mean, for a validator that is handed one Backplane could not read.
-const CHECKS_MEAN: &str = "(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. A check's name is all of it, with the task in brackets.)";
+const CHECKS_MEAN: &str = "(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. net:<NET>=<REF.PIN>,<REF.PIN>: those pins are on that net in the schematic. bom_complete:<field>[,<field>]: every fitted part has each named BOM field. A check's name is all of it, with the task in brackets.)";
 /// The most of the reason a check could not be read that the validator's brief carries (characters).
 const UNREAD_WHY: usize = 300;
 /// The same, for a milestone some of whose tasks' checks Backplane could not read (`unread`: each by its name, with why). Nothing is

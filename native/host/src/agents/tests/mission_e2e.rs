@@ -1361,7 +1361,7 @@ fn posted(ev: &[Value], thread: &str) -> Vec<Value> { ev.iter().filter(|e| is(e,
     ag.answer(&ask, APPROVE_YES).await.unwrap();
     let m = mission_when(&hub, "the milestone reaches its validator", |m| done(m, "s1") && !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
     let ev = log_from(&hub, 0).await; let bv = brief_of(&ev, &val);
-    assert!(bv.contains("\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n- erc_sheet:/power/ (s1): kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)\n- outline_closed (s1): the board's outline could not be read\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions"), "{bv}");
+    assert!(bv.contains("\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n- erc_sheet:/power/ (s1): kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)\n- outline_closed (s1): the board's outline could not be read\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. net:<NET>=<REF.PIN>,<REF.PIN>: those pins are on that net in the schematic. bom_complete:<field>[,<field>]: every fitted part has each named BOM field. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions"), "{bv}");
     assert!(!bv.contains("Backplane ran these checks itself") && bv.contains("report by its name each one that does not pass: erc_zero."), "nothing passed, so nothing is said to have; the gate that could not be read is the validator's as it always was: {bv}");
     assert!(told(&ev).is_empty() && m.state == State::Running && !m.milestones[0].fixing && !m.milestones[0].passed, "{m:?}");
     // the validator fails one of them by the name it was handed
@@ -1545,5 +1545,57 @@ async fn kicad_cli_found(hub: &Arc<Hub>, test: &str) -> bool {
     let c2 = ag.mission_checks(&m, &[], &["t1".to_string()]).await;
     assert!(c2.passed.is_empty() && c2.failed.is_empty() && c2.unknown.len() == 1 && c2.unknown[0].0 == "parity_zero (t1)", "{c2:?}");
     assert!(c2.unknown[0].1.contains("no schematic of its own name beside it"), "{c2:?}");
+    ag.shutdown();
+}
+
+/// A pin on the wrong net fails `net:<NET>=<PINS>` and sends the milestone back for fixes without starting a validator.
+/// Because the check name itself holds a comma, failing alongside another check joins the failed list with semicolons.
+#[tokio::test(flavor = "multi_thread")] async fn a_pin_on_the_wrong_net_goes_back_for_fixes_and_spends_no_validator() {
+    let (hub, ag, _sd) = mission_up("mi43", |w| codex_log(w)).await;
+    mission::report_set(&hub, "erc", Ok(erc(&["Pin not connected"])));
+    mission::report_set(&hub, "netlist", Ok(json!({"C1":{"1":"/rect_out","2":"GND"},"R2":{"1":"/rect_out","2":"unconnected-(R2-Pad2)"}})));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["erc_zero","validator"],"tasks":[{"id":"w1","role":"worker","prompt":"Wire GND.","asserts":["VAL-A-001"],"checks":["net:GND=C1.2,R2.2"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    let text = told(&ev)[0]["text"].as_str().unwrap();
+    assert!(text.contains("(fix round 1 of 3): erc_zero; net:GND=C1.2,R2.2 (w1)."), "semicolon-separated when a name holds a comma: {text}");
+    assert!(text.contains("net:GND=C1.2,R2.2 (w1): 1 finding in KiCad's own netlist of the saved schematic.\n- R2.2 is not connected to anything (unconnected-(R2-Pad2)), not on GND"), "{text}");
+    assert!(m.milestones[0].fixing && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 1, "no validator started");
+    ag.shutdown();
+}
+
+/// A fitted part missing its MPN fails `bom_complete:MPN` and sends the milestone back for fixes without spending a validator.
+#[tokio::test(flavor = "multi_thread")] async fn a_part_without_its_part_number_goes_back_for_fixes_and_spends_no_validator() {
+    let (hub, ag, _sd) = mission_up("mi44", |w| codex_log(w)).await;
+    mission::report_set(&hub, "bom", Ok(json!({"parts":[
+        {"ref":"R1","dnp":false,"fields":{"mpn":"RC0603FR-0710KL","value":"10k"}},
+        {"ref":"R3","dnp":false,"fields":{"value":"4k7"}}]})));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","gates":["validator"],"tasks":[{"id":"b1","role":"worker","prompt":"Fill BOM fields.","asserts":["VAL-A-001"],"checks":["bom_complete:MPN"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    let text = told(&ev)[0]["text"].as_str().unwrap();
+    assert!(text.contains("(fix round 1 of 3): bom_complete:MPN (b1).\n\nbom_complete:MPN (b1): 1 finding in Backplane's own reading of the saved schematic.\n- R3: no value in field MPN\n\nPlan the fixes"), "{text}");
+    assert!(m.milestones[0].fixing && m.milestones[0].failed == ["bom_complete:MPN (b1)"] && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 1, "no validator started");
+    ag.shutdown();
+}
+
+/// Real-KiCad netlist check on the tracked `rectifier.kicad_sch`: proves `net:GND=C1.2,R2.2,V1.2` and `net:rect_out=C1.1,D1.1,R2.1`
+/// pass from KiCad's own XML export while a nonexistent net fails cleanly.
+#[tokio::test(flavor = "multi_thread")] async fn kicads_own_netlist_proves_a_net() {
+    let (hub, ag, _sd) = mission_up("mi45", |w| codex_log(w)).await;
+    if !kicad_cli_found(&hub, "kicads_own_netlist_proves_a_net").await { ag.shutdown(); return }
+    let cwd = ag.world().await.cwd(T1); assert!(!cwd.is_empty());
+    std::fs::write(Path::new(&cwd).join("rectifier.kicad_sch"), include_bytes!("../../../../../test/files/fixtures/plot/rectifier.kicad_sch")).unwrap();
+    let checks = ["net:GND=C1.2,R2.2,V1.2", "net:rect_out=C1.1,D1.1,R2.1", "net:VBUS=C1.1"];
+    let w1 = Task { id: "w1".into(), role: "worker".into(), prompt: "Wire.".into(), checks: checks.iter().map(|c| c.to_string()).collect(), ..Default::default() };
+    let m = Mission { id: "miN".into(), thread: T1.into(), state: State::Running, milestones: vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![w1], ..Default::default() }], ..Default::default() };
+    let c = ag.mission_checks(&m, &[], &["w1".to_string()]).await;
+    assert!(c.unknown.is_empty(), "netlist export succeeded: {c:?}");
+    assert_eq!(c.passed, ["net:GND=C1.2,R2.2,V1.2 (w1)", "net:rect_out=C1.1,D1.1,R2.1 (w1)"], "{c:?}");
+    assert_eq!(c.failed.len(), 1, "{c:?}");
+    assert_eq!(c.failed[0].0, "net:VBUS=C1.1 (w1)");
+    assert!(c.failed[0].1.first().is_some_and(|l| l == "the schematic has no net named VBUS"), "{c:?}");
     ag.shutdown();
 }
