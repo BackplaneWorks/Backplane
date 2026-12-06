@@ -269,7 +269,13 @@ fn dir_handle(p: &std::path::Path) -> std::fs::File {
     std::fs::write(&src, b"remote-download-payload").unwrap();
     let tap = Tap::new(&hub, 1);
     d.br.line(&json!({"event":"download","page":"b1","name":"spec.txt","path":src.to_string_lossy(),"bytes":23}).to_string()).await;
-    let dl_ev = tap.take().into_iter().find(|v| v["t"] == "browser.download").expect("local download event");
+    let mut dl_ev = Value::Null;
+    assert!(wait(5, || {
+        if let Some(ev) = tap.take().into_iter().find(|v| v["t"] == "browser.download") {
+            dl_ev = ev;
+            true
+        } else { false }
+    }).await, "local download event");
     let dl_id = dl_ev["id"].as_str().unwrap().to_string();
     let payload = far_download_get(&hub, &dl_id).await;
     assert_eq!(payload["ok"], true, "{payload}");
