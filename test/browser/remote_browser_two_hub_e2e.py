@@ -66,6 +66,14 @@ TAB_ALPHA_HTML = """<!doctype html>
     input[type=text] { width: 100%; padding: 10px 12px; font-size: 15px; font-family: monospace; background: #020617; color: #f8fafc; border: 1px solid #475569; margin-top: 8px; }
     #status { margin-top: 14px; font-size: 15px; font-weight: 600; color: #fbbf24; }
     #viewport-info { margin-top: 10px; font-family: monospace; font-size: 13px; color: #94a3b8; }
+    @media (max-width: 640px) {
+      body { padding: 14px; }
+      .hdr { flex-wrap: wrap; gap: 8px; padding-bottom: 10px; margin-bottom: 14px; }
+      h1 { font-size: 19px; }
+      .grid { grid-template-columns: 1fr; gap: 12px; }
+      .card { padding: 12px; }
+      #token-box { font-size: 15px; word-break: break-all; }
+    }
   </style>
 </head>
 <body>
@@ -610,7 +618,7 @@ def main():
 {base_css}
 {resp_css}
 html, body, #stage {{ width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; background: var(--bg, #111); color: var(--text, #eee); }}
-</style></head><body><div id="stage"></div>
+</style></head><body><div id="stage"></div><input id="local-paste-check" type="text" style="position:fixed;top:-120px;left:0;width:260px;" />
 <script type="module" src="/web-pane.js"></script></body></html>""".encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -722,23 +730,48 @@ const ctrlFile = {json.dumps(str(out / "web_ctrl.txt"))};
 const doneFile = {json.dumps(str(out / "web_done.txt"))};
 
 const browser = await chromium.launch({{ executablePath: "{chrome_bin}", headless: true, args: ["--no-sandbox"] }});
-const page = await browser.newPage({{ viewport: {{ width: 1440, height: 900 }}, deviceScaleFactor: 1 }});
+const context = await browser.newContext({{ viewport: {{ width: 1440, height: 900 }}, deviceScaleFactor: 1 }});
+await context.grantPermissions(["clipboard-read", "clipboard-write"], {{ origin: "http://127.0.0.1:{web_port}" }});
+const page = await context.newPage();
 await page.goto("http://127.0.0.1:{web_port}/web-pane");
 await page.waitForSelector('[data-testid="browser-frame"]:not([hidden])', {{ timeout: 15000 }});
 await page.waitForSelector('[data-testid="browser-tabs"]:not([hidden])', {{ timeout: 15000 }});
-await page.waitForTimeout(500);
+await page.waitForTimeout(800);
 
-// Exercise real client Ctrl+C shortcut -> local navigator.clipboard.writeText sync
-await page.evaluate(() => {{
-  window.__copiedText = "";
-  Object.defineProperty(navigator, "clipboard", {{
-    configurable: true,
-    value: {{ writeText: async (t) => {{ window.__copiedText = t; }} }},
-  }});
-}});
+// 1. Click "Select Token" directly on the live Web stage, then exercise REAL native clipboard read + real Ctrl+V paste via Ctrl+C (NO navigator.clipboard replacement!)
+const frameBox = await page.locator('[data-testid="browser-frame"]').boundingBox();
+if (!frameBox) throw new Error("Missing browser-frame boundingBox");
+console.log("web: frameBox", JSON.stringify(frameBox));
+await page.mouse.click(frameBox.x + frameBox.width * 0.08, frameBox.y + frameBox.height * 0.285);
+await page.waitForTimeout(500);
 await page.focus('[data-testid="browser-stage"]');
 await page.keyboard.press("Control+c");
-await page.waitForFunction(() => window.__copiedText === "COPY-TOKEN-9482-ALPHA", {{ timeout: 10000 }});
+await page.waitForFunction(async () => {{
+  try {{ return (await navigator.clipboard.readText()) === "COPY-TOKEN-9482-ALPHA"; }} catch {{ return false; }}
+}}, {{ timeout: 10000 }});
+const nativeClip = await page.evaluate(() => navigator.clipboard.readText());
+console.log("web: native clipboard.readText =", nativeClip);
+await page.focus("#local-paste-check");
+await page.keyboard.press("Control+v");
+await page.waitForFunction(() => document.getElementById("local-paste-check").value === "COPY-TOKEN-9482-ALPHA", {{ timeout: 5000 }});
+console.log("web: local Ctrl+V paste verified");
+
+// 2. Click the remote #dl-link directly from the LIVE Web browser stage, verify live download banner + exact bytes!
+await page.mouse.click(frameBox.x + frameBox.width * 0.165, frameBox.y + frameBox.height * 0.285);
+await page.waitForSelector('[data-testid="browser-download"]:not([hidden])', {{ timeout: 15000 }});
+const dlCheck = await page.evaluate(async () => {{
+  const bar = document.querySelector('[data-testid="browser-download"]');
+  const link = bar && bar.querySelector("a[href]");
+  if (!link) return {{ ok: false, reason: "missing link" }};
+  const r = await fetch(link.getAttribute("href"));
+  const text = await r.text();
+  return {{ ok: r.status === 200, status: r.status, href: link.getAttribute("href"), label: bar.textContent, text }};
+}});
+console.log("web: live download check =", JSON.stringify(dlCheck));
+if (!dlCheck.ok || dlCheck.text !== {json.dumps(DOWNLOAD_BODY.decode("utf-8"))}) {{
+  throw new Error("Live Web download check failed: " + JSON.stringify(dlCheck));
+}}
+await page.waitForTimeout(250);
 await page.screenshot({{ path: "{out}/07_web_live_active.png" }});
 writeFileSync(doneFile, "active");
 
