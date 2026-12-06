@@ -1527,7 +1527,12 @@ pub async fn kicad_ipc_beside(hub: &Arc<Hub>, thread: Option<&str>, path: &str, 
 /// UndoAgentChange of it drops the board's teardrops); else Ok(the format-upgrade line the save will carry, if any).
 pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, saves_board: bool) -> Result<Option<String>, Value> {
     let skip = |why: String| json!({"type": "kiapi.common.commands.SaveDocumentResponse", "message": {}, "not_saved": why});
-    if super::savegate::modified(gui, &msg["document"]).await == Some(false) { return Err(skip(super::savegate::NOTHING_CHANGED.into())) }
+    let coedit = gui.caps.iter().any(|c| c == "coedit");
+    match super::savegate::modified_result(gui, &msg["document"]).await {
+        Ok(false) => return Err(skip(super::savegate::NOTHING_CHANGED.into())),
+        Err(why) if coedit => return Err(skip(format!("not saved (fail-closed): could not verify whether KiCad holds unsaved edits ({why})"))),
+        _ => {}
+    }
     if saves_board {
         if let Some((fp, zones, 0)) = super::coedit::load_migration_full(gui).await {
             return Err(skip(format!("{}; that is the board's only change since it opened, so it was not saved. Save your own change first (it is then saved with KiCad's, and the result says so).", super::coedit::load_migration_words(fp, zones))))
@@ -1570,6 +1575,31 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
         // sides' edits on purpose, and nobody is asked to save, revert, close KiCad or wait (docs/kicad-coedit.md).
         let short = ty.rsplit('.').next().unwrap_or(ty);
         let coedit = gui.caps.iter().any(|c| c == "coedit");
+        // Fail-closed dirty-buffer guard for destructive document lifecycle commands: never RevertDocument or CloseDocument
+        // over unsaved user edits or when KiCad's modified state cannot be verified.
+        if matches!(short, "RevertDocument" | "CloseDocument") {
+            let file = Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or(path);
+            if super::embed::unsaved_update(&pro, |u| u).person {
+                if let Some(th) = thread.filter(|t| !t.is_empty()) {
+                    super::coedit::set_waiting_unsaved(&pro, th, path);
+                }
+                return Err(format!("Refused {short} on {file}: the person has unsaved edits in KiCad that would be lost. Ask the person to save or discard their edits first."));
+            }
+            if msg["document"].is_object() {
+                match super::savegate::modified_result(&gui, &msg["document"]).await {
+                    Ok(true) => {
+                        if let Some(th) = thread.filter(|t| !t.is_empty()) {
+                            super::coedit::set_waiting_unsaved(&pro, th, path);
+                        }
+                        return Err(format!("Refused {short} on {file}: KiCad reports unsaved edits in the document that would be lost."));
+                    }
+                    Err(why) => {
+                        return Err(format!("Refused {short} on {file} (fail-closed): could not verify whether the document has unsaved edits ({why})."));
+                    }
+                    Ok(false) => {}
+                }
+            }
+        }
         if !coedit && matches!(short, "SaveDocument" | "SaveDocumentAs") {
             let why = super::embed::unsaved_update(&pro, |u| u).refuse_save(Path::new(path).file_name().and_then(|f| f.to_str()).unwrap_or(path));
             if !why.is_empty() { return Err(why) }
@@ -1583,6 +1613,7 @@ async fn run_on(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, msg:
             // what this thread works on, in the editor's Agents panel and as an area on the canvas
             if super::coedit::due(th) {
                 let task = match crate::agents::handle() { Some(a) => a.thread_title(th).await, None => String::new() };
+                super::coedit::set_activity(&pro, th, &task, "working");
                 let _ = super::embed::gui_call_as(&gui, "kiapi.backplane.coedit.SetAgentActivity", super::coedit::activity(th, &task, "working"), &actor).await;
             }
             // the person paused this agent in KiCad: its writes wait for "Resume" (reads go on)
@@ -1860,6 +1891,14 @@ mod tests {
         let mut both = mig.clone(); both["changes"].as_array_mut().unwrap().push(json!({"description": "Move", "actor": "agent:t1"}));
         let r = serve("DMS_MODIFIED", both); assert!(save_gate(&r, &doc, "/p/x.kicad_pcb", true).await.is_ok(), "a real change goes, KiCad's with it (said)");
         let r = serve("DMS_MODIFIED", mig); assert!(save_gate(&r, &json!({"document": {"type": "DOCTYPE_SCHEMATIC"}}), "/p/x.kicad_sch", false).await.is_ok(), "a schematic: the board's migration is not its");
+        // Fail-closed when GetDocumentModifiedState errors on a coedit runtime
+        let (mut route_err, mut rx_err) = stand_in_route("/p/sg-err.kicad_pro");
+        route_err.caps.push("coedit".into());
+        tokio::spawn(async move { while let Some((_, _, reply)) = rx_err.recv().await {
+            let _ = reply.send(json!({"ok": false, "error": "ipc probe timeout"}));
+        } });
+        let err = save_gate(&route_err, &doc, "/p/x.kicad_pcb", true).await.unwrap_err();
+        assert!(err["not_saved"].as_str().unwrap().contains("fail-closed"), "{err}");
     }
     #[test] fn status_shows_the_manifests_version_and_kicads_own_only_without_one() {
         assert_eq!(shown_version("10.99.0-bp.13", "backplane-kicad-v10.99.0-bp.7-15-g8d903542-dirty-bp.13"), "10.99.0-bp.13");

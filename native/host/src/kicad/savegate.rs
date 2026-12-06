@@ -24,11 +24,23 @@ pub fn files_of(doc: &str) -> Vec<String> {
         let Ok(t) = std::fs::read_to_string(&f) else { continue };
         let dir = Path::new(&f).parent().map(Path::to_path_buf).unwrap_or_default();
         for name in sheet_files(&t) {
-            let p = dir.join(&name).to_string_lossy().into_owned();
+            let p = norm_rel_join(&dir, &name);
             if !v.contains(&p) { v.push(p) }
         }
     }
     v
+}
+/// Join `name` onto `dir` while normalizing redundant `.` components so sub-sheet deduplication works across `./sheets/a.kicad_sch` and `sheets/a.kicad_sch`.
+fn norm_rel_join(dir: &Path, name: &str) -> String {
+    let mut out = dir.to_path_buf();
+    for comp in Path::new(name).components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => { out.pop(); }
+            other => out.push(other),
+        }
+    }
+    out.to_string_lossy().into_owned()
 }
 /// The sheet files a schematic names (its sheets' "Sheetfile" properties).
 pub fn sheet_files(text: &str) -> Vec<String> {
@@ -48,11 +60,21 @@ pub async fn upgrade_of(route: &super::embed::GuiRoute, doc: &str) -> Option<Str
     let versions = tokio::task::spawn_blocking(move || files.iter().filter_map(|f| std::fs::read_to_string(f).ok().and_then(|t| file_version(&t))).collect::<Vec<u64>>()).await.ok()?;
     upgrade_line(&versions, runtime)
 }
+/// Whether the open KiCad says `document` (a DocumentSpecifier) is modified; Err when KiCad could not be probed or returned an unknown state (fail-closed callers refuse).
+pub async fn modified_result(route: &super::embed::GuiRoute, document: &Value) -> Result<bool, String> {
+    let o = super::embed::gui_call(route, "kiapi.common.commands.GetDocumentModifiedState", json!({"document": document})).await;
+    if o["ok"] != true {
+        return Err(o["error"].as_str().unwrap_or("GetDocumentModifiedState failed").to_string());
+    }
+    match o["message"]["state"].as_str() {
+        Some("DMS_MODIFIED") => Ok(true),
+        Some("DMS_UNMODIFIED") => Ok(false),
+        other => Err(format!("unexpected modified state: {:?}", other)),
+    }
+}
 /// Whether the open KiCad says `document` (a DocumentSpecifier) is modified; None when it cannot say (an older runtime: the save goes on).
 pub async fn modified(route: &super::embed::GuiRoute, document: &Value) -> Option<bool> {
-    let o = super::embed::gui_call(route, "kiapi.common.commands.GetDocumentModifiedState", json!({"document": document})).await;
-    if o["ok"] != true { return None }
-    match o["message"]["state"].as_str() { Some("DMS_MODIFIED") => Some(true), Some("DMS_UNMODIFIED") => Some(false), _ => None }
+    modified_result(route, document).await.ok()
 }
 /// Whether KiCad says a save wrote nothing (bp.12.3 / batch 7: AS_OK, its status message "not modified: ..."); older runtimes always write.
 pub fn wrote_nothing(reply: &Value) -> bool { reply["message"]["_status"].as_str().is_some_and(|s| s.starts_with("not modified")) }
@@ -95,5 +117,6 @@ mod tests {
         assert!(saves_design(&json!({"document": {"type": "DOCTYPE_PCB"}}), "") && saves_design(&json!({"document": {"type": "DOCTYPE_SCHEMATIC"}}), ""));
         assert!(!saves_design(&json!({"document": {"type": "DOCTYPE_SYMBOL"}}), "/p/x.kicad_pcb") && saves_design(&json!({}), "/p/x.kicad_sch") && !saves_design(&json!({}), "/p/x.kicad_sym"));
         assert!(wrote_nothing(&json!({"ok": true, "message": {"_status": "not modified: nothing written"}})) && !wrote_nothing(&json!({"ok": true, "message": {}})));
+        assert_eq!(norm_rel_join(Path::new("/p/board"), "./sheets/power.kicad_sch"), norm_rel_join(Path::new("/p/board"), "sheets/power.kicad_sch"));
     }
 }

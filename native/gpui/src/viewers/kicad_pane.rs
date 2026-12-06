@@ -770,6 +770,10 @@ pub struct KicadPane {
     theme_sent: bool, home: u64,
     /// files changed on disk that KiCad holds back over the person's unsaved edits (info `kicad.reload.<digest>`)
     pub conflicts: Vec<String>,
+    /// live co-editing activity, waiting-on-unsaved state, and notices (info `kicad.coedit.<digest>`)
+    pub coedit: Value,
+    /// sequence number of the last dismissed co-edit notice
+    coedit_dismissed_seq: u64,
     /// KiCad's long jobs now (bp.12 ET_PROGRESS via info `kicad.progress.<digest>`): id, title, detail, fraction (-1 indeterminate), cancellable
     pub jobs: Vec<Value>,
     /// the fork's frames KiCad has shown at least once (bp.9: the client may map and unmap them itself, so a tab switch is local)
@@ -1148,7 +1152,7 @@ impl KicadPane {
             let _ = drained_tx.send(());
         } }).detach();
         KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), jobs: Vec::new(), ever_shown: Vec::new(), prewarmed: None, first_placed: None, shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), was_dialog: false, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarmed: None, first_placed: None, shown_once: false, at_px: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), was_dialog: false, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1418,6 +1422,28 @@ impl KicadPane {
         if !self.matches(&v) { return }
         let c: Vec<String> = v["conflicts"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(String::from)).collect();
         if c != self.conflicts { self.conflicts = c; cx.notify(); }
+    }
+    /// The hub's `kicad.coedit.<digest>`: live agent editing state, waiting-on-unsaved prompt, and co-edit notices.
+    pub fn set_coedit(&mut self, v: Value, cx: &mut Context<Self>) {
+        if !self.matches(&v) { return }
+        if v != self.coedit { self.coedit = v; cx.notify(); }
+    }
+    /// Save the person's modified documents as `Who::Person` and clear the agent waiting-on-unsaved banner, without stealing KiCad focus.
+    pub fn save_continue(&mut self, cx: &mut Context<Self>) {
+        if let Some(o) = self.coedit.as_object_mut() { o.insert("waiting_unsaved".into(), json!(false)); }
+        self.rpc("editor.kicad.save_continue", json!({"project": self.project}));
+        cx.notify();
+    }
+    /// Keep editing without saving: dismiss the waiting-on-unsaved banner while preserving unsaved-edit protection.
+    pub fn coedit_keep(&mut self, cx: &mut Context<Self>) {
+        if let Some(o) = self.coedit.as_object_mut() { o.insert("waiting_unsaved".into(), json!(false)); }
+        self.rpc("editor.kicad.coedit_keep", json!({"project": self.project}));
+        cx.notify();
+    }
+    /// Dismiss the current co-edit notice chip in the strip.
+    pub fn dismiss_coedit_notice(&mut self, seq: u64, cx: &mut Context<Self>) {
+        self.coedit_dismissed_seq = seq;
+        cx.notify();
     }
     /// The hub's `kicad.progress.<digest>`: this project's running jobs, if it is this pane's.
     pub fn set_progress(&mut self, v: Value, cx: &mut Context<Self>) {
@@ -2399,7 +2425,7 @@ impl KicadPane {
         let pane = self.placed.as_ref().and_then(|(at, _, _)| *at).or_else(|| self.last_place.filter(|(lc, _, _)| Some(*lc) == self.container).map(|(_, r, _)| r))
             .map_or(Value::Null, |p| json!({"x": p.x, "y": p.y, "w": p.w, "h": p.h}));
         let shown_meta = shown.and_then(|w| nc::window_meta(w, self.container, self.toplevel));
-        json!({"ok": true, "project": self.project, "root": self.root, "open": self.open, "want": self.wanted_kind(), "say": waiting(&self.seen_info(), shown.is_some()), "dialogs": self.seen_info()["dialogs"], "notice": open_notice(&self.info).map(|(_, t)| t), "jobs": self.jobs, "local_map": self.info["local_map"], "ever_shown": self.ever_shown.len(), "conflicts": self.conflicts,
+        json!({"ok": true, "project": self.project, "root": self.root, "open": self.open, "want": self.wanted_kind(), "say": waiting(&self.seen_info(), shown.is_some()), "dialogs": self.seen_info()["dialogs"], "notice": open_notice(&self.info).map(|(_, t)| t), "jobs": self.jobs, "local_map": self.info["local_map"], "ever_shown": self.ever_shown.len(), "conflicts": self.conflicts, "coedit": self.coedit,
             "state": self.info["state"], "reason": self.info["reason"], "mode": self.info["mode"], "pid": self.info["pid"],
             "holder": self.info["holder"], "cid": crate::hub::cid(), "sock": self.info["sock"], "pane": pane,
             "container": self.container.map_or(Value::Null, |c| { let mut v = g(c); v["xid"] = c.into(); v }),
@@ -3579,6 +3605,58 @@ mod tests {
         assert_eq!(rs.conflicts, vec!["board.kicad_pcb"]);
         assert_eq!(super::remote_strip_state(&Value::Null), None);
     }
+    #[test] fn coedit_strip_prioritizes_waiting_then_active_then_notice() {
+        let w = json!({"waiting_unsaved": true, "waiting_doc": "/p/board.kicad_pcb", "active": {"state": "working", "task": "Route USB"}, "seq": 2, "kind": "rebased", "text": "merged"});
+        assert_eq!(super::coedit_strip_state(&w, 0), Some(super::CoeditChip::WaitingUnsaved { doc_name: "board.kicad_pcb".into() }));
+        let a = json!({"waiting_unsaved": false, "active": {"state": "working", "task": "Route USB"}, "seq": 2, "kind": "rebased", "text": "merged"});
+        assert_eq!(super::coedit_strip_state(&a, 0), Some(super::CoeditChip::Active { paused: false, label: "Agent editing: Route USB".into() }));
+        let p = json!({"waiting_unsaved": false, "active": {"state": "paused", "task": "Route USB"}});
+        assert_eq!(super::coedit_strip_state(&p, 0), Some(super::CoeditChip::Active { paused: true, label: "Agent paused: Route USB".into() }));
+        let n = json!({"waiting_unsaved": false, "seq": 5, "kind": "rebased", "text": "Agent's change was merged."});
+        assert_eq!(super::coedit_strip_state(&n, 0), Some(super::CoeditChip::Notice { seq: 5, kind: "rebased".into(), text: "Agent's change was merged.".into() }));
+        assert_eq!(super::coedit_strip_state(&n, 5), None, "dismissed notice stays hidden");
+        assert_eq!(super::coedit_strip_state(&Value::Null, 0), None);
+    }
+}
+
+/// Pure strip state derived from `kicad.coedit.<digest>` (priority: waiting_unsaved > active agent > undismissed notice).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CoeditChip {
+    WaitingUnsaved { doc_name: String },
+    Active { paused: bool, label: String },
+    Notice { seq: u64, kind: String, text: String },
+}
+
+/// Extract the strip chip to render for `kicad.coedit.<digest>`.
+pub fn coedit_strip_state(coedit: &Value, dismissed_seq: u64) -> Option<CoeditChip> {
+    if coedit["waiting_unsaved"] == true {
+        let doc_name = coedit["waiting_doc"]
+            .as_str()
+            .and_then(|p| std::path::Path::new(p).file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Some(CoeditChip::WaitingUnsaved { doc_name });
+    }
+    if let Some(act) = coedit.get("active").filter(|v| v.is_object()) {
+        let state = act["state"].as_str().unwrap_or("");
+        if matches!(state, "working" | "paused") {
+            let paused = state == "paused";
+            let task = act["task"].as_str().unwrap_or("").trim();
+            let prefix = if paused { "Agent paused" } else { "Agent editing" };
+            let label = if task.is_empty() { format!("{prefix}\u{2026}") } else { format!("{prefix}: {task}") };
+            return Some(CoeditChip::Active { paused, label });
+        }
+    }
+    let seq = coedit["seq"].as_u64().unwrap_or(0);
+    let text = coedit["text"].as_str().unwrap_or("").trim();
+    if seq > 0 && seq != dismissed_seq && !text.is_empty() {
+        return Some(CoeditChip::Notice {
+            seq,
+            kind: coedit["kind"].as_str().unwrap_or("").to_string(),
+            text: text.to_string(),
+        });
+    }
+    None
 }
 
 /// Summary of remote mirror sync/lock/conflict state for the pane's strip.
@@ -4089,16 +4167,28 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     // a first item of no width: a wrapping row never moves its first item to the next line, so without it the chip, when alone, was clipped
     // instead of wrapped away whole
     mid = mid.child(div().w(px(0.)).h(px(18.)));
-    // a file changed on disk over the person's unsaved edits: said here too (KiCad asks in its own infobar), with the same two answers
-    if !pane.read(cx).conflicts.is_empty() {
-        let names: Vec<String> = pane.read(cx).conflicts.iter().map(|f| std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
-        let (pk, pr) = (pane.clone(), pane.clone());
-        mid = mid.child(div().id("kicad-reload").ml_2().flex().items_center().gap_1().text_size(crate::scale::tpx(12.)).text_color(c("bad"))
-            .child(crate::i18n::tf("gpui.c.kicad.changed", &[("files", names.join(", ").into())]))
-            .child(div().id("kicad-keep").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Keep yours"))
-                .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.resolve("keep", cx))))
-            .child(div().id("kicad-reload-btn").px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).child(crate::i18n::trs("Reload (lose your edits)"))
-                .on_click(move |_, _, cx| pr.update(cx, |p, cx| p.resolve("reload", cx)))));
+    // Compact co-edit indicators (active editing / notices) live inside the main tab strip;
+    // actionable recovery banners (disk conflicts / waiting_unsaved) render in their own full-width 28px sub-row below so they never wrap or clip.
+    let coedit_chip = { let p = pane.read(cx); coedit_strip_state(&p.coedit, p.coedit_dismissed_seq) };
+    if pane.read(cx).conflicts.is_empty() {
+        match &coedit_chip {
+            Some(CoeditChip::Active { paused, label }) => {
+                let tone = if *paused { "warn" } else { "accent" };
+                mid = mid.child(crate::ui::with_rect(div().id("kicad-coedit-active"), || "kicad:coedit-active".to_string()).ml_2().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).flex().items_center().gap_1().flex_shrink().min_w(px(60.)).text_size(crate::scale::tpx(11.)).text_color(c(tone))
+                    .child(div().max_w(px(220.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.clone()))
+                    .tooltip(crate::keys::tip(label, "", light)));
+            }
+            Some(CoeditChip::Notice { seq, kind, text }) => {
+                let (p, seq) = (pane.clone(), *seq);
+                let tone = if matches!(kind.as_str(), "dropped" | "settings_conflict") { "warn" } else { "dim" };
+                mid = mid.child(crate::ui::with_rect(div().id("kicad-coedit-notice"), || "kicad:coedit-notice".to_string()).ml_2().flex().items_center().gap_1().flex_shrink().min_w(px(80.)).text_size(crate::scale::tpx(11.)).text_color(c(tone))
+                    .child(div().flex_1().min_w_0().max_w(px(280.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.clone()))
+                    .tooltip(crate::keys::tip(text, "", light))
+                    .child(crate::ui::with_rect(div().id("kicad-coedit-dismiss"), || "kicad:coedit-dismiss".to_string()).px_1().cursor_pointer().child("×").tooltip(crate::keys::tip(&crate::i18n::trs("Dismiss"), "", light))
+                        .on_click(move |_, _, cx| p.update(cx, |p, cx| p.dismiss_coedit_notice(seq, cx)))));
+            }
+            _ => {}
+        }
     }
     if let Some(rs) = remote_strip_state(&pane.read(cx).remote_info) {
         if !rs.conflicts.is_empty() {
@@ -4208,7 +4298,48 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     // full screen: the editor is the whole window, with only this strip above it
     if !popped { row = row.child(mk("kicad-screen", crate::i18n::trs(if screen { "Exit full screen" } else { "Full screen" }), crate::i18n::trs("The editor takes the whole window; only this row stays"), "screen", cx)); }
     if !screen { row = row.child(mk("kicad-pop", crate::i18n::trs(if popped { "Pop back in" } else { "Pop out" }), crate::i18n::trs(if popped { "Back into Backplane's pane, as it is" } else { "The editor in a window of its own, as it is" }), if popped { "popin" } else { "popout" }, cx)); }
-    row.into_any_element()
+    // Dedicated full-width 28px sub-strip banner for actionable co-edit/conflict recovery (never wraps or clips at 800px pane width)
+    let banner: Option<AnyElement> = if !pane.read(cx).conflicts.is_empty() {
+        let names: Vec<String> = pane.read(cx).conflicts.iter().map(|f| std::path::Path::new(f).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        let (pk, pr) = (pane.clone(), pane.clone());
+        Some(crate::ui::with_rect(div().id("kicad-reload"), || "kicad:reload".to_string())
+            .w_full().h(crate::scale::tpx(28.)).px_2().flex().items_center().justify_between().gap_2()
+            .bg(c("panel")).border_b_1().border_color(c("bad"))
+            .text_size(crate::scale::tpx(11.)).text_color(c("bad"))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .child(crate::i18n::tf("gpui.c.kicad.changed", &[("files", names.join(", ").into())])))
+            .child(div().flex().items_center().gap_1().flex_shrink_0()
+                .child(crate::ui::with_rect(div().id("kicad-keep"), || "kicad:keep".to_string()).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Keep yours"))
+                    .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.resolve("keep", cx))))
+                .child(crate::ui::with_rect(div().id("kicad-reload-btn"), || "kicad:reload-btn".to_string()).px_2().py(px(2.)).border_1().border_color(c("bad")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Reload (lose your edits)"))
+                    .on_click(move |_, _, cx| pr.update(cx, |p, cx| p.resolve("reload", cx)))))
+            .into_any_element())
+    } else if let Some(CoeditChip::WaitingUnsaved { doc_name }) = coedit_chip {
+        let (ps, pk) = (pane.clone(), pane.clone());
+        let label = if doc_name.is_empty() {
+            "Unsaved edits · Agent waiting to save".to_string()
+        } else {
+            format!("Unsaved edits in {doc_name} · Agent waiting")
+        };
+        Some(crate::ui::with_rect(div().id("kicad-coedit-waiting"), || "kicad:coedit-waiting".to_string())
+            .w_full().h(crate::scale::tpx(28.)).px_2().flex().items_center().justify_between().gap_2()
+            .bg(c("panel")).border_b_1().border_color(c("warn"))
+            .text_size(crate::scale::tpx(11.)).text_color(c("warn"))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
+            .child(div().flex().items_center().gap_1().flex_shrink_0()
+                .child(crate::ui::with_rect(div().id("kicad-coedit-save"), || "kicad:coedit-save".to_string()).px_2().py(px(2.)).border_1().border_color(c("accent")).bg(c("raise")).cursor_pointer().text_color(c("text")).hover(|s| s.bg(c("panel"))).child("Save & continue")
+                    .on_click(move |_, _, cx| ps.update(cx, |p, cx| p.save_continue(cx))))
+                .child(crate::ui::with_rect(div().id("kicad-coedit-keep"), || "kicad:coedit-keep".to_string()).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_color(c("dim")).hover(|s| s.bg(c("panel"))).child("Keep editing")
+                    .on_click(move |_, _, cx| pk.update(cx, |p, cx| p.coedit_keep(cx)))))
+            .into_any_element())
+    } else {
+        None
+    };
+    if let Some(b) = banner {
+        div().flex().flex_col().w_full().child(row).child(b).into_any_element()
+    } else {
+        row.into_any_element()
+    }
 }
 
 /// Detached KiCad window root (background, text) colours for the active theme.
