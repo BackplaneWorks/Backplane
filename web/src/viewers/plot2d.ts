@@ -35,38 +35,65 @@ function getChunkBbox(ch: PlotChunk): [number, number, number, number] {
   return b;
 }
 
+/** Reusable scalar out-buffer for zero-allocation Liang-Barsky segment clipping. */
+const _clipOut = new Float64Array(4);
+
+/** Zero-allocation inline scalar Liang-Barsky 2D segment clip writing into `out[0..3]`. */
+function clipSegmentInto(
+  ax: number, ay: number, bx: number, by: number,
+  x0: number, y0: number, x1: number, y1: number,
+  out: Float64Array
+): boolean {
+  const dx = bx - ax;
+  const dy = by - ay;
+  let t0 = 0;
+  let t1 = 1;
+  // Left edge: -dx * t <= ax - x0
+  if (dx === 0) {
+    if (ax < x0 || ax > x1) return false;
+  } else {
+    const r0 = (x0 - ax) / dx;
+    const r1 = (x1 - ax) / dx;
+    if (dx > 0) {
+      if (r0 > t1 || r1 < t0) return false;
+      if (r0 > t0) t0 = r0;
+      if (r1 < t1) t1 = r1;
+    } else {
+      if (r1 > t1 || r0 < t0) return false;
+      if (r1 > t0) t0 = r1;
+      if (r0 < t1) t1 = r0;
+    }
+  }
+  // Top/bottom edges
+  if (dy === 0) {
+    if (ay < y0 || ay > y1) return false;
+  } else {
+    const r0 = (y0 - ay) / dy;
+    const r1 = (y1 - ay) / dy;
+    if (dy > 0) {
+      if (r0 > t1 || r1 < t0) return false;
+      if (r0 > t0) t0 = r0;
+      if (r1 < t1) t1 = r1;
+    } else {
+      if (r1 > t1 || r0 < t0) return false;
+      if (r1 > t0) t0 = r1;
+      if (r0 < t1) t1 = r0;
+    }
+  }
+  out[0] = ax + t0 * dx;
+  out[1] = ay + t0 * dy;
+  out[2] = ax + t1 * dx;
+  out[3] = ay + t1 * dy;
+  return true;
+}
+
 /** Liang-Barsky 2D segment clip against `[x0, x1] x [y0, y1]` in screen pixels. */
 export function clipSegment2D(
   ax: number, ay: number, bx: number, by: number,
   x0: number, y0: number, x1: number, y1: number
 ): [number, number, number, number] | null {
-  const dx = bx - ax;
-  const dy = by - ay;
-  let t0 = 0;
-  let t1 = 1;
-  const checks: [number, number][] = [
-    [-dx, ax - x0],
-    [dx, x1 - ax],
-    [-dy, ay - y0],
-    [dy, y1 - ay],
-  ];
-  for (let i = 0; i < 4; i++) {
-    const p = checks[i][0];
-    const q = checks[i][1];
-    if (p === 0) {
-      if (q < 0) return null;
-    } else {
-      const r = q / p;
-      if (p < 0) {
-        if (r > t1) return null;
-        if (r > t0) t0 = r;
-      } else {
-        if (r < t0) return null;
-        if (r < t1) t1 = r;
-      }
-    }
-  }
-  return [ax + t0 * dx, ay + t0 * dy, ax + t1 * dx, ay + t1 * dy];
+  if (!clipSegmentInto(ax, ay, bx, by, x0, y0, x1, y1, _clipOut)) return null;
+  return [_clipOut[0], _clipOut[1], _clipOut[2], _clipOut[3]];
 }
 
 function segDist2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
@@ -348,7 +375,6 @@ export class Plot2DViewer {
       if (groupAlpha > 0.01) {
         // Gather only chunks whose AABB intersects the viewport (O(1) per chunk)
         let visCount = 0;
-        let hasStroke = false;
         let dMinX = pw, dMinY = ph, dMaxX = 0, dMaxY = 0;
         for (let k = oi; k < oj; k++) {
           const ch = frame.chunks[drawOrder[k]];
@@ -356,7 +382,6 @@ export class Plot2DViewer {
           const cb = getChunkBbox(ch);
           if (cb[2] < vx0 - pad || cb[0] > vx1 + pad || cb[3] < vy0 - pad || cb[1] > vy1 + pad) continue;
           visCount++;
-          if (ch.mode === 1) hasStroke = true;
           const marginPx = Math.ceil((Math.max(ch.r * scale, 1.0) + 2) * dpr);
           const x0p = Math.max(0, Math.floor(((cb[0] - cx) * scale + halfW) * dpr) - marginPx);
           const y0p = Math.max(0, Math.floor(((cb[1] - cy) * scale + halfH) * dpr) - marginPx);
@@ -505,19 +530,20 @@ export class Plot2DViewer {
             const nx = (pts[p.at + k * 2] - cx) * scale + halfW;
             const ny = (pts[p.at + k * 2 + 1] - cy) * scale + halfH;
             if (k + 1 < p.n && Math.abs(nx - prevX) < FINE_PX && Math.abs(ny - prevY) < FINE_PX) continue;
-            const seg = clipSegment2D(prevX, prevY, nx, ny, cx0, cy0, cx1, cy1);
+            const hit = clipSegmentInto(prevX, prevY, nx, ny, cx0, cy0, cx1, cy1, _clipOut);
             prevX = nx;
             prevY = ny;
-            if (!seg) {
+            if (!hit) {
               penX = NaN;
               continue;
             }
-            if (penX !== seg[0] || penY !== seg[1]) {
-              ctx.moveTo(seg[0], seg[1]);
+            const sx0 = _clipOut[0], sy0 = _clipOut[1], sx1 = _clipOut[2], sy1 = _clipOut[3];
+            if (penX !== sx0 || penY !== sy0) {
+              ctx.moveTo(sx0, sy0);
             }
-            ctx.lineTo(seg[2], seg[3]);
-            penX = seg[2];
-            penY = seg[3];
+            ctx.lineTo(sx1, sy1);
+            penX = sx1;
+            penY = sy1;
             count++;
           }
         }
@@ -619,6 +645,8 @@ export class Plot2DViewer {
               if (d < dist) dist = d;
             }
           }
+        } else if (p.n === 1) {
+          dist = Math.max(0, Math.hypot(wx - pts[p.at], wy - pts[p.at + 1]) - ch.r);
         } else {
           for (let i = 1; i < p.n; i++) {
             const d = segDist2D(wx, wy, pts[p.at + (i - 1) * 2], pts[p.at + (i - 1) * 2 + 1], pts[p.at + i * 2], pts[p.at + i * 2 + 1]);
@@ -750,6 +778,8 @@ export class Plot2DViewer {
     this.canvas.removeEventListener("pointercancel", this.onPointerUp);
     this.canvas.removeEventListener("wheel", this.onWheel);
     this.canvas.removeEventListener("dblclick", this.onDblClick);
+    this.layerCanvas.width = 0;
+    this.layerCanvas.height = 0;
     this.canvas.remove();
   }
 }

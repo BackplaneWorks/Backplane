@@ -92,39 +92,80 @@ impl TessKey {
 /// (`Arc`: the background tessellation hands the geometry to the window's thread.)
 #[derive(Clone)]
 pub struct Geo { pub key: TessKey, pub chunks: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>>, pub culled: bool, _src: Vec<std::sync::Arc<Chunk>> }
+/// Persistent worker pool for parallel chunk tessellation: spawns threads once for the lifetime of the
+/// process (zero per-frame OS thread creation overhead during rapid wheel/pinch zoom).
+struct TessPool {
+    tx: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    workers: usize,
+}
+impl TessPool {
+    fn get() -> &'static TessPool {
+        static POOL: std::sync::OnceLock<TessPool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| {
+            let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6);
+            let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+            let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+            for i in 0..workers {
+                let rx = rx.clone();
+                let _ = std::thread::Builder::new().name(format!("plot-tess-{i}")).spawn(move || {
+                    while let Ok(job) = rx.lock().unwrap().recv() {
+                        job();
+                    }
+                });
+            }
+            TessPool { tx, workers }
+        })
+    }
+}
+
 impl Geo {
     /// Every chunk of the plot as paths, in the frame's chunk order (the paint walks them in the layers' order), culled to the canvas and
     /// `pad` px around it. `culled` says whether anything lay outside: the plot then serves only the cameras `moved` allows; a plot that
     /// fits whole serves the camera wherever it goes.
     fn tessellate(chunks: &[std::sync::Arc<Chunk>], v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> Geo {
         let key = TessKey::of(chunks, v, Bounds::new(o, size(px(w), px(h))), pad);
-        let n_threads = if sp.is_none() && chunks.len() >= 8 {
-            std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 6).min(chunks.len())
-        } else {
-            1
-        };
-        if n_threads > 1 {
-            let step = (chunks.len() + n_threads - 1) / n_threads;
-            let parts: Vec<Vec<(Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>> = std::thread::scope(|s| {
-                let hs: Vec<_> = chunks.chunks(step).map(|slice| {
-                    s.spawn(move || {
-                        slice.iter().map(|c| {
-                            let (paths, out) = chunk_paths(c, v, o, w, h, pad, None);
-                            ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)), out)
-                        }).collect::<Vec<_>>()
-                    })
-                }).collect();
-                hs.into_iter().map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
-            });
+        let pool = TessPool::get();
+        if pool.workers > 1 && chunks.len() >= 8 {
+            let n_jobs = pool.workers.min(chunks.len());
+            let step = (chunks.len() + n_jobs - 1) / n_jobs;
+            let measure = sp.is_some();
+            let (done_tx, done_rx) = std::sync::mpsc::channel::<(usize, Vec<(Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>, [f32; 3])>();
+            let mut dispatched = 0usize;
+            let v_copy = *v;
+            for (bi, slice) in chunks.chunks(step).enumerate() {
+                let slice_owned: Vec<std::sync::Arc<Chunk>> = slice.to_vec();
+                let dtx = done_tx.clone();
+                let job = Box::new(move || {
+                    let mut local_sp = [0f32; 3];
+                    let res = slice_owned.iter().map(|c| {
+                        let (paths, out) = chunk_paths(c, &v_copy, o, w, h, pad, measure.then_some(&mut local_sp));
+                        ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)), out)
+                    }).collect::<Vec<_>>();
+                    let _ = dtx.send((bi, res, local_sp));
+                });
+                if pool.tx.send(job).is_ok() { dispatched += 1; }
+            }
+            drop(done_tx);
+            let mut buckets: Vec<Option<Vec<(Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>, bool)>>> = (0..dispatched).map(|_| None).collect();
+            for _ in 0..dispatched {
+                if let Ok((bi, res, lsp)) = done_rx.recv() {
+                    if let Some(sp) = sp.as_deref_mut() {
+                        sp[0] += lsp[0]; sp[1] += lsp[1]; sp[2] += lsp[2];
+                    }
+                    if bi < buckets.len() { buckets[bi] = Some(res); }
+                }
+            }
             let mut per = Vec::with_capacity(chunks.len());
             let mut culled = false;
-            for part in parts {
-                for (entry, out) in part {
+            for bucket in buckets.into_iter().flatten() {
+                for (entry, out) in bucket {
                     culled |= out;
                     per.push(entry);
                 }
             }
-            return Geo { key, chunks: per, culled, _src: chunks.to_vec() };
+            if per.len() == chunks.len() {
+                return Geo { key, chunks: per, culled, _src: chunks.to_vec() };
+            }
         }
         let mut per: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>> = Vec::with_capacity(chunks.len());
         let mut culled = false;
@@ -246,6 +287,45 @@ pub fn clip_segment(a: (f32, f32), b: (f32, f32), x0: f32, y0: f32, x1: f32, y1:
     Some((((ax + t0 * dx) as f32, (ay + t0 * dy) as f32), ((ax + t1 * dx) as f32, (ay + t1 * dy) as f32)))
 }
 
+/// Sutherland-Hodgman 2D polygon clip against `[x0, x1] x [y0, y1]` in f64 precision.
+/// Keeps oversized copper pours bounded at 200x deep zoom so `lyon` fill tessellation never sees ±200,000 px coordinates.
+pub fn clip_polygon(pts: &[(f32, f32)], x0: f32, y0: f32, x1: f32, y1: f32, out: &mut Vec<(f32, f32)>) {
+    let mut cur: Vec<(f64, f64)> = pts.iter().map(|&(x, y)| (x as f64, y as f64)).collect();
+    let mut next: Vec<(f64, f64)> = Vec::with_capacity(cur.len() + 8);
+    let (bx0, by0, bx1, by1) = (x0 as f64, y0 as f64, x1 as f64, y1 as f64);
+    for edge in 0..4u8 {
+        next.clear();
+        if cur.len() < 3 { break; }
+        let inside = |p: (f64, f64)| -> bool {
+            match edge { 0 => p.0 >= bx0, 1 => p.0 <= bx1, 2 => p.1 >= by0, _ => p.1 <= by1 }
+        };
+        let intersect = |a: (f64, f64), b: (f64, f64)| -> (f64, f64) {
+            match edge {
+                0 => { let t = (bx0 - a.0) / (b.0 - a.0); (bx0, a.1 + t * (b.1 - a.1)) }
+                1 => { let t = (bx1 - a.0) / (b.0 - a.0); (bx1, a.1 + t * (b.1 - a.1)) }
+                2 => { let t = (by0 - a.1) / (b.1 - a.1); (a.0 + t * (b.0 - a.0), by0) }
+                _ => { let t = (by1 - a.1) / (b.1 - a.1); (a.0 + t * (b.0 - a.0), by1) }
+            }
+        };
+        let mut s = *cur.last().unwrap();
+        let mut s_in = inside(s);
+        for &e in &cur {
+            let e_in = inside(e);
+            if e_in {
+                if !s_in { next.push(intersect(s, e)); }
+                next.push(e);
+            } else if s_in {
+                next.push(intersect(s, e));
+            }
+            s = e;
+            s_in = e_in;
+        }
+        std::mem::swap(&mut cur, &mut next);
+    }
+    out.clear();
+    out.extend(cur.into_iter().map(|(x, y)| (x as f32, y as f32)));
+}
+
 /// A chunk's geometry as paths in canvas pixels (its colour is the caller's: one chunk, one colour), and whether anything of it was culled
 /// for lying outside the canvas and `pad`. The chunk's stroke width is in micrometres on the capsule (radius = width / 2).
 fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> (Vec<Path<Pixels>>, bool) {
@@ -287,18 +367,20 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
         let (cx0, cy0, cx1, cy1) = (-margin, -margin, w + margin, h + margin);
 
         if !c.pieces.is_empty() {
-            // Fast path for decoded chunks: O(1) piece-bbox culling + continuous polyline subpaths for clean round joins.
+            // Fast path for decoded chunks: O(1) piece-bbox culling + continuous polyline subpaths across
+            // adjacent connected segments (e.g. KiCad tracks & silkscreen lines) for clean round joins.
+            let mut pen: Option<(f32, f32)> = None;
             for p in &c.pieces {
                 if p.kind == 0 { continue; }
                 let b = p.bbox;
-                if b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1 { culled = true; continue; }
+                if b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1 { culled = true; pen = None; continue; }
                 let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
-                if p.kind == 2 || p.n == 1 {
+                if p.kind == 2 || p.n == 1 || (p.n == 2 && pts[0] == pts[2] && pts[1] == pts[3]) {
+                    pen = None;
                     let a = v.to_px(pts[0], pts[1], w, h);
                     if near(a.0, a.1) { circle(&mut dots, a.0, a.1); any_dot = true; } else { culled = true; }
                     continue;
                 }
-                let mut pen: Option<(f32, f32)> = None;
                 let mut prev_drawn = v.to_px(pts[0], pts[1], w, h);
                 let mut k = 2usize;
                 while k + 1 < pts.len() {
@@ -311,7 +393,8 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
                     prev_drawn = b_px;
                     match clip_segment(a_px, b_px, cx0, cy0, cx1, cy1) {
                         Some((ca, cb)) => {
-                            if pen != Some(ca) {
+                            let same_pen = pen.is_some_and(|q| (q.0 - ca.0).abs() < 0.05 && (q.1 - ca.1).abs() < 0.05);
+                            if !same_pen {
                                 pb.move_to(point(o.x + px(ca.0), o.y + px(ca.1)));
                             }
                             pb.line_to(point(o.x + px(cb.0), o.y + px(cb.1)));
@@ -356,22 +439,35 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
     if !c.polys.is_empty() {
         let mut pb = PathBuilder::fill(); let mut any = false;
         let mut pts: Vec<(f32, f32)> = Vec::new();
+        let mut clipped: Vec<(f32, f32)> = Vec::new();
         let has_pb = c.poly_bboxes.len() == c.polys.len();
         let poly_margin = 50. + pad;
         let (pvx0, pvy0) = v.to_plot(-poly_margin, -poly_margin, w, h);
         let (pvx1, pvy1) = v.to_plot(w + poly_margin, h + poly_margin, w, h);
+        let (pcx0, pcy0, pcx1, pcy1) = (-poly_margin, -poly_margin, w + poly_margin, h + poly_margin);
         for (idx, poly) in c.polys.iter().enumerate() {
+            let needs_clip;
             if has_pb {
                 let b = c.poly_bboxes[idx];
                 if b[2] < pvx0 || b[0] > pvx1 || b[3] < pvy0 || b[1] > pvy1 { culled = true; continue; }
+                needs_clip = b[0] < pvx0 || b[2] > pvx1 || b[1] < pvy0 || b[3] > pvy1;
             } else {
                 let (mut minx, mut maxx, mut miny, mut maxy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
                 for p in poly.chunks_exact(2) { let q = v.to_px(p[0], p[1], w, h); minx = minx.min(q.0); maxx = maxx.max(q.0); miny = miny.min(q.1); maxy = maxy.max(q.1); }
-                if maxx < -poly_margin || minx > w + poly_margin || maxy < -poly_margin || miny > h + poly_margin { culled = true; continue; }
+                if maxx < pcx0 || minx > pcx1 || maxy < pcy0 || miny > pcy1 { culled = true; continue; }
+                needs_clip = minx < pcx0 || maxx > pcx1 || miny < pcy0 || maxy > pcy1;
             }
             outline(poly, v, w, h, &mut pts);
             if pts.len() < 3 { continue; }
-            for (i, p) in pts.iter().enumerate() { let q = point(o.x + px(p.0), o.y + px(p.1)); if i == 0 { pb.move_to(q) } else { pb.line_to(q) } }
+            let draw_pts: &[(f32, f32)] = if needs_clip {
+                clip_polygon(&pts, pcx0, pcy0, pcx1, pcy1, &mut clipped);
+                if clipped.len() < 3 { culled = true; continue; }
+                culled = true;
+                &clipped
+            } else {
+                &pts
+            };
+            for (i, p) in draw_pts.iter().enumerate() { let q = point(o.x + px(p.0), o.y + px(p.1)); if i == 0 { pb.move_to(q) } else { pb.line_to(q) } }
             pb.close(); any = true;
         }
         lap(0, &mut sp);
@@ -1405,5 +1501,204 @@ mod tests {
         let far_v = View { cx: 100_000., cy: 100_000., scale: 1.0 };
         let (far_paths, far_culled) = chunk_paths(&c, &far_v, point(px(0.), px(0.)), 800., 600., 0.0, None);
         assert!(far_paths.is_empty() && far_culled);
+    }
+    #[test] fn zero_length_stroke_in_pieces_emits_dot_and_clip_polygon_bounds_huge_pours() {
+        // Zero-length 2-point stroke in `pieces` fast path emits a dot circle
+        let dot_chunk = Chunk {
+            layer: 3, color: 0xc83434, alpha: 1.0, r: 20.,
+            caps: vec![50., 50., 50., 50., 20.],
+            pts: vec![50., 50., 50., 50.],
+            pieces: vec![super::super::plot::Piece { info: 1, bbox: [30., 30., 70., 70.], at: 0, n: 2, kind: 1 }],
+            bbox: [30., 30., 70., 70.], has_bbox: true,
+            ..Default::default()
+        };
+        let v = View { cx: 50., cy: 50., scale: 1.0 };
+        let (paths, culled) = chunk_paths(&dot_chunk, &v, point(px(0.), px(0.)), 400., 300., 0.0, None);
+        assert!(!culled && paths.len() == 1, "zero-length 2-pt stroke must emit a dot path");
+        // Giant copper pour at ±500_000 px clipped cleanly to [-50, 850] x [-50, 650]
+        let huge = [(-500_000., -500_000.), (500_000., -500_000.), (500_000., 500_000.), (-500_000., 500_000.)];
+        let mut out = Vec::new();
+        clip_polygon(&huge, -50., -50., 850., 650., &mut out);
+        assert_eq!(out.len(), 4);
+        for &(x, y) in &out {
+            assert!(x >= -50.01 && x <= 850.01 && y >= -50.01 && y <= 650.01, "clipped vertex out of bounds: ({x}, {y})");
+        }
+    }
+    /// Env-driven GPUI 2D visual & tessellation benchmark capture (runs only with `--ignored` and `BP_GPUI_SHOT_DIR`).
+    /// Uses the exact `Store::receive`, `View`, `clip_segment`, `clip_polygon`, `circle_segments`, `Geo::tessellate`,
+    /// and `lyon` Round-cap/Round-join `StrokeTessellator` + `FillTessellator` pipeline.
+    #[test]
+    #[ignore]
+    fn gpui_capture_deep_zoom_shots() {
+        let dir = match std::env::var("BP_GPUI_SHOT_DIR") { Ok(d) if !d.is_empty() => d, _ => return };
+        let pcb_bytes = std::fs::read(format!("{dir}/pcb.cbor")).expect("pcb.cbor");
+        let sch_bytes = std::fs::read(format!("{dir}/sch.cbor")).expect("sch.cbor");
+        let mut st_pcb = super::super::plot::Store::default();
+        st_pcb.receive(&pcb_bytes).expect("decode pcb");
+        let pcb = st_pcb.frame.unwrap();
+        let mut st_sch = super::super::plot::Store::default();
+        st_sch.receive(&sch_bytes).expect("decode sch");
+        let sch = st_sch.frame.unwrap();
+
+        let render_one = |name: &str, frame: &Frame, v: View, light: bool| {
+            let (w, h) = (1200u32, 900u32);
+            let (wf, hf) = (w as f32, h as f32);
+            // Measure real Geo::tessellate with persistent TessPool (median of 5 runs)
+            let mut times = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let t0 = std::time::Instant::now();
+                let _g = Geo::tessellate(&frame.chunks, &v, point(px(0.), px(0.)), wf, hf, 0.0, None);
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            let med_ms = times[times.len() / 2];
+
+            // Rasterize the exact lyon-tessellated triangles produced by our stroke/fill options + clippers
+            let bg: [u8; 3] = if light { [0xf5, 0xf4, 0xef] } else { [0x08, 0x09, 0x0b] };
+            let mut img = vec![0u8; (w * h * 4) as usize];
+            for p in img.chunks_exact_mut(4) { p[0] = bg[0]; p[1] = bg[1]; p[2] = bg[2]; p[3] = 255; }
+
+            let raster_tris = |img: &mut [u8], verts: &[[f32; 2]], indices: &[u32], rgb_u32: u32, alpha: f32| {
+                let cr = ((rgb_u32 >> 16) & 0xff) as f32;
+                let cg = ((rgb_u32 >> 8) & 0xff) as f32;
+                let cb = (rgb_u32 & 0xff) as f32;
+                let a = alpha.clamp(0.0, 1.0);
+                let inv_a = 1.0 - a;
+                for tri in indices.chunks_exact(3) {
+                    let (p0, p1, p2) = (verts[tri[0] as usize], verts[tri[1] as usize], verts[tri[2] as usize]);
+                    let min_x = p0[0].min(p1[0]).min(p2[0]).floor().max(0.0) as i32;
+                    let max_x = p0[0].max(p1[0]).max(p2[0]).ceil().min(wf - 1.0) as i32;
+                    let min_y = p0[1].min(p1[1]).min(p2[1]).floor().max(0.0) as i32;
+                    let max_y = p0[1].max(p1[1]).max(p2[1]).ceil().min(hf - 1.0) as i32;
+                    if min_x > max_x || min_y > max_y { continue; }
+                    let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+                    if area.abs() < 1e-6 { continue; }
+                    let sign = if area > 0.0 { 1.0 } else { -1.0 };
+                    for y in min_y..=max_y {
+                        let py = y as f32 + 0.5;
+                        for x in min_x..=max_x {
+                            let px_f = x as f32 + 0.5;
+                            let e0 = ((p1[0] - p0[0]) * (py - p0[1]) - (p1[1] - p0[1]) * (px_f - p0[0])) * sign;
+                            let e1 = ((p2[0] - p1[0]) * (py - p1[1]) - (p2[1] - p1[1]) * (px_f - p1[0])) * sign;
+                            let e2 = ((p0[0] - p2[0]) * (py - p2[1]) - (p0[1] - p2[1]) * (px_f - p2[0])) * sign;
+                            if e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0 {
+                                let idx = ((y as u32 * w + x as u32) * 4) as usize;
+                                img[idx] = (cr * a + img[idx] as f32 * inv_a) as u8;
+                                img[idx + 1] = (cg * a + img[idx + 1] as f32 * inv_a) as u8;
+                                img[idx + 2] = (cb * a + img[idx + 2] as f32 * inv_a) as u8;
+                            }
+                        }
+                    }
+                }
+            };
+
+            let mut stroke_tess = lyon::tessellation::StrokeTessellator::new();
+            let mut fill_tess = lyon::tessellation::FillTessellator::new();
+            for c in &frame.chunks {
+                let cap_width = if !c.caps.is_empty() { (c.caps[4] * 2. * v.scale).max(1.0) } else { 1.0 };
+                let rpx = cap_width * 0.5;
+                let margin = 50. + rpx;
+                let (vx0, vy0) = v.to_plot(-margin, -margin, wf, hf);
+                let (vx1, vy1) = v.to_plot(wf + margin, hf + margin, wf, hf);
+                if c.has_bbox && (c.bbox[2] < vx0 || c.bbox[0] > vx1 || c.bbox[3] < vy0 || c.bbox[1] > vy1) { continue; }
+                if !c.caps.is_empty() {
+                    let mut pb = lyon::path::Path::builder();
+                    let mut db = lyon::path::Path::builder();
+                    let (mut any_s, mut any_d) = (false, false);
+                    let n = circle_segments(rpx);
+                    let mut open = false;
+                    let mut pen: Option<(f32, f32)> = None;
+                    for p in &c.pieces {
+                        if p.kind == 0 { continue; }
+                        if p.bbox[2] < vx0 || p.bbox[0] > vx1 || p.bbox[3] < vy0 || p.bbox[1] > vy1 { if open { pb.end(false); open = false; } pen = None; continue; }
+                        let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
+                        if p.kind == 2 || p.n == 1 || (p.n == 2 && pts[0] == pts[2] && pts[1] == pts[3]) {
+                            if open { pb.end(false); open = false; }
+                            pen = None;
+                            let a = v.to_px(pts[0], pts[1], wf, hf);
+                            for k in 0..n {
+                                let t = std::f32::consts::TAU * k as f32 / n as f32;
+                                let q = lyon::math::point(a.0 + rpx * t.cos(), a.1 + rpx * t.sin());
+                                if k == 0 { db.begin(q); } else { db.line_to(q); }
+                            }
+                            db.end(true); any_d = true; continue;
+                        }
+                        let mut prev_drawn = v.to_px(pts[0], pts[1], wf, hf);
+                        let mut k = 2usize;
+                        while k + 1 < pts.len() {
+                            let b_px = v.to_px(pts[k], pts[k + 1], wf, hf);
+                            if k + 2 < pts.len() && (b_px.0 - prev_drawn.0).abs() < FINE && (b_px.1 - prev_drawn.1).abs() < FINE { k += 2; continue; }
+                            let a_px = prev_drawn; prev_drawn = b_px;
+                            if let Some((ca, cb)) = clip_segment(a_px, b_px, -margin, -margin, wf + margin, hf + margin) {
+                                let same_pen = pen.is_some_and(|q| (q.0 - ca.0).abs() < 0.05 && (q.1 - ca.1).abs() < 0.05);
+                                if !same_pen { if open { pb.end(false); } pb.begin(lyon::math::point(ca.0, ca.1)); open = true; }
+                                pb.line_to(lyon::math::point(cb.0, cb.1)); pen = Some(cb); any_s = true;
+                            } else { if open { pb.end(false); open = false; } pen = None; }
+                            k += 2;
+                        }
+                    }
+                    if open { pb.end(false); }
+                    if any_s {
+                        let path = pb.build();
+                        let mut geom: lyon::tessellation::VertexBuffers<[f32; 2], u32> = lyon::tessellation::VertexBuffers::new();
+                        let opts = lyon::tessellation::StrokeOptions::default().with_line_width(cap_width).with_line_cap(lyon::tessellation::LineCap::Round).with_line_join(lyon::tessellation::LineJoin::Round).with_tolerance(0.25);
+                        let _ = stroke_tess.tessellate_path(&path, &opts, &mut lyon::tessellation::BuffersBuilder::new(&mut geom, |v: lyon::tessellation::StrokeVertex| [v.position().x, v.position().y]));
+                        raster_tris(&mut img, &geom.vertices, &geom.indices, c.color, c.alpha);
+                    }
+                    if any_d {
+                        let path = db.build();
+                        let mut geom: lyon::tessellation::VertexBuffers<[f32; 2], u32> = lyon::tessellation::VertexBuffers::new();
+                        let _ = fill_tess.tessellate_path(&path, &lyon::tessellation::FillOptions::default(), &mut lyon::tessellation::BuffersBuilder::new(&mut geom, |v: lyon::tessellation::FillVertex| [v.position().x, v.position().y]));
+                        raster_tris(&mut img, &geom.vertices, &geom.indices, c.color, c.alpha);
+                    }
+                }
+                if !c.polys.is_empty() {
+                    let mut fb = lyon::path::Path::builder();
+                    let mut any_f = false;
+                    let mut pts = Vec::new();
+                    let mut clipped = Vec::new();
+                    for (idx, poly) in c.polys.iter().enumerate() {
+                        if idx < c.poly_bboxes.len() {
+                            let b = c.poly_bboxes[idx];
+                            if b[2] < vx0 || b[0] > vx1 || b[3] < vy0 || b[1] > vy1 { continue; }
+                        }
+                        outline(poly, &v, wf, hf, &mut pts);
+                        if pts.len() < 3 { continue; }
+                        clip_polygon(&pts, -50., -50., wf + 50., hf + 50., &mut clipped);
+                        if clipped.len() < 3 { continue; }
+                        for (i, &(x, y)) in clipped.iter().enumerate() {
+                            let q = lyon::math::point(x, y);
+                            if i == 0 { fb.begin(q); } else { fb.line_to(q); }
+                        }
+                        fb.end(true); any_f = true;
+                    }
+                    if any_f {
+                        let path = fb.build();
+                        let mut geom: lyon::tessellation::VertexBuffers<[f32; 2], u32> = lyon::tessellation::VertexBuffers::new();
+                        let _ = fill_tess.tessellate_path(&path, &lyon::tessellation::FillOptions::default(), &mut lyon::tessellation::BuffersBuilder::new(&mut geom, |v: lyon::tessellation::FillVertex| [v.position().x, v.position().y]));
+                        raster_tris(&mut img, &geom.vertices, &geom.indices, c.color, c.alpha);
+                    }
+                }
+            }
+            let out_path = format!("{dir}/after/{name}.png");
+            image::save_buffer(&out_path, &img, w, h, image::ColorType::Rgba8).expect("save png");
+            eprintln!("GPUI_SHOT {name}: tess_median_ms={med_ms:.3} -> {out_path}");
+        };
+
+        let pb = pcb.bbox;
+        let (pw, ph) = (pb[2] - pb[0], pb[3] - pb[1]);
+        let (pcx, pcy) = ((pb[0] + pb[2]) * 0.5, (pb[1] + pb[3]) * 0.5);
+        let p_fit = (1200.0 / pw).min(900.0 / ph) * 0.92;
+        render_one("gpui_pcb_full_dark", &pcb, View { cx: pcx, cy: pcy, scale: p_fit }, false);
+        render_one("gpui_pcb_zoom10x_usbc_dark", &pcb, View { cx: pcx + pw * 0.01, cy: pcy - ph * 0.31, scale: p_fit * 10.0 }, false);
+        render_one("gpui_pcb_zoom10x_usbc_light", &pcb, View { cx: pcx + pw * 0.01, cy: pcy - ph * 0.31, scale: p_fit * 10.0 }, true);
+        render_one("gpui_pcb_zoom35x_macro_dark", &pcb, View { cx: pcx + pw * 0.02, cy: pcy - ph * 0.18, scale: p_fit * 35.0 }, false);
+        render_one("gpui_pcb_zoom18x_via_silk_dark", &pcb, View { cx: pcx + pw * 0.17, cy: pcy - ph * 0.22, scale: p_fit * 18.0 }, false);
+
+        let sb = sch.bbox;
+        let (sw, sh) = (sb[2] - sb[0], sb[3] - sb[1]);
+        let s_fit = (1200.0 / sw).min(900.0 / sh) * 0.92;
+        render_one("gpui_sch_zoom6x_u2_dark", &sch, View { cx: sb[0] + sw * 0.695, cy: sb[1] + sh * 0.505, scale: s_fit * 6.0 }, false);
+        render_one("gpui_sch_zoom6x_u2_light", &sch, View { cx: sb[0] + sw * 0.695, cy: sb[1] + sh * 0.505, scale: s_fit * 6.0 }, true);
     }
 }
