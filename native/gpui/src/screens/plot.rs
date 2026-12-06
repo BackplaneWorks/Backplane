@@ -5,7 +5,7 @@
 //! opacity come from the hub. Pure; decoded chunks are capsules (strokes) and fan triangles (fills), in micrometres.
 use std::{collections::{BTreeMap, HashMap, VecDeque}, sync::{Arc, Mutex, OnceLock}};
 
-pub(crate) const MAX_CHUNK_CACHE: usize = 4096;
+pub(crate) const MAX_CHUNK_CACHE: usize = 512;
 
 #[derive(Default)]
 struct ChunkCache {
