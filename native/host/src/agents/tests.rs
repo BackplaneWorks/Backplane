@@ -1899,6 +1899,44 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     assert!(!ok, "{r}"); assert!(lock_now(&ag, &sch_lock).await["holder"].is_null(), "{}", lock_now(&ag, &sch_lock).await);
     ag.shutdown();
 }
+/// A mission's threads at the gate of a KiCad write: a task's thread writes the documents of its plan's files and no other, the
+/// milestone's validator none, and what changes no design (opening a document) is refused to neither; the orchestrator's own thread,
+/// which runs no task, is held to nothing. A refusal takes no lock. A file the plan names by its whole path is that document all the
+/// same.
+#[tokio::test(flavor = "multi_thread")] async fn a_missions_thread_is_kept_to_its_plans_files_at_the_gate() {
+    use crate::missions::{Milestone, Mission, State, Task, TaskState};
+    let seed = |w: &Path| { for f in ["main.kicad_pro", "main.kicad_pcb", "main.kicad_sch"] { std::fs::write(w.join(f), "x").unwrap() } String::new() };
+    let (_hub, ag, _h, w) = locks_up("bscope", seed).await;
+    let root = w.to_str().unwrap().to_string(); let (board, sch) = (format!("{root}/main.kicad_pcb"), format!("{root}/main.kicad_sch"));
+    // T1 orchestrates, T2 runs the schematic's task, T3 validates (the mission waits for a decision: nothing of it moves meanwhile)
+    let task = Task { id: "s1".into(), role: "worker".into(), files: vec!["main.kicad_sch".into()], thread: T2.into(), state: TaskState::Running, ..Default::default() };
+    let m = Mission { id: "mi-gate".into(), thread: T1.into(), state: State::Paused, milestones: vec![Milestone { id: "M1".into(), tasks: vec![task], validator: T3.into(), ..Default::default() }], ..Default::default() };
+    let set = |k: String, v: String| json!({"$":"SettingSet","key":k,"value":v,"at":now_s()});
+    let mut ev = vec![set(crate::agents::mission::key(&m.id), serde_json::to_string(&m).unwrap())];
+    for t in [T1, T2, T3] { ev.push(set(crate::agents::mission::of_key(t), m.id.clone())) }
+    ag.commit_events(ev).await;
+    let write = "kiapi.board.commands.CreateItems";
+    let why = ag.kicad_gate(T2, &board, write).await.unwrap_err();
+    assert!(why.starts_with("mission task s1 may write only: main.kicad_sch. main.kicad_pcb is in no task's files: leave it as it is"), "{why}");
+    assert!(ag.kicad_gate(T2, &sch, write).await.unwrap_err().starts_with("writes to"), "its own sheet: only the lock is asked for");
+    assert!(ag.kicad_gate(T2, &board, "kiapi.common.commands.OpenDocument").await.unwrap_err().starts_with("writes to"), "opening a document changes none");
+    assert_eq!(ag.kicad_gate(T2, &board, "kiapi.board.commands.GetItems").await.unwrap(), board, "and a read is free");
+    assert!(ag.kicad_gate(T3, &sch, write).await.unwrap_err().starts_with("a validator changes nothing"));
+    assert!(ag.kicad_gate(T1, &board, write).await.unwrap_err().starts_with("writes to"), "the orchestrator's own thread runs no task");
+    // an agent's own call: the refusal is not a lock's, so no lock is taken for it; the task's own document is taken on the spot
+    let (name, sch_lock) = (crate::files::kicad::canonical::doc_lock(&board), crate::files::kicad::canonical::doc_lock(&sch));
+    assert!(ag.kicad_gate_take(T2, &board, write).await.unwrap_err().starts_with("mission task s1")); assert!(lock_now(&ag, &name).await["holder"].is_null());
+    assert_eq!(ag.kicad_gate_take(T2, &sch, write).await.unwrap(), sch); assert_eq!(lock_now(&ag, &sch_lock).await["holder"]["id"], T2);
+    // and so does a document written as a file (files_write asks this of the document it lands on)
+    assert!(ag.doc_scope(T2, &[board.clone()]).await.is_some_and(|e| e.starts_with("mission task s1 may write only")), "another document than its own");
+    assert!(ag.doc_scope(T2, &[sch.clone()]).await.is_none() && ag.doc_scope(T1, &[board.clone()]).await.is_none(), "its own; and the orchestrator's thread");
+    // a plan may name its file by its whole path: it is that document all the same. From here T2's task is the board's
+    let mut m = m; m.milestones[0].tasks[0].files = vec![board.clone()];
+    ag.commit_events(vec![set(crate::agents::mission::key(&m.id), serde_json::to_string(&m).unwrap())]).await;
+    assert!(ag.kicad_gate(T2, &board, write).await.unwrap_err().starts_with("writes to"), "named by its whole path, the board is its own to write");
+    assert!(ag.kicad_gate(T2, &sch, write).await.unwrap_err().starts_with("mission task s1 may write only"));
+    ag.shutdown();
+}
 /// kicad_edit's `create` (kicad/knew.rs): the first file of a new project and its project file, never over a file that is there.
 #[tokio::test(flavor = "multi_thread")] async fn kicad_edit_creates_a_new_projects_files_and_never_overwrites_one() {
     let (_hub, ag, _h, w) = locks_up("kcreate", |_| String::new()).await;

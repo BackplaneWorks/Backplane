@@ -107,6 +107,27 @@ impl Agents {
     async fn mission_get(&self, id: &str) -> Option<Mission> { if id.is_empty() { return None } let w = self.world().await; serde_json::from_str(&w.setting(&key(id))).ok() }
     /// The mission a thread belongs to.
     async fn mission_of(&self, thread: &str) -> Option<Mission> { let id = self.world().await.setting(&of_key(thread)).to_string(); self.mission_get(&id).await }
+    /// Why this thread's mission keeps it from a write to a KiCad document (None: it does not, or the thread is in no mission): a
+    /// validator changes nothing, and a task writes only what its plan gave it (`Mission::may_write`). `docs`: the documents the write may
+    /// land on, absolute; more than one when the request names a project and not a document, and then one that the thread may write is
+    /// enough. A plan names a file from the project's folder or by its whole path, so each document is asked about under every name a
+    /// plan may have for it: from each of `roots` it lies in (in the path's own spelling, or else with every link resolved, as the
+    /// locks read one file: an agent may give the path its shell sees), and whole. One name that passes is enough; the refusal said is
+    /// the first name's, the short one. The mission is read as every tool reads it, with no lock of the mission's taken: this may be
+    /// asked from anywhere.
+    pub(super) async fn mission_scope(&self, thread: &str, docs: &[String], roots: &[String]) -> Option<String> {
+        let m = self.mission_of(thread).await?;
+        let same = crate::files::kicad::canonical::same_file;
+        let mut why = None;
+        for d in docs {
+            let mut names: Vec<String> = roots.iter().filter(|r| !r.is_empty()).filter_map(|r| crate::missions::below(d, r).or_else(|| crate::missions::below(&same(d), &same(r)))).collect();
+            names.push(d.clone());
+            let mut first = None;
+            for n in &names { match m.may_write(thread, n) { Ok(()) => return None, Err(e) => { first.get_or_insert(e); } } }
+            why = why.or(first);
+        }
+        why
+    }
     /// The mission this thread orchestrates, or why it has none.
     async fn mission_mine(&self, thread: &str) -> Result<Mission, String> {
         match self.mission_of(thread).await { Some(m) if m.thread == thread => Ok(m), Some(_) => Err("only the thread that created the mission plans it".into()), None => Err("this thread has no mission: mission_create starts one".into()) }
@@ -237,7 +258,11 @@ impl Agents {
         self.commit_events(ev).await;
         // a plan with a milestone planned in rounds is told of the notes it will answer; any other plan reads what it always read
         let rounds = if m.milestones.iter().any(|x| x.open) { "when a round of a milestone planned in rounds has ended or such a milestone begins with nothing planned (answer with mission_round or mission_close), " } else { "" };
-        (true, json!({"missionId": m.id, "state": "awaiting approval", "note": format!("The person was asked to approve the plan. End your turn: nothing starts before their yes, and Backplane runs the tasks itself once they give it. You are told {rounds}when a milestone needs fix tasks or the mission ends.")}))
+        // tasks the plan lists side by side that write one document will not run so: said now, while the plan can still be changed
+        let turns = m.turns();
+        let note = format!("The person was asked to approve the plan. End your turn: nothing starts before their yes, and Backplane runs the tasks itself once they give it. You are told {rounds}when a milestone needs fix tasks or the mission ends.");
+        let note = if turns.is_empty() { note } else { format!("{note} {}", brief::turns_note(&turns)) };
+        (true, json!({"missionId": m.id, "state": "awaiting approval", "oneAtATime": turns, "note": note}))
     }
     /// The person answered the plan's ask.
     pub async fn mission_answer(self: &Arc<Self>, ask: &str, thread: &str, answer: &str) -> Result<(), String> {
@@ -275,7 +300,11 @@ impl Agents {
             self.commit_events(vec![save(&m, now_s())]).await; (m, ms, round, ids)
         };
         let (me, id) = (self.clone(), m.id.clone()); tokio::spawn(async move { me.mission_pump(&id).await });
-        (true, json!({"ok": true, "missionId": m.id, "milestone": ms, "round": round, "tasks": ids, "note": "The round is queued; Backplane runs its tasks and sends you their reports in one note when the round has ended. End your turn."}))
+        // of the round just planned only: the tasks of the rounds before it have ended
+        let turns = m.turns_now();
+        let note = "The round is queued; Backplane runs its tasks and sends you their reports in one note when the round has ended. End your turn.".to_string();
+        let note = if turns.is_empty() { note } else { format!("{note} {}", brief::turns_note(&turns)) };
+        (true, json!({"ok": true, "missionId": m.id, "milestone": ms, "round": round, "tasks": ids, "oneAtATime": turns, "note": note}))
     }
     /// The tool mission_close {milestone, dismiss?: [{issue, why}]}: the orchestrator closes the milestone at work, which is planned in
     /// rounds. It passes nothing: the milestone's own checks run and its validator judges it, as for every milestone. The rules are
@@ -303,7 +332,10 @@ impl Agents {
             self.commit_events(vec![save(&m, now_s())]).await; m
         };
         let (me, id) = (self.clone(), m.id.clone()); tokio::spawn(async move { me.mission_pump(&id).await });
-        (true, json!({"missionId": m.id, "state": "running", "note": "The fix tasks are queued; Backplane runs them and validates the milestone again. End your turn."}))
+        let turns = m.turns_now();
+        let note = "The fix tasks are queued; Backplane runs them and validates the milestone again. End your turn.".to_string();
+        let note = if turns.is_empty() { note } else { format!("{note} {}", brief::turns_note(&turns)) };
+        (true, json!({"missionId": m.id, "state": "running", "oneAtATime": turns, "note": note}))
     }
     /// The tool mission_verdict {failed, notes}: the validator's answer for the milestone it was started to judge. Once.
     pub async fn tool_mission_verdict(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {

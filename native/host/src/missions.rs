@@ -70,7 +70,8 @@ pub struct Task {
     pub role: String,
     #[serde(default)] pub title: String,
     #[serde(default)] pub prompt: String,
-    /// the files it writes: two tasks that name the same file never run together
+    /// the files it writes: two tasks that write the same document never run together (`doc_key`), and its thread is refused a KiCad
+    /// write outside them (`may_write`)
     #[serde(default)] pub files: Vec<String>,
     /// the contract's assertions it is to make true
     #[serde(default)] pub asserts: Vec<String>,
@@ -286,6 +287,50 @@ pub enum Next {
 }
 
 fn norm(f: &str) -> String { f.trim().replace('\\', "/").to_lowercase() }
+/// The key of a writer that names no files: it holds every document, so it runs alone among writers.
+const ANY: &str = "*";
+/// The document a file is part of, as a key: two tasks that hold the same key never run together, and a task's thread writes only the
+/// KiCad documents of its keys. Every schematic of a folder is one document (`<folder>/*.kicad_sch`: KiCad edits a sheet through its
+/// root, under the root's lock; the schematics of a folder below it are held with it, `one_doc`); a board and its rules file are one
+/// (`<path>.kicad_pcb`); every SolidCraft file is one (`*.sc`: a project has one session); any other file is itself. The case, the kind
+/// of slash and a leading `./` aside.
+pub fn doc_key(file: &str) -> String {
+    let n = norm(file); let n = n.trim_start_matches("./");
+    if n.ends_with(".kicad_sch") { return match n.rsplit_once('/') { Some((dir, _)) => format!("{dir}/*.kicad_sch"), None => "*.kicad_sch".into() } }
+    if let Some(stem) = n.strip_suffix(".kicad_pcb").or_else(|| n.strip_suffix(".kicad_dru")) { return format!("{stem}.kicad_pcb") }
+    if n.ends_with(".sc") { return "*.sc".into() }
+    n.to_string()
+}
+/// Whether two tasks' documents (`Mission::keys`) keep them from running together: they share one (`one_doc`), or one of them holds
+/// every document and the other holds any. A task that holds none (a read-only role) runs beside every other.
+fn conflict(a: &BTreeSet<String>, b: &BTreeSet<String>) -> bool {
+    !a.is_empty() && !b.is_empty() && (a.contains(ANY) || b.contains(ANY) || a.iter().any(|k| b.iter().any(|j| one_doc(k, j))))
+}
+/// Whether the path `p` is `f` or ends with it at a folder's edge (`/proj/sch/a` ends with `sch/a`, and not with `ch/a`).
+fn tail(p: &str, f: &str) -> bool { p == f || p.ends_with(&format!("/{f}")) }
+/// The folder of a schematic's key, with its slash ("" at the top; None: not a schematic's key).
+fn sheets_of(key: &str) -> Option<&str> { key.strip_suffix("*.kicad_sch") }
+/// Whether two keys are one document to the scheduler: the same key, or the schematics of two folders of which one is above the other
+/// (a sheet is written through its root schematic, which may lie in a folder above it: the same lock, as `allows` reads it). The
+/// schematics of two folders side by side are two documents.
+fn one_doc(a: &str, b: &str) -> bool { a == b || matches!((sheets_of(a), sheets_of(b)), (Some(x), Some(y)) if x.starts_with(y) || y.starts_with(x)) }
+/// Whether a task that names `files` may write `path`: it is one of them, or part of the document of one (`doc_key`). The path may be
+/// longer than the plan's name for it (an absolute path, where the plan names files from the project's folder). A sheet is written
+/// through its root, so a schematic in a folder above a listed sheet's is written through too, where the path is given from the
+/// project's folder as the plan's files are (`below`). A board's task writes no schematic, and a sheet's no board.
+pub fn allows(files: &[String], path: &str) -> bool {
+    let p = doc_key(path);
+    files.iter().map(|f| doc_key(f)).any(|k| tail(&p, &k) || matches!((sheets_of(&p), sheets_of(&k)), (Some(root), Some(sheet)) if sheet.starts_with(root)))
+}
+/// `path` as a plan names it, from the folder `root`, when it lies in that folder (the case and the kind of slash aside, as `doc_key`
+/// reads them; the path's own spelling is kept). None: it does not, or no folder is given.
+pub fn below(path: &str, root: &str) -> Option<String> {
+    let (p, r) = (path.trim().replace('\\', "/"), root.trim().replace('\\', "/")); let r = r.trim_end_matches('/');
+    if r.is_empty() { return None }
+    let mut rest = p.chars();
+    for c in r.chars() { if !rest.next().is_some_and(|x| x.to_lowercase().eq(c.to_lowercase())) { return None } }
+    rest.as_str().strip_prefix('/').map(|x| x.trim_start_matches('/')).filter(|x| !x.is_empty()).map(str::to_string)
+}
 fn dup<'a>(ids: impl Iterator<Item = &'a str>) -> Option<String> { let mut seen = BTreeSet::new(); for i in ids { if !seen.insert(i) { return Some(i.to_string()) } } None }
 
 /// The assertion ids a contract's text names (`VAL-SCH-001`: "VAL", a group, a number), each once, in its order.
@@ -354,21 +399,69 @@ impl Mission {
         Ok(())
     }
 
-    /// What the hub does now. It never starts two tasks that write the same file, never more than `parallel`, and no task before what it needs.
+    /// The documents a task holds while it is at work: the document of each file it names (`doc_key`); every document when it names
+    /// none and its role may write; none when its role is read-only (an analyst runs beside any writer).
+    fn keys(&self, t: &Task) -> BTreeSet<String> {
+        if self.roles.get(&t.role).is_some_and(|r| r.read_only) { return BTreeSet::new() }
+        if t.files.is_empty() { return [ANY.to_string()].into() }
+        t.files.iter().map(|f| doc_key(f)).collect()
+    }
+    /// Whether task `t` waits for the task `id`: it needs it, or a task it needs does.
+    fn waits_for(&self, t: &Task, id: &str) -> bool {
+        let mut seen: BTreeSet<&str> = BTreeSet::new(); let mut todo: Vec<&str> = t.needs.iter().map(String::as_str).collect();
+        while let Some(n) = todo.pop() {
+            if n == id { return true }
+            if seen.insert(n) { if let Some(x) = self.task(n) { todo.extend(x.needs.iter().map(String::as_str)) } }
+        }
+        false
+    }
+    /// The tasks the hub will run one after the other though the plan does not order them: groups of two or more tasks that would
+    /// otherwise start together (one milestone, one round of it, one fix round), whose documents keep them apart (`keys`) and of
+    /// which neither waits for the other. Ids in the plan's order; a task is in one group at most (a group may hold two tasks that could
+    /// run together, each kept from a third). None for a mission that runs one task at a time: nothing of it would start together.
+    pub fn turns(&self) -> Vec<Vec<String>> {
+        let mut out = vec![];
+        if self.parallel < 2 { return out }
+        for m in &self.milestones {
+            let ts = m.tasks.as_slice(); let ks: Vec<BTreeSet<String>> = ts.iter().map(|t| self.keys(t)).collect();
+            // each task's group is named by the first task in it
+            let mut group: Vec<usize> = (0..ts.len()).collect();
+            for i in 0..ts.len() { for j in i + 1..ts.len() {
+                let apart = ts[i].wave == ts[j].wave && ts[i].round == ts[j].round && conflict(&ks[i], &ks[j]) && !self.waits_for(&ts[i], &ts[j].id) && !self.waits_for(&ts[j], &ts[i].id);
+                let (a, b) = (group[i].min(group[j]), group[i].max(group[j]));
+                if apart && a != b { for g in group.iter_mut() { if *g == b { *g = a } } }
+            } }
+            for i in 0..ts.len() {
+                let ids: Vec<String> = (0..ts.len()).filter(|j| group[*j] == i).map(|j| ts[j].id.clone()).collect();
+                if ids.len() > 1 { out.push(ids) }
+            }
+        }
+        out
+    }
+    /// The same, among the tasks planned last for the milestone at work only (its round at work, or its fix round): what the
+    /// orchestrator is told when it has planned a round or fixes.
+    pub fn turns_now(&self) -> Vec<Vec<String>> {
+        let Some(m) = self.milestones.get(self.at) else { return vec![] };
+        self.turns().into_iter().filter(|g| g.first().and_then(|id| m.tasks.iter().find(|t| &t.id == id)).is_some_and(|t| t.wave == m.wave && t.round == m.round)).collect()
+    }
+
+    /// What the hub does now. It never starts two tasks that write the same document (`doc_key`; a writer that names no files runs alone
+    /// among writers, a read-only role's task beside any), never more than `parallel`, and no task before what it needs.
     pub fn next(&self) -> Next {
         match self.state { State::Done => return Next::Done, State::Running => {} _ => return Next::Wait }
         let Some(m) = self.milestones.get(self.at) else { return Next::Done };
         if self.budget_nano > 0 && self.spent_nano() >= self.budget_nano { return Next::Ask("the mission's budget is spent".into()) }
         if let Some(t) = m.tasks.iter().find(|t| t.state == TaskState::Failed) { return Next::Ask(format!("task {} failed", t.id)) }
         let at_work: Vec<&Task> = m.tasks.iter().filter(|t| t.state == TaskState::Running).collect();
-        let mut held: BTreeSet<String> = at_work.iter().flat_map(|t| t.files.iter().map(|f| norm(f))).collect();
+        let mut held: BTreeSet<String> = at_work.iter().flat_map(|t| self.keys(t)).collect();
         let room = self.parallel.max(1).saturating_sub(at_work.len()); let mut go = vec![];
         for t in m.tasks.iter().filter(|t| t.state == TaskState::Pending) {
             if go.len() >= room { break }
             if !t.needs.iter().all(|n| self.task(n).is_some_and(|x| x.state == TaskState::Done)) { continue }
-            let fs: Vec<String> = t.files.iter().map(|f| norm(f)).collect();
-            if fs.iter().any(|f| held.contains(f)) { continue }
-            held.extend(fs); go.push(t.id.clone());
+            // a task whose document is taken stays as it is, waiting: it starts with the pump after the holder's end
+            let ks = self.keys(t);
+            if conflict(&ks, &held) { continue }
+            held.extend(ks); go.push(t.id.clone());
         }
         if !go.is_empty() { return Next::Dispatch(go) }
         if !at_work.is_empty() { return Next::Wait }
@@ -463,6 +556,24 @@ impl Mission {
     }
     /// The task a thread runs or ran.
     pub fn task_of(&self, thread: &str) -> Option<&Task> { if thread.is_empty() { None } else { self.milestones.iter().flat_map(|m| &m.tasks).find(|t| t.thread == thread) } }
+    /// Whether a thread of the mission may write the KiCad document `path`, or why not, said so that the agent knows what to do
+    /// instead. `path`: as the plan names files, from the project's folder, where the caller can say it so (`below`). A validator
+    /// writes nothing. A task's thread writes the documents of the files its plan gave it (`allows`); a task that names no files is
+    /// held to none, and neither is a thread that runs no task of the mission (its orchestrator's), nor any thread once the mission
+    /// is done.
+    pub fn may_write(&self, thread: &str, path: &str) -> Result<(), String> {
+        if thread.is_empty() || self.state == State::Done { return Ok(()) }
+        if self.milestones.iter().any(|m| m.validator == thread) { return Err("a validator changes nothing: judge the design as it is, and say what is wrong in your verdict (mission_verdict)".into()) }
+        let Some(t) = self.task_of(thread) else { return Ok(()) };
+        if t.files.is_empty() || allows(&t.files, path) { return Ok(()) }
+        // whose it is: a task that has not ended before one that has
+        let others: Vec<&Task> = self.milestones.iter().flat_map(|m| &m.tasks).filter(|x| x.id != t.id && allows(&x.files, path)).collect();
+        let whose = match others.iter().find(|x| matches!(x.state, TaskState::Pending | TaskState::Running)).or(others.last()) {
+            Some(x) => format!("{path} belongs to task {}: leave it as it is, and say what you need changed in it in your report (mission_report)", x.id),
+            None => format!("{path} is in no task's files: leave it as it is, and say in your report (mission_report) what it needs, so that the orchestrator plans a task for it"),
+        };
+        Err(format!("mission task {} may write only: {}. {whose}", t.id, t.files.join(", ")))
+    }
     /// The orchestrator's fix tasks for the failed validation of the milestone at work. The plan's rules hold for them too.
     pub fn add_fix(&mut self, milestone: &str, tasks: Vec<Task>) -> Result<(), String> {
         self.running()?;
@@ -890,13 +1001,14 @@ mod tests {
         assert!(!f.task("f1").unwrap().reported && f.task("f1").unwrap().issues.is_empty());
         let old: Task = serde_json::from_str(r#"{"id":"a","role":"r"}"#).unwrap(); assert!(!old.reported && old.issues.is_empty());
     }
-    /// a milestone planned in rounds with a first round of two tasks, then one that begins with nothing planned and answers for the DRC
+    /// a milestone planned in rounds with a first round of two tasks (a sheet and a table: two documents), then one that begins with
+    /// nothing planned and answers for the DRC
     fn rounds() -> Mission {
         let mut m = Mission { id: "m1".into(), thread: "t0".into(), parallel: 2, ..Default::default() };
         m.roles.insert("schematic".into(), role(false)); m.roles.insert("layout".into(), role(false)); m.roles.insert(VALIDATOR.into(), role(true));
         m.lock(CONTRACT).unwrap();
         m.milestones = vec![
-            Milestone { id: "M1".into(), open: true, gates: vec![VALIDATOR.into()], tasks: vec![task("a1", "schematic", &["a.kicad_sch"], &["VAL-SCH-001"], &[]), task("a2", "schematic", &["b.kicad_sch"], &[], &[])], ..Default::default() },
+            Milestone { id: "M1".into(), open: true, gates: vec![VALIDATOR.into()], tasks: vec![task("a1", "schematic", &["a.kicad_sch"], &["VAL-SCH-001"], &[]), task("a2", "schematic", &["mcu-pins.csv"], &[], &[])], ..Default::default() },
             Milestone { id: "M2".into(), open: true, gates: vec!["drc_zero".into(), VALIDATOR.into()], covers: vec!["VAL-DRC-001".into()], ..Default::default() }];
         m
     }
@@ -1139,5 +1251,136 @@ mod tests {
         w.forget("mi10"); assert_eq!(w.tick("mi10", &f(&["task|t1"])), [1]);
         w.keep(&f(&["mi10"])); assert_eq!(w.tick("mi1", &f(&["task|t1"])), [1]); assert_eq!(w.tick("mi10", &f(&["task|t1"])), [2]);
         w.keep(&[]); assert_eq!(w.tick("mi10", &f(&["task|t1"])), [1]);
+    }
+    /// one milestone of these tasks, approved, `parallel` at a time: two roles that write, a read-only analyst, and the validator
+    fn one(parallel: usize, tasks: Vec<Task>) -> Mission {
+        let mut m = Mission { id: "m1".into(), thread: "t0".into(), parallel, ..Default::default() };
+        m.roles.insert("schematic".into(), role(false)); m.roles.insert("layout".into(), role(false)); m.roles.insert("analyst".into(), role(true)); m.roles.insert(VALIDATOR.into(), role(true));
+        m.lock(CONTRACT).unwrap();
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec![VALIDATOR.into()], covers: vec!["VAL-SCH-001".into(), "VAL-DRC-001".into()], tasks, ..Default::default() }];
+        go(&mut m); m
+    }
+    fn writes(id: &str, role: &str, files: &[&str]) -> Task { task(id, role, files, &[], &[]) }
+    #[test] fn sheets_of_one_folder_are_one_document() {
+        assert_eq!([doc_key("Power.kicad_sch"), doc_key("./mcu.kicad_sch"), doc_key("sch\\A.kicad_sch"), doc_key(" sch/sub/b.kicad_sch ")], ["*.kicad_sch", "*.kicad_sch", "sch/*.kicad_sch", "sch/sub/*.kicad_sch"]);
+        let mut m = one(4, vec![writes("p", "schematic", &["power.kicad_sch"]), writes("u", "schematic", &["mcu.kicad_sch"]), writes("a", "schematic", &["sch/a.kicad_sch"]), writes("b", "schematic", &["other/b.kicad_sch"])]);
+        assert_eq!(m.next(), Next::Dispatch(vec!["p".into()]), "the two sheets of one folder never start together, nor a sheet of a folder below with them: it is written through the root above it");
+        m.started("p", "t-p").unwrap(); assert_eq!(m.next(), Next::Wait, "the MCU sheet waits for the task that has the power sheet, whatever room there is");
+        m.ended("p", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["u".into()])); run(&mut m, "u");
+        assert_eq!(m.next(), Next::Dispatch(vec!["a".into(), "b".into()]), "the sheets of two folders side by side are two documents");
+        // a folder and one below it are one document, whichever is named first; a folder whose name only begins like another's is not
+        let mut deep = one(4, vec![writes("a", "schematic", &["sch/a.kicad_sch"]), writes("c", "schematic", &["sch/sub/c.kicad_sch"]), writes("d", "schematic", &["sch2/d.kicad_sch"]), writes("l", "layout", &["sch/a.kicad_pcb"])]);
+        assert_eq!(deep.next(), Next::Dispatch(vec!["a".into(), "d".into(), "l".into()])); assert_eq!(deep.turns(), [["a", "c"]]);
+        for id in ["a", "d", "l"] { deep.started(id, &format!("t-{id}")).unwrap() } assert_eq!(deep.next(), Next::Wait);
+        deep.ended("a", true, 1).unwrap(); assert_eq!(deep.next(), Next::Dispatch(vec!["c".into()]));
+        // a task that names a sheet and a table holds both
+        let mut two = one(2, vec![writes("x", "schematic", &["power.kicad_sch", "pins.csv"]), writes("y", "schematic", &["Pins.csv"]), writes("z", "schematic", &["mcu.kicad_sch"])]);
+        assert_eq!(two.next(), Next::Dispatch(vec!["x".into()])); run(&mut two, "x"); assert_eq!(two.next(), Next::Dispatch(vec!["y".into(), "z".into()]));
+    }
+    #[test] fn a_board_and_its_rules_file_are_one_document() {
+        assert_eq!([doc_key("Board.kicad_pcb"), doc_key("board.kicad_dru"), doc_key("hw\\board.kicad_dru"), doc_key("other.kicad_pcb")], ["board.kicad_pcb", "board.kicad_pcb", "hw/board.kicad_pcb", "other.kicad_pcb"]);
+        assert_eq!([doc_key("lid.sc"), doc_key("mech/Base.SC"), doc_key("bom.csv"), doc_key("Docs\\Notes.md")], ["*.sc", "*.sc", "bom.csv", "docs/notes.md"], "every SolidCraft file is one session; any other file is itself");
+        let mut m = one(4, vec![writes("l1", "layout", &["board.kicad_pcb"]), writes("l2", "layout", &["board.kicad_dru"]), writes("l3", "layout", &["other.kicad_pcb"]), writes("c1", "layout", &["lid.sc"]), writes("c2", "layout", &["mech/base.sc"]), writes("s", "schematic", &["board.kicad_sch"])]);
+        assert_eq!(m.next(), Next::Dispatch(vec!["l1".into(), "l3".into(), "c1".into(), "s".into()]), "the rules file waits for its board's task and the second part for the first; another board and the schematic do not");
+        for id in ["l1", "l3", "c1", "s"] { m.started(id, &format!("t-{id}")).unwrap() }
+        m.ended("c1", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["c2".into()])); m.started("c2", "t-c2").unwrap();
+        assert_eq!(m.next(), Next::Wait); m.ended("l1", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["l2".into()]), "the rules file's task starts when the board's has ended");
+    }
+    #[test] fn a_writer_without_files_runs_alone_among_writers_and_analysts_beside_it() {
+        let mut m = one(4, vec![writes("w", "schematic", &[]), writes("s", "schematic", &["a.kicad_sch"]), writes("r1", "analyst", &[]), writes("r2", "analyst", &[]), writes("l", "layout", &["board.kicad_pcb"])]);
+        assert_eq!(m.check_plan(), Ok(())); assert_eq!(m.next(), Next::Dispatch(vec!["w".into(), "r1".into(), "r2".into()]), "it names no files, so no other writer starts with it; the analysts do");
+        for id in ["w", "r1", "r2"] { m.started(id, &format!("t-{id}")).unwrap() } assert_eq!(m.next(), Next::Wait);
+        m.ended("w", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["s".into(), "l".into()]), "the writers of two documents go together, beside the analysts still at work");
+        // and it waits for every writer at work, while an analyst does not keep it
+        let mut m = one(4, vec![writes("s", "schematic", &["a.kicad_sch"]), writes("w", "layout", &[]), writes("r", "analyst", &[])]);
+        assert_eq!(m.next(), Next::Dispatch(vec!["s".into(), "r".into()])); m.started("s", "t-s").unwrap(); m.started("r", "t-r").unwrap(); assert_eq!(m.next(), Next::Wait);
+        m.ended("s", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["w".into()]));
+        // two that name no files take turns, and `parallel` still caps what runs at once, analysts included
+        let mut two = one(2, vec![writes("w1", "schematic", &[]), writes("w2", "schematic", &[]), writes("r1", "analyst", &[]), writes("r2", "analyst", &[])]);
+        assert_eq!(two.next(), Next::Dispatch(vec!["w1".into(), "r1".into()])); two.started("w1", "t-w1").unwrap(); two.started("r1", "t-r1").unwrap(); assert_eq!(two.next(), Next::Wait);
+        two.ended("r1", true, 1).unwrap(); assert_eq!(two.next(), Next::Dispatch(vec!["r2".into()]), "w2 waits for w1");
+    }
+    #[test] fn turns_lists_what_will_be_serialised() {
+        let none: Vec<Vec<String>> = vec![];
+        let mut m = demo(); assert_eq!(m.turns(), [["s1", "s2"]], "s1 and s2 write one sheet and the plan does not order them; the BOM and the board's task are held by nobody");
+        // an order the plan gives is no turn-taking, directly or through another task
+        m.milestones[0].tasks[1].needs = vec!["s1".into()]; assert_eq!(m.turns(), none);
+        m.milestones[0].tasks[1].needs = vec!["bom".into()]; m.milestones[0].tasks[2].needs = vec!["s1".into()]; assert_eq!(m.turns(), none, "s2 needs the BOM, which needs s1");
+        // a mission that runs one task at a time has nothing that would start together
+        let mut slow = demo(); slow.parallel = 1; assert_eq!(slow.turns(), none); slow.parallel = 0; assert_eq!(slow.turns(), none);
+        // two documents, two groups, in the plan's order; a task alone on its document and an analyst are in none
+        let m = one(3, vec![writes("p1", "schematic", &["power.kicad_sch"]), writes("l1", "layout", &["board.kicad_pcb"]), writes("p2", "schematic", &["mcu.kicad_sch"]), writes("bom", "schematic", &["bom.csv"]), writes("r", "analyst", &[]), writes("l2", "layout", &["board.kicad_dru"])]);
+        assert_eq!(m.turns(), [["p1", "p2"], ["l1", "l2"]]); assert_eq!(m.turns_now(), m.turns(), "the plan's own tasks are the round at work");
+        // a writer that names no files is kept from every writer: one group with them, though the sheet's task and the board's could run together
+        let m = one(3, vec![writes("s", "schematic", &["a.kicad_sch"]), writes("l", "layout", &["board.kicad_pcb"]), writes("w", "layout", &[]), writes("r", "analyst", &[])]);
+        assert_eq!(m.turns(), [["s", "l", "w"]]);
+        // tasks of two milestones never start together
+        let mut d = demo(); d.milestones[1].tasks[0].files = vec!["board.kicad_sch".into()]; d.milestones[1].tasks[0].needs.clear(); assert_eq!(d.turns(), [["s1", "s2"]]);
+    }
+    #[test] fn tasks_of_different_rounds_never_take_turns() {
+        let none: Vec<Vec<String>> = vec![];
+        let mut m = rounds(); go(&mut m); assert_eq!((m.turns(), m.turns_now()), (none.clone(), none.clone()), "a sheet and a table");
+        run(&mut m, "a1"); run(&mut m, "a2");
+        // the next round: b1 writes the sheet a1 wrote a round ago, and b2 another sheet of its folder
+        m.add_round("M1", vec![writes("b1", "schematic", &["a.kicad_sch"]), writes("b2", "schematic", &["b.kicad_sch"]), writes("b3", "schematic", &["notes.csv"])]).unwrap();
+        assert_eq!(m.turns(), [["b1", "b2"]], "a1 has ended before b1 was planned: they never meet"); assert_eq!(m.turns_now(), [["b1", "b2"]]);
+        assert_eq!(m.next(), Next::Dispatch(vec!["b1".into(), "b3".into()]));
+        for id in ["b1", "b2", "b3"] { run(&mut m, id) }
+        // nor do the tasks of a fix round take turns with those of the round they mend
+        m.close("M1", vec![]).unwrap(); m.validating("M1", "v1").unwrap(); m.validated("M1", vec!["VAL-SCH-001".into()]).unwrap();
+        m.add_fix("M1", vec![writes("f1", "schematic", &["a.kicad_sch"]), writes("f2", "schematic", &["b.kicad_sch"])]).unwrap();
+        assert_eq!(m.turns(), [["b1", "b2"], ["f1", "f2"]]); assert_eq!(m.turns_now(), [["f1", "f2"]], "the orchestrator is told of the tasks it has just planned");
+        m.milestones[0].tasks.iter_mut().find(|t| t.id == "f2").unwrap().needs = vec!["f1".into()]; assert_eq!(m.turns_now(), none);
+        // a milestone that begins with nothing planned has nothing that takes turns
+        let mut e = rounds(); go(&mut e); run(&mut e, "a1"); run(&mut e, "a2"); e.close("M1", vec![]).unwrap(); e.validated("M1", vec![]).unwrap();
+        assert_eq!((e.at, e.turns(), e.turns_now()), (1, none.clone(), none));
+    }
+    #[test] fn a_task_held_back_for_its_document_waits_and_is_not_idle() {
+        let mut m = demo(); go(&mut m); m.started("s1", "t-s1").unwrap(); m.started("bom", "t-bom").unwrap(); m.ended("bom", true, 1).unwrap();
+        assert_eq!(m.next(), Next::Wait, "there is room for a second task, and s2 is held back: s1 has its sheet");
+        let s2 = m.task("s2").unwrap(); assert!(s2.state == TaskState::Pending && s2.thread.is_empty(), "{s2:?}");
+        assert_eq!(m.idle(&|_| false), ["s1"], "a task that waits for its document is not at work: the tick does not take it for one that stopped");
+        assert!(m.idle(&|t| t == "t-s1").is_empty() && m.waits_on_orchestrator().is_none());
+        m.ended("s1", true, 1).unwrap(); assert_eq!(m.next(), Next::Dispatch(vec!["s2".into()]), "its turn comes with the end of the task that had the sheet");
+    }
+    #[test] fn a_sheet_task_may_write_its_sheet_through_the_root_and_not_the_board() {
+        let mut m = one(3, vec![writes("s1", "schematic", &["sheets/power.kicad_sch"]), writes("l1", "layout", &["hw/Board.kicad_pcb"]), writes("b1", "schematic", &["bom.csv"])]);
+        for id in ["s1", "l1", "b1"] { m.started(id, &format!("t-{id}")).unwrap() }
+        // its own sheet, however the path is spelled; another sheet of its folder; and the root schematic above it, through which KiCad writes a sheet
+        for p in ["sheets/power.kicad_sch", "Sheets\\Power.kicad_sch", "/proj/sheets/power.kicad_sch", "sheets/mcu.kicad_sch", "main.kicad_sch"] { assert_eq!(m.may_write("t-s1", p), Ok(()), "{p}") }
+        assert_eq!(m.may_write("t-s1", "hw/board.kicad_pcb").unwrap_err(), "mission task s1 may write only: sheets/power.kicad_sch. hw/board.kicad_pcb belongs to task l1: leave it as it is, and say what you need changed in it in your report (mission_report)");
+        assert_eq!(m.may_write("t-s1", "other/x.kicad_sch").unwrap_err(), "mission task s1 may write only: sheets/power.kicad_sch. other/x.kicad_sch is in no task's files: leave it as it is, and say in your report (mission_report) what it needs, so that the orchestrator plans a task for it");
+        // the root above is known for what it is only from the project's folder: the hub names the document from there
+        assert!(m.may_write("t-s1", "/proj/main.kicad_sch").is_err()); assert_eq!(below("/proj/main.kicad_sch", "/proj/").as_deref(), Some("main.kicad_sch"));
+        assert_eq!([below("C:\\Proj\\hw\\Board.kicad_pcb", "c:/proj"), below("/proj/a.kicad_sch", "/pro"), below("/proj", "/proj"), below("/proj/a.kicad_sch", " ")], [Some("hw/Board.kicad_pcb".to_string()), None, None, None]);
+        // the board's task writes its board and the board's rules, and no schematic, nor a board whose name only ends like its own
+        for p in ["hw/board.kicad_pcb", "hw/board.kicad_dru", "C:\\Proj\\hw\\Board.kicad_pcb"] { assert_eq!(m.may_write("t-l1", p), Ok(()), "{p}") }
+        assert!(m.may_write("t-l1", "main.kicad_sch").unwrap_err().ends_with("main.kicad_sch belongs to task s1: leave it as it is, and say what you need changed in it in your report (mission_report)"));
+        assert!(m.may_write("t-l1", "hw/keyboard.kicad_pcb").unwrap_err().contains("hw/keyboard.kicad_pcb is in no task's files") && m.may_write("t-l1", "board.kicad_pcb").is_err());
+        // a task of a table writes no KiCad document; and of two tasks that have the document, the one that has not ended is named
+        assert!(m.may_write("t-b1", "hw/board.kicad_pcb").unwrap_err().starts_with("mission task b1 may write only: bom.csv. hw/board.kicad_pcb belongs to task l1:"));
+        m.ended("l1", true, 1).unwrap(); m.milestones[0].tasks.push(Task { wave: 1, ..writes("l2", "layout", &["hw/board.kicad_pcb"]) });
+        assert!(m.may_write("t-b1", "hw/board.kicad_pcb").unwrap_err().contains("belongs to task l2:"));
+        assert!(allows(&["a.kicad_sch".to_string()], "sub/b.kicad_sch") && !allows(&["sub/b.kicad_sch".to_string()], "other/a.kicad_sch") && !allows(&[], "a.kicad_sch"));
+    }
+    #[test] fn a_task_without_files_is_not_scoped() {
+        let mut m = one(3, vec![writes("w", "schematic", &[]), writes("r", "analyst", &[]), writes("s", "schematic", &["a.kicad_sch"])]);
+        m.started("w", "t-w").unwrap(); m.started("r", "t-r").unwrap();
+        for th in ["t-w", "t-r", "t0", "t-nobody", ""] { assert_eq!(m.may_write(th, "board.kicad_pcb"), Ok(()), "{th:?}: a task that names no files, an analyst (its read-only thread is refused elsewhere), the orchestrator, a thread that runs no task") }
+        // a task's thread is held to its files while it is that task's: not before it runs it, and not after a retry gave the task a fresh one
+        m.ended("w", true, 1).unwrap(); assert_eq!(m.may_write("t-s", "board.kicad_pcb"), Ok(()), "no task runs in that thread yet");
+        m.started("s", "t-s").unwrap(); assert!(m.may_write("t-s", "board.kicad_pcb").is_err()); m.ended("s", false, 1).unwrap(); assert!(m.may_write("t-s", "board.kicad_pcb").is_err(), "ended, it is still that task's thread");
+        m.retry("s").unwrap(); assert_eq!(m.may_write("t-s", "board.kicad_pcb"), Ok(()));
+    }
+    #[test] fn a_validator_writes_nothing() {
+        let mut m = demo(); go(&mut m); for id in ["s1", "bom", "s2"] { run(&mut m, id) }
+        m.validating("M1", "v1").unwrap();
+        for p in ["board.kicad_sch", "board.kicad_pcb", "bom.csv"] { assert_eq!(m.may_write("v1", p).unwrap_err(), "a validator changes nothing: judge the design as it is, and say what is wrong in your verdict (mission_verdict)", "{p}") }
+        assert_eq!(m.may_write("t-s1", "board.kicad_sch"), Ok(()), "a task's thread is not the validator");
+        // its verdict given, it is the milestone's validator no more (its thread stays read-only: that is the thread's own pin)
+        m.validated("M1", vec![]).unwrap(); assert_eq!(m.may_write("v1", "board.kicad_sch"), Ok(()));
+        // and once the mission is done nobody is held to its plan
+        assert!(m.may_write("t-s1", "board.kicad_pcb").unwrap_err().contains("board.kicad_pcb belongs to task l1"));
+        run(&mut m, "l1"); m.validated("M2", vec![]).unwrap(); assert_eq!((m.state, m.may_write("t-s1", "board.kicad_pcb")), (State::Done, Ok(())));
     }
 }

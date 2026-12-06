@@ -62,6 +62,15 @@ impl Agents {
         if crate::copy::on() || crate::files::kicad::ipc::is_read(ty) || crate::files::kicad::ipc::is_sim(ty) { return Ok(routed) }
         let doc = kc::doc_of(&routed);
         if doc.is_empty() || kc::split_worktree(&doc).is_some() { return Ok(routed) } // none (the IPC check names that), or an explicit experiment copy
+        // A mission's thread writes only the documents its plan gave it, and a validator none (missions.rs `may_write`): asked before the
+        // co-editing shortcut, so it holds where no lock is taken too. What a review may still send (opening a document, the view, the
+        // checks, an export) changes no design: a task opens and checks any document, whoever writes it.
+        let bound = !self.world().await.setting(&super::mission::of_key(thread)).is_empty();
+        if bound && !super::snapguard::review_allows(ty) {
+            // a project's own file stands for its board or its schematic
+            let docs: Vec<String> = if kc::is_document(&routed) { vec![doc.clone()] } else { let (_, f) = kc::for_pro(&routed); [f.pcb, f.sch].into_iter().filter(|d| !d.is_empty()).collect() };
+            if let Some(why) = self.doc_scope(thread, &docs).await { return Err(why) }
+        }
         // A co-editing KiCad has the document open: agents and the person edit it live, together (docs/kicad-coedit.md); only
         // whole-document commands still take the lock (an annotation or a netlist import rewrites everything).
         if crate::files::kicad::ipc::coedit_live(&routed) && !structural(ty) { return Ok(routed) }
@@ -90,6 +99,16 @@ impl Agents {
             }
             r => r,
         }
+    }
+    /// Why this thread's mission keeps it from a write to one of `docs` (boards or schematics, absolute, main's copy; None: it does
+    /// not, or the thread is in no mission, which is all a plain thread costs here): `mission_scope`, with the folders a plan names its
+    /// files from, the thread's own and its project's main checkout. Asked by every write of a document the hub itself makes: a KiCad
+    /// command (`kicad_gate`), a tool that rewrites a board's file (`board_write_gate`) and `files_write` (agents/mcp.rs).
+    pub async fn doc_scope(&self, thread: &str, docs: &[String]) -> Option<String> {
+        if self.world().await.setting(&super::mission::of_key(thread)).is_empty() { return None }
+        let cwd = self.world().await.cwd(thread);
+        let roots = [cwd, self.main_root(thread).await];
+        self.mission_scope(thread, docs, &roots).await
     }
     /// One command of an agent's for the project's KiCad: the approval refusals, the document's gate, the command, and a save's commit
     /// to main. Ok is `kicad_ipc`'s answer ({type, message, ...}).

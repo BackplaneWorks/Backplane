@@ -504,13 +504,15 @@ impl Mcp {
             }
             "viewer_render" => ag.viewer_render(thread, &a).await,
             n if ag.tool_sets().iter().any(|s| s.owns(n)) => {
-                // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits
+                // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits,
+                // and a mission's thread is kept to its plan's files for it (agents/design.rs `doc_scope`: asked first, so a document not its own is not queued for)
                 let gate = if matches!(n, "files_write" | "files_rename" | "files_delete") {
                     let mut g = None;
                     for field in ["path", "to"] {
                         let rel = sv(&a, field);
                         if !rel.is_empty() {
                             if let Some(doc) = ag.files_doc(thread, rel).await {
+                                if let Some(why) = ag.doc_scope(thread, std::slice::from_ref(&doc)).await { g = Some(why); break }
                                 if let Err(why) = ag.doc_gate(thread, &doc).await { g = Some(why); break }
                             }
                         }

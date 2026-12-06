@@ -2,7 +2,7 @@
 //! the person approves it, the note a failed validation sends the orchestrator, the note that hands it a round's reports and asks for the
 //! next round, the reminder of a note it did not answer, what the hub's tick says when a mission would otherwise sit, and a task's report
 //! as those after it read it. Pure text from the mission and its contract.
-use super::{assert_ids, issue_id, Milestone, Mission, Next, Report, Said, Task, TaskState, NOTE_MAX, VALIDATOR};
+use super::{assert_ids, doc_key, issue_id, Milestone, Mission, Next, Report, Said, Task, TaskState, NOTE_MAX, VALIDATOR};
 
 /// The most of one handoff a later task is given. A report is given whole: it was held to REPORT_MAX when it was taken, and one whose
 /// text (longer than its JSON by its headings and by the task's id on each open line) would be cut here was refused then (the hub's
@@ -48,7 +48,13 @@ pub fn report_text(r: &Report, id: &str) -> String {
 pub fn task_prompt(m: &Mission, contract: &str, t: &Task, handoffs: &[(String, String)]) -> String {
     let mut s = format!("[Backplane mission {}] You are doing one task of a larger mission, in a fresh thread. Do this task only, then stop.\n\nMission: {}\n\nTask {} (role {}){}\n\n{}",
         m.id, m.brief.trim(), t.id, t.role, if t.title.trim().is_empty() { String::new() } else { format!(": {}", t.title.trim()) }, t.prompt.trim());
-    if !t.files.is_empty() { s += &format!("\n\nFiles you may write: {}. Write no other design file: other tasks hold them.", t.files.join(", ")) }
+    if !t.files.is_empty() {
+        s += &format!("\n\nFiles you may write: {}. Write no other design file: other tasks hold them.", t.files.join(", "));
+        // a board or schematic is kept to its task by the hub itself (Mission::may_write): said, so that a refusal is no surprise
+        let kind = |ext: &str| t.files.iter().any(|f| doc_key(f).ends_with(ext));
+        if kind(".kicad_sch") || kind(".kicad_pcb") { s += " Backplane refuses a KiCad write outside them." }
+        if kind(".kicad_sch") { s += " A sheet is written through its root schematic, which counts as one of them." }
+    }
     let a = assertion_lines(contract, &t.asserts);
     if !a.is_empty() { s += &format!("\n\nYour work must make these assertions of the validation contract true. A read-only validator that did not do this work checks them after you:\n{a}") }
     let h = handoff_text(handoffs);
@@ -105,7 +111,19 @@ pub fn plan_summary(m: &Mission) -> String {
         s += &format!("\n\n{}{}: {what}", ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" {}", ms.title.trim()) });
         if !ms.gates.is_empty() { s += &format!("\nGates: {}", ms.gates.join(", ")) }
     }
+    let turns = m.turns();
+    if !turns.is_empty() { s += &format!("\n\nOne at a time (same document): {}", turns_text(&turns)) }
     s
+}
+/// The tasks that will take turns (`Mission::turns`) in a line: a group's ids with commas, the groups with semicolons.
+pub fn turns_text(groups: &[Vec<String>]) -> String { groups.iter().map(|g| g.join(", ")).collect::<Vec<_>>().join("; ") }
+/// What the orchestrator is told, with the answer to a plan, a round or fixes, of the tasks among them that will take turns ("" when
+/// none will): it asked for them side by side, and they will not run so. A group of three or more may hold two tasks that share no
+/// document, each kept from a third (`Mission::turns`): said, so that the first sentence is not read as more than it is.
+pub fn turns_note(groups: &[Vec<String>]) -> String {
+    if groups.is_empty() { return String::new() }
+    let some = if groups.iter().any(|g| g.len() > 2) { " In a group of three or more, two tasks that share no document may still run together." } else { "" };
+    format!("These tasks write the same document and will run one after the other: {}. A task that names no files counts as writing every document. Analysts with a read-only role run beside them.{some}", turns_text(groups))
 }
 
 /// What the orchestrator is told when a milestone fails its validation and has a fix round left.
@@ -292,6 +310,28 @@ mod tests {
         assert!(s.contains("- schematic: claude / opus \u{b7} high") && s.contains("- validator: codex \u{b7} read-only"), "{s}");
         assert!(s.contains("M1 Schematic: Power (schematic), s2 (schematic)\nGates: erc_zero, validator"), "{s}");
         let mut free = mission(); free.budget_nano = 0; assert!(plan_summary(&free).contains("Budget: no cap of its own."));
+    }
+    #[test] fn a_task_with_kicad_files_is_told_that_backplane_holds_it_to_them() {
+        let mut m = mission(); let p = task_prompt(&m, CONTRACT, &m.milestones[0].tasks[0], &[]);
+        assert!(p.contains("\n\nFiles you may write: a.kicad_sch. Write no other design file: other tasks hold them. Backplane refuses a KiCad write outside them. A sheet is written through its root schematic, which counts as one of them.\n\nYour work must make"), "{p}");
+        m.milestones[0].tasks[0].files = vec!["Board.kicad_pcb".into(), "bom.csv".into()]; let p = task_prompt(&m, CONTRACT, &m.milestones[0].tasks[0], &[]);
+        assert!(p.contains("Files you may write: Board.kicad_pcb, bom.csv. Write no other design file: other tasks hold them. Backplane refuses a KiCad write outside them.\n\n") && !p.contains("root schematic"), "{p}");
+        m.milestones[0].tasks[0].files = vec!["hw/board.kicad_dru".into()]; assert!(task_prompt(&m, CONTRACT, &m.milestones[0].tasks[0], &[]).contains("other tasks hold them. Backplane refuses a KiCad write outside them.\n\n"), "a board's rules are its board's");
+        // a task of other files is told what it always was: the hub guards KiCad's documents, not what a shell writes
+        m.milestones[0].tasks[0].files = vec!["bom.csv".into(), "lid.sc".into()]; let p = task_prompt(&m, CONTRACT, &m.milestones[0].tasks[0], &[]);
+        assert!(p.contains("Files you may write: bom.csv, lid.sc. Write no other design file: other tasks hold them.\n\n") && !p.contains("Backplane refuses"), "{p}");
+    }
+    #[test] fn the_person_and_the_orchestrator_read_which_tasks_take_turns() {
+        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!plan_summary(&mission()).contains("One at a time"), "s2 needs s1: the plan orders them");
+        // two tasks on one sheet and two that name no files, two at a time: said to the person at the end of the plan
+        let mut m = mission(); m.parallel = 2; m.milestones[0].tasks[1].needs.clear(); m.milestones[0].tasks[1].files = v(&["b.kicad_sch"]);
+        assert_eq!(m.turns(), [["s1", "s2"]]); assert!(plan_summary(&m).ends_with("\nGates: erc_zero, validator\n\nOne at a time (same document): s1, s2"), "{}", plan_summary(&m));
+        m.parallel = 1; assert!(!plan_summary(&m).contains("One at a time"), "one task at a time: nothing would have run together");
+        assert_eq!(turns_note(&[]), ""); assert_eq!(turns_text(&[v(&["s1", "s2"]), v(&["l1", "l2", "l3"])]), "s1, s2; l1, l2, l3");
+        assert_eq!(turns_note(&[v(&["s1", "s2"]), v(&["l1", "l2"])]), "These tasks write the same document and will run one after the other: s1, s2; l1, l2. A task that names no files counts as writing every document. Analysts with a read-only role run beside them.");
+        // a sheet's task and a board's, each kept from a writer that names no files: one group, and the first two may still run together
+        assert!(turns_note(&[v(&["s", "l", "w"])]).ends_with("one after the other: s, l, w. A task that names no files counts as writing every document. Analysts with a read-only role run beside them. In a group of three or more, two tasks that share no document may still run together."));
     }
     #[test] fn a_failed_validation_asks_for_fix_tasks() {
         let mut m = mission(); m.milestones[0].round = 1; m.milestones[0].failed = vec!["erc_zero".into(), "VAL-SCH-001".into()];

@@ -61,7 +61,7 @@ fn roles() -> Value { json!({"schematic":{"provider":"codex","effort":"high"},"l
 fn plan() -> Value { json!([
     {"id":"M1","title":"Schematic","gates":["validator"],"tasks":[
         {"id":"s1","role":"schematic","title":"Power","prompt":"Draw the power sheet.","files":["power.kicad_sch"],"asserts":["VAL-SCH-001"]},
-        {"id":"s2","role":"schematic","title":"MCU","prompt":"Draw the MCU sheet.","files":["mcu.kicad_sch"]},
+        {"id":"s2","role":"schematic","title":"MCU","prompt":"Write the MCU pin table.","files":["mcu-pins.csv"]},
         {"id":"s3","role":"schematic","prompt":"Wire the regulator to the MCU.","files":["power.kicad_sch"],"asserts":["VAL-SCH-002"],"needs":["s1"]}]},
     {"id":"M2","title":"Layout","gates":["validator"],"tasks":[
         {"id":"l1","role":"layout","prompt":"Draw the outline.","files":["board.kicad_pcb"],"asserts":["VAL-PCB-001"],"needs":["s3"]}]}]) }
@@ -91,7 +91,7 @@ async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) ->
     assert_eq!(count(&log_from(&hub, 0).await, "TaskDelegated"), 0, "nothing runs before the person's yes");
     ag.answer(ask["id"].as_str().unwrap(), APPROVE_YES).await.unwrap();
 
-    // milestone 1: s1 and s2 together (two at a time, different files), s3 after s1 (it needs it and writes its file), then the validator
+    // milestone 1: s1 and s2 together (two at a time, two documents: a sheet and a table), s3 after s1 (it needs it and writes its sheet), then the validator
     let m = mission_when(&hub, "M1 reaches its validator", |m| !m.milestones[0].validator.is_empty()).await;
     let ev = log_from(&hub, 0).await; assert!(says(&ev, "Mission approved"), "{:?}", said(&ev));
     let (s1, s2, s3, val) = (thread_of(&m, "s1"), thread_of(&m, "s2"), thread_of(&m, "s3"), m.milestones[0].validator.clone());
@@ -278,6 +278,45 @@ async fn scoped(hub: &Arc<Hub>, ag: &Arc<Agents>, extra: Value, tasks: Value) ->
     let ev = log_from(&hub, 0).await; assert!(says(&ev, "Mission paused: milestone M1 still fails after 1 fix rounds") && says(&ev, "Still broken."), "{:?}", said(&ev));
     assert_eq!(told(&ev).len(), 1, "no second fix note: the person decides now"); assert!(!m.milestones[0].passed);
     let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f2","role":"worker","prompt":"Again."}]})).await; assert!(!ok, "a paused mission takes no fix: {r}");
+    ag.shutdown();
+}
+
+/// Two sheets of one folder are one document (KiCad writes both through their root): the hub says with the plan's answer, and in the plan
+/// the person approves, that their tasks will take turns, and it starts the second only when the first has ended, while a task of another
+/// document runs beside the first.
+#[tokio::test(flavor = "multi_thread")] async fn two_sheet_tasks_take_turns() {
+    let (hub, ag, sd) = mission_up("mi20", |w| codex_log(w)).await;
+    let (ok, r) = call(&ag, T1, "mission_create", json!({"brief":"A small board.","roles":{"worker":{"provider":"codex"},"validator":{"provider":"codex","read_only":true}},"parallel":2})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_contract", json!({"markdown":"- VAL-A-001: it works (try it)."})).await; assert!(ok, "{r}");
+    let (ok, r) = call(&ag, T1, "mission_plan", json!({"milestones":[{"id":"M1","gates":["validator"],"tasks":[
+        {"id":"a","role":"worker","title":"Power","prompt":"ZQWAIT draw the power sheet.","files":["power.kicad_sch"],"asserts":["VAL-A-001"]},
+        {"id":"b","role":"worker","title":"MCU","prompt":"Draw the MCU sheet.","files":["mcu.kicad_sch"]},
+        {"id":"c","role":"worker","title":"Parts","prompt":"ZQWAIT write the parts list.","files":["bom.csv"]}]}]})).await; assert!(ok, "{r}");
+    // said to the orchestrator while the plan can still be changed, and to the person who approves it
+    assert_eq!(r["oneAtATime"], json!([["a", "b"]]), "{r}");
+    assert!(r["note"].as_str().unwrap().contains("These tasks write the same document and will run one after the other: a, b."), "{r}");
+    let ev = log_from(&hub, 0).await; let ask = ev.iter().find(|e| is(e, "AskOpened") && e["tool"] == APPROVE_TOOL).expect("the person is asked").clone();
+    assert!(ask["detail"].as_str().unwrap().ends_with("\n\nOne at a time (same document): a, b"), "{ask}");
+    ag.answer(ask["id"].as_str().unwrap(), APPROVE_YES).await.unwrap();
+
+    // two at a time: the first sheet's task and the parts list. The second sheet's task waits as it is, with no thread
+    let running = |m: &Mission, t: &str| m.task(t).is_some_and(|x| x.state == TaskState::Running);
+    let m = mission_when(&hub, "a and c are at work", |m| running(m, "a") && running(m, "c")).await;
+    assert!(m.task("b").is_some_and(|t| t.state == TaskState::Pending && t.thread.is_empty()) && m.state == State::Running, "{m:?}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let ev = log_from(&hub, 0).await; assert_eq!(count(&ev, "TaskDelegated"), 2, "the second sheet's task is not started beside the first");
+    assert!(mission_in(&ev).unwrap().task("b").is_some_and(|t| t.state == TaskState::Pending), "it still waits");
+
+    // the first sheet's task ends: now the second runs, and the milestone goes on to its validator
+    std::fs::write(sd.join("go"), "").unwrap();
+    let m = mission_when(&hub, "M1 reaches its validator", |m| !m.milestones[0].validator.is_empty()).await;
+    assert!(["a", "b", "c"].iter().all(|t| done(&m, t)), "{m:?}");
+    let ev = log_from(&hub, 0).await; let (a, b, c) = (thread_of(&m, "a"), thread_of(&m, "b"), thread_of(&m, "c"));
+    let a_done = pos(&ev, "a done", |e| is(e, "TaskStateSet") && e["task"] == task_id_of(&ev, &a).as_str() && e["state"] == "done");
+    assert!(pos(&ev, "b started", |e| is(e, "TaskDelegated") && e["child"] == b.as_str()) > a_done, "the second sheet waits for the first");
+    assert!(pos(&ev, "c started", |e| is(e, "TaskDelegated") && e["child"] == c.as_str()) < a_done, "another document's task runs beside it");
+    assert!(brief_of(&ev, &b).contains("Files you may write: mcu.kicad_sch. Write no other design file: other tasks hold them. Backplane refuses a KiCad write outside them."), "{}", brief_of(&ev, &b));
+    assert_eq!(count(&ev, "TaskDelegated"), 4, "three tasks and the validator"); assert!(told(&ev).is_empty(), "{:?}", told(&ev));
     ag.shutdown();
 }
 
