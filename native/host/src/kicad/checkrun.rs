@@ -717,6 +717,31 @@ pub async fn netlist_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
     let text = std::fs::read_to_string(&out).ok(); let _ = std::fs::remove_file(&out);
     done.ok().flatten()?; Some(netlist_pins(&text?))
 }
+/// Fresh export of a saved board's Gerbers and Excellon drill files into `out` for `gerbers_match`.
+/// Runs both `kicad-cli pcb export gerbers` (all enabled layers, optional `--precision 5`) and `drill` at low priority with a 90 s limit
+/// each; both must exit 0. No lock is taken.
+pub async fn fab_export(hub: &Arc<Hub>, pcb: &str, out: &Path, precision5: bool) -> Result<(), String> {
+    let rt = ipc::runtime(hub).await;
+    if rt.cli.is_empty() { return Err("kicad-cli gave no export of the board (is KiCad installed where the hub runs?)".into()) }
+    std::fs::create_dir_all(out).map_err(|e| format!("could not create export folder: {e}"))?;
+    let out_s = out.to_string_lossy().to_string();
+    let mut g_argv: Vec<String> = vec![rt.cli.clone(), "pcb".into(), "export".into(), "gerbers".into()];
+    if precision5 { g_argv.push("--precision".into()); g_argv.push("5".into()); }
+    g_argv.extend(["-o".into(), out_s.clone(), pcb.to_string()]);
+    let d_argv: Vec<String> = vec![rt.cli.clone(), "pcb".into(), "export".into(), "drill".into(), "--format".into(), "excellon".into(), "--excellon-separate-th".into(), "-o".into(), out_s, pcb.to_string()];
+    for (what, argv) in [("gerbers", g_argv), ("drill", d_argv)] {
+        let mut cmd = low_priority(&argv);
+        cmd.kill_on_drop(true).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let output = tokio::time::timeout(Duration::from_secs(90), cmd.output()).await
+            .map_err(|_| format!("kicad-cli pcb export {what} timed out"))?
+            .map_err(|e| format!("kicad-cli pcb export {what} could not start: {e}"))?;
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("kicad-cli pcb export {what} failed: {}", if err.is_empty() { output.status.to_string() } else { err }));
+        }
+    }
+    Ok(())
+}
 /// Export a schematic to a temporary KiCad S-expression `.net` file for `kicad_edit`'s `import_netlist`.
 /// Caller is responsible for removing the returned temporary file after `ImportNetlist` finishes.
 pub async fn export_netlist(hub: &Arc<Hub>, sch_path: &str) -> Result<String, String> {

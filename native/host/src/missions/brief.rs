@@ -63,6 +63,10 @@ pub fn task_prompt(m: &Mission, contract: &str, t: &Task, handoffs: &[(String, S
     if !h.is_empty() { s += &format!("\n\nHandoffs from the tasks this one builds on:\n\n{h}") }
     // a watcher is told what it watches and that it is held: its first turn observes or ends, and its check comes with its wake
     if let Some(x) = m.task(&t.watches).filter(|_| !t.watches.is_empty()) { s += &format!("\n\n{}", watcher_part(x)) }
+    let stage = m.milestones.iter().find(|ms| ms.tasks.iter().any(|x| x.id == t.id)).map(|ms| ms.stage.as_str()).unwrap_or("");
+    let writer = !m.roles.get(&t.role).is_some_and(|r| r.read_only);
+    let pb = playbook(stage, writer);
+    if !pb.is_empty() { s += &format!("\n\n{pb}") }
     s += "\n\nBefore you end, call mission_report: a short summary, every check you ran with how you ran it and what it showed, any value a later task needs by name, and anything still open. The tasks after this one and the validator are given that report, not your last message. Your report is recorded as your word; Backplane and a validator check the work itself.";
     s += "\n\nWhen you are done, end with a short handoff as your last message: what you changed, the files you touched, the checks you ran and what they said, and any open risk. If you sent no report, it is all the next task sees of this one.";
     s
@@ -101,7 +105,25 @@ pub fn wake_note(m: &Mission, w: &Task, x: &Task, said: Option<&Said>) -> String
 /// the validator's to run.
 pub fn validator_prompt(m: &Mission, contract: &str, ms: &Milestone, handoffs: &[(String, String)], checked: &[String]) -> String { validator_prompt_unread(m, contract, ms, handoffs, checked, &[]) }
 /// What the checks a task may name mean, for a validator that is handed one Backplane could not read.
-const CHECKS_MEAN: &str = "(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. net:<NET>=<REF.PIN>,<REF.PIN>: those pins are on that net in the schematic. bom_complete:<field>[,<field>]: every fitted part has each named BOM field. A check's name is all of it, with the task in brackets.)";
+const CHECKS_MEAN: &str = "(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. net:<NET>=<REF.PIN>,<REF.PIN>: those pins are on that net in the schematic. bom_complete:<field>[,<field>]: every fitted part has each named BOM field. gerbers_match:<folder>: the fab files in that folder match a fresh export of the saved board. A check's name is all of it, with the task in brackets.)";
+/// Stage-specific worker guidance inserted into `task_prompt` before the report sentence. Pure text, no behaviour.
+pub fn playbook(stage: &str, writer: bool) -> &'static str {
+    match (stage, writer) {
+        ("schematic", true) => "Use the kicad-schematic skill. Edit through the root schematic with sheet: \"Name\"; never write KiCad files as text. One writer works on the schematic at a time, so do only your sheet.",
+        ("layout", true) => "One writer on the board. Take a checkpoint before a large change. An autoroute is one kicad_edit route call of at most 60 s; repeat calls rather than asking for longer.",
+        _ => "",
+    }
+}
+/// Stage-specific planning guidance for the orchestrator, appended to `plan_summary`, `round_note`, and `start_note` when a milestone names a stage.
+pub fn stage_hint(stage: &str) -> &'static str {
+    match stage {
+        "schematic" => "Round 1: one scaffold task owns the root: sheet symbols, hierarchical labels, power names, a reference range per sheet. Then one task per sheet, each with erc_sheet for its sheet; they take turns. Beside each writer put read-only analysts: pin tables from datasheets, part choices, interface review.",
+        "layout" => "Round 1: a placer writes; beside it read-only analysts for footprints against datasheets, stackup and net widths, and a second opinion on placement. Then answer their issues. Then a router with a watcher (watches) that compares against the checkpoint when it ends. Name outline_closed on the first board task; close on drc_zero and unrouted_zero.",
+        "enclosure" => "A read-only measurer reports the board's numbers as values (outline, holes, connectors, tallest part) and a read-only designer the case's (wall, clearance, lid). One CAD writer types exactly those values into the script and names params_match.",
+        "manufacturing" => "A read-only parts analyst reports reference to part number and stock as values while an outputs writer exports Gerbers, drill and positions into its own folder and names gerbers_match. Part numbers are then written to the schematic by one task (fields only), and the BOM export needs it (bom_complete).",
+        _ => "",
+    }
+}
 /// The most of the reason a check could not be read that the validator's brief carries (characters).
 const UNREAD_WHY: usize = 300;
 /// The same, for a milestone some of whose tasks' checks Backplane could not read (`unread`: each by its name, with why). Nothing is
@@ -160,8 +182,10 @@ pub fn plan_summary(m: &Mission) -> String {
         // a milestone planned in rounds: the person approves its bound and what it answers for, not tasks that are not planned yet
         let what = if ms.open && ms.tasks.is_empty() { format!("planned in rounds when it is reached (at most {}); answers for {}", m.waves(), ms.covers.join(", ")) }
             else if ms.open { format!("planned in rounds (at most {}); first round: {tasks}", m.waves()) } else { tasks };
-        s += &format!("\n\n{}{}: {what}", ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" {}", ms.title.trim()) });
+        s += &format!("\n\n{}{}{}: {what}", ms.id, if ms.title.trim().is_empty() { String::new() } else { format!(" {}", ms.title.trim()) }, if ms.stage.is_empty() { String::new() } else { format!(" [{}]", ms.stage) });
         if !ms.gates.is_empty() { s += &format!("\nGates: {}", ms.gates.join(", ")) }
+        let hint = stage_hint(&ms.stage);
+        if !hint.is_empty() { s += &format!("\nStage guidance: {hint}") }
     }
     let turns = m.turns();
     if !turns.is_empty() { s += &format!("\n\nOne at a time (same document): {}", turns_text(&turns)) }
@@ -426,8 +450,10 @@ pub fn round_note_checked(m: &Mission, ms: &Milestone, said: &[Said], spend: &st
     tail += "\nNow either plan the next round (mission_round: small tasks, each naming its files, what it needs and the issue it answers) or close the milestone (mission_close) so it is checked and validated. Do not do the work yourself.";
     tail += &if had < most { format!(" The next round would be round {} of at most {most}.", had + 1) }
         else { format!(" This was round {had} of at most {most}, the last this mission allows the milestone: close it (every open issue dismissed with a reason), or pause the mission for the person (mission_control).") };
+    let hint = stage_hint(&ms.stage);
+    let stage = if hint.is_empty() { String::new() } else { format!("Stage guidance ({}): {hint}\n\n", ms.stage) };
     let (spend, checks) = (spend_part(spend), checks_part(checks));
-    let around = head.chars().count() + tail.chars().count() + spend.chars().count() + checks.chars().count();
+    let around = head.chars().count() + tail.chars().count() + spend.chars().count() + checks.chars().count() + stage.chars().count();
     // each report has its share of the room, less what stands around it (its heading, and the line that says it was cut)
     let over = 120 + tasks.iter().map(|t| t.id.chars().count()).max().unwrap_or(0);
     let per = (NOTE_MAX.saturating_sub(around + 120) / tasks.len().max(1)).saturating_sub(over).clamp(200, ROUND_REPORT);
@@ -440,7 +466,7 @@ pub fn round_note_checked(m: &Mission, ms: &Milestone, said: &[Said], spend: &st
         };
         format!("--- {} ---\n{text}", t.id)
     }).collect::<Vec<_>>().join("\n\n");
-    format!("{head}\n\n{}\n\n{checks}{spend}{tail}", held(body, around))
+    format!("{head}\n\n{}\n\n{checks}{spend}{stage}{tail}", held(body, around))
 }
 /// What the orchestrator is told when the mission reaches a milestone that begins with nothing planned: what the milestone before it
 /// (`before`) delivered, a line a task (`said`: its report's summary, or its last message), what was spent and what is left (`spend`,
@@ -451,8 +477,10 @@ pub fn start_note(m: &Mission, ms: &Milestone, before: &Milestone, said: &[Said]
     let covers = assertion_ids(m, ms);
     if !covers.is_empty() { head += &format!(" It answers for {}.", covers.join(", ")) }
     let tail = format!("Now plan its first round (mission_round: small tasks, each naming its files and what it needs), from the design as it is now. Do not do the work yourself. The milestone may have at most {} rounds; when its work is done, close it (mission_close) so it is checked and validated.", m.waves());
+    let hint = stage_hint(&ms.stage);
+    let stage = if hint.is_empty() { String::new() } else { format!("Stage guidance ({}): {hint}\n\n", ms.stage) };
     let spend = spend_part(spend);
-    let around = head.chars().count() + tail.chars().count() + spend.chars().count();
+    let around = head.chars().count() + tail.chars().count() + spend.chars().count() + stage.chars().count();
     let per = (NOTE_MAX.saturating_sub(around + 120) / before.tasks.len().max(1)).saturating_sub(140).min(START_SUMMARY);
     let lines = before.tasks.iter().map(|t| {
         let what = match said.iter().find(|x| x.0 == t.id) {
@@ -463,7 +491,7 @@ pub fn start_note(m: &Mission, ms: &Milestone, before: &Milestone, said: &[Said]
         format!("- {} ({}): {what}", named(t), state_word(t.state))
     }).collect::<Vec<_>>().join("\n");
     let body = if before.tasks.is_empty() { "No milestone before it delivered anything.".to_string() } else { format!("What milestone {} delivered:\n{lines}", before.id) };
-    format!("{head}\n\n{}\n\n{spend}{tail}", held(body, around))
+    format!("{head}\n\n{}\n\n{spend}{stage}{tail}", held(body, around))
 }
 fn assertion_ids(m: &Mission, ms: &Milestone) -> Vec<String> { m.contract.iter().filter(|a| ms.covers.contains(a)).cloned().collect() }
 /// The tasks of a milestone that the validator is given no handoff of (those of its earlier rounds, and of fix rounds before the last), a
@@ -911,5 +939,26 @@ mod tests {
         // a last message longer than a note holds is cut, and says so; the instruction is still the note's last word
         let n = wake_note(&m, &w, &x, Some(&("s1".to_string(), None, "q".repeat(NOTE_MAX * 2))));
         assert!(n.chars().count() <= NOTE_MAX && n.contains("\n[Backplane cut the note here: it was longer than a note holds.]\n\nIt did not finish its work") && n.ends_with("wakes you when that run ends."), "{}", n.chars().count());
+    }
+    #[test] fn a_playbook_is_inserted_before_the_report_sentence_and_the_last_sentence_stays_last() {
+        let mut m = mission(); m.milestones[0].stage = "schematic".into();
+        let p = task_prompt(&m, CONTRACT, &m.milestones[0].tasks[0], &[]);
+        let pb = playbook("schematic", true);
+        let i_pb = p.find(pb).expect("schematic writer playbook present");
+        let i_rep = p.find("\n\nBefore you end, call mission_report:").unwrap();
+        assert!(i_pb < i_rep && p.ends_with("If you sent no report, it is all the next task sees of this one."), "{p}");
+        // read-only role gets no writer playbook
+        m.roles.insert("analyst".into(), Role { provider: "codex".into(), read_only: true, ..Default::default() });
+        m.milestones[0].tasks[0].role = "analyst".into();
+        assert!(!task_prompt(&m, CONTRACT, &m.milestones[0].tasks[0], &[]).contains(pb));
+        // layout playbook states the real kicad_edit route limit (60 s)
+        let lp = playbook("layout", true);
+        assert!(lp.contains("60 s") && lp.contains("checkpoint"), "{lp}");
+        // plan_summary and round_note include stage guidance when a stage is set
+        let ps = plan_summary(&m);
+        assert!(ps.contains("M1 Schematic [schematic]") && ps.contains(stage_hint("schematic")), "{ps}");
+        let mut r = rounds(); r.milestones[0].stage = "layout".into();
+        let rn = round_note(&r, &r.milestones[0], &[], "");
+        assert!(rn.contains("Stage guidance (layout):") && rn.contains("outline_closed") && rn.ends_with("The next round would be round 2 of at most 12."), "{rn}");
     }
 }

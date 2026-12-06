@@ -94,6 +94,7 @@ static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// as a task's id is written, without the spaces around it), and its `checks` (each written the one way it is told by from then on).
 pub fn fresh_plan(mut milestones: Vec<Milestone>) -> Vec<Milestone> {
     for m in milestones.iter_mut() {
+        m.stage = m.stage.trim().to_string();
         m.round = 0; m.failed.clear(); m.fixing = false; m.passed = false; m.validator.clear(); m.validators.clear(); m.wave = 0; m.closing = false; m.dismissed.clear();
         for t in m.tasks.iter_mut() { t.state = TaskState::Pending; t.thread.clear(); t.past.clear(); t.runs = 0; t.round = 0; t.spent_nano = 0; t.reported = false; t.issues.clear(); t.wave = 0; t.watches = t.watches.trim().to_string(); t.checks = kept_checks(&t.checks); }
     }
@@ -490,7 +491,7 @@ impl Agents {
         let mut m = match self.mission_mine(thread).await { Ok(m) => m, Err(e) => return fail(&e) };
         if m.state == State::Awaiting { let _ = m.revise(); }
         if m.state != State::Scoping { return fail("the plan is set while the mission is being scoped; a running mission takes the next round of a milestone planned in rounds (mission_round) and fix tasks (mission_fix)") }
-        let milestones: Vec<Milestone> = match serde_json::from_value(a.get("milestones").cloned().unwrap_or(Value::Null)) { Ok(v) => v, Err(e) => return fail(&format!("milestones must be a list of {{id, title?, gates, rounds?, covers?, tasks: [{{id, role, title?, prompt, files?, asserts?, needs?, watches?, checks?}}]}}: {e}")) };
+        let milestones: Vec<Milestone> = match serde_json::from_value(a.get("milestones").cloned().unwrap_or(Value::Null)) { Ok(v) => v, Err(e) => return fail(&format!("milestones must be a list of {{id, title?, stage?, gates, rounds?, covers?, tasks: [{{id, role, title?, prompt, files?, asserts?, needs?, watches?, checks?}}]}}: {e}")) };
         m.milestones = fresh_plan(milestones); m.at = 0;
         if let Err(e) = every_milestone_judged(&m) { return fail(&e) }
         if let Some(t) = m.milestones.iter().flat_map(|x| &x.tasks).find(|t| t.prompt.trim().is_empty()) { return fail(&format!("task {} has no prompt: a fresh thread knows only what its prompt says", t.id)) }
@@ -674,8 +675,94 @@ impl Agents {
                 if gates::is_report("netlist", &v) { Ok(v) } else { Err(gates::unread("net").to_string()) }
             }
             "bom" => tokio::task::spawn_blocking(move || bom_of(&root)).await.map_err(|_| "the project could not be read".to_string())?,
-            _ => Err(format!("Backplane has nothing that reads {kind}")),
+            _ => if let Some(folder) = kind.strip_prefix("gerbers:") {
+                self.mission_gerbers(&root, folder).await
+            } else {
+                Err(format!("Backplane has nothing that reads {kind}"))
+            },
         }
+    }
+    /// `gerbers_match`: read the kept fab files in `folder` inside `root`, run a fresh Gerber + Excellon drill export of the saved board
+    /// into a temporary cache folder, confirm the board was not saved mid-check, and build the comparison report via `gerber::fresh::report`.
+    async fn mission_gerbers(&self, root: &str, folder: &str) -> Result<Value, String> {
+        let root_s = root.to_string();
+        let folder_s = folder.to_string();
+        let prep = tokio::task::spawn_blocking(move || -> Result<(String, Option<Vec<(String, String)>>, (u64, Option<std::time::SystemTime>)), String> {
+            let f = crate::files::kicad::project::read(&root_s);
+            if f.pcb.is_empty() || !std::path::Path::new(&f.pcb).is_file() { return Err("the project has no saved board".into()) }
+            if !f.pcb.ends_with(".kicad_pcb") { return Err("the project's board is not a KiCad board".into()) }
+            let pcb = crate::files::kicad::canonical::route(&f.pcb);
+            let meta = std::fs::metadata(&pcb).map_err(|e| format!("the saved board could not be read: {e}"))?;
+            let stamp = (meta.len(), meta.modified().ok());
+            let (dir, rel) = crate::files::kicad::canonical::direct(&root_s, &folder_s);
+            if !crate::files::fm::safe(&rel) { return Err(format!("{folder_s} leaves the project folder")) }
+            let rr = crate::plat::fs::canonicalize(std::path::Path::new(&dir)).map_err(|_| "the project folder could not be read".to_string())?;
+            let Some(kept_dir) = crate::files::fm::contained(std::path::Path::new(&dir), &rel) else {
+                // tell a truly missing folder apart from a symlink that leaves the project root
+                let mut cur = rr.clone();
+                for part in rel.split('/').filter(|p| !p.is_empty()) {
+                    cur.push(part);
+                    match std::fs::symlink_metadata(&cur) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((pcb, None, stamp)),
+                        Err(_) => return Err(format!("{folder_s} could not be read")),
+                        Ok(m) if m.file_type().is_symlink() => {
+                            let ok = crate::plat::fs::canonicalize(&cur).is_ok_and(|c| c == rr || c.starts_with(&rr));
+                            if !ok { return Err(format!("{folder_s} leaves the project folder")) }
+                        }
+                        Ok(_) => {}
+                    }
+                }
+                return Err(format!("{folder_s} leaves the project folder"))
+            };
+            if !kept_dir.is_dir() { return Err(format!("{folder_s} is not a folder")) }
+            let mut entries: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&kept_dir).map_err(|e| format!("{folder_s}: {e}"))?
+                .flatten().filter_map(|e| { let n = e.file_name().to_str()?.to_string(); let ft = e.file_type().ok()?; ft.is_file().then_some((n, e.path())) }).collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            if entries.len() > 200 { return Err(format!("{folder_s} holds too many files to compare")) }
+            let mut total: usize = 0;
+            let mut kept = vec![];
+            for (name, path) in entries {
+                if !(crate::files::kicad::gerber::names::is_gerber(&name) || crate::files::kicad::gerber::names::is_drill(&name)) { continue }
+                let bytes = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
+                total = total.saturating_add(bytes.len());
+                if total > 64 * 1024 * 1024 { return Err(format!("{folder_s} holds too many files to compare")) }
+                kept.push((name, String::from_utf8_lossy(&bytes).into_owned()));
+            }
+            Ok((pcb, Some(kept), stamp))
+        }).await.map_err(|_| "the project could not be read".to_string())??;
+        let (pcb, kept_opt, before) = prep;
+        let Some(kept) = kept_opt else {
+            return Ok(json!({"folder": folder, "kept": [], "fresh": [], "holes": {"files": [], "kept": 0, "fresh": 0, "missing_n": 0, "missing": [], "extra_n": 0, "extra": []}}))
+        };
+        if kept.is_empty() {
+            return Ok(json!({"folder": folder, "kept": [], "fresh": [], "holes": {"files": [], "kept": 0, "fresh": 0, "missing_n": 0, "missing": [], "extra_n": 0, "extra": []}}))
+        }
+        let prec5 = crate::files::kicad::gerber::fresh::precision5(&kept)
+            .map_err(|_| format!("the files in {folder} do not share one coordinate format, so they cannot be compared: export them again"))?;
+        let uniq = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let tmp = self.hub.cfg.home.join("cache").join("checks").join(format!("fab-{}-{uniq}", std::process::id()));
+        let exp = crate::files::kicad::checkrun::fab_export(&self.hub, &pcb, &tmp, prec5).await;
+        if let Err(e) = exp { let _ = std::fs::remove_dir_all(&tmp); return Err(e) }
+        let folder_s = folder.to_string();
+        tokio::task::spawn_blocking(move || -> Result<Value, String> {
+            let read_fresh = (|| -> Result<Vec<(String, String)>, String> {
+                let mut entries: Vec<(String, std::path::PathBuf)> = std::fs::read_dir(&tmp).map_err(|e| format!("fresh export could not be read: {e}"))?
+                    .flatten().filter_map(|e| { let n = e.file_name().to_str()?.to_string(); let ft = e.file_type().ok()?; ft.is_file().then_some((n, e.path())) }).collect();
+                entries.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut out = vec![];
+                for (name, path) in entries {
+                    if !(crate::files::kicad::gerber::names::is_gerber(&name) || crate::files::kicad::gerber::names::is_drill(&name)) { continue }
+                    let bytes = std::fs::read(&path).map_err(|e| format!("{name}: {e}"))?;
+                    out.push((name, String::from_utf8_lossy(&bytes).into_owned()));
+                }
+                Ok(out)
+            })();
+            let _ = std::fs::remove_dir_all(&tmp);
+            let fresh = read_fresh?;
+            let after = std::fs::metadata(&pcb).map(|m| (m.len(), m.modified().ok())).map_err(|e| format!("the saved board could not be read: {e}"))?;
+            if after != before { return Err("the board was saved while it was being checked".into()) }
+            crate::files::kicad::gerber::fresh::report(&folder_s, &kept, &fresh)
+        }).await.map_err(|_| "the fresh export could not be read".to_string())?
     }
     /// `params_match`: read what every needed task reported (`mission_said`) and the saved Python script (`canonical::direct` +
     /// `files::ops::read`, bounded to 256 KiB), then compare them through `gates::params`. Never called under GATE.
@@ -702,10 +789,10 @@ impl Agents {
     /// This is the one place that turns an answer into passed, failed or unknown. What could not be had, and what its reader could not
     /// read, is unknown, with why. Nothing but a reader's empty list of findings is ever passed.
     pub(super) async fn mission_checks(&self, m: &Mission, own: &[String], tasks: &[String]) -> Checked {
-        let mut out = Checked::default(); let mut reports: BTreeMap<&'static str, Result<Value, String>> = BTreeMap::new();
+        let mut out = Checked::default(); let mut reports: BTreeMap<String, Result<Value, String>> = BTreeMap::new();
         for g in own {
             let Some(kind) = gates::report_of(g) else { continue };
-            if !reports.contains_key(kind) { let r = self.mission_report(m, kind).await; reports.insert(kind, r); }
+            if !reports.contains_key(kind) { let r = self.mission_report(m, kind).await; reports.insert(kind.to_string(), r); }
             match &reports[kind] {
                 Ok(v) => { let f = gates::failures(g, v); if f.is_empty() { out.passed.push(g.clone()) } else { out.failed.push((g.clone(), f)) } }
                 Err(e) => out.unknown.push((g.clone(), e.clone())),
@@ -725,10 +812,23 @@ impl Agents {
                     }
                     continue
                 }
+                if name == "gerbers_match" {
+                    let kind = format!("gerbers:{arg}");
+                    if !reports.contains_key(&kind) { let r = self.mission_report(m, &kind).await; reports.insert(kind.clone(), r); }
+                    match &reports[&kind] {
+                        Err(e) => out.unknown.push((label, e.clone())),
+                        Ok(v) => match gates::gerbers_match(v) {
+                            None => out.unknown.push((label, format!("the comparison of {arg} could not be read"))),
+                            Some(found) if found.is_empty() => out.passed.push(label),
+                            Some(found) => out.failed.push((label, found)),
+                        },
+                    }
+                    continue
+                }
                 if name == "parity_zero" {
-                    if !reports.contains_key("parity") { let r = self.mission_report(m, "parity").await; reports.insert("parity", r); }
+                    if !reports.contains_key("parity") { let r = self.mission_report(m, "parity").await; reports.insert("parity".into(), r); }
                     if let Err(e) = &reports["parity"] { out.unknown.push((label, e.clone())); continue }
-                    if !reports.contains_key("erc") { let r = self.mission_report(m, "erc").await; reports.insert("erc", r); }
+                    if !reports.contains_key("erc") { let r = self.mission_report(m, "erc").await; reports.insert("erc".into(), r); }
                     match &reports["erc"] {
                         Err(e) => { out.unknown.push((label, format!("the schematic could not be read, so nothing compared the board with it: {e}"))); continue }
                         Ok(v) if !gates::is_report("erc", v) => { out.unknown.push((label, format!("the schematic could not be read, so nothing compared the board with it: {}", gates::unread("erc_sheet")))); continue }
@@ -736,7 +836,7 @@ impl Agents {
                     }
                 }
                 let Some(kind) = gates::reads(&name) else { out.unknown.push((label, gates::unread(&name).to_string())); continue };
-                if !reports.contains_key(kind) { let r = self.mission_report(m, kind).await; reports.insert(kind, r); }
+                if !reports.contains_key(kind) { let r = self.mission_report(m, kind).await; reports.insert(kind.to_string(), r); }
                 match &reports[kind] {
                     Err(e) => out.unknown.push((label, e.clone())),
                     Ok(v) => match gates::read(&name, &arg, v) {
@@ -1286,6 +1386,16 @@ mod tests {
         let v3 = bom_of(d3.to_str().unwrap()).unwrap();
         assert_eq!(gates::read("bom_complete", "MPN,LCSC", &v3), Some(vec!["R2: no value in fields MPN, LCSC".to_string()]));
         assert_eq!(gates::read("bom_complete", "Value,Footprint", &v3), Some(vec![]));
+    }
+    #[test] fn the_fab_files_are_compared_with_a_fresh_export() {
+        let top1 = "%TF.GenerationSoftware,KiCad,Pcbnew,10.99*%\n%TF.CreationDate,2026-12-05T21:00:00Z*%\n%TF.FileFunction,Copper,L1,Top*%\n%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.000000*%\nD10*\nX10000000Y20000000D03*\nM02*\n";
+        let top2 = "%TF.GenerationSoftware,KiCad,Pcbnew,10.99*%\n%TF.CreationDate,2026-12-06T12:00:00Z*%\n%TF.FileFunction,Copper,L1,Top*%\n%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.000000*%\nD10*\nX10000000Y20000000D03*\nM02*\n";
+        let top_diff = "%TF.GenerationSoftware,KiCad,Pcbnew,10.99*%\n%TF.FileFunction,Copper,L1,Top*%\n%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,1.500000*%\nD10*\nX10000000Y20000000D03*\nM02*\n";
+        let drl = "M48\nMETRIC\nT1C0.800\n%\nT1\nX10.000Y-20.000\nM30\n";
+        let same = crate::files::kicad::gerber::fresh::report("mfg/gerbers", &[("top.gtl".into(), top1.into()), ("b.drl".into(), drl.into())], &[("top.gtl".into(), top2.into()), ("b.drl".into(), drl.into())]).unwrap();
+        assert_eq!(gates::gerbers_match(&same), Some(vec![]));
+        let diff = crate::files::kicad::gerber::fresh::report("mfg/gerbers", &[("top.gtl".into(), top_diff.into()), ("b.drl".into(), drl.into())], &[("top.gtl".into(), top2.into()), ("b.drl".into(), drl.into())]).unwrap();
+        assert_eq!(gates::gerbers_match(&diff), Some(vec!["Copper,L1,Top (top.gtl): not what the saved board plots now".to_string()]));
     }
     #[test] fn every_milestone_is_judged_by_the_validator_or_by_backplanes_own_checks() {
         let ms = |id: &str, g: &[&str]| Milestone { id: id.into(), gates: g.iter().map(|x| x.to_string()).collect(), ..Default::default() };

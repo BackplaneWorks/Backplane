@@ -8,14 +8,16 @@ use serde_json::Value;
 pub fn report_of(gate: &str) -> Option<&'static str> { match gate { "erc_zero" => Some("erc"), "drc_zero" | "unrouted_zero" => Some("drc"), _ => None } }
 /// Whether `report` is a report of that kind at all. kicad-cli's error text or an empty file passes nothing, and neither does a kind
 /// nobody reads. "outline": Backplane's own reading of the board's Edge.Cuts (`is_outline`). "netlist": pin-to-net map object.
-/// "bom": Backplane's own reading of the schematic's parts (`parts` array).
+/// "bom": Backplane's own reading of the schematic's parts (`parts` array). "gerbers" / "gerbers:<folder>": fresh fab comparison.
 pub fn is_report(kind: &str, report: &Value) -> bool {
-    match kind {
+    let base = kind.split_once(':').map_or(kind, |(k, _)| k);
+    match base {
         "erc" => report["sheets"].is_array(),
         "drc" => report["violations"].is_array(),
         "outline" => is_outline(report),
         "netlist" => report.is_object(),
         "bom" => report["parts"].is_array(),
+        "gerbers" => report["kept"].is_array() && report["fresh"].is_array() && report["holes"].is_object(),
         _ => false,
     }
 }
@@ -65,6 +67,7 @@ pub fn read(check: &str, arg: &str, input: &Value) -> Option<Vec<String>> {
         "parity_zero" => parity_zero(input),
         "net" => net(input, arg),
         "bom_complete" => bom_fields(arg).ok().and_then(|fs| bom_complete(input, &fs)),
+        "gerbers_match" => gerbers_match(input),
         _ => None,
     }
 }
@@ -77,6 +80,7 @@ pub fn unread(check: &str) -> &'static str {
         "parity_zero" => "kicad-cli's report of the board has no schematic parity list",
         "net" => "kicad-cli's netlist of the schematic could not be read",
         "bom_complete" => "Backplane's reading of the schematic could not be read",
+        "gerbers_match" => "the comparison of the exported files could not be read",
         _ => "Backplane has no reader for this check",
     }
 }
@@ -143,6 +147,17 @@ pub fn bom_fields(arg: &str) -> Result<Vec<String>, String> {
         seen.push(low); out.push(f.to_string());
     }
     Ok(out)
+}
+/// What `gerbers_match` takes: a folder path inside the project (forward slashes, trimmed, leading `./` and trailing `/` dropped).
+pub fn folder_arg(arg: &str) -> Result<String, String> {
+    let raw = arg.trim();
+    if raw.is_empty() { return Err("gerbers_match needs the folder of the exported files, e.g. gerbers_match:mfg/gerbers".into()) }
+    let s = raw.strip_prefix("./").unwrap_or(raw).trim_end_matches('/');
+    let bad = format!("gerbers_match:{raw} must name a folder inside the project (a path from the project's folder, with no \"..\", no drive and no leading slash), e.g. gerbers_match:mfg/gerbers");
+    if s.is_empty() || s.chars().count() > 200 || s.chars().any(char::is_control) || s.contains('\\') || s.contains(':') || s.starts_with('/') || s.starts_with('~') || s.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        return Err(bad)
+    }
+    Ok(s.to_string())
 }
 
 /// The most sheet paths the finding of a sheet that is not in the schematic names.
@@ -404,6 +419,88 @@ pub fn bom_complete(parts: &Value, fields: &[String]) -> Option<Vec<String>> {
     Some(out)
 }
 
+/// `gerbers_match`: compare exported fab files (`kept`) and drill holes against a fresh export (`fresh`) of the saved board.
+/// Compares copper, soldermask, paste (when kept), profile, and Excellon drill holes; silkscreen/drawing layers remain the validator's job.
+/// Returns None when the report is malformed, has no fresh copper, has duplicate fab keys, or mixes coordinate formats.
+pub fn gerbers_match(report: &Value) -> Option<Vec<String>> {
+    if !is_report("gerbers", report) { return None }
+    let folder = report["folder"].as_str().unwrap_or("the folder");
+    let kept = report["kept"].as_array()?;
+    let fresh = report["fresh"].as_array()?;
+    let holes = &report["holes"];
+    let hole_files = holes["files"].as_array()?;
+    if kept.is_empty() && hole_files.is_empty() { return Some(vec![format!("no Gerber or drill file in {folder}")]) }
+    let fab_kind = |v: &Value| v["function"].as_str().unwrap_or("").split(',').next().unwrap_or("").trim().to_ascii_lowercase();
+    let fab_key = |v: &Value| v["function"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let is_fab = |k: &str| matches!(k, "copper" | "soldermask" | "paste" | "profile");
+    let is_needed = |k: &str| matches!(k, "copper" | "soldermask" | "profile");
+    let mut fresh_map: std::collections::BTreeMap<String, &Value> = std::collections::BTreeMap::new();
+    let mut has_copper = false;
+    let mut first_fresh_writer = "";
+    for fr in fresh {
+        let k = fab_kind(fr);
+        if !is_fab(&k) { continue }
+        if k == "copper" { has_copper = true; }
+        if first_fresh_writer.is_empty() { first_fresh_writer = fr["writer"].as_str().unwrap_or(""); }
+        let key = fab_key(fr);
+        if fresh_map.insert(key, fr).is_some() { return None }
+    }
+    if !has_copper { return None }
+    let mut kept_map: std::collections::BTreeMap<String, &Value> = std::collections::BTreeMap::new();
+    let mut first_kept_writer = "";
+    for kr in kept {
+        let k = fab_kind(kr);
+        if !is_fab(&k) { continue }
+        if first_kept_writer.is_empty() { first_kept_writer = kr["writer"].as_str().unwrap_or(""); }
+        let key = fab_key(kr);
+        if kept_map.insert(key, kr).is_some() { return None }
+    }
+    let mut out = vec![];
+    for fr in fresh {
+        let k = fab_kind(fr);
+        if !is_needed(&k) { continue }
+        let key = fab_key(fr);
+        if !kept_map.contains_key(&key) {
+            let func = fr["function"].as_str().unwrap_or(&key);
+            out.push(format!("{func}: no file in {folder} is this layer"));
+        }
+    }
+    for kr in kept {
+        let k = fab_kind(kr);
+        if !is_fab(&k) { continue }
+        let key = fab_key(kr);
+        let func = kr["function"].as_str().unwrap_or(&key);
+        let name = kr["name"].as_str().unwrap_or("");
+        match fresh_map.get(&key) {
+            None => out.push(format!("{func} ({name}): the saved board plots no such layer")),
+            Some(fr) => {
+                if kr["format"].as_str() != fr["format"].as_str() { return None }
+                if kr["drawing"].as_str() != fr["drawing"].as_str() {
+                    out.push(format!("{func} ({name}): not what the saved board plots now"));
+                }
+            }
+        }
+    }
+    let (kh, fh, mn, en) = (holes["kept"].as_u64()?, holes["fresh"].as_u64()?, holes["missing_n"].as_u64()?, holes["extra_n"].as_u64()?);
+    if kh < en || fh < mn || (kh - en) != (fh - mn) { return None }
+    if hole_files.is_empty() && fh > 0 {
+        out.push(format!("no drill file in {folder}: the saved board has {fh} hole{}", if fh == 1 { "" } else { "s" }));
+    } else {
+        if mn > 0 {
+            let first3: Vec<&str> = holes["missing"].as_array().into_iter().flatten().filter_map(Value::as_str).take(3).collect();
+            out.push(format!("{mn} hole{} of the saved board {} not in the drill files: {}", if mn == 1 { "" } else { "s" }, if mn == 1 { "is" } else { "are" }, first3.join("; ")));
+        }
+        if en > 0 {
+            let first3: Vec<&str> = holes["extra"].as_array().into_iter().flatten().filter_map(Value::as_str).take(3).collect();
+            out.push(format!("{en} hole{} in the drill files {} not on the saved board: {}", if en == 1 { "" } else { "s" }, if en == 1 { "is" } else { "are" }, first3.join("; ")));
+        }
+    }
+    if !out.is_empty() && !first_kept_writer.is_empty() && !first_fresh_writer.is_empty() && first_kept_writer != first_fresh_writer {
+        out.push(format!("the files in {folder} were written by {first_kept_writer}; Backplane plots with {first_fresh_writer}: export again with Backplane's kicad-cli"));
+    }
+    Some(out)
+}
+
 /// The most findings of one gate a note carries.
 pub const SHOWN: usize = 8;
 /// Where a gate's or a check's findings come from, as the words that end the first line of its note: `name` is a gate, a check, or
@@ -414,6 +511,7 @@ fn source(name: &str) -> &'static str {
         "params_match" => "in Backplane's own reading of the saved script.",
         "net" => "in KiCad's own netlist of the saved schematic.",
         "bom_complete" => "in Backplane's own reading of the saved schematic.",
+        "gerbers_match" => "in a fresh export of the saved board.",
         _ => "in KiCad's own check of the saved files.",
     }
 }
@@ -548,6 +646,7 @@ mod tests {
         assert!(note("parity_zero (l1)", &one).starts_with("parity_zero (l1): 1 finding in KiCad's own check of the saved files.\n"));
         assert!(note("net:GND=U1.4,C3.2 (w1)", &one).starts_with("net:GND=U1.4,C3.2 (w1): 1 finding in KiCad's own netlist of the saved schematic.\n"));
         assert!(note("bom_complete:MPN (b1)", &one).starts_with("bom_complete:MPN (b1): 1 finding in Backplane's own reading of the saved schematic.\n"));
+        assert!(note("gerbers_match:mfg/gerbers (g1)", &one).starts_with("gerbers_match:mfg/gerbers (g1): 1 finding in a fresh export of the saved board.\n"));
         // the gates read as they always did
         for g in ["erc_zero", "drc_zero", "unrouted_zero"] { assert_eq!(note(g, &one), format!("{g}: 1 finding in KiCad's own check of the saved files.\n- {}", one[0])) }
     }
@@ -681,5 +780,49 @@ mod tests {
         assert_eq!(bom_complete(&json!({"parts":[]}), &["MPN".to_string()]), Some(vec!["the saved schematic has no part in its BOM".to_string()]));
         for v in [Value::Null, json!({}), json!({"parts":"no"})] { assert_eq!(bom_complete(&v, &["MPN".to_string()]), None, "{v}"); assert!(!is_report("bom", &v)) }
         assert_eq!(unread("bom_complete"), "Backplane's reading of the schematic could not be read");
+    }
+
+    fn gb_row(name: &str, func: &str, draw: &str) -> Value {
+        json!({"name": name, "function": func, "format": "%FSLAX46Y46*%", "writer": "KiCad,Pcbnew,10.99", "drawing": draw, "lines": 10})
+    }
+    fn gb_rep(kept: Vec<Value>, fresh: Vec<Value>, holes: Value) -> Value { json!({"folder": "mfg/gerbers", "kept": kept, "fresh": fresh, "holes": holes}) }
+    fn ok_holes() -> Value { json!({"files": ["b-PTH.drl"], "kept": 33, "fresh": 33, "missing_n": 0, "missing": [], "extra_n": 0, "extra": []}) }
+    #[test] fn a_fresh_set_matches() {
+        let rows = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaaaaaaaaaaaaaa"), gb_row("bot.gbl", "Copper,L2,Bot", "bbbbbbbbbbbbbbbb"), gb_row("edge.gm1", "Profile,NP", "cccccccccccccccc"), gb_row("silk.gto", "Legend,Top", "dddddddddddddddd")];
+        let mut fresh = rows.clone(); fresh[3]["drawing"] = json!("eeeeeeeeeeeeeeee");
+        let r = gb_rep(rows, fresh, ok_holes());
+        assert!(is_report("gerbers:mfg/gerbers", &r));
+        assert_eq!(gerbers_match(&r), Some(vec![]), "silkscreen differences are ignored");
+    }
+    #[test] fn a_changed_track_is_found() {
+        let kept = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaaaaaaaaaaaaaa"), gb_row("bot.gbl", "Copper,L2,Bot", "1111111111111111")];
+        let fresh = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaaaaaaaaaaaaaa"), gb_row("bot.gbl", "Copper,L2,Bot", "2222222222222222")];
+        assert_eq!(gerbers_match(&gb_rep(kept, fresh, ok_holes())), Some(vec!["Copper,L2,Bot (bot.gbl): not what the saved board plots now".to_string()]));
+    }
+    #[test] fn a_changed_hole_is_found_though_no_gerber_changed() {
+        let rows = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaaaaaaaaaaaaaa")];
+        let holes = json!({"files": ["b-PTH.drl"], "kept": 33, "fresh": 33, "missing_n": 1, "missing": ["1.200 mm at 141.605, -99.695"], "extra_n": 1, "extra": ["1.000 mm at 141.605, -99.695"]});
+        assert_eq!(gerbers_match(&gb_rep(rows.clone(), rows, holes)), Some(vec![
+            "1 hole of the saved board is not in the drill files: 1.200 mm at 141.605, -99.695".to_string(),
+            "1 hole in the drill files is not on the saved board: 1.000 mm at 141.605, -99.695".to_string()]));
+    }
+    #[test] fn a_missing_layer_or_drill_file_is_found() {
+        let kept = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaaaaaaaaaaaaaa")];
+        let fresh = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaaaaaaaaaaaaaa"), gb_row("bot.gbl", "Copper,L2,Bot", "bbbbbbbbbbbbbbbb")];
+        let nodrill = json!({"files": [], "kept": 0, "fresh": 5, "missing_n": 5, "missing": [], "extra_n": 0, "extra": []});
+        assert_eq!(gerbers_match(&gb_rep(kept, fresh.clone(), nodrill)), Some(vec![
+            "Copper,L2,Bot: no file in mfg/gerbers is this layer".to_string(),
+            "no drill file in mfg/gerbers: the saved board has 5 holes".to_string()]));
+        assert_eq!(gerbers_match(&gb_rep(vec![], fresh, json!({"files": [], "kept": 0, "fresh": 0, "missing_n": 0, "missing": [], "extra_n": 0, "extra": []}))), Some(vec!["no Gerber or drill file in mfg/gerbers".to_string()]));
+    }
+    #[test] fn two_files_for_one_layer_pass_nothing() {
+        let kept = vec![gb_row("a.gtl", "Copper,L1,Top", "aaaa"), gb_row("b.gtl", "Copper,L1,Top", "aaaa")];
+        let fresh = vec![gb_row("a.gtl", "Copper,L1,Top", "aaaa")];
+        assert_eq!(gerbers_match(&gb_rep(kept, fresh, ok_holes())), None);
+    }
+    #[test] fn another_coordinate_format_passes_nothing() {
+        let mut kept = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaa")]; kept[0]["format"] = json!("%FSLAX45Y45*%");
+        let fresh = vec![gb_row("top.gtl", "Copper,L1,Top", "aaaa")];
+        assert_eq!(gerbers_match(&gb_rep(kept, fresh, ok_holes())), None);
     }
 }

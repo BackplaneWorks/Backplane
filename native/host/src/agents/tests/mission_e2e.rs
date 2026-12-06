@@ -1361,7 +1361,7 @@ fn posted(ev: &[Value], thread: &str) -> Vec<Value> { ev.iter().filter(|e| is(e,
     ag.answer(&ask, APPROVE_YES).await.unwrap();
     let m = mission_when(&hub, "the milestone reaches its validator", |m| done(m, "s1") && !m.milestones[0].validator.is_empty()).await; let val = m.milestones[0].validator.clone();
     let ev = log_from(&hub, 0).await; let bv = brief_of(&ev, &val);
-    assert!(bv.contains("\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n- erc_sheet:/power/ (s1): kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)\n- outline_closed (s1): the board's outline could not be read\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. net:<NET>=<REF.PIN>,<REF.PIN>: those pins are on that net in the schematic. bom_complete:<field>[,<field>]: every fitted part has each named BOM field. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions"), "{bv}");
+    assert!(bv.contains("\n\nBackplane could not read these checks itself, so nothing is assumed passed. Check each one yourself and report by its name each one that does not pass or that you could not check:\n- erc_sheet:/power/ (s1): kicad-cli gave no report of the schematic (is KiCad installed where the hub runs?)\n- outline_closed (s1): the board's outline could not be read\n(erc_sheet:<sheet>: KiCad's ERC has no error on that sheet. outline_closed: the board has one closed outline on Edge.Cuts. params_match:<script.py>: the script assigns the numbers the tasks it needs reported. parity_zero: the board matches the schematic of its own name. net:<NET>=<REF.PIN>,<REF.PIN>: those pins are on that net in the schematic. bom_complete:<field>[,<field>]: every fitted part has each named BOM field. gerbers_match:<folder>: the fab files in that folder match a fresh export of the saved board. A check's name is all of it, with the task in brackets.)\n\nThen check each of these assertions"), "{bv}");
     assert!(!bv.contains("Backplane ran these checks itself") && bv.contains("report by its name each one that does not pass: erc_zero."), "nothing passed, so nothing is said to have; the gate that could not be read is the validator's as it always was: {bv}");
     assert!(told(&ev).is_empty() && m.state == State::Running && !m.milestones[0].fixing && !m.milestones[0].passed, "{m:?}");
     // the validator fails one of them by the name it was handed
@@ -1597,5 +1597,54 @@ async fn kicad_cli_found(hub: &Arc<Hub>, test: &str) -> bool {
     assert_eq!(c.failed.len(), 1, "{c:?}");
     assert_eq!(c.failed[0].0, "net:VBUS=C1.1 (w1)");
     assert!(c.failed[0].1.first().is_some_and(|l| l == "the schematic has no net named VBUS"), "{c:?}");
+    ag.shutdown();
+}
+
+/// Stale Gerbers fail `gerbers_match:mfg/gerbers` and send the milestone back for fixes without starting a validator.
+/// If the board changes mid-check (`Err`), the check is handed to the validator as unread rather than passing.
+#[tokio::test(flavor = "multi_thread")] async fn fab_files_that_are_not_the_saved_board_go_back_for_fixes_and_spends_no_validator() {
+    let (hub, ag, _sd) = mission_up("mi46", |w| codex_log(w)).await;
+    let row = |name: &str, func: &str, draw: &str| json!({"name":name,"function":func,"format":"%FSLAX46Y46*%","writer":"KiCad,Pcbnew,10.99","drawing":draw,"lines":10});
+    mission::report_set(&hub, "gerbers:mfg/gerbers", Ok(json!({
+        "folder":"mfg/gerbers",
+        "kept":[row("top.gtl","Copper,L1,Top","aaaa"), row("bot.gbl","Copper,L2,Bot","1111")],
+        "fresh":[row("top.gtl","Copper,L1,Top","aaaa"), row("bot.gbl","Copper,L2,Bot","2222")],
+        "holes":{"files":["b.drl"],"kept":5,"fresh":5,"missing_n":0,"missing":[],"extra_n":0,"extra":[]}
+    })));
+    let ask = planned(&hub, &ag, json!([{"id":"M1","stage":"manufacturing","gates":["validator"],"tasks":[{"id":"g1","role":"worker","prompt":"Export fab files.","asserts":["VAL-A-001"],"checks":["gerbers_match:./mfg/gerbers/"]}]}])).await;
+    ag.answer(&ask, APPROVE_YES).await.unwrap();
+    let ev = until(&hub, 0, 60, |ev| !told(ev).is_empty()).await; let m = mission_in(&ev).unwrap();
+    let text = told(&ev)[0]["text"].as_str().unwrap();
+    assert!(text.contains("(fix round 1 of 3): gerbers_match:mfg/gerbers (g1).\n\ngerbers_match:mfg/gerbers (g1): 1 finding in a fresh export of the saved board.\n- Copper,L2,Bot (bot.gbl): not what the saved board plots now\n\nPlan the fixes"), "{text}");
+    assert!(m.milestones[0].fixing && m.milestones[0].validator.is_empty(), "{m:?}");
+    assert_eq!(count(&ev, "TaskDelegated"), 1, "no validator started");
+    // board saved mid-check: unread, handed to validator
+    mission::report_set(&hub, "gerbers:mfg/gerbers", Err("the board was saved while it was being checked".into()));
+    let (ok, r) = call(&ag, T1, "mission_fix", json!({"milestone":"M1","tasks":[{"id":"f1","role":"worker","prompt":"Re-export."}]})).await; assert!(ok, "{r}");
+    let m = mission_when(&hub, "validator starts with unread gerbers", |m| done(m, "f1") && !m.milestones[0].validator.is_empty()).await;
+    let bv = brief_of(&log_from(&hub, 0).await, &m.milestones[0].validator);
+    assert!(bv.contains("- gerbers_match:mfg/gerbers (g1): the board was saved while it was being checked"), "{bv}");
+    ag.shutdown();
+}
+
+/// Real-KiCad Gerber + drill export check on tracked `ecc83-pp.kicad_pcb`: a fresh export matches itself cleanly, and deleting the
+/// bottom copper layer causes `gerbers_match:mfg/gerbers` to report the exact missing layer.
+#[tokio::test(flavor = "multi_thread")] async fn a_fresh_export_of_the_saved_board_matches_itself() {
+    let (hub, ag, _sd) = mission_up("mi47", |w| codex_log(w)).await;
+    if !kicad_cli_found(&hub, "a_fresh_export_of_the_saved_board_matches_itself").await { ag.shutdown(); return }
+    let cwd = ag.world().await.cwd(T1); assert!(!cwd.is_empty());
+    let pcb_path = Path::new(&cwd).join("ecc83-pp.kicad_pcb");
+    std::fs::write(&pcb_path, include_bytes!("../../../../../test/files/fixtures/plot/ecc83-pp.kicad_pcb")).unwrap();
+    let out_dir = Path::new(&cwd).join("mfg/gerbers");
+    crate::files::kicad::checkrun::fab_export(&hub, pcb_path.to_str().unwrap(), &out_dir, false).await.unwrap();
+    let g1 = Task { id: "g1".into(), role: "worker".into(), prompt: "Export.".into(), checks: vec!["gerbers_match:mfg/gerbers".into()], ..Default::default() };
+    let m = Mission { id: "miG".into(), thread: T1.into(), state: State::Running, milestones: vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![g1], ..Default::default() }], ..Default::default() };
+    let c = ag.mission_checks(&m, &[], &["g1".to_string()]).await;
+    assert!(c.unknown.is_empty() && c.failed.is_empty() && c.passed == ["gerbers_match:mfg/gerbers (g1)"], "{c:?}");
+    let bot = std::fs::read_dir(&out_dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "gbl")).expect("bottom copper file exported");
+    std::fs::remove_file(&bot).unwrap();
+    let c2 = ag.mission_checks(&m, &[], &["g1".to_string()]).await;
+    assert!(c2.unknown.is_empty() && c2.passed.is_empty() && c2.failed.len() == 1, "{c2:?}");
+    assert!(c2.failed[0].1.iter().any(|l| l == "Copper,L2,Bot: no file in mfg/gerbers is this layer"), "{c2:?}");
     ag.shutdown();
 }

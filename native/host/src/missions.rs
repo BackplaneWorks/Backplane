@@ -23,7 +23,10 @@ pub const GATES: [&str; 5] = ["erc_zero", "drc_zero", "unrouted_zero", "gerber_c
 /// `erc_sheet:<sheet>`: KiCad's ERC has no error on that one sheet. `outline_closed`: the board has one closed outline on Edge.Cuts.
 /// `params_match:<script.py>`: the script assigns the numbers the tasks it needs reported. `parity_zero`: the board matches its schematic.
 /// `net:<NET>=<REF.PIN>,...`: those pins are on that net in KiCad's netlist. `bom_complete:<field>[,...]`: every fitted part has each field.
-pub const CHECKS: [&str; 6] = ["erc_sheet", "outline_closed", "params_match", "parity_zero", "net", "bom_complete"];
+/// `gerbers_match:<folder>`: the fab files in that folder match a fresh export of the saved board.
+pub const CHECKS: [&str; 7] = ["erc_sheet", "outline_closed", "params_match", "parity_zero", "net", "bom_complete", "gerbers_match"];
+/// The optional design stages a milestone may name (`Milestone::stage`), giving stage-specific guidance to worker briefs and round notes.
+pub const STAGES: [&str; 4] = ["schematic", "layout", "enclosure", "manufacturing"];
 /// The role that judges a milestone, and the gate that asks for it. It must be read-only.
 pub const VALIDATOR: &str = "validator";
 /// Fix rounds a milestone gets before the mission pauses for the person, when the mission names none.
@@ -186,6 +189,8 @@ pub struct Dismissal {
 pub struct Milestone {
     pub id: String,
     #[serde(default)] pub title: String,
+    /// optional design stage (`STAGES`: schematic, layout, enclosure, manufacturing) for stage-specific playbooks in briefs and notes
+    #[serde(default)] pub stage: String,
     #[serde(default)] pub gates: Vec<String>,
     #[serde(default)] pub tasks: Vec<Task>,
     /// validations that failed so far
@@ -505,6 +510,7 @@ pub fn check_of(s: &str) -> Result<(String, String), String> {
         "parity_zero" => gates::parity_arg(arg)?,
         "net" => { gates::net_arg(arg)?; }
         "bom_complete" => { gates::bom_fields(arg)?; }
+        "gerbers_match" => { let norm = gates::folder_arg(arg)?; return Ok((name.to_string(), norm)); }
         _ => {}
     }
     Ok((name.to_string(), arg.to_string()))
@@ -618,6 +624,7 @@ impl Mission {
                 if i == 0 { return Err(format!("milestone {} has no task: the first milestone needs its first round of tasks", m.id)) }
                 if m.covers.is_empty() { return Err(format!("milestone {} begins with no task: name the assertions it answers for (covers)", m.id)) }
             }
+            if !m.stage.is_empty() && !STAGES.contains(&m.stage.as_str()) { return Err(format!("milestone {}: unknown stage {}: schematic, layout, enclosure or manufacturing", m.id, m.stage)) }
             for g in &m.gates { if !GATES.contains(&g.as_str()) { return Err(format!("milestone {} names an unknown gate {g} (known: {})", m.id, GATES.join(", "))) } }
             if m.gates.iter().any(|g| g == VALIDATOR) && !self.roles.get(VALIDATOR).is_some_and(|r| r.read_only) { return Err(format!("milestone {} asks for the validator: give a read-only role named {VALIDATOR}", m.id)) }
             // what a milestone answers for as a whole only the validator can judge: no task is named for it
@@ -2393,7 +2400,7 @@ mod tests {
     fn checked() -> Mission { let mut m = rounds(); m.milestones[0].tasks[0].checks = vec!["erc_sheet:/Power Supply/".into(), "outline_closed".into()]; m }
     fn checking(id: &str, checks: &[&str]) -> Task { Task { checks: checks.iter().map(|c| c.to_string()).collect(), ..task(id, "schematic", &[], &[], &[]) } }
     #[test] fn a_check_is_validated_with_the_plan() {
-        assert_eq!(CHECKS, ["erc_sheet", "outline_closed", "params_match", "parity_zero", "net", "bom_complete"]);
+        assert_eq!(CHECKS, ["erc_sheet", "outline_closed", "params_match", "parity_zero", "net", "bom_complete", "gerbers_match"]);
         let known = CHECKS.join(", ");
         let ok = |n: &str, a: &str| Ok((n.to_string(), a.to_string()));
         assert_eq!(check_of(" erc_sheet : /Power Supply/ "), ok("erc_sheet", "/Power Supply/"), "cut at the colon, the spaces around each half dropped");
@@ -2556,5 +2563,19 @@ mod tests {
         assert_eq!(check_of("bom_complete:MPN,").unwrap_err(), "bom_complete: a field name is missing in \"MPN,\"");
         assert_eq!(check_of("bom_complete:Voltage").unwrap_err(), "bom_complete does not read the field Voltage: it reads MPN, Manufacturer, LCSC, Mouser, DigiKey, Value and Footprint");
         assert_eq!(check_of("bom_complete:MPN,mpn").unwrap_err(), "bom_complete names mpn twice");
+    }
+    #[test] fn a_gerber_check_names_a_folder_inside_the_project() {
+        assert_eq!(check_of("gerbers_match:mfg/gerbers"), Ok(("gerbers_match".to_string(), "mfg/gerbers".to_string())));
+        assert_eq!(check_of("gerbers_match:./mfg/gerbers/"), Ok(("gerbers_match".to_string(), "mfg/gerbers".to_string())));
+        assert_eq!(kept_checks(&["gerbers_match: ./mfg/gerbers/ ".to_string()]), ["gerbers_match:mfg/gerbers"]);
+        assert_eq!(check_of("gerbers_match").unwrap_err(), "gerbers_match needs the folder of the exported files, e.g. gerbers_match:mfg/gerbers");
+        for bad in ["gerbers_match:../out", "gerbers_match:/abs/out", "gerbers_match:a\\b", "gerbers_match:C:out", "gerbers_match:./"] {
+            assert!(check_of(bad).unwrap_err().contains("must name a folder inside the project"), "{bad}");
+        }
+    }
+    #[test] fn an_unknown_stage_is_refused() {
+        for s in STAGES { let mut m = checked(); m.milestones[0].stage = s.into(); assert_eq!(m.check_plan(), Ok(()), "{s}"); }
+        let mut m = checked(); m.milestones[0].stage = "firmware".into();
+        assert_eq!(m.check_plan().unwrap_err(), "milestone M1: unknown stage firmware: schematic, layout, enclosure or manufacturing");
     }
 }
