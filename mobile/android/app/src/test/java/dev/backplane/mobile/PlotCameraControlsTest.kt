@@ -270,4 +270,28 @@ class PlotCameraControlsTest {
         assertEquals(4 * 36 * 9, packed.size)
         assertEquals(4 * 24 * 3, edges.size)
     }
+
+    @Test
+    fun doubleTapCancelsPendingSingleTapAndTriggersFit() {
+        val ctrl = TouchCameraController(density = 3f)
+        val orbit = Orbit(dist = 100_000f, home = 100_000f).preset(ViewPreset.ISO)
+        val pt = TouchCameraController.Pointer(0, 500f, 1000f)
+
+        var t = 1_000_000_000L
+        ctrl.onEvent(TouchCameraController.Action.DOWN, listOf(pt), -1, t, orbit, 1080, 2400)
+        t += 50_000_000L
+        val tap1 = ctrl.onEvent(TouchCameraController.Action.UP, emptyList(), -1, t, orbit, 1080, 2400)
+        assertTrue("first tap queues deferred singleTap", tap1.singleTap != null)
+        assertFalse("first tap is not doubleTap", tap1.doubleTap)
+
+        // Second tap DOWN within 260ms cancels pending single-tap pick
+        t += 120_000_000L
+        val tap2Down = ctrl.onEvent(TouchCameraController.Action.DOWN, listOf(pt), -1, t, orbit, 1080, 2400)
+        assertTrue("second tap DOWN cancels pending pick/inertia", tap2Down.cancelInertiaAndAnim)
+
+        t += 50_000_000L
+        val tap2Up = ctrl.onEvent(TouchCameraController.Action.UP, emptyList(), -1, t, orbit, 1080, 2400)
+        assertTrue("second tap triggers doubleTap Fit", tap2Up.doubleTap)
+        assertEquals("second tap emits no singleTap", null, tap2Up.singleTap)
+    }
 }
