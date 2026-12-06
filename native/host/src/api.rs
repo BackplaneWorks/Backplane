@@ -168,6 +168,14 @@ pub trait FarRouter: Send + Sync {
     /// `raw` to a machine the owner paired and approved, whatever the machine finder or another caller's last answer says of it now (a home move's
     /// own calls: a big chunk in flight must not be refused because a probe just found the machine slow).
     fn raw_paired<'a>(&'a self, hub: &'a Arc<Hub>, link: &'a str, m: &'a str, p: &'a Value) -> Fut<'a, (u16, String)> { self.raw(hub, link, m, p) }
+    /// Whether `client` is currently watching a viewer or terminal on `link` (drops stale pushed frames after tab/machine switch).
+    fn is_watching(&self, _client: u64, _link: &str) -> bool { true }
+    /// A local client disconnected: release any remote viewer subscriptions it held.
+    fn client_gone(&self, _hub: &Arc<Hub>, _client: u64) {}
+    /// A persistent `/far/ws` link connected or reconnected: re-establish active remote viewer watches.
+    fn on_peer_connected(&self, _hub: &Arc<Hub>, _link: &str) {}
+    /// A persistent `/far/ws` link disconnected: fall back to `viewer.pull` for any active watches.
+    fn on_peer_disconnected(&self, _hub: &Arc<Hub>, _link: &str) {}
 }
 /// The owning side of a tool call made from another machine (`mcp.call`): the agents lane runs the tool for `from` (an id like "<link>~<thread>").
 pub trait FarMcp: Send + Sync {

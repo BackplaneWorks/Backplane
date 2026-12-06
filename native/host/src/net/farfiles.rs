@@ -10,7 +10,7 @@
 //! A file opened is kept under `<home>/far-files/<link>/` (`copy`) and drawn from there, as a file of this machine is.
 use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex, OnceLock, Weak}, time::{Duration, Instant}};
+use std::{collections::HashMap, sync::{Arc, LazyLock, Mutex, Weak}, time::{Duration, Instant}};
 
 /// The largest file another machine is given to show (an image, a PDF, a note).
 pub const GET_MAX: u64 = 24 << 20;
@@ -25,13 +25,50 @@ type Key = (String, String);
 static DIRS: LazyLock<Mutex<HashMap<Key, Seen>>> = LazyLock::new(Default::default);
 static DOCUMENTS: LazyLock<Mutex<HashMap<Key, Seen>>> = LazyLock::new(Default::default);
 static FILES: LazyLock<Mutex<HashMap<Key, Seen>>> = LazyLock::new(Default::default);
-static BOUND: OnceLock<(Weak<Hub>, Arc<super::farsync::FarSync>)> = OnceLock::new();
+static BOUND: LazyLock<Mutex<Option<(Weak<Hub>, Arc<super::farsync::FarSync>)>>> = LazyLock::new(Default::default);
 
-pub fn bind(hub: &Arc<Hub>, sync: Arc<super::farsync::FarSync>) { let _ = BOUND.set((Arc::downgrade(hub), sync)); hub.register_rpc(Arc::new(Own)); }
+pub fn bind(hub: &Arc<Hub>, sync: Arc<super::farsync::FarSync>) {
+    *BOUND.lock().unwrap() = Some((Arc::downgrade(hub), sync));
+    hub.register_rpc(Arc::new(Own));
+}
+
+fn current_bound() -> Option<(Arc<Hub>, Arc<super::farsync::FarSync>)> {
+    let g = BOUND.lock().unwrap();
+    let (h, s) = g.as_ref()?;
+    Some((h.upgrade()?, s.clone()))
+}
+
+/// Mark cached remote folder/file/document entries for `(link, local_thread)` stale so the next view immediately revalidates.
+pub fn invalidate_thread(link: &str, local_thread: &str) {
+    let target = format!("{link}~{local_thread}");
+    let expired = Instant::now().checked_sub(FRESH + Duration::from_secs(1)).unwrap_or_else(Instant::now);
+    for map in [&DIRS, &DOCUMENTS, &FILES] {
+        let mut g = map.lock().unwrap();
+        for ((th, _), e) in g.iter_mut() {
+            if *th == target {
+                e.at = expired;
+            }
+        }
+    }
+}
+
+/// Mark cached remote folder/file/document entries for `link` stale (e.g. after `/far/ws` reconnect) so errors and edits refresh immediately.
+pub fn invalidate_link(link: &str) {
+    let prefix = format!("{link}~");
+    let expired = Instant::now().checked_sub(FRESH + Duration::from_secs(1)).unwrap_or_else(Instant::now);
+    for map in [&DIRS, &DOCUMENTS, &FILES] {
+        let mut g = map.lock().unwrap();
+        for ((th, _), e) in g.iter_mut() {
+            if th.starts_with(&prefix) {
+                e.at = expired;
+            }
+        }
+    }
+}
 
 /// One request to another machine's /far/rpc (`files::share`'s `file.piece`): None when this hub is not bound to its links.
 pub async fn ask(hub: &Arc<Hub>, link: &str, body: &str) -> Option<(u16, String)> {
-    let sync = BOUND.get().map(|(_, s)| s.clone())?;
+    let sync = BOUND.lock().unwrap().as_ref().map(|(_, s)| s.clone())?;
     Some(super::rpc::post(&sync, hub, link, body).await)
 }
 /// What a folder of a thread elsewhere (`<link>~<id>`) holds, as `files::dir::list` words it; None until that machine has answered once.
@@ -54,7 +91,7 @@ fn seen(map: &'static LazyLock<Mutex<HashMap<Key, Seen>>>, thread: &str, what: &
     // Both folders and file copies revalidate after FRESH (file copies use lightweight `if_etag` over TAG_BLOB_RPC).
     let stale = e.got.is_none() || e.at.elapsed() > FRESH;
     if stale && !e.asking {
-        if let Some((hub, sync)) = BOUND.get().and_then(|(h, s)| h.upgrade().map(|h| (h, s.clone()))) {
+        if let Some((hub, sync)) = current_bound() {
             e.asking = true;
             if m == "files.get" {
                 let rel = what.to_string();
@@ -443,5 +480,26 @@ mod tests {
     #[test] fn a_thread_of_this_machine_is_not_asked_elsewhere() {
         assert!(matches!(listing("t1", ""), Some(Err(_)))); assert!(matches!(copy("~t1", "a"), Some(Err(_))));
         assert_eq!(listing("L~t1", ""), None, "not answered yet (nothing is bound in a test: nothing is asked)");
+    }
+    #[test] fn invalidate_thread_and_link_expire_cached_entries_immediately() {
+        let now = Instant::now();
+        {
+            let mut g = FILES.lock().unwrap();
+            g.insert(("Linv~t1".into(), "a.md".into()), Seen { at: now, got: Some(Ok("/tmp/a.md".into())), sig: "s1".into(), asking: false });
+            g.insert(("Linv~t2".into(), "b.md".into()), Seen { at: now, got: Some(Ok("/tmp/b.md".into())), sig: "s2".into(), asking: false });
+            g.insert(("Lother~t1".into(), "c.md".into()), Seen { at: now, got: Some(Ok("/tmp/c.md".into())), sig: "s3".into(), asking: false });
+        }
+        invalidate_thread("Linv", "t1");
+        {
+            let g = FILES.lock().unwrap();
+            assert!(g[&("Linv~t1".into(), "a.md".into())].at.elapsed() > FRESH, "t1 expired");
+            assert!(g[&("Linv~t2".into(), "b.md".into())].at.elapsed() <= FRESH, "t2 untouched");
+        }
+        invalidate_link("Linv");
+        {
+            let g = FILES.lock().unwrap();
+            assert!(g[&("Linv~t2".into(), "b.md".into())].at.elapsed() > FRESH, "Linv~t2 expired on link invalidation");
+            assert!(g[&("Lother~t1".into(), "c.md".into())].at.elapsed() <= FRESH, "other link untouched");
+        }
     }
 }

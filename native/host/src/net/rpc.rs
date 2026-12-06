@@ -41,16 +41,20 @@ mod tests;
 const IN_FLIGHT: usize = 8;
 /// Where a window's viewers are drawn: client -> (the link of the machine it watches, that watch's root over there).
 type Watching = Arc<std::sync::Mutex<std::collections::HashMap<u64, (String, String)>>>;
-pub struct Router { sync: Arc<FarSync>, copy: bool, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, watching: Watching, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>>,
+/// The last remote watch request per client (`client -> (link, method, local_params)`) so `/far/ws` reconnects can replay it automatically.
+type LastWatch = Arc<std::sync::Mutex<std::collections::HashMap<u64, (String, String, Value)>>>;
+pub struct Router { sync: Arc<FarSync>, copy: bool, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, watching: Watching, last_watch: LastWatch, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>>, hub: Arc<std::sync::OnceLock<std::sync::Weak<Hub>>>,
     /// a person's messages to threads elsewhere that have not reached their machine yet (net/farsend.rs), and whether its worker runs
     pub out: Arc<Outbox>, working: std::sync::atomic::AtomicBool }
 impl Router {
     pub fn new(sync: Arc<FarSync>) -> Router { Router::with_copy(sync, crate::copy::on()) }
     /// `copy`: a hub on a copy of a log reaches no other machine: a request about a thing elsewhere is answered with an error here and no connection is made
     pub fn with_copy(sync: Arc<FarSync>, copy: bool) -> Router { Router::with_outbox(sync, copy, Outbox::open(None)) }
-    pub fn with_outbox(sync: Arc<FarSync>, copy: bool, out: Arc<Outbox>) -> Router { Router { sync, copy, waiting: Default::default(), watching: Default::default(), pulling: Default::default(), out, working: Default::default() } }
+    pub fn with_outbox(sync: Arc<FarSync>, copy: bool, out: Arc<Outbox>) -> Router { Router { sync, copy, waiting: Default::default(), watching: Default::default(), last_watch: Default::default(), pulling: Default::default(), hub: Default::default(), out, working: Default::default() } }
+    fn remember_hub(&self, hub: &Arc<Hub>) { let _ = self.hub.set(Arc::downgrade(hub)); }
     /// Start the worker that posts the held messages (once): at startup, for what a restart left held, and on the first message held.
     pub fn work(&self, hub: &Arc<Hub>) {
+        self.remember_hub(hub);
         if self.copy || self.working.swap(true, Relaxed) { return }
         tokio::spawn(send_held(self.sync.clone(), Arc::downgrade(hub), self.out.clone()));
     }
@@ -64,14 +68,24 @@ impl Router {
         if on_root { link.clone() } else { String::new() }
     }
 }
-/// Forward what the owning machine pushed to this window (plot frames and the like) until the window leaves or looks elsewhere.
+fn spawn_drop(sync: Arc<FarSync>, hub: Arc<Hub>, link: String, client: u64) {
+    tokio::spawn(async move {
+        let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
+    });
+}
+/// Forward what the owning machine pushed to this window (plot frames and the like) until the window leaves, looks elsewhere, or `/far/ws` takes over.
 fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>>, client: u64, link: String) {
     tokio::spawn(async move {
         let body = json!({"id": 0, "m": "viewer.pull", "p": {"sub": client}}).to_string();
         let mut failed = 0;
+        let mut handed_to_ws = false;
         loop {
             let here = watching.lock().unwrap().get(&client).map_or(false, |(l, _)| *l == link);
             if !here || !hub.is_attached(client) { break }
+            if super::peerws::connected(&hub.cfg.home, &link) {
+                handed_to_ws = true;
+                break;
+            }
             let (code, text) = post(&sync, &hub, &link, &body).await;
             if code != 200 { failed += 1; if failed > 4 || code == 403 || code == 404 { break } tokio::time::sleep(std::time::Duration::from_secs(2)).await; continue }
             failed = 0;
@@ -80,7 +94,9 @@ fn pull_loop(sync: Arc<FarSync>, hub: Arc<Hub>, watching: Watching, pulling: Arc
             if v["gone"] == true { break }
         }
         pulling.lock().unwrap().remove(&client);
-        let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
+        if !handed_to_ws {
+            let _ = post(&sync, &hub, &link, &json!({"id": 0, "m": "viewer.drop", "p": {"sub": client}}).to_string()).await;
+        }
     });
 }
 /// A terminal frame of the owning machine names its thread by that machine's id: here it is `<link>~<id>`, the thread the window shows.
@@ -89,9 +105,9 @@ fn term_here(mut j: Value, link: &str) -> Value {
     j
 }
 /// What a request to another machine needs besides the router's checks (cheap to clone into a task).
-struct Parts { sync: Arc<FarSync>, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, watching: Watching, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>> }
+struct Parts { sync: Arc<FarSync>, waiting: Arc<std::sync::Mutex<std::collections::HashMap<u64, usize>>>, watching: Watching, last_watch: LastWatch, pulling: Arc<std::sync::Mutex<std::collections::HashSet<u64>>> }
 impl Router {
-    fn parts(&self) -> Parts { Parts { sync: self.sync.clone(), waiting: self.waiting.clone(), watching: self.watching.clone(), pulling: self.pulling.clone() } }
+    fn parts(&self) -> Parts { Parts { sync: self.sync.clone(), waiting: self.waiting.clone(), watching: self.watching.clone(), last_watch: self.last_watch.clone(), pulling: self.pulling.clone() } }
     /// The machine a request goes to, or the error frames to answer at once; counts it as waiting (`Parts::run` gives it back).
     /// A person's message to a thread on one of the owner's machines, answering now or away: held here and answered at once (net/farsend.rs); the worker takes it
     /// there, where it cuts into the running turn, and the thread's queue strip shows it while it has not arrived. None for anything else.
@@ -121,7 +137,7 @@ impl Router {
 }
 impl Parts {
     async fn run(&self, hub: &Arc<Hub>, client: u64, id: &Value, m: &str, p: &Value, l: &str) -> Value {
-        let (sync, waiting, watching, pulling) = (self.sync.clone(), self.waiting.clone(), self.watching.clone(), self.pulling.clone());
+        let (sync, waiting, watching, last_watch, pulling) = (self.sync.clone(), self.waiting.clone(), self.watching.clone(), self.last_watch.clone(), self.pulling.clone());
         let viewer = super::farview::is_viewer(m);
         let mut local = far::params_local(p, l); if let Some(o) = local.as_object_mut() { o.remove("on"); }
         // Fast path for remote `git.diff`: short-TTL cache + binary `TAG_BLOB_RPC` (adaptive DEFLATE, zero double-escaping).
@@ -141,25 +157,55 @@ impl Parts {
                 return frame;
             }
         }
+        let starting_watch = viewer
+            && (m == "term.open"
+                || ((m == "kicad.watch" || m == "kicad.watch.set")
+                    && (p["sources"].as_array().map_or(false, |a| !a.is_empty())
+                        || !p["kind"].as_str().unwrap_or("").is_empty())));
+        if starting_watch {
+            // Register `watching` BEFORE sending `viewer.call` so frames pushed immediately over `/far/ws`
+            // during `kicad.watch` / `term.open` are never dropped as stale before the RPC reply returns.
+            let root = if m == "kicad.watch" || m == "kicad.watch.set" {
+                p["root"].as_str().unwrap_or("").to_string()
+            } else {
+                watching.lock().unwrap().get(&client).filter(|(wl, _)| wl == l).map(|(_, r)| r.clone()).unwrap_or_default()
+            };
+            let prev = watching.lock().unwrap().insert(client, (l.to_string(), root));
+            if let Some((old_link, _)) = prev {
+                if old_link != l {
+                    spawn_drop(sync.clone(), hub.clone(), old_link, client);
+                }
+            }
+        }
         let body = if viewer { json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string() } else { json!({"id": 0, "m": m, "p": local}).to_string() };
         let (mut code, mut text) = post(&sync, hub, l, &body).await;
         if code == 200 && (m == "git.act" || m == "git.revert") {
             let th = local["thread"].as_str().unwrap_or("");
             if !th.is_empty() {
                 super::farblob_cache::invalidate_thread(&hub.cfg.home, l, th);
+                super::farfiles::invalidate_thread(l, th);
             }
         }
         // a new thread there whose request got no answer is asked once more (a link that dropped a request is not a machine that is away)
         if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(800)).await; (code, text) = post(&sync, hub, l, &body).await; }
-        if viewer && code == 200 && (m == "kicad.watch" || m == "kicad.watch.set" || m == "term.open") {
-            let ok = serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true);
-            // a drawing watched there, or its terminal opened: what that machine pushes for this window is pulled and forwarded (a terminal keeps the
-            // drawing's root, so the reads about it still go there)
-            if ok && (m == "term.open" || p["sources"].as_array().map_or(false, |a| !a.is_empty()) || !p["kind"].as_str().unwrap_or("").is_empty()) {
-                let root = if m == "kicad.watch" || m == "kicad.watch.set" { p["root"].as_str().unwrap_or("").to_string() } else { watching.lock().unwrap().get(&client).filter(|(wl, _)| wl == l).map(|(_, r)| r.clone()).unwrap_or_default() };
-                watching.lock().unwrap().insert(client, (l.to_string(), root));
+        if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || m == "term.open") {
+            let ok = code == 200 && serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true);
+            if ok && starting_watch {
+                if m == "kicad.watch" || m == "kicad.watch.set" {
+                    last_watch.lock().unwrap().insert(client, (l.to_string(), m.to_string(), local.clone()));
+                }
                 if !super::peerws::connected(&hub.cfg.home, l) && pulling.lock().unwrap().insert(client) { pull_loop(sync.clone(), hub.clone(), watching.clone(), pulling.clone(), client, l.to_string()); }
-            } else if ok { watching.lock().unwrap().remove(&client); }
+            } else if ok {
+                watching.lock().unwrap().remove(&client);
+                last_watch.lock().unwrap().remove(&client);
+                spawn_drop(sync.clone(), hub.clone(), l.to_string(), client);
+            } else if starting_watch {
+                // Watch call failed: roll back pre-registered watch if still pointing at `l`.
+                let mut w = watching.lock().unwrap();
+                if w.get(&client).is_some_and(|(wl, _)| wl == l) {
+                    w.remove(&client);
+                }
+            }
         }
         let frame = if code == 200 {
             let r = far::reply_on(serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"invalid reply from that machine","id":0})), id, l);
@@ -177,8 +223,14 @@ impl FarRouter for Router {
     fn wants_for(&self, client: u64, m: &str, p: &Value) -> bool {
         if super::farview::is_viewer(m) {
             let l = self.viewer_link(client, m, p);
-            // a watch of a project of this machine: what the window held from another machine is let go
-            if l.is_empty() && (m == "kicad.watch" || m == "kicad.watch.set") { self.watching.lock().unwrap().remove(&client); }
+            // a watch of a project of this machine: what the window held from another machine is let go immediately (and dropped remotely)
+            if l.is_empty() && (m == "kicad.watch" || m == "kicad.watch.set") {
+                let prev = self.watching.lock().unwrap().remove(&client);
+                self.last_watch.lock().unwrap().remove(&client);
+                if let (Some((old_link, _)), Some(hub)) = (prev, self.hub.get().and_then(|w| w.upgrade())) {
+                    spawn_drop(self.sync.clone(), hub, old_link, client);
+                }
+            }
             return !l.is_empty()
         }
         self.wants(m, p)
@@ -191,6 +243,7 @@ impl FarRouter for Router {
         })
     }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, client: u64, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+        self.remember_hub(hub);
         Box::pin(async move {
             if let Some(r) = self.hold(hub, id, m, p) { return vec![r] }
             let l = match self.plan(client, id, m, p) { Ok(l) => l, Err(e) => return e };
@@ -204,6 +257,7 @@ impl FarRouter for Router {
         })
     }
     fn ask<'a>(&'a self, hub: &'a Arc<Hub>, client: u64, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Option<Value>> {
+        self.remember_hub(hub);
         Box::pin(async move {
             if !self.wants_for(client, m, p) { return None }
             if let Some(r) = self.hold(hub, id, m, p) { return Some(r) }
@@ -274,6 +328,61 @@ impl FarRouter for Router {
             if self.copy || !self.sync.own(link) { return (0, String::new()) }
             post(&self.sync, hub, link, &json!({"id": 0, "m": m, "p": p}).to_string()).await
         })
+    }
+    fn is_watching(&self, client: u64, link: &str) -> bool {
+        self.watching.lock().unwrap().get(&client).is_some_and(|(l, _)| l == link)
+    }
+    fn client_gone(&self, hub: &Arc<Hub>, client: u64) {
+        let prev = self.watching.lock().unwrap().remove(&client);
+        self.last_watch.lock().unwrap().remove(&client);
+        if let Some((old_link, _)) = prev {
+            spawn_drop(self.sync.clone(), hub.clone(), old_link, client);
+        }
+    }
+    fn on_peer_connected(&self, hub: &Arc<Hub>, link: &str) {
+        if self.copy || !self.sync.own(link) {
+            return;
+        }
+        let replay: Vec<(u64, String, Value)> = self
+            .last_watch
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, (l, _, _))| l == link && hub.is_attached(**c))
+            .map(|(c, (_, m, p))| (*c, m.clone(), p.clone()))
+            .collect();
+        for (client, m, local) in replay {
+            let (sync, hub2, link2) = (self.sync.clone(), hub.clone(), link.to_string());
+            tokio::spawn(async move {
+                let body = json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string();
+                let _ = post(&sync, &hub2, &link2, &body).await;
+            });
+        }
+    }
+    fn on_peer_disconnected(&self, hub: &Arc<Hub>, link: &str) {
+        if self.copy || !self.sync.own(link) {
+            return;
+        }
+        let clients: Vec<u64> = self
+            .watching
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(c, (l, _))| l == link && hub.is_attached(**c))
+            .map(|(c, _)| *c)
+            .collect();
+        for client in clients {
+            if self.pulling.lock().unwrap().insert(client) {
+                pull_loop(
+                    self.sync.clone(),
+                    hub.clone(),
+                    self.watching.clone(),
+                    self.pulling.clone(),
+                    client,
+                    link.to_string(),
+                );
+            }
+        }
     }
 }
 /// The worker of the held messages: each thread's oldest goes to its machine (several machines at once), the owner's answer decides (farsend::outcome), and when

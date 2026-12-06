@@ -434,6 +434,12 @@ impl Hub {
     /// `far_raw` to a paired machine whatever it was last marked (FarRouter `raw_paired`: a home move's own calls)
     pub async fn far_raw_paired(self: &Arc<Self>, link: &str, m: &str, p: &Value) -> (u16, String) { match self.far_router.get().cloned() { Some(r) => r.raw_paired(self, link, m, p).await, None => (0, String::new()) } }
     pub fn far_machines(&self) -> Vec<(String, String, String)> { self.far_router.get().map(|r| r.machines()).unwrap_or_default() }
+    /// Whether `client` is currently watching a remote viewer/terminal on `link`.
+    pub fn far_watching(&self, client: u64, link: &str) -> bool { self.far_router.get().map_or(true, |r| r.is_watching(client, link)) }
+    /// Notify the router that `/far/ws` connected/reconnected to `link`.
+    pub fn far_peer_connected(self: &Arc<Self>, link: &str) { if let Some(r) = self.far_router.get() { r.on_peer_connected(self, link); } }
+    /// Notify the router that `/far/ws` disconnected from `link`.
+    pub fn far_peer_disconnected(self: &Arc<Self>, link: &str) { if let Some(r) = self.far_router.get() { r.on_peer_disconnected(self, link); } }
     /// The display-only states of the linked machines' mirrors (the sidebar); never the policy state.
     pub fn mirrors(&self) -> &crate::mirror::Mirrors { &self.mirrors }
     pub fn set_far(&self, f: Arc<dyn FarView>) { let _ = self.far.set(f); }
@@ -484,7 +490,7 @@ impl Hub {
     pub fn is_attached(&self, client: u64) -> bool { self.outboxes.lock().unwrap().contains_key(&client) }
     /// Threads currently shown on any attached, focused client within `alerts::WINDOW_S`.
     pub fn viewed_threads(&self, now: u64) -> std::collections::HashSet<String> { crate::settings::alerts::viewed(&self.desks.live(self), now) }
-    pub fn detach(&self, client: u64) { crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); self.outboxes.lock().unwrap().remove(&client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); }
+    pub fn detach(&self, client: u64) { crate::settings::accounts_hub::revoke_client(client); crate::settings::signin_remote::forget(client); self.outboxes.lock().unwrap().remove(&client); self.desks.forget(client); if let Some(p) = self.pairing.get() { p.forget(client) } crate::session::forget(client); crate::files::kicad::watch::client_gone(client); if let (Some(r), Some(h)) = (self.far_router.get(), self.me.get().and_then(|w| w.upgrade())) { r.client_gone(&h, client); } }
     /// Installs the pairing registry and the /auth routes (net lane). Call it BEFORE the listener accepts: until then, devices-v1.json read once at start
     /// decides and no /auth route exists. Afterwards the registry decides every request.
     pub fn set_pairing(&self, p: Arc<dyn Pairing>, r: Arc<dyn AuthRoute>) { self.auth.set_pairing(p.clone()); let _ = self.pairing.set(p); let _ = self.auth_route.set(r); }

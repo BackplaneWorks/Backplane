@@ -169,6 +169,10 @@ pub fn notice(home: &Path, link: &str, v: &Value) {
     if g("project").is_empty() || !KINDS.contains(&g("kind").as_str()) { return }
     let _ = notices().send(Notice { home: home.to_path_buf(), link: link.to_string(), project: g("project"), kind: g("kind"), sig: g("sig") });
 }
+/// Wake any `changed()` waiters for `(home, link)` immediately after `/far/ws` reconnects so they re-register `design.watch` and check for missed edits instead of waiting up to `RENEW` (30s).
+pub fn on_peer_connected(home: &Path, link: &str) {
+    let _ = notices().send(Notice { home: home.to_path_buf(), link: link.to_string(), project: String::new(), kind: String::new(), sig: String::new() });
+}
 
 /// Wait until the files of `project` on `link` are not as `have` says (a signature this gave before; "" answers the one now, at once).
 /// Ok(the new signature): pull, reload, call again with it. Err: that machine cannot be asked now (wait a little and call again).
@@ -188,7 +192,15 @@ pub async fn changed(hub: &Arc<Hub>, link: &str, project: &str, kind: &str, have
         let until = tokio::time::Instant::now() + if socket { RENEW } else { ASK };
         loop {
             match tokio::time::timeout_at(until, rx.recv()).await {
-                Ok(Ok(n)) => { if n.home == hub.cfg.home && n.link == link && n.project == project && n.kind == kind && n.sig != have { return Ok(n.sig) } }
+                Ok(Ok(n)) => {
+                    if n.home == hub.cfg.home && n.link == link && n.kind.is_empty() {
+                        renewed = None;
+                        break;
+                    }
+                    if n.home == hub.cfg.home && n.link == link && n.project == project && n.kind == kind && n.sig != have {
+                        return Ok(n.sig);
+                    }
+                }
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) => { renewed = None; break } // notices were missed: ask
                 Ok(Err(broadcast::error::RecvError::Closed)) => return Err("closed".into()),
                 Err(_) => break,
