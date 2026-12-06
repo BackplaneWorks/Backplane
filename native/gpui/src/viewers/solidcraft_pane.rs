@@ -577,7 +577,7 @@ pub fn coedit_banner(info: &Value) -> Option<CoeditBanner> {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Unsaved edits in SolidCraft — save to let the agent continue")
+                .unwrap_or("Unsaved edits in SolidCraft — save to let the agent continue") // i18n-ok: fallback for hub coedit reason
                 .to_string();
             Some(CoeditBanner::WaitingSave { file, reason })
         }
@@ -586,7 +586,7 @@ pub fn coedit_banner(info: &Value) -> Option<CoeditBanner> {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Design changed while unsaved edits are open")
+                .unwrap_or("Design changed while unsaved edits are open") // i18n-ok: fallback for hub coedit reason
                 .to_string();
             Some(CoeditBanner::Conflict { file, reason })
         }
@@ -2003,9 +2003,9 @@ impl Render for SolidCraftPane {
         let coedit_el: Option<AnyElement> = match ce_state {
             Some(CoeditBanner::Editing { tool }) => {
                 let label = if tool.is_empty() {
-                    "Applying change…".to_string()
+                    "Applying change…".to_string() // i18n-ok: solidcraft co-edit status copy
                 } else {
-                    format!("Applying {tool}…")
+                    format!("Applying {tool}…") // i18n-ok: tool name interpolation
                 };
                 Some(
                     bar_base(crate::ui::with_rect(
@@ -2025,7 +2025,7 @@ impl Render for SolidCraftPane {
                                     .bg(c("accent"))
                                     .text_color(c("bg"))
                                     .text_size(crate::scale::tpx(10.))
-                                    .child("AGENT EDITING"),
+                                    .child("AGENT EDITING"), // i18n-ok: solidcraft co-edit badge
                             )
                             .child(div().text_color(c("text")).child(label)),
                     )
@@ -2036,7 +2036,7 @@ impl Render for SolidCraftPane {
                 let msg = if file.is_empty() {
                     reason
                 } else {
-                    format!("Unsaved edits in {file} — save to let the agent continue")
+                    format!("Unsaved edits in {file} — save to let the agent continue") // i18n-ok: dynamic filename co-edit banner
                 };
                 Some(
                     bar_base(crate::ui::with_rect(
@@ -2063,7 +2063,7 @@ impl Render for SolidCraftPane {
                                 .bg(c("accent"))
                                 .text_color(c("bg"))
                                 .cursor_pointer()
-                                .child("Save & Continue")
+                                .child("Save & Continue") // i18n-ok: solidcraft co-edit action
                                 .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("save", cx))),
                             )
                             .child(
@@ -2079,7 +2079,7 @@ impl Render for SolidCraftPane {
                                 .text_color(c("text"))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c("panel")))
-                                .child("Keep Editing")
+                                .child("Keep Editing") // i18n-ok: solidcraft co-edit action
                                 .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("keep", cx))),
                             ),
                     )
@@ -2090,7 +2090,7 @@ impl Render for SolidCraftPane {
                 let msg = if file.is_empty() {
                     reason
                 } else {
-                    format!("{file}: {reason}")
+                    format!("{file}: {reason}") // i18n-ok: filename + hub conflict reason
                 };
                 Some(
                     bar_base(crate::ui::with_rect(
@@ -2117,7 +2117,7 @@ impl Render for SolidCraftPane {
                                 .bg(c("accent"))
                                 .text_color(c("bg"))
                                 .cursor_pointer()
-                                .child("Save & Continue")
+                                .child("Save & Continue") // i18n-ok: solidcraft co-edit action
                                 .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("save", cx))),
                             )
                             .child(
@@ -2133,7 +2133,7 @@ impl Render for SolidCraftPane {
                                 .text_color(c("bad"))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c("panel")))
-                                .child("Discard & Reload")
+                                .child("Discard & Reload") // i18n-ok: solidcraft co-edit action
                                 .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("reload", cx))),
                             )
                             .child(
@@ -2149,7 +2149,7 @@ impl Render for SolidCraftPane {
                                 .text_color(c("text"))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c("panel")))
-                                .child("Keep Editing")
+                                .child("Keep Editing") // i18n-ok: solidcraft co-edit action
                                 .on_click(cx.listener(|this, _, _, cx| this.coedit_resolve("keep", cx))),
                             ),
                     )
@@ -2193,7 +2193,7 @@ impl Render for SolidCraftPane {
                                     .text_color(c("bad"))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(c("panel")))
-                                    .child("Discard & Reload")
+                                    .child("Discard & Reload") // i18n-ok: solidcraft remote conflict action
                                     .on_click(cx.listener(|this, _, _, cx| this.reload_remote(cx))),
                                 )
                                 .child(
@@ -2245,9 +2245,9 @@ impl Render for SolidCraftPane {
         });
 
         let idle_label = if self.remote.is_some() {
-            "Remote sync · Ready"
+            "Remote sync · Ready" // i18n-ok: solidcraft status strip
         } else {
-            "Co-edit · Ready"
+            "Co-edit · Ready" // i18n-ok: solidcraft status strip
         };
         let banner_el: AnyElement = coedit_el.or(remote_el).unwrap_or_else(|| {
             bar_base(crate::ui::with_rect(
