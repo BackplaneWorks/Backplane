@@ -832,7 +832,11 @@ pub async fn install(hub: &Arc<Hub>, consent: bool) -> Result<String, String> {
         // runtime's until something read it again
         if r.is_ok() { let env = super::ipc::runtime(&h).await; super::embed::refresh_support(&h.cfg.home, &env); }
         match &r {
-            Ok(dir) => { eprintln!("kicad: installed Backplane KiCad {} in {dir}", p.version); say(&h, "done", p.version, &format!("Installed Backplane KiCad {} in {dir}", p.version)).await }
+            Ok(dir) => {
+                super::ae_theme::sync_for_runtime(p.version, "dark");
+                eprintln!("kicad: installed Backplane KiCad {} in {dir}", p.version);
+                say(&h, "done", p.version, &format!("Installed Backplane KiCad {} in {dir}", p.version)).await
+            }
             // a stopped download is not a failure for good: its own words, and its bytes (the bar stays where it got to)
             Err(why) if why.starts_with("The download stopped") => { eprintln!("kicad: download stopped: {why}"); say_bytes(&h, "failed", p.version, why, Some(Bytes { rate: 0, eta: 0, ..seen })).await }
             Err(why) => { eprintln!("kicad: install failed: {why}"); say(&h, "failed", p.version, &format!("KiCad install failed: {why}")).await }

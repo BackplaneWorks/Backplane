@@ -1,6 +1,7 @@
 //! Pure and platform-only KiCad parsers, geometry, plotting, simulation, and IPC framing modules.
 pub use bp_plat::{copy, plat, proc};
 
+pub mod ae_theme;
 pub mod bj;
 pub mod board;
 pub mod cad;

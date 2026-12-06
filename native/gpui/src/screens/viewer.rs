@@ -640,7 +640,9 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
     let note = (!note.is_empty()).then(|| div().px_3().py_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&note)));
     // Layers: the menu lists the layers this plot has; the hub's masks decide what the canvas draws
     let mut present = std::collections::BTreeMap::new();
-    for ch in &frame.chunks { present.entry(ch.layer).or_insert(ch.color); }
+    for ch in &frame.chunks {
+        present.entry(ch.layer).or_insert_with(|| crate::viewers::ae_theme::layer_swatch_rgb(light, &frame.key, ch.layer, ch.color));
+    }
     let strip = crate::viewers::layers::strip(viewer, &present);
     pv.present = strip.present;
     // Sheets: a schematic of several sheets opens a menu of them under the button (screens::sheets: the tree indented by depth, a search

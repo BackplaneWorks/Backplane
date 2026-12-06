@@ -14,18 +14,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub fn um(x: f32) -> u32 { if x < 0.0 { 0u32.wrapping_sub(fl::to_u32(fl::round((-x) * 1000.0))) } else { fl::to_u32(fl::round(x * 1000.0)) } }
 fn zig(d: u32) -> u32 { (d << 1) ^ 0u32.wrapping_sub(d >> 31) }
 
-// LO.Look
+// LO.Look — American Embedded Dark default (parsed from assets/kicad/colors/american-embedded-dark.json).
 fn look_board(i: u32) -> (u32, u32) {
-    match i {
-        0 => (5791108, 0), 1 => (2549247, 0), 2 => (49858, 0), 3 => (15250087, 200), 4 => (196590, 0), 5 => (5078980, 190), 6 => (8421631, 150), 7 => (13148979, 150), 8 => (12900552, 150),
-        9 => (8374015, 150), 10 => (13532460, 160), 11 => (8340095, 160), 12 => (13120564, 210), 13 => (13148212, 220), 14 => (14045866, 0), 15 => (11513775, 0), 16 => (15920545, 230),
-        17 => (16721634, 0), 18 => (11513775, 0), 22 => (13685453, 255), 23 => (11842740, 255), 24 => (526603, 255), _ => (10000536, 90),
-    }
+    bp_kicad_core::ae_theme::board_look(false, i)
 }
 /// A Gerber set (kicad/gerber): the board's colours, and the fab layers a board view leaves out drawn too (the mask's openings, the
 /// paste, the courtyards and fab drawings), each toggled in the layer list
 fn look_gerber(i: u32) -> (u32, u32) {
-    match i { 14 => (0x9d5ccc, 120), 4 => (0x6a4c93, 120), 15 => (0xb4b4b4, 150), 2 => (0x8c8c8c, 150), 17 => (0xd2d2c8, 110), 1 => (0xa8a8a0, 110), 18 => (0xc9c39b, 120), 0 => (0xa39d7d, 120), _ => look_board(i) }
+    bp_kicad_core::ae_theme::gerber_look(false, i)
 }
 /// The kind of a Gerber set's plot (look_gerber; its outline from Edge.Cuts, as a board's)
 pub const GERBER: u32 = 2;

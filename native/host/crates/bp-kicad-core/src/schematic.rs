@@ -13,14 +13,9 @@ const PIN: u32 = 7; const PIN_NAME: u32 = 8; const PIN_NUM: u32 = 9; const FIELD
 const WIRE: u32 = 14; const NC: u32 = 15; const JUNCTION: u32 = 16; const LABEL: u32 = 17; const GLOBAL: u32 = 18; const HIER: u32 = 19; const SHEET_NAME: u32 = 20;
 const SHEET_FILE: u32 = 21; const SHEET_PIN: u32 = 22; const DNP: u32 = 23;
 
-/// Sch.look: colour (0xRRGGBB) and opacity of a layer
+/// Sch.look: colour (0xRRGGBB) and opacity of a layer (American Embedded Dark default).
 pub fn look(layer: u32) -> (u32, u32) {
-    match layer {
-        0 => (8018790, 200), 1 => (2758711, 90), 2 => (4209695, 110), 3 => (11757747, 255), 4 => (8360959, 230), 5 => (8360959, 255), 6 => (13788239, 255), 7 => (13788239, 255),
-        8 => (4046261, 255), 9 => (13131866, 255), 10 => (4046261, 255), 11 => (11561648, 230), 12 => (5209599, 255), 13 => (5209599, 255), 14 => (4177743, 255), 15 => (7307263, 255),
-        16 => (4177743, 255), 17 => (15132390, 255), 18 => (14707290, 255), 19 => (14263361, 255), 20 => (4046261, 255), 21 => (11045466, 255), 22 => (14263361, 255), 23 => (14696512, 220),
-        _ => (10000536, 200),
-    }
+    super::ae_theme::schematic_look(false, layer)
 }
 
 fn is_atom(x: &Sx, a: &str) -> bool { matches!(x, Sx::Atom(s) if s == a) }

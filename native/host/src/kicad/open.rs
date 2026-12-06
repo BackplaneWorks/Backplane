@@ -69,9 +69,15 @@ pub fn seed_first_run(config_root: &Path, version: &str) -> Option<PathBuf> {
     std::fs::write(dir.join("kicad_common.json"), serde_json::to_string_pretty(&common).ok()?).ok()?;
     let kicad = dir.join("kicad.json");
     if !kicad.exists() {
-        let k = json!({"meta": {"filename": "kicad.json", "version": 0}, "system": {"check_for_kicad_updates": false}, "pcm": {"check_for_updates": false}});
+        let k = json!({
+            "meta": {"filename": "kicad.json", "version": 0},
+            "appearance": {"color_theme": bp_kicad_core::ae_theme::DARK_THEME_NAME},
+            "system": {"check_for_kicad_updates": false},
+            "pcm": {"check_for_updates": false}
+        });
         std::fs::write(&kicad, serde_json::to_string_pretty(&k).ok()?).ok()?;
     }
+    let _ = super::ae_theme::sync_dir_for_mode(&dir, "dark", true);
     eprintln!("kicad open: {} had no settings: seeded so KiCad's first-run wizard does not ask (defaults, update checks off, no data collection)", dir.display());
     Some(dir)
 }

@@ -137,11 +137,13 @@ extension DataClient {
 private let tabs = ["Board", "Schematic", "3D", "Gerbers", "Split", "Mech", "Files", "Diff", "Review", "Browser"]
 
 /// The Viewer the Metal view wants, with the defaults the hub's own view would send; only what the data app decides (layers, the picked piece) varies.
-private func plainViewer(open: String, source: String, picked: String, off: UInt32, dim: UInt32, lift: Int) -> Viewer? {
+private func plainViewer(open: String, source: String, picked: String, off: UInt32, dim: UInt32, lift: Int, light: Bool = false) -> Viewer? {
     // strings are encoded, never pasted in: a quote in one (a pick's candidates were JSON) made the whole Viewer nil and the canvas vanished
     func q(_ s: String) -> String { (try? JSONSerialization.data(withJSONObject: [s])).flatMap { String(data: $0, encoding: .utf8) }.map { String($0.dropFirst().dropLast()) } ?? "\"\"" }
+    let bg = AeTheme.background(light: light, open: open)
+    let look = AeTheme.look(light: light, open: open).map(String.init).joined(separator: ",")
     let j = """
-    {"open":\(q(open)),"key":"","layers":\(q(source)),"choices":[],"bg":852754,"fade":220,"margin":0.9,"zmin":0.5,"zmax":0.5,"tap":14,"top":[],"bottom":[],"slab":2060099,"fov":35,
+    {"open":\(q(open)),"key":"","layers":\(q(source)),"choices":[],"bg":\(bg),"look":[\(look)],"fade":220,"margin":0.9,"zmin":0.5,"zmax":0.5,"tap":14,"top":[],"bottom":[],"slab":2060099,"fov":35,
      "picked":\(q(picked)),"off":\(off),"dim":\(dim),"lift":\(lift)}
     """
     return try? JSONDecoder().decode(Viewer.self, from: Data(j.utf8))
@@ -600,6 +602,7 @@ struct DataPlotTab: View {
     let none: String
     /// The schematic whose sheets the hub reads (a picked board's top sheet; "" the project's own).
     var tree: String = ""
+    @Environment(\.colorScheme) private var scheme
     @State private var layers: DLayers?
     @State private var refs: [DRef]?
     @State private var comparing = ""
@@ -616,7 +619,7 @@ struct DataPlotTab: View {
         let present = Set(frame?.chunks.map { $0.layer } ?? [])
         let bits = present.filter { $0 >= 0 && $0 < 32 }.reduce(UInt32(0)) { $0 | (1 << UInt32($1)) }
         ZStack(alignment: .topLeading) {
-            if let v = plainViewer(open: three ? "3d" : kind, source: kind + "|" + path, picked: picked, off: layers?.off ?? 0, dim: layers?.dim ?? 0, lift: layers?.lift ?? 255) {
+            if let v = plainViewer(open: three ? "3d" : kind, source: kind + "|" + path, picked: picked, off: layers?.off ?? 0, dim: layers?.dim ?? 0, lift: layers?.lift ?? 255, light: scheme == .light) {
                 PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: parts, scope: thread.id, viewer: v, pick: { p in
                     // the canvas says what lies under the finger as candidates; the smallest is what the tap means. Nothing there: deselect.
                     guard let (at, idx) = DPick.best(p), let f = frame else { info = ""; picked = ""; return }
@@ -1644,6 +1647,7 @@ struct DataSplitTab: View {
     let thread: DThread
     let files: DProjectFiles?
     var board: DBoardRow? = nil
+    @Environment(\.colorScheme) private var scheme
     var body: some View {
         let root = files?.root ?? ""
         // a board picked in the viewer: its file and the schematic beside it are the panes' sources, keyed by their paths ("" the project's own)
@@ -1664,7 +1668,7 @@ struct DataSplitTab: View {
     }
     @ViewBuilder private func pane(_ label: String, _ id: String, _ frame: PlotFrame?, _ mesh: MeshFrame?, _ open: String, _ none: String) -> some View {
         ZStack(alignment: .topLeading) {
-            if let v = plainViewer(open: open, source: "split|" + id, picked: "", off: 0, dim: 0, lift: 255) {
+            if let v = plainViewer(open: open, source: "split|" + id, picked: "", off: 0, dim: 0, lift: 255, light: scheme == .light) {
                 PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: mesh.flatMap { client.plots.parts.parts($0.key) }, scope: thread.id + "|split", viewer: v, pick: { _ in }).accessibilityIdentifier("data.split." + id)
             }
             Text(Tr.t(label).uppercased()).font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).padding(6)

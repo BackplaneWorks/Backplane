@@ -243,10 +243,20 @@ impl Geo {
 }
 /// The paint list for one layers' order: each shown chunk's paths with its fade applied, in the order (and last the lifted layer) the hub
 /// decided. Shares the geometry (`Arc`), so compositing a layer toggle copies no paths.
+#[cfg_attr(not(test), allow(dead_code))]
 fn composite(geo: &Geo, order: &[(usize, f32)]) -> Vec<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla)> {
     order.iter().filter_map(|&(i, factor)| {
         let (paths, base, _) = geo.chunks.get(i).cloned().flatten()?;
         Some((paths, Hsla { a: base.a * factor, ..base }))
+    }).collect()
+}
+fn composite_themed(geo: &Geo, order: &[(usize, f32)], chunks: &[std::sync::Arc<Chunk>], frame_key: &str, light: bool) -> Vec<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla)> {
+    order.iter().filter_map(|&(i, factor)| {
+        let (paths, base, _) = geo.chunks.get(i).cloned().flatten()?;
+        let col = chunks.get(i).map_or(Hsla { a: base.a * factor, ..base }, |c| {
+            crate::viewers::ae_theme::chunk_color(light, frame_key, c.layer, c.color, c.alpha, c.own, factor)
+        });
+        Some((paths, col))
     }).collect()
 }
 /// How far past the canvas (px, each side) the plot is tessellated off the window's thread: a drag moves those paths until the camera has
@@ -728,10 +738,10 @@ pub fn lit_chunks(chunks: &[std::sync::Arc<Chunk>], order: &[(usize, f32)], lit:
 }
 /// The probe's light as paths: the lit pieces over the dimmed plot, then the light edge (`edge`) round the small fills and the dots, so a part or a
 /// net reads at any zoom.
-fn lit_paths(chunks: &[std::sync::Arc<Chunk>], order: &[(usize, f32)], lit: &[(usize, usize)], v: &View, o: Point<Pixels>, w: f32, h: f32, edge: Hsla) -> Vec<(Path<Pixels>, Hsla)> {
+fn lit_paths(chunks: &[std::sync::Arc<Chunk>], order: &[(usize, f32)], lit: &[(usize, usize)], v: &View, o: Point<Pixels>, w: f32, h: f32, edge: Hsla, frame_key: &str, light: bool) -> Vec<(Path<Pixels>, Hsla)> {
     let (ls, edges, dots) = lit_chunks(chunks, order, lit, 2.5 / v.scale);
     let mut out = Vec::new();
-    for l in &ls { let (ps, _) = chunk_paths(l, v, o, w, h, 0.0, None); let col = color(l, 1.0); out.extend(ps.into_iter().map(|p| (p, col))); }
+    for l in &ls { let (ps, _) = chunk_paths(l, v, o, w, h, 0.0, None); let col = crate::viewers::ae_theme::chunk_color(light, frame_key, l.layer, l.color, l.alpha, l.own, 1.0); out.extend(ps.into_iter().map(|p| (p, col))); }
     let mut pb = PathBuilder::stroke(px(1.5)); let mut any = false;
     let seen = |x: f32, y: f32, m: f32| x >= -m && x <= w + m && y >= -m && y <= h + m;
     for e in &edges {
@@ -846,8 +856,9 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
     let order = crate::viewers::layers::plan(&chunks.iter().map(|c| c.layer).collect::<Vec<_>>(), &masks);
     let this = cx.entity();
     let (key, off) = (frame.key.clone(), masks.off); let (key2, key3) = (key.clone(), key.clone());
+    let bg = crate::viewers::ae_theme::canvas_bg(light, &fkey);
     // a probe: the rest dims towards the canvas's ground, and what it lights gets an edge in the text's colour (light on the dark ground, dark on the light)
-    let (dim, edge): (Hsla, Hsla) = ({ let mut d = c("view"); d.a = PROBE_DIM; d.into() }, { let mut e = c("text"); e.a = 0.77; e.into() });
+    let (dim, edge): (Hsla, Hsla) = ({ let mut d = bg; d.a = PROBE_DIM; d.into() }, { let mut e = c("text"); e.a = 0.77; e.into() });
     let el = canvas(|b, _, _| b, move |_, b, window, cx| {
         let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
         this.update(cx, |app, _| { app.screens.pv(slot).bounds = Some(b); });
@@ -863,7 +874,8 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         // alone is tessellated now, as little as shows it, and the plot around it off this thread, for the paints that follow.
         let key = TessKey::of(&chunks, &v, b, 0.0);
         let exact = key.clone(); // this very camera: what the probe's light is kept for
-        let order_sig: Vec<(usize, u32)> = order.iter().map(|&(i, f)| (i, f.to_bits())).collect();
+        let mut order_sig: Vec<(usize, u32)> = order.iter().map(|&(i, f)| (i, f.to_bits())).collect();
+        order_sig.push((usize::MAX, light as u32));
         let (flat, moved) = match this.update(cx, |app, _| {
             let pv = app.screens.pv(slot);
             let geo = pv.tess.as_ref()?;
@@ -872,7 +884,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
             let cached = match pv.flat.as_ref() { Some((s, l)) if *s == sig => Some(l.clone()), _ => None };
             let list = match cached {
                 Some(l) => l,
-                None => { let list = std::rc::Rc::new(composite(geo, &order)); pv.flat = Some((sig, list.clone())); list }
+                None => { let list = std::rc::Rc::new(composite_themed(geo, &order, &chunks, &fkey, light)); pv.flat = Some((sig, list.clone())); list }
             };
             Some((list, d, geo.key.pad))
         }) {
@@ -886,7 +898,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
                 let was_culled = geo.culled;
                 if !was_culled { geo.key.pad = f32::INFINITY; }
                 let now = geo.key.shifted(&key).unwrap_or((0.0, 0.0));
-                let flat = { let f = std::rc::Rc::new(composite(&geo, &order)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); pv.tess = Some(geo); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
+                let flat = { let f = std::rc::Rc::new(composite_themed(&geo, &order, &chunks, &fkey, light)); this.update(cx, |app, _| { let pv = app.screens.pv(slot); pv.tess = Some(geo); pv.flat = Some((order_sig.clone(), f.clone())); f }) };
                 if was_culled { tess_ahead(&this, cx, slot, &chunks, v, b); }
                 (flat, now)
             }
@@ -900,10 +912,10 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
                 // the probed net or part itself, over the rest dimmed (tessellated once a camera, as the plot is)
                 let stamp = { use std::hash::{Hash, Hasher}; let mut hs = std::collections::hash_map::DefaultHasher::new(); probe.hash(&mut hs); hs.finish() };
                 // (the lit pieces are of the chunks the order shows: a layer hidden since they were made lights them no more)
-                let lit_sig = { use std::hash::{Hash, Hasher}; let mut hs = std::collections::hash_map::DefaultHasher::new(); order.iter().for_each(|&(i, _)| i.hash(&mut hs)); hs.finish() };
+                let lit_sig = { use std::hash::{Hash, Hasher}; let mut hs = std::collections::hash_map::DefaultHasher::new(); order.iter().for_each(|&(i, _)| i.hash(&mut hs)); light.hash(&mut hs); hs.finish() };
                 let lp = match this.update(cx, |app, _| app.screens.pv(slot).lit_tess.as_ref().filter(|t| t.0 == exact && t.1 == stamp && t.2 == lit_sig).map(|t| t.3.clone())) {
                     Some(p) => p,
-                    None => { let p = std::rc::Rc::new(lit_paths(&chunks, &order, &probe, &v, b.origin, w, h, edge)); this.update(cx, |app, _| app.screens.pv(slot).lit_tess = Some((exact.clone(), stamp, lit_sig, p.clone()))); p }
+                    None => { let p = std::rc::Rc::new(lit_paths(&chunks, &order, &probe, &v, b.origin, w, h, edge, &fkey, light)); this.update(cx, |app, _| app.screens.pv(slot).lit_tess = Some((exact.clone(), stamp, lit_sig, p.clone()))); p }
                 };
                 if !lp.is_empty() { window.paint_quad(fill(b, dim)); for (path, color) in lp.iter() { window.paint_path(path.clone(), *color); } }
                 paint_marks(window, &chunks, &probe, &v, b.origin, w, h);
@@ -921,7 +933,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
         // (a paint of the plot that was on show at the press is not it: the press asked for another)
         this.update(cx, |app, _| { if app.screens.plot_click.as_ref().map_or(false, |c| c.1 != fkey) { let (t, _) = app.screens.plot_click.take().unwrap(); app.m("plot_painted", serde_json::json!({"ms": (t.elapsed().as_secs_f64() * 1e6).round() / 1e3, "key": fkey.clone(), "chunks": chunks.len()})); } });
     }).size_full();
-    div().id(SharedString::from(format!("plot-{slot}"))).flex_1().min_h_0().bg(c("view")).child(el)
+    div().id(SharedString::from(format!("plot-{slot}"))).flex_1().min_h_0().bg(bg).child(el)
         .when_some(focus, |d, f| d.track_focus(&f).key_context("Viewer Plot").on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| {
             // keys on the plot: arrows move the view, + and - zoom at the centre, 0 or Home fits again, Escape puts the tapped piece away
             let pv = this.screens.pv(slot);

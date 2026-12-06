@@ -1586,7 +1586,7 @@ pub fn seed_stock_config(cfg_home: &Path) -> Result<(), String> {
     });
     let editor = |filename: &str, version: u32| json!({
         "meta": { "filename": filename, "version": version },
-        "appearance": { "canvas_type": 0 },
+        "appearance": { "canvas_type": 0, "color_theme": bp_kicad_core::ae_theme::DARK_THEME_NAME },
         // KiCad 10's own keys (as it writes them in pcbnew.json / eeschema.json): the side panels hidden, the canvas the pane (stock
         // KiCad has no embed-autopanels). The names before Nov 16 (show_properties_panel, show_search_panel, show_design_blocks_panel,
         // show_hierarchy_panel) were not KiCad's: only the layer manager and the net inspector were hidden
@@ -1607,6 +1607,7 @@ pub fn seed_stock_config(cfg_home: &Path) -> Result<(), String> {
         };
         write("kicad_common.json", serde_json::to_string_pretty(&common).unwrap_or_default())?;
         wheel_zoom_once(&dir);
+        super::ae_theme::install_color_themes(&dir)?;
         for (name, v) in [("pcbnew.json", 5), ("fpedit.json", 5), ("eeschema.json", 3), ("symbol_editor.json", 1), ("3d_viewer.json", 4)] {
             write(name, serde_json::to_string_pretty(&editor(name, v)).unwrap_or_default())?;
         }
@@ -2715,8 +2716,15 @@ impl Actor {
         // Backplane KiCad reads the person's own KiCad settings (`<config>/kicad/10.99`): its wheel zooms at the pointer (set once; a copy
         // of the log writes nothing of the person's)
         // (not while another KiCad of ours is up: it would write its own settings back over this when it closes)
-        if mode == "fork" && !crate::copy::on() && !self.sessions.values().any(|s| s.pro != pro && s.is_live()) {
-            if let (Some(root), Some(ver)) = (super::libtables::config_root(), super::libtables::settings_version(&env.version)) { wheel_zoom_once(&root.join(ver)); }
+        if mode == "fork" && !crate::copy::on() {
+            if let (Some(root), Some(ver)) = (super::libtables::config_root(), super::libtables::settings_version(&env.version)) {
+                let ver_dir = root.join(ver);
+                let _ = super::ae_theme::install_color_themes(&ver_dir);
+                if !self.sessions.values().any(|s| s.pro != pro && s.is_live()) {
+                    wheel_zoom_once(&ver_dir);
+                    let _ = super::ae_theme::apply_editor_color_theme(&ver_dir, theme_of(&pro) == "light", false);
+                }
+            }
         }
         let eff_display = if !display.is_empty() { display } else { std::env::var("DISPLAY").unwrap_or_default() };
 
@@ -5018,11 +5026,22 @@ impl RpcHandler for EmbedRpc {
                 let mode = p["mode"].as_str().unwrap_or("");
                 if theme_mode(mode).is_empty() { return err_reply(id, "mode is light or dark") }
                 themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), mode.to_string());
+                let color_theme = bp_kicad_core::ae_theme::theme_name(mode == "light");
                 // a running fork that can: now, live; otherwise it is used at the next launch
-                let Some(gui) = gui_route(&resolved.pro) else { return ok_reply(id, json!({"applied": false, "why": "KiCad is not running"})) };
-                if gui.mode != "fork" || gui.desc.is_empty() || !proto::load(&gui.desc).has_own("kiapi.backplane.embed.SetTheme") { return ok_reply(id, json!({"applied": false, "why": "this KiCad cannot switch its theme (needs Backplane KiCad bp.9)"})) }
+                let Some(gui) = gui_route(&resolved.pro) else {
+                    super::ae_theme::sync_for_runtime("10.99", mode);
+                    return ok_reply(id, json!({"applied": false, "color_theme": color_theme, "why": "KiCad is not running"}))
+                };
+                super::ae_theme::sync_for_runtime(&gui.version, mode);
+                if gui.mode != "fork" || gui.desc.is_empty() || !proto::load(&gui.desc).has_own("kiapi.backplane.embed.SetTheme") {
+                    return ok_reply(id, json!({"applied": false, "color_theme": color_theme, "why": "this KiCad cannot switch its theme (needs Backplane KiCad bp.9)"}))
+                }
                 let o = gui_call(&gui, "kiapi.backplane.embed.SetTheme", json!({"mode": theme_mode(mode)})).await;
-                return if o["ok"].as_bool().unwrap_or(false) { ok_reply(id, json!({"applied": true, "theme": o["message"].clone()})) } else { err_reply(id, &format!("SetTheme: {}", o["error"].as_str().unwrap_or(""))) }
+                return if o["ok"].as_bool().unwrap_or(false) {
+                    ok_reply(id, json!({"applied": true, "color_theme": color_theme, "theme": o["message"].clone()}))
+                } else {
+                    err_reply(id, &format!("SetTheme: {}", o["error"].as_str().unwrap_or("")))
+                }
             }
             if method == "editor.kicad.host" {
                 // macOS: where the pane is on screen (points) and whether the client's window can be seen; KiCad places its frames there
