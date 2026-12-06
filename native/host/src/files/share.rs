@@ -890,6 +890,7 @@ pub async fn create(hub: &Arc<Hub>, thread: &str, a: &Value) -> Result<Value, St
 /// the hub listens on the tailnet. The hub never makes a serve mapping of its own for a share: a share is no second ingress, only a path on
 /// the hub's main listener (`/s/<token>/<name>`), reached however that listener is.
 async fn tailnet_base(hub: &Arc<Hub>) -> Result<String, String> {
+    if !hub.tailnet() { return Err("tailscale is disabled on this hub".into()) }
     let (host, port) = hub.cfg.listen.rsplit_once(':').ok_or("the hub's address is unknown")?;
     let port: u16 = port.parse().map_err(|_| "the hub's port is unknown")?;
     let have = crate::net::botnet::served_url(port).await;

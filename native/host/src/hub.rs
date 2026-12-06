@@ -34,7 +34,7 @@ pub struct Hub {
     /// Active foreground client views (`desk.look`), shared with `settings::alerts` and the mailroom.
     pub desks: Arc<crate::settings::alerts::Desks>,
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
-    outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
 }
 
 #[cfg(test)]
@@ -133,7 +133,7 @@ impl Hub {
         let model = Model::open(&store)?;
         crate::startup::mark("model built");
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
-            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), extra_info: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), me: Default::default(), outboxes: Default::default() });
+            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
         if let Err(e) = hub.bootstrap() { crate::guard::degraded("log writes", &format!("{e:#}")); }
@@ -179,6 +179,10 @@ impl Hub {
         m.settle(&self.store);
         Ok(())
     }
+
+    /// Whether Tailscale is enabled on this hub (set by `net::start::start_full`; false by default, under `--no-tailscale`, or on `BACKPLANE_COPY=1`).
+    pub fn tailnet(&self) -> bool { self.tailnet.load(Relaxed) }
+    pub fn set_tailnet(&self, on: bool) { self.tailnet.store(on, Relaxed); }
 
     /// The hub's info map as a joining client gets it (the Settings pages read it).
     pub fn info_now(&self) -> Value { self.info() }

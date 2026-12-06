@@ -303,3 +303,11 @@ async fn another_machine_signs_this_hub_in_to_google_and_this_hub_keeps_its_own_
     // the hub that asked: a state it never relayed is not its to send anywhere
     assert!(there::relay(&r.hub, "never-relayed", "/oauth/google?state=never-relayed&code=x").await.is_none());
 }
+
+#[tokio::test]
+async fn google_here_skips_tailscale_when_tailnet_is_disabled() {
+    let r = rig("no-tailnet").await;
+    *r.g.here_override.lock().unwrap() = None;
+    assert!(!r.hub.tailnet());
+    assert_eq!(r.g.here().await, "");
+}

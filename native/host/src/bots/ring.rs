@@ -37,13 +37,21 @@ fn release(id: &str) { if let Some(s) = BUSY.lock().unwrap().as_mut() { s.remove
 fn gs<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> { tokio::task::spawn_blocking(f).await.ok() }
 
-/// Where phones and browsers reach this hub: BACKPLANE_HOOK_URL, else the HTTPS address `tailscale serve` gives its port, else the address it listens on.
+/// Where phones and browsers reach this hub: BACKPLANE_HOOK_URL, else (when tailnet is enabled) the HTTPS address `tailscale serve` gives its port, else the address it listens on.
 pub async fn base(hub: &Hub) -> String {
-    let e = std::env::var("BACKPLANE_HOOK_URL").unwrap_or_default(); let e = e.trim().trim_end_matches('/');
+    let e = std::env::var("BACKPLANE_HOOK_URL").unwrap_or_default();
+    base_with(&e, hub.tailnet(), &hub.cfg.listen, |port| crate::net::botnet::served_url(port)).await
+}
+async fn base_with<F, Fut>(env: &str, tailnet: bool, listen: &str, fetch_serve: F) -> String
+where
+    F: FnOnce(u16) -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    let e = env.trim().trim_end_matches('/');
     if !e.is_empty() { return e.to_string() }
-    let port = hub.cfg.listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(0);
-    let s = if port > 0 { crate::net::botnet::served_url(port).await } else { String::new() };
-    if s.is_empty() { format!("http://{}", hub.cfg.listen) } else { s.trim_end_matches('/').to_string() }
+    let port = listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(0);
+    let s = if tailnet && port > 0 { fetch_serve(port).await } else { String::new() };
+    if s.is_empty() { format!("http://{listen}") } else { s.trim_end_matches('/').to_string() }
 }
 
 impl Bots {
@@ -296,5 +304,40 @@ impl HttpHandler for RingAudio {
                 None => HttpReply::text("404 Not Found", "no such recording"),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod base_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn ring_base_skips_tailscale_serve_when_tailnet_is_off() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let u = base_with("", false, "0.0.0.0:3787", move |_| async move {
+            c.fetch_add(1, Ordering::SeqCst);
+            "https://mac.tail1.ts.net".into()
+        }).await;
+        assert_eq!(u, "http://0.0.0.0:3787");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "tailscale serve probe must not run with --no-tailscale");
+
+        let c = calls.clone();
+        let u = base_with("", true, "127.0.0.1:3787", move |p| async move {
+            assert_eq!(p, 3787);
+            c.fetch_add(1, Ordering::SeqCst);
+            "https://mac.tail1.ts.net/".into()
+        }).await;
+        assert_eq!(u, "https://mac.tail1.ts.net");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let c = calls.clone();
+        let u = base_with("https://hook.example/", true, "127.0.0.1:3787", move |_| async move {
+            c.fetch_add(1, Ordering::SeqCst);
+            String::new()
+        }).await;
+        assert_eq!(u, "https://hook.example");
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "BACKPLANE_HOOK_URL skips tailscale serve probe");
     }
 }

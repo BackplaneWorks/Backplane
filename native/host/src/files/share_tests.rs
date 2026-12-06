@@ -320,3 +320,10 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     assert_eq!(links[0]["relPath"], "docs/POWER_TEST.md");
     assert_eq!(links[0]["absPath"], s(&f_inner));
 }
+
+#[tokio::test] async fn tailnet_base_refuses_when_tailnet_is_disabled() {
+    let d = tmp("tailnet-off");
+    let hub = Hub::start(crate::hub::Cfg { home: d.to_path_buf(), version: "0.16.5".into(), commit: "c".into(), listen: "0.0.0.0:3787".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+    assert!(!hub.tailnet());
+    assert_eq!(tailnet_base(&hub).await.unwrap_err(), "tailscale is disabled on this hub");
+}
