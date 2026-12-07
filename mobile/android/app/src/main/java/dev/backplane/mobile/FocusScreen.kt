@@ -64,8 +64,8 @@ internal fun parseInlineMarkdown(raw: String, accent: androidx.compose.ui.graphi
         if (last < raw.length) append(raw.substring(last))
     }
 
-private fun stagedPreviewText(staged: JSONObject?): String {
-    if (staged == null) return ""
+private fun stagedPreviewParts(staged: JSONObject?): Pair<String, String> {
+    if (staged == null) return "" to ""
     return when (staged.optString("type")) {
         "email_draft", "email_send" -> {
             val toArr = staged.optJSONArray("to")
@@ -81,7 +81,7 @@ private fun stagedPreviewText(staged: JSONObject?): String {
                 subj.isNotEmpty() -> subj
                 else -> ""
             }
-            if (head.isNotEmpty() && body.isNotEmpty()) "$head\n${body.take(160)}" else head
+            head to body.take(180)
         }
         "calendar_invite", "calendar_create" -> {
             val sum = staged.optString("summary")
@@ -90,18 +90,18 @@ private fun stagedPreviewText(staged: JSONObject?): String {
             val att = if (attArr != null && attArr.length() > 0) {
                 (0 until attArr.length()).mapNotNull { attArr.optString(it).takeIf(String::isNotEmpty) }
             } else emptyList()
-            if (sum.isEmpty()) "" else {
+            if (sum.isEmpty()) "" to "" else {
                 val head = if (whenStr.isNotEmpty()) "$sum · $whenStr" else "$sum (${att.size})"
-                if (att.isNotEmpty()) "$head\n${att.joinToString(", ")}" else head
+                head to att.joinToString(", ")
             }
         }
         "fab_release" -> {
             val oid = staged.optString("order_id")
             val note = staged.optString("summary").ifEmpty { staged.optString("note") }
-            listOf(oid, note).filter { it.isNotEmpty() }.joinToString(" · ")
+            listOf(oid, note).filter { it.isNotEmpty() }.joinToString(" · ") to ""
         }
-        "approve_pr" -> staged.optString("note").ifEmpty { staged.optString("url") }
-        else -> ""
+        "approve_pr" -> staged.optString("note").ifEmpty { staged.optString("url") } to ""
+        else -> "" to ""
     }
 }
 
@@ -186,9 +186,13 @@ internal fun FocusScreen(back: () -> Unit) {
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val chipColors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = dcs.primary,
+                    selectedLabelColor = dcs.onPrimary,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = briefTab == "morning", onClick = { briefTab = "morning" }, label = { Text(Tr.t("Morning Brief"), fontFamily = BpUi) })
-                    FilterChip(selected = briefTab == "eod", onClick = { briefTab = "eod" }, label = { Text(Tr.t("EOD Sweep"), fontFamily = BpUi) })
+                    FilterChip(selected = briefTab == "morning", onClick = { briefTab = "morning" }, colors = chipColors, label = { Text(Tr.t("Morning Brief"), fontFamily = BpUi) })
+                    FilterChip(selected = briefTab == "eod", onClick = { briefTab = "eod" }, colors = chipColors, label = { Text(Tr.t("EOD Sweep"), fontFamily = BpUi) })
                 }
                 if (briefTab == "morning") {
                     if (morning == null) {
@@ -223,6 +227,22 @@ internal fun FocusScreen(back: () -> Unit) {
                     } else {
                         val briefId = eod.optString("id")
                         Text(eod.optString("summary"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi))
+                        val shipped = eod.optJSONArray("shipped") ?: JSONArray()
+                        for (i in 0 until shipped.length()) {
+                            val s = shipped.optJSONObject(i) ?: continue
+                            val proj = s.optString("project")
+                            val ttl = s.optString("title")
+                            val lbl = if (proj.isNotEmpty()) "$proj · $ttl" else ttl
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(innerShape)
+                                    .background(dcs.background)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text(lbl, style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = Color(0xFF3FB950))
+                            }
+                        }
                         val props = eod.optJSONArray("overnightProposals") ?: JSONArray()
                         for (i in 0 until props.length()) {
                             val pr = props.optJSONObject(i) ?: continue
@@ -273,7 +293,13 @@ internal fun FocusScreen(back: () -> Unit) {
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("0${i + 1}", style = MaterialTheme.typography.labelSmall, color = dcs.primary)
+                        val openD = p.optInt("openDecisions", 0)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("0${i + 1}", style = MaterialTheme.typography.labelSmall, color = dcs.primary)
+                            if (openD > 0) {
+                                Text("$openD ${Tr.t("Waiting").lowercase()}", style = MaterialTheme.typography.labelSmall, color = warnAmber)
+                            }
+                        }
                         Text(p.optString("title"), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
                         Text(p.optString("detail"), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                     }
@@ -306,16 +332,20 @@ internal fun FocusScreen(back: () -> Unit) {
                         }
                         Text(d.optString("title"), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
                         Text(parseInlineMarkdown(d.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
-                        val preview = stagedPreviewText(d.optJSONObject("stagedAction"))
-                        if (preview.isNotEmpty()) {
-                            Box(
+                        val (headPreview, prosePreview) = stagedPreviewParts(d.optJSONObject("stagedAction"))
+                        if (headPreview.isNotEmpty()) {
+                            Column(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(innerShape)
                                     .background(dcs.background)
-                                    .padding(8.dp),
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Text(parseInlineMarkdown(preview, dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.labelSmall, color = dcs.onSurface)
+                                Text(parseInlineMarkdown(headPreview, dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.labelSmall, color = dcs.onSurface)
+                                if (prosePreview.isNotEmpty()) {
+                                    Text(prosePreview, style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurface)
+                                }
                             }
                         }
                         Text(d.optString("guardrailNote"), style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
@@ -403,7 +433,7 @@ internal fun FocusSettingsCard() {
     fun setKey(key: String, value: String) {
         scope.launch {
             runCatching {
-                DataClient.call("setting.set", JSONObject().put("key", key).put("value", value))
+                DataClient.call("focus.setting.set", JSONObject().put("key", key).put("value", value))
             }
             reload()
         }
@@ -443,9 +473,13 @@ internal fun FocusSettingsCard() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    val setChipColors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = rhythm != "manual", onClick = { rhythm = "adaptive"; setKey("focus.rhythm", "adaptive") }, label = { Text(Tr.t("Adaptive"), fontFamily = BpUi) })
-                        FilterChip(selected = rhythm == "manual", onClick = { rhythm = "manual"; setKey("focus.rhythm", "manual") }, label = { Text(Tr.t("Manual"), fontFamily = BpUi) })
+                        FilterChip(selected = rhythm != "manual", onClick = { rhythm = "adaptive"; setKey("focus.rhythm", "adaptive") }, colors = setChipColors, label = { Text(Tr.t("Adaptive"), fontFamily = BpUi) })
+                        FilterChip(selected = rhythm == "manual", onClick = { rhythm = "manual"; setKey("focus.rhythm", "manual") }, colors = setChipColors, label = { Text(Tr.t("Manual"), fontFamily = BpUi) })
                     }
                 }
                 HorizontalDivider()
