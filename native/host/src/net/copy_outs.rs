@@ -24,7 +24,7 @@ use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
     if copy {
         use crate::push::{apns::{Apns, Frame}, Carrier, Sent};
         let f = Frame::clear(&[], 0);
-        let sent = Arc::new(Apns::new()).send(n.hub.clone(), crate::bots::world::Device { token: "t".into(), platform: "ios".into(), kind: "alert".into(), env: "sandbox".into(), bundle: "b".into(), mute: false }, f).await;
+        let sent = Arc::new(Apns::new()).send(n.hub.clone(), crate::bots::world::Device { token: "t".into(), platform: "ios".into(), kind: "alert".into(), env: "sandbox".into(), bundle: "b".into(), mute: false, ..Default::default() }, f).await;
         assert!(matches!(&sent, Sent::Later(e) if e.contains("copy")), "{sent:?}");
         assert!(matches!(&r, Err(e) if e.contains("copy")), "{r:?}");
         assert_eq!(hits.load(Ordering::SeqCst), 0, "nothing reached the listener on a copy");

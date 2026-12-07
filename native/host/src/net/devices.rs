@@ -19,10 +19,17 @@ pub fn ok(p: &Value) -> bool {
     safe(get(p, "token", "")) && safe(get(p, "bundle", "")) && one_of(&["ios", "android"], get(p, "platform", ""))
         && one_of(&["alert", "activity", "start"], get(p, "kind", "")) && one_of(&["sandbox", "production"], get(p, "env", "production"))
 }
-/// Device.register's event: None for "bad device".
+/// Device.register's event: None for "bad device". Preserves optional display `name` (or `deviceName`) when non-empty.
 pub fn registered(p: &Value, now: u64) -> Option<Value> {
-    ok(p).then(|| json!({"$":"DeviceRegistered","token":get(p,"token",""),"platform":get(p,"platform",""),"kind":get(p,"kind",""),
-        "thread":get(p,"thread",""),"env":get(p,"env","production"),"bundle":get(p,"bundle",""),"at":now}))
+    if !ok(p) { return None }
+    let mut ev = json!({"$":"DeviceRegistered","token":get(p,"token",""),"platform":get(p,"platform",""),"kind":get(p,"kind",""),
+        "thread":get(p,"thread",""),"env":get(p,"env","production"),"bundle":get(p,"bundle",""),"at":now});
+    let raw_name = p.get("name").or_else(|| p.get("deviceName")).and_then(Value::as_str).unwrap_or("").trim();
+    if !raw_name.is_empty() {
+        let clean: String = raw_name.chars().filter(|c| !c.is_control()).take(120).collect();
+        if !clean.is_empty() { ev["name"] = json!(clean); }
+    }
+    Some(ev)
 }
 /// device.drop's event.
 pub fn dropped(p: &Value, now: u64) -> Value { json!({"$":"DeviceDropped","token":get(p,"token",""),"at":now}) }

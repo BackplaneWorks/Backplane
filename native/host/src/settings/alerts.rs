@@ -15,10 +15,53 @@ pub const WINDOW_S: u64 = 180;
 pub const BEAT_S: u64 = 60;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Look { pub thread: String, pub focused: bool, pub at: u64 }
+pub struct Look {
+    pub thread: String,
+    pub focused: bool,
+    pub at: u64,
+    /// Last user interaction timestamp (unix seconds); defaults to `at` when focused for legacy clients.
+    pub active_at: u64,
+    /// Client surface: `"desktop"`, `"web"`, `"mobile"`, or `""` (treated as `"desktop"`).
+    pub kind: String,
+}
 impl Look {
+    /// True for desktop/web clients that can suppress/defer mobile pushes (`"mobile"` never suppresses itself).
+    pub fn is_desk(&self) -> bool { self.kind != "mobile" }
     /// Look.sees: a focused desk showing the thread, heard from inside the window.
-    pub fn sees(&self, thread: &str, now: u64) -> bool { self.focused && self.thread == thread && now < self.at + WINDOW_S }
+    pub fn sees(&self, thread: &str, now: u64) -> bool { self.is_desk() && self.focused && self.thread == thread && now < self.at + WINDOW_S }
+    /// True when this desktop/web session is focused AND had user interaction within `timeout_s` seconds.
+    /// When `timeout_s == 0`, active-session deferral is disabled (always returns false).
+    pub fn active(&self, now: u64, timeout_s: u64) -> bool {
+        if timeout_s == 0 || !self.is_desk() || !self.focused || self.active_at == 0 { return false }
+        let hb_window = WINDOW_S.max(timeout_s.saturating_add(BEAT_S));
+        now < self.active_at.saturating_add(timeout_s) && now < self.at.saturating_add(hb_window)
+    }
+    /// True when this desktop/web session is actively focused on `thread` within `timeout_s`.
+    pub fn sees_active(&self, thread: &str, now: u64, timeout_s: u64) -> bool {
+        !thread.is_empty() && self.thread == thread && self.active(now, timeout_s)
+    }
+}
+/// Presence classification of connected desktop/web sessions relative to a target thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// No desktop/web session is focused and active within `timeout_s` (or `timeout_s == 0`).
+    Away,
+    /// At least one active focused desktop/web session is currently viewing `thread`.
+    ActiveSameThread,
+    /// At least one active focused desktop/web session is open, viewing a different thread (or none).
+    ActiveOtherThread,
+}
+/// Evaluate desktop/web presence for `thread` at `now` with `timeout_s`.
+pub fn presence_state(desks: &[(u64, Look)], thread: &str, now: u64, timeout_s: u64) -> Presence {
+    if timeout_s == 0 { return Presence::Away }
+    let mut any_active = false;
+    for (_, l) in desks {
+        if l.active(now, timeout_s) {
+            if !thread.is_empty() && l.thread == thread { return Presence::ActiveSameThread }
+            any_active = true;
+        }
+    }
+    if any_active { Presence::ActiveOtherThread } else { Presence::Away }
 }
 /// Desk.seen over every desk.
 pub fn seen(desks: &[(u64, Look)], thread: &str, now: u64) -> bool { desks.iter().any(|(_, l)| l.sees(thread, now)) }
@@ -40,6 +83,16 @@ pub fn lead(desks: &[(u64, Look)]) -> Option<u64> { desks.iter().fold(None::<(u6
 pub fn holds(kind: &str) -> bool { matches!(kind, "ask" | "done" | "fail" | "merged") }
 /// The record `kind\tkey\tsettled\tstamp\ttext`.
 pub fn parse(v: &str) -> (String, String, String) { let mut f = v.splitn(5, '\t'); let kind = f.next().unwrap_or("").to_string(); let key = f.next().unwrap_or("").to_string(); let text = f.nth(2).unwrap_or("").to_string(); (kind, key, text) }
+/// Full parse of `kind\tkey\tsettled\tstamp\ttext`, preserving `stamp` so distinct turns on the same thread get distinct deterministic IDs while replays share the same ID.
+pub fn parse_stamped(v: &str) -> (String, String, String, String) {
+    let mut f = v.splitn(5, '\t');
+    let kind = f.next().unwrap_or("").to_string();
+    let key = f.next().unwrap_or("").to_string();
+    let _settled = f.next();
+    let stamp = f.next().unwrap_or("").to_string();
+    let text = f.next().unwrap_or("").to_string();
+    (kind, key, stamp, text)
+}
 /// Push.alert.body.k without the last reply's line: a note, an ask or a merge says its own text.
 pub fn body(kind: &str, text: &str) -> String {
     match kind {
@@ -93,7 +146,28 @@ impl Desks {
     pub fn new() -> Arc<Desks> { Arc::new(Desks::default()) }
     /// The looks of desks still connected.
     pub fn live(&self, hub: &Hub) -> Vec<(u64, Look)> { let mut m = self.looks.lock().unwrap(); m.retain(|c, _| hub.is_attached(*c)); let mut v: Vec<_> = m.iter().map(|(c, l)| (*c, l.clone())).collect(); v.sort_by_key(|(c, _)| *c); v }
-    pub fn say(&self, client: u64, thread: &str, focused: bool, at: u64) { self.looks.lock().unwrap().insert(client, Look { thread: thread.chars().take(200).collect(), focused, at }); }
+    pub fn say(&self, client: u64, thread: &str, focused: bool, at: u64) {
+        self.say_full(client, thread, focused, at, if focused { at } else { 0 }, "desktop");
+    }
+    pub fn say_full(&self, client: u64, thread: &str, focused: bool, at: u64, active_at: u64, kind: &str) {
+        let k = match kind { "web" | "mobile" | "desktop" => kind, _ => "desktop" };
+        self.looks.lock().unwrap().insert(client, Look { thread: thread.chars().take(200).collect(), focused, at, active_at, kind: k.into() });
+    }
+    pub fn presence(&self, hub: &Hub, thread: &str, now: u64, timeout_s: u64) -> Presence {
+        presence_state(&self.live(hub), thread, now, timeout_s)
+    }
+    pub fn sessions_info(&self, hub: &Hub, now: u64, timeout_s: u64) -> Vec<Value> {
+        self.live(hub).into_iter().filter(|(_, l)| l.is_desk()).map(|(_, l)| {
+            let idle_s = if l.active_at == 0 { now } else { now.saturating_sub(l.active_at) };
+            json!({
+                "kind": if l.kind.is_empty() { "desktop" } else { &l.kind },
+                "focused": l.focused,
+                "thread": l.thread,
+                "active": l.active(now, timeout_s),
+                "idle_s": idle_s,
+            })
+        }).collect()
+    }
     pub fn forget(&self, client: u64) { self.looks.lock().unwrap().remove(&client); }
 }
 
@@ -112,8 +186,22 @@ impl RpcHandler for DeskRpc {
             let raw = p.get("thread").and_then(Value::as_str).unwrap_or("");
             let thread = raw.rsplit('|').next().unwrap_or(raw);
             let focused = p.get("focused").and_then(Value::as_bool).unwrap_or(false);
+            let kind = p.get("kind").and_then(Value::as_str).unwrap_or("desktop");
             let now = now_ms() / 1000;
-            self.0.say(who.client, thread, focused, now);
+            let active_at = if let Some(ms) = p.get("interacted_at_ms").and_then(Value::as_u64) {
+                if ms == 0 { 0 } else { (ms / 1000).min(now) }
+            } else if let Some(idle_ms) = p.get("idle_ms").and_then(Value::as_u64) {
+                now.saturating_sub(idle_ms / 1000)
+            } else if let Some(idle_s) = p.get("idle_s").and_then(Value::as_u64) {
+                now.saturating_sub(idle_s)
+            } else if p.get("active").and_then(Value::as_bool) == Some(false) {
+                0
+            } else if focused {
+                now
+            } else {
+                0
+            };
+            self.0.say_full(who.client, thread, focused, now, active_at, kind);
             // a focused desk showing a thread has seen it, as a phone opening it has (push.seen): its items leave the phones' badge. Without this, everything read
             // only on the desktop stayed in the book for a week (Nov 10: a badge of 138).
             if focused && !thread.is_empty() {
@@ -160,7 +248,7 @@ impl Observer for Alerts {
             }
             let Some(thread) = e["key"].as_str().and_then(|k| k.strip_prefix("alert.")) else { continue };
             let Some(v) = e["value"].as_str() else { continue };
-            let (kind, key, text) = parse(v);
+            let (kind, key, stamp, text) = parse_stamped(v);
             if kind.is_empty() { continue }
             let (hub, desks, thread) = (hub.clone(), self.0.clone(), thread.to_string());
             if tokio::runtime::Handle::try_current().is_err() { continue }
@@ -177,11 +265,13 @@ impl Observer for Alerts {
                 let looks = desks.live(&hub);
                 let watched = holds(&kind) && seen(&looks, &thread, now);
                 if !watched { if let Some(c) = lead(&looks) { let mut f = frame(&thread, &title, &text_body, &kind, &key); f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref())); hub.push(c, f); if kind == "ask" { desks.needs.lock().unwrap().told(&thread, c, &key); } } }
-                // the phones: the same record is a push of its own unless a focused desk in use shows the thread (0.14's rule; push/mod.rs `alert`)
-                if !watched {
+                // the phones: pass through push::alert (which applies presence-aware active-session timeout, deferral, and category filters);
+                // non-ask alerts on a thread already watched by a focused desk are suppressed immediately.
+                if !watched || kind == "ask" {
                     let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };
                     let last = if kind == "done" && text.is_empty() { let m = hub.model().await; m.page(&hub.store, &thread, 0, 8).ok().and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty()).map(|r| r.text.clone())).unwrap_or_default() } else { String::new() };
-                    crate::push::alert(&hub, &thread, &kind, &key, &phone_body(&kind, &text, &last), &ask, now).await;
+                    let dedup_key = if stamp.is_empty() { key.clone() } else if key.is_empty() { stamp.clone() } else { format!("{key}:{stamp}") };
+                    crate::push::alert(&hub, &thread, &kind, &dedup_key, &phone_body(&kind, &text, &last), &ask, now).await;
                 }
                 let state = match kind.as_str() { "fail" => "failed", "done" => "completed", _ => "" };
                 let _ = crate::settings::webhook::deliver(&hub, &thread, &kind, state, "", "", &text_body, &title).await;
@@ -193,7 +283,7 @@ impl Observer for Alerts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn l(t: &str, f: bool, at: u64) -> Look { Look { thread: t.into(), focused: f, at } }
+    fn l(t: &str, f: bool, at: u64) -> Look { Look { thread: t.into(), focused: f, at, active_at: if f { at } else { 0 }, kind: "desktop".into() } }
     #[test] fn a_focused_desk_in_use_watches_its_thread_only() {
         assert!(l("t1", true, 100).sees("t1", 200));
         assert!(!l("t1", true, 100).sees("t1", 280), "stale after the window");

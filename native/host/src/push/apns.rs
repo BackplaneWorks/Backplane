@@ -20,10 +20,11 @@ impl Frame {
     pub fn alert(s: &Say, badge: u64) -> Frame { Self::alert_with_sound(s, badge, true) }
     /// An alert with optional custom notification sound (`backplane_notify.caf` when enabled; omitted when muted).
     pub fn alert_with_sound(s: &Say, badge: u64, sound: bool) -> Frame {
+        let collapse = super::collapse_id(&s.key);
         let mut aps = json!({"alert":{"title":s.title,"body":s.body},"badge":badge,"thread-id":s.thread});
         if sound { aps["sound"] = json!(SOUND_FILE); }
-        Frame { push_type: "alert", priority: 10, collapse: s.key.clone(), payload: json!({"aps":aps,
-            "thread":s.thread,"ask":s.ask,"key":s.key,"kind":s.reason,"link":s.link,"hub":crate::push::hub_url()}) }
+        Frame { push_type: "alert", priority: 10, collapse: collapse.clone(), payload: json!({"aps":aps,
+            "thread":s.thread,"ask":s.ask,"key":collapse,"kind":s.reason,"link":s.link,"hub":crate::push::hub_url()}) }
     }
     /// A silent clear: the badge, and the notifications to take away. It shows nothing.
     pub fn clear(keys: &[String], badge: u64) -> Frame { Frame { push_type: "background", priority: 5, collapse: String::new(), payload: json!({"aps":{"content-available":1,"badge":badge},"clear":keys}) } }
@@ -36,10 +37,62 @@ pub fn outcome(status: &str, body: &str) -> Sent {
     let why = serde_json::from_str::<Value>(body).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default();
     match status {
         "200" => Sent::Ok,
-        "410" => Sent::Dead,
-        "400" | "403" if matches!(why.as_str(), "BadDeviceToken" | "DeviceTokenNotForTopic" | "Unregistered") => Sent::Dead,
-        _ => Sent::Later(format!("APNs {status} {why}")),
+        "410" => Sent::Dead(if why.is_empty() { "Unregistered".into() } else { why }),
+        "400" | "403" if matches!(why.as_str(), "BadDeviceToken" | "DeviceTokenNotForTopic" | "Unregistered") => Sent::Dead(why),
+        _ => Sent::Later(if why.is_empty() { format!("APNs {status}") } else { format!("APNs {status} {why}") }),
     }
+}
+/// Closed canonical error code set for client i18n lookup (falls back to `NetworkError` / `EnterpriseDeliveryFailed`).
+pub fn canonical_code(raw: &str) -> &'static str {
+    let r = raw.trim();
+    if r.is_empty() { return "" }
+    if r.contains("BadDeviceToken") { return "BadDeviceToken" }
+    if r.contains("Unregistered") { return "Unregistered" }
+    if r.contains("DeviceTokenNotForTopic") { return "DeviceTokenNotForTopic" }
+    if r.contains("InvalidProviderToken") { return "InvalidProviderToken" }
+    if r.contains("ExpiredProviderToken") { return "ExpiredProviderToken" }
+    if r.contains("TopicDisallowed") { return "TopicDisallowed" }
+    if r.contains("BadTopic") { return "BadTopic" }
+    if r.contains("APNs is not configured") || r.contains("push is not set up") || r.contains("ApnsUnconfigured") { return "ApnsUnconfigured" }
+    if r.contains("TooManyRequests") { return "TooManyRequests" }
+    if r.contains("BadCollapseId") { return "BadCollapseId" }
+    if r.contains("sign-in expired") || r.contains("revoked") || r.contains("EnterpriseAuthExpired") { return "EnterpriseAuthExpired" }
+    if r.contains("rate limited") || r.contains("EnterpriseRateLimited") { return "EnterpriseRateLimited" }
+    if r.contains("Enterprise push") || r.contains("EnterpriseDeliveryFailed") { return "EnterpriseDeliveryFailed" }
+    "NetworkError"
+}
+/// Map a raw APNs / Enterprise failure code or message to `(human_summary, next_step_hint)`.
+pub fn diagnose(raw: &str) -> (String, String) {
+    let r = raw.trim();
+    if r.is_empty() { return (String::new(), String::new()) }
+    if r.contains("BadDeviceToken") {
+        return ("Invalid device token for this APNs environment".into(), "Re-open the app on this phone to re-register (verify sandbox vs production build).".into())
+    }
+    if r.contains("Unregistered") {
+        return ("Device is no longer registered for push".into(), "Re-open the app on this phone with notifications allowed to re-register.".into())
+    }
+    if r.contains("DeviceTokenNotForTopic") {
+        return ("Device token does not match app bundle ID".into(), "Re-open the app on this phone to re-register.".into())
+    }
+    if r.contains("InvalidProviderToken") || r.contains("ExpiredProviderToken") {
+        return ("APNs signing token was rejected by Apple".into(), "Hub admin: verify push.apns.key, push.apns.keyid, and push.apns.team.".into())
+    }
+    if r.contains("TopicDisallowed") || r.contains("BadTopic") {
+        return ("APNs key is not authorized for this app bundle ID".into(), "Hub admin: check the APNs key topic permissions in Apple Developer Portal.".into())
+    }
+    if r.contains("APNs is not configured") || r.contains("push is not set up") {
+        return ("APNs is not configured on this hub".into(), "Hub admin: set push.apns.key, push.apns.keyid, and push.apns.team (or ~/.config/backplane/apns.env), or sign in to Enterprise.".into())
+    }
+    if r.contains("TooManyRequests") || r.contains("rate limited") {
+        return ("Push delivery was rate-limited".into(), "Delivery will resume automatically in a moment.".into())
+    }
+    if r.contains("sign-in expired") || r.contains("revoked") {
+        return ("Enterprise push sign-in expired or revoked".into(), "Sign in to Enterprise again in Settings.".into())
+    }
+    if r.contains("BadCollapseId") {
+        return ("Collapse ID was rejected by APNs".into(), "Collapse IDs must be at most 64 ASCII bytes.".into())
+    }
+    (format!("Push delivery failed ({r})"), "Check hub network connectivity and push configuration.".into())
 }
 fn b64(b: &[u8]) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b) }
 /// A DER ECDSA signature as the 64 bytes JWS wants.
@@ -132,7 +185,7 @@ impl Carrier for Apns {
 /// The log line for one send: what went, Apple's status, reason and apns-id, and what the hub does with it.
 pub fn said(what: &str, code: &str, body: &str, id: &str, s: &Sent) -> String {
     let why = serde_json::from_str::<Value>(body).ok().and_then(|v| v["reason"].as_str().map(str::to_string)).unwrap_or_default();
-    let then = match s { Sent::Ok => "", Sent::Dead => ": the token is retired", Sent::Later(_) => ": kept" };
+    let then = match s { Sent::Ok => "", Sent::Dead(_) => ": the token is retired", Sent::Later(_) => ": kept" };
     format!("push: APNs {what}: {code}{}{} apns-id {}{then}", if why.is_empty() { "" } else { " " }, why, if id.is_empty() { "-" } else { id })
 }
 /// Where the fallback is read: `BACKPLANE_APNS_ENV`, else `~/.config/backplane/apns.env` (the key file defaults to `apns/AuthKey_<key id>.p8` in the same folder).
