@@ -515,7 +515,7 @@ export function botNeedsAttention(
 /** The bots' mood words as the hub writes them, to their catalog keys. */
 const MOOD_WORD_KEYS: Record<string, string> = {
   "resting": "bots.mood.sleep", "asleep": "bots.mood.asleep", "ready": "bots.mood.idle", "working": "bots.mood.work", "thinking": "bots.mood.think",
-  "needs you": "bots.mood.wait", "talking": "bots.mood.talk", "failed": "bots.mood.error", "away": "bots.mood.away", "unreachable": "bots.mood.unreachable", "unreachable": "bots.mood.unreachable",
+  "needs you": "bots.mood.wait", "talking": "bots.mood.talk", "failed": "bots.mood.error", "away": "bots.mood.away", "unreachable": "bots.mood.unreachable",
 };
 export function botMoodWord(mood?: string, note?: string): { word: string; tone: "bad" | "run" | "dim" } {
   const tone: "bad" | "run" | "dim" =
@@ -1100,7 +1100,6 @@ export class SidebarView {
   private focusObserver: MutationObserver | null = null;
   private allFilter: "all" | "hw" | "sw" = "all";
   private snoozeMenuRowId = "";
-  private settleUndo: { keys: string[]; count: number } | null = null;
   private draggingThread: { id: string; projectKey: string; folder: string } | null = null;
   private creatingFolderForProject = "";
   private renamingFolderId = "";
@@ -1434,7 +1433,7 @@ export class SidebarView {
         if (!next) return;
         const nextIds = next.split(",");
         if (this.hubTabs && this.hubTabs.length > 0) {
-          const byId = new Map(this.hubTabs.map((x) => [x.id, x]));
+          const byId = new Map<string, SideTab>(this.hubTabs.map((x) => [x.id, x]));
           this.hubTabs = nextIds.map((id) => byId.get(id)).filter((x): x is SideTab => Boolean(x));
           this.renderTabs(this.filterText);
         }
@@ -2794,51 +2793,6 @@ export class SidebarView {
     return secWrap;
   }
 
-  /** Synthesize an Idle (`stale`) note section on older hubs that haven't added `stale` yet. */
-  private fallbackStaleSection(sections: SidebarSection[]): SidebarSection | null {
-    if (sections.some((s) => s.id === "stale" || s.kind === "note")) return null;
-    const readyKeys: string[] = [];
-    const readyNames: string[] = [];
-    let action = "projects-settle";
-    for (const s of sections) {
-      if (s.kind !== "projects") continue;
-      if (s.id === "quiet") continue;
-      for (const r of s.rows as SectionProjectRow[]) {
-        if (r.settleReady && (r.nav || r.settle || r.key)) {
-          const k = r.nav || r.settle || r.key || "";
-          if (k && !readyKeys.includes(k)) {
-            readyKeys.push(k);
-            readyNames.push(r.title || r.id);
-          }
-        }
-      }
-      if (s.headAction?.action === "projects-settle" && s.headAction.value && readyKeys.length === 0) {
-        const vals = s.headAction.value.split("\u001f").filter(Boolean);
-        for (const v of vals) readyKeys.push(v);
-        if (s.headAction.names) readyNames.push(s.headAction.names);
-        action = s.headAction.action;
-      }
-    }
-    if (readyKeys.length === 0) return null;
-    const summary = readyNames.join(", ");
-    return {
-      id: "stale",
-      kind: "note",
-      tab: "focus",
-      title: t("sidebar.idle", "Idle"),
-      count: readyKeys.length,
-      summary,
-      summaryTone: "",
-      headAction: {
-        label: `Settle ${readyKeys.length}`,
-        action,
-        value: readyKeys.join("\u001f"),
-        hint: "Nothing for a week: move to Quiet",
-        names: summary,
-      },
-      rows: [],
-    };
-  }
 
   private renderHubSections(frag: DocumentFragment, q: string, paneId: "focus" | "projects"): void {
     const allSections = this.sections ?? [];
@@ -3611,7 +3565,7 @@ export class SidebarView {
         if (!next) return;
         const nextIds = next.split(",");
         if (this.hubTabs && this.hubTabs.length > 0) {
-          const byId = new Map(this.hubTabs.map((x) => [x.id, x]));
+          const byId = new Map<string, SideTab>(this.hubTabs.map((x) => [x.id, x]));
           this.hubTabs = nextIds.map((id) => byId.get(id)).filter((x): x is SideTab => Boolean(x));
         }
         this.render();

@@ -1564,7 +1564,7 @@ function mountApp(): void {
     const focused = document.visibilityState === "visible" && document.hasFocus();
     const payload = deskPresence.poll(thread, focused, Date.now(), force);
     if (!payload) return;
-    void hub.rpc("desk.look", payload).catch(() => {});
+    void hub.rpc("desk.look", { ...payload }).catch(() => {});
   }
 
   function noteDeskInteraction(): void {
@@ -1573,7 +1573,7 @@ function mountApp(): void {
     const focused = document.visibilityState === "visible" && document.hasFocus();
     const payload = deskPresence.noteInteraction(thread, focused, Date.now());
     if (!payload) return;
-    void hub.rpc("desk.look", payload).catch(() => {});
+    void hub.rpc("desk.look", { ...payload }).catch(() => {});
   }
 
   document.addEventListener("visibilitychange", () => sendDeskLook());
@@ -1644,7 +1644,7 @@ function mountApp(): void {
           if (isRemote) {
             targets.push({ label: "This machine (here)", value: `${th.id}\u001f@here` });
           } else {
-            const hereName = (hub.hello?.hubName || "").toLowerCase();
+            const hereName = (hub.hello?.name || "").toLowerCase();
             for (const m of fleetInfo?.machines ?? []) {
               const name = (m.name || "").trim();
               const mid = (m.mid || "").trim();
@@ -1866,7 +1866,7 @@ function mountApp(): void {
             backdrop.remove();
             void refreshSections();
             if (res.state === "moved" && res.thread) {
-              void selectThread(res.thread);
+              void openThread(res.thread);
             }
           })
           .catch((e) => {
@@ -3187,7 +3187,7 @@ function mountApp(): void {
       addProject.reconcile();
       void flushOutbox();
     } else {
-      lastDeskLookKey = "";
+      deskPresence.reset();
       outbox.clearInFlight();
       syncOutboxBubbles(selectedThreadId);
       if (state === "revoked") {
@@ -3205,7 +3205,7 @@ function mountApp(): void {
       return;
     }
     if (frame.t === "notify") {
-      notifySound.onNotifyFrame(frame);
+      notifySound.onNotifyFrame(frame as { sound?: unknown });
       return;
     }
     if (frame.t === "voice") {
@@ -3236,7 +3236,7 @@ function mountApp(): void {
       void onboard.refresh();
     }
     if (p.k === "notify") {
-      notifySound.onNotifyFrame(p);
+      notifySound.onNotifyFrame(p as { sound?: unknown });
       return;
     }
     if (p.k === "clone" || p.k === "clone.repos" || p.k === "clone.signin") {

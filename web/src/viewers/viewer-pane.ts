@@ -751,7 +751,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     solid3d?.setTheme(light);
     scWebEmbed?.setTheme(light);
     activeTerm?.setTheme(light);
-    if (!layersPopover.hidden) renderLayersPopover();
+    if (!layersPop.hidden) renderLayersPopover();
   });
   themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
 

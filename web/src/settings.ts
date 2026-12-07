@@ -1804,6 +1804,11 @@ export class SettingsModal {
       testWrap.appendChild(box);
     }
     frag.appendChild(testWrap);
+
+    // Time zone (settings search's `notifications-timezone`): dropped from this page by the push-clients rewrite, back here
+    const tzRow = this.makeTimezoneRow(t("settings.timezone", "Time zone"));
+    this.applyRowHighlight(tzRow, "notifications-timezone");
+    frag.appendChild(tzRow);
   }
 
   private async loadLimits(): Promise<void> {

@@ -3,7 +3,7 @@
 // this renderer is a pure camera + hit-tester with zero idle repaint loops.
 
 import type { Plot2DFrame, PlotChunk } from "./cbor.ts";
-import { aeCanvasBgCss, aeChunkColor, aeProbeDimCss } from "./ae-theme.ts";
+import { aeCanvasBgCss, aeChunkColor, aeProbeDimCss } from "./ae-theme";
 
 export interface LayerMasks {
   off: number;

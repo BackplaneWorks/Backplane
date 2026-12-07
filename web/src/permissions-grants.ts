@@ -19,6 +19,9 @@ export interface PersonalApprovalGrantView {
   revoked_at_ms?: number | null;
 }
 
+/** A grant row as `approval.grants.get` / `approval.grants.revoke` answer it (Settings › Permissions). */
+export type ApprovalGrantRow = PersonalApprovalGrantView;
+
 export interface PermissionsGrantsCallbacks {
   onRevoke: (grantId: string) => void | Promise<void>;
   busyId?: string | null;
