@@ -293,9 +293,12 @@ pub async fn detect(home: &Path) -> Found {
         let mut i = agy::probe_dir(Path::new(&root));
         // no pinned agent: turns run the person's agy CLI (providers/agy_cli.rs), so the picker lists it and the models it offers this sign-in
         if i.have.is_empty() { if let Some(p) = at("agy") {
-            let unset = crate::agents::providers::agy_cli::storage_unset_here(&std::path::PathBuf::from(crate::plat::dirs::home_or_empty()));
+            let user_home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
+            let unset = crate::agents::providers::agy_cli::storage_unset_here(&user_home);
+            let mut env: Vec<(&str, &str)> = vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")];
+            if crate::agents::providers::agy_cli::storage_need_ssh_here(&user_home) { env.push(("SSH_CONNECTION", "backplane")); }
             i.cli = version(&p).await;
-            i.cli_models = run_unset(&p, &["models"], &[("AGY_CLI_DISABLE_AUTO_UPDATE", "1")], &unset, Duration::from_secs(30)).await.filter(|r| r.0 == 0).map_or(vec![], |r| agy::cli_models(&r.1));
+            i.cli_models = run_unset(&p, &["models"], &env, &unset, Duration::from_secs(30)).await.filter(|r| r.0 == 0).map_or(vec![], |r| agy::cli_models(&r.1));
             // the driver maps a thread's model and effort to agy's variant id from this list (kept only when agy listed something)
             if !i.cli_models.is_empty() { let _ = std::fs::create_dir_all(&root); let _ = std::fs::write(agy::bases_path(&home.to_string_lossy()), agy::bases_json(&agy::fold(&i.cli_models))); } } }
         i };

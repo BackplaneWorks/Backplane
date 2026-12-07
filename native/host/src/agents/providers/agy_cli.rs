@@ -103,6 +103,16 @@ pub fn storage_unset(file: Option<&str>, var: impl Fn(&str) -> Option<String>) -
 pub fn storage_unset_here(home: &Path) -> Vec<&'static str> {
     storage_unset(std::fs::read_to_string(token_file(home)).ok().as_deref(), |k| std::env::var(k).ok())
 }
+/// Whether `agy` should be given `SSH_CONNECTION=backplane` so it reads the file-based token store:
+/// true when the token file holds a refresh token (e.g. written during headless remote sign-in) and no SSH variable is already set.
+pub fn storage_need_ssh(file: Option<&str>, var: impl Fn(&str) -> Option<String>) -> bool {
+    let set = |k: &str| var(k).map_or(false, |v| !v.is_empty());
+    file.map_or(false, file_has_token) && !SSH_VARS.iter().any(|k| set(k))
+}
+/// [`storage_need_ssh`] for this machine: the person's token file and the hub's environment.
+pub fn storage_need_ssh_here(home: &Path) -> bool {
+    storage_need_ssh(std::fs::read_to_string(token_file(home)).ok().as_deref(), |k| std::env::var(k).ok())
+}
 
 /// The person's agy, found where the hub finds provider CLIs (its PATH, the login shell's, ~/.local/bin, ...; `.exe`/`.cmd` on Windows). In tests only `BACKPLANE_TEST_AGY` or `<home>/test-agy`.
 pub fn find() -> Option<PathBuf> {
@@ -544,6 +554,10 @@ mod tests {
         assert!(storage_unset(Some(full), env(ssh_bus)).is_empty(), "the file holds it: agy keeps reading the file, and never moves it into the keyring");
         assert!(storage_unset(Some(meta), env(&[("SSH_CLIENT", "1 2 3"), ("DBUS_SESSION_BUS_ADDRESS", "")])).is_empty(), "no session bus: no keyring to reach");
         assert!(storage_unset(Some(meta), env(&[("DBUS_SESSION_BUS_ADDRESS", "unix:x")])).is_empty(), "no SSH session: agy already uses its keyring");
+        assert!(storage_need_ssh(Some(full), env(&[])), "headless file token with no SSH vars: set SSH_CONNECTION so agy reads the file");
+        assert!(!storage_need_ssh(Some(full), env(ssh_bus)), "SSH var already set");
+        assert!(!storage_need_ssh(Some(meta), env(&[])), "metadata only: do not force file store");
+        assert!(!storage_need_ssh(None, env(&[])), "no token file");
         assert_eq!(token_file(Path::new("/h")), Path::new("/h/.gemini/antigravity-cli/antigravity-oauth-token"));
     }
     #[test] fn the_runner_takes_the_named_variables_out() {
