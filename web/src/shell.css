@@ -2256,7 +2256,9 @@ body.bp-resizing iframe {
   flex-shrink: 0;
 }
 .bp-rail-btn svg { color: color-mix(in srgb, var(--text) 68%, var(--bg)); }
-.bp-rail-btn:hover:not(:disabled) { background: var(--raise); color: var(--text); }
+/* hover only lifts the text: the raised background is the active page's alone (one active look on the rail) */
+.bp-rail-btn:hover:not(:disabled) { color: var(--text); }
+.bp-rail-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .bp-rail-btn:hover:not(:disabled) svg { color: var(--text); }
 .bp-rail-btn.present { border-left-color: var(--dim); color: var(--text); }
 .bp-rail-btn.present svg { color: var(--text); }
@@ -5009,9 +5011,8 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-popout-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; white-space: nowrap; }
 .bp-popout-proj { color: var(--dim); overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
 .bp-popout-thread { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
-.bp-popout-tabs {
-  display: flex; align-items: stretch; margin-left: auto; overflow-x: auto; scrollbar-width: none; min-width: 0; align-self: stretch;
-}
+.bp-popout-head > .bp-ovf { flex: 1 1 auto; min-width: 0; align-self: stretch; justify-content: flex-end; }
+.bp-popout-tabs { display: flex; align-items: stretch; align-self: stretch; }
 .bp-popout-tabs::-webkit-scrollbar { display: none; }
 .bp-popout-tab {
   flex-shrink: 0; padding: 0 9px; background: transparent; border: 0; border-bottom: 2px solid transparent;
@@ -5020,6 +5021,12 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-popout-tab:hover:not(:disabled) { color: var(--text); background: var(--raise); }
 .bp-popout-tab.is-on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .bp-popout-tab:disabled { opacity: 0.4; cursor: default; }
+.bp-popout-dock {
+  flex-shrink: 0; height: 24px; padding: 0 12px; border: 1px solid var(--accent); background: var(--accent); color: var(--bg);
+  font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap;
+}
+.bp-popout-dock:hover:not(:disabled) { filter: brightness(1.08); }
+.bp-popout-dock:disabled { opacity: 0.45; cursor: default; }
 .bp-popout-main { position: relative; flex: 1; min-height: 0; display: flex; }
 .bp-popout-main > .bp-viewer-pane.bp-popout-pane {
   position: static; flex: 1; width: auto; min-width: 0; min-height: 0; border-left: 0; z-index: auto;
@@ -5028,7 +5035,9 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 @media (max-width: 760px) {
   .bp-popout-main > .bp-mgmt-panel { position: absolute; inset: 0; width: auto; border-left: 0; z-index: 15; }
   .bp-popout-head { flex-wrap: wrap; padding: 4px 8px 0; gap: 2px 8px; }
-  .bp-popout-tabs { margin-left: 0; flex-basis: 100%; min-height: 28px; }
+  .bp-popout-crumb { flex: 1 1 0; }
+  .bp-popout-dock { order: 2; }
+  .bp-popout-head > .bp-ovf { order: 3; flex-basis: 100%; min-height: 28px; justify-content: flex-start; }
   .bp-popout-thread { max-width: 60vw; }
 }
 .bp-popout-foot { flex-shrink: 0; }
@@ -5041,15 +5050,45 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-popout-status[hidden] { display: none; }
 /* main window, top bar: where the viewer is, with Focus and Dock back; quiet and solid */
 .bp-popout-chip {
-  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 3px 0 8px; margin-right: 8px;
+  display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 3px; margin-right: 8px;
   border: 1px solid var(--rule); background: var(--raise); color: var(--text); font-size: 12px; white-space: nowrap;
 }
 .bp-popout-chip[hidden] { display: none; }
-.bp-popout-chip-lbl { color: var(--dim); margin-right: 2px; }
+.bp-popout-chip-sep { width: 1px; height: 12px; background: var(--rule); }
 .bp-popout-chip-btn {
   height: 18px; padding: 0 7px; border: 0; background: transparent; color: var(--text);
   font: inherit; font-size: 12px; cursor: pointer;
 }
 .bp-popout-chip-btn:hover { background: var(--panel); }
 .bp-popout-chip-btn.is-primary { color: var(--accent); }
-@media (max-width: 900px) { .bp-popout-chip-lbl { display: none; } }
+
+/* a row that may not fit (overflow-edges.ts): one line, scrolled sideways, named ‹ › edges when something is cut off */
+.bp-ovf { position: relative; display: flex; align-items: stretch; min-width: 0; }
+.bp-ovf-row { overflow-x: auto; scrollbar-width: none; flex-wrap: nowrap !important; min-width: 0; scroll-padding-inline: 24px; }
+.bp-ovf-row::-webkit-scrollbar { display: none; }
+.bp-ovf-row > * { flex-shrink: 0; }
+.bp-ovf-edge {
+  position: absolute; top: 0; bottom: 0; z-index: 2; width: 22px; padding: 0; border: 0;
+  background: var(--panel); color: var(--text); font-size: 15px; line-height: 1; cursor: pointer;
+}
+.bp-ovf-edge[hidden] { display: none; }
+.bp-ovf-left { left: 0; box-shadow: 6px 0 6px -4px rgba(0, 0, 0, 0.35); }
+.bp-ovf-right { right: 0; box-shadow: -6px 0 6px -4px rgba(0, 0, 0, 0.35); }
+.bp-ovf-edge:hover { color: var(--accent); }
+.bp-ovf-edge:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+/* the pop-out's viewer header: title and tools on one line at any width (the tools scroll) */
+.bp-popout-pane .bp-vh { flex-wrap: nowrap; }
+.bp-popout-pane .bp-vh-title { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.bp-popout-pane .bp-vh > .bp-ovf { flex: 1 1 auto; justify-content: flex-end; align-self: stretch; align-items: center; }
+.bp-popout-pane .bp-vh-actions { align-items: center; }
+.bp-popout-pane .bp-history-bar { flex-wrap: nowrap; }
+.bp-popout-pane .bp-ovf:has(> .bp-history-bar) { flex-shrink: 0; }
+.bp-popout-pane .bp-ovf:has(> .bp-history-bar[hidden]) { display: none; }
+.bp-popout-foot .bp-ovf:has(> .bp-mgmt-strip.bp-hidden) { display: none; }
+.bp-popout-foot .bp-mgmt-strip { flex: 1; }
+.bp-popout-foot .bp-mgmt-tabs { flex: none; overflow: visible; }
+/* the history bar fills its row; the tools keep their own width, put right by their wrapper (a scrolled row is never
+   end-justified: its first buttons would be unreachable) */
+.bp-popout-pane .bp-ovf > .bp-history-bar { flex: 1 1 auto; }
+.bp-popout-pane .bp-ovf > .bp-vh-actions { flex-shrink: 1; min-width: 0; }
+.bp-ovf { overflow: hidden; }

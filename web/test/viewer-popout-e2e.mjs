@@ -148,7 +148,15 @@ try {
           assert.ok(await page.locator('[data-testid="viewer-pane"]').evaluate(el => el.classList.contains('bp-hidden')), 'main viewer still docked');
           await page.locator('[data-testid="rail-board"][data-popped="true"]').waitFor({ timeout: 3000 });
           assert.equal(await tid(popup, 'viewer-popout-btn').count(), 0, 'pop-out offers Pop out again');
-          await tid(popup, 'viewer-dock-btn').waitFor();
+          // one exit, the primary Dock back at the window's top right; no Dock / ✕ in the pane header
+          await tid(popup, 'popout-dock-btn').waitFor();
+          assert.equal(await tid(popup, 'viewer-close-btn').count(), 0, 'pop-out still has a ✕');
+          assert.equal(await tid(popup, 'viewer-dock-btn').count(), 0, 'pop-out still has a second Dock');
+          {
+            const box = await tid(popup, 'popout-dock-btn').boundingBox();
+            const vw = await popup.evaluate(() => innerWidth);
+            assert.ok(box && box.y < 40 && vw - (box.x + box.width) < 24, 'Dock back is not top right: ' + JSON.stringify(box));
+          }
           await popup.waitForFunction(() => document.title === 'Board · ecc83-pp.kicad_pcb — Browser test — Browser fixture — Backplane', null, { timeout: 8000 });
           assert.equal(await tid(popup, 'popout-project').innerText(), 'Browser fixture');
           assert.equal(await tid(popup, 'popout-thread').innerText(), 'Browser test');
@@ -160,7 +168,8 @@ try {
           for (const want of ['bom', 'checks']) assert.ok(stripTabs.includes(want), 'pop-out strip lacks ' + want + ': ' + stripTabs);
           const size = popup.viewportSize() || await popup.evaluate(() => ({ width: innerWidth, height: innerHeight }));
           await page.locator('[data-testid="popout-chip"]:visible').waitFor({ timeout: 3000 });
-          assert.match(await tid(page, 'popout-chip').innerText(), /Board in its own window/);
+          assert.equal((await tid(page, 'popout-chip').innerText()).replace(/\s+/g, ' ').trim(), 'Focus viewer Dock back');
+          assert.equal(await tid(page, 'popout-chip').getAttribute('aria-label'), 'Board in its own window');
           assert.ok(await tid(page, 'popout-focus-btn').isVisible() && await tid(page, 'popout-dock-btn').isVisible(), 'main lacks Focus / Dock back');
           await shot(page, '02-main-while-popped');
           await shot(popup, '03-popout-board');
@@ -237,7 +246,29 @@ try {
           await tid(popup, 'mgmt-tab-bom').click();
           step('pop-out strip: Checks and BOM panels open in the pop-out');
 
-          // 6d. fresh screenshots of both windows: dark, light, narrow
+          // 6c'. one active look on the rail: while detached nothing is "active"; hovering a button does not make it look so
+          assert.equal(await page.locator('.bp-rail-btn.active').count(), 0, 'a rail button is active while detached');
+          const bgOf = id => page.evaluate(i => getComputedStyle(document.querySelector(`[data-testid="rail-${i}"]`)).backgroundColor, id);
+          const restBg = await bgOf('3d');
+          await tid(page, 'rail-mech').hover();
+          assert.equal(await bgOf('mech'), restBg, 'hovered rail button looks active');
+          step('rail: no active button while detached; hover does not look active');
+
+          // 6c''. narrow pop-out: one-line rows that scroll, with named ‹ › edges where something is cut off
+          await popup.setViewportSize({ width: 360, height: 760 });
+          await popup.waitForTimeout(300);
+          await tid(popup, 'popout-tools-more-right').waitFor({ timeout: 3000 });
+          assert.equal(await tid(popup, 'popout-tools-more-right').getAttribute('aria-label'), 'Viewer tools: more on the right');
+          const headRows = await popup.evaluate(() => { const r = document.querySelector('.bp-popout-pane .bp-vh').getBoundingClientRect(); return r.height; });
+          assert.ok(headRows < 48, 'viewer header wrapped at 360 px: ' + headRows);
+          await tid(popup, 'popout-tools-more-right').click();
+          await popup.waitForFunction(() => document.querySelector('.bp-popout-pane .bp-vh-actions').scrollLeft > 0, null, { timeout: 3000 });
+          await tid(popup, 'popout-tools-more-left').waitFor({ timeout: 3000 });
+          await shot(popup, '31-popout-dark-360-overflow');
+          step('narrow pop-out (360 px): header one line, tools scroll, named ‹ › edges work');
+
+          // 6d. fresh screenshots of both windows: dark, light, narrow (the mouse away from the rail)
+          await page.mouse.move(600, 400);
           await popup.setViewportSize({ width: 1100, height: 760 });
           await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'pop-out wide');
           await shot(page, '22-main-dark-detached');
@@ -268,7 +299,7 @@ try {
 
           // 7. Dock: back into the main window, window gone, mark cleared
           const closed = popup.waitForEvent('close');
-          await tid(popup, 'viewer-dock-btn').click();
+          await tid(popup, 'popout-dock-btn').click();
           await closed;
           await page.locator('[data-testid="viewer-pane"]:not(.bp-hidden)').waitFor();
           await page.locator('[data-testid="rail-board"].active').waitFor({ timeout: 5000 });
@@ -277,19 +308,9 @@ try {
           await shot(page, '08-main-after-dock');
           step('dock: window closed, page back inline, rail mark cleared', { docked: poppedKind });
 
-          // 8. ✕ in the pop-out closes it; the main window forgets it
-          let [p2] = await Promise.all([page.waitForEvent('popup'), tid(page, 'viewer-popout-btn').click()]);
-          watchErrors(p2, 'popout2');
-          await canvasDrawn(p2, '[data-testid="viewer-pane-popout"]', 'second pop-out');
-          const c2 = p2.waitForEvent('close');
-          await tid(p2, 'viewer-close-btn').click();
-          await c2;
-          await page.waitForFunction(() => !document.querySelector('[data-popped="true"]'), null, { timeout: 3000 });
-          assert.ok(await page.locator('[data-testid="viewer-pane"]').evaluate(el => el.classList.contains('bp-hidden')));
-          step('close (✕ in pop-out): window closed, main rail mark cleared, nothing re-docked');
-
+          let p2;
           // 9. the window closed from outside (OS close, Ctrl+W, a killed tab): the page comes back inline by itself
-          [p2] = await Promise.all([page.waitForEvent('popup'), (async () => { await tid(page, 'rail-board').click(); await tid(page, 'viewer-popout-btn').click(); })()]);
+          [p2] = await Promise.all([page.waitForEvent('popup'), tid(page, 'viewer-popout-btn').click()]);
           watchErrors(p2, 'popout-os');
           await canvasDrawn(p2, '[data-testid="viewer-pane-popout"]', 'pop-out before OS close');
           // a reload of the pop-out is not a close: it stays popped out
@@ -330,10 +351,10 @@ try {
           await page.reload();
           await tid(page, 'sidebar-list').waitFor();
           await page.locator('[data-testid="rail-schematic"][data-popped="true"]').waitFor({ timeout: 8000 });
-          assert.equal(await tid(p2, 'viewer-dock-btn').isEnabled(), true);
+          assert.equal(await tid(p2, 'popout-dock-btn').isEnabled(), true);
           await shot(page, '09-main-reloaded-adopts-popout');
           const c3 = p2.waitForEvent('close');
-          await tid(p2, 'viewer-dock-btn').click();
+          await tid(p2, 'popout-dock-btn').click();
           await c3;
           await page.locator('[data-testid="rail-schematic"].active').waitFor({ timeout: 5000 });
           step('reload: main re-adopted the pop-out and Dock brought it back');

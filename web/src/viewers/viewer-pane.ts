@@ -1003,24 +1003,10 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       controlsEl.append(popBtn);
     }
 
-    if (api.dock) {
-      const can = api.canDock ? api.canDock() : true;
-      const dockBtn = document.createElement("button");
-      dockBtn.type = "button";
-      dockBtn.className = "bp-v-btn bp-v-dock";
-      dockBtn.disabled = !can;
-      dockBtn.textContent = t("web.popout.dock", "Dock");
-      dockBtn.title = can
-        ? t("web.popout.dock.tip", "Put this back in the main window (Ctrl+Shift+D)")
-        : t("web.popout.dock.none", "The main window is closed: open Backplane to dock this");
-      dockBtn.setAttribute("data-testid", "viewer-dock-btn");
-      dockBtn.prepend(makePopIcon(true));
-      dockBtn.addEventListener("click", () => api.dock?.(page, currentTargetPath() ? { path: currentTargetPath() } : undefined));
-      controlsEl.append(dockBtn);
-    }
-
     api.onPageChange?.(page, pageLabel(page), fname, currentTargetPath());
 
+    // the popped-out window has one exit, its header's Dock back: no ✕ here
+    if (api.hideClose) return;
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "bp-v-btn bp-v-close";
