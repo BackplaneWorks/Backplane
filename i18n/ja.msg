@@ -6090,3 +6090,5 @@ onboard.tools.subhead = 基板・回路図にはKiCad、機構部品にはSolidC
 onboard.uber.subhead = メインアシスタントの名前と猫アイコンを選びます。
 onboard.welcome.usage.off = 匿名利用データ: オフ
 onboard.welcome.usage.on = 匿名利用データ: オン
+gpui.tray.show = トレイアイコンを表示
+gpui.tray.show.note = ウィンドウを閉じている間も実行中の作業や確認が必要な項目がわかるよう、システムトレイまたはメニューバーに Backplane アイコンを表示します。

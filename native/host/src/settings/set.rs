@@ -24,6 +24,7 @@ impl RpcHandler for SettingSet {
             // quiet hours are a window the push gate can read, or off; urgent is on or off: a value it could not read would silently turn the respect off
             if key == crate::push::QUIET && !(value.is_empty() || value == "off" || crate::push::window(value).is_some()) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"quiet hours are HH:MM-HH:MM, or off"})] }
             if key == crate::push::QUIET_URGENT && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"urgent is on or off"})] }
+            if key == "tray.enabled" && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"tray.enabled is on or off"})] }
             if key == super::browser_start::KEY && !super::browser_start::storable(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":super::browser_start::BAD})] }
             if key == super::models::FAVORITES_KEY && !super::models::favorites_value_ok(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"invalid models.favorites"})] }
             if key.starts_with("peer.own.") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that setting is the hub's own"})] }
@@ -234,5 +235,19 @@ mod tests {
         let saved = crate::settings::models::parse_favorite_keys(&again.setting("models.favorites").await.unwrap_or_default());
         assert_eq!(saved.len(), 2, "{saved:?}");
         assert!(saved.contains(&"claude/opus".to_string()) && saved.contains(&"codex/gpt-6".to_string()), "{saved:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")] async fn tray_enabled_validates_and_persists_across_restart() {
+        let home = crate::plat::tmp::dir("set-tray");
+        let hub = start(&home).await;
+        assert_eq!(call(&hub, "setting.set", json!({"key":"tray.enabled","value":"maybe"})).await["ok"], false);
+        assert_eq!(call(&hub, "setting.set", json!({"key":"tray.enabled","value":"off"})).await["ok"], true);
+        assert_eq!(hub.setting("tray.enabled").await.as_deref(), Some("off"));
+        drop(hub);
+        let again = start(&home).await;
+        assert_eq!(again.setting("tray.enabled").await.as_deref(), Some("off"), "tray.enabled=off survives hub restart");
+        assert_eq!(call(&again, "setting.set", json!({"key":"tray.enabled","value":"on"})).await["ok"], true);
+        assert_eq!(again.setting("tray.enabled").await.as_deref(), Some("on"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 }
