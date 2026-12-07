@@ -194,6 +194,26 @@ enum SolidCraftBundleSupport {
         const readOnly = params.get("readonly") === "1";
         const INSTANCE_ID = Math.random().toString(36).slice(2, 10);
         const STALE_BRIDGE_MS = 60 * 60 * 1000;
+        let fatalBootError = "";
+        let fatalBootAt = 0;
+
+        function recordBootError(msg) {
+          const text = String(msg || "").trim();
+          if (!text || fatalBootError) return;
+          if (/panicked at|RuntimeError|unreachable|WebGPU|wgpu|Out of memory|memory access out of bounds/i.test(text)) {
+            fatalBootError = text;
+            fatalBootAt = performance.now();
+          }
+        }
+
+        window.addEventListener("error", (ev) => {
+          if (ev.target && ev.target !== window) return;
+          recordBootError(ev.message || (ev.error && ev.error.message) || "");
+        });
+        window.addEventListener("unhandledrejection", (ev) => {
+          const r = ev.reason;
+          recordBootError((r && (r.message || r.stack)) || String(r || ""));
+        });
 
         function bridgeTs(name, prefix) {
           if (!name.startsWith(prefix)) return 0;
@@ -404,15 +424,54 @@ enum SolidCraftBundleSupport {
           return new Uint8Array(await resp.arrayBuffer());
         }
 
-        async function waitForApi(timeoutMs = 30000) {
+        function readLoadingFailure() {
+          const el = document.getElementById("solidcraft_loading");
+          if (!el) return "";
+          const p = el.querySelector("p");
+          if (p) {
+            return (el.innerText || el.textContent || "").trim();
+          }
+          const txt = (el.textContent || "").trim();
+          return /failed to start/i.test(txt) ? txt : "";
+        }
+
+        function tryWebGLFallback(reason) {
+          if (params.has("webgl") || params.get("bp_gl_retry") === "1") return false;
+          if (!navigator.gpu) return false;
+          notifyHost({ type: "bp:solidcraft:diag", level: "fallback", message: `Retrying with WebGL2 after: ${reason}` });
+          const nextUrl = new URL(window.location.href);
+          nextUrl.searchParams.set("webgl", "1");
+          nextUrl.searchParams.set("bp_gl_retry", "1");
+          window.location.replace(nextUrl.toString());
+          return true;
+        }
+
+        async function waitForApi(timeoutMs = 45000, allowWebGLFallback = false) {
           const deadline = performance.now() + timeoutMs;
           while (performance.now() < deadline) {
             if (window.solidcraft && typeof window.solidcraft.execute === "function" && typeof window.solidcraft.request === "function") {
               return window.solidcraft;
             }
+            const loadErr = readLoadingFailure();
+            if (loadErr) {
+              if (allowWebGLFallback && tryWebGLFallback(loadErr)) {
+                return await new Promise(() => {});
+              }
+              throw new Error(loadErr);
+            }
+            if (fatalBootError && performance.now() - fatalBootAt >= 1500) {
+              if (allowWebGLFallback && tryWebGLFallback(fatalBootError)) {
+                return await new Promise(() => {});
+              }
+              throw new Error(fatalBootError);
+            }
             await new Promise((r) => setTimeout(r, 50));
           }
-          throw new Error("SolidCraft Web API timed out");
+          const finalErr = readLoadingFailure() || fatalBootError;
+          if (allowWebGLFallback && tryWebGLFallback(finalErr || "SolidCraft Web API timed out")) {
+            return await new Promise(() => {});
+          }
+          throw new Error(finalErr ? `SolidCraft Web API timed out (${finalErr})` : "SolidCraft Web API timed out");
         }
 
         async function openStagedOpfs(api, opfsName, timeoutMs = 15000) {
@@ -440,7 +499,10 @@ enum SolidCraftBundleSupport {
             show_home_on_startup: false,
           };
           if (theme === "light" || theme === "dark") prefs.viewport_theme = theme;
-          await api.request("ui.prefs", prefs).catch(() => {});
+          await Promise.race([
+            api.request("ui.prefs", prefs).catch(() => {}),
+            new Promise((r) => setTimeout(r, 3000)),
+          ]);
         }
 
         async function waitForExportedBytes(saveName, timeoutMs = 10000) {
@@ -644,7 +706,7 @@ enum SolidCraftBundleSupport {
             const wasm = await mod.default({ module_or_path: wasmResp });
             window.wasmBindings = mod;
             window.dispatchEvent(new CustomEvent("TrunkApplicationStarted", { detail: { wasm } }));
-            const api = await waitForApi(30000);
+            const api = await waitForApi(45000, true);
             await applyEmbeddedPrefs(api, initialTheme);
             if (stagedName) {
               reportStage("open", baseOf(currentPath));

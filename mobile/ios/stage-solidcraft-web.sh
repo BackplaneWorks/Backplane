@@ -12,6 +12,7 @@ URL="${BACKPLANE_SOLIDCRAFT_FEED:-https://github.com/tangency-labs/solidcraft/re
 CACHE="${SOLIDCRAFT_WEB_CACHE:-$HOME/.cache/backplane-solidcraft-web}"
 PREPARED="$CACHE/prepared-${VERSION}"
 DEST="$HERE/Backplane/SolidCraftWeb.bundle"
+STAMP="${SHA256}:v2"
 
 sha256_of() {
   if command -v shasum >/dev/null 2>&1; then
@@ -23,7 +24,7 @@ sha256_of() {
 
 mkdir -p "$CACHE" "$DEST"
 
-if [ ! -f "$PREPARED/.ready" ] || [ "$(cat "$PREPARED/.ready" 2>/dev/null || true)" != "$SHA256" ]; then
+if [ ! -f "$PREPARED/.ready" ] || [ "$(cat "$PREPARED/.ready" 2>/dev/null || true)" != "$STAMP" ]; then
   ZIP="$CACHE/$ASSET"
   GOT=""
   [ -f "$ZIP" ] && GOT=$(sha256_of "$ZIP")
@@ -57,6 +58,7 @@ if [ ! -f "$PREPARED/.ready" ] || [ "$(cat "$PREPARED/.ready" 2>/dev/null || tru
   gzip -9 -c "$SRC/$JS_NAME" > "$OUT/${JS_NAME}.gz"
   [ -n "$CSS_NAME" ] && cp "$SRC/$CSS_NAME" "$OUT/$CSS_NAME"
   [ -f "$SRC/loading-logo.svg" ] && cp "$SRC/loading-logo.svg" "$OUT/loading-logo.svg"
+  [ -f "$SRC/compute-worker.js" ] && cp "$SRC/compute-worker.js" "$OUT/compute-worker.js"
   [ -d "$SRC/fonts" ] && cp -R "$SRC/fonts" "$OUT/fonts"
   for f in LICENSE-APACHE LICENSE-MIT NOTICE; do
     [ -f "$SRC/$f" ] && cp "$SRC/$f" "$OUT/$f"
@@ -67,7 +69,7 @@ if [ ! -f "$PREPARED/.ready" ] || [ "$(cat "$PREPARED/.ready" 2>/dev/null || tru
   cat > "$OUT/manifest.json" <<JSON
 {"version":"$VERSION","js":"$JS_NAME","wasm":"$WASM_NAME","css":"$CSS_NAME","wasmSize":$WASM_SIZE,"jsSize":$JS_SIZE}
 JSON
-  printf '%s\n' "$SHA256" > "$OUT/.ready"
+  printf '%s\n' "$STAMP" > "$OUT/.ready"
 
   rm -rf "$PREPARED"
   mv "$OUT" "$PREPARED"
@@ -75,9 +77,9 @@ fi
 
 DEST_KEY=$(printf '%s' "$DEST" | (shasum -a 256 2>/dev/null || sha256sum) | awk '{print $1}')
 STAGED_STAMP="$CACHE/staged-${DEST_KEY}.ready"
-if [ -f "$DEST/manifest.json" ] && [ "$(cat "$STAGED_STAMP" 2>/dev/null || true)" = "$SHA256" ]; then
+if [ -f "$DEST/manifest.json" ] && [ "$(cat "$STAGED_STAMP" 2>/dev/null || true)" = "$STAMP" ]; then
   exit 0
 fi
 rsync -a --delete --exclude .ready "$PREPARED/" "$DEST/"
-printf '%s\n' "$SHA256" > "$STAGED_STAMP"
+printf '%s\n' "$STAMP" > "$STAGED_STAMP"
 du -sh "$DEST"
