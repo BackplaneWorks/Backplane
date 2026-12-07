@@ -19,11 +19,21 @@ final class MachinesModel {
         guard let r: DMachinesPage = try? await client.call("machines.page") else { loaded = true; return }
         rows = DVoiceRow.parse(r.rows); busy = r.busy; loaded = true
     }
+    /// Trims pasted sign-in codes/keys (`sikeys`/`sicode`) before `machines.page.act` sends `secret-save`.
+    static func actFields(action: String, fields: [String: String]) -> [String: String] {
+        guard action == "secret-save" else { return fields }
+        var out = fields
+        for k in ["sikeys", "sicode"] {
+            if let v = out[k] { out[k] = v.trimmingCharacters(in: .whitespacesAndNewlines) }
+        }
+        return out
+    }
     /// A press on a row's button; returns the hub's error for the row, if any.
     func act(action: String, value: String, fields: [String: String]) async -> String {
         guard let client else { return "" }
+        let sendFields = Self.actFields(action: action, fields: fields)
         do {
-            let reply: DMachinesActReply = try await client.call("machines.page.act", ["action": action, "value": value, "fields": fields])
+            let reply: DMachinesActReply = try await client.call("machines.page.act", ["action": action, "value": value, "fields": sendFields])
             if let u = reply.url, !u.isEmpty { _ = DPageLocal.run("open-url", u) }
             await load()
             return ""

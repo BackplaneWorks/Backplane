@@ -349,6 +349,11 @@ impl Terms {
         let sc = g.screens.get(key)?;
         Some((emb::text(&sc.vt), sc.state.clone(), g.shells.contains_key(key), sc.vt.cols()))
     }
+    /// Whether the program on `key` currently has bracketed paste (?2004) enabled.
+    pub async fn bpaste(&self, key: &str) -> bool {
+        let g = self.inner.lock().await;
+        g.screens.get(key).map_or(false, |sc| sc.vt.bpaste())
+    }
     /// The chat terminals of a thread that are running now.
     pub async fn running_of(&self, thread: &str) -> Vec<String> { let pre = format!("x:{thread}:"); self.inner.lock().await.shells.keys().filter(|k| k.starts_with(&pre)).cloned().collect() }
     pub async fn shell_count(&self) -> usize { self.inner.lock().await.shells.len() }
