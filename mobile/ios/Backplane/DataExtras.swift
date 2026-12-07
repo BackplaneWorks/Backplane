@@ -283,22 +283,22 @@ struct DataMentionBar: View {
             if client.has("mentions"), let t = tail, resultAnchor == anchor, !items.isEmpty {
                 DLine()
                 HStack(alignment: .top, spacing: 0) {
-                ScrollView { VStack(spacing: 0) { ForEach(items.prefix(5)) { m in
-                    Button {
-                        let completed = t.completing(text, with: m.written)
-                        pick(completed.text, completed.caret, m)
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: sigilIcon(m.sigil)).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 20)
-                            Text(m.label.hasPrefix(m.sigil) ? m.label : m.sigil + m.label).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                            Spacer(minLength: 8)
-                            Text(Tr.t(m.detail)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
-                        }.padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("data.mention." + m.written)
-                    DLine()
-                } } }.frame(height: CGFloat(min(items.count, 2)) * 45)
+                    ScrollView { VStack(spacing: 0) { ForEach(items.prefix(5)) { m in
+                        Button {
+                            let completed = t.completing(text, with: m.written)
+                            pick(completed.text, completed.caret, m)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: sigilIcon(m.sigil)).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 20)
+                                Text(m.label.hasPrefix(m.sigil) ? m.label : m.sigil + m.label).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(Tr.t(m.detail)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
+                            }.padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("data.mention." + m.written)
+                        DLine()
+                    } } }.frame(height: CGFloat(min(items.count, 2)) * 45)
                     Button(action: dismiss) {
                         Image(systemName: "xmark").frame(width: 44, height: 44)
                     }
@@ -310,6 +310,7 @@ struct DataMentionBar: View {
             }
         }
         .background(BackplaneDesign.panel)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("data.mentions")
         .task(id: "\(thread)|\(selection?.location ?? -1)|\(client.has("mentions"))|\(text)|\(tail?.sigil ?? "")|\(tail?.query ?? "")") {
             guard client.has("mentions"), let t = tail, let anchor else { items = []; resultAnchor = nil; return }
