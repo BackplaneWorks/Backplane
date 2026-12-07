@@ -416,7 +416,11 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
     tools
 }
 
+/// The pane's last controls: Pop out (or, in its own window, Dock back: detach.rs) and Close.
 fn viewer_close(cx: &mut Context<Backplane>, light: bool, page: Option<&str>) -> impl IntoElement {
+    div().flex().flex_shrink_0().items_center().gap_1().child(super::detach::header_button(cx, light)).child(close_only(cx, light, page))
+}
+fn close_only(cx: &mut Context<Backplane>, light: bool, page: Option<&str>) -> impl IntoElement {
     let c = |n: &str| theme::color(light, n);
     let button = div().id("viewer-close");
     let button = match page { Some(page) => crate::ui::with_rect(button, || format!("pane-close:{page}")), None => button };

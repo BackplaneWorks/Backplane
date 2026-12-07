@@ -46,7 +46,7 @@ pub struct Tab {
     /// a resize in flight (when, the physical width asked for) and how long the last one took to reach a painted frame (ms, -1 none)
     resize_at: Mutex<Option<(std::time::Instant, u32)>>, resize_done: Arc<Mutex<f64>>,
     /// windowed: the client window it is a child of, and its own native window once CEF made it (0 before)
-    pub host: Option<native::Host>, native: std::sync::atomic::AtomicU64,
+    pub host: Option<native::Host>, native: std::sync::atomic::AtomicU64, /** the client window it was moved into since (screens/detach.rs) */ moved_to: Mutex<Option<native::Host>>,
     /// windowed on X11: the container window of ours Chromium's is a child of (cef_native::container), 0 elsewhere
     frame: u64, placed_size: Mutex<(i32, i32)>,
     /// windowed: key presses the page sends back to Chromium after the client did not want them (on_pre_key_event lets these through)
@@ -119,9 +119,9 @@ wrap_life_span_handler! {
             if _disp == WindowOpenDisposition::SAVE_TO_DISK { if let (Some(b), Some(u)) = (_b, _url) { if let Some(h) = b.host() { h.start_download(Some(u)); } } return true as _ }
             let (Some(wi), Some(client)) = (wi, client) else { return true as _ };
             let (w, h_) = self.tab.size(); let h = h_; let scale = self.tab.scale_milli.load(Ordering::Relaxed) as f32 / 1000.0;
-            let tab = Tab::detached("", w, h, scale, self.tab.wake.clone(), self.tab.host);
+            let tab = Tab::detached("", w, h, scale, self.tab.wake.clone(), self.tab.host_now());
             *client = Some(client_for(&tab)); wi.runtime_style = RuntimeStyle::ALLOY;
-            match self.tab.host { Some(h) => { child_of(wi, tab.parent(h), native::R { x: 0, y: 0, w: w as i32, h: h_ as i32 }); } None => { wi.windowless_rendering_enabled = true as _; } }
+            match tab.host { Some(h) => { child_of(wi, tab.parent(h), native::R { x: 0, y: 0, w: w as i32, h: h_ as i32 }); } None => { wi.windowless_rendering_enabled = true as _; } }
             self.tab.st.lock().unwrap().popup_tabs.push(tab); let _ = self.tab.wake.try_send(());
             false as _
         }
@@ -482,7 +482,7 @@ impl Tab {
         static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
         let frame = host.and_then(native::container).map_or(0, |c| match c { native::Host::X11(id) => id as u64, _ => 0 });
         if frame != 0 { native::register_press_wake(frame, wake.clone()); }
-        Arc::new(Tab { st: Mutex::new(State { url: url.into(), ..Default::default() }), browser: Mutex::new(None), cursor: Mutex::new(Cur::Default), w: w.max(1).into(), h: h.max(1).into(), scale_milli: ((scale * 1000.0) as u32).into(), wake, hidden: AtomicBool::new(false), focus_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed), id: AtomicI32::new(0), paints: Default::default(), resize_at: Mutex::new(None), resize_done: Arc::new(Mutex::new(-1.0)), placed_size: Mutex::new((0, 0)), frame, host, native: Default::default(), reinject: AtomicU32::new(0) })
+        Arc::new(Tab { st: Mutex::new(State { url: url.into(), ..Default::default() }), browser: Mutex::new(None), cursor: Mutex::new(Cur::Default), w: w.max(1).into(), h: h.max(1).into(), scale_milli: ((scale * 1000.0) as u32).into(), wake, hidden: AtomicBool::new(false), focus_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed), id: AtomicI32::new(0), paints: Default::default(), resize_at: Mutex::new(None), resize_done: Arc::new(Mutex::new(-1.0)), placed_size: Mutex::new((0, 0)), frame, host, native: Default::default(), moved_to: Mutex::new(None), reinject: AtomicU32::new(0) })
     }
     /// The browser, taken out of its lock before CEF is called: on macOS CEF runs callbacks on this thread inside the call (`on_before_close` takes
     /// the same lock), so holding it across the call deadlocked the window on closing a tab (test/browser/browser_e2e.py, macos-latest).
@@ -553,6 +553,16 @@ impl Tab {
     /// The window Chromium's is made a child of: our container (X11), else the client's own.
     fn parent(&self, h: native::Host) -> native::Host { if self.frame != 0 { native::Host::X11(self.frame as u32) } else { h } }
     /// The window placed over the pane: the container on X11, Chromium's own elsewhere.
+    /// The client window it is a child of now: where it was made, or where it was moved since (the viewer popped out or docked back).
+    pub fn host_now(&self) -> Option<native::Host> { self.moved_to.lock().unwrap().or(self.host) }
+    /// Moved into the client window `to` (hidden until placed there); false when the platform could not move it.
+    pub fn rehost(&self, to: native::Host) -> bool {
+        if self.host.is_none() { return true }
+        if self.host_now() == Some(to) { return true }
+        let ok = native::rehost(self.frame, self.native(), to);
+        if ok { *self.moved_to.lock().unwrap() = Some(to); }
+        ok
+    }
     pub fn outer(&self) -> u64 { if self.frame != 0 { self.frame } else { self.native() } }
     pub fn place(&self, r: Option<native::R>) {
         let w = self.native();
@@ -579,7 +589,7 @@ impl Tab {
         } else {
             let target = self.outer();
             native::clear_press(target);
-            if target != 0 && let Some(h) = self.host { native::focus_host(h, target); }
+            if target != 0 && let Some(h) = self.host_now() { native::focus_host(h, target); }
             self.focus(false);
         }
     }
@@ -587,7 +597,7 @@ impl Tab {
     pub fn yank_keyboard_up_to(&self, max_clear_seq: u64) {
         let target = self.outer();
         native::clear_press_up_to(target, max_clear_seq);
-        if target != 0 && let Some(h) = self.host { native::focus_host(h, target); }
+        if target != 0 && let Some(h) = self.host_now() { native::focus_host(h, target); }
         self.focus(false);
     }
     /// windowed: clears CEF/press focus up to `max_clear_seq` for a non-active tab without changing GPUI focus or focusing the host window

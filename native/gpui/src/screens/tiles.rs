@@ -196,7 +196,8 @@ pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool
         let kind = row["kind"].as_str().unwrap_or_default();
         let focused = layout["focus"] == id.as_str();
         let header = Header { identity: Identity::new(kind, &row["identity"]).tile(focused),
-            controls: Controls { tools: vec![], close: Empty.into_any_element() } };
+            // the focused tile's corner: Pop out the whole viewer, or Dock it back (detach.rs)
+            controls: Controls { tools: vec![], close: if focused { super::detach::header_button(cx, light) } else { Empty.into_any_element() } } };
         let header = super::tile_menu::decorate(cx,light,thread,row,false,&app.screens.tile_menu,header);
         let body = if let Some(reason) = row["error"].as_str() {
             panestate::view(light, &PaneState::error(trs(reason),false),None)

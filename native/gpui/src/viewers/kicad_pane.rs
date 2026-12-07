@@ -1954,7 +1954,8 @@ impl KicadPane {
         }
         if self.container.is_some() || self.attached { return }
         let Some(top) = top else { self.info = json!({"state": "failed", "reason": crate::i18n::trs("this window cannot hold another program's (only X11 and XWayland for now)")}); self.attached = true; return };
-        self.toplevel = top; self.home = top;
+        // home is the main window even when the editor is first drawn in the viewer's own window (screens/detach.rs): it goes back there
+        self.toplevel = top; self.home = crate::screens::detach::main_top().unwrap_or(top);
         // the project's container kept from its last View (KiCad's frames still in it, attached): the editor is mapped in this very frame where
         // it was, with no round trip and no frame of the pane's background
         if let Some(k) = take_kept(top, &self.project) {

@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Do { AddBeside, Rail(String, String), SolidCraft(String), Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
+pub enum Do { AddBeside, /** the viewer's own window (detach.rs): out, back, or to the front */ Viewer(String), Rail(String, String), SolidCraft(String), Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
     /** the sidebar's "Add project" (the hub's folder picker) */ AddProject, /** Find across threads (Ctrl+Shift+F) */ FindAll, /** the sidebar's filter, focused */ Filter, /** the Improvements panel */ Improvements, /** Plan mode's next setting (Shift+Tab) */ PlanMode,
     /** a Settings page (the hub's `settingsPages`, or this app's own: `@accounts`, `@hubs`, `@keys`) and the other words it is found by, lowercase */ SettingsPage(String, String) }
 #[derive(Clone, Debug, PartialEq)]
@@ -24,7 +24,7 @@ pub fn shortcut(it: &Item, current: &str, l: &crate::local::Local) -> String {
 }
 
 #[derive(Default)]
-pub struct Palette { can_embed: bool, pub(crate) editor_active: bool, pub(crate) solidcraft_open: bool, pub(crate) solidcraft_popped: bool, pub(crate) solidcraft_full: bool, pub(crate) solidcraft_installed: Option<bool>, pub focus: bool, pub open: bool, pub input: Option<Entity<Composer>>, pub q: String, pub ix: usize,
+pub struct Palette { can_embed: bool, pub(crate) viewer_out: bool, pub(crate) editor_active: bool, pub(crate) solidcraft_open: bool, pub(crate) solidcraft_popped: bool, pub(crate) solidcraft_full: bool, pub(crate) solidcraft_installed: Option<bool>, pub focus: bool, pub open: bool, pub input: Option<Entity<Composer>>, pub q: String, pub ix: usize,
     /// "Search in thread": the thread (its raw id) the box searches, "" for the whole palette
     pub scope: String,
     /// Find across threads (Ctrl+Shift+F): the box lists only what was said, and the threads named by the words
@@ -254,6 +254,13 @@ pub fn listed(data: &Value, p: &Palette) -> Vec<Item> {
         let (act, label) = if p.solidcraft_popped { ("bring_back", trs("SolidCraft: Bring back")) } else { ("detach", trs("SolidCraft: Pop out")) };
         all.push(Item { label, place: trs("viewer"), kind: "action", what: Do::SolidCraft(act.into()), row: Value::Null });
     }
+    // the viewer in a window of its own (detach.rs): Pop out, or while it is out, Show it and Dock it back
+    if p.viewer_out {
+        all.push(Item { label: trs("Viewer: Dock back into the main window"), place: trs("viewer"), kind: "action", what: Do::Viewer("dock".into()), row: Value::Null });
+        all.push(Item { label: trs("Viewer: Show its window"), place: trs("viewer"), kind: "action", what: Do::Viewer("show".into()), row: Value::Null });
+    } else {
+        all.push(Item { label: trs("Viewer: Pop out into its own window"), place: trs("viewer"), kind: "action", what: Do::Viewer("popout".into()), row: Value::Null });
+    }
     if p.solidcraft_installed == Some(false) {
         all.push(Item { label: trs("Install SolidCraft"), place: trs("Settings"), kind: "action", what: Do::SolidCraft("settings".into()), row: Value::Null });
     }
@@ -302,6 +309,7 @@ impl Backplane {
         self.screens.palette.can_embed = crate::viewers::kicad_pane::can_embed(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), &self.data["thread"]);
         self.screens.palette.editor_active = self.dock_editor_active(&self.data["thread"], self.screens.palette.can_embed, cx);
         self.screens.palette.solidcraft_open = self.screens.solidcraft.is_some();
+        self.screens.palette.viewer_out = self.screens.detach.window.is_some();
         self.screens.palette.solidcraft_popped = self.screens.solidcraft.as_ref().is_some_and(|p| p.read(cx).popped);
         self.screens.palette.solidcraft_full = self.screens.solidcraft_full;
         self.screens.palette.solidcraft_installed = self.screens.solidcraft_infos.get("solidcraft.runtime").and_then(|v| v["installed"].as_bool());
@@ -323,7 +331,7 @@ impl Backplane {
         self.screens.palette.q.clear(); self.screens.palette.ix = 0; self.screens.palette.scroll.set_offset(point(px(0.), px(0.))); self.screens.palette.open = true; self.screens.palette.scope.clear(); self.screens.palette.find_all = false;
         // what an earlier opening found is not this one's (a thread's search must never show another thread's hits)
         self.screens.palette.hits.clear(); self.screens.palette.titles.clear(); self.screens.palette.hits_q.clear(); self.screens.palette.asked = (0, String::new());
-        self.screens.palette.focus = true; cx.notify();
+        self.screens.palette.focus = true; self.screens.detach.palette_here = false; cx.notify();
     }
     pub(crate) fn palette_close(&mut self, cx: &mut Context<Self>) -> bool {
         let was = self.screens.palette.open; self.screens.palette.open = false;
@@ -356,6 +364,11 @@ impl Backplane {
                 "simulation" => self.open_simulation(cx),
                 "diff" => self.rail_press("diff", "", cx),
                 kind => self.rail_press("view-kind", kind, cx),
+            },
+            Do::Viewer(act) => match act.as_str() {
+                "dock" => self.viewer_dock(cx),
+                "show" => self.viewer_show_window(cx),
+                _ => self.viewer_popout(None, cx),
             },
             Do::SolidCraft(act) => match act.as_str() {
                 "open" => self.rail_press("view-kind", "mech", cx),
@@ -480,6 +493,7 @@ pub(crate) fn selected_snapshot(data: &Value, p: &Palette) -> Value {
         Do::PlanMode => "plan-mode".into(),
         Do::SettingsPage(id, _) => format!("settings:{id}"),
         Do::Message(t, m) => format!("message:{t}:{m}"),
+        Do::Viewer(a) => format!("viewer:{a}"),
     }).unwrap_or_default();
     serde_json::json!({
         "open": p.open,

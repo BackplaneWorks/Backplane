@@ -6173,3 +6173,24 @@ push.ui.reason.deferred = Retenida mientras estás activo en escritorio o web.
 push.ui.scope.phone = Este teléfono
 push.ui.scope.phone.note = Estos interruptores se aplican solo a este teléfono. Las categorías de abajo se aplican a todos tus teléfonos.
 push.ui.scope.all = Todos mis teléfonos
+
+# the viewer in a window of its own (native/gpui/src/screens/detach.rs)
+gpui.detach.window.title = {what} — Visor · Backplane
+gpui.detach.window.title.none = Visor · Backplane
+gpui.detach.dock = Volver a acoplar
+gpui.detach.dock.tip = Volver a acoplar el visor en la ventana principal
+gpui.detach.dock.where = Devolver el visor junto al hilo en la ventana principal
+gpui.detach.popout.tip = Sacar el visor a su propia ventana
+gpui.detach.empty = No hay nada abierto en el visor
+gpui.detach.empty.next = Elige una página arriba, o pide al agente que muestre una placa, un esquema o un archivo.
+gpui.detach.nothread = No hay ningún hilo abierto
+gpui.detach.nothread.next = Abre un hilo en la ventana principal: su visor aparece aquí.
+gpui.detach.chat = Mostrar chat
+gpui.detach.chat.tip = Traer al frente la ventana principal con el hilo
+gpui.detach.front.tip = Traer al frente la ventana del visor
+gpui.detach.failed = No se pudo abrir la ventana del visor:
+gpui.detach.cmd.dock = Visor: volver a acoplar en la ventana principal
+gpui.detach.cmd.show = Visor: mostrar su ventana
+gpui.detach.cmd.popout = Visor: sacar a su propia ventana
+gpui.detach.key = Sacar el visor a su propia ventana, o volver a acoplarlo
+gpui.detach.cef.stranded = Este navegador no puede moverse entre ventanas aquí. Vuelve a acoplar el visor para usarlo.

@@ -494,6 +494,22 @@ mod imp {
         drop(g);
         inside && !PRESS.lock().unwrap().tracker.is_unwatched_blocked(frame)
     }
+    /// The container (and Chromium's window in it) moved into another of the client's windows, unmapped until that window's next placement:
+    /// the viewer popped out into its own window or docked back (screens/detach.rs). Before the old window goes, or its children go with it.
+    pub fn rehost(frame: u64, _native: u64, to: Host) -> bool {
+        let Host::X11(parent) = to else { return false };
+        if frame == 0 { return false }
+        let old = containers().lock().unwrap().get(&(frame as u32)).copied();
+        if old == Some(parent) { return true }
+        { let Some(g) = conn() else { return false }; let c = g.as_ref().unwrap();
+          let _ = c.unmap_window(frame as u32);
+          if c.reparent_window(frame as u32, parent, 0, 0).ok().and_then(|r| r.check().ok()).is_none() { return false }
+          let _ = c.flush(); }
+        if let Some(o) = old { nc::release_child(o as u64, frame); }
+        containers().lock().unwrap().insert(frame as u32, parent);
+        nc::adopt_child(parent as u64, frame);
+        true
+    }
     /// The container gone (its browser closed).
     pub fn destroy(frame: u64) {
         PRESS_WINDOWS.lock().unwrap().remove(&(frame as u32));
@@ -544,7 +560,7 @@ mod imp {
     }
     /// The keyboard back to the client's window.
     /// (to its focus proxy while a native child is on screen there: native_child `focus_home`)
-    pub fn focus_host(h: Host, frame: u64) { if let Host::X11(w) = h { nc::focus_home(w as u64, frame) } }
+    pub fn focus_host(h: Host, frame: u64) { if let Host::X11(w) = h { nc::focus_home(top_of(frame).unwrap_or(w as u64), frame) } }
     /// Where the child is (its geometry in the parent) and whether it is mapped: what the e2e checks.
     pub fn geometry(w: u64) -> Option<(R, bool)> {
         let g = conn()?; let c = g.as_ref().unwrap();
@@ -599,6 +615,12 @@ mod imp {
     pub fn container(_h: Host) -> Option<Host> { None }
     pub fn place_in(_frame: u64, _w: u64, _r: Option<R>) {}
     pub fn destroy(_frame: u64) {}
+    /// Chromium's window made a child of another of the client's windows (the viewer popped out or docked back: screens/detach.rs).
+    pub fn rehost(_frame: u64, native: u64, to: Host) -> bool {
+        let Host::Win(p) = to else { return false };
+        if native == 0 { return false }
+        unsafe { ShowWindowAsync(hwnd(native), SW_HIDE); !SetParent(hwnd(native), p as HWND).is_null() }
+    }
 
     fn any_button_held() -> bool {
         unsafe { [0x01, 0x02, 0x04, 0x05, 0x06].iter().any(|k| GetAsyncKeyState(*k) as u16 & 0x8000 != 0) }
@@ -1199,6 +1221,18 @@ mod imp {
         PRESS.lock().unwrap().clear_target_up_to(w, max_seq);
     }
 
+    /// CEF's view moved under another of the client's views (the viewer popped out or docked back: screens/detach.rs); addSubview takes it
+    /// from its old superview.
+    pub fn rehost(_frame: u64, native: u64, to: Host) -> bool {
+        let Host::Mac(p) = to else { return false };
+        if native == 0 || p == 0 { return false }
+        unsafe {
+            send_flag(v(native), c"setHidden:", true); // i18n-ok: an Objective-C selector
+            let f: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) = std::mem::transmute(objc_msgSend as *const ());
+            f(p as *mut c_void, sel(c"addSubview:"), v(native)); // i18n-ok: an Objective-C selector
+        }
+        true
+    }
     pub fn close(w: u64) {
         unwatch_native(w);
         unsafe { send_void(v(w), c"removeFromSuperview"); } // i18n-ok: an Objective-C selector
