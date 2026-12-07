@@ -678,6 +678,8 @@ struct DataFocusToolbarButton: View {
                 }
                 .accessibilityLabel(Tr.t("Executive Focus"))
                 .accessibilityIdentifier("data.home.focus")
+            } else {
+                Color.clear.frame(width: 0, height: 0)
             }
         }
         .task(id: client.conn) {
