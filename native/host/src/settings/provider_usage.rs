@@ -306,9 +306,9 @@ pub fn people(others: &Value, zone: &str, now: u64) -> Vec<Value> {
         let bars = super::accounts_phone::bars(al, out, zone, now);
         let (state, line, tone) = match s(al, "state") {
             "ok" | "stale" => ("connected", "connected", "ok"),
-            "unavailable" => ("unchecked", "usage not read", "dim"),
-            "unreported" => ("unchecked", "usage not reported", "dim"),
-            _ => ("unchecked", "no usage reading yet", "dim"),
+            "unavailable" => ("unchecked", "Usage unavailable", "dim"),
+            "unreported" => ("unchecked", "Usage not reported", "dim"),
+            _ => ("unchecked", "Usage unavailable", "dim"),
         };
         let mut note: Vec<String> = vec![];
         if bars.is_empty() { let r = s(al, "reason"); note.push(if r.is_empty() { format!("usage not reported by {}", name(p)) } else { r.to_string() }) }
@@ -560,7 +560,7 @@ mod tests {
         assert_eq!((agy["kind"].as_str(), agy["line"].as_str(), agy["bars"].as_array().unwrap().len()), (Some("provider"), Some("connected"), 4));
         assert_eq!(agy["bars"][3]["tone"], "bad", "a full window reads bad"); assert_eq!(agy["bars"][0]["name"], "Gemini weekly");
         let pi = &p[1]["logins"][0];
-        assert_eq!((pi["out"].as_bool(), pi["line"].as_str()), (Some(true), Some("usage not reported")));
+        assert_eq!((pi["out"].as_bool(), pi["line"].as_str()), (Some(true), Some("Usage not reported")));
         assert!(pi["hold"].as_str().unwrap().starts_with("rate-limited until "), "{pi}");
         assert_eq!(pi["note"], "Usage not reported by Pi. Seen here today: 3 turns, 1k tokens");
         assert_eq!(p[2]["logins"][0]["note"], "Usage not reported by OpenCode");

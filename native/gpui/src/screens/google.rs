@@ -220,7 +220,10 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, g: &Google) -> Vec<AnyE
         }
         out.push(div().flex().flex_col().gap_2().p_3().mb_2().border_1().border_color(c("line")).bg(c("view")).child(div().text_size(crate::scale::tpx(13.)).child(b.name)).child(toggles).into_any_element());
     }
-    if let Some(l) = client_line(v) { out.push(div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(l).into_any_element()); }
+    if let Some(l) = client_line(v) {
+        let short = if l.contains("google-client-id") { crate::i18n::trs("Google OAuth not configured.") } else { l };
+        out.push(div().mb_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(short).into_any_element());
+    }
     if v["signin"].is_object() && v["signin"]["state"] != "done" {
         let s = &v["signin"];
         let mut col = div().flex().flex_col().gap_2().mb_3().p_3().bg(c("panel")).border_1().border_color(c("line"));
@@ -234,7 +237,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, g: &Google) -> Vec<AnyE
         /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ col = col.child(div().flex().child(button(cx, light, "g-cancel".into(), "Cancel", false, false, |this, _| cancel(this))));
         out.push(col.into_any_element());
     }
-    if let Some(label) = add_label(v) { out.push(div().flex().child(button(cx, light, "g-add".into(), &label, can_add(v), false, |this, cx| start_signin(this, None, cx))).into_any_element()); }
+    if let Some(label) = add_label(v) { out.push(div().mb_4().flex().child(button(cx, light, "g-add".into(), &label, can_add(v), false, |this, cx| start_signin(this, None, cx))).into_any_element()); }
     out
 }
 fn bi_of(v: &Value, name: &str) -> usize { v["bots"].as_array().and_then(|a| a.iter().position(|b| { let n = string(b, "name"); (if n.is_empty() { string(b, "id") } else { n }) == name })).unwrap_or(0) }

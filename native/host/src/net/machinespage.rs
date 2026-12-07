@@ -211,14 +211,14 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     let aon = super::alwayson::rows::view_of(f.info);
     let made = !s(&aon["boat"], "id").is_empty() || aon["steps"].as_array().map_or(false, |a| !a.is_empty());
     let mut r = vec![];
-    let mut top = row(&if s(d, "me").is_empty() { "This computer".to_string() } else { format!("This computer: {}", s(d, "me")) }, &if !s(&at, "name").is_empty() { format!("Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {}, which stays on when this computer sleeps.", s(&at, "name")) }
-        else if linked.is_empty() && !made { "Everything runs on this computer, while it is on. Add a Cloud VM or another computer of yours below to keep Uberbot, bots, reminders and phone alerts running while this one sleeps.".to_string() }
-        else { "Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run here too, so they stop when this computer sleeps.".to_string() }, vec![]);
+    let mut top = row(&if s(d, "me").is_empty() { "This computer".to_string() } else { format!("This computer: {}", s(d, "me")) }, &if !s(&at, "name").is_empty() { format!("Projects and hardware stay here; assistant runs on {}.", s(&at, "name")) }
+        else if linked.is_empty() && !made { "Everything runs locally. Add a Cloud VM or another computer below for always-on hosting.".to_string() }
+        else { "Projects, hardware, and assistant currently run on this computer.".to_string() }, vec![]);
     top["intro"] = json!(true);
     // the machine that holds the uberbot does not answer: the page says that, once, and offers no move (nothing takes the home over while it is
     // away, docs/remote-architecture.md 9.7; the presence line says since when and what waits)
     let home_away = !s(&at, "link").is_empty() && linked.iter().any(|l| s(l, "id") == s(&at, "link") && l["away"] == true);
-    if home_away { top["note"] = json!(format!("Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {}, which is not answering right now.", s(&at, "name"))); }
+    if home_away { top["note"] = json!(format!("Projects stay here; assistant on {} is currently unreachable.", s(&at, "name"))); }
     r.push(top);
     for q in d["requests"].as_array().into_iter().flatten() {
         r.push(row(&format!("{} wants to pair", s(q, "name")), &format!("{} · check code {} (it must match the one on that machine) · {}", s(q, "url"), s(q, "check"), left_words(q["left"].as_u64().unwrap_or(0))),
@@ -254,13 +254,13 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         }
         r.extend(cloud);
     }
-    r.extend(super::enterprise_hub::rows(f.info, draft));
+    // Enterprise sign-in lives on Settings → Enterprise (never duplicated on Machines).
     for x in d["found"].as_array().into_iter().flatten() {
         let mut y = row(s(x, "name"), &format!("{} · found on the network{}", s(x, "url"), if x["same_user"] == false { ", another account's" } else { "" }), vec![btn("Pair", "machine-pair", s(x, "url"), true)]);
         y["fields"] = json!([field("fcode", "Code from that machine", &draft("fcode"))]);
         r.push(y);
     }
-    let mut p = row("Pair another computer", "On the other computer, open Settings, Machines and press Make a code. Enter its address and that code here; it then asks you there to approve.", vec![btn("Pair", "machine-pair", "", false)]);
+    let mut p = row("Pair another computer", "Enter the other machine's address and pairing code.", vec![btn("Pair", "machine-pair", "", false)]);
     p["fields"] = json!([field("maddr", "Address (https://box.example.ts.net or http://box:3787)", &draft("maddr")), crate::present::settings::field_w("mcode", "Code", &draft("mcode"), 10)]);
     r.push(p);
     // attempts made from here, under the form so the form does not move when one appears. One that ended in a link says nothing more: the
@@ -281,9 +281,9 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let addrs: Vec<&str> = c["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         let at = if addrs.is_empty() { s(c, "address").to_string() } else { addrs.join(" or ") };
         row("Code for this computer", &format!("{} · enter it with {} on the other machine · works once, {}. You approve its request here.", s(c, "code"), at, left_words(c["left"].as_u64().unwrap_or(0))), vec![btn("Make another", "machine-code", "", false)])
-    } else { row("Let another machine pair with this one", "Makes a code to enter on the other machine. Nothing links until you approve its request here.", vec![btn("Make a code", "machine-code", "", false)]) });
+    } else { row("Let another machine pair with this one", "Generate a one-time pairing code for another machine.", vec![btn("Make a code", "machine-code", "", false)]) });
     if !linked.is_empty() {
-        let mut x = row("Rename a machine", "How this computer calls another: one word or a few, never the same as another's. Agents and the composer (~name) use it.", vec![btn("Rename", "machine-rename", "", false)]);
+        let mut x = row("Rename a machine", "Short name used by agents and ~mentions.", vec![btn("Rename", "machine-rename", "", false)]);
         x["fields"] = json!([field("rfrom", "Machine now called", &draft("rfrom")), field("rname", "New name", &draft("rname"))]);
         r.push(x);
     }
@@ -441,7 +441,7 @@ mod tests {
     fn with_nothing_linked_the_page_says_so_and_leads_to_adding_a_machine() {
         let rs = rows(&json!({"me": "desk"}), &|_| String::new());
         assert_eq!(labels(&rs)[..2], ["This computer: desk", "Add a machine"]);
-        assert!(s(&rs[0], "note").starts_with("Everything runs on this computer") && rs[0]["intro"] == true && rs[1]["head"] == true);
+        assert!(s(&rs[0], "note").starts_with("Everything runs locally.") && rs[0]["intro"] == true && rs[1]["head"] == true);
         assert!(!labels(&rs).contains(&"Your machines") && !labels(&rs).contains(&"Rename a machine"));
     }
     #[test]
@@ -505,7 +505,7 @@ mod tests {
         let at = json!({"link": "p1", "name": "cloud-vm"}).to_string();
         let rs = page(&facts(&d, &info, &at), &|_| String::new());
         assert_eq!(labels(&rs)[..5], ["This computer: desk", "cloud-vm is set up", "Your machines", "cloud-vm", "Uberbot"]);
-        assert!(s(&rs[0], "note").contains("run on cloud-vm, which stays on when this computer sleeps"));
+        assert!(s(&rs[0], "note").contains("assistant runs on cloud-vm."));
         assert_eq!((rs[1]["step"].as_str(), s(&rs[1]["buttons"][0], "action")), (Some("done"), "machine-steps-hide"));
         assert_eq!(s(&rs[3], "note"), "Cloud VM · Connected · Uberbot runs here\nhttp://127.0.0.1:3796");
         assert_eq!(rs[4]["buttons"], json!([{"label": "Move Uberbot back to this computer", "action": "machine-home", "value": "back", "on": false}]));
@@ -529,7 +529,7 @@ mod tests {
         let rs = page(&facts(&d, &info, &at), &|_| String::new());
         let all = rs.iter().map(|r| format!("{} {}", s(r, "label"), s(r, "note"))).collect::<Vec<_>>().join("\n");
         assert!(!all.contains("is set up") && !all.contains("which stays on"), "no affirmative row under a machine that does not answer: {all}");
-        assert!(rs[0]["note"].as_str().unwrap().ends_with(&format!("run on {name}, which is not answering right now.")), "{}", rs[0]);
+        assert!(rs[0]["note"].as_str().unwrap().ends_with(&format!("assistant on {name} is currently unreachable.")), "{}", rs[0]);
         let u = rs.iter().find(|r| s(r, "label") == "Uberbot").unwrap();
         assert!(u["buttons"].as_array().unwrap().is_empty() && u["tone"] == "warn" && s(u, "note").contains("It can be moved once"), "no move while the home is away: {u}");
         assert!(!rs.iter().any(|r| r["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "machine-home")), "no press that moves the home");

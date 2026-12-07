@@ -70,7 +70,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let hold = keys.iter().filter(|k| !k.is_empty() || *pv == "claude").find_map(|k| holds[*k]["text"].as_str()).unwrap_or("").to_string();
         let (did, de) = default_of(snap, pv);
         let default = did.is_empty() || (!tid.is_empty() && did == tid && twin.map_or(false, |t| t["epoch"].as_u64().unwrap_or(0) == de));
-        let note = if windows(al) > 0 { String::new() } else { let l = limit_lines(&json!({"allowance":al,"state":state}), zone, now); l.first().cloned().unwrap_or_else(|| if state == "connected" { "no usage reading yet".into() } else { String::new() }) };
+        let note = if windows(al) > 0 { String::new() } else { let l = limit_lines(&json!({"allowance":al,"state":state}), zone, now); l.first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
         let also: Vec<Value> = twin.map(|t| s(t, "label")).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(&email)).map(|l| vec![json!(l)]).unwrap_or_default();
         let org = { let o = s(d, "org"); if !o.is_empty() { o } else { twin.map(|t| s(&t["identity"], "org")).unwrap_or("") } };
         let login = json!({"provider":pv,"title":provider_title(pv, false),"kind":"cli","profile":tid,"epoch":twin.map_or(0, |t| t["epoch"].as_u64().unwrap_or(0)),"plan":s(d, "plan"),"org":org,
@@ -86,7 +86,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let hold = s(&holds[id], "text").to_string();
         let (did, de) = default_of(snap, pv);
         let al = &p["allowance"];
-        let note = if gateway { gateway_note(p) } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "no usage reading yet".into() } else { String::new() }) };
+        let note = if gateway { gateway_note(p) } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
         let title = if gateway { "Claude (gateway)" } else { provider_title(pv, sync) };
         let login = json!({"provider":pv,"title":title,"kind":if gateway { "gateway" } else if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
             "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":did == id && de == p["epoch"].as_u64().unwrap_or(0),"bars":bars(al, !hold.is_empty(), zone, now),"note":note,"also":[],"label":s(p, "label")});
@@ -131,7 +131,7 @@ mod tests {
         let k = p[1]["logins"].as_array().unwrap();
         assert_eq!(k.iter().map(|l| (l["provider"].as_str().unwrap(), l["kind"].as_str().unwrap())).collect::<Vec<_>>(), [("claude", "account"), ("codex", "cli")]);
         assert_eq!((k[0]["out"].as_bool().unwrap(), k[0]["hold"].as_str().unwrap(), k[0]["default"].as_bool().unwrap(), k[0]["line"].as_str().unwrap()), (true, "limited until Nov 18 17:00", true, "signing in"));
-        assert_eq!((k[1]["default"].as_bool().unwrap(), k[1]["plan"].as_str().unwrap(), k[1]["note"].as_str().unwrap(), k[1]["profile"].as_str().unwrap()), (true, "pro", "no usage reading yet", ""));
+        assert_eq!((k[1]["default"].as_bool().unwrap(), k[1]["plan"].as_str().unwrap(), k[1]["note"].as_str().unwrap(), k[1]["profile"].as_str().unwrap()), (true, "pro", "Usage unavailable", ""));
         let h = &p[2]["logins"][0];
         assert_eq!(h["bars"].as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["tone"].as_str().unwrap())).collect::<Vec<_>>(), [("5-hour", "ok"), ("Weekly", "warn"), ("Fable weekly", "ok")]);
     }

@@ -82,7 +82,7 @@ for line in sys.stdin:
     assert_eq!((a["bars"][2]["text"].as_str(), a["bars"][2]["resets_at"].as_u64()), (Some("0% used"), None), "no reset said for the window not used yet: {a}");
     let g = entry("provider:grok"); assert_eq!((g["plan"].as_str(), g["bars"][0]["name"].as_str(), g["bars"][0]["used"].as_f64()), (Some("SuperGrok"), Some("Weekly"), Some(19.0)));
     let p = entry("provider:pi");
-    assert_eq!((p["line"].as_str(), p["out"].as_bool(), p["note"].as_str()), (Some("usage not reported"), Some(true), Some("Usage not reported by Pi. Seen here today: 2 turns, 2k tokens")), "{p}");
+    assert_eq!((p["line"].as_str(), p["out"].as_bool(), p["note"].as_str()), (Some("Usage not reported"), Some(true), Some("Usage not reported by Pi. Seen here today: 2 turns, 2k tokens")), "{p}");
     assert!(p["hold"].as_str().unwrap().starts_with("rate-limited until "), "{p}");
 
     // account_list, as an agent of the Pi thread asks it

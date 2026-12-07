@@ -40,7 +40,7 @@ fn chain(v: &str, c: &Ctx) -> bool { chain_valid(v, c.caps) && !v.is_empty() }
 
 /// The allowlist. A key not here cannot be proposed; nothing here is a secret, an account, a folder or a port.
 pub const SPECS: &[Spec] = &[
-    Spec { key: "ui.theme", label: "Theme", page: "Appearance", default: "dark", check: theme },
+    Spec { key: "ui.theme", label: "Hub default theme", page: "General", default: "dark", check: theme },
     Spec { key: "notify.needs", label: "Needs me", page: "Notifications", default: "on", check: on_off },
     Spec { key: "notify.settled", label: "Settled", page: "Notifications", default: "on", check: on_off },
     Spec { key: "notify.reminders", label: "Reminders", page: "Notifications", default: "on", check: on_off },
@@ -51,12 +51,12 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "agent.provider", label: "Provider", page: "Agents", default: "claude", check: provider },
     Spec { key: "agent.model", label: "Model", page: "Agents", default: "default", check: model },
     Spec { key: "agent.thinking", label: "Show thinking", page: "Agents", default: "off", check: on_off },
-    Spec { key: "viewer.mech", label: "Mech tab", page: "CAD", default: "solidcraft", check: mech },
-    Spec { key: "files.max.mb", label: "Largest attachment (MB)", page: "Threads and git", default: "512", check: files_mb },
-    Spec { key: "update.channel", label: "Update channel", page: "About and updates", default: "stable", check: channel },
+    Spec { key: "viewer.mech", label: "Mech tab", page: "Editors", default: "solidcraft", check: mech },
+    Spec { key: "files.max.mb", label: "Largest attachment (MB)", page: "General", default: "512", check: files_mb },
+    Spec { key: "update.channel", label: "Update channel", page: "About", default: "stable", check: channel },
     // the switch and the order are one row in Settings (its On/Off), the order the rows under it
-    Spec { key: "fallback.on", label: "Failover order", page: "Agents", default: "on", check: on_off },
-    Spec { key: "fallback.chain", label: "Failover order", page: "Agents", default: fallback::DEFAULT_CHAIN, check: chain },
+    Spec { key: "fallback.on", label: "Failover order", page: "Accounts", default: "on", check: on_off },
+    Spec { key: "fallback.chain", label: "Failover order", page: "Accounts", default: fallback::DEFAULT_CHAIN, check: chain },
 ];
 pub fn spec(key: &str) -> Option<&'static Spec> { SPECS.iter().find(|s| s.key == key) }
 
@@ -338,7 +338,7 @@ mod tests {
         let p = prop(vec![it("ui.theme", "dark", "light"), it("notify.all", "off", "on")]); assert_eq!(Proposal::from(&p.json()), p);
         let old = Proposal::from(&json!({"old_on":"off","old_chain":"","new_on":"on","new_chain":"claude/opus","expires":9}));
         assert_eq!(old.items, vec![it("fallback.on", "off", "on"), it("fallback.chain", "", "claude/opus")]); assert_eq!(old.expires, 9);
-        assert!(p.detail().starts_with("Suggested settings (2)\nLate nights\nTheme: Dark → Light\nEverything: Off → On"), "{}", p.detail());
+        assert!(p.detail().starts_with("Suggested settings (2)\nLate nights\nHub default theme: Dark → Light\nEverything: Off → On"), "{}", p.detail());
     }
     #[test] fn the_card_is_the_dialogs_contract_and_says_stale_once_a_setting_moved() {
         let p = prop(vec![it("ui.theme", "dark", "light"), it("notify.quiet", "off", "22:00-07:00")]);

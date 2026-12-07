@@ -1384,8 +1384,8 @@ mod state_tests {
         assert_eq!(open("backplane://thread/framework~t9")["nextTarget"],json!({"kind":"thread","id":"L~t9"}));
         assert_eq!(open("bpgpui://thread/L~t8")["nextTarget"]["id"],"L~t8"); assert_eq!(open("backplane://thread/desk~t1")["nextTarget"]["id"],"t1");
         // a Settings link opens Settings on that page; a page Settings does not have is not one
-        let cad=open("backplane://settings/cad"); assert_eq!(cad["session"]["open"]["settings"],true,"{cad}"); assert_eq!(cad["session"]["drafts"]["@settings.page"],"cad");
-        assert_eq!(settings_link("backplane://settings/cad"),Some("cad")); assert_eq!(settings_link("backplane://settings/nope"),None); assert_eq!(settings_link("https://x/settings/cad"),None);
+        let cad=open("backplane://settings/cad"); assert_eq!(cad["session"]["open"]["settings"],true,"{cad}"); assert_eq!(cad["session"]["drafts"]["@settings.page"],"editors");
+        assert_eq!(settings_link("backplane://settings/cad"),Some("editors")); assert_eq!(settings_link("backplane://settings/editors"),Some("editors")); assert_eq!(settings_link("backplane://settings/nope"),None); assert_eq!(settings_link("https://x/settings/cad"),None);
         let none=open("backplane://thread/lab~t1"); assert!(none.get("nextTarget").is_none()); assert!(none["cmds"].as_array().unwrap().iter().any(|c|c["tone"]=="note"&&c["text"]=="That thread is on a machine this hub does not mirror (yet)."),"{none}");
         let _=std::fs::remove_dir_all(&d);
     }
