@@ -15,11 +15,85 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+
+private val INLINE_MD_RE = Regex("""\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?://[^\s)]+)\)|(https?://[^\s),;]+)""")
+
+internal fun parseInlineMarkdown(raw: String, accent: androidx.compose.ui.graphics.Color, codeBg: androidx.compose.ui.graphics.Color): AnnotatedString =
+    buildAnnotatedString {
+        var last = 0
+        for (m in INLINE_MD_RE.findAll(raw)) {
+            if (m.range.first > last) append(raw.substring(last, m.range.first))
+            val bold = m.groups[1]?.value
+            val code = m.groups[2]?.value
+            val linkText = m.groups[3]?.value
+            val bareUrl = m.groups[5]?.value
+            when {
+                bold != null -> {
+                    pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
+                    append(bold)
+                    pop()
+                }
+                code != null -> {
+                    pushStyle(SpanStyle(color = accent, background = codeBg, fontFamily = BpMono))
+                    append(code)
+                    pop()
+                }
+                linkText != null -> {
+                    pushStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
+                    append(linkText)
+                    pop()
+                }
+                bareUrl != null -> {
+                    pushStyle(SpanStyle(color = accent, textDecoration = TextDecoration.Underline))
+                    append(bareUrl)
+                    pop()
+                }
+            }
+            last = m.range.last + 1
+        }
+        if (last < raw.length) append(raw.substring(last))
+    }
+
+private fun stagedPreviewText(staged: JSONObject?): String {
+    if (staged == null) return ""
+    return when (staged.optString("type")) {
+        "email_draft", "email_send" -> {
+            val toArr = staged.optJSONArray("to")
+            val to = if (toArr != null && toArr.length() > 0) {
+                (0 until toArr.length()).mapNotNull { toArr.optString(it).takeIf(String::isNotEmpty) }.joinToString(", ")
+            } else {
+                staged.optString("to")
+            }
+            val subj = staged.optString("subject")
+            when {
+                to.isNotEmpty() && subj.isNotEmpty() -> "$to · $subj"
+                subj.isNotEmpty() -> subj
+                else -> ""
+            }
+        }
+        "calendar_invite", "calendar_create" -> {
+            val sum = staged.optString("summary")
+            val n = staged.optJSONArray("attendees")?.length() ?: 0
+            if (sum.isNotEmpty()) "$sum ($n)" else ""
+        }
+        "fab_release" -> {
+            val oid = staged.optString("order_id")
+            val note = staged.optString("summary").ifEmpty { staged.optString("note") }
+            listOf(oid, note).filter { it.isNotEmpty() }.joinToString(" · ")
+        }
+        "approve_pr" -> staged.optString("note").ifEmpty { staged.optString("url") }
+        else -> ""
+    }
+}
 
 /**
  * Executive Focus & Chief-of-Staff screen for Android (opt-in Uberbot extension; hidden when OFF).
@@ -56,13 +130,14 @@ internal fun FocusScreen(back: () -> Unit) {
     val morning = snap?.optJSONObject("morningBrief")
     val eod = snap?.optJSONObject("eodSweep")
 
+    Surface(Modifier.fillMaxSize(), color = dcs.background, contentColor = dcs.onBackground) {
     Column(Modifier.fillMaxSize().background(dcs.background)) {
         DBar(
             title = Tr.t("Executive Focus"),
             back = back,
             trailing = {
                 IconButton(onClick = { callFocus("focus.get") }) {
-                    Icon(Icons.Default.Refresh, contentDescription = Tr.t("Refresh"))
+                    Icon(Icons.Default.Refresh, contentDescription = Tr.t("Refresh"), tint = dcs.onBackground)
                 }
             },
         )
@@ -219,13 +294,26 @@ internal fun FocusScreen(back: () -> Unit) {
                             Text(d.optString("dueLabel"), style = MaterialTheme.typography.labelSmall, color = dcs.error)
                         }
                         Text(d.optString("title"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(d.optString("context"), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        Text(parseInlineMarkdown(d.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        val preview = stagedPreviewText(d.optJSONObject("stagedAction"))
+                        if (preview.isNotEmpty()) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(innerShape)
+                                    .background(dcs.background)
+                                    .padding(8.dp),
+                            ) {
+                                Text(parseInlineMarkdown(preview, dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.labelSmall, color = dcs.onSurface)
+                            }
+                        }
                         Text(d.optString("guardrailNote"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "approve")) }) { Text(Tr.t("Approve")) }
-                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "delegate")) }) { Text(Tr.t("Delegate")) }
-                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "snooze")) }) { Text(Tr.t("Snooze")) }
-                            TextButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "drop")) }) { Text(Tr.t("Drop")) }
+                            val cp = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            Button(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "approve")) }, contentPadding = cp) { Text(Tr.t("Approve")) }
+                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "delegate")) }, contentPadding = cp) { Text(Tr.t("Delegate")) }
+                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "snooze")) }, contentPadding = cp) { Text(Tr.t("Snooze")) }
+                            TextButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "drop")) }, contentPadding = cp) { Text(Tr.t("Drop")) }
                         }
                     }
                 }
@@ -253,20 +341,22 @@ internal fun FocusScreen(back: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(r.optString("title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(r.optString("title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 8.dp))
                             Text(r.optString("reason"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
                         }
-                        Text(r.optString("context"), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        Text(parseInlineMarkdown(r.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "resume")) }) { Text(Tr.t("Resume")) }
-                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "delegate")) }) { Text(Tr.t("Delegate")) }
-                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "park")) }) { Text(Tr.t("Park")) }
-                            TextButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "archive")) }) { Text(Tr.t("Archive")) }
+                            val cp = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "resume")) }, contentPadding = cp) { Text(Tr.t("Resume")) }
+                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "delegate")) }, contentPadding = cp) { Text(Tr.t("Delegate")) }
+                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "park")) }, contentPadding = cp) { Text(Tr.t("Park")) }
+                            TextButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "archive")) }, contentPadding = cp) { Text(Tr.t("Archive")) }
                         }
                     }
                 }
             }
         }
+    }
     }
 }
 

@@ -172,9 +172,9 @@ impl Bots {
         if !self.is_bot_thread(thread) {
             return false;
         }
-        // Check cached focus enabled flag via hub model without blocking async mutex.
+        // Check cached focus enabled flag via hub model without blocking async mutex (fail-closed on contention).
         let Some(bot_id) = self.thread_bot(thread) else { return false };
-        let Ok(w) = self.world_try_lock() else { return true };
+        let Ok(w) = self.world_try_lock() else { return false };
         w.uber_is(&bot_id) && w.setting(SETTING_ENABLED, "off") == "on"
     }
 
@@ -374,15 +374,30 @@ impl Bots {
                     &settings,
                 ) {
                     AutonomyDecision::AllowedAutonomous => {
-                        // Solo block with zero external attendees AND explicit opt-in enabled.
-                        (true, json!({
-                            "ok": true,
-                            "autonomous": true,
+                        // Solo block with zero external attendees AND explicit opt-in enabled: persist event.
+                        let id = self.id("cb", now);
+                        let ev = json!({
+                            "$": "FocusCalendarBlockLogged",
+                            "id": id,
                             "summary": summary,
                             "start": start,
                             "end": end,
-                            "attendees": []
-                        }))
+                            "status": "scheduled",
+                            "at": now,
+                        });
+                        match self.hub.commit(&ev).await {
+                            Ok(_) => (true, json!({
+                                "ok": true,
+                                "id": id,
+                                "autonomous": true,
+                                "persisted": true,
+                                "summary": summary,
+                                "start": start,
+                                "end": end,
+                                "attendees": []
+                            })),
+                            Err(e) => (false, Value::String(format!("error: failed to persist calendar block: {e:#}"))),
+                        }
                     }
                     AutonomyDecision::RequireExplicitApproval { reason, guardrail_code } => {
                         // Guardrail enforced: automatically stage as a Decision Waiting on You instead!
@@ -541,10 +556,20 @@ impl RpcHandler for FocusRpc {
                     if did.is_empty() || !matches!(action.as_str(), "approve" | "delegate" | "snooze" | "drop" | "reopen") {
                         return vec![err(id, "id and valid action (approve|delegate|snooze|drop) required")];
                     }
+                    let expected_rev = gn(p, "expectedRev");
                     let w = self.0.world().await;
+                    if w.setting(SETTING_ENABLED, "off") != "on" {
+                        return vec![err(id, "Executive Focus is disabled")];
+                    }
                     let Some(dec) = w.focus.decisions.get(&did).cloned() else {
                         return vec![err(id, "decision not found")];
                     };
+                    if expected_rev > 0 && dec.rev != expected_rev {
+                        return vec![err(id, "stale decision revision; refresh and retry")];
+                    }
+                    if action != "reopen" && !dec.is_open_at(now) {
+                        return vec![err(id, "decision has already been acted on")];
+                    }
                     let uber_thread = w.triage_thread();
                     drop(w);
 
@@ -565,18 +590,20 @@ impl RpcHandler for FocusRpc {
                             .as_str()
                             .filter(|s| !s.is_empty())
                             .unwrap_or(&dec.project_id);
+                        if proj.is_empty() {
+                            return vec![err(id, "cannot delegate decision without a target project")];
+                        }
                         let prompt = dec.staged_action["prompt"]
                             .as_str()
                             .filter(|s| !s.is_empty())
                             .map(str::to_string)
                             .unwrap_or_else(|| format!("Handle delegated decision '{}': {}", dec.title, dec.context));
-                        if !proj.is_empty() {
-                            if let Ok(tid) = self.0.inbox.launch(
-                                &uber_thread,
-                                json!({"project": proj, "title": format!("Focus: {}", dec.title), "prompt": prompt}),
-                            ).await {
-                                delegated_thread = tid;
-                            }
+                        match self.0.inbox.launch(
+                            &uber_thread,
+                            json!({"project": proj, "title": format!("Focus: {}", dec.title), "prompt": prompt}),
+                        ).await {
+                            Ok(tid) => delegated_thread = tid,
+                            Err(e) => return vec![err(id, &format!("failed to launch delegated thread: {e}"))],
                         }
                     }
 
@@ -592,6 +619,23 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
+                    // When the human explicitly approves an external/gated staged action, wake the Uberbot to execute it.
+                    if action == "approve"
+                        && !should_launch
+                        && !uber_thread.is_empty()
+                        && matches!(dec.kind.as_str(), "email_draft" | "calendar_invite" | "fab_hold" | "pr_approval")
+                    {
+                        let msg_id = self.0.id("m", now);
+                        let payload = serde_json::to_string(&dec.staged_action).unwrap_or_default();
+                        let _ = self.0.inbox.deliver_system_idle(
+                            &uber_thread,
+                            &msg_id,
+                            &format!(
+                                "[focus:approved] The person explicitly approved decision '{did}' ({}): '{}'. Execute the approved staged action now: {payload}",
+                                dec.kind, dec.title
+                            ),
+                        ).await;
+                    }
                     let w = self.0.world().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
@@ -606,26 +650,133 @@ impl RpcHandler for FocusRpc {
                     if rid.is_empty() || !matches!(action.as_str(), "resume" | "delegate" | "park" | "archive" | "done") {
                         return vec![err(id, "id and valid action (resume|delegate|park|archive) required")];
                     }
+                    let (enabled, uber_thread, existing_commitment) = {
+                        let w = self.0.world().await;
+                        (
+                            w.setting(SETTING_ENABLED, "off") == "on",
+                            w.triage_thread(),
+                            w.focus.commitments.get(&rid).cloned(),
+                        )
+                    };
+                    if !enabled {
+                        return vec![err(id, "Executive Focus is disabled")];
+                    }
                     if source == "commitment" || !rid.contains(':') {
+                        let Some(c) = existing_commitment else {
+                            return vec![err(id, "commitment not found")];
+                        };
+                        let mut delegated_thread = String::new();
+                        if action == "delegate" {
+                            if c.project_id.is_empty() {
+                                return vec![err(id, "cannot delegate commitment without a target project")];
+                            }
+                            let prompt = format!("Follow up on delegated commitment '{}': {}", c.title, c.context);
+                            match self.0.inbox.launch(
+                                &uber_thread,
+                                json!({"project": c.project_id, "title": format!("Focus: {}", c.title), "prompt": prompt}),
+                            ).await {
+                                Ok(tid) => delegated_thread = tid,
+                                Err(e) => return vec![err(id, &format!("failed to launch delegated thread: {e}"))],
+                            }
+                        }
                         let ev = json!({
                             "$": "FocusCommitmentActed",
                             "id": rid,
                             "action": action,
                             "note": gs(p, "note"),
-                            "delegated_thread": "",
+                            "delegated_thread": delegated_thread,
                             "at": now,
                         });
                         if let Err(e) = hub.commit(&ev).await {
                             return vec![err(id, &format!("{e:#}"))];
                         }
                     } else if let Some(tid) = rid.strip_prefix("thread:") {
-                        let ev = match action.as_str() {
-                            "archive" => json!({"$": "ThreadArchived", "id": tid, "archived": true, "at": now}),
-                            "park" => json!({"$": "ThreadSettled", "id": tid, "at": now}),
-                            "resume" => json!({"$": "ThreadUnsettled", "id": tid, "at": now}),
-                            _ => json!({"$": "ThreadUnsettled", "id": tid, "at": now}),
-                        };
-                        let _ = hub.commit(&ev).await;
+                        if action == "delegate" {
+                            let (proj, title) = with_state(hub, |st| {
+                                st.threads.get(tid).map(|t| (t.project.clone(), t.title.clone())).unwrap_or_default()
+                            });
+                            if proj.is_empty() {
+                                return vec![err(id, "thread not found or has no project")];
+                            }
+                            if let Err(e) = self.0.inbox.launch(
+                                &uber_thread,
+                                json!({"project": proj, "title": format!("Follow-up: {title}"), "prompt": format!("Pick up and resolve thread '{title}' ({tid}).")}),
+                            ).await {
+                                return vec![err(id, &format!("failed to delegate thread: {e}"))];
+                            }
+                        } else {
+                            let ev = match action.as_str() {
+                                "archive" => json!({"$": "ThreadArchived", "id": tid, "archived": true, "at": now}),
+                                "park" => json!({"$": "ThreadSettled", "id": tid, "at": now}),
+                                _ => json!({"$": "ThreadUnsettled", "id": tid, "at": now}),
+                            };
+                            if let Err(e) = hub.commit(&ev).await {
+                                return vec![err(id, &format!("{e:#}"))];
+                            }
+                        }
+                    } else if let Some(pid) = rid.strip_prefix("project:") {
+                        let (proj_title, latest_tid) = with_state(hub, |st| {
+                            let title = st.projects.get(pid).map(|pr| pr.title.clone()).unwrap_or_default();
+                            let tid = st.threads.iter()
+                                .filter(|(_, t)| t.project == pid && !t.archived)
+                                .max_by_key(|(_, t)| t.activity)
+                                .map(|(tid, _)| tid.clone())
+                                .unwrap_or_default();
+                            (title, tid)
+                        });
+                        if proj_title.is_empty() {
+                            return vec![err(id, "project not found")];
+                        }
+                        if action == "delegate" {
+                            let tid = match self.0.inbox.launch(
+                                &uber_thread,
+                                json!({"project": pid, "title": format!("Focus: {proj_title}"), "prompt": format!("Review idle project '{proj_title}' and propose next concrete steps.")}),
+                            ).await {
+                                Ok(t) => t,
+                                Err(e) => return vec![err(id, &format!("failed to delegate project: {e}"))],
+                            };
+                            let ev = json!({
+                                "$": "FocusCommitmentSet",
+                                "id": format!("fc-proj-{pid}"),
+                                "title": format!("Follow up on {proj_title}"),
+                                "project_id": pid,
+                                "delegated_thread": tid,
+                                "status": "delegated",
+                                "last_activity_at": now,
+                                "created_at": now,
+                                "at": now,
+                            });
+                            if let Err(e) = hub.commit(&ev).await {
+                                return vec![err(id, &format!("{e:#}"))];
+                            }
+                        } else if action == "resume" && !latest_tid.is_empty() {
+                            let ev = json!({"$": "ThreadUnsettled", "id": latest_tid, "at": now});
+                            if let Err(e) = hub.commit(&ev).await {
+                                return vec![err(id, &format!("{e:#}"))];
+                            }
+                        } else {
+                            let status = match action.as_str() {
+                                "park" => "parked",
+                                "archive" => "archived",
+                                "done" => "done",
+                                _ => "resumed",
+                            };
+                            let ev = json!({
+                                "$": "FocusCommitmentSet",
+                                "id": format!("fc-proj-{pid}"),
+                                "title": proj_title,
+                                "project_id": pid,
+                                "status": status,
+                                "last_activity_at": now,
+                                "created_at": now,
+                                "at": now,
+                            });
+                            if let Err(e) = hub.commit(&ev).await {
+                                return vec![err(id, &format!("{e:#}"))];
+                            }
+                        }
+                    } else {
+                        return vec![err(id, "unsupported radar item id")];
                     }
                     let w = self.0.world().await;
                     let snap = with_state(hub, |st| {
@@ -640,6 +791,9 @@ impl RpcHandler for FocusRpc {
                         _ => "morning",
                     };
                     let w = self.0.world().await;
+                    if w.setting(SETTING_ENABLED, "off") != "on" {
+                        return vec![err(id, "Executive Focus is disabled")];
+                    }
                     let bid = self.0.id("fb", now);
                     let ev = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
@@ -663,6 +817,9 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, "briefId and proposalId are required")];
                     }
                     let w = self.0.world().await;
+                    if w.setting(SETTING_ENABLED, "off") != "on" {
+                        return vec![err(id, "Executive Focus is disabled")];
+                    }
                     let uber_thread = w.triage_thread();
                     let found = w.focus.briefs.iter().rev().find(|b| b.id == brief_id).and_then(|b| {
                         b.overnight_proposals.iter().find(|pr| pr["id"].as_str() == Some(&prop_id)).cloned()
@@ -673,16 +830,17 @@ impl RpcHandler for FocusRpc {
                     };
                     let title = prop_val["title"].as_str().unwrap_or("Overnight task");
                     let proj = prop_val["project"].as_str().unwrap_or("");
-                    let prompt = prop_val["prompt"].as_str().unwrap_or(title);
-                    let mut thread_id = self.0.id("t", now);
-                    if !proj.is_empty() {
-                        if let Ok(tid) = self.0.inbox.launch(
-                            &uber_thread,
-                            json!({"project": proj, "title": title, "prompt": prompt}),
-                        ).await {
-                            thread_id = tid;
-                        }
+                    if proj.is_empty() {
+                        return vec![err(id, "overnight proposal has no target project")];
                     }
+                    let prompt = prop_val["prompt"].as_str().unwrap_or(title);
+                    let thread_id = match self.0.inbox.launch(
+                        &uber_thread,
+                        json!({"project": proj, "title": title, "prompt": prompt}),
+                    ).await {
+                        Ok(tid) => tid,
+                        Err(e) => return vec![err(id, &format!("failed to launch overnight thread: {e}"))],
+                    };
                     let ev = json!({
                         "$": "FocusOvernightLaunched",
                         "brief_id": brief_id,
@@ -707,6 +865,9 @@ impl RpcHandler for FocusRpc {
                     }
                     let active = p.get("active").and_then(Value::as_bool).unwrap_or(true);
                     let w = self.0.world().await;
+                    if w.setting(SETTING_ENABLED, "off") != "on" {
+                        return vec![err(id, "Executive Focus is disabled")];
+                    }
                     let pid = {
                         let given = gs(p, "id").trim();
                         if given.is_empty() { self.0.id("fp", now) } else { given.to_string() }

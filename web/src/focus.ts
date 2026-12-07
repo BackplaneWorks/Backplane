@@ -85,6 +85,48 @@ export interface FocusSnapshot {
   } | null;
 }
 
+function appendInlineMd(el: HTMLElement, raw: string): void {
+  const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s),;]+)/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    if (m.index > last) {
+      el.appendChild(document.createTextNode(raw.slice(last, m.index)));
+    }
+    if (m[1] !== undefined) {
+      const strong = document.createElement("strong");
+      strong.className = "bp-focus-strong";
+      strong.textContent = m[1];
+      el.appendChild(strong);
+    } else if (m[2] !== undefined) {
+      const code = document.createElement("code");
+      code.className = "bp-focus-code";
+      code.textContent = m[2];
+      el.appendChild(code);
+    } else if (m[3] !== undefined && m[4] !== undefined) {
+      const a = document.createElement("a");
+      a.className = "bp-focus-link";
+      a.href = m[4];
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = m[3];
+      el.appendChild(a);
+    } else if (m[5] !== undefined) {
+      const a = document.createElement("a");
+      a.className = "bp-focus-link";
+      a.href = m[5];
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = m[5];
+      el.appendChild(a);
+    }
+    last = re.lastIndex;
+  }
+  if (last < raw.length) {
+    el.appendChild(document.createTextNode(raw.slice(last)));
+  }
+}
+
 function stagedPreview(staged: Record<string, unknown> | null | undefined): string {
   if (!staged || typeof staged !== "object") return "";
   const ty = String(staged.type ?? "");
@@ -527,7 +569,7 @@ export class FocusView {
       ttl.textContent = d.title;
       const ctx = document.createElement("div");
       ctx.className = "bp-focus-item-sub";
-      ctx.textContent = d.context;
+      appendInlineMd(ctx, d.context);
 
       card.append(top, ttl, ctx);
 
@@ -535,7 +577,7 @@ export class FocusView {
       if (prev) {
         const preEl = document.createElement("div");
         preEl.className = "bp-focus-preview";
-        preEl.textContent = prev;
+        appendInlineMd(preEl, prev);
         card.appendChild(preEl);
       }
 
@@ -612,7 +654,7 @@ export class FocusView {
       const meta = [r.projectTitle, r.owner].filter(Boolean).join(" · ");
       const sub = document.createElement("div");
       sub.className = "bp-focus-item-sub";
-      sub.textContent = meta ? `${meta} — ${r.context}` : r.context;
+      appendInlineMd(sub, meta ? `${meta} — ${r.context}` : r.context);
       info.append(line1, sub);
 
       const acts = document.createElement("div");

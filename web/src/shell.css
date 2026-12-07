@@ -5390,3 +5390,23 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   font-size: 12px;
   color: var(--dim);
 }
+.bp-focus-item-title, .bp-focus-item-sub, .bp-focus-preview {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.bp-focus-strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.bp-focus-code {
+  padding: 1px 4px;
+  background: var(--raise);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+.bp-focus-link {
+  color: var(--accent);
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}

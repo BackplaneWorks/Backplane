@@ -65,7 +65,7 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(sidebarSrc).not.toContain("bp-crew-dock");
     expect(sidebarSrc).not.toContain("bp-bots-group");
     // app.ts hands SidebarView the top bar's slot, first in the right group, and can unfold the sidebar for "Crew ›"
-    expect(appSrc).toContain("topRight.append(crewHost, impBtn, cmdBox, settingsBtn)");
+    expect(appSrc).toContain("topRight.append(crewHost, focusBtn, impBtn, cmdBox, settingsBtn)");
     expect(appSrc).toContain("}, crewHost);");
     expect(appSrc).toContain("onShowSidebar:");
   });

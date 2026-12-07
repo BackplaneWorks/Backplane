@@ -1,9 +1,63 @@
 import SwiftUI
 
+private enum FocusJSONValue: Decodable {
+    case object([String: FocusJSONValue])
+    case array([FocusJSONValue])
+    case string(String)
+    case int(Int)
+    case double(Double)
+    case bool(Bool)
+    case null
+
+    init(from decoder: Decoder) throws {
+        if let c = try? decoder.container(keyedBy: CodingKeys.self) {
+            var out: [String: FocusJSONValue] = [:]
+            for k in c.allKeys { out[k.stringValue] = (try? c.decode(FocusJSONValue.self, forKey: k)) ?? .null }
+            self = .object(out)
+        } else if var c = try? decoder.unkeyedContainer() {
+            var out: [FocusJSONValue] = []
+            while !c.isAtEnd { out.append((try? c.decode(FocusJSONValue.self)) ?? .null) }
+            self = .array(out)
+        } else if let c = try? decoder.singleValueContainer() {
+            if c.decodeNil() { self = .null }
+            else if let b = try? c.decode(Bool.self) { self = .bool(b) }
+            else if let i = try? c.decode(Int.self) { self = .int(i) }
+            else if let d = try? c.decode(Double.self) { self = .double(d) }
+            else if let s = try? c.decode(String.self) { self = .string(s) }
+            else { self = .null }
+        } else {
+            self = .null
+        }
+    }
+
+    var anyValue: Any {
+        switch self {
+        case .object(let d): return d.mapValues(\.anyValue)
+        case .array(let a): return a.map(\.anyValue)
+        case .string(let s): return s
+        case .int(let i): return i
+        case .double(let d): return d
+        case .bool(let b): return b
+        case .null: return NSNull()
+        }
+    }
+
+    var dict: [String: Any] {
+        (anyValue as? [String: Any]) ?? [:]
+    }
+
+    private struct CodingKeys: CodingKey {
+        var stringValue: String
+        init?(stringValue: String) { self.stringValue = stringValue }
+        var intValue: Int? { nil }
+        init?(intValue: Int) { nil }
+    }
+}
+
 /// Executive Focus & Chief-of-Staff screen for iOS (opt-in Uberbot extension; hidden when OFF).
 /// Driven 100% by the hub's `focus.*` RPCs — zero hardcoded UI data.
 struct DataFocusView: View {
-    @ObservedObject var client: DataClient
+    let client: DataClient
     @State private var loading = true
     @State private var errorMessage: String?
     @State private var enabled = false
@@ -32,7 +86,7 @@ struct DataFocusView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         Text(Tr.t("Chief of Staff"))
-                            .dmono(11, weight: .semibold)
+                            .dmono(11, bold: true)
                             .foregroundStyle(BackplaneDesign.accent)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
@@ -79,7 +133,7 @@ struct DataFocusView: View {
             }
             .padding(16)
         }
-        .background(BackplaneDesign.bg.ignoresSafeArea())
+        .background(BackplaneDesign.background.ignoresSafeArea())
         .navigationTitle(Tr.t("Executive Focus"))
         .task { await reload() }
     }
@@ -93,81 +147,99 @@ struct DataFocusView: View {
             .pickerStyle(.segmented)
 
             if briefTab == "morning" {
-                if let mb = morningBrief {
-                    Text(mb["summary"] as? String ?? "")
-                        .dui(14)
-                        .foregroundStyle(BackplaneDesign.text)
-                    let movers = mb["topMovers"] as? [[String: Any]] ?? []
-                    ForEach(Array(movers.enumerated()), id: \.offset) { idx, m in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("0\(idx + 1) · \(m["kind"] as? String ?? "")")
-                                .dmono(10, weight: .semibold)
-                                .foregroundStyle(BackplaneDesign.accent)
-                            Text(m["title"] as? String ?? "")
-                                .dui(14, weight: .medium)
-                                .foregroundStyle(BackplaneDesign.text)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(BackplaneDesign.bg, in: RoundedRectangle(cornerRadius: 10))
-                    }
-                } else {
-                    Text(Tr.t("No Morning Brief yet today. Tap Morning Brief to synthesize one."))
-                        .dui(13)
-                        .foregroundStyle(BackplaneDesign.dim)
-                }
+                morningBriefSection
             } else {
-                if let eod = eodSweep {
-                    let briefId = eod["id"] as? String ?? ""
-                    Text(eod["summary"] as? String ?? "")
-                        .dui(14)
-                        .foregroundStyle(BackplaneDesign.text)
-                    let proposals = eod["overnightProposals"] as? [[String: Any]] ?? []
-                    ForEach(Array(proposals.enumerated()), id: \.offset) { _, pr in
-                        let pid = pr["id"] as? String ?? ""
-                        let launched = pr["launchedThreadId"] as? String ?? ""
-                        HStack(alignment: .center, spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(pr["title"] as? String ?? "")
-                                    .dui(14, weight: .medium)
-                                    .foregroundStyle(BackplaneDesign.text)
-                                Text(pr["prompt"] as? String ?? "")
-                                    .dui(12)
-                                    .foregroundStyle(BackplaneDesign.dim)
-                                    .lineLimit(2)
-                            }
-                            Spacer()
-                            if !launched.isEmpty {
-                                Text(Tr.t("Running overnight"))
-                                    .dmono(11, weight: .semibold)
-                                    .foregroundStyle(BackplaneDesign.ok)
-                            } else {
-                                Button(Tr.t("Run overnight")) {
-                                    Task { await callAndApply("focus.overnight.launch", ["briefId": briefId, "proposalId": pid]) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                            }
-                        }
-                        .padding(10)
-                        .background(BackplaneDesign.bg, in: RoundedRectangle(cornerRadius: 10))
-                    }
-                } else {
-                    Text(Tr.t("No End-of-Day Sweep yet today. Tap EOD Sweep to summarize shipped work."))
-                        .dui(13)
-                        .foregroundStyle(BackplaneDesign.dim)
-                }
+                eodSweepSection
             }
         }
         .padding(14)
         .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 14))
     }
 
+    @ViewBuilder private var morningBriefSection: some View {
+        if let mb = morningBrief {
+            let summary = mb["summary"] as? String ?? ""
+            let movers = mb["topMovers"] as? [[String: Any]] ?? []
+            Text(summary)
+                .dui(14)
+                .foregroundStyle(BackplaneDesign.text)
+            ForEach(Array(movers.enumerated()), id: \.offset) { idx, m in
+                let kindStr = m["kind"] as? String ?? ""
+                let titleStr = m["title"] as? String ?? ""
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("0\(idx + 1) · \(kindStr)")
+                        .dmono(10, bold: true)
+                        .foregroundStyle(BackplaneDesign.accent)
+                    Text(titleStr)
+                        .dui(14, weight: .medium)
+                        .foregroundStyle(BackplaneDesign.text)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: 10))
+            }
+        } else {
+            Text(Tr.t("No Morning Brief yet today. Tap Morning Brief to synthesize one."))
+                .dui(13)
+                .foregroundStyle(BackplaneDesign.dim)
+        }
+    }
+
+    @ViewBuilder private var eodSweepSection: some View {
+        if let eod = eodSweep {
+            let briefId = eod["id"] as? String ?? ""
+            let summary = eod["summary"] as? String ?? ""
+            let proposals = eod["overnightProposals"] as? [[String: Any]] ?? []
+            Text(summary)
+                .dui(14)
+                .foregroundStyle(BackplaneDesign.text)
+            ForEach(Array(proposals.enumerated()), id: \.offset) { _, pr in
+                overnightRow(briefId: briefId, pr: pr)
+            }
+        } else {
+            Text(Tr.t("No End-of-Day Sweep yet today. Tap EOD Sweep to summarize shipped work."))
+                .dui(13)
+                .foregroundStyle(BackplaneDesign.dim)
+        }
+    }
+
+    @ViewBuilder private func overnightRow(briefId: String, pr: [String: Any]) -> some View {
+        let pid = pr["id"] as? String ?? ""
+        let launched = pr["launchedThreadId"] as? String ?? ""
+        let titleStr = pr["title"] as? String ?? ""
+        let promptStr = pr["prompt"] as? String ?? ""
+        HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(titleStr)
+                    .dui(14, weight: .medium)
+                    .foregroundStyle(BackplaneDesign.text)
+                Text(promptStr)
+                    .dui(12)
+                    .foregroundStyle(BackplaneDesign.dim)
+                    .lineLimit(2)
+            }
+            Spacer()
+            if !launched.isEmpty {
+                Text(Tr.t("Running overnight"))
+                    .dmono(11, bold: true)
+                    .foregroundStyle(BackplaneDesign.ok)
+            } else {
+                Button(Tr.t("Run overnight")) {
+                    Task { await callAndApply("focus.overnight.launch", ["briefId": briefId, "proposalId": pid]) }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: 10))
+    }
+
     @ViewBuilder private var pillarsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(Tr.t("NORTH STAR · FOCUS PILLARS"))
-                    .dmono(11, weight: .semibold)
+                    .dmono(11, bold: true)
                     .foregroundStyle(BackplaneDesign.dim)
                 Spacer()
                 Text("\(pillars.count)/5")
@@ -186,7 +258,7 @@ struct DataFocusView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text("0\(idx + 1)")
-                                .dmono(11, weight: .semibold)
+                                .dmono(11, bold: true)
                                 .foregroundStyle(BackplaneDesign.accent)
                             Spacer()
                             let openD = p["openDecisions"] as? Int ?? 0
@@ -211,11 +283,42 @@ struct DataFocusView: View {
         }
     }
 
+    private func mdText(_ raw: String) -> Text {
+        if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            return Text(attr)
+        }
+        return Text(raw)
+    }
+
+    private func stagedPreview(_ staged: [String: Any]?) -> String {
+        guard let staged else { return "" }
+        let ty = staged["type"] as? String ?? ""
+        switch ty {
+        case "email_draft", "email_send":
+            let to = staged["to"] as? String ?? ""
+            let subj = staged["subject"] as? String ?? ""
+            if !to.isEmpty && !subj.isEmpty { return "Draft to \(to) · \(subj)" }
+            return subj.isEmpty ? "" : "Email draft · \(subj)"
+        case "calendar_invite", "calendar_create":
+            let sum = staged["summary"] as? String ?? ""
+            let n = (staged["attendees"] as? [Any])?.count ?? 0
+            return sum.isEmpty ? "" : "Invite: \(sum) (\(n) attendee(s))"
+        case "fab_release":
+            let oid = staged["order_id"] as? String ?? ""
+            let note = staged["note"] as? String ?? ""
+            return [oid.isEmpty ? "" : "Release \(oid)", note].filter { !$0.isEmpty }.joined(separator: " ")
+        case "approve_pr":
+            return (staged["note"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (staged["url"] as? String ?? "")
+        default:
+            return ""
+        }
+    }
+
     @ViewBuilder private var decisionsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(Tr.t("DECISIONS WAITING ON YOU"))
-                    .dmono(11, weight: .semibold)
+                    .dmono(11, bold: true)
                     .foregroundStyle(BackplaneDesign.dim)
                 Spacer()
                 Text("\(decisions.count)")
@@ -236,22 +339,34 @@ struct DataFocusView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
                             Text(d["kindLabel"] as? String ?? "")
-                                .dmono(10, weight: .semibold)
+                                .dmono(10, bold: true)
                                 .foregroundStyle(BackplaneDesign.accent)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 5))
                             Spacer()
                             Text(d["dueLabel"] as? String ?? "")
-                                .dmono(11, weight: .semibold)
+                                .dmono(11, bold: true)
                                 .foregroundStyle(urgency == "overdue" || urgency == "urgent" ? BackplaneDesign.bad : BackplaneDesign.warn)
                         }
                         Text(d["title"] as? String ?? "")
                             .dui(15, weight: .semibold)
                             .foregroundStyle(BackplaneDesign.text)
-                        Text(d["context"] as? String ?? "")
+                        mdText(d["context"] as? String ?? "")
                             .dui(13)
                             .foregroundStyle(BackplaneDesign.dim)
+                            .tint(BackplaneDesign.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                        let preview = stagedPreview(d["stagedAction"] as? [String: Any])
+                        if !preview.isEmpty {
+                            mdText(preview)
+                                .dmono(11)
+                                .foregroundStyle(BackplaneDesign.text)
+                                .tint(BackplaneDesign.accent)
+                                .padding(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: 8))
+                        }
                         Text(d["guardrailNote"] as? String ?? "")
                             .dmono(10)
                             .foregroundStyle(BackplaneDesign.faint)
@@ -290,7 +405,7 @@ struct DataFocusView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(Tr.t("DRIFTING & PENDING RADAR"))
-                    .dmono(11, weight: .semibold)
+                    .dmono(11, bold: true)
                     .foregroundStyle(BackplaneDesign.dim)
                 Spacer()
                 Text("\(radar.count)")
@@ -318,9 +433,11 @@ struct DataFocusView: View {
                                 .dmono(11)
                                 .foregroundStyle(BackplaneDesign.warn)
                         }
-                        Text(r["context"] as? String ?? "")
+                        mdText(r["context"] as? String ?? "")
                             .dui(12)
                             .foregroundStyle(BackplaneDesign.dim)
+                            .tint(BackplaneDesign.accent)
+                            .fixedSize(horizontal: false, vertical: true)
                         HStack(spacing: 8) {
                             Button(Tr.t("Resume")) {
                                 Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
@@ -352,7 +469,8 @@ struct DataFocusView: View {
         loading = true
         defer { loading = false }
         do {
-            let reply = try await client.call(method, params)
+            let raw: FocusJSONValue = try await client.call(method, params)
+            let reply = raw.dict
             let obj = (reply["result"] as? [String: Any]) ?? reply
             enabled = obj["enabled"] as? Bool ?? false
             soloCalendar = obj["soloCalendar"] as? Bool ?? false
@@ -371,7 +489,7 @@ struct DataFocusView: View {
 
 /// Settings › Agents card for opting into Executive Focus (Chief of Staff). Off by default.
 struct DataFocusSettingsCard: View {
-    @ObservedObject var client: DataClient
+    let client: DataClient
     @State private var enabled = false
     @State private var soloCalendar = false
     @State private var rhythm = "adaptive"
@@ -448,7 +566,8 @@ struct DataFocusSettingsCard: View {
     }
 
     private func load() async {
-        if let reply = try? await client.call("focus.get", [:]) {
+        if let raw: FocusJSONValue = try? await client.call("focus.get", [:]) {
+            let reply = raw.dict
             let obj = (reply["result"] as? [String: Any]) ?? reply
             enabled = obj["enabled"] as? Bool ?? false
             soloCalendar = obj["soloCalendar"] as? Bool ?? false
@@ -465,14 +584,14 @@ struct DataFocusSettingsCard: View {
     }
 
     private func setKey(_ key: String, _ value: String) async {
-        _ = try? await client.call("setting.set", ["key": key, "value": value])
+        _ = try? await client.call("setting.set", ["key": key, "value": value], as: DEmpty.self)
         await load()
     }
 }
 
 /// Opt-in Home toolbar button for Executive Focus (renders nothing when focus.enabled is OFF).
 struct DataFocusToolbarButton: View {
-    @ObservedObject var client: DataClient
+    let client: DataClient
     let onOpen: () -> Void
     @State private var enabled = false
     @State private var pending = 0
@@ -486,7 +605,7 @@ struct DataFocusToolbarButton: View {
                             .foregroundStyle(BackplaneDesign.accent)
                         if pending > 0 {
                             Text("\(pending)")
-                                .dmono(10, weight: .semibold)
+                                .dmono(10, bold: true)
                                 .foregroundStyle(BackplaneDesign.onAccent)
                                 .padding(.horizontal, 4)
                                 .padding(.vertical, 1)
@@ -500,7 +619,8 @@ struct DataFocusToolbarButton: View {
         }
         .task(id: client.conn) {
             guard client.conn == .online else { return }
-            if let reply = try? await client.call("focus.get", [:]) {
+            if let raw: FocusJSONValue = try? await client.call("focus.get", [:]) {
+                let reply = raw.dict
                 let obj = (reply["result"] as? [String: Any]) ?? reply
                 enabled = obj["enabled"] as? Bool ?? false
                 pending = obj["pendingCount"] as? Int ?? 0

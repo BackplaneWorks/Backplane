@@ -155,6 +155,100 @@ fn urgency_color(light: bool, urgency: &str) -> Rgba {
     }
 }
 
+fn parse_inline_md(raw: &str, light: bool) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
+    let c = |n: &str| theme::color(light, n);
+    let mut out = String::with_capacity(raw.len());
+    let mut hi: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // **bold**
+        if raw[i..].starts_with("**") {
+            if let Some(end) = raw[i + 2..].find("**") {
+                let inner = &raw[i + 2..i + 2 + end];
+                let s = out.len();
+                out.push_str(inner);
+                let e = out.len();
+                if e > s {
+                    hi.push((s..e, HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), color: Some(c("text").into()), ..Default::default() }));
+                }
+                i += 2 + end + 2;
+                continue;
+            }
+        }
+        // `code`
+        if bytes[i] == b'`' {
+            if let Some(end) = raw[i + 1..].find('`') {
+                let inner = &raw[i + 1..i + 1 + end];
+                let s = out.len();
+                out.push_str(inner);
+                let e = out.len();
+                if e > s {
+                    hi.push((s..e, HighlightStyle { color: Some(c("accent").into()), background_color: Some(c("raise").into()), ..Default::default() }));
+                }
+                i += 1 + end + 1;
+                continue;
+            }
+        }
+        // [label](url)
+        if bytes[i] == b'[' {
+            if let Some(cb) = raw[i + 1..].find("](") {
+                let label = &raw[i + 1..i + 1 + cb];
+                let after = i + 1 + cb + 2;
+                if let Some(cp) = raw[after..].find(')') {
+                    let url = &raw[after..after + cp];
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        let s = out.len();
+                        out.push_str(label);
+                        let e = out.len();
+                        if e > s {
+                            hi.push((s..e, HighlightStyle {
+                                color: Some(c("accent").into()),
+                                underline: Some(UnderlineStyle { thickness: px(1.), color: Some(c("accent").into()), wavy: false }),
+                                ..Default::default()
+                            }));
+                        }
+                        i = after + cp + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        // bare https:// or http://
+        if raw[i..].starts_with("https://") || raw[i..].starts_with("http://") {
+            let end = raw[i..].find(|ch: char| ch.is_whitespace() || matches!(ch, ')' | ']' | ',' | ';')).unwrap_or(raw.len() - i);
+            let url = &raw[i..i + end];
+            let s = out.len();
+            out.push_str(url);
+            let e = out.len();
+            if e > s {
+                hi.push((s..e, HighlightStyle {
+                    color: Some(c("accent").into()),
+                    underline: Some(UnderlineStyle { thickness: px(1.), color: Some(c("accent").into()), wavy: false }),
+                    ..Default::default()
+                }));
+            }
+            i += end;
+            continue;
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    (out, hi)
+}
+
+fn md_line(raw: &str, light: bool, size: Pixels, color: Rgba) -> AnyElement {
+    let (plain, hi) = parse_inline_md(raw, light);
+    div()
+        .min_w_0()
+        .w_full()
+        .text_size(size)
+        .text_color(color)
+        .child(StyledText::new(plain).with_highlights(hi))
+        .into_any_element()
+}
+
 fn staged_preview_text(staged: &Value) -> String {
     match staged["type"].as_str().unwrap_or("") {
         "email_draft" | "email_send" => {
@@ -869,23 +963,18 @@ pub fn view(
                                 .text_color(c("text"))
                                 .child(string(d, "title")),
                         )
-                        .child(
-                            div()
-                                .text_size(tpx(12.))
-                                .text_color(c("dim"))
-                                .child(string(d, "context")),
-                        )
+                        .child(md_line(&string(d, "context"), light, tpx(12.), c("dim")))
                         .when(!preview.is_empty(), |el| {
                             el.child(
                                 div()
+                                    .min_w_0()
+                                    .w_full()
                                     .px_2()
                                     .py_1()
                                     .bg(c("bg"))
                                     .border_1()
                                     .border_color(c("line"))
-                                    .text_size(tpx(11.))
-                                    .text_color(c("text"))
-                                    .child(preview),
+                                    .child(md_line(&preview, light, tpx(11.), c("text"))),
                             )
                         })
                         .child(
@@ -1008,10 +1097,11 @@ pub fn view(
                         .gap_3()
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(2.))
-                                .min_w_0()
                                 .child(
                                     div()
                                         .flex()
@@ -1036,16 +1126,16 @@ pub fn view(
                                                 .child(reason),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .text_size(tpx(11.))
-                                        .text_color(c("dim"))
-                                        .child(if meta.is_empty() {
-                                            string(r, "context")
-                                        } else {
-                                            /* i18n-ok: joins project/owner metadata with hub context */ format!("{meta} — {}", string(r, "context"))
-                                        }),
-                                ),
+                                .child(md_line(
+                                    &if meta.is_empty() {
+                                        string(r, "context")
+                                    } else {
+                                        /* i18n-ok: joins project/owner metadata with hub context */ format!("{meta} — {}", string(r, "context"))
+                                    },
+                                    light,
+                                    tpx(11.),
+                                    c("dim"),
+                                )),
                         )
                         .child(
                             div()
@@ -1121,4 +1211,21 @@ pub fn view(
             )
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inline_md_strips_raw_syntax_and_highlights_links_and_bold() {
+        let raw = "**Urgent:** See [Rev C Stackup Report](https://fab.example.com/orders/FAB-442) and `impedance-90ohm.csv` — also https://docs.example.com/rev-c/impedance-check";
+        let (plain, hi) = super::parse_inline_md(raw, false);
+        assert!(!plain.contains("**"), "raw bold markers must be stripped: {plain}");
+        assert!(!plain.contains("]("), "raw markdown link syntax must be stripped: {plain}");
+        assert!(!plain.contains('`'), "raw backticks must be stripped: {plain}");
+        assert!(plain.contains("Urgent:"));
+        assert!(plain.contains("Rev C Stackup Report"));
+        assert!(plain.contains("impedance-90ohm.csv"));
+        assert!(plain.contains("https://docs.example.com/rev-c/impedance-check"));
+        assert_eq!(hi.len(), 4, "bold + link + code + bare url highlights");
+    }
 }

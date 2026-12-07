@@ -2002,3 +2002,43 @@ async fn three(tag: &str) -> Three {
     // a restart: the world folded from the whole log
     let mut w = super::world::World::default(); w.sync(&hub.store).unwrap(); assert_eq!(w.room_lines["r1"].len(), 1);
 }
+
+#[tokio::test] async fn focus_rpc_gates_rev_and_no_fake_launches() {
+    let (hub, bots, _r) = start("focus-rpc", "").await;
+    // When focus.enabled is OFF (default), mutations are rejected.
+    let res_off = rpc(&hub, "focus.pillar.save", json!({"title": "Ship Rev C"})).await;
+    assert_eq!(res_off["ok"], false);
+    assert!(res_off["error"].as_str().unwrap_or("").contains("disabled"));
+
+    // Enable Executive Focus and seed a decision + EOD proposal without project.
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":"focus.enabled","value":"on","at":10}),
+        json!({"$":"FocusDecisionSet","id":"fd-1","title":"Send investor reply","context":"Q4 update","kind":"email_draft","staged_action":{"type":"email_draft","to":["sarah@vc.example.com"],"subject":"Q4"},"status":"pending","at":11}),
+        json!({"$":"FocusBriefLogged","id":"fb-eod","kind":"eod","day_key":"2026-12-07","summary":"EOD","overnight_proposals":[{"id":"ov-noproj","title":"Run DRC","project":"","prompt":"DRC"}],"at":12}),
+    ]).await.unwrap();
+
+    // Rev mismatch is rejected.
+    let bad_rev = rpc(&hub, "focus.decision.act", json!({"id":"fd-1","action":"approve","expectedRev":99})).await;
+    assert_eq!(bad_rev["ok"], false);
+    assert!(bad_rev["error"].as_str().unwrap_or("").contains("stale"));
+
+    // Valid approve succeeds once, and double-click (second approve) is rejected.
+    let ok1 = rpc(&hub, "focus.decision.act", json!({"id":"fd-1","action":"approve","expectedRev":1})).await;
+    assert_eq!(ok1["ok"], true);
+    let dup = rpc(&hub, "focus.decision.act", json!({"id":"fd-1","action":"approve"})).await;
+    assert_eq!(dup["ok"], false);
+    assert!(dup["error"].as_str().unwrap_or("").contains("already been acted"));
+
+    // Overnight launch without a target project MUST fail loudly (never fabricate a fake thread id).
+    let no_proj = rpc(&hub, "focus.overnight.launch", json!({"briefId":"fb-eod","proposalId":"ov-noproj"})).await;
+    assert_eq!(no_proj["ok"], false);
+    assert!(no_proj["error"].as_str().unwrap_or("").contains("no target project"));
+
+    // Uberbot prompt includes Executive Focus charter when enabled.
+    let ub = bot(&hub, "chief").await;
+    hub.commit(&json!({"$":"UberSet","bot":ub,"uid":"u1","at":13})).await.unwrap();
+    let th = { bots.world().await.bot(&ub).unwrap().thread.clone() };
+    let prompt = bots.bot_prompt(&th).await;
+    assert!(prompt.contains("Executive Focus (Chief of Staff)"));
+    assert!(prompt.contains("NEVER auto-send emails"));
+}
