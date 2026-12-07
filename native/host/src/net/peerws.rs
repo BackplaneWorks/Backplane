@@ -1032,6 +1032,18 @@ where
         let _ = writer_shutdown.send(true);
     });
 
+    // Apply incoming `TAG_FAR_DELTA` data batches in strict wire order so multi-page pipelined
+    // streams never race on `tokio::spawn` and trigger spurious gap re-requests.
+    let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<super::farprefetch::DeltaFrame>();
+    let delta_worker = {
+        let (h2, s2, l2) = (hub.clone(), sync.clone(), link.clone());
+        tokio::spawn(async move {
+            while let Some(delta) = delta_rx.recv().await {
+                super::farprefetch::handle_delta_frame(&h2, &s2, &l2, delta).await;
+            }
+        })
+    };
+
     let mut last_rx = tokio::time::Instant::now();
     loop {
         let msg = tokio::select! {
@@ -1258,10 +1270,14 @@ where
                         }
                     }
                     Frame::FarDelta(delta) => {
-                        let (h2, s2, l2) = (hub.clone(), sync.clone(), link.clone());
-                        tokio::spawn(async move {
-                            super::farprefetch::handle_delta_frame(&h2, &s2, &l2, delta).await;
-                        });
+                        if delta.is_req() || delta.is_ack() {
+                            let (h2, s2, l2) = (hub.clone(), sync.clone(), link.clone());
+                            tokio::spawn(async move {
+                                super::farprefetch::handle_delta_frame(&h2, &s2, &l2, delta).await;
+                            });
+                        } else {
+                            let _ = delta_tx.send(delta);
+                        }
                     }
                 }
             }
@@ -1271,6 +1287,8 @@ where
     }
 
     writer.abort();
+    drop(delta_tx);
+    delta_worker.abort();
     // Only remove our own handle (a newer reconnect may have already replaced it).
     let removed_active = {
         let mut r = reg().lock().unwrap();
