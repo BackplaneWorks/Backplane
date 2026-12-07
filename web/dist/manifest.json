@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 435984,
+  "totalAssetGzipBytes": 436434,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -956,8 +956,8 @@
     "web/src/overflow-edges.ts": "980d6f605012f13c2b4dcf056bd18d9e7a6cdd8d8dd564a8ab54f72601c85db9",
     "web/src/pair.html": "cf7b94703316f910718356e9ff8e99e088b68211db39b5200213b623c9275f6e",
     "web/src/pair.ts": "af07d19224043f8176f8cd2298d00b6806248eee453fd2f287c183e71a08179b",
-    "web/src/palette-model.ts": "822373338af84bf71e9b2474fb4249eeaf0ff5fe99822d57cabc5ba03f230a52",
-    "web/src/palette.ts": "5b66bc3a4909f8efb55900ee8fa9dab765675611eadbf5072e604f6f991329fa",
+    "web/src/palette-model.ts": "80f371cfb284d0ed3f5ae5e7f2c3ef19b4b88da8bd89decf4512c726bd96b687",
+    "web/src/palette.ts": "f9d9d631cacba6252846705f4349bd2a78df6842faa841241f96e4c5ed335801",
     "web/src/permissions-grants.ts": "427780538dd780d72ebd4f8d99f1a2d2669957ce360352400d9561413992fc61",
     "web/src/plan-canvas.ts": "ba2cadaeb15d09acb92c8df758cf891370a2b777b8589eed66a402b56d37d80a",
     "web/src/project-home-model.ts": "e189b72b4d26f9aea6b3dbe66e802166a6e9b859ee20948800ee8b2dc83c8567",
@@ -974,7 +974,7 @@
     "web/src/settings.ts": "db9ecb188beb1c9acd826a3a61e9b1d5ebd440d78d57c8f6ec9eb4f7fab53884",
     "web/src/shell.css": "32601a2ac3cd9864e3cbfa04b1948cc09d90468cfe5ba3c617622f321768b6ca",
     "web/src/sidebar-lifecycle.css": "02495ab2eec14370f5ef827762d8690e9571c1b1ff165b7f7293bb82db4697e1",
-    "web/src/sidebar.ts": "4ceb9e7b03f25505ac182db4f14e1b0fc743b48eb57abdefb84650152c3f3e89",
+    "web/src/sidebar.ts": "7f69d098b575c5c0a9a90683e97d28f716299012bcaa7554bb5d0c8bc8f841c6",
     "web/src/skill-pill-view.ts": "a112d822c1f7df82b4e5d784c8aaf306ec38b66f01d1567275528c42a302f3e6",
     "web/src/skill-pills.ts": "c83b4cb9cc7c003d57ce265854e3e97a8521529da0a65e46f0f11937c0746d12",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
@@ -1027,9 +1027,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 976640,
-      "gzipBytes": 276530,
-      "sha256": "ab810d900e5e43448ec0b84bf7d01a77341f8e8103c2a60c9d153f0977a9f3b3"
+      "bytes": 978008,
+      "gzipBytes": 276980,
+      "sha256": "5207ab63078b42ba22daf4d17bc7d037389a39293e564dceda67f0d281ae2596"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,

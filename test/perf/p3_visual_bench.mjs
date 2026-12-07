@@ -445,7 +445,9 @@ async function main() {
           { shot: "gpui-empty" },
           { escape: true },
           { wait: 200 },
-          { action: ["proj-find-q", "lidar"] },
+          { click: "ui:Search" },
+          { wait: 200 },
+          { keys: "l i d a r" },
           { wait: 700 },
           { shot: "gpui-sidebar-search" },
         ];

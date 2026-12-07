@@ -345,22 +345,53 @@ export function filterPaletteItems(
   if (search?.threads && search.threads.length > 0) {
     const projById = new Map<string, string>();
     for (const p of projects) projById.set(p.id, p.title || p.id);
-    const heldThreads = new Set<string>();
-    for (const it of combined) {
-      if (it.action.type === "thread") heldThreads.add(it.action.id);
+    const heldThreads = new Map<string, number>();
+    for (let i = 0; i < combined.length; i++) {
+      const it = combined[i];
+      if (it.action.type === "thread") heldThreads.set(it.action.id, i);
     }
     for (const th of search.threads) {
-      if (!th.id || heldThreads.has(th.id)) continue;
-      heldThreads.add(th.id);
+      if (!th.id) continue;
+      const ptitle = (th as ThreadItem & { projectTitle?: string }).projectTitle || (th.project ? (projById.get(th.project) ?? "") : "");
+      const existingIdx = heldThreads.get(th.id);
+      if (existingIdx !== undefined) {
+        if (!combined[existingIdx].place && ptitle) {
+          combined[existingIdx] = { ...combined[existingIdx], place: ptitle };
+        }
+        continue;
+      }
+      heldThreads.set(th.id, combined.length);
       const { urgency, want } = urgencyOf(th);
       combined.push({
         label: th.title || "Untitled thread",
-        place: th.project ? (projById.get(th.project) ?? "") : "",
+        place: ptitle,
         kind: "thread",
         urgency,
         want,
         dotClass: dotClassFor(th),
         action: { type: "thread", id: th.id },
+      });
+    }
+  }
+  if (search?.projects && search.projects.length > 0) {
+    const heldProjects = new Set<string>();
+    for (const it of combined) {
+      if (it.action.type === "project") heldProjects.add(it.action.id);
+    }
+    const sortedProjects = [...search.projects].sort((a, b) =>
+      (b.title || b.id).localeCompare(a.title || a.id, undefined, { numeric: true, sensitivity: "base" }),
+    );
+    for (const pr of sortedProjects) {
+      if (!pr.id || heldProjects.has(pr.id)) continue;
+      heldProjects.add(pr.id);
+      combined.push({
+        label: pr.title || pr.id,
+        place: pr.root || "",
+        kind: "project",
+        urgency: 1,
+        want: "",
+        dotClass: "bp-dot-dim",
+        action: { type: "project", id: pr.id },
       });
     }
   }

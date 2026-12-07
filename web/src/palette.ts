@@ -98,8 +98,8 @@ export class CommandPalette {
     input.addEventListener("input", () => {
       this.query = input.value;
       this.activeIdx = 0;
-      this.renderList();
       this.scheduleSearch();
+      this.renderList();
     });
 
     input.addEventListener("keydown", (e) => {
@@ -198,8 +198,17 @@ export class CommandPalette {
   private renderList(scrollActive = false): void {
     if (!this.listEl) return;
     const state = this.cb.getState();
+    const trimmed = this.query.trim();
+    if (this.searchPending && trimmed.length >= 2 && trimmed !== this.searchHitsQuery) {
+      this.listed = [];
+      const empty = document.createElement("div");
+      empty.className = "bp-palette-empty";
+      empty.textContent = t("gpui.searching", "Searching…");
+      this.listEl.replaceChildren(empty);
+      return;
+    }
     const all = buildPaletteItems(state, { t, trs });
-    const hits = this.query.trim() === this.searchHitsQuery ? this.searchHits : null;
+    const hits = trimmed === this.searchHitsQuery ? this.searchHits : null;
     this.listed = filterPaletteItems(all, this.query, hits, state.projects);
     if (this.activeIdx >= this.listed.length) {
       this.activeIdx = Math.max(0, this.listed.length - 1);

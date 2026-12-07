@@ -3004,6 +3004,31 @@ export class SidebarView {
           if ((p.swarms ?? []).some((sw) => sw.title.toLowerCase().includes(q))) return true;
           return false;
         });
+        if (q && sec.id === "all" && this.projects.length > 0) {
+          const seen = new Set(projRows.map((p) => p.id));
+          for (const s of sections) {
+            if (s.kind === "projects" && s.id !== "all") {
+              for (const r of s.rows as SectionProjectRow[]) seen.add(r.id);
+            }
+          }
+          for (const p of this.projects) {
+            if (!p.id || seen.has(p.id)) continue;
+            if ((p.title || p.id).toLowerCase().includes(q)) {
+              seen.add(p.id);
+              projRows.push({
+                id: p.id,
+                key: p.id,
+                title: p.title || p.id,
+                icon: p.icon,
+                color: p.color,
+                css: p.css,
+                threads: [],
+                done: [],
+              });
+            }
+          }
+          projRows.sort((a, b) => (a.title || a.id).localeCompare(b.title || b.id, undefined, { numeric: true, sensitivity: "base" }));
+        }
 
         const isFoldable = Boolean(sec.fold && sec.toggle);
         if (q && projRows.length === 0) continue;
@@ -3618,8 +3643,13 @@ export class SidebarView {
         pane.appendChild(body);
         if (q) {
           const filteredCount = body.querySelectorAll(
-            ".bp-thread-row, .bp-sec-proj-row, .bp-proj-head, .bp-bot-row, .bp-room-row",
+            ".bp-thread-row, .bp-sec-proj-row, .bp-proj-head, .bp-crew-row, .bp-bot-row, .bp-room-row",
           ).length;
+          // While filtering, let small Crew panes size to their content so rows (like ROOMS 1) are never clipped below the fold.
+          if (tb.id === "crew" && filteredCount > 0 && filteredCount <= 6) {
+            pane.style.flex = "0 0 auto";
+            body.style.flex = "0 0 auto";
+          }
           let badge = head.querySelector<HTMLElement>(".bp-side-tab-cnt");
           if (filteredCount > 0) {
             if (!badge) {

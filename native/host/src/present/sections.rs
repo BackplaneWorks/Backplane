@@ -1472,7 +1472,7 @@ pub fn jump(st: &State, rows: &[MergedProject], c: &Ctx) -> Value {
     }
     for p in rows {
         let machines: Vec<String> = p.machines.iter().filter_map(|m| m["short"].as_str().map(String::from)).collect();
-        v.push((2, p.last_activity, json!({"kind":"project","label":p.name,"place":machines.join(" · "),"action":"project-page","value":p.key,"pid":pid_of(p)})));
+        v.push((2, 0, json!({"kind":"project","label":p.name,"place":machines.join(" · "),"action":"project-page","value":p.key,"pid":pid_of(p)})));
         // its swarms (live, settled, and ended): a jump opens the swarm's page (its room)
         for x in swarms_of(p, c) {
             let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
@@ -1489,7 +1489,7 @@ pub fn jump(st: &State, rows: &[MergedProject], c: &Ctx) -> Value {
                 "action":if t.src.is_some() { "select" } else { "" },"value":qid(c.hub,&t.id),"off":t.src.is_none()})));
         }
     }
-    v.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2["label"].as_str().cmp(&b.2["label"].as_str())));
+    v.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(b.2["label"].as_str().cmp(&a.2["label"].as_str())));
     v.truncate(JUMP);
     json!(v.into_iter().map(|x| x.2).collect::<Vec<_>>())
 }

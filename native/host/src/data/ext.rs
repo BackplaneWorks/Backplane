@@ -624,22 +624,51 @@ async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     if q.is_empty() { return Ok(json!({"threads":[],"projects":[]})) }
     let asks = open_ask_counts(hub);
     // Fast path: query PebbleIndex in policy State (zero 7,500-thread scan under hub.model().await)
+    // Rank threads identically to GPUI's `present::sections::jump` (needs/running first, then newest activity).
     let indexed = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
-        let tids: Vec<String> = st.pebble.search_threads_with_project(&q, arch, lim).into_iter().map(|x| x.id.clone()).collect();
+        let mut ranked: Vec<(u8, u64, String)> = st.pebble.search_threads_with_project(&q, arch, usize::MAX)
+            .into_iter()
+            .filter_map(|t| {
+                let id = t.id.as_str();
+                if crate::state::visible::swarm_member(st, id) { return None }
+                let w = crate::present::sections::status(st, id);
+                let se = crate::present::sections::settled(st, id);
+                let rank = if w == "needs" { 0 } else if !se || crate::present::sections::visible(st, id) { 1 } else { 3 };
+                Some((rank, t.activity.max(t.created), t.id.clone()))
+            })
+            .collect();
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        ranked.truncate(lim);
+        let tids: Vec<String> = ranked.into_iter().map(|(_, _, id)| id).collect();
         let pids: Vec<String> = st.pebble.query_projects(&q, lim).into_iter().map(|x| x.id.clone()).collect();
         (tids, pids)
     }));
     let (threads, projects) = {
         let g = hub.model().await;
+        let with_proj_title = |mut row: Value| -> Value {
+            let pid = row["project"].as_str().unwrap_or("");
+            let ptitle = if pid == crate::sidebar::CHATS || pid == crate::sidebar::SCRATCH {
+                crate::sidebar::CHATS_TITLE
+            } else {
+                g.projects.get(pid).map(|p| p.title.as_str()).unwrap_or("")
+            };
+            if !ptitle.is_empty() { row["projectTitle"] = json!(ptitle); }
+            row
+        };
         match indexed {
-            Some((tids, pids)) => (
-                tids.iter().filter_map(|i| thread_json(hub, &g, i, &asks)).collect::<Vec<Value>>(),
-                pids.iter().filter_map(|i| project_json(&g, i, &asks)).collect::<Vec<Value>>(),
-            ),
+            Some((tids, pids)) => {
+                let batch = ThreadRowBatch::build(hub, &tids);
+                (
+                    tids.iter().filter_map(|i| thread_json_batched(hub, &g, i, &asks, &batch).map(&with_proj_title)).collect::<Vec<Value>>(),
+                    pids.iter().filter_map(|i| project_json(&g, i, &asks)).collect::<Vec<Value>>(),
+                )
+            }
             None => {
                 let mut ts: Vec<(u64, String)> = g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i) && (arch || !t.archived) && (contains(&t.title, &q) || (t.project != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&t.project) && g.projects.get(&t.project).map_or(false, |x| contains(&x.title, &q))))).map(|(i, t)| (ms(t.activity.max(t.created)), i.clone())).collect();
                 ts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1))); ts.truncate(lim);
-                let threads: Vec<Value> = ts.iter().filter_map(|(_, i)| thread_json(hub, &g, i, &asks)).collect();
+                let tids: Vec<String> = ts.into_iter().map(|(_, i)| i).collect();
+                let batch = ThreadRowBatch::build(hub, &tids);
+                let threads: Vec<Value> = tids.iter().filter_map(|i| thread_json_batched(hub, &g, i, &asks, &batch).map(&with_proj_title)).collect();
                 let mut ps: Vec<(u64, String)> = g.projects.iter().filter(|(_, x)| !x.removed && (contains(&x.title, &q) || contains(&x.root, &q))).map(|(i, _)| (0, i.clone())).collect(); ps.truncate(lim);
                 let projects: Vec<Value> = ps.iter().filter_map(|(_, i)| project_json(&g, i, &asks)).collect();
                 (threads, projects)
