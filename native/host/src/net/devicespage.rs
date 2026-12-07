@@ -52,6 +52,11 @@ async fn browser_action(hub: &Hub, action: &str, value: &str) -> Result<(), &'st
         return super::listener::webprovision::request_setup(&hub.cfg.home, value);
     }
     let reg = super::start::registry(&hub.cfg.home).ok_or("registry unavailable")?;
+    if matches!(action, "device-machine-allow" | "device-machine-deny") {
+        reg.set_browser_machine_setup(value, action == "device-machine-allow")?;
+        hub.close_clients(&reg.browser_clients().into_iter().filter(|c| reg.device_of(*c).as_deref() == Some(value)).collect::<Vec<_>>());
+        return Ok(())
+    }
     if action == "device-web-access" {
         if !matches!(value, "0" | "1") { return Err("invalid access setting") }
         hub.commit(&json!({"$":"SettingSet","key":"web.enabled","value":value,"at":crate::hub::now_ms()/1000})).await.map_err(|_| "could not save browser access")?;
@@ -76,7 +81,7 @@ impl RpcHandler for DevicesPage {
                 let action = s("action");
                 if !action.starts_with("device-") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown action"})] }
                 let (a, v) = (action.clone(), s("value"));
-                if matches!(a.as_str(), "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny") {
+                if matches!(a.as_str(), "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny") {
                     let result = browser_action(hub, &a, &v).await;
                     return vec![match result {
                         Ok(()) => { let mut reply = page(&session); reply["t"] = json!("reply"); reply["id"] = id.clone(); reply["ok"] = json!(true); reply }

@@ -391,7 +391,7 @@ pub async fn serve(hub: &Arc<Hub>, _link: &str, m: &str, p: &Value) -> Value {
 
 /// The panel open here: the machine (link and name), its last answer, what went wrong, and the Claude sync token being made here.
 #[derive(Default, Clone)]
-struct Panel { link: String, name: String, data: Value, error: String, at: u64, sync: String, polling: bool, keymode: Vec<String> }
+struct Panel { link: String, name: String, data: Value, error: String, at: u64, sync: String, sync_error: String, polling: bool, keymode: Vec<String> }
 static PANELS: Mutex<Vec<(PathBuf, Panel)>> = Mutex::new(Vec::new());
 fn panel(hub: &Hub) -> Panel { PANELS.lock().unwrap().iter().find(|(h, _)| *h == hub.cfg.home).map(|x| x.1.clone()).unwrap_or_default() }
 fn put(hub: &Hub, f: impl FnOnce(&mut Panel)) -> Panel {
@@ -412,6 +412,7 @@ fn panel_from_info(info: &Value) -> Option<Panel> {
         error: s(&v, "error").to_string(),
         at: v.get("at").and_then(Value::as_u64).unwrap_or(0),
         sync: s(&v["local"], "making").to_string(),
+        sync_error: s(&v, "syncError").to_string(),
         polling: false,
         keymode: v["keymode"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
     })
@@ -466,7 +467,7 @@ async fn local(hub: &Arc<Hub>, making: &str) -> Value {
 }
 async fn publish(hub: &Arc<Hub>) {
     let p = panel(hub);
-    let v = if p.link.is_empty() { Value::Null } else { json!({"link": p.link, "name": p.name, "data": p.data, "error": p.error, "at": p.at, "local": local(hub, &p.sync).await, "keymode": p.keymode}) };
+    let v = if p.link.is_empty() { Value::Null } else { json!({"link": p.link, "name": p.name, "data": p.data, "error": p.error, "at": p.at, "syncError":p.sync_error,"local": local(hub, &p.sync).await, "keymode": p.keymode}) };
     hub.set_info("signin.there", &v.to_string()).await;
 }
 // ---- every machine's summary (Settings, Machines' set-up checklist) ----
@@ -527,7 +528,10 @@ pub fn busy(info: &Value) -> bool {
     // the sync token's sign-in is done but its check here has not said connected yet: still busy, or a page in between says "Make a sync token"
     let making = s(&info["local"], "making");
     let checking = info["local"]["attempt"]["done"] == true && info["local"]["sync"].as_array().into_iter().flatten().any(|x| s(x, "id") == making && s(x, "state") != "connected");
-    running || info["local"]["attempt"]["busy"] == true || checking
+    let delivering = !s(info,"link").is_empty() && s(info,"error").is_empty() && !making.is_empty()
+        && info["local"]["sync"].as_array().into_iter().flatten().any(|x| s(x,"id") == making && s(x,"state") == "connected")
+        && !info["data"]["sync"].as_array().into_iter().flatten().any(|x| s(x,"id") == making);
+    running || info["local"]["attempt"]["busy"] == true || checking || delivering
 }
 /// Whether something that ran in `before` (a sign-in, an install) has ended in `after`: its end changes who is signed in, which the answer
 /// read with the minute's cached checks does not say yet.
@@ -591,12 +595,21 @@ pub async fn act(hub: &Arc<Hub>, action: &str, value: &str, fields: &Value) -> R
         // the Claude sync token, made here: one approval in the browser, then it reaches every linked machine (accounts_sync.rs)
         "machine-signin-sync" => {
             hydrate(hub);
-            let m = hub.accounts.get().cloned().ok_or("accounts are not running here")?;
-            let before = m.request(&json!({"op": "list"})).await;
-            let label = super::accounts_phone::new_sync_label(&before, "");
-            let r = m.request(&json!({"op": "add", "provider": "claude", "label": label, "kind": super::accounts_io::SYNC, "start": true})).await;
-            let made = s(&r, "made").to_string(); if made.is_empty() { return Err(if s(&r, "error").is_empty() { "the sync token could not be started".into() } else { s(&r, "error").into() }) }
-            put(hub, |x| x.sync = made); publish(hub).await; poll(hub); Ok(json!({}))
+            let target = panel(hub).link;
+            let result = async {
+                let m = hub.accounts.get().cloned().ok_or("Accounts are unavailable on this computer".to_string())?;
+                let before = m.request(&json!({"op":"list"})).await;
+                let label = super::accounts_phone::new_sync_label(&before, "");
+                let r = m.request(&json!({"op":"add","provider":"claude","label":label,"kind":super::accounts_io::SYNC,"start":true})).await;
+                if s(&r,"made").is_empty() || !s(&r,"error").is_empty() { return Err("Claude sync sign-in could not start. Check Accounts on this computer and try again.".into()); }
+                Ok(s(&r,"made").to_owned())
+            }.await;
+            put(hub, |x| if x.link == target { match &result {
+                Ok(id) => { x.sync.clone_from(id); x.sync_error.clear(); },
+                Err(error) => x.sync_error.clone_from(error),
+            } });
+            publish(hub).await;
+            result?; poll(hub); Ok(json!({}))
         }
         // "This is a key": the box's next Send keeps the line in that machine's vault and types it from there
         "machine-signin-keymode" => { hydrate(hub); put(hub, |x| if x.keymode.contains(&prov) { x.keymode.retain(|k| *k != prov) } else { x.keymode.push(prov.clone()) }); publish(hub).await; Ok(json!({})) }

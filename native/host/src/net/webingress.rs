@@ -1247,6 +1247,13 @@ async fn isolated_browser_hub() {
     let root = PathBuf::from(std::env::var_os("BP_WEB_FIXTURE").expect("test/web rig directory"));
     let home = root.join("hub");
     std::fs::create_dir(&home).expect("new hub home");
+    if let Ok(url) = std::env::var("BP_WEB_ENTERPRISE_URL") {
+        // Only the opt-in test process can seed this new home. Restrict its
+        // synthetic credential to the fixture's ephemeral loopback listener.
+        let port = url.strip_prefix("http://127.0.0.1:").and_then(|p| p.parse::<u16>().ok()).unwrap();
+        assert!(port >= 3799);
+        crate::net::enterprise_hub::write_credentials(&home, &url, "bpe_u_browser_fixture").unwrap();
+    }
     let port = std::env::var("BP_WEB_NATIVE_PORT").unwrap().parse::<u16>().unwrap();
     let tls = std::env::var("BP_WEB_TLS_PORT").unwrap().parse::<u16>().unwrap();
     assert!(port >= 3799 && tls >= 3799 && port != tls);

@@ -2,7 +2,7 @@
 // Mirrors native/gpui/src/screens/plotview.rs — hub decides chunk order, colors, and layer masks;
 // this renderer is a pure camera + hit-tester with zero idle repaint loops.
 
-import type { Plot2DFrame, PlotChunk } from "./cbor.ts";
+import type { Plot2DFrame, PlotChunk } from "./cbor";
 import { aeCanvasBgCss, aeChunkColor, aeProbeDimCss } from "./ae-theme";
 
 export interface LayerMasks {

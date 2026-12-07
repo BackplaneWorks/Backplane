@@ -24,6 +24,7 @@ declare module "*/vendor/xterm/xterm.js" {
     reset(): void;
     write(data: string | Uint8Array): void;
     paste(data: string): void;
+    getSelection(): string;
     onData(listener: (data: string) => void): IDisposable;
     dispose(): void;
   }

@@ -5,6 +5,33 @@ import org.junit.Test
 
 // native/host/src/term/stream.rs `frames_merge_by_offset`, and the phone's use of it (TermScreen): nothing lost, nothing fed twice.
 class TermStreamTest {
+    @Test fun machineTerminalRequiresMatchingDestinationAndShellNamespace() {
+        assertEquals(true, validMachineTerminal("peer", "peer", "peer~rterm:3"))
+        for ((on, key) in listOf("" to "s:1", "wrong" to "peer~rterm:1", "peer" to "other~rterm:2",
+                "peer" to "peer~thread", "peer" to "peer~rterm:")) {
+            assertEquals(false, validMachineTerminal("peer", on, key))
+        }
+    }
+    @Test fun reconnectRequiresFreshIdentity() {
+        val previous = "peer~rterm:7"
+        assertEquals(false, validMachineTerminal("peer", "peer", previous, replacing = previous))
+        assertEquals(true, validMachineTerminal("peer", "peer", "peer~rterm:8", replacing = previous))
+    }
+
+    @Test fun delayedStopPushOnlyAffectsItsOriginalTerminal() {
+        val oldKey = "peer~rterm:901"
+        val newKey = "peer~rterm:902"
+        val old = Terms.screen(oldKey)
+        val replacement = Terms.screen(newKey)
+        fun push(key: String, state: String) =
+            Terms.push(org.json.JSONObject().put("key", key).put("state", state))
+        push(oldKey, "running")
+        push(newKey, "running")
+        push(oldKey, "stopped")
+        assertEquals("stopped", old.state)
+        assertEquals("running", replacement.state)
+    }
+
     @Test fun framesMergeByOffset() {
         assertEquals(TMerge.Take(0), TermStream.merge(10, 10, 5)); assertEquals(TMerge.Take(2), TermStream.merge(10, 8, 5)); assertEquals(TMerge.Skip, TermStream.merge(10, 3, 5))
         assertEquals(TMerge.Gap, TermStream.merge(10, 12, 5)); assertEquals(TMerge.Skip, TermStream.merge(10, 10, 0))

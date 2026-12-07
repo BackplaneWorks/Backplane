@@ -85,7 +85,7 @@ pub fn params_local(p: &Value, l: &str) -> Value {
 /// `Fr.reply.on`: the owning hub's reply on the receiving hub: the caller's request id back, and the thread a reply names made an id here
 pub fn reply_on(mut r: Value, id: &Value, l: &str) -> Value {
     if let Some(o) = r.as_object_mut() {
-        if o.contains_key("id") { o.insert("id".into(), id.clone()); }
+        o.insert("id".into(), id.clone());
         if let Some(t) = o.get("thread").and_then(Value::as_str).map(str::to_string) { o.insert("thread".into(), Value::String(if is(&t) { t } else { opt(l, &t) })); }
         // (a result naming its thread, as git.diff's does, names it as this hub shows it)
         if let Some(t) = o.get("result").and_then(|r| r.get("thread")).and_then(Value::as_str).filter(|t| !t.is_empty() && !is(t)).map(|t| opt(l, t)) { o.get_mut("result").unwrap()["thread"] = Value::String(t); }

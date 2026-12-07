@@ -555,7 +555,14 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     for d in list["devices"].as_array().into_iter().flatten() {
         let name = if s(d, "name").is_empty() { s(d, "id") } else { s(d, "name") };
         if d["revoked"].as_bool().unwrap_or(false) || s(d, "revoked") == "true" { continue }
-        r.push(row(name, if d["kind"] == "browser" { "Paired browser" } else { "Paired" }, vec![btn("Revoke", "device-revoke", s(d, "id"), false)]));
+        let mut buttons = vec![btn("Revoke", "device-revoke", s(d, "id"), false)];
+        let detail = if d["kind"] == "browser" {
+            let allowed = d["machineSetup"] == true;
+            let (label, action) = if allowed { ("Remove Machines access", "device-machine-deny") } else { ("Allow Machines setup", "device-machine-allow") };
+            buttons.push(btn(label, action, s(d, "id"), false));
+            if allowed { "Paired browser · Can pair machines, sign in agents and move Uberbot" } else { "Paired browser" }
+        } else { "Paired" };
+        r.push(row(name, detail, buttons));
     }
     for x in list["lan"].as_array().into_iter().flatten() {
         let note = if x["listening"] == true { "The hub also answers here: plain HTTP on that network, not encrypted. Every device still has to pair." } else { "Kept, but this computer does not have this address now." };
@@ -1424,7 +1431,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "board-done" => { send(session, hub, "board.set", json!({"item": {"id": value, "status": "done"}}), &mut cmds, &mut rid); json!({}) }
         "board-drop" => { send(session, hub, "board.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
         // Devices: an invitation made here (the registry is the hub's own, the same one /auth/invitations uses), a device or a link revoked
-        "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny" => {
+        "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny" => {
             send(session, hub, "devices.page.act", json!({"action":action,"value":value}), &mut cmds, &mut rid);
             json!({})
         }

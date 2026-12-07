@@ -1423,6 +1423,10 @@ async fn auto_pair_bridge(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    if !bridge_up && still_active() {
+        set_bridge_pair_state(&sh,bridge_gen,&vm_id,&bridge_url,"failed",Some("The Cloud Hub did not answer in time.".into()),None);
+        sh.publish(&hub).await;
+    }
     if !bridge_up || !still_active() {
         return;
     }
@@ -1752,6 +1756,38 @@ pub async fn act(
             let vm_id = parse_uuid(value, "VM id")?;
             let (url, token) = read_credentials(&hub.cfg.home)?
                 .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
+            stop_bridge_for(sh, &vm_id).await;
+            let vm_name = {
+                let g = sh.st.lock().unwrap();
+                g.vms
+                    .iter()
+                    .find(|v| v.id == vm_id)
+                    .map(|v| v.name.clone())
+                    .unwrap_or_else(|| "Remote VM".into())
+            };
+            let (stop_tx, mut stop_rx) = oneshot::channel();
+            let bridge_gen = {
+                let mut g = sh.st.lock().unwrap();
+                g.next_bridge_gen += 1;
+                let bg = g.next_bridge_gen;
+                g.bridges.insert(
+                    vm_id.clone(),
+                    BridgeProcess {
+                        gen: bg,
+                        vm_id: vm_id.clone(),
+                        vm_name,
+                        peer_listen: String::new(),
+                        status: "connecting".into(),
+                        last_error: String::new(),
+                        stop_tx: Some(stop_tx),
+                    },
+                );
+                g.err.clear();
+                bg
+            };
+
+            sh.publish(hub).await;
+            let prepare = async {
             ensure_policy_synced(hub, &url, &token, sh).await;
             if let Err(denial) = crate::enterprise::policy::check_capability(
                 &hub.cfg.home,
@@ -1776,7 +1812,7 @@ pub async fn act(
                 sh.st.lock().unwrap().err = denial.message.clone();
                 return Err(denial.message);
             }
-            stop_bridge_for(sh, &vm_id).await;
+
 
             let peer_listen = allocate_peer_listen_for_vm(hub, &vm_id).await?;
             let local_hub = hub_local_url(hub);
@@ -1803,43 +1839,33 @@ pub async fn act(
                     cmd.args(["--ca-cert", ca.trim()]);
                 }
             }
-            cmd.stdin(std::process::Stdio::null())
+            cmd.kill_on_drop(true).stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
 
-            let mut child = cmd
+            let child = cmd
                 .spawn()
                 .map_err(|e| format!("start remote hub bridge ({relay_bin}): {e}"))?;
 
-            let vm_name = {
-                let g = sh.st.lock().unwrap();
-                g.vms
-                    .iter()
-                    .find(|v| v.id == vm_id)
-                    .map(|v| v.name.clone())
-                    .unwrap_or_else(|| "Remote VM".into())
+                Ok::<_, String>((child,peer_listen))
             };
-            let (stop_tx, mut stop_rx) = oneshot::channel();
-            let bridge_gen = {
-                let mut g = sh.st.lock().unwrap();
-                g.next_bridge_gen += 1;
-                let bg = g.next_bridge_gen;
-                g.bridges.insert(
-                    vm_id.clone(),
-                    BridgeProcess {
-                        gen: bg,
-                        vm_id: vm_id.clone(),
-                        vm_name,
-                        peer_listen: format!("http://{peer_listen}"),
-                        status: "connected".into(),
-                        last_error: String::new(),
-                        stop_tx: Some(stop_tx),
-                    },
-                );
-                g.err.clear();
-                bg
+            let result = tokio::select! {
+                _ = &mut stop_rx => return Ok(json!({})),
+                result = prepare => result,
             };
-
+            let (mut child, peer_listen) = match result {
+                Ok(pair) => pair,
+                Err(error) => {
+                    set_bridge_pair_state(sh,bridge_gen,&vm_id,"","failed",Some(error.clone()),None);
+                    sh.publish(hub).await;
+                    return Err(error);
+                }
+            };
+            {
+                let mut state = sh.st.lock().unwrap();
+                let Some(bridge) = state.bridges.get_mut(&vm_id).filter(|b| b.gen == bridge_gen) else { return Ok(json!({})); };
+                bridge.peer_listen = format!("http://{peer_listen}");
+            }
             let h = hub.clone();
             let s = sh.clone();
             let vm_id_owned = vm_id.clone();
@@ -1864,10 +1890,7 @@ pub async fn act(
                                 .get(&vm_id_owned)
                                 .is_some_and(|b| b.gen == bridge_gen)
                             {
-                                g.bridges.remove(&vm_id_owned);
-                                if !msg.is_empty() {
-                                    g.err = msg;
-                                }
+                                if let Some(b) = g.bridges.get_mut(&vm_id_owned) { b.status = "failed".into(); b.last_error = if msg.is_empty() { "Cloud Hub disconnected".into() } else { msg }; }
                             }
                         }
                         s.publish(&h).await;
@@ -2309,7 +2332,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let tunnel = vm["tunnelState"].as_str().unwrap_or("offline");
         let region = vm["region"].as_str().unwrap_or("");
         let bridge_info = if id.is_empty() { None } else { bridge_by_vm.get(id).copied() };
-        let is_connected = bridge_info.is_some();
+        let phase = match bridge_info { None => "available", Some((_, err)) if !err.is_empty() => "failed", Some(("paired", _)) => "paired", Some(_) => "connecting" };
         // in plain words: how it is, then whether this computer uses it; the relay, the bridge's port and the reverse link are not the person's to read
         let how = match (state, tunnel) {
             ("running", "offline") | ("running", "") => "Running, not reachable right now".to_string(),
@@ -2321,10 +2344,11 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             parts.push(region.to_string());
         }
         if let Some((bridge_status, bridge_err)) = bridge_info {
-            parts.push(match bridge_status {
-                "paired" => "Connected and paired with this computer: it is in Your machines above".to_string(),
-                "pairing" => "Connecting: pairing with this computer…".to_string(),
-                _ => "Connected".to_string(),
+            parts.push(match (phase, bridge_status) {
+                ("paired", _) => "Connected and paired with this computer: it is in Your machines above".to_string(),
+                ("failed", _) => "Connection to this computer was not completed".to_string(),
+                (_, "pairing") => "Pairing with this computer…".to_string(),
+                _ => "Waiting to pair with this computer…".to_string(),
             });
             if !bridge_err.is_empty() {
                 parts.push(bridge_err.to_string());
@@ -2332,10 +2356,11 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         } else {
             parts.push("Connect pairs it with this computer".to_string());
         }
-        let mut buttons = if is_connected {
-            vec![btn("Disconnect", "enterprise-vm-disconnect", id, true)]
-        } else {
-            vec![btn("Connect", "enterprise-vm-connect", id, true)]
+        let mut buttons = match phase {
+            "paired" => vec![btn("Disconnect", "enterprise-vm-disconnect", id, false)],
+            "failed" => vec![btn("Retry","enterprise-vm-connect",id,true),btn("Cancel","enterprise-vm-disconnect",id,false)],
+            "connecting" => vec![btn("Cancel","enterprise-vm-disconnect",id,false)],
+            _ => vec![btn("Connect","enterprise-vm-connect",id,true)],
         };
         if !is_desktop && state == "running" {
             buttons.push(btn("Stop VM", "enterprise-vm-stop", id, false));
@@ -2348,7 +2373,11 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         } else {
             format!("Cloud VM: {name}")
         };
-        r.push(row(&row_label, &parts.join(" · "), buttons));
+        let mut vm_row = row(&row_label, &parts.join(" · "), buttons);
+        vm_row["vmId"] = json!(id); vm_row["phase"] = json!(phase);
+        vm_row["step"] = json!(if phase == "paired" { "done" } else { "todo" });
+        vm_row["tone"] = json!(match phase { "failed" => "bad", "paired" => "ok", "connecting" => "warn", _ => "dim" });
+        r.push(vm_row);
     }
 
     if !selected_vm.is_empty() {
@@ -2984,6 +3013,24 @@ mod tests {
     }
 
     #[test]
+    fn cloud_connection_note_tracks_pairing_even_when_the_vm_is_running() {
+        for (status, error, phase, expected) in [
+            ("connecting", "", "connecting", "Waiting to pair with this computer…"),
+            ("pairing", "", "connecting", "Pairing with this computer…"),
+            ("connected", "Pairing service unavailable", "failed",
+                "Connection to this computer was not completed · Pairing service unavailable"),
+        ] {
+            let info = json!({"enterprise":json!({"signedIn":true,
+                "vms":[{"id":"vm-1","name":"Lab","state":"running","tunnelState":"online","region":"us-east"}],
+                "bridges":[{"vmId":"vm-1","status":status,"lastError":error}]}).to_string()});
+            let all = rows(&info, &|_| String::new());
+            let vm = all.iter().find(|r| r["vmId"] == "vm-1").unwrap();
+            assert_eq!(vm["phase"],phase);
+            assert_eq!(vm["note"],format!("Running · us-east · {expected}"));
+        }
+    }
+
+    #[test]
     fn write_credentials_preserves_unified_enterprise_secrets_schema() {
         let dir = crate::plat::tmp::dir("ent-unified-schema");
         let orig = crate::enterprise::Secrets {
@@ -3051,14 +3098,16 @@ mod tests {
         assert_eq!(v["bridges"].as_array().unwrap().len(), 2);
         assert_eq!(v["bridge"]["vmId"], "vm-b", "primary bridge follows selectedVm for backwards compatibility");
 
-        // Both VMs render as connected simultaneously in rows(), and non-selected vm-a shows its own lastError.
+        // Each VM shows its own pairing phase, including errors on a non-selected VM.
         let info = json!({"enterprise": serde_json::to_string(&v).unwrap()});
         let r = rows(&info, &|_| String::new());
         let row_a = r.iter().find(|row| row["label"] == "Cloud VM: alpha").unwrap();
         let row_b = r.iter().find(|row| row["label"] == "Cloud VM: beta").unwrap();
-        assert!(row_a["note"].as_str().unwrap().contains("Connected and paired"));
+        assert_eq!(row_a["phase"], "failed");
+        assert!(row_a["note"].as_str().unwrap().contains("Connection to this computer was not completed"));
         assert!(row_a["note"].as_str().unwrap().contains("reconnect timed out"), "non-selected VM row must show its own lastError");
-        assert!(row_b["note"].as_str().unwrap().contains("Connected"));
+        assert_eq!(row_b["phase"], "connecting");
+        assert!(row_b["note"].as_str().unwrap().contains("Waiting to pair with this computer"));
         assert!(!row_b["note"].as_str().unwrap().contains("reconnect timed out"), "selected VM row must not bleed another VM's error");
 
         // Disconnecting vm-a stops only vm-a and leaves vm-b alive.

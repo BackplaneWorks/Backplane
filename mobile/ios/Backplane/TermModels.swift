@@ -12,12 +12,13 @@ struct DTermInfo: Codable, Equatable {
 /// `term.read`, `term.watch` and `term.new`: the screen's run `g` at offset `o`, in bytes after `from`, or a snapshot (`reset`).
 struct DTermRead: Decodable {
     var key = "", g = 0, o = 0, state = "", running = false, cols = 0, rows = 0, title = "", b = ""
+    var on = ""
     var from: Int?
     var reset: [Int]?
-    enum CodingKeys: String, CodingKey { case key, g, o, state, running, cols, rows, title, b, from, reset }
+    enum CodingKeys: String, CodingKey { case on, key, g, o, state, running, cols, rows, title, b, from, reset }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        key = c.str(.key); g = c.int(.g); o = c.int(.o); state = c.str(.state); running = c.bool(.running); cols = c.int(.cols); rows = c.int(.rows); title = c.str(.title); b = c.str(.b)
+        on = c.str(.on); key = c.str(.key); g = c.int(.g); o = c.int(.o); state = c.str(.state); running = c.bool(.running); cols = c.int(.cols); rows = c.int(.rows); title = c.str(.title); b = c.str(.b)
         from = try? c.decode(Int.self, forKey: .from); reset = try? c.decode([Int].self, forKey: .reset)
     }
     var bytes: [UInt8] { Data(base64Encoded: b).map { [UInt8]($0) } ?? [] }

@@ -412,3 +412,51 @@ fn take_frames(rx: &Tap, key: &str, g: &mut u64, held: &mut u64, acc: &mut Vec<u
     }
     assert_eq!(t.shell_count().await, 1, "nothing was started for them");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn machine_terminal_streams_only_to_its_viewer_and_uses_the_remote_pty() {
+    use crate::data::term::machine_owner;
+    let (hub, home, _work) = hub_in("machine").await;
+    let (owner, other) = (hub.fresh_client(), hub.fresh_client());
+    let (tap, bystander) = (Tap::new(&hub, owner), Tap::new(&hub, other));
+    let open = machine_owner(&hub, owner, "machine.term.new", &json!({"cols":80,"rows":20})).await.unwrap();
+    let key = open["key"].as_str().unwrap();
+    assert_eq!(open["state"], "running");
+    let request = json!({"thread":key,"cols":61,"rows":11});
+    assert!(machine_owner(&hub, other, "machine.term.read", &request).await.is_err());
+    machine_owner(&hub, owner, "machine.term.resize", &request).await.unwrap();
+    machine_owner(&hub, owner, "machine.term.write", &json!({"thread":key,"text":"stty size\n"})).await.unwrap();
+    let mut bytes = Vec::new();
+    assert!(wait(5, || {
+        drain(&tap,key,&mut bytes,&mut Vec::new());
+        String::from_utf8_lossy(&bytes).contains("11 61")
+    }).await);
+    assert!(bystander.take().iter().all(|f| f["thread"] != key));
+    assert!(machine_owner(&hub, owner, "machine.term.write", &json!({"thread":key,"b":"!"})).await.is_err());
+    let snap = machine_owner(&hub, owner, "machine.term.read", &request).await.unwrap();
+    assert_eq!(snap["reset"], json!([61,11]));
+    machine_owner(&hub, owner, "machine.term.stop", &request).await.unwrap();
+    let snap = machine_owner(&hub, owner, "machine.term.read", &request).await.unwrap();
+    assert_eq!(snap["state"], "stopped");
+    assert!(!home.join("terms").join(crate::plat::fs::file_name(key).as_ref() as &str).exists());
+    // Open before the old child's exit notifications drain. An old Stop, delayed
+    // output or a disconnect from another viewer cannot affect this shell.
+    let reopened = machine_owner(&hub, owner, "machine.term.new", &json!({"cols":49,"rows":13})).await.unwrap();
+    let new_key = reopened["key"].as_str().unwrap();
+    assert_ne!(new_key, key);
+    machine_owner(&hub, owner, "machine.term.stop", &request).await.unwrap();
+    let new_request = json!({"thread":new_key,"text":"stty size\n"});
+    assert!(machine_owner(&hub, other, "machine.term.stop", &new_request).await.is_err());
+    machine_owner(&hub, owner, "machine.term.write", &new_request).await.unwrap();
+    let mut output = Vec::new();
+    assert!(wait(5, || {
+        drain(&tap,new_key,&mut output,&mut Vec::new());
+        String::from_utf8_lossy(&output).contains("13 49")
+    }).await);
+    assert_eq!(machine_owner(&hub,owner,"machine.term.read",&new_request).await.unwrap()["state"], "running");
+    get(&hub).unwrap().close_machine_shells(owner).await;
+    assert_eq!(machine_owner(&hub,owner,"machine.term.read",&new_request).await.unwrap()["state"], "stopped");
+    hub.detach(owner);
+    hub.detach(other);
+}

@@ -302,7 +302,7 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     for (const m of txt.matchAll(re)) keys.add(m[1]);
   }
   for (const k of Object.keys(parseMsg(join(I18N_DIR, "en.msg")))) {
-    if (k.startsWith("push.ui.")) keys.add(k);
+    if (k.startsWith("push.ui.") || k.startsWith("machines.setup.ui.")) keys.add(k);
   }
   return [...keys].sort();
 }

@@ -87,7 +87,7 @@ struct DataRoot: View {
             if p == .inactive { client.setForeground(false); client.backgroundFlush() }
             if p == .active { client.setForeground(true); client.terms.resume(); client.foreground(); client.voice.background(false) }
         }
-        .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { TermFullView(client: client, route: $0) }
+        .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
         .overlay(alignment: .bottom) { DDownloadStrip() }

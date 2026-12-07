@@ -1285,6 +1285,7 @@ where
     pending.lock().unwrap().clear();
     pending_blob.lock().unwrap().clear();
     if removed_active {
+        super::farview::peer_lost(&hub, &link).await;
         hub.far_peer_disconnected(&link);
     }
     let _ = RECONNECT_MAX;

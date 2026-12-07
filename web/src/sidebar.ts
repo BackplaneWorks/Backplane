@@ -2793,7 +2793,6 @@ export class SidebarView {
     return secWrap;
   }
 
-
   private renderHubSections(frag: DocumentFragment, q: string, paneId: "focus" | "projects"): void {
     const allSections = this.sections ?? [];
 

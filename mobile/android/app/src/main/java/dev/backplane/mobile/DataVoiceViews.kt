@@ -173,7 +173,11 @@ internal fun PageRows(
                 { name, v -> typed[name] = v },
                 error = if (atRow && label == pressed) error else "",
             ) { b ->
-                val action = b.optString("action"); val value = b.optString("value"); val sent = typed.toMap(); pressed = label
+                val action = b.optString("action"); val value = b.optString("value"); val sent = r.optJSONArray("fields").objs().associate { field ->
+                    val name = field.getString("name")
+                    name to (typed[name] ?: field.optString("value"))
+                }
+                pressed = label
                 if (!pageLocal(ctx, action, value)) scope.launch { act(action, value, sent)?.let { typed.remove(it) } }
             }
         }
@@ -227,7 +231,11 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     var showFullNote by remember(label, r.optString("note")) { mutableStateOf(false) }
 
     val rawNote = r.optString("note")
-    val parsedNote = remember(rawNote) { if (rawNote.isEmpty()) SettingsCopy.ConciseNote("", null) else SettingsCopy.concise(Tr.lines(rawNote)) }
+    val fullNote = tag == "machines" && (r.optBoolean("sub") || r.optString("step").isNotEmpty() || tone == "bad")
+    val parsedNote = remember(rawNote, fullNote) {
+        val text = Tr.lines(rawNote)
+        if (fullNote || text.isEmpty()) SettingsCopy.ConciseNote(text, null) else SettingsCopy.concise(text)
+    }
     val noteColor = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }
 
     @Composable fun InfoBtn() {
@@ -324,16 +332,17 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     val step = PageRow.stepMark(r.optString("step"))
     // a row inside the step above it (the hub's `sub`: the sign-in panel under its step): set in to the step's text
     Column(Modifier.fillMaxWidth().padding(start = if (r.optBoolean("sub")) 22.dp else 0.dp).testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
-        if (step.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+        if (step.isNotEmpty()) Row(verticalAlignment = Alignment.Top) {
             Text(step, color = if (r.optString("step") == "done") dok else dfaint, fontFamily = BpMono, fontSize = 15.sp, modifier = Modifier.testTag("$tag.step.$label"))
             Spacer(Modifier.width(8.dp))
-            Text(Tr.t(label), color = if (r.optString("step") == "done") dcs.onSurfaceVariant else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(Tr.t(label), color = if (r.optString("step") == "done") dcs.onSurfaceVariant else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Medium)
         }
         // an intro row (the hub's `intro`): what this part of the page is, a size up
         else if (label.isNotEmpty() || !compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(Tr.t(label), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
             if (r.optString("copy").isEmpty()) InfoBtn()
         }
+        if (tag == "machines") MachineSetupDetails(r, press)
         // a note that is a value (a path, an id, a link: the row's `copy`) has its copy button beside it
         val noteCopy = r.optString("copy")
         if (r.optString("note").isNotEmpty()) {
@@ -369,10 +378,11 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
         val bs = r.optJSONArray("buttons").objs()
         if (bs.isNotEmpty()) FlowRow(Modifier.padding(top = if (compact) 4.dp else 0.dp), horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp)) {
             bs.forEachIndexed { i, b ->
+                if (tag == "machines" && r.optString("deviceCode").isNotEmpty() && b.optString("value") == r.optString("deviceCode") && b.optString("action") in setOf("copy", "copy-text")) return@forEachIndexed
                 // a Copy press (Copy link, Copy code): the copy primitive, its check in place
                 if (b.optString("action") == "copy" || b.optString("action") == "copy-text") CopyChip(Tr.t(b.optString("label")), b.optString("value"), Modifier.testTag("$tag.btn.$label.$i"), compact)
                 else if (compact) McpChip(Tr.t(b.optString("label")), b.optBoolean("on"), Modifier.testTag("$tag.btn.$label.$i")) { press(b) }
-                else DBtn(Tr.t(b.optString("label")), b.optBoolean("on"), modifier = Modifier.testTag("$tag.btn.$label.$i")) { press(b) }
+                else DBtn(Tr.t(b.optString("label")), b.optBoolean("on") && !(r.optString("provider") == "claude" && r.optString("scope") == "machine"), modifier = Modifier.testTag("$tag.btn.$label.$i")) { press(b) }
             }
         }
         if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("$tag.error.$label"))

@@ -31,4 +31,11 @@ check(ap(held, g: 8, state: "running") == [.state("running"), .reread], "a state
 check(ap(held, g: nil, o: nil, state: "stopped") == [.state("stopped")], "a state frame with no run is only a state", "")
 check(ap(held, o: 10, "ab", reset: [80, 24], state: "running") == [.state("running"), .snapshot(cols: 80, rows: 24, Array("ab".utf8), held: TermHeld(g: 7, o: 10))], "the first push of a watch carries both", "")
 
+check(validMachineTerminal(link: "peer", on: "peer", key: "peer~rterm:3"), "signed peer key", "")
+for (on, key) in [("", "s:1"), ("wrong", "peer~rterm:1"), ("peer", "other~rterm:2"), ("peer", "peer~thread"), ("peer", "peer~rterm:")] {
+    check(!validMachineTerminal(link: "peer", on: on, key: key), "refuse another destination", key)
+}
+let previous = "peer~rterm:7"
+check(!validMachineTerminal(link: "peer", on: "peer", key: previous, replacing: previous), "reconnect rejects old key", previous)
+check(validMachineTerminal(link: "peer", on: "peer", key: "peer~rterm:8", replacing: previous), "reconnect accepts fresh key", "")
 print("term stream: \(passed) passed, \(failed) failed"); exit(failed == 0 ? 0 : 1)

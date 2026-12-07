@@ -43,7 +43,7 @@ impl Screen {
     fn took(&mut self, bs: &[u8]) { self.off += bs.len() as u64; stream::keep(&mut self.ring, bs); self.dirty = true; }
 }
 #[derive(Default)]
-struct Inner { shells: HashMap<String, Shell>, screens: HashMap<String, Screen>, finished: std::collections::VecDeque<String>,
+struct Inner { machine_owners: HashMap<String, u64>, shells: HashMap<String, Shell>, screens: HashMap<String, Screen>, finished: std::collections::VecDeque<String>,
     /// (client, key) whose output frames were skipped: the client's copy of that screen is stale until a snapshot goes out. Bounded by clients x terminals.
     skipped: std::collections::HashSet<(u64, String)> }
 
@@ -58,7 +58,7 @@ pub fn get(hub: &Hub) -> Option<Arc<Terms>> { TERMS.get()?.lock().unwrap().get(&
 fn rail_text(g: &Inner) -> String {
     let mut m = std::collections::BTreeMap::new();
     for k in g.shells.keys() {
-        if quiet(k) || k.starts_with("s:") { continue }
+        if quiet(k) || machine_id(k).is_some() || k.starts_with("s:") { continue }
         let (thread, run) = (thread_of(k), emb::is_key(k));
         if thread.is_empty() { continue }
         let e = m.entry(thread.to_string()).or_insert("idle"); if run { *e = "run" }
@@ -101,7 +101,35 @@ fn sframe(key: &str, sc: &Screen, pid: Option<i32>, b: &[u8], reset: Option<(usi
 /// A terminal's state changed (running, done N, exited N, stopped): every client hears it, as a frame with no bytes.
 fn state_frame(key: &str, sc: &Screen) -> Value { let mut f = frame(key, None, &[], None); f["state"] = json!(sc.state); f["g"] = json!(sc.gen); f["o"] = json!(sc.off); f }
 
+pub(crate) fn machine_id(key: &str) -> Option<u64> { key.strip_prefix("rterm:")?.parse().ok() }
+
 impl Terms {
+    pub async fn new_machine_shell(self: &Arc<Self>, client: u64, cols: u16, rows: u16) -> Result<String,String> {
+        let key = format!("rterm:{}", self.hub.fresh_client());
+        let mut g = self.inner.lock().await;
+        if g.machine_owners.len() >= MAX_SHELLS + KEEP_FINISHED || g.shells.len() >= MAX_SHELLS { return Err("Too many terminals are open".into()) }
+        g.machine_owners.insert(key.clone(), client);
+        drop(g);
+        let result = self.launch(&key, &self.shell, &["-l".to_string()], &crate::plat::dirs::home_or_empty(),
+            cols.clamp(1, vt::MAX_COLS as u16), rows.clamp(1, vt::MAX_ROWS as u16), "Remote terminal", true).await;
+        if let Err(e) = result { self.inner.lock().await.machine_owners.remove(&key); return Err(e) }
+        if !self.hub.is_attached(client) {
+            self.kill(&key).await;
+            return Err("Remote terminal disconnected".into())
+        }
+        Ok(key)
+    }
+
+    pub async fn owns_machine_shell(&self, client: u64, key: &str) -> bool {
+        self.inner.lock().await.machine_owners.get(key) == Some(&client)
+    }
+
+    pub async fn close_machine_shells(&self, client: u64) {
+        let keys: Vec<String> = self.inner.lock().await.machine_owners.iter()
+            .filter(|(_, owner)| **owner == client).map(|(key, _)| key.clone()).collect();
+        for key in keys { self.kill(&key).await; }
+    }
+
     fn send_to(&self, client: u64, f: Value) { if client == ALL { self.hub.push_all(&f) } else { self.hub.push(client, f); } }
 
     /// Where a thread's shell works: its worktree, else its project's folder (Hub.cwd). A chat with no folder (a bot's, the uberbot's, a room's)
@@ -158,7 +186,8 @@ impl Terms {
         if quiet(key) { return }
         // droppable: a client over half its outbox is skipped and marked, not dropped
         let bytes = bs.len() * 4 + 96;
-        for c in self.hub.clients() { if !self.hub.push_budgeted(c, f.clone(), bytes) && g.skipped.len() < MAX_SKIPPED { g.skipped.insert((c, key.to_string())); } }
+        let clients = match g.machine_owners.get(key) { Some(c) => vec![*c], None if machine_id(key).is_some() => vec![], None => self.hub.clients() };
+        for c in clients { if !self.hub.push_budgeted(c, f.clone(), bytes) && g.skipped.len() < MAX_SKIPPED { g.skipped.insert((c, key.to_string())); } }
         drop(g);
         if let Some(sf) = moved { self.hub.push_all(&sf) }
         self.catch_up().await;
@@ -189,12 +218,13 @@ impl Terms {
             sf = Some(state_frame(key, sc));
         } }
         Self::finish(&mut g, key);
-        drop(g); if let Some(f) = sf.filter(|_| !quiet(key)) { self.hub.push_all(&f) }
+        let recipient = g.machine_owners.get(key).copied().unwrap_or(ALL);
+        drop(g); if let Some(f) = sf.filter(|_| !quiet(key)) { self.send_to(recipient, f) }
     }
     /// A finished terminal's screen stays in memory only among the newest KEEP_FINISHED (chat terminals are on disk; a shell's is not kept).
     fn finish(g: &mut Inner, key: &str) {
         g.finished.retain(|k| k != key); g.finished.push_back(key.into());
-        while g.finished.len() > KEEP_FINISHED { if let Some(old) = g.finished.pop_front() { if !g.shells.contains_key(&old) { g.screens.remove(&old); } } }
+        while g.finished.len() > KEEP_FINISHED { if let Some(old) = g.finished.pop_front() { if !g.shells.contains_key(&old) { g.screens.remove(&old); g.machine_owners.remove(&old); } } }
     }
 
     fn save(&self, key: &str, sc: &Screen) {
@@ -247,7 +277,8 @@ impl Terms {
         let mut f = None;
         if let Some(sc) = g.screens.get_mut(key) { if (sc.vt.cols(), sc.vt.rows()) != (cols as usize, rows as usize) {
             sc.vt.resize(cols as usize, rows as usize); f = Some(sframe(key, sc, None, &emb::snap(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
-        drop(g); if let Some(f) = f { self.hub.push_all(&f) }
+        let recipient = g.machine_owners.get(key).copied().unwrap_or(ALL);
+        drop(g); if let Some(f) = f { self.send_to(recipient, f) }
     }
     /// A chat terminal's command on a pty of its own (TRun); `again` hangs up the one running first.
     pub async fn run(self: &Arc<Self>, key: &str, title: &str, cwd: &str, cmd: &str, cols: u32, rows: u32, again: bool) { self.run_with(crate::copy::on(), key, title, cwd, cmd, cols, rows, again).await }
@@ -301,7 +332,8 @@ impl Terms {
         let mut sf = None;
         let live = g.shells.contains_key(key);
         if let Some(sc) = g.screens.get_mut(key) { if live || sc.state == "running" { if sc.state != "stopped" { sc.state = "stopped".into(); sf = Some(state_frame(key, sc)) } } }
-        drop(g); if let Some(f) = sf.filter(|_| !quiet(key)) { self.hub.push_all(&f) }
+        let recipient = g.machine_owners.get(key).copied().unwrap_or(ALL);
+        drop(g); if let Some(f) = sf.filter(|_| !quiet(key)) { self.send_to(recipient, f) }
     }
     /// Stream.read: what a client that holds run `g` up to `from` needs to hold the screen as it is now: the bytes since, or a snapshot.
     /// None: no such terminal.
@@ -319,7 +351,7 @@ impl Terms {
     /// Every terminal the hub holds now (running ones and the finished screens it keeps), newest first; `pre` keeps the keys that start with it.
     pub async fn list(&self, pre: &str) -> Vec<Value> {
         let g = self.inner.lock().await;
-        let mut v: Vec<(u64, Value)> = g.screens.iter().filter(|(k, _)| k.starts_with(pre) && !quiet(k)).map(|(k, sc)| (sc.at, json!({"key":k,"kind":kind_of(k),"thread":thread_of(k),"title":view_title(sc),
+        let mut v: Vec<(u64, Value)> = g.screens.iter().filter(|(k, _)| k.starts_with(pre) && !quiet(k) && machine_id(k).is_none()).map(|(k, sc)| (sc.at, json!({"key":k,"kind":kind_of(k),"thread":thread_of(k),"title":view_title(sc),
             "state":sc.state,"running":g.shells.contains_key(k),"cols":sc.vt.cols(),"rows":sc.vt.rows(),"g":sc.gen,"o":sc.off,"cwd":sc.cwd,"at":sc.at * 1000}))).collect();
         v.sort_by(|a, b| b.0.cmp(&a.0).then(a.1["key"].as_str().cmp(&b.1["key"].as_str()))); v.into_iter().map(|x| x.1).collect()
     }
@@ -393,7 +425,7 @@ impl RpcHandler for TermRpc {
             let ok = || vec![json!({"t":"reply","id":id,"ok":true})];
             let t = &self.0; let thread = s(p, "thread");
             // a quiet terminal is the hub's own (a sign-in driven from another machine): no client opens, types into or stops it
-            if quiet(thread) || quiet(s(p, "key")) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"no such terminal"})] }
+            if quiet(thread) || quiet(s(p, "key")) || machine_id(thread).is_some() || machine_id(s(p, "key")).is_some() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"no such terminal"})] }
             match method {
                 "term.open" => { t.open_shell(thread, u(p, "cols", 80).min(1000) as u16, u(p, "rows", 24).min(1000) as u16).await; ok() }
                 "term.input" => {

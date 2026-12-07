@@ -2,13 +2,14 @@
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Policy { Passive, Activity, Devices, Denied }
+pub enum Policy { Passive, Activity, Devices, MachineSetup, Denied }
 
 /// None identifies an unclassified method in the coverage test. Dispatch denies it.
 fn classify(method: &str, params: &Value) -> Option<Policy> {
     use Policy::*;
     Some(match method {
         "devices.page" => Devices,
+        "machines.setup.page" | "machines.setup.act" => MachineSetup,
         // a project's page asking for its first thread (`ensure`, data/ext.rs) makes one, as `thread.create` does
         "viewer.rail" if params["ensure"] == true => Activity,
         "thread.pick" => match params["action"].as_str() {
@@ -50,6 +51,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "swarm.act"
         | "swarm.create"
         | "swarm.post"
+        | "machine.term.new"
         | "term.new"
         | "term.resize"
         | "term.stop"
@@ -285,7 +287,7 @@ pub fn authorize_with_enterprise(
     if ent.is_enforced() {
         let th = params["thread"].as_str().unwrap_or("");
         let pr = params["project"].as_str().unwrap_or("");
-        if crate::data::machines::is_far(th) || crate::data::machines::is_far(pr) {
+        if method == "machine.term.new" || crate::data::machines::is_far(params["key"].as_str().unwrap_or("")) || crate::data::machines::is_far(th) || crate::data::machines::is_far(pr) {
             ent.check_capability(crate::enterprise::policy::Capability::MachinesRemoteFar)?;
         }
         ent.check_rpc(method, params)?;
