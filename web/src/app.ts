@@ -307,6 +307,7 @@ function mountApp(): void {
   focusBtn.className = "bp-btn-ghost bp-top-act bp-hide-tablet";
   focusBtn.setAttribute("data-testid", "focus-btn");
   focusBtn.hidden = true;
+  focusBtn.style.display = "none";
   const focusLbl = document.createElement("span");
   focusLbl.textContent = t("gpui.focus", "Focus");
   const focusBadge = document.createElement("span");
@@ -1511,6 +1512,7 @@ function mountApp(): void {
 
   const focusView = new FocusView(hub, (snap) => {
     focusBtn.hidden = !snap.enabled;
+    focusBtn.style.display = snap.enabled ? "" : "none";
     const n = snap.pendingCount ?? 0;
     focusBadge.hidden = !snap.enabled || n <= 0;
     focusBadge.textContent = n > 0 ? String(n) : "";
