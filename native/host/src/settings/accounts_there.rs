@@ -17,7 +17,7 @@ pub struct Provider { pub id: &'static str, pub title: &'static str, pub login: 
 pub const PROVIDERS: &[Provider] = &[
     Provider { id: "claude", title: "Claude", login: &["auth", "login", "--claudeai"], hint: "Open the link, sign in, then paste the code the page shows." },
     Provider { id: "codex", title: "Codex", login: &["login", "--device-auth"], hint: "Open the link, sign in with ChatGPT and enter the code." },
-    Provider { id: "agy", title: "Antigravity", login: &[], hint: "agy asks you to sign in when it starts. Follow it here." },
+    Provider { id: "agy", title: "Antigravity", login: &[], hint: "Press Enter for Google OAuth, open the link, paste the code, then press Stop once signed in." },
     Provider { id: "grok", title: "Grok", login: &["login"], hint: "" },
     Provider { id: "muse", title: "Muse", login: &["login"], hint: "" },
     Provider { id: "opencode", title: "OpenCode", login: &["auth", "login"], hint: "" },
@@ -73,20 +73,38 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).un
 
 // ---- reading a sign-in's screen (pure) ----
 
-/// The sign-in link on a screen: the last https link, joined across lines where it filled a line to the edge (`cols`).
+fn is_box_border(c: char) -> bool {
+    matches!(c, '─' | '━' | '│' | '┃' | '╭' | '╮' | '╰' | '╯' | '┌' | '┐' | '└' | '┘' | '═' | '║')
+}
+/// The sign-in link on a screen: the last https link, joined across lines where it filled a line to the edge (`cols`, allowing small TUI padding).
 pub fn link_in(text: &str, cols: usize) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let mut found = String::new();
     for (i, l) in lines.iter().enumerate() {
-        let Some(at) = l.find("https://") else { continue };
-        let mut u: String = l[at..].chars().take_while(|c| !c.is_whitespace()).collect();
+        let trimmed = l.trim_end();
+        let Some(at) = trimmed.find("https://") else { continue };
+        let indent = trimmed.chars().take_while(|c| *c == ' ').count();
+        let mut u: String = trimmed[at..].chars().take_while(|c| !c.is_whitespace()).collect();
         let mut j = i;
-        // the link reached the edge: it goes on at the start of the next line
-        while l.chars().count() >= cols && j + 1 < lines.len() && at + u.len() >= lines[j].len() {
-            j += 1; let more: String = lines[j].chars().take_while(|c| !c.is_whitespace()).collect();
+        let mut cur_reached_end = at + u.len() >= trimmed.len();
+        let margin = indent.min(4) + 4;
+        // the link reached near the edge (exact wrap or TUI-padded wrap like agy's 1-col margin): join continuations
+        while cur_reached_end && lines[j].trim_end().chars().count() >= cols.saturating_sub(margin) && j + 1 < lines.len() {
+            let next_raw = lines[j + 1].trim_end();
+            let rest = if indent > 0 && next_raw.starts_with(&" ".repeat(indent)) {
+                &next_raw[indent..]
+            } else {
+                next_raw
+            };
+            if rest.is_empty() || rest.starts_with(char::is_whitespace) || rest.starts_with("https://") || rest.starts_with("http://") || rest.chars().next().is_some_and(is_box_border) {
+                break
+            }
+            let more: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
             if more.is_empty() { break }
             u.push_str(&more);
-            if lines[j].chars().count() < cols { break }
+            j += 1;
+            cur_reached_end = more.len() >= rest.len();
+            if next_raw.chars().count() < cols.saturating_sub(margin) { break }
         }
         let u = u.trim_end_matches(|c: char| matches!(c, '.' | ',' | ')' | ']' | '>' | '"' | '\'')).to_string();
         if u.len() > "https://".len() { found = u }
@@ -179,12 +197,13 @@ async fn run(cmd: &std::path::Path, args: &[&str]) -> Option<(i32, String, Strin
 }
 /// One provider here: where its CLI is, its version, whether it is signed in and as whom (Claude and Codex say; the others cannot be asked).
 async fn check_one(cli: &crate::agents::proc::Cli, p: &Provider) -> Value {
-    use super::onboard::{claude_signed, codex_signed, version_of};
+    use super::onboard::{claude_signed, codex_signed, probe_agy_signed, version_of};
     let Ok(path) = cli.resolve(p.id) else { return json!({"id": p.id, "path": ""}) };
     let version = run(&path, &["--version"]).await.filter(|r| r.0 == 0).map_or(String::new(), |r| version_of(&r.1));
     let (signed, who) = match p.id {
         "claude" => run(&path, &["auth", "status"]).await.map_or(("unknown", String::new()), |r| claude_signed(r.0, &r.1)),
         "codex" => (run(&path, &["login", "status"]).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)), String::new()),
+        "agy" => (probe_agy_signed(&path, None, TIMEOUT).await, String::new()),
         _ => ("unknown", String::new()),
     };
     json!({"id": p.id, "path": path.to_string_lossy(), "version": version, "signed": signed, "who": who})
@@ -246,7 +265,7 @@ async fn act_here(hub: &Arc<Hub>, prov: &str, action: &str, text: &str) -> Resul
             let (prog, args): (String, Vec<String>) = if action == "shell" { (String::new(), vec![]) } else {
                 let path = crate::agents::proc::Cli::from_env().resolve(p.id).map_err(|_| format!("{} is not installed there", p.title))?;
                 // its link is shown on the machine that asked: no browser opens on this one (signin_remote.rs)
-                super::signin_remote::quiet_login(&path.to_string_lossy(), &p.login.iter().map(|a| a.to_string()).collect::<Vec<_>>(), cfg!(unix))
+                super::signin_remote::quiet_login_for(p.id, &path.to_string_lossy(), &p.login.iter().map(|a| a.to_string()).collect::<Vec<_>>(), cfg!(unix))
             };
             let cwd = hub.cfg.home.to_string_lossy().into_owned();
             t.run_alone(&key, &format!("Sign in to {}", p.title), &cwd, &prog, &args, COLS, ROWS).await.map(|_| ())
@@ -574,10 +593,21 @@ mod tests {
         assert_eq!(link_in(wrapped, 39), "https://auth.example.com/abcdefghijklmnop");
         assert_eq!(link_in("Visit https://a.example.com/x.\nnext", 80), "https://a.example.com/x", "the full stop after it is not the link's");
         assert_eq!(link_in("nothing to open", 80), "");
+        // agy's TUI wraps its Google OAuth URL inside a 1-space-padded box just under `cols`
+        let pad_url_1 = format!(" https://accounts.google.com/o/oauth2/auth?{}userinf", "a".repeat(448));
+        let agy_screen = format!("Open the URL below in your browser:\n {}\n{pad_url_1}\n o.profile+openid&state=ST123\n {}\nAfter authenticating, copy the code displayed in the browser and paste it below:", "─".repeat(498), "─".repeat(498));
+        let got = link_in(&agy_screen, 500);
+        assert!(got.starts_with("https://accounts.google.com/o/oauth2/auth?") && got.ends_with("userinfo.profile+openid&state=ST123"), "{got}");
+        let agy_sess = session(&agy_screen, "running", true, 500, &[]);
+        assert_eq!(agy_sess["url"].as_str().unwrap(), got);
+        assert_eq!(agy_sess["code"].as_str().unwrap(), "", "agy uses paste-code OAuth, not a device code");
     }
     #[test] fn a_device_code_is_told_from_other_words() {
-        let codex = "Welcome to Codex\n1. Open this link in your browser and sign in to your account\n   https://auth.openai.com/codex/device\n2. Enter this one-time code (expires in 15 minutes)\n   ABCD-12345\n";
-        assert_eq!(code_in(codex), "ABCD-1234".to_string() + "5");
+        let codex = "Welcome to Codex [v0.171.0]\nOpenAI's command-line coding agent\n\nFollow these steps to sign in with ChatGPT using device code authorization:\n\n1. Open this link in your browser and sign in to your account\n   https://auth.openai.com/codex/device\n\n2. Enter this one-time code (expires in 15 minutes)\n   OOCR-D14Y8\n\nContinue only if you started this login in Codex.\n";
+        assert_eq!(link_in(codex, 500), "https://auth.openai.com/codex/device");
+        assert_eq!(code_in(codex), "OOCR-D14Y8");
+        let sess = session(codex, "running", true, 500, &[]);
+        assert_eq!((sess["url"].as_str().unwrap(), sess["code"].as_str().unwrap()), ("https://auth.openai.com/codex/device", "OOCR-D14Y8"));
         assert_eq!(code_in("Your code: WDJB-MJHT."), "WDJB-MJHT");
         assert_eq!(code_in("HTTP-200 and x-ray and 2026-11-11"), "", "a date or a word with lower case is no code");
         assert_eq!(code_in("no code at all"), "");

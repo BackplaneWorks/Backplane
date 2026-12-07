@@ -149,6 +149,8 @@ pub fn download_dir(windows: bool, local_app_data: Option<&std::ffi::OsStr>, hom
 
 pub const CLAUDE_SH: &str = "https://claude.ai/install.sh";
 pub const CLAUDE_PS: &str = "irm https://claude.ai/install.ps1 | iex";
+pub const AGY_SH: &str = "https://antigravity.google/cli/install.sh";
+pub const AGY_PS: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
 pub const GROK_SH: &str = "https://x.ai/cli/install.sh";
 pub const GROK_PS: &str = "irm https://x.ai/cli/install.ps1 | iex";
 pub const OPENCODE_SH: &str = "https://opencode.ai/install";
@@ -335,6 +337,7 @@ pub fn codex_plan_for(tools: &Path, tag: &str, pins: &[CodexPin]) -> Plan {
 pub fn install_notice(tool: &str, os: &str) -> String {
     let script = match (tool, os) {
         ("claude", "windows") => Some("https://claude.ai/install.ps1"), ("claude", _) => Some(CLAUDE_SH),
+        ("agy", "windows") => Some("https://antigravity.google/cli/install.ps1"), ("agy", _) => Some(AGY_SH),
         ("grok", "windows") => Some("https://x.ai/cli/install.ps1"), ("grok", _) => Some(GROK_SH),
         ("opencode", _) => Some(OPENCODE_SH), _ => None };
     match (tool, script) {
@@ -380,6 +383,8 @@ pub fn plan(tool: &str, os: &str, arch: &str, winget: bool, node: bool) -> Optio
         },
         "claude" if unix => Some(Plan::Sh(VENDOR_SH, vec![CLAUDE_SH.into()])),
         "claude" if os == "windows" => Some(Plan::Ps(CLAUDE_PS)),
+        "agy" if unix => Some(Plan::Sh(VENDOR_SH, vec![AGY_SH.into()])),
+        "agy" if os == "windows" => Some(Plan::Ps(AGY_PS)),
         "grok" if unix => Some(Plan::Sh(VENDOR_SH, vec![GROK_SH.into()])),
         "grok" if os == "windows" => Some(Plan::Ps(GROK_PS)),
         "opencode" if unix => Some(Plan::Sh(VENDOR_SH, vec![OPENCODE_SH.into()])),
@@ -782,6 +787,10 @@ mod tests {
             ("claude", "linux", "x64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[CLAUDE_SH])),
             ("claude", "darwin", "arm64", false, false, |p| matches!(p, Plan::Sh(_, a) if a == &[CLAUDE_SH])),
             ("claude", "windows", "x64", false, false, |p| *p == Plan::Ps(CLAUDE_PS)),
+            ("agy", "linux", "x64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[AGY_SH])),
+            ("agy", "linux", "arm64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[AGY_SH])),
+            ("agy", "darwin", "arm64", false, false, |p| matches!(p, Plan::Sh(s, a) if *s == VENDOR_SH && a == &[AGY_SH])),
+            ("agy", "windows", "x64", false, false, |p| *p == Plan::Ps(AGY_PS)),
             ("grok", "linux", "arm64", false, false, |p| matches!(p, Plan::Sh(_, a) if a == &[GROK_SH])),
             ("grok", "windows", "x64", false, false, |p| *p == Plan::Ps(GROK_PS)),
             ("tailscale", "windows", "x64", true, false, |p| *p == Plan::Winget("Tailscale.Tailscale")),

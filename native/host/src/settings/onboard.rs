@@ -67,6 +67,23 @@ pub fn codex_signed(code: i32, out: &str, err: &str) -> &'static str {
     let t = format!("{out}{err}").to_lowercase();
     if t.contains("not logged in") { "no" } else if code == 0 && t.contains("logged in") { "yes" } else if code != 0 { "no" } else { "unknown" }
 }
+pub fn agy_signed(code: i32, out: &str, err: &str) -> &'static str {
+    let t = format!("{out}\n{err}").to_lowercase();
+    if t.contains("please sign in") || t.contains("not signed in") || t.contains("not logged in") { "no" }
+    else if code == 0 && !out.trim().is_empty() { "yes" }
+    else { "unknown" }
+}
+/// Run `agy usage` with auto-update disabled and the same keyring/file storage env adjustment turns use.
+pub async fn probe_agy_signed(cmd: &Path, path: Option<&std::ffi::OsStr>, limit: Duration) -> &'static str {
+    let mut c = proc::tokio_cmd(Kind::Agent, cmd);
+    if let Some(p) = path { c.env("PATH", p); }
+    c.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
+    for k in crate::agents::providers::agy_cli::storage_unset_here(&PathBuf::from(crate::plat::dirs::home_or_empty())) {
+        c.env_remove(k);
+    }
+    c.args(["usage"]);
+    output_of(c, limit).await.map_or("unknown", |r| agy_signed(r.0, &r.1, &r.2))
+}
 
 fn on_path(name: &str) -> Option<PathBuf> { std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file())) }
 fn first_of(typed: &str, setting: &str, env: &str, names: &[&str], places: Vec<PathBuf>) -> Option<PathBuf> {
@@ -126,6 +143,7 @@ async fn agents(cli: &crate::agents::proc::Cli) -> Value {
             match a.id {
                 "claude" => run_with_path(Kind::Agent, p, &["auth", "status"], cp, TIMEOUT).await.map_or(("unknown", String::new()), |r| claude_signed(r.0, &r.1)),
                 "codex" => (run_with_path(Kind::Agent, p, &["login", "status"], cp, TIMEOUT).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)), String::new()),
+                "agy" => (probe_agy_signed(p, cp, TIMEOUT).await, String::new()),
                 _ => ("unknown", String::new()),
             }
         };
@@ -461,6 +479,12 @@ mod tests {
         assert_eq!(codex_signed(0, "Logged in using ChatGPT\n", ""), "yes");
         assert_eq!(codex_signed(1, "", "Not logged in\n"), "no");
         assert_eq!(codex_signed(0, "hello", ""), "unknown");
+    }
+    #[test] fn agy_status_reads_its_usage_answer() {
+        assert_eq!(agy_signed(0, "Gemini Models\tWeekly Limit Remaining\t90%\t2026-12-12T00:00:00Z\n", ""), "yes");
+        assert_eq!(agy_signed(1, "", "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n"), "no");
+        assert_eq!(agy_signed(1, "", "network timeout\n"), "unknown");
+        assert_eq!(agy_signed(0, "", ""), "unknown");
     }
     #[test] fn a_typed_path_wins_and_a_setting_comes_next() {
         assert_eq!(first_of("/a", "/b", "BACKPLANE_NOPE_ENV", &[], vec![]), Some("/a".into()));

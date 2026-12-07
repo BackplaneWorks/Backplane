@@ -103,7 +103,7 @@ pub struct Agent { pub id: &'static str, pub name: &'static str, pub install: &'
 pub const AGENTS: &[Agent] = &[
     Agent { id: "claude", name: "Claude Code", install: &[("linux", "curl -fsSL https://claude.ai/install.sh | bash"), ("darwin", "curl -fsSL https://claude.ai/install.sh | bash"), ("windows", "irm https://claude.ai/install.ps1 | iex")], guide: "https://code.claude.com/docs/en/setup", sign_in: "" },
     Agent { id: "codex", name: "Codex", install: &[], guide: "https://developers.openai.com/codex/cli", sign_in: "" },
-    Agent { id: "agy", name: "Antigravity", install: &[], guide: "https://antigravity.google", sign_in: "agy, then sign in" },
+    Agent { id: "agy", name: "Antigravity", install: &[("linux", "curl -fsSL https://antigravity.google/cli/install.sh | bash"), ("darwin", "curl -fsSL https://antigravity.google/cli/install.sh | bash"), ("windows", "irm https://antigravity.google/cli/install.ps1 | iex")], guide: "https://antigravity.google", sign_in: "agy, then sign in" },
     Agent { id: "grok", name: "Grok Build", install: &[("linux", "curl -fsSL https://x.ai/cli/install.sh | bash"), ("darwin", "curl -fsSL https://x.ai/cli/install.sh | bash"), ("windows", "irm https://x.ai/cli/install.ps1 | iex")], guide: "https://x.ai/cli", sign_in: "grok login" },
     Agent { id: "muse", name: "Muse Code", install: &[], guide: "https://dev.meta.ai/docs/muse-code/auth", sign_in: "muse login" },
     Agent { id: "opencode", name: "OpenCode", install: &[], guide: "https://opencode.ai", sign_in: "opencode auth login" },
