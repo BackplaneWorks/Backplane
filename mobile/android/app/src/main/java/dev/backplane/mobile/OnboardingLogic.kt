@@ -273,5 +273,29 @@ object OnboardingLogic {
         }
     }
 
+    /** Classifies an error string as an expired sign-in/session error so live flows dispatch EnterpriseExpired. */
+    fun isExpiredError(message: String): Boolean {
+        val m = clean(message).lowercase()
+        if (m.isEmpty()) return false
+        return m.contains("expired") || m.contains("expiró") || m.contains("期限が切れ") || m.contains("401")
+    }
+
+    /** Classifies an error string as an unreachable/network error so the UI auto-expands the server URL field. */
+    fun isUnreachableError(message: String): Boolean {
+        val m = clean(message).lowercase()
+        if (m.isEmpty()) return false
+        return m.contains("reach") || m.contains("unreachable") || m.contains("conectar al servidor") || m.contains("接続できません") || m.contains("timed out")
+    }
+
+    /** Middle-truncates long identifiers/emails cleanly so both iOS and Android preserve prefix and domain. */
+    fun middleTruncate(text: String, maxChars: Int = 40): String {
+        val s = clean(text)
+        if (maxChars < 8 || s.length <= maxChars) return s
+        val keep = maxChars - 1
+        val head = (keep + 1) / 2
+        val tail = keep - head
+        return s.take(head) + "…" + s.takeLast(tail)
+    }
+
     private fun clean(s: String): String = s.trim().replace("\r", "").replace("\n", "")
 }

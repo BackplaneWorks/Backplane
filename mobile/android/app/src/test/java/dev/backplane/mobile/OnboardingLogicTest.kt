@@ -142,5 +142,28 @@ class OnboardingLogicTest {
         )
         assertEquals(OnboardingLogic.StepProgress(3, 3), st.stepProgress)
         assertFalse(st.skippedSteps.isEmpty())
+        assertTrue(OnboardingLogic.isExpiredError("Sign-in expired. Try again."))
+        assertTrue(OnboardingLogic.isExpiredError("HTTP 401"))
+        assertFalse(OnboardingLogic.isExpiredError("Cannot reach server"))
+        assertTrue(OnboardingLogic.isUnreachableError("Cannot reach server. Check the address and try again."))
+        assertFalse(OnboardingLogic.isUnreachableError("Invalid token"))
+        val trunc = OnboardingLogic.middleTruncate("alexandra.k.engineering-lead@northwestern-precision-avionics.example.com", 40)
+        assertEquals(40, trunc.length)
+        assertTrue(trunc.contains("…"))
+        assertTrue(trunc.startsWith("alexandra"))
+        assertTrue(trunc.endsWith("example.com"))
+    }
+
+    @Test fun enterpriseProfileParsesPolicySeatAndPricing() {
+        val full = EnterpriseLogic.parseProfile("""{"email":"a@acme.example","tenantName":"Acme","tenantSlug":"acme","policy":{"state":"active","seatTier":"enterprise_full","pricingEnabled":true}}""")
+        assertEquals("active", full?.policyState)
+        assertEquals("enterprise_full", full?.seatTier)
+        assertEquals(true, full?.pricingEnabled)
+
+        val revoked = EnterpriseLogic.parseProfile("""{"email":"b@acme.example","orgName":"Acme","policy_state":"revoked","seat_tier":"bot_only","pricing_enabled":false}""")
+        assertEquals("revoked", revoked?.policyState)
+        assertEquals("bot_only", revoked?.seatTier)
+        assertEquals(false, revoked?.pricingEnabled)
+        assertTrue(OnboardingLogic.isPolicyBlocking(revoked!!.policyState))
     }
 }

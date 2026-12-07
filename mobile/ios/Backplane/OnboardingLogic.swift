@@ -273,6 +273,30 @@ enum OnboardingLogic {
         }
     }
 
+    /// Classifies an error string as an expired sign-in/session error so live flows dispatch `.enterpriseExpired`.
+    static func isExpiredError(_ message: String) -> Bool {
+        let m = clean(message).lowercased()
+        if m.isEmpty { return false }
+        return m.contains("expired") || m.contains("expiró") || m.contains("期限が切れ") || m.contains("401")
+    }
+
+    /// Classifies an error string as an unreachable/network error so the UI auto-expands the server URL field.
+    static func isUnreachableError(_ message: String) -> Bool {
+        let m = clean(message).lowercased()
+        if m.isEmpty { return false }
+        return m.contains("reach") || m.contains("unreachable") || m.contains("conectar al servidor") || m.contains("接続できません") || m.contains("timed out")
+    }
+
+    /// Middle-truncates long identifiers/emails cleanly so both iOS and Android preserve prefix and domain.
+    static func middleTruncate(_ text: String, maxChars: Int = 40) -> String {
+        let s = clean(text)
+        guard maxChars >= 8, s.count > maxChars else { return s }
+        let keep = maxChars - 1
+        let head = (keep + 1) / 2
+        let tail = keep - head
+        return String(s.prefix(head)) + "…" + String(s.suffix(tail))
+    }
+
     private static func clean(_ s: String) -> String {
         s.trimmingCharacters(in: .whitespacesAndNewlines).filter { !$0.isNewline }
     }

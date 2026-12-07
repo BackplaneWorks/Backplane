@@ -5,7 +5,6 @@ DataViews.swift | btw · | /btw is the command's own word, then the person's que
 OnboardingView.swift | http://host:3787/pair#invite=… | the shape of a pairing link, an address
 Mono.swift | JetBrains Mono 2.304 | a font's name and version
 Mono.swift | Copyright 2020 The JetBrains Mono Project Authors | the font's licence notice, kept in the licence's own words
-OnboardingView.swift | BACKPLANE | the product name as its wordmark
 Outbox.swift | Edit | the outbox rows take the hub's queue row shape (English, like the hub's own); the strip shows them through Tr.t
 Outbox.swift | Remove | the same: a queue row button in the hub's words, translated where the strip draws it
 EnterpriseViews.swift | bpe_u_… | the shape of an account token, its fixed prefix

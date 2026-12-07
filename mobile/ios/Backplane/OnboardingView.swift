@@ -1,9 +1,56 @@
 import SwiftUI
 import UIKit
 
+/// Persists non-secret org policy and seat-tier metadata fetched from `/v1/me` on iOS.
+private enum OnboardingProfileCache {
+    private static let orgNameKey = "app.enterprise.orgName"
+    private static let policyKey = "app.enterprise.policyState"
+    private static let seatKey = "app.enterprise.seatTier"
+    private static let pricingKey = "app.enterprise.pricingEnabled"
+
+    static func load() -> (orgName: String, policyState: String, seatTier: String, pricingEnabled: Bool) {
+        let d = UserDefaults.standard
+        return (
+            d.string(forKey: orgNameKey) ?? "",
+            d.string(forKey: policyKey) ?? "",
+            d.string(forKey: seatKey) ?? "",
+            d.bool(forKey: pricingKey)
+        )
+    }
+
+    static func save(_ profile: EnterpriseLogic.AccountProfile) {
+        let d = UserDefaults.standard
+        if !profile.orgName.isEmpty { d.set(profile.orgName, forKey: orgNameKey) }
+        d.set(profile.policyState, forKey: policyKey)
+        d.set(profile.seatTier, forKey: seatKey)
+        d.set(profile.pricingEnabled, forKey: pricingKey)
+    }
+
+    static func clear() {
+        let d = UserDefaults.standard
+        d.removeObject(forKey: orgNameKey)
+        d.removeObject(forKey: policyKey)
+        d.removeObject(forKey: seatKey)
+        d.removeObject(forKey: pricingKey)
+    }
+
+    static func fetchAndSave(baseURL: String) async -> EnterpriseLogic.AccountProfile? {
+        guard let token = EnterpriseStore.load(),
+              let base = EnterpriseLogic.normalize(baseURL),
+              let url = URL(string: base + "/v1/me") else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let json = try? JSONSerialization.jsonObject(with: data),
+              let profile = EnterpriseLogic.parseProfile(json) else { return nil }
+        save(profile)
+        return profile
+    }
+}
+
 /// Full first-run onboarding flow on iOS, driven by the pure `OnboardingLogic` state machine:
 /// Welcome → Choice (equal-weight Enterprise vs Local) → Enterprise Sign-In OR Local Pairing → Ready.
-/// Supports Portrait and Landscape, Dark and Light, and en/es/ja without clipping.
 struct OnboardingView: View {
     @Bindable var client: DataClient
     var initialLink: String = ""
@@ -14,7 +61,6 @@ struct OnboardingView: View {
     var onComplete: (String) -> Void
 
     private let ep = EnterprisePush.shared
-    @Environment(\.horizontalSizeClass) private var hSize
     @Environment(\.verticalSizeClass) private var vSize
 
     @State private var state: OnboardingLogic.State
@@ -30,7 +76,11 @@ struct OnboardingView: View {
     @State private var orgSlug = ""
     @State private var token = ""
     @State private var tokenShown = false
-    @State private var localErr = ""
+    @State private var lastProvider = "google"
+
+    // Cancellable in-flight auth task + generation guard so Cancel/Back can never be overwritten
+    @State private var authTask: Task<Void, Never>? = nil
+    @State private var authGen = 0
 
     // Preview overrides (DEBUG only, for deterministic visual verification)
     @State private var previewHubs: [EnterpriseLogic.CloudHub]? = nil
@@ -40,7 +90,7 @@ struct OnboardingView: View {
 
     @MainActor
     init(
-        client: DataClient = DataClient.shared,
+        client: DataClient,
         link: String = "",
         status: String = "",
         repair: Bool = false,
@@ -58,21 +108,31 @@ struct OnboardingView: View {
         self._link = State(initialValue: link)
 
         let ep = EnterprisePush.shared
+        let cached = OnboardingProfileCache.load()
         var initialState = OnboardingLogic.initial(
             repair: repair,
             adding: adding,
             enterpriseSignedIn: ep.signedIn,
-            orgName: ep.org,
-            email: ep.accountEmail
+            orgName: cached.orgName.isEmpty ? ep.org : cached.orgName,
+            email: ep.accountEmail,
+            policyState: cached.policyState,
+            seatTier: cached.seatTier,
+            pricingEnabled: cached.pricingEnabled
         )
+        var initialTokenShown = false
+        var initialServerShown = false
         #if DEBUG
         if let preset = ProcessInfo.processInfo.environment["BACKPLANE_ONBOARD_PREVIEW"], !preset.isEmpty {
-            let (st, hubs) = Self.previewPreset(preset)
-            initialState = st
-            self._previewHubs = State(initialValue: hubs)
+            let cfg = Self.previewPreset(preset)
+            initialState = cfg.state
+            self._previewHubs = State(initialValue: cfg.hubs)
+            initialTokenShown = cfg.tokenShown
+            initialServerShown = cfg.serverShown
         }
         #endif
         self._state = State(initialValue: initialState)
+        self._tokenShown = State(initialValue: initialTokenShown)
+        self._serverShown = State(initialValue: initialServerShown)
     }
 
     private var isLandscape: Bool { vSize == .compact }
@@ -86,27 +146,33 @@ struct OnboardingView: View {
             if state.step != .welcome {
                 topBar
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: isLandscape ? 16 : 22) {
-                    switch state.step {
-                    case .welcome:
-                        welcomeBody
-                    case .choice:
-                        choiceBody
-                    case .enterpriseSignIn:
-                        enterpriseSignInBody
-                    case .localSetup:
-                        localSetupBody
-                    case .ready:
-                        readyBody
+
+            if state.step == .welcome && !isLandscape {
+                welcomePortraitBody
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: isLandscape ? 16 : 22) {
+                        switch state.step {
+                        case .welcome:
+                            welcomeLandscapeBody
+                        case .choice:
+                            choiceBody
+                        case .enterpriseSignIn:
+                            enterpriseSignInBody
+                        case .localSetup:
+                            localSetupBody
+                        case .ready:
+                            readyBody
+                        }
                     }
+                    .frame(maxWidth: isLandscape ? 640 : 520, alignment: .leading)
+                    .padding(.horizontal, isLandscape ? 28 : 24)
+                    .padding(.top, isLandscape ? 12 : 20)
+                    .padding(.bottom, isLandscape ? 36 : 28)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: isLandscape ? 640 : 520, alignment: .leading)
-                .padding(.horizontal, isLandscape ? 28 : 24)
-                .padding(.vertical, isLandscape ? 16 : 24)
-                .frame(maxWidth: .infinity)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
         }
         .background(BackplaneDesign.background.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
@@ -131,27 +197,20 @@ struct OnboardingView: View {
         }
         .onChange(of: ep.signedIn) { _, signedIn in
             guard previewHubs == nil else { return }
-            if signedIn, state.step == .enterpriseSignIn {
-                state = OnboardingLogic.reduce(state, .enterpriseSignedIn(
-                    orgName: ep.org,
-                    email: ep.accountEmail,
-                    policyState: "active",
-                    seatTier: "",
-                    pricingEnabled: false
-                ))
-            } else if !signedIn, state.step == .ready, state.mode == .enterprise {
+            if !signedIn, state.step == .ready, state.mode == .enterprise {
+                OnboardingProfileCache.clear()
                 state = OnboardingLogic.reduce(state, .enterpriseSignedOut)
             }
         }
     }
 
-    // MARK: - Top Bar & Step Indicator
+    // MARK: - Top Bar & Step Indicator (bars only, zero redundant text)
 
     private var topBar: some View {
         HStack(spacing: 12) {
             if state.canGoBack {
                 Button {
-                    localErr = ""
+                    cancelInFlightAuth()
                     state = OnboardingLogic.reduce(state, .back)
                 } label: {
                     HStack(spacing: 4) {
@@ -170,19 +229,14 @@ struct OnboardingView: View {
             Spacer()
 
             if let prog = state.stepProgress {
-                HStack(spacing: 8) {
-                    Text(Tr.mobile_onboard_step(n: "\(prog.current)", total: "\(prog.total)"))
-                        .dmono(11)
-                        .foregroundStyle(BackplaneDesign.faint)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        ForEach(1...prog.total, id: \.self) { idx in
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(idx <= prog.current ? BackplaneDesign.accent : BackplaneDesign.line)
-                                .frame(width: 20, height: 3)
-                        }
+                HStack(spacing: 5) {
+                    ForEach(1...prog.total, id: \.self) { idx in
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(idx <= prog.current ? BackplaneDesign.accent : BackplaneDesign.line)
+                            .frame(width: 24, height: 3.5)
                     }
                 }
+                .accessibilityLabel(Tr.mobile_onboard_step(n: "\(prog.current)", total: "\(prog.total)"))
                 .accessibilityIdentifier("onboard.progress")
             }
         }
@@ -192,48 +246,61 @@ struct OnboardingView: View {
         .background(BackplaneDesign.background)
     }
 
-    // MARK: - Step 1: Welcome
+    // MARK: - Step 1: Welcome (vertically centered hero + thumb-reachable bottom CTAs)
 
-    private var welcomeBody: some View {
+    private var welcomePortraitBody: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer()
+            welcomeHero
+            Spacer()
+            welcomeActions
+                .padding(.bottom, 16)
+        }
+        .frame(maxWidth: 520, alignment: .leading)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var welcomeLandscapeBody: some View {
         VStack(alignment: .leading, spacing: 20) {
-            if !isLandscape {
-                Spacer(minLength: 24)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                BrandMark(size: 48)
-                Text(verbatim: "BACKPLANE")
-                    .dmono(12, bold: true)
-                    .tracking(2)
-                    .foregroundStyle(BackplaneDesign.accent)
-                Text(Tr.k("onboard.welcome.title"))
-                    .dui(28, weight: .bold)
-                    .foregroundStyle(BackplaneDesign.text)
-                    .accessibilityIdentifier("onboard.welcome.title")
-                Text(Tr.k("onboard.welcome.subhead"))
-                    .dui(15)
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("onboard.welcome.subhead")
-            }
+            welcomeHero
+            welcomeActions
+        }
+    }
 
-            VStack(spacing: 10) {
-                Button(Tr.k("onboard.welcome.cta")) {
-                    state = OnboardingLogic.reduce(state, .start)
-                }
-                .buttonStyle(PairActionStyle())
-                .accessibilityIdentifier("onboard.welcome.cta")
+    private var welcomeHero: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            BrandMark(size: 52)
+            Text(Tr.k("onboard.welcome.title"))
+                .dui(28, weight: .bold)
+                .foregroundStyle(BackplaneDesign.text)
+                .accessibilityIdentifier("onboard.welcome.title")
+            Text(Tr.k("onboard.welcome.subhead"))
+                .dui(15)
+                .foregroundStyle(BackplaneDesign.dim)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("onboard.welcome.subhead")
+        }
+    }
 
-                if let onDemo, !adding {
-                    Button(action: onDemo) {
-                        Label(Tr.k("native.demo.try"), systemImage: "cpu")
-                            .dui(15, weight: .semibold)
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .foregroundStyle(BackplaneDesign.text)
-                            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("pair.demo")
+    private var welcomeActions: some View {
+        VStack(spacing: 10) {
+            Button(Tr.k("onboard.welcome.cta")) {
+                state = OnboardingLogic.reduce(state, .start)
+            }
+            .buttonStyle(PairActionStyle())
+            .accessibilityIdentifier("onboard.welcome.cta")
+
+            if let onDemo, !adding {
+                Button(action: onDemo) {
+                    Label(Tr.k("native.demo.try"), systemImage: "cpu")
+                        .dui(15, weight: .semibold)
+                        .frame(maxWidth: .infinity, minHeight: 46)
+                        .foregroundStyle(BackplaneDesign.text)
+                        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
                 }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("pair.demo")
             }
         }
     }
@@ -270,7 +337,7 @@ struct OnboardingView: View {
 
     private var enterpriseChoiceCard: some View {
         choiceCard(
-            icon: "building.2",
+            icon: "cloud",
             title: Tr.k("onboard.choice.enterprise.title"),
             desc: Tr.k("onboard.choice.enterprise.desc"),
             cta: Tr.k("onboard.choice.enterprise.cta"),
@@ -330,27 +397,36 @@ struct OnboardingView: View {
     // MARK: - Step 3A: Enterprise Sign-In
 
     private var enterpriseSignInBody: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let isWaiting = state.signInStatus == .waiting || ep.busy
+        return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(Tr.k("onboard.enterprise.title"))
                     .dui(24, weight: .bold)
                     .foregroundStyle(BackplaneDesign.text)
                     .accessibilityIdentifier("onboard.enterprise.title")
-                Text(Tr.k("onboard.enterprise.subhead"))
-                    .dui(14)
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .accessibilityIdentifier("onboard.enterprise.subhead")
+                if !isWaiting {
+                    Text(Tr.k("onboard.enterprise.subhead"))
+                        .dui(14)
+                        .foregroundStyle(BackplaneDesign.dim)
+                        .accessibilityIdentifier("onboard.enterprise.subhead")
+                }
             }
 
-            if state.signInStatus == .waiting || ep.busy {
+            if isWaiting {
                 waitingCard
             } else {
                 if case .error(let msg) = state.signInStatus {
-                    errorBanner(title: Tr.k("onboard.enterprise.error.title"), detail: msg)
+                    unifiedStatusBanner(
+                        title: Tr.k("onboard.enterprise.error.title"),
+                        detail: resolveErrorText(msg),
+                        showRetry: true
+                    )
                 } else if state.signInStatus == .expired || ep.expired {
-                    errorBanner(title: Tr.k("onboard.enterprise.error.expired"), detail: "")
-                } else if !localErr.isEmpty || !ep.lastError.isEmpty {
-                    errorBanner(title: Tr.k("onboard.enterprise.error.title"), detail: localErr.isEmpty ? ep.lastError : localErr)
+                    unifiedStatusBanner(
+                        title: Tr.k("onboard.enterprise.error.title"),
+                        detail: Tr.k("onboard.enterprise.error.expired"),
+                        showRetry: true
+                    )
                 }
 
                 enterpriseForm
@@ -370,11 +446,20 @@ struct OnboardingView: View {
                 .dui(14)
                 .foregroundStyle(BackplaneDesign.dim)
                 .fixedSize(horizontal: false, vertical: true)
-            Button(Tr.k("onboard.enterprise.waiting.cancel")) {
-                state = OnboardingLogic.reduce(state, .enterpriseCancelWait)
+            HStack(spacing: 10) {
+                Button(Tr.k("onboard.enterprise.waiting.open")) {
+                    startBrowserSignIn(provider: lastProvider)
+                }
+                .buttonStyle(DButton())
+                .accessibilityIdentifier("onboard.enterprise.open")
+
+                Button(Tr.k("onboard.enterprise.waiting.cancel")) {
+                    cancelInFlightAuth()
+                    state = OnboardingLogic.reduce(state, .enterpriseCancelWait)
+                }
+                .buttonStyle(DButton())
+                .accessibilityIdentifier("onboard.enterprise.cancel")
             }
-            .buttonStyle(DButton())
-            .accessibilityIdentifier("onboard.enterprise.cancel")
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -382,16 +467,28 @@ struct OnboardingView: View {
         .accessibilityIdentifier("onboard.enterprise.waiting")
     }
 
-    private func errorBanner(title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .dui(14, weight: .semibold)
-                .foregroundStyle(BackplaneDesign.bad)
+    private func unifiedStatusBanner(title: String, detail: String, showRetry: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(BackplaneDesign.bad)
+                Text(title)
+                    .dui(14, weight: .semibold)
+                    .foregroundStyle(BackplaneDesign.bad)
+            }
             if !detail.isEmpty {
-                Text(Tr.t(detail))
+                Text(detail)
                     .dui(13)
                     .foregroundStyle(BackplaneDesign.dim)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if showRetry {
+                Button(Tr.k("onboard.enterprise.retry")) {
+                    startBrowserSignIn(provider: orgSlug.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? lastProvider : "")
+                }
+                .buttonStyle(DButton(compact: true))
+                .accessibilityIdentifier("onboard.enterprise.retry")
             }
         }
         .padding(12)
@@ -400,12 +497,23 @@ struct OnboardingView: View {
         .accessibilityIdentifier("onboard.enterprise.error")
     }
 
+    /// Resolves known catalog keys (such as fail-closed policy errors) via `Tr.k`, falling back to `Tr.t` for server messages.
+    private func resolveErrorText(_ raw: String) -> String {
+        switch raw {
+        case "enterprise.policy.revoked", "enterprise.policy.invalid", "enterprise.policy.unverified",
+             "onboard.enterprise.error.unreachable", "onboard.enterprise.error.expired":
+            return Tr.k(raw)
+        default:
+            return Tr.t(raw)
+        }
+    }
+
     private var enterpriseForm: some View {
         let orgTrimmed = orgSlug.trimmingCharacters(in: .whitespacesAndNewlines)
         let urlTrimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 12) {
-            TextField(Tr.k("mobile.enterprise.org"), text: $orgSlug)
-                .dmono(14)
+            TextField(Tr.k("enterprise.org.optional"), text: $orgSlug)
+                .dui(14)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .padding(.horizontal, 12)
@@ -447,7 +555,7 @@ struct OnboardingView: View {
                     tokenShown.toggle()
                 }
                 .dui(13, weight: .medium)
-                .foregroundStyle(BackplaneDesign.accent)
+                .foregroundStyle(BackplaneDesign.dim)
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("enterprise.token.toggle")
 
@@ -494,45 +602,77 @@ struct OnboardingView: View {
         }
     }
 
+    private func cancelInFlightAuth() {
+        authGen += 1
+        authTask?.cancel()
+        authTask = nil
+    }
+
     private func startBrowserSignIn(provider: String) {
-        localErr = ""
+        cancelInFlightAuth()
+        let gen = authGen
+        lastProvider = provider.isEmpty ? "google" : provider
         state = OnboardingLogic.reduce(state, .enterpriseWaiting)
-        Task {
-            let err = await ep.signInWithBrowser(urlString: serverURL, org: orgSlug, provider: provider)
-            await finishEnterpriseAuth(err)
+        let targetURL = serverURL
+        let targetOrg = orgSlug
+        authTask = Task {
+            let err = await ep.signInWithBrowser(urlString: targetURL, org: targetOrg, provider: provider)
+            guard gen == authGen, !Task.isCancelled else { return }
+            await finishEnterpriseAuth(err, serverURL: targetURL, gen: gen)
         }
     }
 
     private func startTokenSignIn() {
-        localErr = ""
+        cancelInFlightAuth()
+        let gen = authGen
         state = OnboardingLogic.reduce(state, .enterpriseWaiting)
-        Task {
-            let err = await ep.signIn(urlString: serverURL, token: token, org: orgSlug)
-            await finishEnterpriseAuth(err)
+        let targetURL = serverURL
+        let targetTok = token
+        let targetOrg = orgSlug
+        authTask = Task {
+            let err = await ep.signIn(urlString: targetURL, token: targetTok, org: targetOrg)
+            guard gen == authGen, !Task.isCancelled else { return }
+            await finishEnterpriseAuth(err, serverURL: targetURL, gen: gen)
         }
     }
 
-    private func finishEnterpriseAuth(_ problem: String?) async {
+    private func finishEnterpriseAuth(_ problem: String?, serverURL: String, gen: Int) async {
+        guard gen == authGen, !Task.isCancelled else { return }
         if let problem, !problem.isEmpty {
-            localErr = problem
-            state = OnboardingLogic.reduce(state, .enterpriseError(problem))
+            if OnboardingLogic.isUnreachableError(problem) {
+                serverShown = true
+            }
+            if OnboardingLogic.isExpiredError(problem) {
+                state = OnboardingLogic.reduce(state, .enterpriseExpired)
+            } else {
+                state = OnboardingLogic.reduce(state, .enterpriseError(problem))
+            }
             return
         }
         token = ""
         tokenShown = false
         client.refreshCloudLinks()
+        async let profileTask = OnboardingProfileCache.fetchAndSave(baseURL: serverURL)
         await ep.refreshHubs()
+        let profile = await profileTask
+        guard gen == authGen, !Task.isCancelled else { return }
         if client.apnsToken != nil { await client.registerEnterprise() } else { await client.enablePush(ask: true) }
+        let cached = OnboardingProfileCache.load()
+        let resolvedOrg = (profile?.orgName.isEmpty == false ? profile?.orgName : nil) ?? (cached.orgName.isEmpty ? ep.org : cached.orgName)
+        let resolvedEmail = (profile?.email.isEmpty == false ? profile?.email : nil) ?? ep.accountEmail
+        let resolvedPolicy = profile?.policyState ?? cached.policyState
+        let resolvedSeat = profile?.seatTier ?? cached.seatTier
+        let resolvedPricing = profile?.pricingEnabled ?? cached.pricingEnabled
         state = OnboardingLogic.reduce(state, .enterpriseSignedIn(
-            orgName: ep.org,
-            email: ep.accountEmail,
-            policyState: "active",
-            seatTier: "",
-            pricingEnabled: false
+            orgName: resolvedOrg,
+            email: resolvedEmail,
+            policyState: resolvedPolicy,
+            seatTier: resolvedSeat,
+            pricingEnabled: resolvedPricing
         ))
     }
 
-    // MARK: - Step 3B: Local Setup (QR / Link / Short Code)
+    // MARK: - Step 3B: Local Setup (QR / Link + Paste / Short Code)
 
     private var localSetupBody: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -678,32 +818,27 @@ struct OnboardingView: View {
             }
         }()
         let pricingKey = OnboardingLogic.pricingKey(seatTier: state.seatTier, pricingEnabled: state.pricingEnabled)
+        let primaryHub = displayedHubs.first { EnterpriseLogic.canConnect($0) }
 
         return VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(Tr.k("onboard.ready.title"))
-                    .dui(24, weight: .bold)
-                    .foregroundStyle(BackplaneDesign.text)
-                    .accessibilityIdentifier("onboard.ready.title")
-                Text(orgDisplay.isEmpty ? Tr.k("onboard.ready.subhead.local") : Tr.onboard_ready_subhead_enterprise(org: orgDisplay))
-                    .dui(14)
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("onboard.ready.subhead")
-            }
+            Text(Tr.k("onboard.ready.title"))
+                .dui(24, weight: .bold)
+                .foregroundStyle(BackplaneDesign.text)
+                .accessibilityIdentifier("onboard.ready.title")
 
-            // Org-configured summary card (1 line + account email + optional 1-line pricing)
+            // Single org-configured summary card (no duplicate org name in subhead)
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(BackplaneDesign.ok)
+                        .padding(.top, 2)
                     Text(summaryText)
                         .dui(14, weight: .medium)
                         .foregroundStyle(BackplaneDesign.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !emailDisplay.isEmpty {
-                    Text(emailDisplay)
+                    Text(OnboardingLogic.middleTruncate(emailDisplay, maxChars: 42))
                         .dmono(12)
                         .foregroundStyle(BackplaneDesign.dim)
                         .lineLimit(1)
@@ -712,8 +847,8 @@ struct OnboardingView: View {
                 }
                 if let pricingKey {
                     Text(Tr.k(pricingKey))
-                        .dmono(12)
-                        .foregroundStyle(BackplaneDesign.faint)
+                        .dui(13)
+                        .foregroundStyle(BackplaneDesign.dim)
                         .lineLimit(1)
                         .accessibilityIdentifier("onboard.ready.pricing")
                 }
@@ -723,7 +858,17 @@ struct OnboardingView: View {
             .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
             .accessibilityIdentifier("onboard.ready.orgcard")
 
-            // Cloud Hubs
+            // Single focal primary CTA
+            Button(Tr.k("onboard.ready.cta")) {
+                if let hub = primaryHub {
+                    client.connectCloud(hub.id)
+                }
+            }
+            .buttonStyle(PairActionStyle())
+            .disabled(primaryHub == nil)
+            .accessibilityIdentifier("onboard.ready.cta")
+
+            // Cloud Hubs (secondary per-row actions)
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(Tr.k("mobile.enterprise.hubs").uppercased())
@@ -750,13 +895,13 @@ struct OnboardingView: View {
                 }
             }
 
-            // Reversible footer
+            // Reversible footer — both links use the exact same quiet secondary style
             HStack(spacing: 16) {
                 Button(Tr.k("mobile.onboard.switch.local")) {
                     state = OnboardingLogic.reduce(state, .switchToLocal)
                 }
                 .dui(13, weight: .medium)
-                .foregroundStyle(BackplaneDesign.accent)
+                .foregroundStyle(BackplaneDesign.dim)
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("onboard.switch.local")
 
@@ -764,6 +909,7 @@ struct OnboardingView: View {
 
                 Button(Tr.k("mobile.enterprise.signout")) {
                     Task {
+                        OnboardingProfileCache.clear()
                         client.forgetCloudHubs()
                         await ep.signOut(apnsToken: client.apnsToken)
                         state = OnboardingLogic.reduce(state, .enterpriseSignedOut)
@@ -807,7 +953,7 @@ struct OnboardingView: View {
                 Button(Tr.k("mobile.enterprise.hub.connect")) {
                     client.connectCloud(h.id)
                 }
-                .buttonStyle(DButton(primary: true))
+                .buttonStyle(DButton())
                 .accessibilityIdentifier("enterprise.hub.connect.\(h.id)")
             } else if ep.waking.contains(h.id) || status == .starting {
                 ProgressView()
@@ -834,16 +980,10 @@ struct OnboardingView: View {
 
     private var localReadyBody: some View {
         VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(Tr.k("onboard.ready.title"))
-                    .dui(24, weight: .bold)
-                    .foregroundStyle(BackplaneDesign.text)
-                    .accessibilityIdentifier("onboard.ready.title")
-                Text(Tr.k("onboard.ready.subhead.local"))
-                    .dui(14)
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(Tr.k("onboard.ready.title"))
+                .dui(24, weight: .bold)
+                .foregroundStyle(BackplaneDesign.text)
+                .accessibilityIdentifier("onboard.ready.title")
 
             if !state.localHubName.isEmpty {
                 HStack(spacing: 10) {
@@ -873,7 +1013,14 @@ struct OnboardingView: View {
     // MARK: - DEBUG Preview Presets
 
     #if DEBUG
-    private static func previewPreset(_ name: String) -> (OnboardingLogic.State, [EnterpriseLogic.CloudHub]?) {
+    private struct PreviewConfig {
+        let state: OnboardingLogic.State
+        let hubs: [EnterpriseLogic.CloudHub]?
+        let tokenShown: Bool
+        let serverShown: Bool
+    }
+
+    private static func previewPreset(_ name: String) -> PreviewConfig {
         let sampleHubs = [
             EnterpriseLogic.CloudHub(id: "00000000-0000-4000-8000-000000000001", name: "acme-lab-hub", state: "running", tunnel: "connected", region: "us-west"),
             EnterpriseLogic.CloudHub(id: "00000000-0000-4000-8000-000000000002", name: "pcb-build-node", state: "stopped", tunnel: "", region: "eu-central"),
@@ -881,31 +1028,48 @@ struct OnboardingView: View {
         var st = OnboardingLogic.initial(repair: false, adding: false, enterpriseSignedIn: false)
         switch name {
         case "welcome":
-            return (st, nil)
+            return PreviewConfig(state: st, hubs: nil, tokenShown: false, serverShown: false)
         case "choice":
-            return (OnboardingLogic.reduce(st, .start), nil)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .start), hubs: nil, tokenShown: false, serverShown: false)
         case "enterprise_idle":
             st = OnboardingLogic.reduce(st, .start)
-            return (OnboardingLogic.reduce(st, .chooseEnterprise), nil)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .chooseEnterprise), hubs: nil, tokenShown: false, serverShown: false)
+        case "enterprise_token":
+            st = OnboardingLogic.reduce(st, .start)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .chooseEnterprise), hubs: nil, tokenShown: true, serverShown: false)
+        case "enterprise_server":
+            st = OnboardingLogic.reduce(st, .start)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .chooseEnterprise), hubs: nil, tokenShown: false, serverShown: true)
         case "enterprise_waiting":
             st = OnboardingLogic.reduce(st, .start)
             st = OnboardingLogic.reduce(st, .chooseEnterprise)
-            return (OnboardingLogic.reduce(st, .enterpriseWaiting), nil)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .enterpriseWaiting), hubs: nil, tokenShown: false, serverShown: false)
         case "enterprise_error":
             st = OnboardingLogic.reduce(st, .start)
             st = OnboardingLogic.reduce(st, .chooseEnterprise)
-            return (OnboardingLogic.reduce(st, .enterpriseError("Cannot reach server. Check the address and try again.")), nil)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .enterpriseError("onboard.enterprise.error.unreachable")), hubs: nil, tokenShown: false, serverShown: true)
         case "enterprise_expired":
             st = OnboardingLogic.reduce(st, .start)
             st = OnboardingLogic.reduce(st, .chooseEnterprise)
-            return (OnboardingLogic.reduce(st, .enterpriseExpired), nil)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .enterpriseExpired), hubs: nil, tokenShown: false, serverShown: false)
+        case "enterprise_policy_blocked":
+            st = OnboardingLogic.reduce(st, .start)
+            st = OnboardingLogic.reduce(st, .chooseEnterprise)
+            st = OnboardingLogic.reduce(st, .enterpriseSignedIn(
+                orgName: "Acme Hardware",
+                email: "alex@acme.example",
+                policyState: "revoked",
+                seatTier: "enterprise_full",
+                pricingEnabled: false
+            ))
+            return PreviewConfig(state: st, hubs: nil, tokenShown: false, serverShown: false)
         case "local_setup":
             st = OnboardingLogic.reduce(st, .start)
-            return (OnboardingLogic.reduce(st, .chooseLocal), nil)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .chooseLocal), hubs: nil, tokenShown: false, serverShown: false)
         case "local_ready":
             st = OnboardingLogic.reduce(st, .start)
             st = OnboardingLogic.reduce(st, .chooseLocal)
-            return (OnboardingLogic.reduce(st, .localPaired(hubName: "bench-workstation.local")), nil)
+            return PreviewConfig(state: OnboardingLogic.reduce(st, .localPaired(hubName: "bench-workstation.local")), hubs: nil, tokenShown: false, serverShown: false)
         case "enterprise_ready":
             st = OnboardingLogic.reduce(st, .start)
             st = OnboardingLogic.reduce(st, .chooseEnterprise)
@@ -916,7 +1080,18 @@ struct OnboardingView: View {
                 seatTier: "enterprise_full",
                 pricingEnabled: true
             ))
-            return (st, sampleHubs)
+            return PreviewConfig(state: st, hubs: sampleHubs, tokenShown: false, serverShown: false)
+        case "enterprise_ready_botonly":
+            st = OnboardingLogic.reduce(st, .start)
+            st = OnboardingLogic.reduce(st, .chooseEnterprise)
+            st = OnboardingLogic.reduce(st, .enterpriseSignedIn(
+                orgName: "Acme Hardware",
+                email: "sam@acme.example",
+                policyState: "active",
+                seatTier: "bot_only",
+                pricingEnabled: true
+            ))
+            return PreviewConfig(state: st, hubs: sampleHubs, tokenShown: false, serverShown: false)
         case "enterprise_ready_long":
             st = OnboardingLogic.reduce(st, .start)
             st = OnboardingLogic.reduce(st, .chooseEnterprise)
@@ -927,9 +1102,9 @@ struct OnboardingView: View {
                 seatTier: "bot_only",
                 pricingEnabled: true
             ))
-            return (st, sampleHubs)
+            return PreviewConfig(state: st, hubs: sampleHubs, tokenShown: false, serverShown: false)
         default:
-            return (st, nil)
+            return PreviewConfig(state: st, hubs: nil, tokenShown: false, serverShown: false)
         }
     }
     #endif

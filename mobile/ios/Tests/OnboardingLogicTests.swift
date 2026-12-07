@@ -124,6 +124,13 @@ do {
     check(st.signInStatus == .expired, "expired status set")
     st = OnboardingLogic.reduce(st, .enterpriseSignedIn(orgName: "Acme", email: "a@acme.example", policyState: "active", seatTier: "enterprise_full", pricingEnabled: true))
     check(st.stepProgress?.current == 3 && st.stepProgress?.total == 3, "enterprise ready is 3/3")
+    check(OnboardingLogic.isExpiredError("Sign-in expired. Try again."), "expired classified")
+    check(OnboardingLogic.isExpiredError("HTTP 401 unauthorized"), "401 classified as expired")
+    check(!OnboardingLogic.isExpiredError("Cannot reach server"), "unreachable is not expired")
+    check(OnboardingLogic.isUnreachableError("Cannot reach server. Check the address and try again."), "unreachable classified")
+    check(!OnboardingLogic.isUnreachableError("Invalid token"), "invalid token is not unreachable")
+    let trunc = OnboardingLogic.middleTruncate("alexandra.k.engineering-lead@northwestern-precision-avionics.example.com", maxChars: 40)
+    check(trunc.count == 40 && trunc.contains("…") && trunc.hasPrefix("alexandra") && trunc.hasSuffix("example.com"), "middleTruncate preserves prefix and domain")
 }
 
 print("\(passed) passed, \(failed) failed")

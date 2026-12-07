@@ -28,6 +28,9 @@ object EnterpriseStore {
     private const val KEY_EMAIL = "email"
     private const val KEY_DISPLAY_NAME = "display.name"
     private const val KEY_EXPIRES_AT = "expires.at"
+    private const val KEY_POLICY_STATE = "policy.state"
+    private const val KEY_SEAT_TIER = "seat.tier"
+    private const val KEY_PRICING_ENABLED = "pricing.enabled"
     private const val KEY_VM_NAMES = "vm.names"
 
     private const val KEY_PENDING_URL = "pending.url"
@@ -46,6 +49,9 @@ object EnterpriseStore {
         val email: String,
         val displayName: String,
         val expiresAt: String,
+        val policyState: String = "",
+        val seatTier: String = "",
+        val pricingEnabled: Boolean = false,
     )
 
     fun init(ctx: Context) {
@@ -107,7 +113,17 @@ object EnterpriseStore {
         return decrypt(enc)?.takeIf { it.isNotEmpty() }
     }
 
-    fun saveAccount(url: String, orgSlug: String, orgName: String, email: String, displayName: String, expiresAt: String = "") {
+    fun saveAccount(
+        url: String,
+        orgSlug: String,
+        orgName: String,
+        email: String,
+        displayName: String,
+        expiresAt: String = "",
+        policyState: String = "",
+        seatTier: String = "",
+        pricingEnabled: Boolean = false,
+    ) {
         if (app == null) return
         prefs.edit()
             .putString(KEY_URL, url)
@@ -115,6 +131,9 @@ object EnterpriseStore {
             .putString(KEY_ORG_NAME, orgName)
             .putString(KEY_EMAIL, email)
             .putString(KEY_DISPLAY_NAME, displayName)
+            .putString(KEY_POLICY_STATE, policyState)
+            .putString(KEY_SEAT_TIER, seatTier)
+            .putBoolean(KEY_PRICING_ENABLED, pricingEnabled)
             .apply { if (expiresAt.isNotEmpty()) putString(KEY_EXPIRES_AT, expiresAt) }
             .apply()
     }
@@ -129,6 +148,9 @@ object EnterpriseStore {
             email = prefs.getString(KEY_EMAIL, "") ?: "",
             displayName = prefs.getString(KEY_DISPLAY_NAME, "") ?: "",
             expiresAt = prefs.getString(KEY_EXPIRES_AT, "") ?: "",
+            policyState = prefs.getString(KEY_POLICY_STATE, "") ?: "",
+            seatTier = prefs.getString(KEY_SEAT_TIER, "") ?: "",
+            pricingEnabled = prefs.getBoolean(KEY_PRICING_ENABLED, false),
         )
     }
 
