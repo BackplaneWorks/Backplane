@@ -430,6 +430,57 @@ impl Backplane {
                     }
                 }
             }
+            if super::focus::is_enabled(&self.data) {
+                let pending = super::focus::pending_count(&self.screens.focus)
+                    .max(self.data["focusPendingCount"].as_u64().unwrap_or(0));
+                if pending > 0 {
+                    rows.push(
+                        div()
+                            .id("side-exec-focus")
+                            .mx_2()
+                            .mt_2()
+                            .px_2p5()
+                            .py_2()
+                            .bg(c("panel"))
+                            .border_1()
+                            .border_color(c("line"))
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(c("accent")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                super::focus::open(this, cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(crate::ui::ic(light, "compass", 13., "accent"))
+                                    .child(
+                                        div()
+                                            .text_size(crate::scale::tpx(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(c("ink"))
+                                            .child(trs("Executive Focus")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .bg(c("accent"))
+                                    .text_size(crate::scale::tpx(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c("bg"))
+                                    .child(format!("{pending} waiting")),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            }
         }
         // Focus with nothing in it: a calm line, so an empty tab does not read as a broken one
         if rows.len() == from && tab == "focus" && !searching {

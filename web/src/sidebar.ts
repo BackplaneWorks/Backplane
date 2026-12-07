@@ -1117,6 +1117,16 @@ export class SidebarView {
   /** a need's refusal, by row, until its next press */
   private needErr = new Map<string, string>();
   private needBusy = new Set<string>();
+  private execFocusEnabled = false;
+  private execFocusPending = 0;
+  private onOpenExecFocus?: () => void;
+
+  public setExecutiveFocus(enabled: boolean, pending: number, onOpen?: () => void): void {
+    this.execFocusEnabled = enabled;
+    this.execFocusPending = pending;
+    if (onOpen) this.onOpenExecFocus = onOpen;
+    this.render();
+  }
 
   /** `crewHost`: where the top bar keeps the crew pill (Bub and the switcher); without one the pill is drawn into a detached element. */
   constructor(container: HTMLElement, cb: SidebarCallbacks, crewHost?: HTMLElement) {
@@ -3414,6 +3424,24 @@ export class SidebarView {
         frag.appendChild(secWrap);
         renderedAny = true;
       }
+    }
+
+    if (paneId === "focus" && !q && this.execFocusEnabled && this.execFocusPending > 0) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "bp-focus-side-entry";
+      row.setAttribute("data-testid", "sidebar-exec-focus");
+      row.style.cssText =
+        "display:flex;align-items:center;justify-content:space-between;width:calc(100% - 16px);margin:8px 8px 4px;padding:7px 10px;background:var(--panel);border:1px solid var(--line);color:var(--ink);font:500 12px/1.2 var(--font-ui);cursor:pointer;text-align:left;";
+      const lbl = document.createElement("span");
+      lbl.textContent = t("focus.title", "Executive Focus");
+      const badge = document.createElement("span");
+      badge.className = "bp-top-badge";
+      badge.textContent = `${this.execFocusPending} ${t("focus.waiting", "waiting")}`;
+      row.append(lbl, badge);
+      row.addEventListener("click", () => { this.onOpenExecFocus?.(); });
+      frag.appendChild(row);
+      renderedAny = true;
     }
 
     if (!renderedAny && !q && paneId === "focus") {
