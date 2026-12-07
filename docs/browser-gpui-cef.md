@@ -15,7 +15,7 @@ The profile (cookies, storage) is `~/.cache/backplane/cef-gpui-profile` (Windows
 | placed by | `ConfigureWindow` on our own X connection, in physical pixels | `SetWindowPos` (asynchronous: the child belongs to CEF's UI thread) | `setFrame:` in points (gpui's view is not flipped) |
 | hidden by | unmapping the container and `_NET_WM_STATE_HIDDEN` on Chromium's window (an unmap alone leaves its compositor running) | `ShowWindow(SW_HIDE)` | `setHidden:` |
 | closed by | CEF itself (`do_close` false: it sends `WM_DELETE_WINDOW` to its own window); the container goes in `on_before_close` | `DestroyWindow` of the browser's window (`do_close` true: false would send `WM_CLOSE` to the client's window) | `removeFromSuperview` (`do_close` true, for the same reason: `performClose:`) |
-| engine | `libcef.so` beside the client (RUNPATH `$ORIGIN`) | `libcef.dll`, `chrome_elf.dll` beside the client | `Chromium Embedded Framework.framework` beside the client (or in `../Frameworks`), loaded at run time (`cef_mac.rs`) |
+| engine | `libcef.so` beside the client, delay-loaded on x86_64/aarch64 (`native/gpui/build.rs`, RUNPATH `$ORIGIN` fallback) | `libcef.dll`, `chrome_elf.dll` beside the client | `Chromium Embedded Framework.framework` beside the client (or in `../Frameworks`), loaded at run time (`cef_mac.rs`) |
 | CEF's thread | its own UI thread (multi-threaded message loop) | the same | gpui's main thread: an external message pump (`cef_page.rs` `drive_pump`), run when CEF asks and at least every 1/30 s |
 | helper processes | the client itself, run again with `--type=...` (`cef::subprocess()` first in `main`) | the same | `Backplane Helper.app` and its `(GPU)`, `(Renderer)`, `(Plugin)`, `(Alerts)` twins beside the client (`scripts/cef-mac-helpers.sh`) |
 
