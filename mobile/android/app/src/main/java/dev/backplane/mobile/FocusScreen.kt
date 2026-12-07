@@ -22,6 +22,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -505,6 +506,7 @@ internal fun FocusSettingsCard() {
 
 /**
  * Opt-in Home toolbar button for Executive Focus (renders nothing when focus.enabled is OFF).
+ * Uses BpUi system sans-serif + compact accent badge matching GPUI, Web, and iOS.
  */
 @Composable
 internal fun FocusToolbarButton(onOpen: () -> Unit) {
@@ -520,8 +522,88 @@ internal fun FocusToolbarButton(onOpen: () -> Unit) {
     }
     if (enabled) {
         TextButton(onClick = onOpen, modifier = Modifier.testTag("home.focus")) {
-            val lbl = Tr.t("Focus")
-            Text(if (pending > 0) "$lbl ($pending)" else lbl)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    Tr.t("Focus"),
+                    fontFamily = BpUi,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (pending > 0) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(
+                            "$pending",
+                            fontFamily = BpMono,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Opt-in Focus pane entry card shown inside Home › FOCUS when Executive Focus has pending decisions,
+ * replacing the "All clear · Nothing needs you" empty card so the badge and pane never contradict.
+ */
+@Composable
+internal fun FocusHomeCard(pending: Int, onOpen: () -> Unit) {
+    Surface(
+        onClick = onOpen,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag("home.focus.card"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    Tr.t("Executive Focus"),
+                    fontFamily = BpUi,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    Tr.t("Chief of Staff"),
+                    fontFamily = BpUi,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (pending > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        "$pending",
+                        fontFamily = BpMono,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
         }
     }
 }

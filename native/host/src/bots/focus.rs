@@ -1122,13 +1122,14 @@ pub fn build_view_payload(
         .collect();
 
     let morning_brief = focus.latest_brief("morning").map(|b| {
-        // Reconcile topMovers deadlines & pillar titles against live decisions/commitments so the brief never disagrees with the cards below.
+        // Reconcile topMovers deadlines, pillar titles, and live open status against decisions/commitments
+        // so the brief never disagrees with the cards below after an approve/delegate/snooze/drop.
         let dec_titles: std::collections::HashSet<&str> =
             open_decs.iter().map(|d| d.title.as_str()).collect();
         let top_movers: Vec<Value> = b
             .top_movers
             .iter()
-            .map(|m| {
+            .filter_map(|m| {
                 let mut obj = m.clone();
                 let mid = m["decisionId"]
                     .as_str()
@@ -1138,8 +1139,11 @@ pub fn build_view_payload(
                 if let Some(d) = focus
                     .decisions
                     .get(mid)
-                    .or_else(|| open_decs.iter().copied().find(|d| !mtitle.is_empty() && d.title == mtitle))
+                    .or_else(|| focus.decisions.values().find(|d| !mtitle.is_empty() && d.title == mtitle))
                 {
+                    if !open_decs.iter().any(|od| od.id == d.id) {
+                        return None;
+                    }
                     let (_, live_due) = deadline_badge(d.deadline_at, now);
                     if !live_due.is_empty() {
                         obj["detail"] = Value::String(live_due);
@@ -1152,6 +1156,9 @@ pub fn build_view_payload(
                     .get(mid)
                     .or_else(|| focus.commitments.values().find(|c| !mtitle.is_empty() && c.title == mtitle))
                 {
+                    if !c.is_open() {
+                        return None;
+                    }
                     let idle_h = if c.last_activity_at > 0 { now.saturating_sub(c.last_activity_at) / 3600 } else { 0 };
                     let live_due = if c.due_at > 0 {
                         deadline_badge(c.due_at, now).1
@@ -1167,9 +1174,23 @@ pub fn build_view_payload(
                         obj["pillarTitle"] = Value::String(pt.to_string());
                     }
                 }
-                obj
+                Some(obj)
             })
             .collect();
+        // Re-derive the summary lead line dynamically from live open decisions so counts never go stale after acting.
+        let live_summary = if open_decs.is_empty() {
+            "All decisions cleared — focus on your active pillars.".to_string()
+        } else if b.summary.contains("decision") || b.summary.trim().is_empty() {
+            let n = open_decs.len();
+            let first = open_decs[0].title.as_str();
+            if n == 1 {
+                format!("1 decision needs your sign-off today; {first} is first.")
+            } else {
+                format!("{n} decisions need your sign-off today; {first} is first.")
+            }
+        } else {
+            b.summary.clone()
+        };
         // Omit meetingPrep rows that duplicate open decision titles.
         let meeting_prep: Vec<Value> = b
             .meeting_prep
@@ -1184,7 +1205,7 @@ pub fn build_view_payload(
             "id": b.id,
             "kind": b.kind,
             "dayKey": b.day_key,
-            "summary": b.summary,
+            "summary": live_summary,
             "topMovers": top_movers,
             "meetingPrep": meeting_prep,
             "at": b.at,
@@ -1581,5 +1602,37 @@ mod tests {
             &solo_on,
         );
         assert!(matches!(upd, AutonomyDecision::RequireExplicitApproval { guardrail_code: "external_calendar_never_auto", .. }));
+    }
+
+    #[test]
+    fn morning_brief_rederives_after_decision_act() {
+        let mut fs = FocusState::default();
+        let now = 1_796_670_000u64;
+        fs.apply_event(&json!({"$":"FocusPillarSaved","id":"pil-1","title":"Ship Rev C","rank":1,"at":now}));
+        fs.apply_event(&json!({"$":"FocusDecisionSet","id":"d-1","kind":"fab_hold","pillar_id":"pil-1","title":"Approve Rev C stackup","deadline_at":now + 7200,"at":now}));
+        fs.apply_event(&json!({"$":"FocusDecisionSet","id":"d-2","kind":"email_draft","pillar_id":"pil-1","title":"Reply to Sarah Chen","deadline_at":now + 18000,"at":now}));
+        fs.apply_event(&json!({
+            "$":"FocusBriefLogged","id":"mb-1","kind":"morning","day_key":"2026-12-07",
+            "summary":"2 decisions need your sign-off today; Approve Rev C stackup is first.",
+            "top_movers":[
+                {"decisionId":"d-1","kind":"Fab Hold","title":"Approve Rev C stackup","detail":"Due in 2h"},
+                {"decisionId":"d-2","kind":"Email Draft","title":"Reply to Sarah Chen","detail":"Due in 5h"}
+            ],
+            "at":now
+        }));
+
+        let mut st = crate::state::State::default();
+        st.settings.insert(SETTING_ENABLED.to_string(), "on".to_string());
+        let before = build_view_payload(&fs, &st, now, -5 * 3600);
+        assert_eq!(before["morningBrief"]["topMovers"].as_array().unwrap().len(), 2);
+        assert!(before["morningBrief"]["summary"].as_str().unwrap().starts_with("2 decisions"));
+
+        // Approve d-2 -> morning brief must immediately drop d-2 and update summary count to 1.
+        fs.apply_event(&json!({"$":"FocusDecisionActed","id":"d-2","action":"approve","at":now + 10}));
+        let after = build_view_payload(&fs, &st, now + 10, -5 * 3600);
+        let movers = after["morningBrief"]["topMovers"].as_array().unwrap();
+        assert_eq!(movers.len(), 1);
+        assert_eq!(movers[0]["title"], "Approve Rev C stackup");
+        assert!(after["morningBrief"]["summary"].as_str().unwrap().starts_with("1 decision needs"));
     }
 }

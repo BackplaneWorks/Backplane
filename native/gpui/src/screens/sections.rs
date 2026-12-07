@@ -441,7 +441,7 @@ impl Backplane {
                             .mt_2()
                             .px_2p5()
                             .py_2()
-                            .bg(c("panel"))
+                            .bg(c("raise"))
                             .border_1()
                             .border_color(c("line"))
                             .cursor_pointer()
@@ -463,7 +463,7 @@ impl Backplane {
                                         div()
                                             .text_size(crate::scale::tpx(12.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(c("ink"))
+                                            .text_color(c("text"))
                                             .child(trs("Executive Focus")),
                                     ),
                             )
@@ -475,7 +475,7 @@ impl Backplane {
                                     .text_size(crate::scale::tpx(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(c("bg"))
-                                    .child(format!("{pending} waiting")),
+                                    .child(pending.to_string()),
                             )
                             .into_any_element(),
                     );
