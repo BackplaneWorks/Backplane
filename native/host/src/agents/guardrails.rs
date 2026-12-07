@@ -131,10 +131,12 @@ pub fn note_read(thread: &str, path: &str, range: &str) -> Option<String> {
     }
 }
 
-/// Concise scratch-folder guidance for the agent prompt.
+/// Concise scratch-folder guidance for the agent prompt (emitted only when the project has a `.backplane/` folder).
 pub fn scratch_prompt(cwd: &str) -> String {
     if cwd.is_empty() { return String::new() }
-    let scratch = Path::new(cwd).join(".backplane").join("scratch");
+    let bp = Path::new(cwd).join(".backplane");
+    if !bp.is_dir() { return String::new() }
+    let scratch = bp.join("scratch");
     format!("\n<backplane_scratch>Put any throwaway or one-off inspection scripts in `{}` (never inside design or reference folders).</backplane_scratch>", scratch.display())
 }
 
@@ -174,5 +176,14 @@ mod tests {
         assert!(note_read(th, "board.kicad_pcb", "101..200").is_none(), "different range does not nudge");
         reset_turn(th);
         assert!(note_read(th, "board.kicad_pcb", "1..100").is_none(), "reset clears history");
+    }
+
+    #[test]
+    fn scratch_prompt_only_emits_when_backplane_dir_exists() {
+        let root = crate::plat::tmp::dir("guardrails-scratch");
+        assert!(scratch_prompt(&root.to_string_lossy()).is_empty());
+        std::fs::create_dir_all(root.join(".backplane")).unwrap();
+        let p = scratch_prompt(&root.to_string_lossy());
+        assert!(p.contains("<backplane_scratch>") && p.contains(".backplane"), "{p}");
     }
 }
