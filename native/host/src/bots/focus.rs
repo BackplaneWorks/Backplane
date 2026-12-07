@@ -1,0 +1,1404 @@
+//! Executive Focus & Chief-of-Staff engine: native extension of the Uberbot.
+//!
+//! Design invariants:
+//! - Opt-in (`focus.enabled == "on"`), OFF by default. When off, zero proactive triggers run and
+//!   the Focus/Brief view is hidden across all clients.
+//! - Event-sourced: every pillar, decision, commitment, brief, and overnight handoff is stored as
+//!   append-only events in the hub log and folded deterministically into `FocusState`.
+//! - Activity-driven rhythm: observes actual `MessagePosted` (`role == "user"`) timestamps to learn
+//!   when the person starts work, is in a creative burst (stay silent!), and winds down — never a
+//!   rigid clock or Clippy tab-switch counter.
+//! - Strict Action Autonomy Guardrails (enforced in code, never just prompt text):
+//!   * Emails: NEVER auto-sent; always staged for explicit 1-click human approval.
+//!   * External calendar invites: NEVER auto-sent/auto-created; always staged for 1-click approval.
+//!   * Solo personal calendar blocks (zero external attendees): allowed autonomously ONLY when
+//!     `focus.solo_calendar == "on"` (default off).
+//!   * Internal research, drafting, summarizing & background thread delegation: autonomous.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap};
+
+pub const SETTING_ENABLED: &str = "focus.enabled";
+pub const SETTING_SOLO_CALENDAR: &str = "focus.solo_calendar";
+pub const SETTING_RHYTHM: &str = "focus.rhythm";
+
+pub const MAX_ACTIVE_PILLARS: usize = 5;
+pub const ACTIVE_WINDOW_S: u64 = 25 * 60;
+pub const BURST_WINDOW_S: u64 = 10 * 60;
+pub const BURST_MSG_THRESHOLD: usize = 4;
+pub const OVERNIGHT_GAP_S: u64 = 4 * 3600;
+pub const DECAY_COOLDOWN_S: u64 = 90 * 60;
+pub const DEADLINE_SOON_S: u64 = 24 * 3600;
+pub const STALE_IDLE_S: u64 = 48 * 3600;
+pub const EOD_MIN_WORK_SPAN_S: u64 = 2 * 3600;
+pub const EOD_FULL_DAY_SPAN_S: u64 = 7 * 3600;
+
+/// Event types owned by the Focus engine (all append-only).
+pub const FOCUS_EVENTS: [&str; 7] = [
+    "FocusPillarSet",
+    "FocusDecisionSet",
+    "FocusDecisionActed",
+    "FocusCommitmentSet",
+    "FocusCommitmentActed",
+    "FocusBriefLogged",
+    "FocusOvernightLaunched",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusSettings {
+    pub enabled: bool,
+    pub solo_calendar: bool,
+    /// "adaptive" (default) or "manual"
+    pub rhythm: String,
+}
+
+impl FocusSettings {
+    pub fn from_lookup<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Self {
+        let enabled = get(SETTING_ENABLED).map(|v| v == "on").unwrap_or(false);
+        let solo_calendar = get(SETTING_SOLO_CALENDAR).map(|v| v == "on").unwrap_or(false);
+        let rhythm = match get(SETTING_RHYTHM).unwrap_or("adaptive") {
+            "manual" => "manual".to_string(),
+            _ => "adaptive".to_string(),
+        };
+        Self { enabled, solo_calendar, rhythm }
+    }
+
+    pub fn is_adaptive(&self) -> bool {
+        self.enabled && self.rhythm != "manual"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Strict Action Autonomy Guardrails
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActionKind {
+    EmailSend { to: Vec<String>, subject: String },
+    EmailDraft { to: Vec<String>, subject: String },
+    CalendarCreate { summary: String, attendees: Vec<String>, owner_email: Option<String> },
+    CalendarUpdate { id: String, attendees: Vec<String>, owner_email: Option<String> },
+    InternalResearch,
+    DraftSummary,
+    BackgroundThreadDelegate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AutonomyDecision {
+    AllowedAutonomous,
+    RequireExplicitApproval { reason: &'static str, guardrail_code: &'static str },
+}
+
+/// Returns attendees that are external (i.e. not matching `owner_email` case-insensitively).
+/// Empty/whitespace strings are ignored. If `owner_email` is None/empty, ANY non-empty attendee
+/// is treated as external (fail-closed).
+pub fn external_attendees(attendees: &[String], owner_email: Option<&str>) -> Vec<String> {
+    let owner = owner_email.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    attendees
+        .iter()
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .filter(|a| match &owner {
+            Some(o) => a.to_ascii_lowercase() != *o,
+            None => true,
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// Pure, unbypassable autonomy guardrail evaluator.
+pub fn evaluate_autonomy(action: &ActionKind, settings: &FocusSettings) -> AutonomyDecision {
+    match action {
+        ActionKind::EmailSend { .. } => AutonomyDecision::RequireExplicitApproval {
+            reason: "Emails are never auto-sent. Staged for explicit 1-click human approval.",
+            guardrail_code: "email_never_autosend",
+        },
+        ActionKind::EmailDraft { .. } => AutonomyDecision::AllowedAutonomous,
+        ActionKind::CalendarCreate { attendees, owner_email, .. }
+        | ActionKind::CalendarUpdate { attendees, owner_email, .. } => {
+            let ext = external_attendees(attendees, owner_email.as_deref());
+            if !ext.is_empty() {
+                AutonomyDecision::RequireExplicitApproval {
+                    reason: "External calendar invites are never auto-sent. Staged for explicit 1-click human approval.",
+                    guardrail_code: "external_calendar_never_auto",
+                }
+            } else if settings.solo_calendar {
+                AutonomyDecision::AllowedAutonomous
+            } else {
+                AutonomyDecision::RequireExplicitApproval {
+                    reason: "Personal solo calendar blocks require opting in under Settings → Agents → Executive Focus.",
+                    guardrail_code: "solo_calendar_opt_in_required",
+                }
+            }
+        }
+        ActionKind::InternalResearch
+        | ActionKind::DraftSummary
+        | ActionKind::BackgroundThreadDelegate => AutonomyDecision::AllowedAutonomous,
+    }
+}
+
+/// Enforces guardrails on a staged action JSON payload before any autonomous execution attempt.
+pub fn check_staged_action_autonomous(
+    staged: &Value,
+    settings: &FocusSettings,
+    owner_email: Option<&str>,
+) -> AutonomyDecision {
+    let ty = staged["type"].as_str().unwrap_or("");
+    match ty {
+        "email_send" | "email_draft" => {
+            let to = staged["to"]
+                .as_str()
+                .map(|s| s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+                .unwrap_or_default();
+            let subject = staged["subject"].as_str().unwrap_or("").to_string();
+            // Sending an email draft always requires explicit human approval.
+            evaluate_autonomy(&ActionKind::EmailSend { to, subject }, settings)
+        }
+        "calendar_invite" | "calendar_create" | "solo_calendar_block" => {
+            let summary = staged["summary"].as_str().unwrap_or("").to_string();
+            let attendees: Vec<String> = staged["attendees"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                .unwrap_or_default();
+            evaluate_autonomy(
+                &ActionKind::CalendarCreate {
+                    summary,
+                    attendees,
+                    owner_email: owner_email.map(str::to_string),
+                },
+                settings,
+            )
+        }
+        "delegate_thread" | "research" | "summary" => AutonomyDecision::AllowedAutonomous,
+        _ => AutonomyDecision::RequireExplicitApproval {
+            reason: "Prepared action requires explicit 1-click approval.",
+            guardrail_code: "explicit_approval_required",
+        },
+    }
+}
+
+/// Human-readable guardrail badge for a decision card.
+pub fn guardrail_note_for_kind(kind: &str, staged: &Value) -> &'static str {
+    match kind {
+        "email_draft" => "Never auto-sent · requires 1-click approval",
+        "calendar_invite" => "External invite · never auto-sent",
+        "fab_hold" => "Production hold · explicit sign-off",
+        "pr_approval" => "Code merge · explicit sign-off",
+        "design_signoff" => "Hardware revision · explicit sign-off",
+        _ => match staged["type"].as_str().unwrap_or("") {
+            "email_send" | "email_draft" => "Never auto-sent · requires 1-click approval",
+            "calendar_invite" | "calendar_create" => "External invite · never auto-sent",
+            _ => "Prepared action · 1-click approval",
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Event-Sourced Focus State
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FocusPillar {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default)]
+    pub projects: Vec<String>,
+    #[serde(default)]
+    pub rank: u64,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+fn default_true() -> bool { true }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FocusDecision {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub context: String,
+    /// fab_hold | email_draft | calendar_invite | pr_approval | design_signoff | general
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub deadline_at: u64,
+    #[serde(default)]
+    pub pillar_id: String,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub staged_action: Value,
+    /// pending | approved | delegated | snoozed | dropped
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub snooze_until: u64,
+    #[serde(default)]
+    pub delegated_thread: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl FocusDecision {
+    pub fn is_open_at(&self, now: u64) -> bool {
+        match self.status.as_str() {
+            "" | "pending" => true,
+            "snoozed" => self.snooze_until > 0 && now >= self.snooze_until,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FocusCommitment {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub context: String,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub pillar_id: String,
+    #[serde(default)]
+    pub due_at: u64,
+    /// open | resumed | delegated | parked | archived | done
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub last_activity_at: u64,
+    #[serde(default)]
+    pub delegated_thread: String,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+impl FocusCommitment {
+    pub fn is_open(&self) -> bool {
+        matches!(self.status.as_str(), "" | "open" | "resumed")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FocusBrief {
+    pub id: String,
+    /// morning | eod | decay
+    pub kind: String,
+    pub day_key: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub top_movers: Vec<Value>,
+    #[serde(default)]
+    pub meeting_prep: Vec<Value>,
+    #[serde(default)]
+    pub shipped: Vec<Value>,
+    #[serde(default)]
+    pub loose_commitments: Vec<Value>,
+    #[serde(default)]
+    pub overnight_proposals: Vec<Value>,
+    #[serde(default)]
+    pub at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FocusState {
+    pub pillars: BTreeMap<String, FocusPillar>,
+    pub decisions: BTreeMap<String, FocusDecision>,
+    pub commitments: BTreeMap<String, FocusCommitment>,
+    pub briefs: Vec<FocusBrief>,
+    /// Rolling recent user message timestamps (capped at 512) for activity-driven rhythm.
+    pub activity_ts: Vec<u64>,
+    pub last_morning_day: String,
+    pub last_eod_day: String,
+    pub last_decay_at: u64,
+}
+
+fn gs<'a>(e: &'a Value, k: &str) -> &'a str {
+    e.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn gn(e: &Value, k: &str) -> u64 {
+    e.get(k).and_then(Value::as_u64).unwrap_or(0)
+}
+fn gstr_vec(e: &Value, k: &str) -> Vec<String> {
+    e.get(k)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+fn gval_vec(e: &Value, k: &str) -> Vec<Value> {
+    e.get(k).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+impl FocusState {
+    pub fn apply_event(&mut self, e: &Value) {
+        let kind = gs(e, "$");
+        let at = gn(e, "at");
+        match kind {
+            "MessagePosted" => {
+                if gs(e, "role") == "user" && at > 0 {
+                    // Normalize ms timestamps to seconds if needed
+                    let ts = if at > 10_000_000_000 { at / 1000 } else { at };
+                    if self.activity_ts.last().copied().unwrap_or(0) <= ts {
+                        self.activity_ts.push(ts);
+                    } else {
+                        self.activity_ts.push(ts);
+                        self.activity_ts.sort_unstable();
+                    }
+                    if self.activity_ts.len() > 512 {
+                        let drop_n = self.activity_ts.len() - 512;
+                        self.activity_ts.drain(0..drop_n);
+                    }
+                }
+            }
+            "FocusPillarSet" => {
+                let id = gs(e, "id").to_string();
+                if id.is_empty() { return; }
+                let active = e.get("active").and_then(Value::as_bool).unwrap_or(true);
+                let rank = gn(e, "rank");
+                let pillar = FocusPillar {
+                    id: id.clone(),
+                    title: gs(e, "title").to_string(),
+                    detail: gs(e, "detail").to_string(),
+                    projects: gstr_vec(e, "projects"),
+                    rank: if rank == 0 { (self.pillars.len() as u64) + 1 } else { rank },
+                    active,
+                    updated_at: at,
+                };
+                self.pillars.insert(id, pillar);
+            }
+            "FocusDecisionSet" => {
+                let id = gs(e, "id").to_string();
+                if id.is_empty() { return; }
+                let created = self
+                    .decisions
+                    .get(&id)
+                    .map(|d| d.created_at)
+                    .filter(|&c| c > 0)
+                    .unwrap_or_else(|| {
+                        let c = gn(e, "created_at");
+                        if c > 0 { c } else { at }
+                    });
+                let status = {
+                    let s = gs(e, "status");
+                    if s.is_empty() { "pending" } else { s }.to_string()
+                };
+                let dec = FocusDecision {
+                    id: id.clone(),
+                    title: gs(e, "title").to_string(),
+                    context: gs(e, "context").to_string(),
+                    kind: {
+                        let k = gs(e, "kind");
+                        if k.is_empty() { "general" } else { k }.to_string()
+                    },
+                    deadline_at: gn(e, "deadline_at"),
+                    pillar_id: gs(e, "pillar_id").to_string(),
+                    thread_id: gs(e, "thread_id").to_string(),
+                    project_id: gs(e, "project_id").to_string(),
+                    staged_action: e.get("staged_action").cloned().unwrap_or(Value::Null),
+                    status,
+                    snooze_until: gn(e, "snooze_until"),
+                    delegated_thread: gs(e, "delegated_thread").to_string(),
+                    note: gs(e, "note").to_string(),
+                    created_at: created,
+                    updated_at: at,
+                };
+                self.decisions.insert(id, dec);
+            }
+            "FocusDecisionActed" => {
+                let id = gs(e, "id");
+                if let Some(d) = self.decisions.get_mut(id) {
+                    let act = gs(e, "action");
+                    d.status = match act {
+                        "approve" => "approved",
+                        "delegate" => "delegated",
+                        "snooze" => "snoozed",
+                        "drop" => "dropped",
+                        "reopen" => "pending",
+                        other if !other.is_empty() => other,
+                        _ => &d.status,
+                    }
+                    .to_string();
+                    let su = gn(e, "snooze_until");
+                    if su > 0 {
+                        d.snooze_until = su;
+                    } else if act != "snooze" {
+                        d.snooze_until = 0;
+                    }
+                    let dt = gs(e, "delegated_thread");
+                    if !dt.is_empty() {
+                        d.delegated_thread = dt.to_string();
+                    }
+                    let note = gs(e, "note");
+                    if !note.is_empty() {
+                        d.note = note.to_string();
+                    }
+                    d.updated_at = at;
+                }
+            }
+            "FocusCommitmentSet" => {
+                let id = gs(e, "id").to_string();
+                if id.is_empty() { return; }
+                let created = self
+                    .commitments
+                    .get(&id)
+                    .map(|c| c.created_at)
+                    .filter(|&c| c > 0)
+                    .unwrap_or_else(|| {
+                        let c = gn(e, "created_at");
+                        if c > 0 { c } else { at }
+                    });
+                let last_act = {
+                    let la = gn(e, "last_activity_at");
+                    if la > 0 { la } else { at }
+                };
+                let status = {
+                    let s = gs(e, "status");
+                    if s.is_empty() { "open" } else { s }.to_string()
+                };
+                let c = FocusCommitment {
+                    id: id.clone(),
+                    title: gs(e, "title").to_string(),
+                    context: gs(e, "context").to_string(),
+                    owner: gs(e, "owner").to_string(),
+                    project_id: gs(e, "project_id").to_string(),
+                    thread_id: gs(e, "thread_id").to_string(),
+                    pillar_id: gs(e, "pillar_id").to_string(),
+                    due_at: gn(e, "due_at"),
+                    status,
+                    last_activity_at: last_act,
+                    delegated_thread: gs(e, "delegated_thread").to_string(),
+                    created_at: created,
+                    updated_at: at,
+                };
+                self.commitments.insert(id, c);
+            }
+            "FocusCommitmentActed" => {
+                let id = gs(e, "id");
+                if let Some(c) = self.commitments.get_mut(id) {
+                    let act = gs(e, "action");
+                    c.status = match act {
+                        "resume" => "resumed",
+                        "delegate" => "delegated",
+                        "park" => "parked",
+                        "archive" => "archived",
+                        "done" => "done",
+                        other if !other.is_empty() => other,
+                        _ => &c.status,
+                    }
+                    .to_string();
+                    let dt = gs(e, "delegated_thread");
+                    if !dt.is_empty() {
+                        c.delegated_thread = dt.to_string();
+                    }
+                    c.last_activity_at = at;
+                    c.updated_at = at;
+                }
+            }
+            "FocusBriefLogged" => {
+                let id = gs(e, "id").to_string();
+                let bkind = gs(e, "kind").to_string();
+                let day_key = gs(e, "day_key").to_string();
+                let brief = FocusBrief {
+                    id: id.clone(),
+                    kind: bkind.clone(),
+                    day_key: day_key.clone(),
+                    summary: gs(e, "summary").to_string(),
+                    top_movers: gval_vec(e, "top_movers"),
+                    meeting_prep: gval_vec(e, "meeting_prep"),
+                    shipped: gval_vec(e, "shipped"),
+                    loose_commitments: gval_vec(e, "loose_commitments"),
+                    overnight_proposals: gval_vec(e, "overnight_proposals"),
+                    at,
+                };
+                if bkind == "morning" && !day_key.is_empty() {
+                    self.last_morning_day = day_key;
+                } else if bkind == "eod" && !day_key.is_empty() {
+                    self.last_eod_day = day_key;
+                } else if bkind == "decay" {
+                    self.last_decay_at = at;
+                }
+                // Replace if same id, else append and keep last 30 briefs.
+                if let Some(slot) = self.briefs.iter_mut().find(|b| b.id == id && !id.is_empty()) {
+                    *slot = brief;
+                } else {
+                    self.briefs.push(brief);
+                    if self.briefs.len() > 30 {
+                        let drop_n = self.briefs.len() - 30;
+                        self.briefs.drain(0..drop_n);
+                    }
+                }
+            }
+            "FocusOvernightLaunched" => {
+                let brief_id = gs(e, "brief_id");
+                let prop_id = gs(e, "proposal_id");
+                let thread_id = gs(e, "thread_id");
+                if let Some(brief) = self.briefs.iter_mut().rev().find(|b| b.id == brief_id) {
+                    for p in &mut brief.overnight_proposals {
+                        if p["id"].as_str() == Some(prop_id) {
+                            p["launchedThreadId"] = Value::String(thread_id.to_string());
+                            p["launchedAt"] = json!(at);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn active_pillars(&self) -> Vec<&FocusPillar> {
+        let mut v: Vec<&FocusPillar> = self.pillars.values().filter(|p| p.active).collect();
+        v.sort_by_key(|p| (p.rank, p.id.clone()));
+        v
+    }
+
+    pub fn latest_brief(&self, kind: &str) -> Option<&FocusBrief> {
+        self.briefs.iter().rev().find(|b| b.kind == kind)
+    }
+
+    pub fn open_decisions(&self, now: u64) -> Vec<&FocusDecision> {
+        let mut v: Vec<&FocusDecision> = self
+            .decisions
+            .values()
+            .filter(|d| d.is_open_at(now))
+            .collect();
+        // Sort by urgency: soonest non-zero deadline first, then newest updated.
+        v.sort_by_key(|d| {
+            let dl = if d.deadline_at == 0 { u64::MAX } else { d.deadline_at };
+            (dl, std::cmp::Reverse(d.updated_at))
+        });
+        v
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Activity-Driven Autonomous Rhythm Engine
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RhythmAnalysis {
+    pub day_key: String,
+    pub active: bool,
+    pub in_burst: bool,
+    pub today_start_at: u64,
+    pub last_activity_at: u64,
+    pub today_msg_count: usize,
+    pub typical_start_min: Option<u64>,
+    pub typical_end_min: Option<u64>,
+    pub morning_brief_due: bool,
+    pub decay_due: bool,
+    pub eod_sweep_due: bool,
+}
+
+/// Convert UTC epoch seconds + signed timezone offset (seconds east of UTC) to local day number
+/// and minute-of-day (0..1439).
+pub fn local_day_and_minute(ts: u64, tz_offset_s: i64) -> (u64, u64) {
+    let shifted = if tz_offset_s >= 0 {
+        ts.saturating_add(tz_offset_s as u64)
+    } else {
+        ts.saturating_sub(tz_offset_s.unsigned_abs())
+    };
+    (shifted / 86400, (shifted % 86400) / 60)
+}
+
+pub fn day_key_for(ts: u64, tz_offset_s: i64) -> String {
+    let (d, _) = local_day_and_minute(ts, tz_offset_s);
+    let (y, m, dd) = super::clock::civil(d);
+    format!("{y:04}-{m:02}-{dd:02}")
+}
+
+/// Pure, deterministic activity-driven rhythm analyzer.
+/// Never triggers on a blind clock when the person isn't active; stays silent during creative bursts.
+pub fn analyze_rhythm(
+    state: &FocusState,
+    settings: &FocusSettings,
+    now: u64,
+    tz_offset_s: i64,
+    has_decay_items: bool,
+) -> RhythmAnalysis {
+    let (today_day, now_min) = local_day_and_minute(now, tz_offset_s);
+    let day_key = day_key_for(now, tz_offset_s);
+
+    // Group timestamps by local day to observe real start/wind-down habits.
+    let mut by_day: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for &ts in &state.activity_ts {
+        if ts <= now {
+            let (d, _) = local_day_and_minute(ts, tz_offset_s);
+            by_day.entry(d).or_default().push(ts);
+        }
+    }
+
+    let today_msgs = by_day.get(&today_day).cloned().unwrap_or_default();
+    let today_start_at = today_msgs.first().copied().unwrap_or(0);
+    let last_activity_at = state
+        .activity_ts
+        .iter()
+        .copied()
+        .filter(|&t| t <= now)
+        .last()
+        .unwrap_or(0);
+
+    let active = last_activity_at > 0 && now.saturating_sub(last_activity_at) <= ACTIVE_WINDOW_S;
+    let recent_burst_count = state
+        .activity_ts
+        .iter()
+        .filter(|&&t| t <= now && now.saturating_sub(t) <= BURST_WINDOW_S)
+        .count();
+    let in_burst = recent_burst_count >= BURST_MSG_THRESHOLD;
+
+    // Learn typical start & end minute-of-day from prior active days (median).
+    let mut prior_starts: Vec<u64> = vec![];
+    let mut prior_ends: Vec<u64> = vec![];
+    for (&d, msgs) in &by_day {
+        if d < today_day && msgs.len() >= 2 {
+            let (_, smin) = local_day_and_minute(*msgs.first().unwrap(), tz_offset_s);
+            let (_, emin) = local_day_and_minute(*msgs.last().unwrap(), tz_offset_s);
+            prior_starts.push(smin);
+            prior_ends.push(emin);
+        }
+    }
+    prior_starts.sort_unstable();
+    prior_ends.sort_unstable();
+    let typical_start_min = if prior_starts.is_empty() {
+        None
+    } else {
+        Some(prior_starts[prior_starts.len() / 2])
+    };
+    let typical_end_min = if prior_ends.is_empty() {
+        None
+    } else {
+        Some(prior_ends[prior_ends.len() / 2])
+    };
+
+    if !settings.is_adaptive() {
+        return RhythmAnalysis {
+            day_key,
+            active,
+            in_burst,
+            today_start_at,
+            last_activity_at,
+            today_msg_count: today_msgs.len(),
+            typical_start_min,
+            typical_end_min,
+            morning_brief_due: false,
+            decay_due: false,
+            eod_sweep_due: false,
+        };
+    }
+
+    // 1. Morning Brief: fires around when the person actually starts their day.
+    let prev_before_today = state
+        .activity_ts
+        .iter()
+        .copied()
+        .filter(|&t| t < today_start_at)
+        .last()
+        .unwrap_or(0);
+    let had_overnight_gap =
+        today_start_at > 0 && (prev_before_today == 0 || today_start_at.saturating_sub(prev_before_today) >= OVERNIGHT_GAP_S);
+    let early_in_session = today_start_at > 0 && now.saturating_sub(today_start_at) <= 45 * 60;
+    let morning_brief_due = state.last_morning_day != day_key
+        && active
+        && today_start_at > 0
+        && (had_overnight_gap || early_in_session);
+
+    // 2. Quiet Deadline / Commitment Decay Surfacing: silent during bursts, respects cooldown.
+    let cooldown_ok =
+        state.last_decay_at == 0 || now.saturating_sub(state.last_decay_at) >= DECAY_COOLDOWN_S;
+    let decay_due = active && !in_burst && !morning_brief_due && cooldown_ok && has_decay_items;
+
+    // 3. End-of-Day Sweep & Overnight Handoff: driven by actual work span & learned wind-down.
+    let work_span = if today_start_at > 0 {
+        now.saturating_sub(today_start_at)
+    } else {
+        0
+    };
+    let worked_today = today_msgs.len() >= 3 || work_span >= EOD_MIN_WORK_SPAN_S;
+    let near_learned_wind_down = typical_end_min
+        .map(|end_m| now_min + 20 >= end_m && now_min <= end_m.saturating_add(45))
+        .unwrap_or(false);
+    let evening_or_full_day = work_span >= EOD_FULL_DAY_SPAN_S || (work_span >= EOD_MIN_WORK_SPAN_S && now_min >= 17 * 60 + 30);
+    let eod_sweep_due = state.last_eod_day != day_key
+        && active
+        && !in_burst
+        && !morning_brief_due
+        && worked_today
+        && (near_learned_wind_down || evening_or_full_day);
+
+    RhythmAnalysis {
+        day_key,
+        active,
+        in_burst,
+        today_start_at,
+        last_activity_at,
+        today_msg_count: today_msgs.len(),
+        typical_start_min,
+        typical_end_min,
+        morning_brief_due,
+        decay_due,
+        eod_sweep_due,
+    }
+}
+
+/// Items that have genuinely crossed a deadline or staleness threshold for quiet decay surfacing.
+pub fn decay_candidates(state: &FocusState, now: u64) -> (Vec<String>, Vec<String>) {
+    let urgent_decisions: Vec<String> = state
+        .open_decisions(now)
+        .into_iter()
+        .filter(|d| d.deadline_at > 0 && d.deadline_at <= now.saturating_add(DEADLINE_SOON_S))
+        .map(|d| d.id.clone())
+        .collect();
+    let stale_commitments: Vec<String> = state
+        .commitments
+        .values()
+        .filter(|c| c.is_open())
+        .filter(|c| {
+            let overdue = c.due_at > 0 && c.due_at <= now.saturating_add(DEADLINE_SOON_S);
+            let idle = c.last_activity_at > 0 && now.saturating_sub(c.last_activity_at) >= STALE_IDLE_S;
+            overdue || idle
+        })
+        .map(|c| c.id.clone())
+        .collect();
+    (urgent_decisions, stale_commitments)
+}
+
+// ---------------------------------------------------------------------------
+// Live Snapshot & Brief Synthesis (combines FocusState + hub State)
+// ---------------------------------------------------------------------------
+
+pub fn kind_label(kind: &str) -> &'static str {
+    match kind {
+        "fab_hold" => "Fab Hold",
+        "email_draft" => "Email Draft",
+        "calendar_invite" => "Calendar Invite",
+        "pr_approval" => "PR Approval",
+        "design_signoff" => "Design Sign-off",
+        _ => "Decision",
+    }
+}
+
+pub fn deadline_badge(deadline_at: u64, now: u64) -> (&'static str, String) {
+    if deadline_at == 0 {
+        return ("normal", "No deadline".to_string());
+    }
+    if deadline_at <= now {
+        let over_h = (now - deadline_at) / 3600;
+        let label = if over_h < 1 {
+            "Overdue".to_string()
+        } else if over_h < 24 {
+            format!("Overdue {over_h}h")
+        } else {
+            format!("Overdue {}d", over_h / 24)
+        };
+        return ("overdue", label);
+    }
+    let rem = deadline_at - now;
+    if rem <= 4 * 3600 {
+        let h = (rem / 3600).max(1);
+        ("urgent", format!("Due in {h}h"))
+    } else if rem <= 24 * 3600 {
+        let h = rem / 3600;
+        ("soon", format!("Due in {h}h"))
+    } else {
+        let d = rem / 86400;
+        ("normal", format!("Due in {d}d"))
+    }
+}
+
+/// Builds the full cross-client JSON snapshot for `focus.get` (used by GPUI, Web, iOS, Android).
+pub fn build_view_payload(
+    focus: &FocusState,
+    st: &crate::state::State,
+    now: u64,
+    tz_offset_s: i64,
+) -> Value {
+    let settings = FocusSettings::from_lookup(|k| st.settings.get(k).map(String::as_str));
+    if !settings.enabled {
+        return json!({
+            "enabled": false,
+            "soloCalendar": settings.solo_calendar,
+            "rhythm": settings.rhythm,
+            "pendingCount": 0
+        });
+    }
+
+    let (urgent_d, stale_c) = decay_candidates(focus, now);
+    let rhythm = analyze_rhythm(focus, &settings, now, tz_offset_s, !urgent_d.is_empty() || !stale_c.is_empty());
+
+    let pillar_titles: HashMap<&str, &str> = focus
+        .pillars
+        .values()
+        .map(|p| (p.id.as_str(), p.title.as_str()))
+        .collect();
+
+    // Open decisions sorted by deadline urgency.
+    let open_decs = focus.open_decisions(now);
+    let decisions_json: Vec<Value> = open_decs
+        .iter()
+        .map(|d| {
+            let (urgency, due_label) = deadline_badge(d.deadline_at, now);
+            let proj_title = st
+                .projects
+                .get(&d.project_id)
+                .map(|p| p.title.as_str())
+                .unwrap_or("");
+            let pillar_title = pillar_titles.get(d.pillar_id.as_str()).copied().unwrap_or("");
+            json!({
+                "id": d.id,
+                "title": d.title,
+                "context": d.context,
+                "kind": d.kind,
+                "kindLabel": kind_label(&d.kind),
+                "deadlineAt": d.deadline_at,
+                "urgency": urgency,
+                "dueLabel": due_label,
+                "pillarId": d.pillar_id,
+                "pillarTitle": pillar_title,
+                "threadId": d.thread_id,
+                "projectId": d.project_id,
+                "projectTitle": proj_title,
+                "stagedAction": d.staged_action,
+                "guardrailNote": guardrail_note_for_kind(&d.kind, &d.staged_action),
+                "status": d.status,
+                "snoozeUntil": d.snooze_until,
+            })
+        })
+        .collect();
+
+    // Radar: explicit open commitments + live drifting/needs-you threads & idle projects from hub State.
+    let mut radar: Vec<Value> = vec![];
+    let mut seen_threads: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_projects: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for c in focus.commitments.values().filter(|c| c.is_open()) {
+        if !c.thread_id.is_empty() {
+            seen_threads.insert(c.thread_id.clone());
+        }
+        let idle_h = if c.last_activity_at > 0 {
+            now.saturating_sub(c.last_activity_at) / 3600
+        } else {
+            0
+        };
+        let (urgency, due_label) = if c.due_at > 0 {
+            deadline_badge(c.due_at, now)
+        } else if idle_h >= 48 {
+            ("soon", format!("Idle {}d", idle_h / 24))
+        } else {
+            ("normal", "Open".to_string())
+        };
+        let proj_title = st
+            .projects
+            .get(&c.project_id)
+            .map(|p| p.title.as_str())
+            .unwrap_or("");
+        let pillar_title = pillar_titles.get(c.pillar_id.as_str()).copied().unwrap_or("");
+        radar.push(json!({
+            "id": c.id,
+            "source": "commitment",
+            "title": c.title,
+            "context": c.context,
+            "owner": c.owner,
+            "projectId": c.project_id,
+            "projectTitle": proj_title,
+            "threadId": c.thread_id,
+            "pillarId": c.pillar_id,
+            "pillarTitle": pillar_title,
+            "dueAt": c.due_at,
+            "idleHours": idle_h,
+            "urgency": urgency,
+            "reason": due_label,
+            "status": c.status,
+        }));
+    }
+
+    // Add live threads waiting on the person (`pending > 0`) or idle open threads (>= 48h).
+    let mut live_threads: Vec<(&String, &crate::state::Thread)> = st
+        .threads
+        .iter()
+        .filter(|(tid, t)| {
+            !t.deleted
+                && !t.archived
+                && t.settled_at == 0
+                && !seen_threads.contains(tid.as_str())
+                && !t.project.is_empty()
+                && (t.pending > 0 || (t.activity > 0 && now.saturating_sub(t.activity) >= STALE_IDLE_S))
+        })
+        .collect();
+    live_threads.sort_by_key(|(_, t)| (std::cmp::Reverse(t.pending), t.activity));
+    for (tid, t) in live_threads.into_iter().take(6) {
+        let idle_h = if t.activity > 0 {
+            now.saturating_sub(t.activity) / 3600
+        } else {
+            0
+        };
+        let (urgency, reason) = if t.pending > 0 {
+            ("urgent", "Needs you".to_string())
+        } else {
+            ("soon", format!("Drifting {}d", (idle_h / 24).max(1)))
+        };
+        let proj_title = st
+            .projects
+            .get(&t.project)
+            .map(|p| p.title.as_str())
+            .unwrap_or("");
+        seen_projects.insert(t.project.clone());
+        radar.push(json!({
+            "id": format!("thread:{tid}"),
+            "source": "thread",
+            "title": if t.title.is_empty() { tid.as_str() } else { t.title.as_str() },
+            "context": format!("Thread in {}", if proj_title.is_empty() { "workspace" } else { proj_title }),
+            "owner": "",
+            "projectId": t.project,
+            "projectTitle": proj_title,
+            "threadId": tid,
+            "pillarId": "",
+            "pillarTitle": "",
+            "dueAt": 0,
+            "idleHours": idle_h,
+            "urgency": urgency,
+            "reason": reason,
+            "status": "open",
+        }));
+    }
+
+    // Add live projects that have open threads all idle >= 72h.
+    for (pid, proj) in &st.projects {
+        if proj.removed || seen_projects.contains(pid) {
+            continue;
+        }
+        let open_ts: Vec<&crate::state::Thread> = st
+            .threads
+            .values()
+            .filter(|t| t.project == *pid && !t.deleted && !t.archived && t.settled_at == 0)
+            .collect();
+        if open_ts.is_empty() {
+            continue;
+        }
+        let newest = open_ts.iter().map(|t| t.activity).max().unwrap_or(0);
+        if newest > 0 && now.saturating_sub(newest) >= 72 * 3600 {
+            let idle_h = now.saturating_sub(newest) / 3600;
+            radar.push(json!({
+                "id": format!("project:{pid}"),
+                "source": "project",
+                "title": proj.title,
+                "context": format!("{} open thread(s) idle", open_ts.len()),
+                "owner": "",
+                "projectId": pid,
+                "projectTitle": proj.title,
+                "threadId": "",
+                "pillarId": "",
+                "pillarTitle": "",
+                "dueAt": 0,
+                "idleHours": idle_h,
+                "urgency": "soon",
+                "reason": format!("Idle {}d", idle_h / 24),
+                "status": "open",
+            }));
+        }
+    }
+
+    // Pillars enriched with mapped project names & open decision/radar counts.
+    let pillars_json: Vec<Value> = focus
+        .active_pillars()
+        .into_iter()
+        .take(MAX_ACTIVE_PILLARS)
+        .map(|p| {
+            let open_dec_count = open_decs
+                .iter()
+                .filter(|d| d.pillar_id == p.id || (!d.project_id.is_empty() && p.projects.contains(&d.project_id)))
+                .count();
+            let radar_count = radar
+                .iter()
+                .filter(|r| {
+                    r["pillarId"].as_str() == Some(p.id.as_str())
+                        || r["projectId"]
+                            .as_str()
+                            .map(|pid| !pid.is_empty() && p.projects.iter().any(|x| x == pid))
+                            .unwrap_or(false)
+                })
+                .count();
+            let project_labels: Vec<String> = p
+                .projects
+                .iter()
+                .map(|pid| {
+                    st.projects
+                        .get(pid)
+                        .map(|pr| pr.title.clone())
+                        .unwrap_or_else(|| pid.clone())
+                })
+                .collect();
+            json!({
+                "id": p.id,
+                "rank": p.rank,
+                "title": p.title,
+                "detail": p.detail,
+                "projects": p.projects,
+                "projectLabels": project_labels,
+                "openDecisions": open_dec_count,
+                "driftingCount": radar_count,
+            })
+        })
+        .collect();
+
+    let morning_brief = focus.latest_brief("morning").map(|b| {
+        json!({
+            "id": b.id,
+            "kind": b.kind,
+            "dayKey": b.day_key,
+            "summary": b.summary,
+            "topMovers": b.top_movers,
+            "meetingPrep": b.meeting_prep,
+            "at": b.at,
+        })
+    });
+    let eod_sweep = focus.latest_brief("eod").map(|b| {
+        json!({
+            "id": b.id,
+            "kind": b.kind,
+            "dayKey": b.day_key,
+            "summary": b.summary,
+            "shipped": b.shipped,
+            "looseCommitments": b.loose_commitments,
+            "overnightProposals": b.overnight_proposals,
+            "at": b.at,
+        })
+    });
+
+    let pending_count = decisions_json.len() as u64;
+
+    json!({
+        "enabled": true,
+        "soloCalendar": settings.solo_calendar,
+        "rhythm": settings.rhythm,
+        "pendingCount": pending_count,
+        "guardrails": {
+            "emailAutoSend": false,
+            "externalCalendarAutoInvite": false,
+            "soloCalendarBlocks": settings.solo_calendar,
+            "internalAutonomous": true,
+        },
+        "rhythmState": {
+            "dayKey": rhythm.day_key,
+            "active": rhythm.active,
+            "inBurst": rhythm.in_burst,
+            "todayStartAt": rhythm.today_start_at,
+            "lastActivityAt": rhythm.last_activity_at,
+            "todayMsgCount": rhythm.today_msg_count,
+            "morningBriefAt": focus.latest_brief("morning").map(|b| b.at).unwrap_or(0),
+            "eodSweepAt": focus.latest_brief("eod").map(|b| b.at).unwrap_or(0),
+        },
+        "pillars": pillars_json,
+        "decisions": decisions_json,
+        "radar": radar,
+        "morningBrief": morning_brief,
+        "eodSweep": eod_sweep,
+    })
+}
+
+/// Synthesizes a fresh Morning Brief or End-of-Day Sweep event from live hub state + FocusState.
+pub fn synthesize_brief_event(
+    id: String,
+    kind: &str,
+    focus: &FocusState,
+    st: &crate::state::State,
+    now: u64,
+    tz_offset_s: i64,
+) -> Value {
+    let day_key = day_key_for(now, tz_offset_s);
+    let open_decs = focus.open_decisions(now);
+    let pillars = focus.active_pillars();
+
+    if kind == "eod" {
+        let (today_day, _) = local_day_and_minute(now, tz_offset_s);
+        let mut shipped: Vec<Value> = st
+            .threads
+            .iter()
+            .filter(|(_, t)| {
+                !t.deleted
+                    && t.activity > 0
+                    && local_day_and_minute(t.activity, tz_offset_s).0 == today_day
+                    && (t.settled_at > 0 || t.turn == crate::state::Turn::Completed)
+            })
+            .take(5)
+            .map(|(tid, t)| {
+                let proj = st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("");
+                json!({"threadId": tid, "title": t.title, "project": proj})
+            })
+            .collect();
+        if shipped.is_empty() {
+            shipped.push(json!({"title": "Active progress captured across workspace threads", "project": ""}));
+        }
+
+        let loose_commitments: Vec<Value> = focus
+            .commitments
+            .values()
+            .filter(|c| c.is_open())
+            .take(4)
+            .map(|c| json!({"id": c.id, "title": c.title, "owner": c.owner}))
+            .collect();
+
+        let mut overnight: Vec<Value> = vec![];
+        for (idx, p) in pillars.iter().take(2).enumerate() {
+            let proj = p.projects.first().cloned().unwrap_or_default();
+            overnight.push(json!({
+                "id": format!("ov-{}-{}", day_key, idx + 1),
+                "title": format!("Overnight prep: {}", p.title),
+                "project": proj,
+                "prompt": format!("Review open threads and blockers for pillar '{}', draft concise next-step notes, and stage any external messages for morning approval.", p.title),
+                "launchedThreadId": "",
+            }));
+        }
+        if overnight.is_empty() {
+            overnight.push(json!({
+                "id": format!("ov-{}-1", day_key),
+                "title": "Overnight workspace triage & morning brief prep",
+                "project": "",
+                "prompt": "Summarize today's open threads, identify stale commitments, and stage morning decisions for 1-click review.",
+                "launchedThreadId": "",
+            }));
+        }
+
+        let summary = format!(
+            "{} shipped today · {} pending decision(s) · {} overnight handoff proposal(s) ready.",
+            shipped.len(),
+            open_decs.len(),
+            overnight.len()
+        );
+        json!({
+            "$": "FocusBriefLogged",
+            "id": id,
+            "kind": "eod",
+            "day_key": day_key,
+            "summary": summary,
+            "shipped": shipped,
+            "loose_commitments": loose_commitments,
+            "overnight_proposals": overnight,
+            "at": now,
+        })
+    } else {
+        // Morning brief
+        let mut top_movers: Vec<Value> = open_decs
+            .iter()
+            .take(3)
+            .map(|d| {
+                let (_, due) = deadline_badge(d.deadline_at, now);
+                json!({"decisionId": d.id, "title": d.title, "detail": due, "kind": kind_label(&d.kind)})
+            })
+            .collect();
+        if top_movers.len() < 3 {
+            for p in pillars.iter().take(3 - top_movers.len()) {
+                top_movers.push(json!({"pillarId": p.id, "title": p.title, "detail": p.detail, "kind": "Pillar"}));
+            }
+        }
+        let meeting_prep: Vec<Value> = open_decs
+            .iter()
+            .filter(|d| d.kind == "calendar_invite" || d.kind == "email_draft")
+            .take(3)
+            .map(|d| json!({"decisionId": d.id, "title": d.title, "note": guardrail_note_for_kind(&d.kind, &d.staged_action)}))
+            .collect();
+
+        let summary = format!(
+            "Top {} needle-movers ready · {} decision(s) waiting on your 1-click sign-off.",
+            top_movers.len(),
+            open_decs.len()
+        );
+        json!({
+            "$": "FocusBriefLogged",
+            "id": id,
+            "kind": "morning",
+            "day_key": day_key,
+            "summary": summary,
+            "top_movers": top_movers,
+            "meeting_prep": meeting_prep,
+            "at": now,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(enabled: bool, solo_calendar: bool, rhythm: &str) -> FocusSettings {
+        FocusSettings { enabled, solo_calendar, rhythm: rhythm.to_string() }
+    }
+
+    #[test]
+    fn default_settings_are_strictly_off() {
+        let s = FocusSettings::from_lookup(|_| None);
+        assert!(!s.enabled);
+        assert!(!s.solo_calendar);
+        assert!(!s.is_adaptive());
+    }
+
+    #[test]
+    fn guardrails_never_auto_send_email_or_external_calendar_invite() {
+        let permissive = settings(true, true, "adaptive");
+        let strict = settings(true, false, "adaptive");
+
+        // 1. Emails are NEVER auto-sent even with all settings ON.
+        assert!(matches!(
+            evaluate_autonomy(
+                &ActionKind::EmailSend { to: vec!["investor@example.com".into()], subject: "Q4 update".into() },
+                &permissive
+            ),
+            AutonomyDecision::RequireExplicitApproval { guardrail_code: "email_never_autosend", .. }
+        ));
+        // Drafting an email is autonomous.
+        assert_eq!(
+            evaluate_autonomy(
+                &ActionKind::EmailDraft { to: vec!["investor@example.com".into()], subject: "Q4 update".into() },
+                &strict
+            ),
+            AutonomyDecision::AllowedAutonomous
+        );
+
+        // 2. External calendar invites are NEVER auto-created even when solo_calendar is ON.
+        assert!(matches!(
+            evaluate_autonomy(
+                &ActionKind::CalendarCreate {
+                    summary: "Investor sync".into(),
+                    attendees: vec!["partner@vc.example.com".into()],
+                    owner_email: Some("founder@example.com".into()),
+                },
+                &permissive
+            ),
+            AutonomyDecision::RequireExplicitApproval { guardrail_code: "external_calendar_never_auto", .. }
+        ));
+
+        // 3. Solo personal calendar blocks (0 external attendees) are gated by solo_calendar setting.
+        assert!(matches!(
+            evaluate_autonomy(
+                &ActionKind::CalendarCreate {
+                    summary: "Deep work: schematic review".into(),
+                    attendees: vec![],
+                    owner_email: Some("founder@example.com".into()),
+                },
+                &strict
+            ),
+            AutonomyDecision::RequireExplicitApproval { guardrail_code: "solo_calendar_opt_in_required", .. }
+        ));
+        assert_eq!(
+            evaluate_autonomy(
+                &ActionKind::CalendarCreate {
+                    summary: "Deep work: schematic review".into(),
+                    attendees: vec!["founder@example.com".into()],
+                    owner_email: Some("founder@example.com".into()),
+                },
+                &permissive
+            ),
+            AutonomyDecision::AllowedAutonomous
+        );
+
+        // 4. Internal research, drafting, and background thread delegation are autonomous.
+        assert_eq!(evaluate_autonomy(&ActionKind::InternalResearch, &strict), AutonomyDecision::AllowedAutonomous);
+        assert_eq!(evaluate_autonomy(&ActionKind::DraftSummary, &strict), AutonomyDecision::AllowedAutonomous);
+        assert_eq!(evaluate_autonomy(&ActionKind::BackgroundThreadDelegate, &strict), AutonomyDecision::AllowedAutonomous);
+    }
+
+    #[test]
+    fn activity_rhythm_morning_burst_decay_and_eod() {
+        let mut fs = FocusState::default();
+        let cfg = settings(true, false, "adaptive");
+        let tz = -5 * 3600; // EST
+        // Day 1 (prior day): started 08:30 local, ended 18:00 local
+        let day1_base: u64 = 1_796_500_800; // 2026-12-05 00:00 UTC -> let's align cleanly via clock::days
+        let d1 = super::super::clock::days(2026, 12, 5) * 86400 + 5 * 3600; // 00:00 EST
+        let d2 = super::super::clock::days(2026, 12, 6) * 86400 + 5 * 3600; // 00:00 EST
+        let _ = day1_base;
+
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d1 + 8*3600 + 30*60}));
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d1 + 18*3600}));
+
+        // Day 2: user has NOT started yet at 08:30 -> must NOT fire morning brief blindly!
+        let r0 = analyze_rhythm(&fs, &cfg, d2 + 8 * 3600 + 30 * 60, tz, true);
+        assert!(!r0.active);
+        assert!(!r0.morning_brief_due);
+        assert!(!r0.decay_due);
+
+        // Day 2: user sends their first message at 09:15 -> Morning Brief fires!
+        let start2 = d2 + 9 * 3600 + 15 * 60;
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":start2}));
+        let r1 = analyze_rhythm(&fs, &cfg, start2 + 60, tz, true);
+        assert!(r1.active);
+        assert!(r1.morning_brief_due);
+        assert!(!r1.decay_due, "morning brief takes precedence over decay");
+
+        // Record morning brief fired for today
+        fs.apply_event(&json!({"$":"FocusBriefLogged","id":"mb-1","kind":"morning","day_key":r1.day_key,"summary":"hi","at":start2 + 60}));
+
+        // Creative burst: 4 messages in 6 minutes -> decay MUST stay silent!
+        let burst_t = d2 + 11 * 3600;
+        for off in [0, 90, 180, 270] {
+            fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":burst_t + off}));
+        }
+        let r_burst = analyze_rhythm(&fs, &cfg, burst_t + 300, tz, true);
+        assert!(r_burst.in_burst);
+        assert!(!r_burst.decay_due, "must stay silent during creative bursts");
+
+        // Calm active moment at 14:00 -> decay surfaces!
+        let calm_t = d2 + 14 * 3600;
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":calm_t}));
+        let r_decay = analyze_rhythm(&fs, &cfg, calm_t + 120, tz, true);
+        assert!(r_decay.active && !r_decay.in_burst);
+        assert!(r_decay.decay_due);
+
+        // Wind-down around 17:50 (within 20m of prior 18:00 end) -> EOD Sweep fires!
+        let eod_t = d2 + 17 * 3600 + 50 * 60;
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":eod_t}));
+        let r_eod = analyze_rhythm(&fs, &cfg, eod_t + 60, tz, false);
+        assert!(r_eod.eod_sweep_due);
+
+        // When focus.enabled is OFF, nothing ever fires.
+        let off = settings(false, false, "adaptive");
+        let r_off = analyze_rhythm(&fs, &off, eod_t + 60, tz, true);
+        assert!(!r_off.morning_brief_due && !r_off.decay_due && !r_off.eod_sweep_due);
+    }
+
+    #[test]
+    fn event_fold_decisions_snooze_and_overnight_launch() {
+        let mut fs = FocusState::default();
+        let now = 1_796_670_000;
+        fs.apply_event(&json!({"$":"FocusPillarSet","id":"p1","title":"Ship Rev C","detail":"Fab release","projects":["proj1"],"rank":1,"active":true,"at":now}));
+        fs.apply_event(&json!({
+            "$":"FocusDecisionSet","id":"d1","title":"Release Rev C Gerbers","context":"Fab hold on impedance",
+            "kind":"fab_hold","deadline_at":now + 7200,"pillar_id":"p1","status":"pending",
+            "staged_action":{"type":"fab_release","order_id":"FAB-442"},"at":now
+        }));
+        assert_eq!(fs.open_decisions(now).len(), 1);
+
+        // Snooze for 2h -> hidden at now+60, reopens at now+7200
+        fs.apply_event(&json!({"$":"FocusDecisionActed","id":"d1","action":"snooze","snooze_until":now + 7200,"at":now + 10}));
+        assert_eq!(fs.open_decisions(now + 60).len(), 0);
+        assert_eq!(fs.open_decisions(now + 7200).len(), 1);
+
+        // Approve -> closed
+        fs.apply_event(&json!({"$":"FocusDecisionActed","id":"d1","action":"approve","at":now + 7210}));
+        assert_eq!(fs.open_decisions(now + 7220).len(), 0);
+
+        // Overnight launch updates brief proposal
+        fs.apply_event(&json!({
+            "$":"FocusBriefLogged","id":"eod-1","kind":"eod","day_key":"2026-12-07","summary":"Done",
+            "overnight_proposals":[{"id":"ov-1","title":"Run DRC sweep","project":"proj1","prompt":"Run DRC","launchedThreadId":""}],
+            "at":now
+        }));
+        fs.apply_event(&json!({"$":"FocusOvernightLaunched","brief_id":"eod-1","proposal_id":"ov-1","thread_id":"t-99","at":now + 5}));
+        assert_eq!(fs.latest_brief("eod").unwrap().overnight_proposals[0]["launchedThreadId"], "t-99");
+    }
+}

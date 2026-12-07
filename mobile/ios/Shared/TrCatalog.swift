@@ -6063,6 +6063,43 @@ gpui.detach.cef.stranded	This browser cannot move between windows here. Dock the
 gpui.detach.focus	Focus viewer	ビューアを前面に	Enfocar visor
 gpui.machines.provider.ready	{provider} is signed in for Uberbot. Other agents are optional.	Uberbot 用の {provider} はサインイン済みです。他のエージェントは任意です。	{provider} tiene una sesión iniciada para Uberbot. Los demás agentes son opcionales.
 gpui.machines.provider.required	Sign in {provider} for Uberbot. Other agents are optional.	Uberbot 用に {provider} にサインインしてください。他のエージェントは任意です。	Inicia sesión en {provider} para Uberbot. Los demás agentes son opcionales.
+focus.title	Executive Focus	エグゼクティブフォーカス	Enfoque ejecutivo
+focus.role	Chief of Staff	チーフオブスタッフ	Jefe de gabinete
+focus.nav	Focus	フォーカス	Enfoque
+focus.settings.toggle	Executive Focus (Chief of Staff)	エグゼクティブフォーカス（チーフオブスタッフ）	Enfoque ejecutivo (Jefe de gabinete)
+focus.settings.toggle.desc	Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep.	オプトインのフォーカス＆ブリーフ画面と、活動連動のブリーフ・コミットメントレーダー・終業スイープを有効にします。	Vista opcional de Enfoque y Resumen con informes guiados por actividad, radar de compromisos y cierre diario del Uberbot.
+focus.settings.rhythm	Brief & sweep rhythm	ブリーフと終業スイープのリズム	Ritmo de resúmenes y cierres
+focus.settings.rhythm.desc	Adaptive follows your real message activity and stays silent during creative bursts; Manual runs only on demand.	アダプティブは実際の活動に連動し集中時は静かに保ちます。手動はオンデマンド実行のみです。	Adaptativo sigue tu actividad real y permanece en silencio durante ráfagas creativas; Manual solo se ejecuta bajo demanda.
+focus.settings.rhythm.short	Adaptive follows your real message activity and stays silent during creative bursts.	アダプティブは実際のメッセージ活動に連動し、集中時は通知しません。	Adaptativo sigue tu actividad real y permanece en silencio durante ráfagas creativas.
+focus.settings.rhythm.adaptive	Adaptive	アダプティブ	Adaptativo
+focus.settings.rhythm.manual	Manual	手動	Manual
+focus.settings.solo	Solo personal calendar blocks	個人用ソロカレンダーブロック	Bloques personales individuales en calendario
+focus.settings.solo.desc	Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval.	外部参加者ゼロの個人ブロックのみ許可。メール送信と外部招待は常に1クリック承認が必要です。	Permite bloques de enfoque sin invitados externos. Correos e invitaciones externas siempre requieren aprobación en 1 clic.
+focus.guardrails.default	Guardrails: emails & external invites staged	ガードレール：メール・外部招待は承認待ち	Protecciones: correos e invitaciones externas en espera
+focus.guardrails.solo	Guardrails: emails & external invites staged · solo blocks on	ガードレール：メール・外部招待は承認待ち・ソロブロック有効	Protecciones: correos e invitaciones en espera · bloques individuales activos
+focus.guardrails.android.default	Chief of Staff · Guardrails: emails & external invites staged	チーフオブスタッフ・ガードレール：メール・外部招待は承認待ち	Jefe de gabinete · Protecciones: correos e invitaciones en espera
+focus.guardrails.android.solo	Chief of Staff · Guardrails: emails & external invites staged · solo blocks on	チーフオブスタッフ・ガードレール：メール・外部招待は承認待ち・ソロ有効	Jefe de gabinete · Protecciones: correos e invitaciones en espera · bloques activos
+focus.brief.morning	Morning Brief	モーニングブリーフ	Resumen matutino
+focus.brief.eod	EOD Sweep	終業スイープ	Cierre del día
+focus.brief.eod.full	End-of-Day Sweep & Overnight Handoff	終業スイープと夜間ハンドオフ	Cierre del día y relevo nocturno
+focus.rhythm.manual	Manual rhythm	手動リズム	Ritmo manual
+focus.rhythm.adaptive	Activity-driven rhythm · silent during bursts	活動連動リズム・集中時は静穏	Ritmo guiado por actividad · silencioso en ráfagas
+focus.brief.morning.empty	No Morning Brief yet today. Click Morning Brief to synthesize one from live workspace activity.	本日のモーニングブリーフはまだありません。モーニングブリーフをクリックして生成できます。	Aún no hay Resumen matutino hoy. Haz clic en Resumen matutino para generarlo.
+focus.brief.morning.empty.mobile	No Morning Brief yet today. Tap Morning Brief to synthesize one.	本日のモーニングブリーフはまだありません。タップして生成できます。	Aún no hay Resumen matutino hoy. Toca Resumen matutino para generarlo.
+focus.brief.eod.empty	No End-of-Day Sweep yet today. Click EOD Sweep to summarize shipped work and stage overnight runs.	本日の終業スイープはまだありません。終業スイープをクリックして生成できます。	Aún no hay Cierre del día hoy. Haz clic en Cierre del día para resumir lo entregado.
+focus.brief.eod.empty.mobile	No End-of-Day Sweep yet today. Tap EOD Sweep to summarize shipped work.	本日の終業スイープはまだありません。タップして生成できます。	Aún no hay Cierre del día hoy. Toca Cierre del día para resumir lo entregado.
+focus.overnight.run	Run overnight	夜間に実行	Ejecutar esta noche
+focus.overnight.running	Running overnight	夜間実行中	Ejecutándose esta noche
+focus.zone.pillars	NORTH STAR · FOCUS PILLARS	ノーススター・フォーカスピラー	NORTE · PILARES DE ENFOQUE
+focus.zone.pillars.empty	Ask your Uberbot to set your 3–5 Focus Pillars and map active projects.	Uberbotに3〜5個のフォーカスピラーと担当プロジェクトの設定を依頼してください。	Pide a tu Uberbot que defina tus 3–5 Pilares de enfoque y asigne proyectos.
+focus.zone.pillars.empty.short	Ask your Uberbot to set your 3–5 Focus Pillars.	Uberbotに3〜5個のフォーカスピラーの設定を依頼してください。	Pide a tu Uberbot que defina tus 3–5 Pilares de enfoque.
+focus.zone.decisions	DECISIONS WAITING ON YOU	承認待ちの判断事項	DECISIONES PENDIENTES DE TI
+focus.zone.decisions.empty	Clear queue. No decisions waiting on your sign-off.	キューは空です。承認待ちの判断事項はありません。	Cola despejada. No hay decisiones pendientes de tu aprobación.
+focus.zone.radar	DRIFTING & PENDING RADAR	停滞・保留レーダー	RADAR DE PENDIENTES Y DESVÍOS
+focus.zone.radar.empty	Nothing drifting. Commitments and active projects are on track.	停滞はありません。コミットメントと進行中プロジェクトは順調です。	Nada a la deriva. Los compromisos y proyectos activos siguen en curso.
+focus.act.delegate	Delegate	委任	Delegar
+focus.act.drop	Drop	取り下げ	Descartar
+focus.act.park	Park	保留	Pausar
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

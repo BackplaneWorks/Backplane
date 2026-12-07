@@ -18,6 +18,8 @@ pub mod hooks;
 pub mod life;
 pub mod front;
 pub mod far;
+pub mod focus;
+pub mod focus_tools;
 pub mod gate;
 pub mod swarm;
 pub mod mesh;

@@ -106,6 +106,8 @@ pub struct World {
     #[serde(skip)] pub steps: Vec<StepEnd>,
     /// a thread's memory tree (bots/recall): where each written line is in the log, and its view as last kept
     #[serde(default)] pub recall: HashMap<String, super::recall::kept::Kept>,
+    /// Executive Focus & Chief-of-Staff state (opt-in extension of the uberbot)
+    #[serde(default)] pub focus: super::focus::FocusState,
     seen: usize, line: usize,
 }
 /// A line the mailroom answers once it is in the log. A step answers inside the step, on the state before it;
@@ -124,7 +126,7 @@ pub const SETTINGS: [&str; 8] = ["agent.provider", "agent.model", "mail.on", "ub
 /// whether a setting key is held: the list above and the zone rules the hub resolved (`tz.rule.<name>`)
 /// plus the families the mailroom's routing reads (run.*, triage.*, owner.mail.id.*, mail.private.*, the task board, told.*, the text model).
 /// `owner.mail.local.*` and `owner.mail.pending.*` are read from `Hub::model()`/`Store` on demand and never held here.
-fn kept(k: &str) -> bool { SETTINGS.contains(&k) || ["room.", "tz.rule.", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall."].iter().any(|p| k.starts_with(p)) }
+fn kept(k: &str) -> bool { SETTINGS.contains(&k) || ["room.", "tz.rule.", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus."].iter().any(|p| k.starts_with(p)) }
 
 fn s<'a>(e: &'a Value, k: &str) -> &'a str { e.get(k).and_then(Value::as_str).unwrap_or("") }
 fn n(e: &Value, k: &str) -> u64 { e.get(k).and_then(Value::as_u64).unwrap_or(0) }
@@ -303,11 +305,12 @@ impl World {
     pub fn apply_numbered(&mut self, line: usize, text: &str) { self.line = line; self.apply_line(text); self.seen = self.seen.max(line); self.steps.clear(); }
     pub fn apply_line(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: [&str; 50] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
-            "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted"];
+        const READ: [&str; 57] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
+            "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted",
+            "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched"];
         if !READ.contains(&t) { return }
         // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
-        if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall."].iter().any(|k| line.contains(k)) { return }
+        if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus."].iter().any(|k| line.contains(k)) { return }
         if t == "TurnChanged" || t == "QueueTaken" {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             // Triage.thread.end: any thread's end is the uberbot's news once there is one (rare lines); every other turn line only matters for bots and runs
@@ -320,7 +323,11 @@ impl World {
             let th = line.split_once("\"id\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             if !self.bot_threads.contains(th) { return }
         }
-        if t == "MessagePosted" || t == "MessageFrom" || t == "MessageDeleted" {
+        if t == "MessagePosted" {
+            let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
+            if !self.bot_threads.contains(th) && !line.contains("\"role\":\"user\"") { return }
+        }
+        if t == "MessageFrom" || t == "MessageDeleted" {
             let th = line.split_once("\"thread\":\"").and_then(|(_, r)| r.split('"').next()).unwrap_or("");
             if !self.bot_threads.contains(th) { return }
         }
@@ -469,9 +476,14 @@ impl World {
                     }
                 }
             }
-            "MessagePosted" => { let th = s(e, "thread"); if self.bot_threads.contains(th) { self.msgs.insert((th.into(), s(e, "msg").into()), self.line);
+            "MessagePosted" => {
+                self.focus.apply_event(e);
+                let th = s(e, "thread"); if self.bot_threads.contains(th) { self.msgs.insert((th.into(), s(e, "msg").into()), self.line);
                 // Room.answer: a new message is from no room until its MessageFrom says so; a reply is the running turn's newest
                 match s(e, "role") { "user" => { if let Some(rt) = self.room_turns.get_mut(th) { rt.0.clear() } } "assistant" => { if let Some(rt) = self.room_turns.get_mut(th) { if !rt.1.is_empty() && !s(e, "text").trim().is_empty() { rt.2 = self.line } } } _ => {} } } }
+            "FocusPillarSet" | "FocusDecisionSet" | "FocusDecisionActed" | "FocusCommitmentSet" | "FocusCommitmentActed" | "FocusBriefLogged" | "FocusOvernightLaunched" => {
+                self.focus.apply_event(e);
+            }
             "MessageFrom" => { if s(e, "kind") == "room" && s(e, "from") == "person" && !s(e, "ref").is_empty() { self.room_turns.entry(s(e, "thread").into()).or_default().0 = s(e, "ref").into() } }
             _ => {}
         }

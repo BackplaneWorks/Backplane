@@ -4,6 +4,7 @@
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
 import { AddProjectDialog } from "./addproject";
+import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
 import { ComposerView, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
@@ -301,6 +302,18 @@ function mountApp(): void {
   const topRight = document.createElement("div");
   topRight.className = "bp-top-right";
 
+  const focusBtn = document.createElement("button");
+  focusBtn.type = "button";
+  focusBtn.className = "bp-btn-ghost bp-top-act bp-hide-tablet";
+  focusBtn.setAttribute("data-testid", "focus-btn");
+  focusBtn.hidden = true;
+  const focusLbl = document.createElement("span");
+  focusLbl.textContent = t("gpui.focus", "Focus");
+  const focusBadge = document.createElement("span");
+  focusBadge.className = "bp-focus-top-badge";
+  focusBadge.hidden = true;
+  focusBtn.append(makeMiniIcon(["M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z", "M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36 6.36-2.12z"]), focusLbl, focusBadge);
+
   const impBtn = document.createElement("button");
   impBtn.type = "button";
   impBtn.className = "bp-btn-ghost bp-top-act bp-hide-tablet";
@@ -345,7 +358,7 @@ function mountApp(): void {
   popoutDockBtn.className = "bp-popout-chip-btn is-primary";
   popoutDockBtn.setAttribute("data-testid", "popout-dock-btn");
   popoutChip.append(popoutFocusBtn, popoutChipSep, popoutDockBtn);
-  topRight.append(crewHost, impBtn, cmdBox, settingsBtn);
+  topRight.append(crewHost, focusBtn, impBtn, cmdBox, settingsBtn);
   topRight.prepend(popoutChip);
   topbar.append(sideToggle, brand, stateBox, topActs, topRight);
 
@@ -588,6 +601,7 @@ function mountApp(): void {
     onAct: async (room, action, thread) => {
       await hub.rpc("swarm.act", thread ? { room, action, thread } : { room, action });
       void refreshSections();
+      void focusView.refresh();
     },
     onOpenThread: (id) => { void openThread(id); },
     onLoadImage: async (entryId, path) => {
@@ -771,6 +785,7 @@ function mountApp(): void {
       if (openSectionFolds.has(toggle)) openSectionFolds.delete(toggle);
       else openSectionFolds.add(toggle);
       void refreshSections();
+      void focusView.refresh();
     },
     onToggleProjectFold: (projectKey) => {
       void hub.rpc("sidebar.act", { action: "project-fold", value: projectKey })
@@ -804,6 +819,7 @@ function mountApp(): void {
       const next = needAfter(await hub.rpc(go.method, go.params));
       if (next?.kind === "thread") void openThread(next.id);
       void refreshSections();
+      void focusView.refresh();
     },
     hasRoomView: true,
     onSelectSwarm: (id) => { openSwarm(id); },
@@ -1320,6 +1336,7 @@ function mountApp(): void {
           threads = threads.map((x) => (x.id === res.thread!.id ? res.thread! : x));
           updateHeader();
           void refreshSections();
+      void focusView.refresh();
         }
       })
       .catch((e) => {
@@ -1416,10 +1433,12 @@ function mountApp(): void {
     onProjectAdded: (project) => {
       // as a phone does after project.add (no starter thread from the hub): its first thread, opened
       void refreshSections();
+      void focusView.refresh();
       if (project.id) void createThread(project.id);
     },
     onCloneDone: (job) => {
       void refreshSections();
+      void focusView.refresh();
       if (job.thread) void openThread(job.thread);
     },
   });
@@ -1449,6 +1468,7 @@ function mountApp(): void {
             rail.setItems(res.rail);
           }
           void refreshSections();
+      void focusView.refresh();
           void loadHomeThreads(pid, homeGen);
         } catch {
           return;
@@ -1489,6 +1509,13 @@ function mountApp(): void {
     mod.openMachineTerminal(hub,link,name);
   }
 
+  const focusView = new FocusView(hub, (snap) => {
+    focusBtn.hidden = !snap.enabled;
+    const n = snap.pendingCount ?? 0;
+    focusBadge.hidden = !snap.enabled || n <= 0;
+    focusBadge.textContent = n > 0 ? String(n) : "";
+  });
+
   const settings = new SettingsModal(root, {
     onGetApprovalGrants: async () => {
       const res = await hub.rpc<{ grants?: import("./permissions-grants").PersonalApprovalGrantView[] }>("approval.grants.get", {});
@@ -1497,6 +1524,15 @@ function mountApp(): void {
     onRevokeApprovalGrant: async (id) => {
       const res = await hub.rpc<{ grants?: import("./permissions-grants").PersonalApprovalGrantView[] }>("approval.grants.revoke", { id });
       return res.grants ?? [];
+    },
+    onGetFocusSettings: async () => {
+      const snap = await focusView.refresh();
+      return { enabled: snap.enabled, soloCalendar: snap.soloCalendar, rhythm: snap.rhythm };
+    },
+    onSetFocusSetting: async (key, value) => {
+      await hub.rpc("setting.set", { key, value });
+      const snap = await focusView.refresh();
+      return { enabled: snap.enabled, soloCalendar: snap.soloCalendar, rhythm: snap.rhythm };
     },
     onLoadDevices: async () => {
       const res = await hub.rpc<{ rows?: SettingsRow[] }>("devices.page", {});
@@ -1824,6 +1860,7 @@ function mountApp(): void {
             sidebar.setData(projects, threads, bots, rooms);
             updateHeader();
             void refreshSections();
+      void focusView.refresh();
             backdrop.remove();
           })
           .catch((e) => { err.textContent = e instanceof Error ? e.message : "Could not move the chat"; });
@@ -1895,6 +1932,7 @@ function mountApp(): void {
           .then((res) => {
             backdrop.remove();
             void refreshSections();
+      void focusView.refresh();
             if (res.state === "moved" && res.thread) {
               void openThread(res.thread);
             }
@@ -1914,6 +1952,7 @@ function mountApp(): void {
     root?.appendChild(backdrop);
   }
 
+  focusBtn.addEventListener("click", () => { void focusView.open(); });
   impBtn.addEventListener("click", () => { void openImprovementsModal(); });
   cmdBox.addEventListener("click", () => palette.open());
   settingsBtn.addEventListener("click", () => { void settings.open(); });
@@ -2410,6 +2449,7 @@ function mountApp(): void {
     sectionsRefreshTimer = window.setTimeout(() => {
       sectionsRefreshTimer = null;
       void refreshSections();
+      void focusView.refresh();
     }, 150);
   }
 
@@ -2921,6 +2961,7 @@ function mountApp(): void {
         threads = [res.thread, ...threads.filter((x) => x.id !== res.thread!.id)];
         sidebar.setData(projects, threads, bots, rooms);
         void refreshSections();
+      void focusView.refresh();
         await openThread(res.thread.id);
         composer.focus();
       }
@@ -3135,6 +3176,7 @@ function mountApp(): void {
         }
       }
       void refreshSections();
+      void focusView.refresh();
     } catch (e) {
       composer.showError(e instanceof Error ? e.message : `Action "${action}" not allowed`);
     }

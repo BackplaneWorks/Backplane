@@ -5136,3 +5136,257 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 @media(min-width:741px) {
   .bp-modal.bp-settings-modal:has(.bp-machine-setup) { width:min(1040px,94vw); max-width:1040px; height:min(800px,90vh); }
 }
+
+/* Executive Focus & Chief-of-Staff (opt-in Uberbot extension; square corners, theme-aware) */
+.bp-focus-top-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.bp-focus-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(0, 0, 0, 0.56);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.bp-focus-card {
+  width: 1040px;
+  max-width: 100%;
+  max-height: 90vh;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: var(--text);
+}
+.bp-focus-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: wrap;
+}
+.bp-focus-head-left, .bp-focus-head-actions, .bp-focus-tabs, .bp-focus-actions, .bp-focus-decision-meta, .bp-focus-radar-line1, .bp-focus-tags, .bp-focus-shipped {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bp-focus-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+.bp-focus-pill {
+  padding: 2px 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--dim);
+}
+.bp-focus-pill-accent {
+  background: var(--raise);
+  color: var(--accent);
+}
+.bp-focus-pill-ok {
+  background: var(--raise);
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.bp-focus-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.bp-focus-error {
+  padding: 8px 12px;
+  background: var(--del-bg);
+  border: 1px solid var(--bad);
+  color: var(--bad);
+  font-size: 12px;
+}
+.bp-focus-brief {
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bp-focus-brief-bar, .bp-focus-zone-head, .bp-focus-pillar-top, .bp-focus-decision-top, .bp-focus-decision-foot, .bp-focus-mover-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.bp-focus-tab {
+  padding: 4px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--dim);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bp-focus-tab.active {
+  background: var(--raise);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.bp-focus-summary {
+  font-size: 12px;
+  color: var(--text);
+}
+.bp-focus-movers, .bp-focus-pillars {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+.bp-focus-mover, .bp-focus-pillar {
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bp-focus-pillar {
+  background: var(--panel);
+}
+.bp-focus-mover-title, .bp-focus-item-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.bp-focus-item-sub {
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.4;
+}
+.bp-focus-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bp-focus-zone-head {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+  letter-spacing: 0.04em;
+}
+.bp-focus-decisions, .bp-focus-radar, .bp-focus-overnight-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bp-focus-decision, .bp-focus-radar-row, .bp-focus-overnight-row, .bp-focus-empty-card {
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.bp-focus-decision {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bp-focus-radar-row, .bp-focus-overnight-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.bp-focus-overnight-row {
+  background: var(--bg);
+}
+.bp-focus-radar-info, .bp-focus-overnight-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.bp-focus-preview {
+  padding: 6px 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--text);
+}
+.bp-focus-guardrail, .bp-focus-muted {
+  font-size: 11px;
+  color: var(--faint);
+}
+.bp-focus-accent {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.bp-focus-tag, .bp-focus-shipped-chip {
+  padding: 2px 6px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 10px;
+  color: var(--dim);
+}
+.bp-focus-shipped-chip {
+  color: var(--ok);
+}
+.bp-focus-due {
+  font-size: 11px;
+  font-weight: 600;
+}
+.bp-focus-urgency-overdue, .bp-focus-urgency-urgent {
+  color: var(--bad);
+}
+.bp-focus-urgency-soon {
+  color: var(--warn);
+}
+.bp-focus-urgency-normal {
+  color: var(--dim);
+}
+.bp-focus-btn {
+  padding: 5px 10px;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+.bp-focus-btn:hover {
+  border-color: var(--accent);
+}
+.bp-focus-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.bp-focus-btn-quiet {
+  background: transparent;
+  color: var(--dim);
+}
+.bp-focus-empty, .bp-focus-empty-card {
+  font-size: 12px;
+  color: var(--dim);
+}
