@@ -512,8 +512,8 @@ pub const ADD_ROW_MIN: f32 = 380.0;
 pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32, fold_open: bool) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let mut out: Vec<AnyElement> = vec![];
-    out.extend(super::enterprise::section(cx, light, &st.enterprise));
-    out.push(super::settings::words(cx, light, div().pb_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs("Each account is a separate Claude or Codex subscription sign-in kept on this machine. A thread uses the account picked beside its model; when one runs out of allowance the thread carries on with the next account that has some left.")).into_any_element());
+    // Enterprise SSO & Cloud lives on its own canonical Settings → Enterprise page.
+    out.push(super::settings::words(cx, light, div().pb_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs("Sign in Claude, Codex, or Google accounts for this machine.")).into_any_element());
     // adding an account first, under the page's words: no scrolling past every provider's card to it
     if let Some(input) = &st.label {
         let row = if avail < ADD_ROW_MIN { div().flex().flex_col().items_start().gap_2().mb_3().child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) }

@@ -168,7 +168,7 @@ export class AccountsPanel {
       return;
     }
     r.appendChild(el("div", "bp-settings-row-detail", name
-      ? t("web.accounts.note.on", "Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.", { name })
+      ? t("web.accounts.note.on", "Sign in AI providers for {name}.", { name })
       : t("web.accounts.note", "Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.")));
     if (this.failure) {
       const n = el("div", "bp-settings-notice bad");

@@ -10,6 +10,7 @@ import {
   QUOTA_PRESETS,
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
+  canonSettingsPage,
   filterSettingsNav,
   formatEnterpriseAutolink,
   machinesView,
@@ -249,6 +250,17 @@ function makeNavIcon(kind: SettingsPageMeta["icon"]): SVGSVGElement {
       add("circle", { cx: "12", cy: "12", r: "10" });
       add("path", { d: "M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" });
       break;
+    case "user":
+      add("circle", { cx: "12", cy: "8", r: "4" });
+      add("path", { d: "M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" });
+      break;
+    case "bell":
+      add("path", { d: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" });
+      break;
+    case "info":
+      add("circle", { cx: "12", cy: "12", r: "10" });
+      add("path", { d: "M12 16v-4M12 8h.01" });
+      break;
   }
   return svg;
 }
@@ -277,46 +289,39 @@ function groupLabel(id: SettingsGroupId, fallback: string): string {
   switch (id) {
     case "general":
       return t("gpui.settings.group.general", fallback);
-    case "ai":
-      return t("gpui.settings.group.agents", fallback);
-    case "connect":
-      return t("native.pair.connect", fallback);
+    case "workspace":
+      return t("gpui.settings.group.workspace", fallback);
+    case "system":
+      return t("gpui.settings.group.system", fallback);
   }
 }
 
 function pageTitle(id: SettingsPageId, fallback: string): string {
   switch (id) {
-    case "appearance":
-      return t("settings.appearance", fallback);
-    case "limits":
-      return t("web.settings.limits", fallback);
-    case "providers":
-      return t("web.settings.providers", fallback);
-    case "permissions": {
-      const lang = getLocale();
-      if (lang === "ja") return "権限";
-      if (lang === "es") return "Permisos";
-      return "Permissions";
-    }
-    case "skills":
-      return t("settings.skills", fallback);
-    case "ring":
-      return t("ring.ring", fallback);
-    case "devices":
+    case "general":
+      return t("gpui.settings.group.general", fallback);
+    case "accounts":
+      return t("settings.accounts", fallback);
+    case "enterprise":
       return fallback;
-    case "home":
+    case "notifications":
+      return t("settings.notifications", fallback);
+    case "agents":
+      return t("gpui.settings.group.agents", fallback);
+    case "voice":
+      return t("settings.voice", fallback);
+    case "machines":
       return t("bots.machines", fallback);
+    case "about":
+      return t("settings.about", fallback);
   }
 }
 
+function pageHeaderTitle(meta: SettingsPageMeta): string {
+  return meta.headerTitle || pageTitle(meta.id, meta.title);
+}
+
 function pageSubtitle(meta: SettingsPageMeta): string {
-  if (meta.id === "home") return t("web.machines.sub", meta.subtitle);
-  if (meta.id === "permissions") {
-    const lang = getLocale();
-    if (lang === "ja") return "確認なしでエージェントに許可した操作です。いつでも取り消せます。";
-    if (lang === "es") return "Lo que has permitido que los agentes hagan sin preguntar. Puedes revocarlo en cualquier momento.";
-    return "What you have allowed agents to do without asking. Revoke any of these at any time.";
-  }
   return meta.subtitle;
 }
 
@@ -337,7 +342,8 @@ export class SettingsModal {
   private cb: SettingsCallbacks;
 
   private openState = false;
-  private activePage: SettingsPageId = "appearance";
+  private activePage: SettingsPageId = "general";
+  private advOpenPages = new Set<SettingsPageId>();
   private forceProviders = false;
   private query = "";
   private searchBrowseAll = false;
@@ -529,7 +535,7 @@ export class SettingsModal {
 
     root.appendChild(this.backdrop);
     window.addEventListener(STREAMER_EVENT, () => {
-      if (this.openState && this.activePage === "appearance" && !(this.query.trim() && this.searchBrowseAll)) {
+      if (this.openState && this.activePage === "notifications" && !(this.query.trim() && this.searchBrowseAll)) {
         this.renderPane();
       }
     });
@@ -549,18 +555,18 @@ export class SettingsModal {
     }
   }
 
-  public async open(page?: SettingsPageId): Promise<void> {
+  public async open(page?: SettingsPageId | string): Promise<void> {
     this.openState = true;
     this.cb.onOpenChange?.(true);
-    if (page) this.activePage = page;
+    if (page) this.activePage = canonSettingsPage(page);
     this.backdrop.classList.remove("bp-hidden");
     this.render();
     void this.loadDevices();
-    if (this.activePage === "ring") void this.loadRing();
-    if (this.activePage === "skills") void this.loadSkills();
-    if (this.activePage === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
-    if (this.activePage === "permissions") { void this.loadApprovalGrants(); }
-    if (this.activePage === "appearance" || this.activePage === "limits") void this.loadLimits();
+    if (this.activePage === "voice") void this.loadRing();
+    if (this.activePage === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
+    if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
+    if (this.activePage === "enterprise") { void this.loadEnterprise(); }
+    if (this.activePage === "notifications") void this.loadLimits();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
     }, 0);
@@ -579,7 +585,7 @@ export class SettingsModal {
       this.litTimer = null;
     }
     this.syncSearchClear();
-    await this.open("providers");
+    await this.open("accounts");
   }
 
   public close(): void {
@@ -604,7 +610,7 @@ export class SettingsModal {
     this.ringBusy.clear();
     this.ringPolls = 0;
     // a recording stops with the page that plays it
-    if (this.activePage === "ring") this.paneEl.replaceChildren();
+    if (this.activePage === "voice") this.paneEl.replaceChildren();
   }
 
   public refreshLocale(): void {
@@ -712,7 +718,7 @@ export class SettingsModal {
    * playing and the search field keeps its caret. Other notes (a search, a new recording): the page is drawn again.
    */
   private showRing(): void {
-    if (!this.openState || this.activePage !== "ring" || (this.query.trim() && this.searchBrowseAll)) return;
+    if (!this.openState || this.activePage !== "voice" || (this.query.trim() && this.searchBrowseAll)) return;
     const ids = this.ringList.notes.map((n) => n.id);
     const shown = Array.from(this.ringRows.keys());
     const same = this.ringCountEl?.isConnected === true && this.ringShownQuery === this.ringQuery
@@ -769,142 +775,181 @@ export class SettingsModal {
     const home = this.cb.onGetHome?.() ?? null;
     const noProvider = this.cb.onGetNoProvider?.() ?? null;
     const generalLbl = groupLabel("general", "General");
-    const aiLbl = groupLabel("ai", "Agents and tools");
-    const connectLbl = groupLabel("connect", "Connect");
-    const appearanceTitle = pageTitle("appearance", "Appearance");
-    const limitsTitle = pageTitle("limits", "Limits & budgets");
-    const providersTitle = pageTitle("providers", "AI providers");
-    const devicesTitle = pageTitle("devices", "Devices & browser");
-    const homeTitle = pageTitle("home", "Machines");
+    const workspaceLbl = groupLabel("workspace", "Workspace");
+    const systemLbl = groupLabel("system", "System");
+    const generalTitle = pageTitle("general", "General");
+    const accountsTitle = pageTitle("accounts", "Accounts");
+    const enterpriseTitle = pageTitle("enterprise", "Enterprise");
+    const notificationsTitle = pageTitle("notifications", "Notifications");
+    const agentsTitle = pageTitle("agents", "Agents");
+    const voiceTitle = pageTitle("voice", "Voice");
+    const machinesTitle = pageTitle("machines", "Machines");
+    const aboutTitle = pageTitle("about", "About");
     const items: SettingsSearchItem[] = [
       {
-        pageId: "appearance",
-        pageTitle: appearanceTitle,
+        pageId: "general",
+        pageTitle: generalTitle,
         groupLabel: generalLbl,
         rowTitle: t("settings.theme", "Theme"),
-        rowDetail: "Auto (follow hub), Dark, or Light in this browser.",
-        rowId: "appearance-theme",
+        rowDetail: "Auto, Dark, or Light for this browser.",
+        rowId: "general-theme",
         keywords: ["theme", "dark", "light", "dark mode", "light mode", "auto", "appearance", "colors", "colours"],
       },
       {
-        pageId: "appearance",
-        pageTitle: appearanceTitle,
+        pageId: "general",
+        pageTitle: generalTitle,
         groupLabel: generalLbl,
         rowTitle: t("settings.lang", "Language"),
         rowDetail: "Interface language for this browser.",
-        rowId: "appearance-language",
+        rowId: "general-language",
         keywords: ["locale", "english", "espanol", "japanese", "language", "font size", "scale"],
       },
       {
-        pageId: "appearance",
-        pageTitle: appearanceTitle,
-        groupLabel: generalLbl,
-        rowTitle: t("settings.timezone", "Time zone"),
-        rowDetail: "Searchable IANA time zone for schedules, quiet hours, and timestamps.",
-        rowId: "appearance-timezone",
-        keywords: ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "night"],
-      },
-      {
-        pageId: "appearance",
-        pageTitle: appearanceTitle,
+        pageId: "general",
+        pageTitle: generalTitle,
         groupLabel: generalLbl,
         rowTitle: t("settings.streamer", "Streamer mode"),
-        rowDetail: "Hide emails, home paths, tailnet names, account labels, and project/group names while sharing your screen.",
-        rowId: "appearance-streamer",
+        rowDetail: "Mask emails, paths, and project names while screen sharing.",
+        rowId: "general-streamer",
         keywords: ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs"],
       },
       {
-        pageId: "limits",
-        pageTitle: limitsTitle,
+        pageId: "accounts",
+        pageTitle: accountsTitle,
+        groupLabel: generalLbl,
+        rowTitle: noProvider ? trs(noProvider.head) : "Provider connections",
+        rowDetail: "Connect Claude, Codex, Antigravity, or Google accounts.",
+        rowId: "accounts-providers",
+        keywords: ["accounts", "api key", "token", "secret", "credentials", "claude", "codex", "antigravity", "grok", "openai", "signin", "providers"],
+      },
+      {
+        pageId: "accounts",
+        pageTitle: accountsTitle,
         groupLabel: generalLbl,
         rowTitle: "Default per-task budget (USD)",
-        rowDetail: "Optional spend cap per thread or task. Off (unlimited) by default.",
-        rowId: "limits-budget",
+        rowDetail: "Pause autonomous turns at this spend cap.",
+        rowId: "accounts-budget",
         keywords: ["budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "money", "dollars", "tokens", "unlimited"],
       },
       {
-        pageId: "limits",
-        pageTitle: limitsTitle,
+        pageId: "accounts",
+        pageTitle: accountsTitle,
         groupLabel: generalLbl,
         rowTitle: "Unattended 5-hour usage stop (%)",
-        rowDetail: "Optional % of your 5-hour usage limit where unattended agents, routines, and swarms pause.",
-        rowId: "limits-quota-5h",
+        rowDetail: "Pause unattended runs at this 5-hour usage limit.",
+        rowId: "accounts-quota-5h",
         keywords: ["quota", "usage", "limit", "5-hour", "five hour", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
       },
       {
-        pageId: "limits",
-        pageTitle: limitsTitle,
+        pageId: "accounts",
+        pageTitle: accountsTitle,
         groupLabel: generalLbl,
         rowTitle: "Unattended weekly usage stop (%)",
-        rowDetail: "Optional % of your weekly usage limit where unattended agents, routines, and swarms pause.",
-        rowId: "limits-quota-weekly",
+        rowDetail: "Pause unattended runs at this weekly usage limit.",
+        rowId: "accounts-quota-weekly",
         keywords: ["quota", "usage", "limit", "weekly", "7-day", "seven day", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
       },
       {
-        pageId: "providers",
-        pageTitle: providersTitle,
-        groupLabel: aiLbl,
-        rowTitle: noProvider ? trs(noProvider.head) : "Provider connections",
-        rowDetail: "Connect Claude, Codex, Antigravity, or other AI providers in Settings → Accounts.",
-        rowId: "providers-connections",
-        keywords: ["accounts", "api key", "token", "secret", "credentials", "claude", "codex", "antigravity", "grok", "openai", "signin"],
+        pageId: "enterprise",
+        pageTitle: enterpriseTitle,
+        groupLabel: generalLbl,
+        rowTitle: "Enterprise & Cloud",
+        rowDetail: "SSO sign-in, desktop hub autolink, and cloud sync.",
+        rowId: "enterprise-status",
+        keywords: ["enterprise", "cloud", "sso", "autolink", "sync", "remote", "hub", "hubs"],
       },
       {
-        pageId: "skills",
-        pageTitle: pageTitle("skills", "Skills"),
-        groupLabel: aiLbl,
+        pageId: "notifications",
+        pageTitle: notificationsTitle,
+        groupLabel: generalLbl,
+        rowTitle: t("settings.notify.sound", "Notification sounds"),
+        rowDetail: "Chime when an item needs attention.",
+        rowId: "notifications-sound",
+        keywords: ["sound", "chime", "audio", "alert", "ding", "mute", "notifications"],
+      },
+      {
+        pageId: "notifications",
+        pageTitle: notificationsTitle,
+        groupLabel: generalLbl,
+        rowTitle: t("settings.timezone", "Time zone"),
+        rowDetail: "Time zone for schedules and quiet hours.",
+        rowId: "notifications-timezone",
+        keywords: ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "night", "quiet hours"],
+      },
+      {
+        pageId: "agents",
+        pageTitle: agentsTitle,
+        groupLabel: workspaceLbl,
+        rowTitle: "Permissions",
+        rowDetail: "Tool approvals granted without prompting.",
+        rowId: "agents-permissions",
+        keywords: ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
+      },
+      {
+        pageId: "agents",
+        pageTitle: agentsTitle,
+        groupLabel: workspaceLbl,
         rowTitle: t("settings.skills.custom", "Custom skills"),
-        rowDetail: "Register, scope, and preview custom SKILL.md workflows and built-in skills across all providers.",
-        rowId: "skills-custom",
+        rowDetail: "Custom SKILL.md workflows and built-in skills.",
+        rowId: "agents-skills",
         keywords: ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete"],
       },
       {
-        pageId: "ring",
-        pageTitle: pageTitle("ring", "Ring"),
-        groupLabel: aiLbl,
-        rowTitle: t("ring.recordings", "Recordings"),
-        rowDetail: "Read, search, play and hear again the voice notes from your Pebble ring.",
-        rowId: "ring-recordings",
-        keywords: ["pebble", "voice", "mic", "microphone", "dictation", "note", "recording", "play", "hear", "transcribe"],
+        pageId: "voice",
+        pageTitle: voiceTitle,
+        groupLabel: workspaceLbl,
+        rowTitle: "Ring & recordings",
+        rowDetail: "Voice notes and recordings from Pebble Index.",
+        rowId: "voice-recordings",
+        keywords: ["ring", "pebble", "voice", "mic", "microphone", "dictation", "note", "recording", "play", "hear", "transcribe"],
       },
       {
-        pageId: "devices",
-        pageTitle: devicesTitle,
-        groupLabel: connectLbl,
-        rowTitle: "This browser",
-        rowDetail: "Sign out and revoke this browser's session cookie.",
-        rowId: "devices-this-browser",
-        keywords: ["logout", "sign out", "session", "cookie"],
+        pageId: "machines",
+        pageTitle: machinesTitle,
+        groupLabel: workspaceLbl,
+        rowTitle: "Assistant home",
+        rowDetail: home?.name ? `${home.name}` : "Where your assistant runs and what stays local.",
+        rowId: "machines-linked",
+        keywords: ["cloud vm", "cloud", "vm", "assistant", "always-on", "home", "move", "online", "away", "queued", "machine", "pair", "server"],
       },
       {
-        pageId: "devices",
-        pageTitle: devicesTitle,
-        groupLabel: connectLbl,
+        pageId: "machines",
+        pageTitle: machinesTitle,
+        groupLabel: workspaceLbl,
         rowTitle: "Paired devices",
         rowDetail: this.devicesRows.map((r) => `${r.title || r.head || ""} ${r.detail || r.text || ""}`).join(" ") || "Paired phones and browsers on this hub.",
-        rowId: "devices-paired",
+        rowId: "machines-paired",
         keywords: ["phone", "pair", "pair phone", "qr code", "revoke", "browser", "proxy", "network"],
       },
       {
-        pageId: "home",
-        pageTitle: homeTitle,
-        groupLabel: connectLbl,
-        rowTitle: t("web.machines.where", "Where Uberbot runs"),
-        rowDetail: home?.name ? `${home.name}` : t("web.machines.sub", "Where Uberbot runs, and what stays on this computer."),
-        rowId: "home-machine",
-        keywords: ["cloud vm", "cloud", "vm", "uberbot", "always-on", "home", "boat", "move", "online", "away", "queued", "machine", "pair", "server"],
+        pageId: "machines",
+        pageTitle: machinesTitle,
+        groupLabel: workspaceLbl,
+        rowTitle: "Sign out this browser",
+        rowDetail: "Revoke this browser's session cookie.",
+        rowId: "machines-this-browser",
+        keywords: ["logout", "sign out", "session", "cookie"],
+      },
+      {
+        pageId: "about",
+        pageTitle: aboutTitle,
+        groupLabel: systemLbl,
+        rowTitle: "Hub connection",
+        rowDetail: "Browser client and connection diagnostics.",
+        rowId: "about-connection",
+        keywords: ["about", "version", "updates", "diagnostics", "privacy", "status"],
       },
     ];
     for (const r of this.devicesRows) {
       const title = r.title || r.head || "";
       if (title) {
         items.push({
-          pageId: "devices",
-          pageTitle: devicesTitle,
-          groupLabel: connectLbl,
+          pageId: "machines",
+          pageTitle: machinesTitle,
+          groupLabel: workspaceLbl,
           rowTitle: title,
           rowDetail: r.detail || r.text || "",
-          rowId: `devices-row-${settingRowSlug(title)}`,
+          rowId: `machines-row-${settingRowSlug(title)}`,
           keywords: ["paired", "device"],
         });
       }
@@ -966,12 +1011,12 @@ export class SettingsModal {
 
       rowTop.append(iconWrap, label);
 
-      if (p.id === "providers" && (noProvider || this.forceProviders)) {
+      if (p.id === "accounts" && (noProvider || this.forceProviders)) {
         const dot = document.createElement("span");
         dot.className = "bp-settings-nav-dot warn";
         dot.title = "Action needed";
         rowTop.appendChild(dot);
-      } else if (p.id === "home" && home) {
+      } else if (p.id === "machines" && home) {
         const dot = document.createElement("span");
         dot.className = "bp-settings-nav-dot " + (home.moving?.state === "failed" ? "bad" : home.online ? "ok" : "warn");
         rowTop.appendChild(dot);
@@ -993,11 +1038,11 @@ export class SettingsModal {
         this.searchBrowseAll = false;
         this.litRowId = null;
         this.render();
-        if (p.id === "ring") void this.loadRing();
-        if (p.id === "skills") void this.loadSkills();
-        if (p.id === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
-        if (p.id === "permissions") { void this.loadApprovalGrants(); }
-        if (p.id === "limits" || p.id === "appearance") void this.loadLimits();
+        if (p.id === "voice") void this.loadRing();
+        if (p.id === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
+        if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
+        if (p.id === "enterprise") void this.loadEnterprise();
+        if (p.id === "notifications") void this.loadLimits();
       });
       frag.appendChild(btn);
     }
@@ -1020,11 +1065,11 @@ export class SettingsModal {
       this.litTimer = null;
     }
     this.render();
-    if (item.pageId === "ring") void this.loadRing();
-    if (item.pageId === "skills") void this.loadSkills();
-    if (item.pageId === "providers") { void this.loadEnterprise(); void this.accountsPanel?.load(); }
-    if (item.pageId === "permissions") { void this.loadApprovalGrants(); }
-    if (item.pageId === "limits" || item.pageId === "appearance") void this.loadLimits();
+    if (item.pageId === "voice") void this.loadRing();
+    if (item.pageId === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
+    if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
+    if (item.pageId === "enterprise") void this.loadEnterprise();
+    if (item.pageId === "notifications") void this.loadLimits();
     if (this.litRowId) {
       const litId = this.litRowId;
       this.litTimer = window.setTimeout(() => {
@@ -1056,7 +1101,7 @@ export class SettingsModal {
     const header = document.createElement("div");
     header.className = "bp-settings-pane-head";
     const h3 = document.createElement("h3");
-    h3.textContent = pageTitle(meta.id, meta.title);
+    h3.textContent = pageHeaderTitle(meta);
     const sub = document.createElement("div");
     sub.className = "bp-settings-pane-sub";
     sub.textContent = pageSubtitle(meta);
@@ -1064,29 +1109,36 @@ export class SettingsModal {
     frag.appendChild(header);
 
     switch (meta.id) {
-      case "appearance":
+      case "general":
         this.renderAppearancePage(frag);
         break;
-      case "limits":
+      case "accounts":
+        this.renderProvidersPage(frag);
+        this.appendGroupHeading(frag, "Limits & budgets");
         this.renderLimitsPage(frag);
         break;
-      case "providers":
-        this.renderProvidersPage(frag);
+      case "enterprise":
+        this.renderEnterprisePage(frag);
         break;
-      case "permissions":
+      case "notifications":
+        this.renderNotificationsPage(frag);
+        break;
+      case "agents":
+        this.appendGroupHeading(frag, "Permissions");
         this.renderPermissionsPage(frag);
-        break;
-      case "skills":
+        this.appendGroupHeading(frag, "Skills");
         this.renderSkillsPage(frag);
         break;
-      case "ring":
+      case "voice":
         this.renderRingPage(frag);
         break;
-      case "devices":
+      case "machines":
+        this.renderHomePage(frag);
+        this.appendGroupHeading(frag, "Devices & browser");
         this.renderDevicesPage(frag);
         break;
-      case "home":
-        this.renderHomePage(frag);
+      case "about":
+        this.renderAboutPage(frag);
         break;
     }
 
@@ -1157,6 +1209,38 @@ export class SettingsModal {
     frag.appendChild(list);
   }
 
+  private appendGroupHeading(frag: DocumentFragment, label: string): void {
+    const h = document.createElement("div");
+    h.className = "bp-settings-group-heading";
+    h.textContent = label;
+    frag.appendChild(h);
+  }
+
+  private appendAdvancedFold(frag: DocumentFragment, pageId: SettingsPageId, count: number, build: (body: HTMLElement) => void): void {
+    const wrap = document.createElement("div");
+    wrap.className = "bp-settings-adv";
+    const open = this.advOpenPages.has(pageId);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "bp-settings-adv-toggle" + (open ? " open" : "");
+    btn.setAttribute("data-testid", `settings-adv-${pageId}`);
+    btn.setAttribute("aria-expanded", String(open));
+    btn.innerHTML = `<span class="bp-settings-adv-chev">${open ? "▾" : "▸"}</span><span class="bp-settings-adv-label">Advanced</span><span class="bp-settings-adv-count">${count}</span>`;
+    btn.addEventListener("click", () => {
+      if (this.advOpenPages.has(pageId)) this.advOpenPages.delete(pageId);
+      else this.advOpenPages.add(pageId);
+      this.renderPane();
+    });
+    wrap.appendChild(btn);
+    if (open) {
+      const body = document.createElement("div");
+      body.className = "bp-settings-adv-body";
+      build(body);
+      wrap.appendChild(body);
+    }
+    frag.appendChild(wrap);
+  }
+
   private renderAppearancePage(frag: DocumentFragment, onlyRows?: Set<string>): void {
     const themePref = this.cb.onGetThemePref?.() ?? "auto";
     const hubTheme = this.cb.onGetHubTheme?.() ?? "dark";
@@ -1169,8 +1253,8 @@ export class SettingsModal {
       const darkLabel = t("settings.theme.dark", "Dark");
       const lightLabel = t("settings.theme.light", "Light");
       const themeDesc = themePref === "auto"
-        ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}). Stored in this browser only.`
-        : `Using ${resolvedTheme === "light" ? lightLabel : darkLabel} in this browser. Select Auto to follow the hub.`;
+        ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
+        : `${resolvedTheme === "light" ? lightLabel : darkLabel} in this browser.`;
 
       frag.appendChild(this.makeSegmentedRow(
         themeTitle,
@@ -1182,7 +1266,7 @@ export class SettingsModal {
         ],
         themePref,
         "settings-theme",
-        "appearance-theme",
+        "general-theme",
         (next) => {
           this.cb.onSetThemePref?.(next as WebThemePref);
           this.render();
@@ -1193,7 +1277,7 @@ export class SettingsModal {
     if (!onlyRows || onlyRows.has(langTitle)) {
       frag.appendChild(this.makeSegmentedRow(
         langTitle,
-        "Interface language for this browser. Automatic follows the hub or browser language.",
+        "Interface language for this browser.",
         [
           { value: "auto", label: t("settings.lang.auto", "Automatic") },
           { value: "en", label: t("settings.lang.en", "English") },
@@ -1202,7 +1286,7 @@ export class SettingsModal {
         ],
         localePref,
         "settings-locale",
-        "appearance-language",
+        "general-language",
         (next) => {
           this.cb.onSetLocalePref?.(next as WebLocalePref);
           this.render();
@@ -1210,68 +1294,131 @@ export class SettingsModal {
       ));
     }
 
-    const tzTitle = t("settings.timezone", "Time zone");
-    if (!onlyRows || onlyRows.has(tzTitle)) {
-      frag.appendChild(this.makeTimezoneRow(tzTitle));
-    }
-
     const streamerTitle = t("settings.streamer", "Streamer mode");
     if (!onlyRows || onlyRows.has(streamerTitle)) {
       const streamerOn = this.getStreamer();
       frag.appendChild(this.makeSegmentedRow(
         streamerTitle,
-        "Hide emails, home paths, tailnet names, account labels, and project/group names while sharing your screen.",
+        "Mask emails, paths, and project names while screen sharing.",
         [
           { value: "off", label: "Off" },
           { value: "on", label: "On" },
         ],
         streamerOn ? "on" : "off",
         "settings-streamer",
-        "appearance-streamer",
+        "general-streamer",
         (next) => {
           this.setStreamer(next === "on");
           this.render();
         },
       ));
     }
+  }
 
+  private renderNotificationsPage(frag: DocumentFragment): void {
     const soundTitle = t("settings.notify.sound", "Notification sounds");
-    if (!onlyRows || onlyRows.has(soundTitle)) {
-      const soundOn = this.cb.onGetNotifySound?.() ?? true;
-      const row = this.makeSegmentedRow(
-        soundTitle,
-        "Play a chime when an item needs your attention.",
-        [
-          { value: "on", label: "On" },
-          { value: "off", label: "Off" },
-        ],
-        soundOn ? "on" : "off",
-        "settings-notify-sound",
-        "appearance-notify-sound",
-        (next) => {
-          void this.cb.onSetNotifySound?.(next === "on");
-          this.render();
-        },
-      );
-      const testBtn = document.createElement("button");
-      testBtn.type = "button";
-      testBtn.className = "bp-btn";
-      testBtn.textContent = "Test sound";
-      testBtn.setAttribute("data-testid", "settings-notify-sound-test");
-      testBtn.addEventListener("click", () => {
-        this.cb.onTestNotifySound?.();
-      });
-      const ctrl = row.querySelector(".bp-settings-row-ctrl") ?? row;
-      ctrl.appendChild(testBtn);
-      frag.appendChild(row);
-    }
+    const soundOn = this.cb.onGetNotifySound?.() ?? true;
+    const row = this.makeSegmentedRow(
+      soundTitle,
+      "Chime when an item needs attention.",
+      [
+        { value: "on", label: "On" },
+        { value: "off", label: "Off" },
+      ],
+      soundOn ? "on" : "off",
+      "settings-notify-sound",
+      "notifications-sound",
+      (next) => {
+        void this.cb.onSetNotifySound?.(next === "on");
+        this.render();
+      },
+    );
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "bp-btn";
+    testBtn.textContent = "Test sound";
+    testBtn.setAttribute("data-testid", "settings-notify-sound-test");
+    testBtn.addEventListener("click", () => {
+      this.cb.onTestNotifySound?.();
+    });
+    const ctrl = row.querySelector(".bp-settings-row-ctrl") ?? row;
+    ctrl.appendChild(testBtn);
+    frag.appendChild(row);
+
+    const tzTitle = t("settings.timezone", "Time zone");
+    const tzRow = this.makeTimezoneRow(tzTitle);
+    this.applyRowHighlight(tzRow, "notifications-timezone");
+    frag.appendChild(tzRow);
+  }
+
+  private renderEnterprisePage(frag: DocumentFragment): void {
+    const sec = document.createElement("section");
+    sec.className = "bp-settings-section";
+    sec.setAttribute("data-testid", "settings-enterprise");
+    this.renderEnterpriseCard(sec);
+    frag.appendChild(sec);
+  }
+
+  private renderAboutPage(frag: DocumentFragment): void {
+    const sec = document.createElement("section");
+    sec.className = "bp-settings-section";
+    sec.setAttribute("data-testid", "settings-about");
+
+    const connRow = document.createElement("div");
+    connRow.className = "bp-settings-row";
+    this.applyRowHighlight(connRow, "about-connection");
+    const connInfo = document.createElement("div");
+    connInfo.className = "bp-settings-row-info";
+    const connTitle = document.createElement("div");
+    connTitle.className = "bp-settings-row-title";
+    connTitle.textContent = "Web client";
+    const connDetail = document.createElement("div");
+    connDetail.className = "bp-settings-row-detail";
+    connDetail.textContent = `Connected to ${window.location.host || "local hub"}.`;
+    connInfo.append(connTitle, connDetail);
+    const pill = document.createElement("span");
+    pill.className = "bp-status-pill ok";
+    pill.textContent = "Connected";
+    connRow.append(connInfo, pill);
+    sec.appendChild(connRow);
+
+    const privRow = document.createElement("div");
+    privRow.className = "bp-settings-row";
+    const privInfo = document.createElement("div");
+    privInfo.className = "bp-settings-row-info";
+    const privTitle = document.createElement("div");
+    privTitle.className = "bp-settings-row-title";
+    privTitle.textContent = "Privacy policy";
+    const privDetail = document.createElement("div");
+    privDetail.className = "bp-settings-row-detail";
+    privDetail.textContent = "Anonymous counts only; never designs or secrets.";
+    privInfo.append(privTitle, privDetail);
+    const privLink = document.createElement("a");
+    privLink.className = "bp-link-btn";
+    privLink.href = "https://backplane.works/privacy";
+    privLink.target = "_blank";
+    privLink.rel = "noopener noreferrer";
+    privLink.textContent = "Open privacy";
+    privRow.append(privInfo, privLink);
+    sec.appendChild(privRow);
+    frag.appendChild(sec);
+
+    this.appendAdvancedFold(frag, "about", 2, (body) => {
+      const diagRow = document.createElement("div");
+      diagRow.className = "bp-settings-row";
+      diagRow.innerHTML = `<div class="bp-settings-row-info"><div class="bp-settings-row-title">Browser timezone</div><div class="bp-settings-row-detail">${this.getAutoTimezone()}</div></div>`;
+      const uaRow = document.createElement("div");
+      uaRow.className = "bp-settings-row";
+      uaRow.innerHTML = `<div class="bp-settings-row-info"><div class="bp-settings-row-title">Locale preference</div><div class="bp-settings-row-detail">${this.cb.onGetLocalePref?.() ?? "auto"} · theme ${this.cb.onGetThemePref?.() ?? "auto"}</div></div>`;
+      body.append(diagRow, uaRow);
+    });
   }
 
   private async loadLimits(): Promise<void> {
     if (!this.cb.onLoadLimits) return;
     const gen = ++this.limitsGen;
     this.limitsLoading = !this.limitsLoaded;
-    if (this.limitsLoading && this.openState && (this.activePage === "limits" || this.activePage === "appearance")) {
+    if (this.limitsLoading && this.openState && (this.activePage === "accounts" || this.activePage === "notifications")) {
       this.renderPane();
     }
     try {
@@ -1287,7 +1434,7 @@ export class SettingsModal {
     } finally {
       if (gen === this.limitsGen) {
         this.limitsLoading = false;
-        if (this.openState && (this.activePage === "limits" || this.activePage === "appearance")) {
+        if (this.openState && (this.activePage === "accounts" || this.activePage === "notifications")) {
           this.renderPane();
         }
       }
@@ -1441,7 +1588,7 @@ export class SettingsModal {
       const row = document.createElement("div");
       row.className = "bp-settings-row";
       row.setAttribute("data-testid", "settings-limits-managed");
-      this.applyRowHighlight(row, "limits-budget");
+      this.applyRowHighlight(row, "accounts-budget");
       const info = document.createElement("div");
       info.className = "bp-settings-row-info";
       const head = document.createElement("div");
@@ -1478,10 +1625,10 @@ export class SettingsModal {
 
     const curBudget = (this.cb.onGetDefaultBudget?.() ?? this.hubLimits.budgetDefault ?? "").trim();
     sec.appendChild(this.makeLimitRow({
-      rowId: "limits-budget",
+      rowId: "accounts-budget",
       testIdPrefix: "settings-budget",
       title: "Default per-task budget (USD)",
-      note: "Optional spend cap per thread or task. Off (unlimited) by default. When set, autonomous turns pause at the cap and ask whether to raise it, continue unlimited, or stop.",
+      note: "Pause autonomous turns at this spend cap.",
       placeholder: "Off (unlimited)",
       current: curBudget,
       draft: this.budgetDraft,
@@ -1507,10 +1654,10 @@ export class SettingsModal {
 
     const cur5h = (this.cb.onGetQuotaStop5h?.() ?? this.hubLimits.quotaFiveHour ?? "").trim();
     sec.appendChild(this.makeLimitRow({
-      rowId: "limits-quota-5h",
+      rowId: "accounts-quota-5h",
       testIdPrefix: "settings-quota-5h",
       title: "Unattended 5-hour usage stop (%)",
-      note: "Optional % of your account's 5-hour usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.",
+      note: "Pause unattended runs at this 5-hour usage limit.",
       placeholder: "Off",
       current: cur5h,
       draft: this.q5hDraft,
@@ -1536,10 +1683,10 @@ export class SettingsModal {
 
     const curWk = (this.cb.onGetQuotaStopWeekly?.() ?? this.hubLimits.quotaWeekly ?? "").trim();
     sec.appendChild(this.makeLimitRow({
-      rowId: "limits-quota-weekly",
+      rowId: "accounts-quota-weekly",
       testIdPrefix: "settings-quota-weekly",
       title: "Unattended weekly usage stop (%)",
-      note: "Optional % of your account's weekly usage limit where unattended agents, routines, and swarms pause (e.g. 80% keeps 20% in reserve for your own work). Off by default.",
+      note: "Pause unattended runs at this weekly usage limit.",
       placeholder: "Off",
       current: curWk,
       draft: this.qwkDraft,
@@ -1701,7 +1848,7 @@ export class SettingsModal {
     if (!this.cb.onGetApprovalGrants) return;
     try {
       this.approvalGrants = await this.cb.onGetApprovalGrants();
-      if (this.openState && this.activePage === "permissions") this.renderPane();
+      if (this.openState && this.activePage === "agents") this.renderPane();
     } catch {
       // keep existing grants on transient error
     }
@@ -1722,7 +1869,7 @@ export class SettingsModal {
     if (!this.cb.onLoadEnterprise) return;
     try {
       this.enterpriseStatus = await this.cb.onLoadEnterprise();
-      if (this.openState && this.activePage === "providers") this.renderPane();
+      if (this.openState && this.activePage === "enterprise") this.renderPane();
     } catch {
       // Older hubs may not implement the `enterprise` RPC; fail silently.
     }
@@ -1844,7 +1991,7 @@ export class SettingsModal {
           })
           .finally(() => {
             this.enterpriseBusy = false;
-            if (this.openState && this.activePage === "providers") this.renderPane();
+            if (this.openState && this.activePage === "enterprise") this.renderPane();
           });
       });
       btns.appendChild(syncBtn);
@@ -1868,7 +2015,7 @@ export class SettingsModal {
             })
             .finally(() => {
               this.enterpriseBusy = false;
-              if (this.openState && this.activePage === "providers") this.renderPane();
+              if (this.openState && this.activePage === "enterprise") this.renderPane();
             });
         });
         btns.appendChild(b);
@@ -1897,14 +2044,13 @@ export class SettingsModal {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-providers");
-    this.renderEnterpriseCard(sec);
     const accounts = this.accountsPanelFor();
 
     if (accounts) {
       if (noProvider || this.forceProviders) {
         const notice = document.createElement("div");
         notice.className = "bp-settings-notice warn";
-        this.applyRowHighlight(notice, "providers-connections");
+        this.applyRowHighlight(notice, "accounts-providers");
         const info = document.createElement("div");
         info.className = "bp-settings-row-info";
         const head = document.createElement("div");
@@ -1921,7 +2067,7 @@ export class SettingsModal {
     } else if (noProvider || this.forceProviders) {
       const notice = document.createElement("div");
       notice.className = "bp-settings-notice warn";
-      this.applyRowHighlight(notice, "providers-connections");
+      this.applyRowHighlight(notice, "accounts-providers");
       const info = document.createElement("div");
       info.className = "bp-settings-row-info";
       const head = document.createElement("div");
@@ -1948,7 +2094,7 @@ export class SettingsModal {
     } else {
       const row = document.createElement("div");
       row.className = "bp-settings-row";
-      this.applyRowHighlight(row, "providers-connections");
+      this.applyRowHighlight(row, "accounts-providers");
       const info = document.createElement("div");
       info.className = "bp-settings-row-info";
       const titleRow = document.createElement("div");
@@ -1990,7 +2136,7 @@ export class SettingsModal {
         onRevoke: async (id) => {
           if (!this.cb.onRevokeApprovalGrant) return;
           this.approvalGrants = await this.cb.onRevokeApprovalGrant(id);
-          if (this.openState && this.activePage === "permissions") this.renderPane();
+          if (this.openState && this.activePage === "agents") this.renderPane();
         },
       }),
     );
@@ -2010,7 +2156,7 @@ export class SettingsModal {
 
       const selfRow = document.createElement("div");
       selfRow.className = "bp-settings-row";
-      this.applyRowHighlight(selfRow, "devices-this-browser");
+      this.applyRowHighlight(selfRow, "machines-this-browser");
       const selfInfo = document.createElement("div");
       selfInfo.className = "bp-settings-row-info";
       const selfTitle = document.createElement("div");
@@ -2045,7 +2191,7 @@ export class SettingsModal {
     const devHead = document.createElement("div");
     devHead.className = "bp-settings-subhead";
     devHead.textContent = "Paired devices";
-    this.applyRowHighlight(devHead, "devices-paired");
+    this.applyRowHighlight(devHead, "machines-paired");
     frag.appendChild(devHead);
 
     if (this.devicesLoading) {
@@ -2140,7 +2286,7 @@ export class SettingsModal {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-ring");
-    this.applyRowHighlight(sec, "ring-recordings");
+    this.applyRowHighlight(sec, "voice-recordings");
 
     if (!this.cb.onRingList || !(this.cb.hasRing?.() ?? false)) {
       const empty = document.createElement("div");
@@ -2296,7 +2442,7 @@ export class SettingsModal {
     sec.appendChild(subhead(t("web.machines.where", "Where Uberbot runs")));
     const row = el("div", "bp-settings-row");
     row.setAttribute("data-testid", "machines-where");
-    this.applyRowHighlight(row, "home-machine");
+    this.applyRowHighlight(row, "machines-linked");
     const info = el("div", "bp-settings-row-info");
     const titleWrap = el("div", "bp-settings-row-title-wrap");
     titleWrap.append(el("span", "bp-settings-row-title", view.where), pill(view.kind, "neutral"), pill(view.state.text, view.state.tone));
@@ -2396,7 +2542,7 @@ export class SettingsModal {
     if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) return;
     const gen = ++this.skillsGen;
     this.skillsLoading = !this.skillsLoaded;
-    if (this.skillsLoading && this.openState && this.activePage === "skills") this.renderPane();
+    if (this.skillsLoading && this.openState && this.activePage === "agents") this.renderPane();
     try {
       const reply = await this.cb.onSkillsPage(this.skillsUi, this.skillsFields);
       if (gen !== this.skillsGen) return;
@@ -2413,7 +2559,7 @@ export class SettingsModal {
     } finally {
       if (gen === this.skillsGen) {
         this.skillsLoading = false;
-        if (this.openState && this.activePage === "skills") this.renderPane();
+        if (this.openState && this.activePage === "agents") this.renderPane();
       }
     }
   }
@@ -2437,7 +2583,7 @@ export class SettingsModal {
       if (gen !== this.skillsGen) return;
       this.skillsError = e instanceof Error && e.message ? e.message : "Could not update skills.";
     } finally {
-      if (gen === this.skillsGen && this.openState && this.activePage === "skills") {
+      if (gen === this.skillsGen && this.openState && this.activePage === "agents") {
         this.renderPane();
       }
     }
@@ -2447,7 +2593,7 @@ export class SettingsModal {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-skills");
-    this.applyRowHighlight(sec, "skills-custom");
+    this.applyRowHighlight(sec, "agents-skills");
 
     if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) {
       const empty = document.createElement("div");
