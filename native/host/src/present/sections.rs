@@ -343,7 +343,7 @@ pub fn folders_of(st: &State, project_key: &str) -> Vec<TaskFolder> {
 /// all of it under the policies' lock that every commit and every other window's view waits on).
 pub fn folders_by_project(st: &State) -> HashMap<String, Vec<TaskFolder>> {
     let mut by: HashMap<String, Vec<TaskFolder>> = HashMap::new();
-    for f in st.settings.keys().filter_map(|k| k.strip_prefix(FOLDER_DEF)).filter_map(|fid| folder_get(st, fid)) { by.entry(f.project.clone()).or_default().push(f); }
+    for f in st.settings_prefix(FOLDER_DEF).filter_map(|(k, _)| k.strip_prefix(FOLDER_DEF)).filter_map(|fid| folder_get(st, fid)) { by.entry(f.project.clone()).or_default().push(f); }
     for v in by.values_mut() { v.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id))); }
     by
 }
@@ -413,11 +413,10 @@ pub fn delete_folder_sets(st: &State, fid: &str) -> Option<Vec<(String, String)>
         (format!("{FOLDER_NAME}{fid}"), String::new()),
         (format!("{FOLDER_FOLD}{fid}"), String::new()),
     ];
-    let mut unfiled: Vec<String> = st.settings.iter()
-        .filter(|(k, v)| k.starts_with(FOLDER_OF) && v.as_str() == fid)
+    let unfiled: Vec<String> = st.settings_prefix(FOLDER_OF)
+        .filter(|(_, v)| v.as_str() == fid)
         .map(|(k, _)| k.clone())
         .collect();
-    unfiled.sort();
     for k in unfiled { sets.push((k, String::new())); }
     Some(sets)
 }

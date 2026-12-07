@@ -14,7 +14,7 @@ fn lines(text: &str) -> Vec<&str> { text.split('\n').filter(|l| !l.is_empty()).c
 fn num_setting(st: &State, key: &str, fallback: u64) -> u64 { nat_read(&st.get(key, "")).unwrap_or(fallback) }
 /// Auto.seconds: minutes (at most a year) as seconds
 fn seconds(st: &State, key: &str, fallback_min: u64) -> u64 { num_setting(st, key, fallback_min).min(525600) * 60 }
-fn keys_pre<'a>(st: &'a State, pre: &str) -> Vec<&'a String> { st.settings.keys().filter(|k| k.starts_with(pre)).collect() }
+fn keys_pre<'a>(st: &'a State, pre: &str) -> Vec<&'a String> { st.settings_prefix(pre).map(|(k, _)| k).collect() }
 
 fn improvement(th: &str) -> bool {
     th.strip_prefix("improvement-").map_or(false, |k| k.chars().count() == 32 && k.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)))

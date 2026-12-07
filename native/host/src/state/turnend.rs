@@ -46,7 +46,7 @@ pub const TOLD_MAX: usize = 2000;
 /// Told.prune: a record older than 30 days, and the oldest ones beyond the newest 2000, are blanked. Reads only the keys (a record's time is in
 /// its id; a record written by hand with another id is read from its value's "at"), newest first.
 pub fn told_prune(st: &State, now: u64) -> Vec<Value> {
-    let mut ks: Vec<(String, u64)> = st.settings.iter().filter_map(|(k, v)| {
+    let mut ks: Vec<(String, u64)> = st.settings_prefix("told.").filter_map(|(k, v)| {
         let id = k.strip_prefix("told.")?;
         let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
         Some((k.clone(), at))
@@ -62,8 +62,7 @@ pub const INPUT_MAX: usize = 200;
 pub fn input_prune(st: &State, now: u64) -> Vec<Value> {
     let mut out = vec![];
     for pre in ["launch.input.", "fallback.input."] {
-        let mut ks: Vec<&String> = st.settings.keys().filter(|k| k.starts_with(pre)).collect();
-        ks.sort();
+        let ks: Vec<&String> = st.settings_prefix(pre).map(|(k, _)| k).collect();
         for k in ks {
             let th = &k[pre.len()..];
             let busy = st.threads.get(th).map_or(false, |t| t.turn == Turn::Running || t.pending > 0);
