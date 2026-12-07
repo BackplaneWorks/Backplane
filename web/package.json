@@ -5,6 +5,6 @@
   "scripts": {
     "build": "bun build.ts",
     "check": "bun build.ts --check",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bunx --package typescript@7.0.2 tsc --noEmit -p ."
   }
 }

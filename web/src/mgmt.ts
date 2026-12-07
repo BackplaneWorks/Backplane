@@ -51,7 +51,6 @@ import {
   type MgmtStateInfo,
   type PlanBand,
   type PlanBoardGeom,
-  type PlanCopperLayer,
   type PlanInfo,
   type PlanItem,
   type PlanLayer,
@@ -71,7 +70,6 @@ export interface MgmtCallbacks {
 }
 
 export class MgmtStrip {
-  private hostEl: HTMLElement;
   private panelEl: HTMLElement;
   private stripEl: HTMLElement;
   private cb: MgmtCallbacks;
@@ -141,7 +139,6 @@ export class MgmtStrip {
   constructor(panelSlot: HTMLElement, stripSlot: HTMLElement, cb: MgmtCallbacks) {
     this.cb = cb;
 
-    this.hostEl = stripSlot;
     this.panelEl = document.createElement("aside");
     this.panelEl.className = "bp-mgmt-panel bp-hidden";
     this.panelEl.setAttribute("aria-label", "Project management panel");

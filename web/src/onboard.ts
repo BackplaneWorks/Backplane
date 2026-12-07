@@ -515,38 +515,6 @@ export function renderOnboardTour(
     openBtn.setAttribute("data-testid", "ob-ready-open");
     openBtn.addEventListener("click", () => cb.onAction("ob-uber-open", ""));
     col.append(openBtn);
-    if (tour.id === "uber") {
-      // Assistant step: show live cat avatar preview + color swatches matching GPUI
-      const swatches = ["#d97757", "#6b9bd2", "#68b588", "#c8a24e", "#a87cc4", "#d46a8c"];
-      let curColor = swatches[0];
-      for (const r of tour.rows || []) {
-        for (const f of r.fields || []) {
-          if (f.name === "obubercolor" && f.value) curColor = f.value;
-        }
-      }
-      const catWrap = el("div", "bp-ob-cat-card");
-      const preview = el("div", "bp-ob-cat-preview");
-      preview.append(catAvatarSvg(curColor));
-      const swRow = el("div", "bp-ob-swatches");
-      for (const hex of swatches) {
-        const sw = el("button", `bp-ob-swatch${hex.toLowerCase() === curColor.toLowerCase() ? " is-active" : ""}`);
-        sw.type = "button";
-        sw.style.backgroundColor = hex;
-        sw.title = hex;
-        sw.addEventListener("click", () => {
-          cb.onFieldChange("obubercolor", hex);
-          preview.innerHTML = "";
-          preview.append(catAvatarSvg(hex));
-          swRow.querySelectorAll(".bp-ob-swatch").forEach((n) => n.classList.remove("is-active"));
-          sw.classList.add("is-active");
-          const inp = body.querySelector<HTMLInputElement>('input[data-field="obubercolor"]');
-          if (inp) inp.value = hex;
-        });
-        swRow.append(sw);
-      }
-      catWrap.append(preview, swRow);
-      body.append(catWrap);
-    }
 
     if (Array.isArray(tour.rows) && tour.rows.length > 0) {
       const rowsWrap = el("div", "bp-ob-rows bp-ob-rows-compact");

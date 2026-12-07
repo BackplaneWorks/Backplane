@@ -34,6 +34,8 @@ export interface TaskRowView {
   result_ref?: string | null;
   allowed_actions: TaskRowAction[];
   revision: string;
+  /** whose task list the row is on: the person's own, or an org's (bot.tasks.act routes by it) */
+  realm?: "personal" | "org" | string;
 }
 
 export interface PreDispatchView {
