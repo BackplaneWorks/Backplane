@@ -3437,7 +3437,7 @@ export class SidebarView {
       lbl.textContent = t("focus.title", "Executive Focus");
       const badge = document.createElement("span");
       badge.className = "bp-top-badge";
-      badge.textContent = `${this.execFocusPending} ${t("focus.waiting", "waiting")}`;
+      badge.textContent = String(this.execFocusPending);
       row.append(lbl, badge);
       row.addEventListener("click", () => { this.onOpenExecFocus?.(); });
       frag.appendChild(row);

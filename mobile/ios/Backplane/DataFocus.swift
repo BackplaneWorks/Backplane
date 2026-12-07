@@ -1,6 +1,6 @@
 import SwiftUI
 
-private enum FocusJSONValue: Decodable {
+enum FocusJSONValue: Decodable {
     case object([String: FocusJSONValue])
     case array([FocusJSONValue])
     case string(String)
@@ -677,11 +677,11 @@ struct DataFocusHomeEntry: View {
                         }
                         Spacer()
                         if pending > 0 {
-                            Text("\(pending) \(Tr.t("Waiting").lowercased())")
+                            Text("\(pending)")
                                 .dmono(11, bold: true)
                                 .foregroundStyle(BackplaneDesign.onAccent)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
                                 .background(BackplaneDesign.accent, in: Capsule())
                         }
                         Image(systemName: "chevron.right")

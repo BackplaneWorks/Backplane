@@ -686,6 +686,16 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
             FocusToolbarButton(onOpen = onFocus)
             IconButton(onClick = settings, modifier = Modifier.testTag("home.settings")) { Icon(Icons.Default.Settings, Msg.palette_settings, tint = dcs.onSurfaceVariant) }
         }
+        var execFocusEnabled by remember { mutableStateOf(false) }
+        var execFocusPending by remember { mutableStateOf(0) }
+        LaunchedEffect(DataClient.conn) {
+            runCatching {
+                val reply = DataClient.call("focus.get")
+                val obj = reply.optJSONObject("result") ?: reply
+                execFocusEnabled = obj.optBoolean("enabled", false)
+                execFocusPending = obj.optInt("pendingCount", 0)
+            }
+        }
         ConnBanner(hub, settings)
         NoProviderBanner { DataClient.openAccounts = true }
         if (sectioned) {
@@ -882,15 +892,22 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                     }
                                 }
                                 "focus" -> {
+                                    if (execFocusEnabled && execFocusPending > 0) {
+                                        item("focus.exec") {
+                                            FocusHomeCard(pending = execFocusPending, onOpen = onFocus)
+                                        }
+                                    }
                                     if (partition.inboxEmpty) {
-                                        item("inbox.clear") {
-                                            InboxAllClearCard(
-                                                bub = uberBot,
-                                                quickProjects = emptyList(),
-                                                openBub = open,
-                                                openProject = { showSec(it) },
-                                                openBench = { if (!isPaneOpen("projects")) togglePane("projects") },
-                                            )
+                                        if (!(execFocusEnabled && execFocusPending > 0)) {
+                                            item("inbox.clear") {
+                                                InboxAllClearCard(
+                                                    bub = uberBot,
+                                                    quickProjects = emptyList(),
+                                                    openBub = open,
+                                                    openProject = { showSec(it) },
+                                                    openBench = { if (!isPaneOpen("projects")) togglePane("projects") },
+                                                )
+                                            }
                                         }
                                         inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
                                     } else {

@@ -230,6 +230,8 @@ struct DataThreadsView: View {
     @State private var crewAfter: (() -> Void)?
     @State private var searching = false
     @FocusState private var searchFocus: Bool
+    @State private var execFocusEnabled = false
+    @State private var execFocusPending = 0
     private var sectioned: Bool { client.has("sections") && !client.sections.isEmpty }
     private var showBanner: Bool {
         guard client.restartLine != .none else { return false }
@@ -307,7 +309,6 @@ struct DataThreadsView: View {
             DataMigrationBanner(client: client)
             DataTelemetryBanner(client: client)
             DataNoProviderBanner(client: client)
-            DataFocusHomeEntry(client: client) { path.append(DPage(name: "focus")) }
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the tabs keep the list's whole height: Search is a button of the bar, its field here only while it is used; Add project is on the Bench
             if searching || (!sectioned && (client.conn == .online || !client.projects.isEmpty)) {
@@ -645,6 +646,15 @@ struct DataThreadsView: View {
         // BACKPLANE_CREW=1 opens the top bar's crew switcher
         .task { if ProcessInfo.processInfo.environment["BACKPLANE_CREW"] == "1" { try? await Task.sleep(nanoseconds: 2_000_000_000); crewSheet = true } }
         #endif
+        .task(id: client.conn) {
+            guard client.conn == .online else { return }
+            if let raw: FocusJSONValue = try? await client.call("focus.get", [:]) {
+                let reply = raw.dict
+                let obj = (reply["result"] as? [String: Any]) ?? reply
+                execFocusEnabled = obj["enabled"] as? Bool ?? false
+                execFocusPending = obj["pendingCount"] as? Int ?? 0
+            }
+        }
         // a project link: unfold Projects and open its page
         .onChange(of: client.focusProject, initial: true) { _, id in
             guard !id.isEmpty else { return }
@@ -660,7 +670,10 @@ struct DataThreadsView: View {
         let conflicts = client.memoryCards
         let count = Home.needsBadge(0, prompt: prompt != nil, conflicts: conflicts.count)
         let hasNeeds = inboxSections.contains { $0.id == "needs" }
-        if Home.allClear(inboxSections.map(\.id), prompt: prompt != nil, conflicts: conflicts.count) { allClear }
+        if execFocusEnabled {
+            DataFocusHomeEntry(client: client) { path.append(DPage(name: "focus")) }.dataRow(BackplaneDesign.background)
+        }
+        if Home.allClear(inboxSections.map(\.id), prompt: prompt != nil, conflicts: conflicts.count) && !(execFocusEnabled && execFocusPending > 0) { allClear }
         if count > 0 && !hasNeeds {
             DataPromptHead(count: count).dataRow(BackplaneDesign.background)
             if let prompt { DataSecondPromptCard(client: client, card: prompt).dataRow(BackplaneDesign.background) }
