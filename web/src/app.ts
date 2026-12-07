@@ -729,6 +729,14 @@ function mountApp(): void {
       }
       void openThread(id);
     },
+    onFilterChange: (q) => {
+      sidebarFilterQuery = q;
+      if (sidebarFilterTimer !== null) window.clearTimeout(sidebarFilterTimer);
+      sidebarFilterTimer = window.setTimeout(() => {
+        sidebarFilterTimer = null;
+        void refreshSections();
+      }, 35);
+    },
     onNewThread: (projectId) => { void createThread(projectId); },
     onOpenProject: (projectId) => openProjectHome(rawProjectId(projectId)),
     canOpenProject: () => hub.hasFeature("projecthome"),
@@ -2421,12 +2429,16 @@ function mountApp(): void {
     if (out.length > 0) projects = out;
   }
 
+  let sidebarFilterQuery = "";
+  let sidebarFilterTimer: number | null = null;
+
   async function refreshSections(): Promise<boolean> {
     if (!hub.hasFeature("sections")) return false;
     const gen = ++sectionsGen;
     try {
       const res = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
         open: Array.from(openSectionFolds),
+        ...(sidebarFilterQuery ? { query: sidebarFilterQuery } : {}),
       });
       if (gen !== sectionsGen) return true;
       const list = Array.isArray(res.sections) ? res.sections : [];

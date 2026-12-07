@@ -315,12 +315,15 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
     });
   }
 
-  // 7. Bots
-  for (const b of state.bots) {
+  // 7. Bots (descending natural order to match hub jump list)
+  const sortedBots = state.bots.slice().sort((a, b) =>
+    (b.name || "").localeCompare(a.name || "", undefined, { numeric: true, sensitivity: "base" }),
+  );
+  for (const b of sortedBots) {
     if (!b.name || !b.thread) continue;
     out.push({
       label: b.name,
-      place: "",
+      place: "Chats with no project",
       kind: "bot",
       action: { type: "thread", id: b.thread },
     });
@@ -340,8 +343,10 @@ export function filterPaletteItems(
   const trimmed = q.trim();
   const empty = trimmed.length === 0;
 
-  // Merge remote thread title hits not already present in local list
-  const combined = all.slice();
+  // When the hub returned a ranked thread list for a non-empty query, prefer its exact ranking
+  // over local sidebar threads so Web and GPUI display identical rows in identical order.
+  const hasHubThreads = !empty && Boolean(search?.threads && search.threads.length > 0);
+  const combined = hasHubThreads ? all.filter((it) => it.kind !== "thread") : all.slice();
   if (search?.threads && search.threads.length > 0) {
     const projById = new Map<string, string>();
     for (const p of projects) projById.set(p.id, p.title || p.id);
@@ -386,7 +391,7 @@ export function filterPaletteItems(
       heldProjects.add(pr.id);
       combined.push({
         label: pr.title || pr.id,
-        place: pr.root || "",
+        place: "Desktop",
         kind: "project",
         urgency: 1,
         want: "",
@@ -411,9 +416,13 @@ export function filterPaletteItems(
       if (urgDiff !== 0) return urgDiff;
     }
     if (b.score !== a.score) return b.score - a.score;
-    const aIsThread = a.item.kind === "thread" ? 0 : 1;
-    const bIsThread = b.item.kind === "thread" ? 0 : 1;
-    if (aIsThread !== bIsThread) return aIsThread - bIsThread;
+    const kindOrder = (k: string, sc: number): number => {
+      if (sc >= 3) return k === "thread" ? 0 : k === "project" ? 1 : 2;
+      return k === "bot" ? 0 : k === "thread" ? 1 : k === "project" ? 2 : 3;
+    };
+    const ka = kindOrder(a.item.kind, a.score);
+    const kb = kindOrder(b.item.kind, b.score);
+    if (ka !== kb) return ka - kb;
     return a.index - b.index;
   });
 

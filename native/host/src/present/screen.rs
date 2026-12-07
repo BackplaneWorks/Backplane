@@ -1034,6 +1034,13 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
       // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
       let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
       shown["sideTabs"]=super::sections::tabs_for(st,&shown["sections"],crew_asks);
+      if !query.is_empty() {
+          if let Some(tabs) = shown["sideTabs"].as_array_mut() {
+              for t in tabs {
+                  if t["id"] == "crew" { t["size"] = json!(210); }
+              }
+          }
+      }
       shown["jump"]=super::sections::jump(st,&rows,&c);
       shown["groupsTo"]=super::sections::move_targets(st,&rows);
       let key=text(&session["drafts"],"@ppage");
