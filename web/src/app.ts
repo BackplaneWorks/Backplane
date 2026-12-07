@@ -1530,7 +1530,7 @@ function mountApp(): void {
       return { enabled: snap.enabled, soloCalendar: snap.soloCalendar, rhythm: snap.rhythm };
     },
     onSetFocusSetting: async (key, value) => {
-      await hub.rpc("setting.set", { key, value });
+      await hub.rpc("focus.setting.set", { key, value });
       const snap = await focusView.refresh();
       return { enabled: snap.enabled, soloCalendar: snap.soloCalendar, rhythm: snap.rhythm };
     },

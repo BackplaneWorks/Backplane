@@ -1128,7 +1128,7 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         // job's rows, the approval cards and the grants they leave, a memory edited on two machines, the second-machine prompt
         "bot.tasks.get" | "bot.tasks.act" | "approval.cards.get" | "approval.cards.act" | "approval.grants.get" | "approval.grants.revoke"
         | "bot.memory.conflicts" | "bot.memory.resolve" | "prompt.second_machine.get" | "prompt.second_machine.act"
-        | "focus.get" | "focus.decision.act" | "focus.radar.act" | "focus.brief.generate" | "focus.overnight.launch" | "focus.pillar.save" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
+        | "focus.get" | "focus.decision.act" | "focus.radar.act" | "focus.brief.generate" | "focus.overnight.launch" | "focus.pillar.save" | "focus.setting.set" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         "update.channel" => { let ch = s(p, "channel"); if !["stable", "beta", "nightly"].contains(&ch) { return Err(err("no such channel")) } rpc(hub, c, "setting.set", json!({"key":"update.channel","value":ch})).await?; Ok(rpc(hub, c, "update.status", json!({})).await?["result"].clone()) }
         // Improvements: the projects of every machine a request may go to (searched on the hub) and the last one chosen, as the desktop gets them
         "improvements.projects" | "improvements.project" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),

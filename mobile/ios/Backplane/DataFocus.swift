@@ -210,10 +210,27 @@ struct DataFocusView: View {
         if let eod = eodSweep {
             let briefId = eod["id"] as? String ?? ""
             let summary = eod["summary"] as? String ?? ""
+            let shipped = eod["shipped"] as? [[String: Any]] ?? []
             let proposals = eod["overnightProposals"] as? [[String: Any]] ?? []
             Text(summary)
                 .dui(14)
                 .foregroundStyle(BackplaneDesign.text)
+            if !shipped.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(shipped.enumerated()), id: \.offset) { _, s in
+                        let proj = s["project"] as? String ?? ""
+                        let ttl = s["title"] as? String ?? ""
+                        let label = proj.isEmpty ? ttl : "\(proj) · \(ttl)"
+                        Text(label)
+                            .dui(12, weight: .medium)
+                            .foregroundStyle(BackplaneDesign.ok)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
             ForEach(Array(proposals.enumerated()), id: \.offset) { _, pr in
                 overnightRow(briefId: briefId, pr: pr)
             }
@@ -311,8 +328,8 @@ struct DataFocusView: View {
         return Text(raw)
     }
 
-    private func stagedPreview(_ staged: [String: Any]?) -> String {
-        guard let staged else { return "" }
+    private func stagedPreviewParts(_ staged: [String: Any]?) -> (head: String, prose: String) {
+        guard let staged else { return ("", "") }
         let ty = staged["type"] as? String ?? ""
         switch ty {
         case "email_draft", "email_send":
@@ -321,25 +338,23 @@ struct DataFocusView: View {
             let subj = staged["subject"] as? String ?? ""
             let body = (staged["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let head = (!to.isEmpty && !subj.isEmpty) ? "Draft to \(to) · \(subj)" : (subj.isEmpty ? "" : "Email draft · \(subj)")
-            if !head.isEmpty && !body.isEmpty {
-                return "\(head)\n\(String(body.prefix(160)))"
-            }
-            return head
+            return (head, String(body.prefix(180)))
         case "calendar_invite", "calendar_create":
             let sum = staged["summary"] as? String ?? ""
             let when = (staged["when"] as? String) ?? (staged["start"] as? String ?? "")
             let att = (staged["attendees"] as? [String]) ?? []
-            if sum.isEmpty { return "" }
+            if sum.isEmpty { return ("", "") }
             let head = when.isEmpty ? "Invite: \(sum) (\(att.count))" : "Invite: \(sum) · \(when)"
-            return att.isEmpty ? head : "\(head)\nGuests: \(att.joined(separator: ", "))"
+            let guests = att.isEmpty ? "" : "Guests: \(att.joined(separator: ", "))"
+            return (head, guests)
         case "fab_release":
             let oid = staged["order_id"] as? String ?? ""
             let note = (staged["summary"] as? String) ?? (staged["note"] as? String ?? "")
-            return [oid.isEmpty ? "" : "Release \(oid)", note].filter { !$0.isEmpty }.joined(separator: " · ")
+            return ([oid.isEmpty ? "" : "Release \(oid)", note].filter { !$0.isEmpty }.joined(separator: " · "), "")
         case "approve_pr":
-            return (staged["note"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (staged["url"] as? String ?? "")
+            return ((staged["note"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (staged["url"] as? String ?? ""), "")
         default:
-            return ""
+            return ("", "")
         }
     }
 
@@ -386,15 +401,23 @@ struct DataFocusView: View {
                             .foregroundStyle(BackplaneDesign.dim)
                             .tint(BackplaneDesign.accent)
                             .fixedSize(horizontal: false, vertical: true)
-                        let preview = stagedPreview(d["stagedAction"] as? [String: Any])
-                        if !preview.isEmpty {
-                            mdText(preview)
-                                .dmono(11)
-                                .foregroundStyle(BackplaneDesign.text)
-                                .tint(BackplaneDesign.accent)
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: 8))
+                        let parts = stagedPreviewParts(d["stagedAction"] as? [String: Any])
+                        if !parts.head.isEmpty {
+                            VStack(alignment: .leading, spacing: 5) {
+                                mdText(parts.head)
+                                    .dmono(11)
+                                    .foregroundStyle(BackplaneDesign.text)
+                                    .tint(BackplaneDesign.accent)
+                                if !parts.prose.isEmpty {
+                                    Text(parts.prose)
+                                        .dui(13)
+                                        .foregroundStyle(BackplaneDesign.text)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(BackplaneDesign.background, in: RoundedRectangle(cornerRadius: 8))
                         }
                         Text(d["guardrailNote"] as? String ?? "")
                             .dmono(10)
@@ -624,7 +647,7 @@ struct DataFocusSettingsCard: View {
     }
 
     private func setKey(_ key: String, _ value: String) async {
-        _ = try? await client.call("setting.set", ["key": key, "value": value], as: DEmpty.self)
+        _ = try? await client.call("focus.setting.set", ["key": key, "value": value], as: FocusJSONValue.self)
         await load()
     }
 }
@@ -658,13 +681,20 @@ struct DataFocusToolbarButton: View {
             }
         }
         .task(id: client.conn) {
-            guard client.conn == .online else { return }
-            if let raw: FocusJSONValue = try? await client.call("focus.get", [:]) {
-                let reply = raw.dict
-                let obj = (reply["result"] as? [String: Any]) ?? reply
-                enabled = obj["enabled"] as? Bool ?? false
-                pending = obj["pendingCount"] as? Int ?? 0
-            }
+            await fetchStatus()
+        }
+        .onAppear {
+            Task { await fetchStatus() }
+        }
+    }
+
+    private func fetchStatus() async {
+        guard client.conn == .online else { return }
+        if let raw: FocusJSONValue = try? await client.call("focus.get", [:]) {
+            let reply = raw.dict
+            let obj = (reply["result"] as? [String: Any]) ?? reply
+            enabled = obj["enabled"] as? Bool ?? false
+            pending = obj["pendingCount"] as? Int ?? 0
         }
     }
 }

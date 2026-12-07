@@ -98,6 +98,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "focus.brief.generate"
         | "focus.overnight.launch"
         | "focus.pillar.save"
+        | "focus.setting.set"
         | "limits.set"
         | "solidcraft.web.install" => Activity,
         "attachment.get"

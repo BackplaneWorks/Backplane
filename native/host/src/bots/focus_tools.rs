@@ -528,6 +528,7 @@ impl RpcHandler for FocusRpc {
             "focus.brief.generate",
             "focus.overnight.launch",
             "focus.pillar.save",
+            "focus.setting.set",
         ]
     }
 
@@ -888,6 +889,26 @@ impl RpcHandler for FocusRpc {
                         "at": now,
                     });
                     drop(w);
+                    if let Err(e) = hub.commit(&ev).await {
+                        return vec![err(id, &format!("{e:#}"))];
+                    }
+                    let w = self.0.world().await;
+                    let snap = with_state(hub, |st| {
+                        let tz = tz_offset_for_state(st, now);
+                        build_view_payload(&w.focus, st, now, tz)
+                    });
+                    vec![ok(id, snap)]
+                }
+                "focus.setting.set" => {
+                    let key = gs(p, "key").trim();
+                    let val = gs(p, "value").trim();
+                    if !matches!(key, SETTING_ENABLED | SETTING_SOLO_CALENDAR | SETTING_RHYTHM) {
+                        return vec![err(id, "unsupported focus setting key")];
+                    }
+                    if let Err(msg) = validate_setting(key, val) {
+                        return vec![err(id, msg)];
+                    }
+                    let ev = json!({"$": "SettingSet", "key": key, "value": val, "at": now});
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }

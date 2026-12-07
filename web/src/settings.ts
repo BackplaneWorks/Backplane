@@ -2260,11 +2260,13 @@ export class SettingsModal {
       info.append(ttl, det);
 
       const group = document.createElement("div");
-      group.className = "bp-seg-group";
+      group.className = "bp-chip-group";
       for (const [val, lbl] of options) {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = `bp-seg-btn${current === val ? " is-active" : ""}`;
+        const isActive = current === val;
+        btn.className = "bp-chip" + (isActive ? " active" : "");
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
         btn.setAttribute("data-testid", `focus-setting-${settingKey}-${val}`);
         btn.textContent = lbl;
         btn.addEventListener("click", async () => {

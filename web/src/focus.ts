@@ -166,6 +166,7 @@ export class FocusView {
   private snap: FocusSnapshot = { enabled: false, soloCalendar: false, rhythm: "adaptive", pendingCount: 0 };
   private briefTab: "morning" | "eod" = "morning";
   private errorText = "";
+  private toast: { text: string; undoDecisionId?: string } | null = null;
 
   constructor(hub: HubClient, onStateChange: (snap: FocusSnapshot) => void) {
     this.hub = hub;
@@ -303,6 +304,42 @@ export class FocusView {
       errEl.className = "bp-focus-error";
       errEl.textContent = this.errorText;
       body.appendChild(errEl);
+    }
+
+    if (this.toast) {
+      const tEl = document.createElement("div");
+      tEl.className = "bp-focus-preview";
+      tEl.setAttribute("data-testid", "focus-toast");
+      tEl.style.display = "flex";
+      tEl.style.alignItems = "center";
+      tEl.style.justifyContent = "space-between";
+      tEl.style.gap = "12px";
+      const txt = document.createElement("span");
+      txt.textContent = this.toast.text;
+      tEl.appendChild(txt);
+      const actRow = document.createElement("div");
+      actRow.className = "bp-focus-actions";
+      if (this.toast.undoDecisionId) {
+        const uid = this.toast.undoDecisionId;
+        const undoBtn = document.createElement("button");
+        undoBtn.type = "button";
+        undoBtn.className = "bp-focus-btn bp-focus-btn-primary";
+        undoBtn.textContent = trs("Undo");
+        undoBtn.setAttribute("data-testid", "focus-toast-undo");
+        undoBtn.addEventListener("click", () => {
+          this.toast = null;
+          void this.runRpc("focus.decision.act", { id: uid, action: "reopen" });
+        });
+        actRow.appendChild(undoBtn);
+      }
+      const dis = document.createElement("button");
+      dis.type = "button";
+      dis.className = "bp-focus-btn bp-focus-btn-quiet";
+      dis.textContent = trs("Close");
+      dis.addEventListener("click", () => { this.toast = null; this.render(); });
+      actRow.appendChild(dis);
+      tEl.appendChild(actRow);
+      body.appendChild(tEl);
     }
 
     // Brief & Overnight Handoff Strip
@@ -605,7 +642,10 @@ export class FocusView {
         b.type = "button";
         b.className = primary ? "bp-focus-btn bp-focus-btn-primary" : "bp-focus-btn";
         b.textContent = label;
+        b.setAttribute("data-testid", `focus-act-${d.id}-${action}`);
         b.addEventListener("click", () => {
+          const verb = action === "approve" ? "Approved" : action === "delegate" ? "Delegated" : action === "snooze" ? "Snoozed 4h" : "Dropped";
+          this.toast = { text: `${verb} · ${d.title}`, undoDecisionId: d.id };
           void this.runRpc("focus.decision.act", { id: d.id, action });
         });
         acts.appendChild(b);
