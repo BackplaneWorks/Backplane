@@ -78,6 +78,20 @@ impl DeltaFrame {
     }
 }
 
+#[derive(serde::Serialize)]
+struct WireItemRef<'a> {
+    n: u64,
+    c: &'a Value,
+}
+
+#[derive(serde::Deserialize)]
+struct WireItemOwned {
+    #[serde(default)]
+    n: u64,
+    #[serde(default)]
+    c: Value,
+}
+
 /// Encode a `DeltaFrame` into a complete `/far/ws` binary message (leading `TAG_FAR_DELTA` byte included).
 pub fn encode_delta(frame: &DeltaFrame) -> Vec<u8> {
     let ep_bytes = frame.epoch.as_bytes();
@@ -87,7 +101,11 @@ pub fn encode_delta(frame: &DeltaFrame) -> Vec<u8> {
     let payload: Vec<u8> = if frame.items.is_empty() {
         Vec::new()
     } else {
-        let arr: Vec<Value> = frame.items.iter().map(Item::json).collect();
+        let arr: Vec<WireItemRef<'_>> = frame
+            .items
+            .iter()
+            .map(|it| WireItemRef { n: it.n, c: &it.c })
+            .collect();
         let raw = serde_json::to_vec(&arr).unwrap_or_default();
         if raw.len() > COMPRESS_MIN {
             let mut enc = DeflateEncoder::new(Vec::with_capacity(raw.len() / 2 + 16), Compression::fast());
@@ -179,8 +197,8 @@ pub fn decode_delta(body: &[u8]) -> Option<DeltaFrame> {
             }
             rest.to_vec()
         };
-        let vals: Vec<Value> = serde_json::from_slice(&raw).ok()?;
-        vals.iter().map(Item::of).collect()
+        let vals: Vec<WireItemOwned> = serde_json::from_slice(&raw).ok()?;
+        vals.into_iter().map(|w| Item { n: w.n, c: w.c }).collect()
     };
 
     Some(DeltaFrame {
@@ -704,6 +722,28 @@ mod tests {
         };
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+        async fn pipe_delayed<R, W>(mut reader: R, mut writer: W, d: Duration)
+        where
+            R: tokio::io::AsyncRead + Unpin + Send + 'static,
+            W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+        {
+            let (tx, mut rx) =
+                tokio::sync::mpsc::unbounded_channel::<(tokio::time::Instant, Vec<u8>)>();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 65536];
+                while let Ok(n) = reader.read(&mut buf).await {
+                    if n == 0 { break }
+                    if tx.send((tokio::time::Instant::now() + d, buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+            });
+            while let Some((deliver_at, chunk)) = rx.recv().await {
+                tokio::time::sleep_until(deliver_at).await;
+                if writer.write_all(&chunk).await.is_err() { break }
+            }
+        }
+
         async fn start_wan_proxy(target_port: u16, one_way_ms: u64) -> (u16, tokio::task::JoinHandle<()>) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -713,25 +753,11 @@ mod tests {
                     let Ok(srv) = tokio::net::TcpStream::connect(("127.0.0.1", target_port)).await else { continue };
                     let _ = cli.set_nodelay(true);
                     let _ = srv.set_nodelay(true);
-                    let (mut cr, mut cw) = cli.into_split();
-                    let (mut sr, mut sw) = srv.into_split();
+                    let (cr, cw) = cli.into_split();
+                    let (sr, sw) = srv.into_split();
                     let d = Duration::from_millis(one_way_ms);
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 65536];
-                        while let Ok(n) = cr.read(&mut buf).await {
-                            if n == 0 { break }
-                            tokio::time::sleep(d).await;
-                            if sw.write_all(&buf[..n]).await.is_err() { break }
-                        }
-                    });
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 65536];
-                        while let Ok(n) = sr.read(&mut buf).await {
-                            if n == 0 { break }
-                            tokio::time::sleep(d).await;
-                            if cw.write_all(&buf[..n]).await.is_err() { break }
-                        }
-                    });
+                    tokio::spawn(pipe_delayed(cr, sw, d));
+                    tokio::spawn(pipe_delayed(sr, cw, d));
                 }
             });
             (port, handle)
@@ -743,12 +769,13 @@ mod tests {
         know(&b, &a);
         let link = link_by_code(&a, &b).await;
 
-        // Populate ~900 KB of shared history across 12 threads (> 2 pages of legacy 400KB `/far/log`).
+        // Populate ~1.8 MB of shared history across 12 threads (5 pages of legacy 400KB `/far/log`
+        // vs 2 pipelined binary `TAG_FAR_DELTA` frames in 1 RTT).
         a.hub
             .commit(&json!({"$":"ProjectCreated","id":"p1","title":"Bench","root":"/tmp/bench","at":1}))
             .await
             .unwrap();
-        let pad = "x".repeat(1200);
+        let pad = "x".repeat(2400);
         let mut at = 2u64;
         for ti in 0..12 {
             let tid = format!("t{ti}");
@@ -857,12 +884,14 @@ mod tests {
         let _ = sb.store.drop_link(&link);
         crate::net::peerver::record(&b.home, &link, "0.16.0", "legacy", vec!["peerws".into()]);
         assert!(!supports_delta(&b.home, &link));
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let t_legacy_sync = Instant::now();
         assert!(sb.pull(&b.hub, &link).await, "legacy /far/log pull completes");
         let before_sync_ms = t_legacy_sync.elapsed().as_secs_f64() * 1000.0;
         assert!(sb.store.has(&format!("{link}~t11")));
 
-        // Measure AFTER (explicit 1-RTT pipelined binary `TAG_FAR_DELTA` pull from scratch over same 30ms WAN proxy)
+        // Measure AFTER (explicit 1-RTT pipelined binary `TAG_FAR_DELTA` pull from scratch over same 30ms WAN proxy).
+        // Pause briefly so background `on_peer_push` prefetch tasks from the legacy pull finish first.
         let _ = sb.store.drop_link(&link);
         crate::net::peerver::record(
             &b.home,
@@ -872,13 +901,14 @@ mod tests {
             crate::net::peerver::PEER_FEATURES.iter().map(|s| (*s).to_string()).collect(),
         );
         assert!(supports_delta(&b.home, &link));
+        tokio::time::sleep(Duration::from_millis(50)).await;
         let t_v2_sync = Instant::now();
         assert!(sb.pull(&b.hub, &link).await, "v2 TAG_FAR_DELTA pull completes");
         let v2_sync_ms = t_v2_sync.elapsed().as_secs_f64() * 1000.0;
         assert!(sb.store.has(&format!("{link}~t11")));
 
         eprintln!(
-            "BENCH farprefetch (30ms WAN RTT, ~900KB / 12 threads):\n  sync catchup: legacy /far/log={before_sync_ms:.2}ms vs v2 TAG_FAR_DELTA={v2_sync_ms:.2}ms ({:.1}x faster) [auto_connect={after_sync_ms:.2}ms]\n  thread switch: cold_disk p50={cold_p50:.3}ms p95={cold_p95:.3}ms vs warm_cache p50={warm_p50:.3}ms p95={warm_p95:.3}ms ({:.1}x faster)\n  12-thread sidebar hydrate: cold={side_cold_ms:.3}ms vs warm={side_warm_ms:.3}ms ({:.1}x faster)\n  stats={:?}",
+            "BENCH farprefetch (30ms WAN RTT, ~1.8MB / 12 threads):\n  sync catchup: legacy /far/log={before_sync_ms:.2}ms vs v2 TAG_FAR_DELTA={v2_sync_ms:.2}ms ({:.1}x faster) [auto_connect={after_sync_ms:.2}ms]\n  thread switch: cold_disk p50={cold_p50:.3}ms p95={cold_p95:.3}ms vs warm_cache p50={warm_p50:.3}ms p95={warm_p95:.3}ms ({:.1}x faster)\n  12-thread sidebar hydrate: cold={side_cold_ms:.3}ms vs warm={side_warm_ms:.3}ms ({:.1}x faster)\n  stats={:?}",
             before_sync_ms / v2_sync_ms.max(0.001),
             cold_p50 / warm_p50.max(0.001),
             side_cold_ms / side_warm_ms.max(0.001),
