@@ -49,6 +49,7 @@ jobs:
               - 'native/gpui/**'
               - 'test/cef/**'
               - 'scripts/check-linux-archive.sh'
+              - 'test/ci/check_linux_archive_test.sh'
               - '.github/workflows/ci.yml'
             guard:
               - 'native/guard/**'
@@ -98,6 +99,8 @@ jobs:
         run: sh test/ci/check_action_pins_test.sh && sh scripts/check-action-pins.sh
       - name: Workflow hygiene and CI security guardrails
         run: bash test/ci/check_workflows_test.sh
+      - name: Linux archive check regression tests
+        run: sh test/ci/check_linux_archive_test.sh
       - name: Every commit has an approved author and committer
         env:
           BEFORE: ${{ github.event.before }}

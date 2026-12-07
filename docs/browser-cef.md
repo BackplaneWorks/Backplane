@@ -8,8 +8,10 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
     # the first build downloads the CEF distribution into CEF_PATH and builds its C++ wrapper (cmake + ninja); later builds reuse it
 
 - **Runtime**: `BACKPLANE_CEF` (the runtime directory, or the `backplane-cef` file in it), else `~/.cache/backplane/cef-runtime/154.0.34`.
-  The binary links `libcef.so` dynamically with `RUNPATH=$ORIGIN` (the cef crate copies it beside the binary), so a `cef` build needs libcef next to it
-  to start at all; the JPEG fallback applies when the runtime *directory* (paks, icudtl.dat) is missing or CEF refuses to start (a reason is logged `GPUI_LOG {"cef":…}`
+  On Linux x86_64/aarch64 `backplane-gpui` lazy-loads `libcef.so` on first CEF call via its delay-load trampoline (`native/gpui/build.rs`, searching
+  `$BACKPLANE_CEF`, then beside `/proc/self/exe`, then the cache directory, then `dlopen("libcef.so")` via `RUNPATH=$ORIGIN`; other Linux architectures
+  link `libcef.so` directly with `RUNPATH=$ORIGIN`), so normal desktop sessions do not map `libcef.so` until the Browser tab opens; the JPEG fallback applies
+  when the runtime *directory* (paks, icudtl.dat) is missing or CEF refuses to start (a reason is logged `GPUI_LOG {"cef":…}`
   and said in the page). Do not put the runtime dir on `LD_LIBRARY_PATH`: it carries its own `libvulkan.so.1`, which breaks the GPU stack.
 - **Processes**: one engine per client process (`viewers/cef.rs`: `no_sandbox`, windowless; the per-platform details are in browser-gpui-cef.md). On Linux and
   Windows CEF's helper processes are this same executable re-run with `--type=…`; `main()` calls `cef::subprocess()` first. Profile: `~/.cache/backplane/cef-gpui-profile` (`BACKPLANE_CEF_PROFILE`).
@@ -34,7 +36,9 @@ Default builds do not have it; the Browser tab then shows the hub's JPEG frames 
   `WAYLAND_DISPLAY` beside it does not move Chromium's own windows (DevTools) to another server. Wayland without Xwayland: the client says so and exits (status 3)
   instead of gpui's panic (`plat::display_problem`).
 - **Archive**: `scripts/check-linux-archive.sh` (release.yml, every Linux build) unpacks the archive and fails unless libcef.so, icudtl.dat, resources.pak,
-  chrome_100/200_percent.pak, v8_context_snapshot.bin and locales/ are beside backplane-gpui, with RUNPATH `$ORIGIN` and libcef.so resolving to that copy.
+  chrome_100/200_percent.pak, v8_context_snapshot.bin and locales/ are beside backplane-gpui, `backplane-gpui` embeds the CEF lazy-loader (or links libcef.so)
+  with RUNPATH `$ORIGIN`, `libcef.so` exports CEF's entrypoints for the matching architecture, and on a matching-arch runner `backplane-gpui` resolves and loads
+  the archive's own `libcef.so` with `LD_LIBRARY_PATH` unset.
 
 Not done / known limits: remote JPEG frames for attached pages (`--jpeg-dir` screencast skips them, so web/phone viewers do not mirror the embedded page);
 the first click is not swallowed (it both takes over and reaches the page); no downloads/file dialogs/drag-and-drop; only `window.open` popups that CEF reports to

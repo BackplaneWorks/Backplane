@@ -23,7 +23,7 @@ start, the client starts anyway, the tab's banner says
   `SetDllDirectoryW`. The helpers are the client run again, and they get it
   through `BACKPLANE_CEF_DLL_DIR`.
 - macOS: the framework is loaded by hand (`cef_mac.rs`), so nothing is linked.
-- Linux: `libcef.so` is linked (RUNPATH `$ORIGIN`); releases always ship it.
+- Linux: `libcef.so` is delay-loaded on x86_64/aarch64 (`native/gpui/build.rs`, with RUNPATH `$ORIGIN` fallback; linked directly on other arches); releases always ship it beside `backplane-gpui`.
 
 ## Proven on CI
 
