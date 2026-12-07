@@ -20,18 +20,67 @@ pub mod apns;
 pub mod enterprise;
 pub mod page;
 
-use crate::{bots::{rpc::Bots, world::{Device, Routine, World}}, hub::{now_ms, Hub}};
+use crate::{bots::{rpc::Bots, world::{Device, Routine, World}}, hub::{now_ms, Hub}, settings::alerts::Presence};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use sha2::{Digest, Sha256};
+use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::Duration};
 use tokio::sync::mpsc;
 
 pub const BOOK: &str = "push.book";
 pub const QUIET: &str = "notify.quiet";
 pub const QUIET_URGENT: &str = "notify.quiet.urgent";
 pub const SOUND: &str = "notify.sound";
+/// Active desktop/web session suppression & deferral timeout in seconds (`0` = Off / immediate push).
+pub const DESK_TIMEOUT: &str = "notify.desk.timeout.s";
+pub const DESK_TIMEOUT_DEFAULT_S: u64 = 60;
+pub const DESK_TIMEOUT_MAX_S: u64 = 3600;
+/// Granular notification category keys (all under `notify.*` so `settings_sync` syncs them).
+pub const CAT_NEEDS: &str = "notify.needs";
+pub const CAT_MAILROOM: &str = "notify.mailroom";
+pub const CAT_TURNS: &str = "notify.turns";
+pub const CAT_SETTLED: &str = "notify.settled";
+pub const CAT_SWARM: &str = "notify.swarm";
+pub const CAT_SYSTEM: &str = "notify.system";
+pub const CAT_REMINDERS: &str = "notify.reminders";
+pub const CAT_ALL: &str = "notify.all";
 /// Whether notification sounds are enabled (on by default; only explicit `"off"` mutes).
 pub fn sound_on(v: Option<&str>) -> bool { v != Some("off") }
+/// Parse the active desktop/web suppression timeout in seconds (`0` = Off, default `60`, max `3600`).
+pub fn desk_timeout_s(v: Option<&str>) -> u64 {
+    match v.map(str::trim) {
+        None | Some("") => DESK_TIMEOUT_DEFAULT_S,
+        Some("off") | Some("0") => 0,
+        Some(s) => s.parse::<u64>().map(|n| n.min(DESK_TIMEOUT_MAX_S)).unwrap_or(DESK_TIMEOUT_DEFAULT_S),
+    }
+}
+/// Validate a `notify.desk.timeout.s` value (`""`, `"off"`, or integer `0..=3600`).
+pub fn desk_timeout_ok(v: &str) -> bool {
+    let s = v.trim();
+    s.is_empty() || s == "off" || s.parse::<u64>().is_ok_and(|n| n <= DESK_TIMEOUT_MAX_S)
+}
+/// Whether a notification category is enabled (`notify.turns` and `notify.all` default off; all other categories default on).
+pub fn category_on(v: Option<&str>, key: &str) -> bool {
+    let dflt = !matches!(key, CAT_TURNS | CAT_ALL);
+    match v { Some("on") => true, Some("off") => false, _ => dflt }
+}
+/// Classify a push order into its controlling notification category setting key.
+pub fn category_of(how: &str, reason: &str, id: &str, kind: &str, is_swarm: bool) -> &'static str {
+    if how == "alwayson" || how == "import" || id.starts_with("signin-") { return CAT_SYSTEM }
+    if how == "reminder" || reason == "reminder" || reason == "digest" { return CAT_REMINDERS }
+    if secret_item(id) || kind == "ask" { return CAT_NEEDS }
+    if how == "notify" { return CAT_MAILROOM }
+    if is_swarm { return CAT_SWARM }
+    CAT_TURNS
+}
+/// Deterministic APNs collapse ID bounded to APNs's 64-byte ASCII header limit.
+pub fn collapse_id(raw: &str) -> String {
+    if !raw.is_empty() && raw.len() <= 64 && raw.bytes().all(|b| b.is_ascii_graphic()) {
+        return raw.to_string();
+    }
+    let hex: String = Sha256::digest(raw.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
+    format!("push-{hex}")
+}
 pub const BURST: &str = "push.burst.s";
 /// Quiet hours until the person sets their own ("off" turns them off).
 pub const QUIET_DEFAULT: &str = "22:00-07:00";
@@ -44,6 +93,8 @@ pub const UNDELIVERED: &str = "push.undelivered";
 pub const REPEAT_DAYS: u64 = 1;
 const KEEP_S: u64 = 7 * 86400;
 const OPEN_MAX: usize = 200;
+const DEDUP_KEEP_S: u64 = 24 * 3600;
+const DEDUP_MAX: usize = 512;
 
 /// The proof that an order may be made. Its fields are private: `notify` and `reminder` are the only ways to one.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,13 +126,20 @@ pub fn admit(e: &Value, w: &World) -> bool {
             && alert_may(w, e["thread"].as_str().unwrap_or(""), e["kind"].as_str().unwrap_or(match e["reason"].as_str() { Some("needs_you") => "ask", Some("reminder") => "reminder", _ => "done" })),
         _ => false }
 }
+/// Deterministic logical order ID for a thread alert (no timestamp suffix when `ask` or `key` is present, so retries/restarts dedup cleanly).
+pub fn alert_order_id(thread: &str, kind: &str, key: &str, ask: &str, at: u64) -> String {
+    if !ask.is_empty() { format!("alert-ask-{ask}") }
+    else if !key.is_empty() { format!("alert-{thread}-{kind}-{key}") }
+    else { format!("alert-{thread}-{kind}-{at}") }
+}
 /// A thread's alert record (`kind`: done, fail, ask with the open ask's id in `ask` when known, merged, note, reminder; `key` its own) that no focused desk in use is
 /// showing: the phones hear of it (settings/alerts.rs calls this; `body` is what 0.14's phone said). One order a record; the burst rule collapses a run.
 pub async fn alert(hub: &Arc<Hub>, thread: &str, kind: &str, key: &str, body: &str, ask: &str, at: u64) {
     let reason = match kind { "ask" => "needs_you", "reminder" => "reminder", "" => return, _ => "done" };
     // the mailroom's own work and the uberbot's own thread never reach a phone this way (`alert_may`); a hub with no bots lane has neither
     if let Some(b) = crate::bots::api::of(hub) { if !alert_may(&*b.world().await, thread, kind) { return } }
-    let mut e = Source::alert().order(&format!("alert-{key}-{at}"), reason, thread, ask, body, at); e["kind"] = json!(kind);
+    let id = alert_order_id(thread, kind, key, ask, at);
+    let mut e = Source::alert().order(&id, reason, thread, ask, body, at); e["kind"] = json!(kind);
     let _ = hub.commit(&e).await;
 }
 /// Whether a thread's alert record may reach the phones by itself (`alert`). Never:
@@ -228,15 +286,69 @@ pub fn route(now: u64, last: u64, burst: u64, quiet: Option<u64>, through: bool)
     match (q, b) { (None, None) => None, (Some(x), None) | (None, Some(x)) => Some(x), (Some(x), Some(y)) => Some(x.max(y)) }
 }
 
+/// Presence-aware delivery decision for an incoming push item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresenceAction {
+    /// No active desktop/web session (or timeout disabled): deliver immediately (0 added latency).
+    DeliverNow,
+    /// User is actively focused on this exact thread and item is non-urgent: suppress completely.
+    Suppress,
+    /// User is actively focused on desktop/web: defer until `due`; if unread/unanswered at `due`, deliver ONCE.
+    DeferUntil(u64),
+}
+/// Pure presence suppression & deferral rule.
+pub fn decide_presence(presence: Presence, is_urgent: bool, now: u64, timeout_s: u64) -> PresenceAction {
+    if timeout_s == 0 { return PresenceAction::DeliverNow }
+    match presence {
+        Presence::Away => PresenceAction::DeliverNow,
+        Presence::ActiveSameThread => if is_urgent { PresenceAction::DeferUntil(now.saturating_add(timeout_s)) } else { PresenceAction::Suppress },
+        Presence::ActiveOtherThread => PresenceAction::DeferUntil(now.saturating_add(timeout_s)),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DedupEntry { pub id: String, pub at: u64 }
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item { pub id: String, pub reason: String, pub thread: String, pub ask: String, pub text: String, pub at: u64, #[serde(default)] pub due: u64, #[serde(default)] pub key: String,
     /// What a tap opens instead of the thread ("account:<id>": that account's sign-in); empty for most.
-    #[serde(default)] pub link: String }
-/// What is waiting: `open` was shown, `held` waits for its time. `last` is when a push last went.
+    #[serde(default)] pub link: String,
+    /// True while held specifically for active desktop/web grace timeout (not counted in phone badge until fired).
+    #[serde(default)] pub deferred: bool,
+    /// True once deferred, guaranteeing an item is never infinitely re-deferred after its grace timer expires.
+    #[serde(default)] pub once_deferred: bool }
+/// What is waiting: `open` was shown, `held` waits for its time. `last` is when a push last went. `seen_ids` is a bounded persisted dedup window.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Book { pub open: Vec<Item>, pub held: Vec<Item>, pub last: u64 }
+pub struct Book { pub open: Vec<Item>, pub held: Vec<Item>, pub last: u64, #[serde(default)] pub seen_ids: Vec<DedupEntry> }
 impl Book {
     pub fn next(&self) -> Option<u64> { self.held.iter().map(|i| i.due).min() }
+    /// True if `item` (or its open `ask`) was already delivered, is already queued, or is within the persisted dedup window.
+    pub fn is_duplicate(&self, item: &Item, now: u64) -> bool {
+        if !item.id.is_empty() {
+            if self.open.iter().any(|i| i.id == item.id)
+                || self.held.iter().any(|i| i.id == item.id)
+                || self.seen_ids.iter().any(|d| d.id == item.id && d.at.saturating_add(DEDUP_KEEP_S) > now)
+            {
+                return true;
+            }
+        }
+        if !item.ask.is_empty() && (self.open.iter().any(|i| i.ask == item.ask) || self.held.iter().any(|i| i.ask == item.ask)) {
+            return true;
+        }
+        false
+    }
+    /// Record an item ID in the bounded persisted dedup window.
+    pub fn remember(&mut self, id: &str, now: u64) {
+        if id.is_empty() { return }
+        if let Some(e) = self.seen_ids.iter_mut().find(|d| d.id == id) { e.at = now; }
+        else { self.seen_ids.push(DedupEntry { id: id.into(), at: now }); }
+        self.trim_dedup(now);
+    }
+    fn trim_dedup(&mut self, now: u64) {
+        self.seen_ids.retain(|d| d.at.saturating_add(DEDUP_KEEP_S) > now);
+        let n = self.seen_ids.len();
+        if n > DEDUP_MAX { self.seen_ids.drain(..n - DEDUP_MAX); }
+    }
     /// Take what is due at `now`.
     pub fn due(&mut self, now: u64) -> Vec<Item> { let (d, h): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held).into_iter().partition(|i| i.due <= now); self.held = h; d }
     /// Drop what is dealt with: answers the keys no open item still shows, and whether anything left.
@@ -248,39 +360,315 @@ impl Book {
         keys.sort(); keys.dedup();
         (keys, self.open.len() + self.held.len() != n)
     }
-    pub fn trim(&mut self, now: u64) { self.open.retain(|i| i.at + KEEP_S > now); let n = self.open.len(); if n > OPEN_MAX { self.open.drain(..n - OPEN_MAX); } }
-    /// The badge: every open ask, and every item not about one.
-    /// A secret's reminder waiting for its hour is not counted: the alert it repeats is.
-    pub fn badge(&self, asks: u64) -> u64 { asks + self.open.iter().filter(|i| i.ask.is_empty()).chain(self.held.iter().filter(|i| i.ask.is_empty() && !i.id.ends_with("-again"))).count() as u64 }
+    pub fn trim(&mut self, now: u64) {
+        self.open.retain(|i| i.at + KEEP_S > now);
+        let n = self.open.len();
+        if n > OPEN_MAX { self.open.drain(..n - OPEN_MAX); }
+        self.trim_dedup(now);
+    }
+    /// Authoritative badge count: every unique open ask, plus every unique non-ask undismissed item
+    /// (excluding secret reminders waiting for their hour and items currently deferred for an active desktop/web session).
+    pub fn badge(&self, asks: u64) -> u64 {
+        let mut ids: HashSet<&str> = HashSet::new();
+        let mut extra = 0u64;
+        for i in self.open.iter().filter(|i| i.ask.is_empty())
+            .chain(self.held.iter().filter(|i| i.ask.is_empty() && !i.deferred && !i.id.ends_with("-again")))
+        {
+            if i.id.is_empty() || ids.insert(i.id.as_str()) { extra += 1; }
+        }
+        asks + extra
+    }
 }
 /// What one push says. Several items collapse into one, whose link is their thread when they share one, else the uberbot's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Say { pub key: String, pub title: String, pub body: String, pub thread: String, pub ask: String, pub reason: String, pub link: String }
-pub fn collapse(items: &[Item], title: &str, home: &str, stamp: &str) -> Say {
-    if let [i] = items { return Say { key: format!("push-{}", i.id), title: if title.is_empty() { "Backplane".into() } else { title.into() }, body: plain(&i.text, 180), thread: i.thread.clone(), ask: i.ask.clone(), reason: i.reason.clone(), link: i.link.clone() } }
+pub fn collapse(items: &[Item], title: &str, home: &str, _stamp: &str) -> Say {
+    if let [i] = items {
+        return Say {
+            key: collapse_id(&format!("push-{}", i.id)),
+            title: if title.is_empty() { "Backplane".into() } else { title.into() },
+            body: plain(&i.text, 180),
+            thread: i.thread.clone(),
+            ask: i.ask.clone(),
+            reason: i.reason.clone(),
+            link: i.link.clone(),
+        };
+    }
     let same = items.iter().all(|i| i.thread == items[0].thread);
     let need = items.iter().filter(|i| i.reason == "needs_you").count();
     let body = if need > 0 { format!("{need} of {} need you", items.len()) } else { format!("{} updates", items.len()) };
-    Say { key: format!("push-{stamp}"), title: "Backplane".into(), body, thread: if same { items[0].thread.clone() } else { home.into() }, ask: String::new(), reason: if need > 0 { "needs_you".into() } else { "digest".into() },
-        link: if items.iter().all(|i| i.link == items[0].link) { items[0].link.clone() } else { String::new() } }
+    let mut ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    Say {
+        key: collapse_id(&format!("push-batch-{}", ids.join(","))),
+        title: "Backplane".into(),
+        body,
+        thread: if same { items[0].thread.clone() } else { home.into() },
+        ask: String::new(),
+        reason: if need > 0 { "needs_you".into() } else { "digest".into() },
+        link: if items.iter().all(|i| i.link == items[0].link) { items[0].link.clone() } else { String::new() },
+    }
 }
 /// Who hears it: a device that is not muted, and a muted one only for what the person let through.
 pub fn hears(d: &Device, through: bool) -> bool { d.kind == "alert" && d.platform == "ios" && (!d.mute || through) }
 
-/// A send's result. `Dead`: the token is retired (docs/push-retries.md).
+/// A send's result. `Dead(reason)`: the token is retired AND the reason is preserved for diagnostics (never swallowed).
 #[derive(Clone, Debug, PartialEq)]
-pub enum Sent { Ok, Dead, Later(String) }
+pub enum Sent { Ok, Dead(String), Later(String) }
 pub trait Carrier: Send + Sync { fn send(self: Arc<Self>, hub: Arc<Hub>, d: Device, frame: apns::Frame) -> futures_util::future::BoxFuture<'static, Sent>; }
 
-enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, Prefs, SignIn(String, String), Secret(String, String), #[cfg(test)] RemindNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
-pub struct Push { tx: mpsc::UnboundedSender<Msg> }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DeviceDiag {
+    pub last_status: String,
+    pub last_error: String,
+    pub last_error_hint: String,
+    pub last_raw_code: String,
+    pub last_at: u64,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LastDelivery {
+    pub at: u64,
+    pub status: String,
+    pub sent: u64,
+    pub failed: u64,
+    pub reason: String,
+    pub hint: String,
+    pub raw_code: String,
+    pub suppressed: bool,
+    pub deferred: bool,
+}
+#[derive(Default)]
+pub struct Diagnostics {
+    pub devices: HashMap<String, DeviceDiag>,
+    pub last: Option<LastDelivery>,
+}
+
+enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, Prefs, SignIn(String, String), Secret(String, String), #[cfg(test)] RemindNow, #[cfg(test)] FlushNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
+pub struct Push { tx: mpsc::UnboundedSender<Msg>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, diag: Arc<Mutex<Diagnostics>> }
 impl Push {
     /// `push.seen`: a device opened the thread.
     pub fn seen(&self, thread: &str) { let _ = self.tx.send(Msg::Seen(thread.into())); }
     /// `push.clear`: everything waiting that is not an open ask leaves the book (the person cleared the badge; once, Nov 10, the backlog the desktop never marked seen).
     pub fn clear(&self) { let _ = self.tx.send(Msg::Clear); }
+    /// Structured push status for `push.status` RPC and Settings → Notifications diagnostics.
+    pub async fn status(&self, hub: &Arc<Hub>) -> Value {
+        let now = now_s();
+        let timeout_s = desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref());
+        let sessions = hub.desks.sessions_info(hub, now, timeout_s);
+        let any_active = sessions.iter().any(|s| s["active"] == true);
+        let (transport, transport_source) = if std::env::var_os("BACKPLANE_PUSH_SINK").is_some() {
+            ("sink", "env")
+        } else if let Some((.., from)) = apns::credentials(hub).await {
+            ("apns", from)
+        } else if enterprise::credentials(hub).await.is_some() {
+            ("enterprise", "enterprise.json")
+        } else {
+            ("unconfigured", "")
+        };
+        let raw_devices: Vec<Device> = { let w = self.bots.world().await; w.devices.values().cloned().collect() };
+        let (dev_diags, last) = {
+            let g = self.diag.lock().unwrap();
+            (g.devices.clone(), g.last.clone())
+        };
+        let mut devices: Vec<(String, Value)> = raw_devices.iter().filter(|d| d.kind == "alert").map(|d| {
+            let h = page::handle(&d.token);
+            let name = if !d.name.is_empty() { d.name.clone() } else if d.platform == "android" { format!("Android {}", &h[..4]) } else { format!("iPhone{} {}", if d.env == "sandbox" { " (test build)" } else { "" }, &h[..4]) };
+            let dd = dev_diags.get(&h);
+            let env = if d.platform == "android" && d.env.is_empty() { "fcm" } else { d.env.as_str() };
+            (h.clone(), json!({
+                "handle": h,
+                "name": name,
+                "platform": d.platform,
+                "env": env,
+                "bundle": d.bundle,
+                "mute": d.mute,
+                "registered_at": d.registered_at,
+                "last_status": dd.map(|x| x.last_status.as_str()).filter(|s| !s.is_empty()).unwrap_or("none"),
+                "last_error": dd.map(|x| x.last_error.as_str()).unwrap_or(""),
+                "last_error_hint": dd.map(|x| x.last_error_hint.as_str()).unwrap_or(""),
+                "last_raw_code": dd.map(|x| apns::canonical_code(&x.last_raw_code)).unwrap_or(""),
+                "last_at": dd.map(|x| x.last_at).unwrap_or(0),
+            }))
+        }).collect();
+        devices.sort_by(|a, b| a.0.cmp(&b.0));
+        let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let deferred_count = book.held.iter().filter(|i| i.deferred).count() as u64;
+        let quiet = hub.setting(QUIET).await.unwrap_or_default();
+        let onoff = |b: bool| if b { "on" } else { "off" };
+        let c_needs = category_on(hub.setting(CAT_NEEDS).await.as_deref(), CAT_NEEDS);
+        let c_mailroom = category_on(hub.setting(CAT_MAILROOM).await.as_deref(), CAT_MAILROOM);
+        let c_turns = category_on(hub.setting(CAT_TURNS).await.as_deref(), CAT_TURNS);
+        let c_swarm = category_on(hub.setting(CAT_SWARM).await.as_deref(), CAT_SWARM);
+        let c_system = category_on(hub.setting(CAT_SYSTEM).await.as_deref(), CAT_SYSTEM);
+        let c_reminders = category_on(hub.setting(CAT_REMINDERS).await.as_deref(), CAT_REMINDERS);
+        let all_off = !c_needs && !c_mailroom && !c_turns && !c_swarm && !c_system && !c_reminders;
+        let settings = json!({
+            CAT_NEEDS: onoff(c_needs),
+            CAT_MAILROOM: onoff(c_mailroom),
+            CAT_TURNS: onoff(c_turns),
+            CAT_SWARM: onoff(c_swarm),
+            CAT_SYSTEM: onoff(c_system),
+            CAT_REMINDERS: onoff(c_reminders),
+            DESK_TIMEOUT: timeout_s.to_string(),
+            SOUND: onoff(sound_on(hub.setting(SOUND).await.as_deref())),
+            QUIET: if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },
+            QUIET_URGENT: onoff(hub.setting(QUIET_URGENT).await.as_deref() == Some("on")),
+        });
+        let undelivered = hub.setting(UNDELIVERED).await.unwrap_or_default();
+        json!({
+            "transport": transport,
+            "transport_source": transport_source,
+            "timeout_s": timeout_s,
+            "all_off": all_off,
+            "deferred_count": deferred_count,
+            "active_sessions": sessions,
+            "any_active": any_active,
+            "undelivered": undelivered,
+            "settings": settings,
+            "devices": devices.into_iter().map(|x| x.1).collect::<Vec<_>>(),
+            "last_delivery": last.map(|mut l| { l.raw_code = apns::canonical_code(&l.raw_code).into(); serde_json::to_value(l).unwrap_or(Value::Null) }).unwrap_or(Value::Null),
+        })
+    }
+    /// `push.test`: send a test notification through the real carrier (ignores category toggles and quiet/burst).
+    /// Unless `force == true`, reports `status: "suppressed"` when an active desktop/web session is within `timeout_s`.
+    pub async fn test_push(&self, hub: &Arc<Hub>, force: bool) -> Value {
+        let now = now_s();
+        let timeout_s = desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref());
+        let sessions = hub.desks.sessions_info(hub, now, timeout_s);
+        let any_active = sessions.iter().any(|s| s["active"] == true);
+        if !force && any_active {
+            {
+                let mut g = self.diag.lock().unwrap();
+                g.last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: "Active desktop or web session within timeout".into(), hint: "Pass force: true (or click Send anyway) to bypass active-session suppression.".into(), raw_code: String::new(), suppressed: true, deferred: false });
+            }
+            return json!({
+                "ok": true,
+                "status": "suppressed",
+                "suppressed": true,
+                "timeout_s": timeout_s,
+                "active_sessions": sessions,
+                "sent": 0,
+                "failed": 0,
+                "results": [],
+                "message": "Suppressed because you're active on desktop or web"
+            });
+        }
+        let devices: Vec<Device> = { let w = self.bots.world().await; w.devices.values().filter(|d| d.kind == "alert").cloned().collect() };
+        let gate = if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(hub).await.is_none() { enterprise::credentials(hub).await } else { None };
+        let ios_devices: Vec<Device> = devices.iter().filter(|d| d.platform == "ios").cloned().collect();
+        if gate.is_none() && ios_devices.is_empty() {
+            return json!({
+                "ok": true,
+                "status": "no_devices",
+                "suppressed": false,
+                "transport": if apns::credentials(hub).await.is_some() { "apns" } else { "unconfigured" },
+                "sent": 0,
+                "failed": 0,
+                "results": [],
+                "message": "No push devices are registered"
+            });
+        }
+        let say = Say {
+            key: collapse_id(&format!("push-test-{now}")),
+            title: "Backplane".into(),
+            body: "Test notification from Backplane".into(),
+            thread: String::new(),
+            ask: String::new(),
+            reason: "test".into(),
+            link: String::new(),
+        };
+        let badge = crate::data::open_ask_total(hub);
+        let sound = sound_on(hub.setting(SOUND).await.as_deref());
+        let frame = apns::Frame::alert_with_sound(&say, badge, sound);
+        if let Some((url, token)) = gate {
+            let (sent, failed, why, gw_res) = enterprise::send_detailed(hub, &url, &token, &frame, true).await;
+            let results: Vec<Value> = gw_res.iter().map(|r| {
+                let (summary, hint) = apns::diagnose(&r.reason);
+                let code = apns::canonical_code(&r.reason);
+                json!({
+                    "handle": r.handle,
+                    "name": format!("iPhone {}", r.handle.chars().take(4).collect::<String>()),
+                    "platform": "ios",
+                    "env": "production",
+                    "status": if r.status == 200 { "ok" } else { "error" },
+                    "reason": summary,
+                    "hint": hint,
+                    "raw_code": code,
+                })
+            }).collect();
+            let (summary, hint) = why.as_deref().map(apns::diagnose).unwrap_or_default();
+            {
+                let mut g = self.diag.lock().unwrap();
+                for r in &gw_res {
+                    let (s, h) = apns::diagnose(&r.reason);
+                    g.devices.insert(r.handle.clone(), DeviceDiag { last_status: if r.status == 200 { "ok".into() } else { "error".into() }, last_error: s, last_error_hint: h, last_raw_code: r.reason.clone(), last_at: now });
+                }
+                g.last = Some(LastDelivery { at: now, status: if sent > 0 && failed == 0 { "ok".into() } else if failed > 0 { "error".into() } else { "no_devices".into() }, sent, failed, reason: summary.clone(), hint: hint.clone(), raw_code: why.clone().unwrap_or_default(), suppressed: false, deferred: false });
+            }
+            return json!({
+                "ok": true,
+                "status": if sent > 0 && failed == 0 { "ok" } else if failed > 0 { "error" } else { "no_devices" },
+                "suppressed": false,
+                "transport": "enterprise",
+                "sent": sent,
+                "failed": failed,
+                "reason": summary,
+                "hint": hint,
+                "raw_code": why.as_deref().map(apns::canonical_code).unwrap_or(""),
+                "results": results,
+            });
+        }
+        let (mut sent, mut failed, mut first_raw) = (0u64, 0u64, String::new());
+        let mut results = Vec::new();
+        for d in &ios_devices {
+            let h = page::handle(&d.token);
+            let name = if !d.name.is_empty() { d.name.clone() } else { format!("iPhone{} {}", if d.env == "sandbox" { " (test build)" } else { "" }, &h[..4]) };
+            match self.carrier.clone().send(hub.clone(), d.clone(), frame.clone()).await {
+                Sent::Ok => {
+                    sent += 1;
+                    self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "ok".into(), last_error: String::new(), last_error_hint: String::new(), last_raw_code: String::new(), last_at: now });
+                    results.push(json!({"handle": h, "name": name, "platform": d.platform, "env": d.env, "status": "ok", "reason": "", "hint": "", "raw_code": ""}));
+                }
+                Sent::Dead(raw) => {
+                    failed += 1;
+                    if first_raw.is_empty() { first_raw = raw.clone(); }
+                    let (summary, hint) = apns::diagnose(&raw);
+                    let code = apns::canonical_code(&raw);
+                    let _ = hub.commit(&crate::net::devices::dropped(&json!({"token": d.token}), now)).await;
+                    self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "dead".into(), last_error: summary.clone(), last_error_hint: hint.clone(), last_raw_code: code.into(), last_at: now });
+                    results.push(json!({"handle": h, "name": name, "platform": d.platform, "env": d.env, "status": "dead", "reason": summary, "hint": hint, "raw_code": code}));
+                }
+                Sent::Later(raw) => {
+                    failed += 1;
+                    if first_raw.is_empty() { first_raw = raw.clone(); }
+                    let (summary, hint) = apns::diagnose(&raw);
+                    let code = apns::canonical_code(&raw);
+                    self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "error".into(), last_error: summary.clone(), last_error_hint: hint.clone(), last_raw_code: code.into(), last_at: now });
+                    results.push(json!({"handle": h, "name": name, "platform": d.platform, "env": d.env, "status": "error", "reason": summary, "hint": hint, "raw_code": code}));
+                }
+            }
+        }
+        let (summary, hint) = apns::diagnose(&first_raw);
+        let first_code = apns::canonical_code(&first_raw);
+        self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: if sent > 0 && failed == 0 { "ok".into() } else { "error".into() }, sent, failed, reason: summary.clone(), hint: hint.clone(), raw_code: first_code.into(), suppressed: false, deferred: false });
+        json!({
+            "ok": true,
+            "status": if sent > 0 && failed == 0 { "ok" } else { "error" },
+            "suppressed": false,
+            "transport": if std::env::var_os("BACKPLANE_PUSH_SINK").is_some() { "sink" } else if apns::credentials(hub).await.is_some() { "apns" } else { "unconfigured" },
+            "sent": sent,
+            "failed": failed,
+            "reason": summary,
+            "hint": hint,
+            "raw_code": first_code,
+            "results": results,
+        })
+    }
     /// A test's explicit tick: every secret reminder waiting for its hour is due now, so no test waits on the clock.
     #[cfg(test)] pub fn remind_now(&self) { let _ = self.tx.send(Msg::RemindNow); }
+    /// A test's explicit tick: every held/deferred item is due now, so deterministic timeline tests never sleep.
+    #[cfg(test)] pub fn flush_now(&self) { let _ = self.tx.send(Msg::FlushNow); }
     /// Test only: returns once the worker has handled everything sent to it before this call (its messages are handled in order, one at a time)
     #[cfg(test)] pub async fn drained(&self) {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -306,35 +694,41 @@ impl crate::api::Observer for Watch {
     }
 }
 
-/// `push.seen {thread}`: a device opened it (a phone, or a desk looking at it: settings/alerts.rs `desk.look`). `push.clear`: everything but the open asks is dealt with. `push.state`: what is waiting, for a phone to set its badge and drop what was dealt with while it slept.
+/// `push.seen {thread}`, `push.clear`, `push.state`, `push.status`, `push.test`.
 struct PushRpc(Arc<Push>);
 impl crate::api::RpcHandler for PushRpc {
-    fn methods(&self) -> &'static [&'static str] { &["push.seen", "push.state", "push.clear"] }
+    fn methods(&self) -> &'static [&'static str] { &["push.seen", "push.state", "push.clear", "push.status", "push.test"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a crate::api::Caller, id: &'a Value, method: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if method == "push.clear" { self.0.clear(); return vec![json!({"t":"reply","id":id,"ok":true})] }
             if method == "push.seen" { self.0.seen(p["thread"].as_str().unwrap_or("")); return vec![json!({"t":"reply","id":id,"ok":true})] }
+            if method == "push.status" { return vec![json!({"t":"reply","id":id,"ok":true,"result":self.0.status(hub).await})] }
+            if method == "push.test" {
+                let force = p.get("force").and_then(Value::as_bool).unwrap_or(false);
+                return vec![json!({"t":"reply","id":id,"ok":true,"result":self.0.test_push(hub, force).await})];
+            }
             let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
             let mut keys: Vec<String> = book.open.iter().map(|i| i.key.clone()).collect(); keys.sort(); keys.dedup();
             let quiet = hub.setting(QUIET).await.unwrap_or_default();
-            vec![json!({"t":"reply","id":id,"ok":true,"result":{"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on")}})]
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
         })
     }
 }
 pub fn start(hub: &Arc<Hub>, bots: Arc<Bots>) -> Arc<Push> { start_with(hub, bots, Arc::new(apns::Apns::new())) }
 pub fn start_with(hub: &Arc<Hub>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>) -> Arc<Push> {
     let (tx, rx) = mpsc::unbounded_channel();
-    let p = Arc::new(Push { tx });
+    let diag = Arc::new(Mutex::new(Diagnostics::default()));
+    let p = Arc::new(Push { tx, bots: bots.clone(), carrier: carrier.clone(), diag: diag.clone() });
     hub.register_observer(Arc::new(Watch(p.clone())));
     hub.register_rpc(Arc::new(PushRpc(p.clone())));
-    hub.register_rpc(Arc::new(page::NotifyPage(bots.clone())));
+    hub.register_rpc(Arc::new(page::NotifyPage(bots.clone(), p.clone())));
     // said once at start, so a hub that cannot push says so in its log (never the values)
     { let hub = hub.clone(); tokio::spawn(async move { match apns::credentials(&hub).await { Some((.., from)) => eprintln!("backplane: push: APNs configured (from {from})"), None => match enterprise::credentials(&hub).await { Some((url, _)) => eprintln!("backplane: push: Enterprise push gateway configured ({url})"), None => eprintln!("backplane: push: APNs is not configured: set push.apns.key, push.apns.keyid and push.apns.team, or write ~/.config/backplane/apns.env") } } }); }
-    tokio::spawn(Worker { hub: hub.clone(), bots, carrier, book: Book::default() }.run(rx));
+    tokio::spawn(Worker { hub: hub.clone(), bots, carrier, book: Book::default(), diag }.run(rx));
     p
 }
 
-struct Worker { hub: Arc<Hub>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, book: Book }
+struct Worker { hub: Arc<Hub>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, book: Book, diag: Arc<Mutex<Diagnostics>> }
 fn now_s() -> u64 { now_ms() / 1000 }
 impl Worker {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
@@ -364,6 +758,7 @@ impl Worker {
             Msg::Secret(name, v) => self.secret(&name, &v).await,
             #[cfg(test)] Msg::Drained(done) => { let _ = done.send(()); }
             #[cfg(test)] Msg::RemindNow => { for i in &mut self.book.held { if i.id.ends_with("-again") { i.due = 0 } } self.flush().await }
+            #[cfg(test)] Msg::FlushNow => { for i in &mut self.book.held { if !i.id.ends_with("-again") { i.due = 0 } } self.flush().await }
             // the record of an expired sign-in: the alert, once; its clearing (the account is back) takes it off every phone
             Msg::SignIn(key, v) => {
                 let provider = key.strip_prefix(SIGNIN).unwrap_or("").to_string();
@@ -405,16 +800,58 @@ impl Worker {
         (quiet_left(&spec, wall).map(|left| now + left), self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on"))
     }
     async fn order(&mut self, e: Value) {
-        let ok = { let w = self.bots.world().await; admit(&e, &w) };
+        let (ok, is_swarm) = {
+            let w = self.bots.world().await;
+            let th = e["thread"].as_str().unwrap_or("");
+            let sw = !th.is_empty() && w.rooms.values().any(|r| !r.deleted && r.swarm() && r.members.iter().any(|m| m.strip_prefix("thread:") == Some(th)));
+            (admit(&e, &w), sw)
+        };
         if !ok { eprintln!("push: an order with no source was refused"); return }
         let s = |k: &str| e[k].as_str().unwrap_or("").to_string();
         let now = now_s();
-        let mut item = Item { id: s("id"), reason: s("reason"), thread: s("thread"), ask: s("ask"), text: s("text"), at: e["at"].as_u64().unwrap_or(now), due: 0, key: String::new(), link: s("link") };
+        let (how, kind) = (s("how"), s("kind"));
+        let mut item = Item { id: s("id"), reason: s("reason"), thread: s("thread"), ask: s("ask"), text: s("text"), at: e["at"].as_u64().unwrap_or(now), due: 0, key: String::new(), link: s("link"), deferred: false, once_deferred: false };
+        // Category enforcement: respect granular per-category hub settings on every push trigger.
+        let cat = category_of(&how, &item.reason, &item.id, &kind, is_swarm);
+        let cat_allowed = if cat == CAT_TURNS {
+            category_on(self.hub.setting(CAT_TURNS).await.as_deref(), CAT_TURNS)
+                || self.hub.setting(CAT_ALL).await.as_deref() == Some("on")
+        } else {
+            category_on(self.hub.setting(cat).await.as_deref(), cat)
+        };
+        if !cat_allowed {
+            self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: format!("Category {cat} is off"), hint: String::new(), raw_code: String::new(), suppressed: true, deferred: false });
+            return;
+        }
+        // Closed-ask guard: never push for an ask that is already answered/closed.
+        if !item.ask.is_empty() && crate::data::ask_thread(&self.hub, &item.ask).is_none() { return }
+        // Deterministic dedup: never double-deliver or double-count across retries/reconnects/restarts.
+        if self.book.is_duplicate(&item, now) { return }
         let (quiet, allowed) = self.quiet(now).await;
         let burst = self.hub.setting(BURST).await.and_then(|v| v.parse().ok()).unwrap_or(BURST_S);
-        match route(now, self.book.last, burst, quiet, allowed && item.reason == "needs_you") {
-            Some(t) => { item.due = t; self.book.held.push(item); self.save().await }
-            None => self.deliver(vec![item]).await,
+        let base_due = route(now, self.book.last, burst, quiet, allowed && item.reason == "needs_you");
+        // Presence-aware active desktop/web suppression & grace timeout.
+        let timeout_s = desk_timeout_s(self.hub.setting(DESK_TIMEOUT).await.as_deref());
+        let presence = self.hub.desks.presence(&self.hub, &item.thread, now, timeout_s);
+        let is_urgent = !item.ask.is_empty() || secret_item(&item.id) || item.reason == "needs_you" || item.id.starts_with("signin-");
+        match decide_presence(presence, is_urgent, now, timeout_s) {
+            PresenceAction::Suppress => {
+                self.book.remember(&item.id, now);
+                self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: "Active desktop or web session viewing this thread".into(), hint: String::new(), raw_code: String::new(), suppressed: true, deferred: false });
+                self.save().await;
+            }
+            PresenceAction::DeferUntil(defer_due) => {
+                item.due = base_due.map_or(defer_due, |r| r.max(defer_due));
+                item.deferred = true;
+                item.once_deferred = true;
+                self.book.held.push(item);
+                self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "deferred".into(), sent: 0, failed: 0, reason: "Deferred while desktop or web session is active".into(), hint: String::new(), raw_code: String::new(), suppressed: false, deferred: true });
+                self.save().await;
+            }
+            PresenceAction::DeliverNow => match base_due {
+                Some(t) => { item.due = t; self.book.held.push(item); self.save().await }
+                None => self.deliver(vec![item]).await,
+            },
         }
     }
     async fn flush(&mut self) {
@@ -424,18 +861,37 @@ impl Worker {
         if d.iter().any(|i| i.id.ends_with("-again")) {
             if let (Some(q), false) = self.quiet(now).await { let (wait, go): (Vec<Item>, Vec<Item>) = d.into_iter().partition(|i| i.id.ends_with("-again")); d = go; self.book.held.extend(wait.into_iter().map(|i| Item { due: q, ..i })); }
         }
-        if d.is_empty() { return self.save().await }
+        // Re-validate due items: drop already-closed asks and non-urgent deferred items whose thread is now actively viewed.
+        // Never re-defer a once_deferred item (guarantees zero infinite deferral when user walks away).
+        let timeout_s = desk_timeout_s(self.hub.setting(DESK_TIMEOUT).await.as_deref());
+        let mut ready = Vec::with_capacity(d.len());
+        for mut i in d {
+            if !i.ask.is_empty() && crate::data::ask_thread(&self.hub, &i.ask).is_none() {
+                self.book.remember(&i.id, now);
+                continue;
+            }
+            if i.deferred {
+                let is_urgent = !i.ask.is_empty() || secret_item(&i.id) || i.reason == "needs_you" || i.id.starts_with("signin-");
+                if !is_urgent && self.hub.desks.presence(&self.hub, &i.thread, now, timeout_s) == Presence::ActiveSameThread {
+                    self.book.remember(&i.id, now);
+                    continue;
+                }
+                i.deferred = false;
+            }
+            ready.push(i);
+        }
+        if ready.is_empty() { return self.save().await }
         // a secret's reminder takes the place of the alert it repeats (one on the phone, one in the badge)
-        let first: Vec<String> = d.iter().filter_map(|i| i.id.strip_suffix("-again").map(str::to_string)).collect();
+        let first: Vec<String> = ready.iter().filter_map(|i| i.id.strip_suffix("-again").map(str::to_string)).collect();
         if !first.is_empty() { self.deal(move |i| first.contains(&i.id)).await }
-        self.deliver(d).await
+        self.deliver(ready).await
     }
     async fn deliver(&mut self, mut items: Vec<Item>) {
         let now = now_s();
         let (devices, home) = { let w = self.bots.world().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
         let title = { let m = self.hub.model.read().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
         let say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
-        for i in &mut items { i.key = say.key.clone() }
+        for i in &mut items { i.key = say.key.clone(); i.deferred = false; self.book.remember(&i.id, now); }
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);
         let through = self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on") && say.reason == "needs_you";
         let badge = self.book.badge(self.asks());
@@ -444,7 +900,24 @@ impl Worker {
         let hearing: Vec<&Device> = devices.iter().filter(|d| hears(d, through)).collect();
         // no APNs key of this hub's own: the person's Enterprise gateway holds it (the phone registers its token there). Test doubles and the sink keep the carrier's path.
         let gate = if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() { enterprise::credentials(&self.hub).await } else { None };
-        let (sent, why) = match &gate { Some((url, token)) => enterprise::send(&self.hub, url, token, &frame, through).await, None => self.send(hearing.iter().copied(), &frame).await };
+        let (sent, failed, why) = match &gate {
+            Some((url, token)) => {
+                let (s, f, w, res) = enterprise::send_detailed(&self.hub, url, token, &frame, through).await;
+                let mut g = self.diag.lock().unwrap();
+                for r in &res {
+                    let (summary, hint) = apns::diagnose(&r.reason);
+                    g.devices.insert(r.handle.clone(), DeviceDiag { last_status: if r.status == 200 { "ok".into() } else { "error".into() }, last_error: summary, last_error_hint: hint, last_raw_code: r.reason.clone(), last_at: now });
+                }
+                (s, f, w)
+            }
+            None => self.send(hearing.iter().copied(), &frame).await,
+        };
+        {
+            let raw = why.clone().unwrap_or_default();
+            let (summary, hint) = apns::diagnose(&raw);
+            let status = if sent > 0 && failed == 0 { "ok" } else if failed > 0 || why.is_some() { "error" } else { "no_devices" };
+            self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: status.into(), sent, failed, reason: summary, hint, raw_code: raw, suppressed: false, deferred: false });
+        }
         let ev = json!({"$":"PushSent","key":say.key,"thread":say.thread,"ask":say.ask,"kind":say.reason,"title":say.title,"body":say.body,"badge":badge,"through":through,"sound":sound,"sent":sent,"why":if sent > 0 { "" } else { why.as_deref().unwrap_or("") },"link":say.link,"at":now});
         let _ = self.hub.commit(&ev).await;
         if !hearing.is_empty() || sent > 0 || (gate.is_some() && why.is_some()) { self.undelivered(if sent > 0 { None } else { why }, &home, now).await }
@@ -462,31 +935,56 @@ impl Worker {
         for e in evs { let _ = self.hub.commit(&e).await; }
     }
     async fn deal(&mut self, dealt: impl Fn(&Item) -> bool) {
+        let now = now_s();
+        let asks = self.asks();
+        let old_badge = self.book.badge(asks);
+        let cancelled_ids: Vec<String> = self.book.held.iter().filter(|i| dealt(i)).map(|i| i.id.clone()).collect();
         let (keys, changed) = self.book.deal(dealt);
         if !changed { return }
+        for id in &cancelled_ids { self.book.remember(id, now); }
         self.save().await;
-        let badge = self.book.badge(self.asks());
+        let badge = self.book.badge(asks);
+        // If only deferred (never-delivered) items were cancelled and the phone badge did not change, no silent clear push is needed.
+        if keys.is_empty() && badge == old_badge { return }
         let devices = { let w = self.bots.world().await; w.devices.values().cloned().collect::<Vec<_>>() };
         let frame = apns::Frame::clear(&keys, badge);
         // recorded first: a socket (Android, the desktop) hears the clear no later than an iOS phone does
-        let _ = self.hub.commit(&json!({"$":"PushCleared","keys":keys,"badge":badge,"at":now_s()})).await;
+        let _ = self.hub.commit(&json!({"$":"PushCleared","keys":keys,"badge":badge,"at":now})).await;
         if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() {
             if let Some((url, token)) = enterprise::credentials(&self.hub).await { let _ = enterprise::send(&self.hub, &url, &token, &frame, false).await; return }
         }
         let _ = self.send(devices.iter().filter(|d| d.kind == "alert" && d.platform == "ios"), &frame).await;
     }
     fn asks(&self) -> u64 { crate::data::open_ask_total(&self.hub) }
-    /// How many phones it reached, and why the last one it did not reach was missed.
-    async fn send(&self, devices: impl Iterator<Item = &Device>, frame: &apns::Frame) -> (u64, Option<String>) {
-        let (mut n, mut miss) = (0, None);
+    /// How many phones it reached, how many failed, and why the last failure occurred (never swallows Dead/BadDeviceToken).
+    async fn send(&self, devices: impl Iterator<Item = &Device>, frame: &apns::Frame) -> (u64, u64, Option<String>) {
+        let now = now_s();
+        let (mut n, mut failed, mut miss) = (0, 0, None);
         for d in devices {
+            let h = page::handle(&d.token);
             match self.carrier.clone().send(self.hub.clone(), d.clone(), frame.clone()).await {
-                Sent::Ok => n += 1,
-                Sent::Dead => { eprintln!("push: device {} retired: APNs refused its token for good", page::handle(&d.token)); let _ = self.hub.commit(&crate::net::devices::dropped(&json!({"token":d.token}), now_s())).await; }
-                Sent::Later(why) => { eprintln!("push: not delivered: {why}"); miss = Some(why) }
+                Sent::Ok => {
+                    n += 1;
+                    self.diag.lock().unwrap().devices.insert(h, DeviceDiag { last_status: "ok".into(), last_error: String::new(), last_error_hint: String::new(), last_raw_code: String::new(), last_at: now });
+                }
+                Sent::Dead(why) => {
+                    failed += 1;
+                    let (summary, hint) = apns::diagnose(&why);
+                    eprintln!("push: device {h} retired: APNs refused its token for good ({why})");
+                    self.diag.lock().unwrap().devices.insert(h, DeviceDiag { last_status: "dead".into(), last_error: summary, last_error_hint: hint, last_raw_code: why.clone(), last_at: now });
+                    miss = Some(why);
+                    let _ = self.hub.commit(&crate::net::devices::dropped(&json!({"token":d.token}), now)).await;
+                }
+                Sent::Later(why) => {
+                    failed += 1;
+                    let (summary, hint) = apns::diagnose(&why);
+                    eprintln!("push: not delivered: {why}");
+                    self.diag.lock().unwrap().devices.insert(h, DeviceDiag { last_status: "error".into(), last_error: summary, last_error_hint: hint, last_raw_code: why.clone(), last_at: now });
+                    miss = Some(why);
+                }
             }
         }
-        (n, miss)
+        (n, failed, miss)
     }
     async fn save(&self) { if let Ok(v) = serde_json::to_string(&self.book) { let _ = self.hub.commit(&json!({"$":"SettingSet","key":BOOK,"value":v,"at":now_s()})).await; } }
 }

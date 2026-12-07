@@ -9,7 +9,7 @@ use crate::bots::world::Device;
 #[derive(Default)] struct Fake { sent: StdMutex<Vec<(String, Frame)>>, dead: bool }
 impl Carrier for Fake {
     fn send(self: Arc<Self>, _hub: Arc<Hub>, d: Device, f: Frame) -> futures_util::future::BoxFuture<'static, Sent> {
-        self.sent.lock().unwrap().push((d.token, f)); let r = if self.dead { Sent::Dead } else { Sent::Ok }; Box::pin(async move { r })
+        self.sent.lock().unwrap().push((d.token, f)); let r = if self.dead { Sent::Dead("BadDeviceToken".into()) } else { Sent::Ok }; Box::pin(async move { r })
     }
 }
 impl Fake {
@@ -277,7 +277,7 @@ fn quiet_window_around(m: u64) -> String {
     assert_eq!(push::route(1000, 0, 120, Some(5000), false), Some(5000)); assert_eq!(push::route(1000, 0, 120, Some(5000), true), None, "through passes quiet");
     assert_eq!(push::route(1000, 950, 120, Some(5000), true), Some(1070), "but not the burst"); assert_eq!(push::route(1000, 950, 120, Some(1010), false), Some(1070));
 }
-fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.into(), reason: reason.into(), thread: th.into(), ask: ask.into(), text: format!("text {id}"), at: 1, due: 0, key: format!("k-{id}"), link: String::new() } }
+fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.into(), reason: reason.into(), thread: th.into(), ask: ask.into(), text: format!("text {id}"), at: 1, due: 0, key: format!("k-{id}"), link: String::new(), deferred: false, once_deferred: false } }
 #[test] fn a_collapsed_push_links_its_shared_thread_else_home() {
     let one = push::collapse(&[item("a", "t1", "x", "done")], "Bub", "home", "s"); assert_eq!((one.key.as_str(), one.title.as_str(), one.body.as_str(), one.thread.as_str(), one.ask.as_str()), ("push-a", "Bub", "text a", "t1", "x"));
     assert_eq!(push::collapse(&[item("a", "t1", "", "done")], "", "home", "s").title, "Backplane");
@@ -285,7 +285,7 @@ fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.int
     let mix = push::collapse(&[item("a", "t1", "", "needs_you"), item("b", "t2", "", "done")], "Bub", "home", "s"); assert_eq!((mix.thread.as_str(), mix.body.as_str(), mix.reason.as_str()), ("home", "1 of 2 need you", "needs_you"));
 }
 #[test] fn the_book_counts_and_clears() {
-    let mut b = Book { open: vec![item("a", "t1", "x", "needs_you"), item("b", "t1", "", "done")], held: vec![Item { due: 50, ..item("c", "t2", "", "done") }], last: 0 };
+    let mut b = Book { open: vec![item("a", "t1", "x", "needs_you"), item("b", "t1", "", "done")], held: vec![Item { due: 50, ..item("c", "t2", "", "done") }], last: 0, seen_ids: vec![] };
     assert_eq!(b.badge(1), 3, "an ask once, and the items not about one"); assert_eq!(b.next(), Some(50));
     assert!(b.due(49).is_empty()); assert_eq!(b.due(50).len(), 1); assert!(b.held.is_empty());
     b.open[1].key = "k-a".into(); // two items shown as one
@@ -295,7 +295,7 @@ fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.int
     b.trim(1000 + 8 * 86400); assert!(b.open.is_empty(), "a week on it is gone");
 }
 #[test] fn who_hears() {
-    let d = |p: &str, k: &str, m: bool| Device { token: "t".into(), platform: p.into(), kind: k.into(), env: "sandbox".into(), bundle: "b".into(), mute: m };
+    let d = |p: &str, k: &str, m: bool| Device { token: "t".into(), platform: p.into(), kind: k.into(), env: "sandbox".into(), bundle: "b".into(), mute: m, ..Default::default() };
     assert!(push::hears(&d("ios", "alert", false), false) && push::hears(&d("ios", "alert", true), true) && !push::hears(&d("ios", "alert", true), false));
     assert!(!push::hears(&d("ios", "activity", false), true) && !push::hears(&d("ios", "start", false), true) && !push::hears(&d("android", "alert", false), true));
 }
@@ -303,8 +303,8 @@ fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.int
     assert_eq!(push::short("\n  first line\nsecond", 50), "first line"); assert_eq!(push::short("one two three four", 10), "one two…"); assert!(push::short(&"x".repeat(300), 180).chars().count() <= 180);
 }
 #[test] fn apns_answers_and_frames() {
-    assert_eq!(apns::outcome("200", ""), Sent::Ok); assert_eq!(apns::outcome("410", r#"{"reason":"Unregistered"}"#), Sent::Dead);
-    for r in ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"] { assert_eq!(apns::outcome("400", &format!("{{\"reason\":\"{r}\"}}")), Sent::Dead, "{r}") }
+    assert_eq!(apns::outcome("200", ""), Sent::Ok); assert_eq!(apns::outcome("410", r#"{"reason":"Unregistered"}"#), Sent::Dead("Unregistered".into()));
+    for r in ["BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"] { assert_eq!(apns::outcome("400", &format!("{{\"reason\":\"{r}\"}}")), Sent::Dead(r.into()), "{r}") }
     assert!(matches!(apns::outcome("400", r#"{"reason":"TopicDisallowed"}"#), Sent::Later(_)), "the key may not push to the topic: the phone's token is fine (Nov 10)");
     assert_eq!(apns::said("alert push-a to abc (production dev.b)", "200", "", "ID-1", &Sent::Ok), "push: APNs alert push-a to abc (production dev.b): 200 apns-id ID-1");
     assert_eq!(apns::said("alert k to abc (production dev.b)", "400", r#"{"reason":"TopicDisallowed"}"#, "ID-2", &Sent::Later(String::new())), "push: APNs alert k to abc (production dev.b): 400 TopicDisallowed apns-id ID-2: kept");
@@ -359,7 +359,7 @@ fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.int
 // 0.14's rule (src/server/push.bend): an alert is a push of its own, raised when a thread's alert record is written, unless a desk in use is showing the thread
 #[tokio::test] async fn a_threads_alert_reaches_the_phone_unless_a_focused_desk_shows_it() {
     let (hub, bots, _rec) = start("push-alert", "").await;
-    set(&hub, push::QUIET, "off").await; set(&hub, push::BURST, "0").await; device(&hub, "tok1").await;
+    set(&hub, push::QUIET, "off").await; set(&hub, push::BURST, "0").await; set(&hub, push::DESK_TIMEOUT, "0").await; set(&hub, push::CAT_TURNS, "on").await; device(&hub, "tok1").await;
     let fake = Arc::new(Fake::default()); let p = push::start_with(&hub, bots.clone(), fake.clone());
     let desks = crate::settings::alerts::start(&hub);
     let settle = || quiesce(&hub, &bots, &p, Some(&*desks));
@@ -449,7 +449,7 @@ async fn asks(hub: &Arc<Hub>, st: &mut crate::state::State, ev: Value) { for e i
 async fn flip(s: &S, st: &mut crate::state::State, k: &str, v: &str) { press(s, "setting", &format!("{k}={v}"), json!({})).await.unwrap(); st.apply_line(&json!({"$":"SettingSet","key":k,"value":v,"at":1}).to_string()); }
 
 #[tokio::test] async fn each_notify_switch_changes_whether_a_thread_alerts_the_phone() {
-    let s = setup("page-switch").await; worker(&s.hub, "tw").await; let _desks = s.desks();
+    let s = setup("page-switch").await; worker(&s.hub, "tw").await; let _desks = s.desks(); set(&s.hub, push::CAT_TURNS, "on").await;
     let mut st = crate::state::State::new();
     st.apply_line(r#"{"$":"ThreadCreated","id":"tw","project":"","title":"Worker","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}"#);
     let say = |n: u64, text: &str| json!({"$":"MessagePosted","thread":"tw","msg":format!("w{n}"),"role":"user","text":text,"at":n});
@@ -685,4 +685,213 @@ impl Carrier for Keyless {
     hub.commit(&json!({"$":"MessagePosted","thread":chat,"msg":"p3","role":"user","text":"go 3","at":now_s() + 4})).await.unwrap();
     let r = bots.tool_call_at(&chat, "notify_person", &json!({"reason":"needs_you","text":"third"}), now_s() + 5).await; assert!(r.0, "{r:?}");
     quiesce(&hub, &bots, &p, None).await; assert_eq!(hub.setting(push::UNDELIVERED).await.unwrap_or_default(), "");
+}
+
+// ---- Deterministic Presence, Deferral, Dedup, Badge, Categories & Diagnostics Tests ----
+
+#[test]
+fn collapse_id_is_deterministic_and_bounded_to_apns_64_byte_limit() {
+    assert_eq!(push::collapse_id("push-short"), "push-short");
+    let long = format!("push-alert-{}", "a".repeat(200));
+    let c1 = push::collapse_id(&long);
+    let c2 = push::collapse_id(&long);
+    assert_eq!(c1, c2, "deterministic across calls");
+    assert!(c1.len() <= 64 && c1.is_ascii(), "APNs 64-byte ASCII limit: {c1}");
+    let spaced = push::collapse_id("push with spaces");
+    assert!(spaced.len() <= 64 && spaced.bytes().all(|b| b.is_ascii_graphic()), "{spaced}");
+    // Multi-item batch collapse is deterministic regardless of item order
+    let s1 = push::collapse(&[item("b", "t1", "", "done"), item("a", "t2", "", "needs_you")], "Bub", "home", "111");
+    let s2 = push::collapse(&[item("a", "t2", "", "needs_you"), item("b", "t1", "", "done")], "Bub", "home", "999");
+    assert_eq!(s1.key, s2.key, "multi-item collapse key ignores wall timestamp and order");
+    assert!(s1.key.len() <= 64);
+}
+
+#[test]
+fn presence_state_and_decision_matrix() {
+    use crate::settings::alerts::{presence_state, Look, Presence};
+    let mk = |th: &str, focused: bool, at: u64, active_at: u64, kind: &str| Look {
+        thread: th.into(), focused, at, active_at, kind: kind.into(),
+    };
+    // Active desktop on same thread within 60s
+    let same = vec![(1, mk("t1", true, 1000, 990, "desktop"))];
+    assert_eq!(presence_state(&same, "t1", 1000, 60), Presence::ActiveSameThread);
+    assert_eq!(push::decide_presence(Presence::ActiveSameThread, false, 1000, 60), push::PresenceAction::Suppress);
+    assert_eq!(push::decide_presence(Presence::ActiveSameThread, true, 1000, 60), push::PresenceAction::DeferUntil(1060));
+    // Active web on other thread within 60s
+    let other = vec![(1, mk("t2", true, 1000, 980, "web"))];
+    assert_eq!(presence_state(&other, "t1", 1000, 60), Presence::ActiveOtherThread);
+    assert_eq!(push::decide_presence(Presence::ActiveOtherThread, false, 1000, 60), push::PresenceAction::DeferUntil(1060));
+    assert_eq!(push::decide_presence(Presence::ActiveOtherThread, true, 1000, 60), push::PresenceAction::DeferUntil(1060));
+    // Idle past timeout (active_at 900, now 1000, timeout 60) -> Away -> DeliverNow
+    let idle = vec![(1, mk("t1", true, 1000, 900, "desktop"))];
+    assert_eq!(presence_state(&idle, "t1", 1000, 60), Presence::Away);
+    assert_eq!(push::decide_presence(Presence::Away, false, 1000, 60), push::PresenceAction::DeliverNow);
+    // Unfocused -> Away
+    let unfocus = vec![(1, mk("t1", false, 1000, 1000, "desktop"))];
+    assert_eq!(presence_state(&unfocus, "t1", 1000, 60), Presence::Away);
+    // Mobile client NEVER suppresses mobile push
+    let mobile = vec![(1, mk("t1", true, 1000, 1000, "mobile"))];
+    assert_eq!(presence_state(&mobile, "t1", 1000, 60), Presence::Away);
+    // Timeout 0 (Off) -> always Away / DeliverNow
+    assert_eq!(presence_state(&same, "t1", 1000, 0), Presence::Away);
+    assert_eq!(push::decide_presence(Presence::ActiveOtherThread, false, 1000, 0), push::PresenceAction::DeliverNow);
+}
+
+#[test]
+fn book_badge_excludes_deferred_items_and_deduplicates_ids() {
+    let mut b = Book::default();
+    b.open.push(item("a", "t1", "", "done"));
+    b.open.push(item("a", "t1", "", "done")); // even if duplicated, badge counts once
+    b.held.push(Item { deferred: true, due: 500, ..item("def1", "t2", "", "done") });
+    b.held.push(Item { deferred: false, due: 500, ..item("quiet1", "t3", "", "done") });
+    assert_eq!(b.badge(1), 3, "1 ask + 1 unique open ('a') + 1 non-deferred held ('quiet1'), excluding deferred 'def1'");
+    assert!(b.is_duplicate(&item("a", "t1", "", "done"), 100));
+    assert!(b.is_duplicate(&item("def1", "t2", "", "done"), 100));
+    b.remember("past-id", 1000);
+    assert!(b.is_duplicate(&item("past-id", "t9", "", "done"), 1500), "within 24h dedup window");
+    assert!(!b.is_duplicate(&item("past-id", "t9", "", "done"), 1000 + 24 * 3600), "expired after 24h");
+}
+
+#[tokio::test]
+async fn active_web_session_defers_other_thread_then_cancels_on_read_or_fires_once_on_timeout() {
+    let s = setup("presence-web").await;
+    let desks = s.desks();
+    set(&s.hub, push::DESK_TIMEOUT, "60").await;
+    set(&s.hub, push::CAT_TURNS, "on").await;
+    worker(&s.hub, "tv").await;
+    worker(&s.hub, "tw1").await;
+    worker(&s.hub, "tw2").await;
+    let _o = s.hub.attach(11);
+    let now = now_s();
+    // Active Web session focused on tv
+    desks.say_full(11, "tv", true, now, now, "web");
+    // Alert on tw1 -> deferred (0 immediate pushes, badge stays 0)
+    set(&s.hub, "alert.tw1", "done\tturn-tw1\tm\t1.1\tFirst finished").await;
+    settle(&s).await;
+    assert!(s.fake.alerts().is_empty(), "deferred while Web is active on tv");
+    let book: Book = serde_json::from_str(&s.hub.setting(push::BOOK).await.unwrap_or_default()).unwrap_or_default();
+    assert_eq!(book.held.len(), 1);
+    assert!(book.held[0].deferred);
+    assert_eq!(book.badge(0), 0, "deferred item does not inflate phone badge");
+    // User reads tw1 on Web before timeout -> cancelled cleanly (0 pushes, 0 clears needed!)
+    s.push.seen("tw1");
+    settle(&s).await;
+    s.push.flush_now();
+    settle(&s).await;
+    assert!(s.fake.alerts().is_empty(), "reading tw1 before timeout cancelled the deferred push");
+    assert!(s.fake.clears().is_empty(), "never-delivered deferred item needs no silent clear");
+    // Alert on tw2 while still on tv -> deferred; user does NOT read tw2; timeout expires -> fires ONCE
+    set(&s.hub, "alert.tw2", "done\tturn-tw2\tm\t1.2\tSecond finished").await;
+    settle(&s).await;
+    assert!(s.fake.alerts().is_empty(), "still deferred before expiry");
+    s.push.flush_now();
+    let a = s.fake.wait(1).await;
+    assert_eq!(a.len(), 1, "fires exactly once on timeout expiry: {a:?}");
+    assert_eq!(a[0]["aps"]["badge"], 1);
+    // Flushing again does NOT re-fire or double-count
+    s.push.flush_now();
+    settle(&s).await;
+    assert_eq!(s.fake.alerts().len(), 1, "never double-fires after expiry");
+}
+
+#[tokio::test]
+async fn unfocused_or_idle_desktop_delivers_immediately() {
+    let s = setup("presence-away").await;
+    let desks = s.desks();
+    set(&s.hub, push::DESK_TIMEOUT, "60").await;
+    set(&s.hub, push::CAT_TURNS, "on").await;
+    worker(&s.hub, "tw").await;
+    let _o = s.hub.attach(12);
+    let now = now_s();
+    // Focused desktop, but idle for 120s (> 60s timeout)
+    desks.say_full(12, "other", true, now, now.saturating_sub(120), "desktop");
+    set(&s.hub, "alert.tw", "done\tturn-idle\tm\t1.1\tIdle delivery").await;
+    let a = s.fake.wait(1).await;
+    assert_eq!(a.len(), 1, "idle desktop past timeout delivers immediately: {a:?}");
+}
+
+#[tokio::test]
+async fn duplicate_alerts_and_same_ask_never_double_fire_or_double_count() {
+    let s = setup("dedup-exact").await;
+    let _desks = s.desks();
+    set(&s.hub, push::DESK_TIMEOUT, "0").await;
+    set(&s.hub, push::CAT_TURNS, "on").await;
+    worker(&s.hub, "tw").await;
+    // Fire same logical alert key twice at different timestamps -> delivered ONCE
+    push::alert(&s.hub, "tw", "done", "same-key-1", "Finished step", "", now_s()).await;
+    let a = s.fake.wait(1).await;
+    assert_eq!(a.len(), 1);
+    push::alert(&s.hub, "tw", "done", "same-key-1", "Finished step", "", now_s() + 5).await;
+    settle(&s).await;
+    assert_eq!(s.fake.alerts().len(), 1, "duplicate alert key with newer timestamp is deduped");
+    // Same open ask from both alert.<thread> and notify_person -> delivered ONCE, badge accurate
+    s.hub.commit(&json!({"$":"AskOpened","id":"ask-dup-1","thread":"tw","tool":"Bash","detail":"run","at":now_s()})).await.unwrap();
+    push::alert(&s.hub, "tw", "ask", "ask-k", "Needs you: run", "ask-dup-1", now_s()).await;
+    let a = s.fake.wait(2).await;
+    assert_eq!(a.len(), 2);
+    let r = s.bots.tool_call_at(&s.chat, "notify_person", &json!({"reason":"needs_you","text":"Approve run","ask":"ask-dup-1"}), now_s() + 2).await;
+    assert!(r.0, "{r:?}");
+    settle(&s).await;
+    assert_eq!(s.fake.alerts().len(), 2, "same ask from notify_person does not double-fire");
+    let book: Book = serde_json::from_str(&s.hub.setting(push::BOOK).await.unwrap_or_default()).unwrap_or_default();
+    assert_eq!(book.badge(1), 2, "1 unique done + 1 unique open ask = badge 2");
+    assert!(book.seen_ids.iter().any(|d| d.id == "alert-tw-done-same-key-1"), "persisted dedup window recorded id");
+}
+
+#[tokio::test]
+async fn granular_category_toggles_and_push_status_and_test_rpc() {
+    let s = setup("cat-status-test").await;
+    let desks = s.desks();
+    set(&s.hub, push::DESK_TIMEOUT, "60").await;
+    // Turning notify.mailroom off suppresses notify_person pushes
+    press(&s, "setting", "notify.mailroom=off", json!({})).await.unwrap();
+    let r = notify(&s, "needs_you", "Suppressed bot alert", now_s()).await;
+    assert!(r.0, "{r:?}");
+    settle(&s).await;
+    assert!(s.fake.alerts().is_empty(), "notify.mailroom=off suppressed bot push");
+    // push.test with active desktop & force=false reports suppressed
+    let _o = s.hub.attach(15);
+    let now = now_s();
+    desks.say_full(15, "t1", true, now, now, "desktop");
+    let h = s.hub.rpc_for("push.test").unwrap();
+    let res = h.call(&s.hub, &caller(), &json!(1), "push.test", &json!({"force": false})).await.remove(0);
+    assert_eq!(res["result"]["status"], "suppressed");
+    assert_eq!(res["result"]["suppressed"], true);
+    assert_eq!(res["result"]["sent"], 0);
+    // push.test with force=true bypasses active session AND category toggles
+    let res = h.call(&s.hub, &caller(), &json!(2), "push.test", &json!({"force": true})).await.remove(0);
+    assert_eq!(res["result"]["status"], "ok");
+    assert_eq!(res["result"]["sent"], 1);
+    assert_eq!(res["result"]["results"].as_array().unwrap().len(), 1);
+    assert_eq!(res["result"]["results"][0]["env"], "sandbox");
+    // push.status returns structured devices, timeout_s, active_sessions, settings, all_off, deferred_count, last_delivery
+    let hs = s.hub.rpc_for("push.status").unwrap();
+    let st = hs.call(&s.hub, &caller(), &json!(3), "push.status", &json!({})).await.remove(0);
+    assert_eq!(st["result"]["timeout_s"], 60);
+    assert_eq!(st["result"]["any_active"], true);
+    assert_eq!(st["result"]["all_off"], false);
+    assert_eq!(st["result"]["deferred_count"], 0);
+    assert_eq!(st["result"]["settings"]["notify.mailroom"], "off");
+    assert_eq!(st["result"]["settings"]["notify.needs"], "on");
+    assert_eq!(st["result"]["settings"]["notify.turns"], "off");
+    assert_eq!(st["result"]["settings"]["notify.desk.timeout.s"], "60");
+    assert_eq!(st["result"]["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(st["result"]["devices"][0]["last_status"], "ok");
+}
+
+#[tokio::test]
+async fn dead_token_is_retired_and_surfaces_diagnostics_never_swallowed() {
+    let s = setup_with("dead-diag", Fake { dead: true, ..Fake::default() }).await;
+    set(&s.hub, push::DESK_TIMEOUT, "0").await;
+    let r = notify(&s, "needs_you", "to a dead phone", now_s()).await;
+    assert!(r.0, "{r:?}");
+    until(&s.hub, |l| l.iter().any(|e| e["$"] == "PushSent")).await;
+    let sent = log(&s.hub).into_iter().find(|e| e["$"] == "PushSent").unwrap();
+    assert_eq!(sent["sent"], 0);
+    assert_eq!(sent["why"], "BadDeviceToken", "BadDeviceToken must never be swallowed as empty");
+    let hs = s.hub.rpc_for("push.status").unwrap();
+    let st = hs.call(&s.hub, &caller(), &json!(9), "push.status", &json!({})).await.remove(0);
+    assert_eq!(st["result"]["last_delivery"]["status"], "error");
+    assert_eq!(st["result"]["last_delivery"]["raw_code"], "BadDeviceToken");
+    assert!(!st["result"]["last_delivery"]["hint"].as_str().unwrap_or("").is_empty());
 }

@@ -37,25 +37,41 @@ fn safe_reason(s: &str) -> &str {
     if s.contains("://") || s.contains("/3/device/") || long_hex { "Enterprise push delivery failed" } else { s }
 }
 
-/// What the gateway's answer means: how many phones it reached, and why none was (None when the person simply has no phone registered there or unmuted).
-pub fn outcome(code: u16, body: &str) -> (u64, Option<String>) {
+/// One per-device result reported by the Enterprise push gateway.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GatewayResult { pub handle: String, pub status: u16, pub reason: String }
+
+/// Detailed outcome from the gateway: `(sent, failed, first_error_reason, per_device_results)`.
+pub fn detailed_outcome(code: u16, body: &str) -> (u64, u64, Option<String>, Vec<GatewayResult>) {
     match code {
         200 => {
             let v: Value = serde_json::from_str(body).unwrap_or_default();
             let (sent, failed) = (v["sent"].as_u64().unwrap_or(0), v["failed"].as_u64().unwrap_or(0));
-            if sent > 0 { return (sent, None) }
-            if failed == 0 { return (0, None) }
-            let reason = v["results"].as_array()
-                .and_then(|a| a.iter().find_map(|r| (r["status"].as_u64() != Some(200)).then(|| r["reason"].as_str().filter(|s| !s.is_empty())).flatten()))
-                .or_else(|| v["errors"].as_array().and_then(|a| a.first()).and_then(|e| e.as_str().or_else(|| e["reason"].as_str())).filter(|s| !s.is_empty()))
-                .map(safe_reason)
+            let results: Vec<GatewayResult> = v["results"].as_array().map(|a| {
+                a.iter().map(|r| {
+                    let st = r["status"].as_u64().unwrap_or(0) as u16;
+                    let raw = r["reason"].as_str().unwrap_or("");
+                    let reason = if st == 200 { String::new() } else { safe_reason(raw).to_string() };
+                    GatewayResult { handle: r["handle"].as_str().unwrap_or("").to_string(), status: st, reason }
+                }).collect()
+            }).unwrap_or_default();
+            if sent > 0 && failed == 0 { return (sent, 0, None, results) }
+            if sent == 0 && failed == 0 { return (0, 0, None, results) }
+            let reason = results.iter().find(|r| r.status != 200 && !r.reason.is_empty()).map(|r| r.reason.as_str())
+                .or_else(|| v["errors"].as_array().and_then(|a| a.first()).and_then(|e| e.as_str().or_else(|| e["reason"].as_str())).filter(|s| !s.is_empty()).map(safe_reason))
                 .unwrap_or("Enterprise push delivery failed");
-            (0, Some(reason.to_string()))
+            (sent, failed, Some(reason.to_string()), results)
         }
-        401 | 403 => (0, Some("Enterprise push sign-in expired or revoked".into())),
-        429 => (0, Some("Enterprise push rate limited".into())),
-        _ => (0, Some(format!("Enterprise push HTTP {code}"))),
+        401 | 403 => (0, 1, Some("Enterprise push sign-in expired or revoked".into()), vec![]),
+        429 => (0, 1, Some("Enterprise push rate limited".into()), vec![]),
+        _ => (0, 1, Some(format!("Enterprise push HTTP {code}")), vec![]),
     }
+}
+
+/// What the gateway's answer means: how many phones it reached, and why none was (None when the person simply has no phone registered there or unmuted).
+pub fn outcome(code: u16, body: &str) -> (u64, Option<String>) {
+    let (sent, _failed, reason, _results) = detailed_outcome(code, body);
+    if sent > 0 { (sent, None) } else { (0, reason) }
 }
 
 fn post(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String), String> {
@@ -78,16 +94,22 @@ fn post(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String)
     r
 }
 
-/// Send one frame through the gateway: how many phones it reached, and why it reached none (never the token).
-pub async fn send(hub: &Arc<Hub>, url: &str, token: &str, f: &Frame, through: bool) -> (u64, Option<String>) {
-    if crate::copy::on() { return (0, Some("a copy of a log sends nothing".into())) }
+/// Send one frame through the gateway with full per-device diagnostics (never logs token).
+pub async fn send_detailed(hub: &Arc<Hub>, url: &str, token: &str, f: &Frame, through: bool) -> (u64, u64, Option<String>, Vec<GatewayResult>) {
+    if crate::copy::on() { return (0, 0, Some("a copy of a log sends nothing".into()), vec![]) }
     let body = json!({"pushType": f.push_type, "priority": f.priority, "collapseId": f.collapse, "payload": f.payload, "through": through}).to_string();
     let (home, url, token) = (hub.cfg.home.clone(), url.to_string(), token.to_string());
     match tokio::task::spawn_blocking(move || post(&home, &url, &token, &body)).await {
-        Ok(Ok((code, body))) => { let r = outcome(code, &body); eprintln!("push: Enterprise {} {}: HTTP {code}", f.push_type, f.collapse); r }
-        Ok(Err(e)) => { eprintln!("push: Enterprise not sent: {e}"); (0, Some(format!("Enterprise push not sent: {e}"))) }
-        Err(_) => (0, Some("Enterprise push task failed".into())),
+        Ok(Ok((code, body))) => { let r = detailed_outcome(code, &body); eprintln!("push: Enterprise {} {}: HTTP {code}", f.push_type, f.collapse); r }
+        Ok(Err(e)) => { eprintln!("push: Enterprise not sent: {e}"); (0, 1, Some(format!("Enterprise push not sent: {e}")), vec![]) }
+        Err(_) => (0, 1, Some("Enterprise push task failed".into()), vec![]),
     }
+}
+
+/// Send one frame through the gateway: how many phones it reached, and why it reached none (never the token).
+pub async fn send(hub: &Arc<Hub>, url: &str, token: &str, f: &Frame, through: bool) -> (u64, Option<String>) {
+    let (sent, _failed, why, _results) = send_detailed(hub, url, token, f, through).await;
+    if sent > 0 { (sent, None) } else { (0, why) }
 }
 
 #[cfg(test)]

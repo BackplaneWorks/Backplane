@@ -10,12 +10,12 @@ use std::sync::Arc;
 /// The handle the page knows a phone by: twelve hex digits of its token's hash.
 pub fn handle(token: &str) -> String { Sha256::digest(token.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect() }
 
-/// The phones that hear a push, as `info["push.devices"]` (a JSON list of `{h, name, mute}`), sorted by handle so an unchanged set reads the same.
+/// The phones that hear a push, as `info["push.devices"]` (a JSON list of `{h, name, mute, platform, env, bundle, registered_at}`), sorted by handle so an unchanged set reads the same.
 pub fn devices_info<'a>(devices: impl Iterator<Item = &'a Device>) -> String {
-    let mut v: Vec<(String, Value)> = devices.filter(|d| d.kind == "alert" && d.platform == "ios").map(|d| {
+    let mut v: Vec<(String, Value)> = devices.filter(|d| d.kind == "alert").map(|d| {
         let h = handle(&d.token);
-        let name = format!("iPhone{} {}", if d.env == "sandbox" { " (test build)" } else { "" }, &h[..4]);
-        (h.clone(), json!({"h": h, "name": name, "mute": d.mute}))
+        let name = if !d.name.is_empty() { d.name.clone() } else if d.platform == "android" { format!("Android {}", &h[..4]) } else { format!("iPhone{} {}", if d.env == "sandbox" { " (test build)" } else { "" }, &h[..4]) };
+        (h.clone(), json!({"h": h, "name": name, "mute": d.mute, "platform": d.platform, "env": d.env, "bundle": d.bundle, "registered_at": d.registered_at}))
     }).collect();
     v.sort_by(|a, b| a.0.cmp(&b.0));
     if v.is_empty() { return String::new() }
@@ -23,7 +23,18 @@ pub fn devices_info<'a>(devices: impl Iterator<Item = &'a Device>) -> String {
 }
 
 /// The settings a press of `setting` may write here: the alert kinds, sound, and urgent, each on or off.
-const TOGGLES: [&str; 6] = ["notify.needs", "notify.settled", "notify.reminders", "notify.all", super::SOUND, super::QUIET_URGENT];
+const TOGGLES: [&str; 10] = [
+    super::CAT_NEEDS,
+    super::CAT_MAILROOM,
+    super::CAT_TURNS,
+    super::CAT_SETTLED,
+    super::CAT_SWARM,
+    super::CAT_SYSTEM,
+    super::CAT_REMINDERS,
+    super::CAT_ALL,
+    super::SOUND,
+    super::QUIET_URGENT,
+];
 
 /// The rows, for a client that asks, the rarely needed ones marked and last as on the desktop (`present::settings::mark_adv`).
 pub async fn rows(hub: &Arc<Hub>, bots: &Bots) -> Vec<Value> {
@@ -65,6 +76,11 @@ pub async fn act(hub: &Arc<Hub>, bots: &Bots, action: &str, value: &str, fields:
             let token = { let w = bots.world().await; w.devices.values().find(|d| handle(&d.token) == h).map(|d| d.token.clone()) }.ok_or("that phone is not registered any more")?;
             crate::net::devices::prefs(&json!({"token": token, "mute": v == "on"}), now).ok_or("bad device")?
         }
+        "notify-desk-timeout" => {
+            if !super::desk_timeout_ok(value) { return Err("timeout must be off or 0..3600 seconds".into()) }
+            let norm = if value.trim() == "off" { "0".to_string() } else { super::desk_timeout_s(Some(value)).to_string() };
+            set(super::DESK_TIMEOUT, &norm)
+        }
         "notify-sound-test" => return Ok(()),
         _ => return Err("unknown action".into()),
     };
@@ -72,14 +88,21 @@ pub async fn act(hub: &Arc<Hub>, bots: &Bots, action: &str, value: &str, fields:
 }
 
 /// `notify.page` → `{rows}`; `notify.page.act {action, value, fields?}` → `{}`.
-pub struct NotifyPage(pub Arc<Bots>);
+pub struct NotifyPage(pub Arc<Bots>, pub Arc<super::Push>);
 impl RpcHandler for NotifyPage {
     fn methods(&self) -> &'static [&'static str] { &["notify.page", "notify.page.act"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if method == "notify.page" { return vec![json!({"t":"reply","id":id,"ok":true,"rows":rows(hub, &self.0).await})] }
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-            match act(hub, &self.0, &s("action"), &s("value"), &p["fields"]).await {
+            let action = s("action");
+            let value = s("value");
+            if action == "notify-push-test" {
+                let force = value == "force" || p.get("force").and_then(Value::as_bool).unwrap_or(false);
+                let result = self.1.test_push(hub, force).await;
+                return vec![json!({"t":"reply","id":id,"ok":true,"result":result})];
+            }
+            match act(hub, &self.0, &action, &value, &p["fields"]).await {
                 Ok(()) => vec![json!({"t":"reply","id":id,"ok":true})],
                 Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})],
             }

@@ -51,7 +51,7 @@ pub struct Routine { pub id: String, pub bot: String, pub name: String, pub cron
     #[serde(default)] pub by: String }
 /// A phone's push token (DeviceRegistered, DevicePrefs). A phone registers on every connect, so a checkpoint from before this field fills in by itself.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Device { pub token: String, pub platform: String, pub kind: String, pub env: String, pub bundle: String, pub mute: bool }
+pub struct Device { pub token: String, pub platform: String, pub kind: String, pub env: String, pub bundle: String, pub mute: bool, #[serde(default)] pub registered_at: u64, #[serde(default)] pub name: String }
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Hook { pub id: String, pub bot: String, pub name: String, pub created: u64, pub revoked: bool, pub last: u64, pub count: u64 }
 /// BT.Hops
@@ -427,7 +427,7 @@ impl World {
             "RoutineDeleted" => { self.routine_mut(&id).deleted = true }
             "RoutineFired" => { self.routine_mut(&id).last = at }
             "RoutinePlan" => { let r = self.routine_mut(&id); r.once = n(e, "once"); r.tz = s(e, "tz").into(); r.kind = s(e, "kind").into(); r.by = s(e, "by").into(); r.done = false; r.slot = 0 }
-            "DeviceRegistered" => { let t = s(e, "token").to_string(); let mute = self.devices.get(&t).map_or(false, |d| d.mute); self.devices.insert(t.clone(), Device { token: t, platform: s(e, "platform").into(), kind: s(e, "kind").into(), env: s(e, "env").into(), bundle: s(e, "bundle").into(), mute }); }
+            "DeviceRegistered" => { let t = s(e, "token").to_string(); let mute = self.devices.get(&t).map_or(false, |d| d.mute); let registered_at = e["at"].as_u64().unwrap_or(0); let name = s(e, "name").to_string(); self.devices.insert(t.clone(), Device { token: t, platform: s(e, "platform").into(), kind: s(e, "kind").into(), env: s(e, "env").into(), bundle: s(e, "bundle").into(), mute, registered_at, name }); }
             "DeviceDropped" => { self.devices.remove(s(e, "token")); }
             "DevicePrefs" => { if let Some(d) = self.devices.get_mut(s(e, "token")) { d.mute = e["mute"] == true } }
             "RoutineSlot" => { self.routine_mut(&id).slot = n(e, "slot") }

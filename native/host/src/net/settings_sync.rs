@@ -86,7 +86,22 @@ pub fn value_ok(key: &str, value: &str) -> bool {
     if key == crate::push::QUIET {
         return value.is_empty() || value == "off" || crate::push::window(value).is_some();
     }
-    if key == crate::push::QUIET_URGENT {
+    if key == crate::push::DESK_TIMEOUT {
+        return crate::push::desk_timeout_ok(value);
+    }
+    if key == crate::push::QUIET_URGENT
+        || matches!(
+            key,
+            crate::push::CAT_NEEDS
+                | crate::push::CAT_MAILROOM
+                | crate::push::CAT_TURNS
+                | crate::push::CAT_SETTLED
+                | crate::push::CAT_SWARM
+                | crate::push::CAT_SYSTEM
+                | crate::push::CAT_REMINDERS
+                | crate::push::CAT_ALL
+        )
+    {
         return matches!(value, "" | "on" | "off");
     }
     if key == crate::settings::models::FAVORITES_KEY {
