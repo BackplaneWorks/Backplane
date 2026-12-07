@@ -119,7 +119,18 @@ impl Backplane {
             } else { let _=tx.try_send(Command::Action("link-open".into(),l)); }
         }
         screens::place::watch(cx);screens::devbar::watch(cx);screens::hubbar::watch(cx,hub_at,&token_file);
-        cx.spawn(async move |weak,cx|{while let Ok(event)=events.recv().await {if weak.update(cx,|this,cx|this.receive(event,cx)).is_err(){break;}}}).detach();
+        cx.spawn(async move |weak,cx|{
+            while let Ok(first)=events.recv().await {
+                let mut batch=vec![first];
+                while let Ok(more)=events.try_recv() {
+                    batch.push(more);
+                    if batch.len()>=64 { break; }
+                }
+                for event in coalesce_events(batch) {
+                    if weak.update(cx,|this,cx|this.receive(event,cx)).is_err(){return;}
+                }
+            }
+        }).detach();
         // the keys held show their hints only in the window in use (keys::hint_mode): its focus coming or going draws them again
         cx.observe_window_activation(window,|this,window,cx|{
             // the window's active state as GPUI keeps it, for the KiCad tests (the Linux focus proxy must leave it right: embed_pointer_keys_e2e P4)
@@ -803,6 +814,20 @@ fn main()->anyhow::Result<()> {
     });Ok(())
 }
 
+/// Collapse consecutive `Event::Picture` items in a drained batch so a busy UI thread skips
+/// superseded snapshots instead of falling behind and blocking the hub WS task on `events.send`.
+fn coalesce_events(events: Vec<Event>) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::with_capacity(events.len());
+    for ev in events {
+        if matches!(ev, Event::Picture(..)) && matches!(out.last(), Some(Event::Picture(..))) {
+            *out.last_mut().unwrap() = ev;
+        } else {
+            out.push(ev);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{APP_ID, window_options};
@@ -940,5 +965,27 @@ mod tests {
             crate::select_hardware_vulkan_icd(&["0x8086"], false, &arch_icds).as_deref(),
             Some("/usr/share/vulkan/icd.d/intel_icd.x86_64.json")
         );
+    }
+
+    #[test]
+    fn coalesce_events_collapses_consecutive_pictures_and_preserves_order() {
+        use crate::hub::{Event, Timing};
+        let pic = |n: u64| Event::Picture(serde_json::json!({"n": n}), Timing::default());
+        let out = crate::coalesce_events(vec![
+            pic(1),
+            pic(2),
+            pic(3),
+            Event::Accepted,
+            pic(4),
+            pic(5),
+            Event::Note("hi".into()),
+            pic(6),
+        ]);
+        assert_eq!(out.len(), 5);
+        assert!(matches!(&out[0], Event::Picture(v, _) if v["n"] == 3));
+        assert!(matches!(&out[1], Event::Accepted));
+        assert!(matches!(&out[2], Event::Picture(v, _) if v["n"] == 5));
+        assert!(matches!(&out[3], Event::Note(s) if s == "hi"));
+        assert!(matches!(&out[4], Event::Picture(v, _) if v["n"] == 6));
     }
 }

@@ -290,7 +290,7 @@ impl Backplane {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             let _ = this.update(cx, |this, cx| { if this.screens.pane_gen == turn { this.go("pane-size", value, cx); } });
         }).detach();
-        if !self.screens.parts.notify(Backplane::sidebar_part, cx) { cx.notify(); }
+        cx.notify();
     }
     /// The hub's bots in its order, each with its cat's rig.
     pub(crate) fn crew_bots(&mut self) -> Vec<CrewBot> {

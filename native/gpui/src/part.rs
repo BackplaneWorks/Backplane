@@ -23,7 +23,7 @@ impl Render for Part {
 
 /// The window's parts, made on first use, and the controls each drew (the e2e inventory; the root's own are `Backplane::controls`).
 #[derive(Default)]
-pub struct Parts { views: Vec<(Draw, Entity<Part>)>, pub side_ctl: Vec<CtlEntry>, pub rows_ctl: Vec<CtlEntry>, ticking: Vec<usize> }
+pub struct Parts { views: Vec<(Draw, Entity<Part>)>, pub side_ctl: Vec<CtlEntry>, pub crew_ctl: Vec<CtlEntry>, pub focus_ctl: Vec<CtlEntry>, pub projects_ctl: Vec<CtlEntry>, pub rows_ctl: Vec<CtlEntry>, ticking: Vec<usize> }
 impl Parts {
     /// Notify only `draw`'s cached part so region-local updates skip rebuilding the rest of the window. Returns false if `draw` has not been rendered yet.
     pub fn notify(&self, draw: Draw, cx: &mut Context<Backplane>) -> bool {
@@ -75,7 +75,7 @@ pub fn pulse(t: Duration) -> (f32, usize) {
 
 impl Backplane {
     /// Every control drawn (the e2e inventory, G4): the sidebar's, the root's, then the rows'.
-    pub fn all_controls(&self) -> impl Iterator<Item = &CtlEntry> { self.screens.parts.side_ctl.iter().chain(&self.controls).chain(&self.screens.parts.rows_ctl) }
+    pub fn all_controls(&self) -> impl Iterator<Item = &CtlEntry> { self.screens.parts.side_ctl.iter().chain(&self.screens.parts.crew_ctl).chain(&self.screens.parts.focus_ctl).chain(&self.screens.parts.projects_ctl).chain(&self.controls).chain(&self.screens.parts.rows_ctl) }
 }
 
 #[cfg(test)]

@@ -92,6 +92,28 @@ pub mod proc {
     /// own pre_exec (setsid, ...) runs after it.
     pub fn default_signals(c: &mut std::process::Command) { use std::os::unix::process::CommandExt; if ignores_inheritable() { unsafe { c.pre_exec(|| { default_signals_now(); Ok(()) }); } } }
     pub fn default_signals_tokio(c: &mut tokio::process::Command) { if ignores_inheritable() { unsafe { c.pre_exec(|| { default_signals_now(); Ok(()) }); } } }
+    /// Lower CPU priority (nice +10) and, on Linux, I/O priority (best-effort lowest, level 7) of the current process.
+    /// Used in `pre_exec` for agent, shell, and browser children so compiling, QEMU, and headless Chrome never starve
+    /// `backplane-hub` or `backplane-gpui`. Never raises priority if the process is already nicer than +10.
+    #[allow(dead_code)] // bp-plot includes plat/unix.rs
+    pub fn lower_priority_now() {
+        unsafe {
+            let cur = libc::getpriority(libc::PRIO_PROCESS, 0);
+            if cur < 10 {
+                let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+            }
+            #[cfg(target_os = "linux")]
+            {
+                const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+                const IOPRIO_PRIO_BE_LOW: libc::c_int = (2 << 13) | 7;
+                let _ = libc::syscall(libc::SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0 as libc::c_int, IOPRIO_PRIO_BE_LOW);
+            }
+        }
+    }
+    #[allow(dead_code)]
+    pub fn lower_priority(c: &mut std::process::Command) { use std::os::unix::process::CommandExt; unsafe { c.pre_exec(|| { lower_priority_now(); Ok(()) }); } }
+    #[allow(dead_code)]
+    pub fn lower_priority_tokio(c: &mut tokio::process::Command) { unsafe { c.pre_exec(|| { lower_priority_now(); Ok(()) }); } }
     /// A child in its own session and process group (setsid), so the group can be signalled as one and a signal to ours does not reach it.
     pub fn own_group(c: &mut std::process::Command) { use std::os::unix::process::CommandExt; unsafe { c.pre_exec(|| { libc::setsid(); Ok(()) }); } }
     pub fn own_group_tokio(c: &mut tokio::process::Command) { unsafe { c.pre_exec(|| { libc::setsid(); Ok(()) }); } }
