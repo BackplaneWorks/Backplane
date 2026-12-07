@@ -176,180 +176,164 @@ struct DataViewerView: View {
         // a page asked for by name (the project page's buttons) is the person's own pick: the rail's reply keeps it
         if !openTab.isEmpty && tabs.contains(openTab) { _tab = State(initialValue: openTab); _railState = State(initialValue: ViewerRailState(threadId: thread.id).onLocalSelect()) }
     }
-    var body: some View {
+    private var viewerStrip: some View {
         let hasRail = client.has("rail")
-        let hasProjectRail = client.has("rail.project")
         let hasGerbers = client.has("gerbers")
-        let online = client.conn == .online
-        let liveThread = client.threads.first { $0.id == thread.id }
         let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers)
         let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
         let gerbersToggle = railState.gerbersToggle(hasRail: hasRail, gerbersSupported: hasGerbers, currentTab: tab)
-        let railKey = [
-            thread.id,
-            online ? "1" : "0",
-            hasRail ? "1" : "0",
-            hasProjectRail ? "1" : "0",
-            hasGerbers ? "1" : "0",
-            liveThread?.state ?? "",
-            String(liveThread?.updatedAt ?? 0),
-            files?.root ?? "",
-            files?.pcb ?? "",
-            files?.sch ?? "",
-            String(files?.boards.count ?? 0),
-            client.plots.frame?.key ?? "",
-            client.plots.frame?.none ?? "",
-            client.plots.mesh?.none ?? "",
-            filesListingSig,
-            String(railRefreshTick),
-        ].joined(separator: "|")
-        VStack(spacing: 0) {
-            // the strip scrolls on a phone: the tab on show is brought into view (on open, on a change), and a fade at the end says there is more
-            HStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        ForEach(Array(strip.enumerated()), id: \.element.id) { idx, item in
-                            if idx > 0 && !item.group.isEmpty && !strip[idx - 1].group.isEmpty && item.group != strip[idx - 1].group {
-                                Rectangle()
-                                    .fill(BackplaneDesign.line)
-                                    .frame(width: 1, height: 18)
-                                    .padding(.horizontal, 2)
-                            }
-                            let t = item.tab
-                            let active = ViewerRail.isTabLit(item, currentTab: tab, entries: railState.entries)
-                            let label = Tr.t(item.label.isEmpty ? t : item.label)
-                            Button {
-                                let out = railState.tap(item, currentTab: tab)
-                                railState = out.state
-                                if out.tabChanged {
-                                    if ViewerRail.isSplitDesignTab(out.tab) { lastDesignTab = out.tab }
-                                    if out.stopWatch {
-                                        Task {
-                                            try? await client.watch(thread.id, kind: "")
-                                            target = nil
-                                            tab = out.tab
-                                        }
-                                    } else {
+        return HStack(spacing: 0) {
+            ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 0) {
+                    ForEach(Array(strip.enumerated()), id: \.element.id) { idx, item in
+                        if idx > 0 && !item.group.isEmpty && !strip[idx - 1].group.isEmpty && item.group != strip[idx - 1].group {
+                            Rectangle()
+                                .fill(BackplaneDesign.line)
+                                .frame(width: 1, height: 18)
+                                .padding(.horizontal, 2)
+                        }
+                        let t = item.tab
+                        let active = ViewerRail.isTabLit(item, currentTab: tab, entries: railState.entries)
+                        let label = Tr.t(item.label.isEmpty ? t : item.label)
+                        Button {
+                            let out = railState.tap(item, currentTab: tab)
+                            railState = out.state
+                            if out.tabChanged {
+                                if ViewerRail.isSplitDesignTab(out.tab) { lastDesignTab = out.tab }
+                                if out.stopWatch {
+                                    Task {
+                                        try? await client.watch(thread.id, kind: "")
                                         target = nil
                                         tab = out.tab
                                     }
+                                } else {
+                                    target = nil
+                                    tab = out.tab
                                 }
-                            } label: {
-                                VStack(spacing: 0) {
-                                    HStack(spacing: 5) {
-                                        Text(label).dui(15, weight: active ? .semibold : .regular)
-                                            .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
-                                        if let badge = item.badge {
-                                            DViewerRailBadgeView(badge: badge)
-                                        }
-                                    }
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 42)
-                                    Rectangle()
-                                        .fill(active ? BackplaneDesign.accent : Color.clear)
-                                        .frame(height: 2)
-                                }
-                                .background(BackplaneDesign.panel)
                             }
-                            .accessibilityIdentifier("data.vtab." + t)
-                            .accessibilityAddTraits(active ? [.isSelected] : [])
-                            .accessibilityValue(
-                                item.disabled
-                                    ? (item.why.isEmpty ? Tr.t("Disabled") : Tr.t("Disabled") + ": " + Tr.t(item.why))
-                                    : (item.badge.map { $0.isDot ? "" : $0.text } ?? "")
-                            )
-                            .accessibilityHint(item.disabled ? Tr.t(item.why) : "")
-                            .id(t)
-                        }
-                    }
-                }
-                .onChange(of: tab, initial: true) { _, t in
-                    if ViewerRail.isSplitDesignTab(t) { lastDesignTab = t }
-                    withAnimation { proxy.scrollTo(t, anchor: .center) }
-                }
-                }
-                .overlay(alignment: .trailing) {
-                    LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 24).allowsHitTesting(false)
-                }
-                if gerbersToggle.visible {
-                    Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
-                    Button {
-                        let out = railState.toggleGerbers(currentTab: tab)
-                        railState = out.state
-                        if out.tabChanged {
-                            target = nil
-                            tab = out.tab
-                        }
-                    } label: {
-                        VStack(spacing: 0) {
-                            Text(Tr.t("Gerbers"))
-                                .dui(13, weight: gerbersToggle.active ? .semibold : .regular)
-                                .foregroundStyle(gerbersToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
-                                .padding(.horizontal, 10)
+                        } label: {
+                            VStack(spacing: 0) {
+                                HStack(spacing: 5) {
+                                    Text(label).dui(15, weight: active ? .semibold : .regular)
+                                        .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
+                                    if let badge = item.badge {
+                                        DViewerRailBadgeView(badge: badge)
+                                    }
+                                }
+                                .padding(.horizontal, 14)
                                 .frame(minHeight: 42)
-                            Rectangle()
-                                .fill(gerbersToggle.active ? BackplaneDesign.accent : Color.clear)
-                                .frame(height: 2)
+                                Rectangle()
+                                    .fill(active ? BackplaneDesign.accent : Color.clear)
+                                    .frame(height: 2)
+                            }
+                            .background(BackplaneDesign.panel)
                         }
-                        .background(BackplaneDesign.panel)
+                        .accessibilityIdentifier("data.vtab." + t)
+                        .accessibilityAddTraits(active ? [.isSelected] : [])
+                        .accessibilityValue(
+                            item.disabled
+                                ? (item.why.isEmpty ? Tr.t("Disabled") : Tr.t("Disabled") + ": " + Tr.t(item.why))
+                                : (item.badge.map { $0.isDot ? "" : $0.text } ?? "")
+                        )
+                        .accessibilityHint(item.disabled ? Tr.t(item.why) : "")
+                        .id(t)
                     }
-                    .accessibilityIdentifier("data.vtab.Gerbers")
-                    .accessibilityAddTraits(gerbersToggle.active ? [.isSelected] : [])
-                }
-                if splitToggle.visible {
-                    Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
-                    Button {
-                        let out = railState.toggleSplit(currentTab: tab, lastDesignTab: lastDesignTab)
-                        railState = out.state
-                        if out.tabChanged {
-                            target = nil
-                            tab = out.tab
-                        }
-                    } label: {
-                        VStack(spacing: 0) {
-                            Image(systemName: "rectangle.split.2x1")
-                                .font(.system(size: 15, weight: splitToggle.active ? .semibold : .regular))
-                                .foregroundStyle(splitToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
-                                .frame(width: 44, height: 42)
-                            Rectangle()
-                                .fill(splitToggle.active ? BackplaneDesign.accent : Color.clear)
-                                .frame(width: 44, height: 2)
-                        }
-                        .background(BackplaneDesign.panel)
-                    }
-                    .accessibilityIdentifier("data.vtab.Split")
-                    .accessibilityLabel(Tr.t("Split"))
-                    .accessibilityAddTraits(splitToggle.active ? [.isSelected] : [])
                 }
             }
-            .background(BackplaneDesign.panel)
-            .dChromeCap()
+            .onChange(of: tab, initial: true) { _, t in
+                if ViewerRail.isSplitDesignTab(t) { lastDesignTab = t }
+                withAnimation { proxy.scrollTo(t, anchor: .center) }
+            }
+            }
+            .overlay(alignment: .trailing) {
+                LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 24).allowsHitTesting(false)
+            }
+            if gerbersToggle.visible {
+                Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
+                Button {
+                    let out = railState.toggleGerbers(currentTab: tab)
+                    railState = out.state
+                    if out.tabChanged {
+                        target = nil
+                        tab = out.tab
+                    }
+                } label: {
+                    VStack(spacing: 0) {
+                        Text(Tr.t("Gerbers"))
+                            .dui(13, weight: gerbersToggle.active ? .semibold : .regular)
+                            .foregroundStyle(gerbersToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 42)
+                        Rectangle()
+                            .fill(gerbersToggle.active ? BackplaneDesign.accent : Color.clear)
+                            .frame(height: 2)
+                    }
+                    .background(BackplaneDesign.panel)
+                }
+                .accessibilityIdentifier("data.vtab.Gerbers")
+                .accessibilityAddTraits(gerbersToggle.active ? [.isSelected] : [])
+            }
+            if splitToggle.visible {
+                Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
+                Button {
+                    let out = railState.toggleSplit(currentTab: tab, lastDesignTab: lastDesignTab)
+                    railState = out.state
+                    if out.tabChanged {
+                        target = nil
+                        tab = out.tab
+                    }
+                } label: {
+                    VStack(spacing: 0) {
+                        Image(systemName: "rectangle.split.2x1")
+                            .font(.system(size: 15, weight: splitToggle.active ? .semibold : .regular))
+                            .foregroundStyle(splitToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
+                            .frame(width: 44, height: 42)
+                        Rectangle()
+                            .fill(splitToggle.active ? BackplaneDesign.accent : Color.clear)
+                            .frame(width: 44, height: 2)
+                    }
+                    .background(BackplaneDesign.panel)
+                }
+                .accessibilityIdentifier("data.vtab.Split")
+                .accessibilityLabel(Tr.t("Split"))
+                .accessibilityAddTraits(splitToggle.active ? [.isSelected] : [])
+            }
+        }
+        .background(BackplaneDesign.panel)
+        .dChromeCap()
+    }
+
+    private var viewerContent: some View {
+        let liveThread = client.threads.first { $0.id == thread.id }
+        let board = files?.board(boardPick)
+        let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
+        let shownTarget = target?.tab == tab ? target?.path : nil
+        let panelsOf = PlanFloorplannerLogic.resolveMgmtProject(
+            targetPath: shownTarget,
+            selectedBoard: board.map { PlanBoardRef(value: $0.value, pcb: $0.pcb, sch: $0.sch, project: $0.project) },
+            boards: (files?.boards ?? []).map { PlanBoardRef(value: $0.value, pcb: $0.pcb, sch: $0.sch, project: $0.project) },
+            root: files?.root ?? ""
+        )
+        return VStack(spacing: 0) {
+            // the strip scrolls on a phone: the tab on show is brought into view (on open, on a change), and a fade at the end says there is more
+            viewerStrip
             if !railState.disabledWhy.isEmpty {
                 Text(Tr.t(railState.disabledWhy)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
                     .background(BackplaneDesign.background).accessibilityIdentifier("data.vtab.why")
             }
             DLine()
-            let board = files?.board(boardPick)
             if let on = board, ["Board", "Schematic", "3D", "Split"].contains(tab) {
                 // the board on show, its name whole and its folder under it; Change lists every board of the project (the hub's list)
                 let bn = boardName(on.label)
                 DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
             }
-            let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
             if tab == "Schematic", client.sheets.count > 1 {
                 // the sheet on show (the hub's `sheets`, read from the board's top sheet); Change lists the hierarchy
                 let on = client.sheets.first { $0.file == schPath } ?? client.sheets[0]
                 DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: client.sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
             }
-            let shownTarget = target?.tab == tab ? target?.path : nil
-            let panelsOf = PlanFloorplannerLogic.resolveMgmtProject(
-                targetPath: shownTarget,
-                selectedBoard: board.map { PlanBoardRef(value: $0.value, pcb: $0.pcb, sch: $0.sch, project: $0.project) },
-                boards: (files?.boards ?? []).map { PlanBoardRef(value: $0.value, pcb: $0.pcb, sch: $0.sch, project: $0.project) },
-                root: files?.root ?? ""
-            )
             Group {
                 switch tab {
                 case "Board":
@@ -391,78 +375,125 @@ struct DataViewerView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private var pickerSheetContent: some View {
+        if choosing == "boards", let on = files?.board(boardPick) {
+            DataPickerList(title: Tr.t("Boards"), search: (files?.boards.count ?? 0) > 6, rows: (files?.boards ?? []).map { b in let (n, f) = boardName(b.label); return DataPickerRow(id: b.value, name: n, sub: [f, b.isDefault ? Tr.t("Default board") : ""].filter { !$0.isEmpty }.joined(separator: " · "), on: b.value == on.value, depth: 0) }) { v in boardPick = v; target = nil; choosing = nil }
+        } else {
+            let cur = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (files?.board(boardPick)?.sch ?? "") : sheetPick)
+            let onFile = (client.sheets.first { $0.file == cur } ?? client.sheets.first)?.file ?? ""
+            DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.file, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.file == onFile, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in sheetPick = v == client.sheets.first?.file ? "" : v; target = nil; choosing = nil }
+        }
+    }
+
+    private var railKey: String {
+        let hasRail = client.has("rail")
+        let hasProjectRail = client.has("rail.project")
+        let hasGerbers = client.has("gerbers")
+        let online = client.conn == .online
+        let liveThread = client.threads.first { $0.id == thread.id }
+        let parts: [String] = [
+            thread.id,
+            online ? "1" : "0",
+            hasRail ? "1" : "0",
+            hasProjectRail ? "1" : "0",
+            hasGerbers ? "1" : "0",
+            liveThread?.state ?? "",
+            String(liveThread?.updatedAt ?? 0),
+            files?.root ?? "",
+            files?.pcb ?? "",
+            files?.sch ?? "",
+            String(files?.boards.count ?? 0),
+            client.plots.frame?.key ?? "",
+            client.plots.frame?.none ?? "",
+            client.plots.mesh?.none ?? "",
+            filesListingSig,
+            String(railRefreshTick),
+        ]
+        return parts.joined(separator: "|")
+    }
+
+    private func loadViewerFiles(online: Bool, liveState: String?) async {
+        guard online else { return }
+        if files == nil {
+            // a slow or dropped answer is asked again (three tries): without it the picker and the pages' files never came until the viewer was reopened
+            for i in 0..<3 { files = await client.viewerFiles(thread.id); if files != nil { break }; try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (i + 1))) }
+        } else if liveState != "working" {
+            if let updated = await client.viewerFiles(thread.id) { files = updated }
+        }
+        if !client.has("rail") && !(files?.pcb ?? "").isEmpty && tab == "Files" && openFile.isEmpty && railState.localSelectionSeq == 0 { tab = "Board" }
+        #if DEBUG || BP_MEASURE
+        // a check without hands: BACKPLANE_VTAB opens that tab (BACKPLANE_SELECT=viewer:<thread> opens the viewer)
+        if let t = ProcessInfo.processInfo.environment["BACKPLANE_VTAB"], tabs.contains(t) { tab = t; railState = railState.onLocalSelect() }
+        #endif
+    }
+
+    private func refreshViewerRail(online: Bool, hasRail: Bool, hasProjectRail: Bool) async {
+        if !hasRail {
+            railState = railState.onFeatureChanged(hasRail: false)
+            return
+        }
+        guard online else { return }
+        let (nextState, req) = railState.beginRequest(threadId: thread.id, hasRail: true)
+        railState = nextState
+        let got: DViewerRailReply?
+        switch ViewerRail.railTarget(threadId: thread.id, hasProjectRail: hasProjectRail) {
+        case .project(let pid):
+            if let projReply = await client.viewerRailProject(pid, page: ViewerRail.idForTab(tab), diff: tab == "Diff") {
+                got = projReply
+            } else {
+                got = await client.viewerRail(thread.id, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
+            }
+        case .thread(let tid):
+            got = await client.viewerRail(tid, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
+        }
+        if let got {
+            let out = railState.onReply(
+                req,
+                entries: got.rail,
+                has: got.has,
+                hasRail: client.has("rail"),
+                gerbersSupported: client.has("gerbers"),
+                currentTab: tab,
+                hasFileLink: !openFile.isEmpty
+            )
+            if out.refetch {
+                railRefreshTick += 1
+            } else if out.accepted {
+                railState = out.state
+                if out.stopWatch {
+                    try? await client.watch(thread.id, kind: "")
+                }
+                if out.tab != tab { target = nil }
+                tab = out.tab
+            }
+        } else {
+            railState = railState.onFailure(req, hasRail: client.has("rail"))
+        }
+    }
+
+    var body: some View {
+        let hasRail = client.has("rail")
+        let hasProjectRail = client.has("rail.project")
+        let online = client.conn == .online
+        let liveThread = client.threads.first { $0.id == thread.id }
+        viewerContent
         .background(BackplaneDesign.background)
         .dataBar(thread.title.isEmpty ? Tr.t("New thread") : thread.title)
         .onChange(of: hasRail) { _, now in
             railState = railState.onFeatureChanged(hasRail: now)
         }
         .task(id: "\(thread.id)|\(online)|\(liveThread?.state ?? "")") {
-            guard online else { return }
-            if files == nil {
-                // a slow or dropped answer is asked again (three tries): without it the picker and the pages' files never came until the viewer was reopened
-                for i in 0..<3 { files = await client.viewerFiles(thread.id); if files != nil { break }; try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (i + 1))) }
-            } else if liveThread?.state != "working" {
-                if let updated = await client.viewerFiles(thread.id) { files = updated }
-            }
-            if !client.has("rail") && !(files?.pcb ?? "").isEmpty && tab == "Files" && openFile.isEmpty && railState.localSelectionSeq == 0 { tab = "Board" }
-            #if DEBUG || BP_MEASURE
-            // a check without hands: BACKPLANE_VTAB opens that tab (BACKPLANE_SELECT=viewer:<thread> opens the viewer)
-            if let t = ProcessInfo.processInfo.environment["BACKPLANE_VTAB"], tabs.contains(t) { tab = t; railState = railState.onLocalSelect() }
-            #endif
+            await loadViewerFiles(online: online, liveState: liveThread?.state)
         }
         .task(id: railKey) {
-            if !hasRail {
-                railState = railState.onFeatureChanged(hasRail: false)
-                return
-            }
-            guard online else { return }
-            let (nextState, req) = railState.beginRequest(threadId: thread.id, hasRail: true)
-            railState = nextState
-            let got: DViewerRailReply?
-            switch ViewerRail.railTarget(threadId: thread.id, hasProjectRail: hasProjectRail) {
-            case .project(let pid):
-                if let projReply = await client.viewerRailProject(pid, page: ViewerRail.idForTab(tab), diff: tab == "Diff") {
-                    got = projReply
-                } else {
-                    got = await client.viewerRail(thread.id, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
-                }
-            case .thread(let tid):
-                got = await client.viewerRail(tid, page: ViewerRail.idForTab(tab), diff: tab == "Diff")
-            }
-            if let got {
-                let out = railState.onReply(
-                    req,
-                    entries: got.rail,
-                    has: got.has,
-                    hasRail: client.has("rail"),
-                    gerbersSupported: client.has("gerbers"),
-                    currentTab: tab,
-                    hasFileLink: !openFile.isEmpty
-                )
-                if out.refetch {
-                    railRefreshTick += 1
-                } else if out.accepted {
-                    railState = out.state
-                    if out.stopWatch {
-                        try? await client.watch(thread.id, kind: "")
-                    }
-                    if out.tab != tab { target = nil }
-                    tab = out.tab
-                }
-            } else {
-                railState = railState.onFailure(req, hasRail: client.has("rail"))
-            }
+            await refreshViewerRail(online: online, hasRail: hasRail, hasProjectRail: hasProjectRail)
         }
         .onDisappear { Task { try? await client.watch(thread.id, kind: "") } }
         .onChange(of: boardPick) { _, _ in sheetPick = "" }
         .sheet(isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } })) {
-            if choosing == "boards", let on = files?.board(boardPick) {
-                DataPickerList(title: Tr.t("Boards"), search: (files?.boards.count ?? 0) > 6, rows: (files?.boards ?? []).map { b in let (n, f) = boardName(b.label); return DataPickerRow(id: b.value, name: n, sub: [f, b.isDefault ? Tr.t("Default board") : ""].filter { !$0.isEmpty }.joined(separator: " · "), on: b.value == on.value, depth: 0) }) { v in boardPick = v; target = nil; choosing = nil }
-            } else {
-                let cur = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (files?.board(boardPick)?.sch ?? "") : sheetPick)
-                let onFile = (client.sheets.first { $0.file == cur } ?? client.sheets.first)?.file ?? ""
-                DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.file, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.file == onFile, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in sheetPick = v == client.sheets.first?.file ? "" : v; target = nil; choosing = nil }
-            }
+            pickerSheetContent
         }
     }
 }
