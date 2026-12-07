@@ -13,16 +13,155 @@ pub struct Ent { pub id: String, pub msg: bool, pub role: String, pub akind: Str
 
 /// the rows the page holds (the helper draws the newest 32), oldest first; None for a row this port does not draw
 pub fn ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
-    let mut v: Vec<Ent> = Vec::new();
+    let mut raw: Vec<(String, Ent)> = Vec::new();
+    let mut counts: HashMap<String, usize> = HashMap::new();
     for r in rows.iter().take(32) {
         let c: Vec<String> = (0..10).map(|i| match r.get(i) { Some(Value::String(s)) => s.clone(), Some(Value::Number(n)) => n.to_string(), _ => String::new() }).collect();
         if c[3] != thread { continue } // a row this thread sent into another thread: not shown here (a gap in a key, not a refused screen); one another thread sent here is
         // (its `src`): a subthread's, a bot's or the uberbot's message is a message of this thread, and it is what cut into the turn
         let msg = match c[5].as_str() { "msg" => true, "act" => false, _ => return None };
-        v.push(Ent { id: c[2].clone(), msg, role: c[6].clone(), akind: c[7].clone(), text: if msg { crate::settings::order::pay_shown(&c[8]) } else { c[8].clone() }, at: c[9].parse().ok()? });
+        *counts.entry(c[2].clone()).or_insert(0) += 1;
+        raw.push((c[0].clone(), Ent { id: c[2].clone(), msg, role: c[6].clone(), akind: c[7].clone(), text: if msg { crate::settings::order::pay_shown(&c[8]) } else { c[8].clone() }, at: c[9].parse().ok()? }));
     }
-    v.reverse();
+    raw.reverse();
+    let v = raw.into_iter().enumerate().map(|(idx, (seq, mut e))| {
+        if !e.id.is_empty() && counts.get(&e.id).copied().unwrap_or(0) > 1 {
+            let tag = if seq.is_empty() { idx.to_string() } else { seq };
+            e.id = format!("{}@{tag}", e.id);
+        }
+        e
+    }).collect();
     Some(v)
+}
+
+/// Disambiguate any duplicate ids in `es` (defense in depth for callers that build `Ent`s without `ents()`).
+fn dedup_ids(es: &mut [Ent]) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for e in es.iter() { if !e.id.is_empty() { *counts.entry(e.id.clone()).or_insert(0) += 1; } }
+    if counts.values().all(|&n| n <= 1) { return }
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for e in es.iter_mut() {
+        if !e.id.is_empty() && counts.get(&e.id).copied().unwrap_or(0) > 1 {
+            let n = seen.entry(e.id.clone()).or_insert(0);
+            *n += 1;
+            e.id = format!("{}#{n}", e.id);
+        }
+    }
+}
+
+/// Structured presentation of a non-person incoming message (inter-thread relay, delegated task report, launched thread report, or system notice).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Incoming {
+    pub category: &'static str,
+    pub label: String,
+    pub meta: String,
+    pub from: String,
+    pub tone: &'static str,
+    pub body: String,
+}
+
+impl Incoming {
+    pub fn mobile_label(&self) -> String {
+        if self.meta.is_empty() { self.label.clone() } else { format!("{} · {}", self.label, self.meta) }
+    }
+}
+
+/// Parse a delegated task report (`[Backplane] Delegated task <id> (<prov/model>) <word>:\n\n<summary>`).
+fn parse_delegated_task(id: &str, text: &str) -> Option<Incoming> {
+    let rest = text.strip_prefix("[Backplane] Delegated task ")?;
+    let (head, body) = match rest.split_once('\n') {
+        Some((h, b)) => (h.trim(), b.trim_start_matches(['\r', '\n']).to_string()),
+        None => (rest.trim(), String::new()),
+    };
+    let head = head.strip_suffix(':').unwrap_or(head).trim();
+    let (meta, word) = if let (Some(lp), Some(rp)) = (head.find('('), head.rfind(')')) {
+        if rp > lp {
+            (head[lp + 1..rp].trim().to_string(), head[rp + 1..].trim().to_string())
+        } else { (String::new(), "finished".to_string()) }
+    } else {
+        (String::new(), "finished".to_string())
+    };
+    let word = if word.is_empty() { "finished".to_string() } else { word };
+    let tone = if matches!(word.as_str(), "failed" | "interrupted") { "error" } else { "info" };
+    let label = format!("Delegated task {word}");
+    let body = if body.is_empty() { head.to_string() } else { body };
+    Some(Incoming { category: "task", label, meta, from: crate::model::link_from(id).to_string(), tone, body })
+}
+
+/// Parse a launched thread report (`[Backplane] Launched thread "<title>" (<tid>) <status>:\n\n<body>`).
+fn parse_launched_thread(id: &str, text: &str) -> Option<Incoming> {
+    let rest = text.strip_prefix("[Backplane] Launched thread ")?;
+    let (head, body) = match rest.split_once('\n') {
+        Some((h, b)) => (h.trim(), b.trim_start_matches(['\r', '\n']).to_string()),
+        None => (rest.trim(), String::new()),
+    };
+    let head = head.strip_suffix(':').unwrap_or(head).trim();
+    let mut from = crate::model::link_from(id).to_string();
+    let (title, status) = if let Some(after_q) = head.strip_prefix('"') {
+        if let Some((t, tail)) = after_q.split_once('"') {
+            let tail = tail.trim();
+            if let Some(after_lp) = tail.strip_prefix('(') {
+                if let Some((tid, st)) = after_lp.split_once(')') {
+                    if from.is_empty() { from = tid.trim().to_string(); }
+                    (t.to_string(), st.trim().to_string())
+                } else { (t.to_string(), tail.to_string()) }
+            } else { (t.to_string(), tail.to_string()) }
+        } else { (String::new(), head.to_string()) }
+    } else { (String::new(), head.to_string()) };
+    let tone = if status.contains("failed") || status.contains("interrupted") { "error" } else { "info" };
+    let label = if title.is_empty() { "Launched thread".to_string() } else { format!("Launched thread · {title}") };
+    let body = if body.is_empty() { head.to_string() } else { body };
+    Some(Incoming { category: "launch", label, meta: status, from, tone, body })
+}
+
+/// Classify a message as an incoming inter-thread / delegated-task / system card, or `None` for normal person & assistant messages.
+pub fn incoming_info(id: &str, role: &str, text: &str) -> Option<Incoming> {
+    if role == "assistant" { return None }
+    if role == "user" && text.starts_with(CARRY) { return None }
+    let from = crate::model::link_from(id);
+    if role == "user" && crate::state::fam::ext::direct(id, text) { return None }
+    if let Some(inc) = parse_delegated_task(id, text) { return Some(inc) }
+    if let Some(inc) = parse_launched_thread(id, text) { return Some(inc) }
+    let kind = crate::state::fam::ext::classify_kind(from, id, text);
+    if role == "system" {
+        let clean = text.strip_prefix("[Backplane] ").unwrap_or(text).trim().to_string();
+        let label = match kind {
+            "task" => "Delegated task",
+            "launch" => "Launched thread",
+            "lock" => "Lock",
+            "wake" => "Wake",
+            _ => "System",
+        }.to_string();
+        let tone = if clean.contains("failed") || clean.contains("error") { "error" } else { "info" };
+        return Some(Incoming { category: "system", label, meta: String::new(), from: from.to_string(), tone, body: clean });
+    }
+    // Non-person `role == "user"` (e.g. `thread_send` from a subthread/delegated task, bot, routine, hook, room, peer)
+    let (label, body) = if let Some(rest) = text.strip_prefix("[message from ") {
+        if let Some((who, b)) = rest.split_once(']') {
+            (format!("From {}", who.trim()), b.trim_start_matches([' ', '\r', '\n']).to_string())
+        } else { ("From subthread".to_string(), text.to_string()) }
+    } else {
+        let lbl = match kind {
+            "thread" => "From subthread",
+            "bot" => "From bot",
+            "room" => "From room",
+            "routine" => "Routine",
+            "hook" => "Webhook",
+            "wake" => "Wake",
+            "lock" => "Lock",
+            "deploy" => "Deploy",
+            "peer" => "From peer",
+            _ => "System",
+        };
+        (lbl.to_string(), text.to_string())
+    };
+    let cat = match kind {
+        "thread" | "bot" | "room" | "peer" => "thread",
+        "task" => "task",
+        "launch" => "launch",
+        _ => "system",
+    };
+    Some(Incoming { category: cat, label, meta: String::new(), from: from.to_string(), tone: "info", body })
 }
 
 fn tool(e: &Ent) -> bool { !e.msg && (e.role == "tool" || e.role == "step") || is_steer(e) }
@@ -238,7 +377,7 @@ pub fn snap_line(text: &str) -> Option<SnapLine> {
 pub fn restore_points<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a str, &'a str, &'a str)>) -> HashMap<String, Value> {
     let (mut out, mut open) = (HashMap::new(), None::<&str>);
     for (id, msg, role, akind, text) in rows {
-        if msg { if role == "user" && !agent_only(role, text) && !text.starts_with(CARRY) { open = Some(id) } continue }
+        if msg { if role == "user" && !agent_only(role, text) && !text.starts_with(CARRY) && crate::state::fam::ext::direct(id, text) { open = Some(id) } continue }
         if akind != "git" { continue }
         let Some(s) = snap_line(text) else { continue };
         if let Some(m) = open.take() {
@@ -358,14 +497,15 @@ pub fn entries(es: &[Ent], running: bool, open: &dyn Fn(&str) -> bool, now_ms: u
 pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8) -> Option<Vec<Value>> {
     if !es.iter().all(plain) { return None }
     // Hist.seen: the design as it was before is no row
-    let seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
+    let mut seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
+    dedup_ids(&mut seen);
     let es = seen.as_slice();
     let restore = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
     let vis: Vec<Ent> = fold_shown(es);
     let now = now_ms / 1000;
     // Stamp.ends over the page, oldest first in, walked newest first
     // a note Backplane posts in a buy thread (its order's progress: Paid, Ordered, Shipped) is no reply of the agent's: it ends no turn and says only its time
-    let sx: Vec<stamp::E> = vis.iter().map(|e| if e.msg && e.role == "user" { stamp::E::User { id: e.id.clone(), at: e.at } } else if e.msg && !hub_note(e) { stamp::E::Assistant { id: e.id.clone(), at: e.at } } else { stamp::E::Other }).collect();
+    let sx: Vec<stamp::E> = vis.iter().map(|e| if e.msg && (e.role == "user" || e.role == "system") { stamp::E::User { id: e.id.clone(), at: e.at } } else if e.msg && !hub_note(e) { stamp::E::Assistant { id: e.id.clone(), at: e.at } } else { stamp::E::Other }).collect();
     let ends: HashMap<String, u64> = stamp::ends(&sx, running);
     let stops = stops(&vis, running, end, marks);
     // Stamp.waits.last: the newest reply, when it ends the last turn and the thread waits on its work
@@ -389,6 +529,23 @@ pub fn entries_w(es: &[Ent], running: bool, waiting: bool, unread: &str, open: &
         if !e.msg { let mut a = plain_act(e); if restart_note(e) { a["text"] = json!(carry_row(c.as_deref().unwrap_or(""))) } out.push(fold_thought(a, open)); i += 1; continue }
         if e.role == "user" && e.text.starts_with(CARRY) {
             out.push(json!({"id": e.id, "kind": "act", "tone": "info restart", "label": "restart", "text": carry_row(c.as_deref().unwrap_or(""))}));
+        } else if let Some(inc) = incoming_info(&e.id, &e.role, &e.text) {
+            let blocks = md_blocks(&inc.body);
+            let mut row = json!({
+                "id": e.id,
+                "kind": "incoming",
+                "category": inc.category,
+                "label": inc.label,
+                "meta": inc.meta,
+                "from": inc.from,
+                "tone": inc.tone,
+                "text": inc.body,
+                "blocks": blocks,
+                "stamp": c.unwrap_or_default(),
+            });
+            let f = crate::files::share::linkable(&inc.body);
+            if !f.is_empty() { row["files"] = json!(f); }
+            out.push(row);
         } else if e.role == "user" {
             // Rto.of: a reply's quote block is the agent's; every client shows the body and an "In reply to" line naming the message
             let (reply, shown) = match crate::session::composer::reply_split(&e.text) { Some((id, q, b)) => (Some((id, q)), b), None => (None, e.text.clone()) };
@@ -742,6 +899,20 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let (es, unread) = with_incoming(es, unread, &params["incoming"]);
     let unread = unread.as_str();
     let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice(params, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
+    // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
+    for e in entries.iter_mut() {
+        if e["kind"] == "incoming" {
+            if let Some(from) = e["from"].as_str().filter(|f| !f.is_empty()) {
+                if let Some(t) = st.threads.get(from).filter(|t| !t.title.is_empty()) {
+                    if e["category"] == "thread" && e["label"] == "From subthread" {
+                        e["label"] = json!(format!("From {}", t.title));
+                    } else if e["category"] == "task" && e["meta"].as_str().is_some_and(|m| !m.is_empty()) {
+                        e["fromTitle"] = json!(t.title);
+                    }
+                }
+            }
+        }
+    }
     let ack_all_at: u64 = st.settings.get(&super::mailpush::ack_all_key(thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
     let is_id_acked = |id: &str| {
         st.settings.get(&super::mailpush::ack_key(id)).is_some_and(|v| !v.is_empty() && v != "0")
@@ -1417,5 +1588,65 @@ mod tests {
         let newest = |n: usize| -> Vec<crate::model::Row> { rows[..n].iter().enumerate().map(|(i, r)| row(i, r)).rev().collect() };
         assert!(!turn_of(&newest(4)).backend, "the carried turn's end alerts the person");
         assert!(turn_of(&newest(6)).backend);
+    }
+
+    #[test] fn duplicate_message_ids_are_disambiguated_so_stamps_and_entries_stay_distinct() {
+        let rows = vec![
+            json!([105, 5, "item_0-1", "t1", "", "msg", "assistant", "", "Third reply", 105]),
+            json!([104, 4, "u2", "t1", "", "msg", "user", "", "Second ask", 104]),
+            json!([103, 3, "item_2-3", "t1", "", "msg", "assistant", "", "Second reply", 103]),
+            json!([102, 2, "item_0-1", "t1", "", "msg", "assistant", "", "First mid-turn reply", 102]),
+            json!([101, 1, "u1", "t1", "", "msg", "user", "", "First ask", 101]),
+        ];
+        let es = ents(&rows, "t1").unwrap();
+        let ids: Vec<&str> = es.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["u1", "item_0-1@102", "item_2-3", "u2", "item_0-1@105"]);
+        let out = entries_w(&es, false, false, "", &|_| false, 120_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
+        let out_ids: Vec<&str> = out.iter().filter_map(|e| e["id"].as_str()).collect();
+        let uniq: std::collections::HashSet<&str> = out_ids.iter().copied().collect();
+        assert_eq!(out_ids.len(), uniq.len(), "every emitted entry id must be unique: {out_ids:?}");
+        // Mid-turn reply (item_0-1@102) must NOT get a Finished stamp from the later turn's item_0-1@105
+        assert_eq!(out[1]["stamp"], "", "mid-turn reply should have empty stamp: {}", out[1]);
+        assert!(out[2]["stamp"].as_str().unwrap_or("").starts_with("Finished "), "turn 1 final reply: {}", out[2]);
+        assert!(out[4]["stamp"].as_str().unwrap_or("").starts_with("Finished "), "turn 2 final reply: {}", out[4]);
+    }
+
+    #[test] fn inter_thread_and_delegated_task_messages_render_as_incoming_cards_never_user_bubbles_or_assistant() {
+        let snap = "Snapshot before turn 43: cbb5ab5 (on its own ref; your branch is untouched). Restore to before this turn at any time: /restore 43";
+        let rows = vec![
+            json!([106, 6, "item_0-1", "t1", "", "msg", "assistant", "", "Recovery is complete.", 106]),
+            json!([105, 5, "t:t2:td-k1", "t1", "t2", "msg", "system", "", "[Backplane] Delegated task k1 (codex/gpt-6.2-sol) finished:\n\nSummary **body** here.", 105]),
+            json!([104, 4, "item_0-1", "t1", "", "msg", "assistant", "", "Checking recovery.", 104]),
+            json!([103, 3, "sg-1", "t1", "", "act", "info", "git", snap, 103]),
+            json!([102, 2, "t:t2:m1", "t1", "t2", "msg", "user", "", "Submitted one 22-file/38-piece cart creation request.", 102]),
+            json!([101, 1, "u1", "t1", "", "msg", "user", "", "Please quote this", 101]),
+        ];
+        let mut st = State::default();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Proj","root":"/tmp/p","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Lead","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Cart Helper","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1})));
+        let page = json!({"page": {"thread": "t1", "rows": rows}, "session": {"sel": "t1"}, "now": 120_000});
+        let obj = thread_object(&st, "h", "t1", &page, "").unwrap();
+        let es = obj["entries"].as_array().unwrap();
+        // 0: human user message u1 -> kind "user", gets restore point
+        assert_eq!(es[0]["kind"], "user");
+        assert!(es[0]["restore"].is_object(), "human message keeps Restore to before this");
+        // 1: inter-thread message t:t2:m1 -> kind "incoming" (NOT user bubble!), NO restore, resolves sender title
+        assert_eq!(es[1]["kind"], "incoming", "{:?}", es[1]);
+        assert_eq!(es[1]["category"], "thread");
+        assert_eq!(es[1]["from"], "t2");
+        assert_eq!(es[1]["label"], "From Cart Helper");
+        assert!(es[1].get("restore").is_none(), "inter-thread message must never offer Restore to before this");
+        // 3: delegated task finished t:t2:td-k1 -> kind "incoming" (NOT assistant!), clean header & stripped body
+        assert_eq!(es[3]["kind"], "incoming", "{:?}", es[3]);
+        assert_eq!(es[3]["category"], "task");
+        assert_eq!(es[3]["label"], "Delegated task finished");
+        assert_eq!(es[3]["meta"], "codex/gpt-6.2-sol");
+        assert_eq!(es[3]["from"], "t2");
+        assert_eq!(es[3]["text"], "Summary **body** here.");
+        assert!(!es[3]["text"].as_str().unwrap().contains("[Backplane] Delegated task"));
+        // Failed delegated task gets error tone
+        let fail = incoming_info("t:t2:td-k2", "system", "[Backplane] Delegated task k2 (codex) failed:\n\nboom").unwrap();
+        assert_eq!((fail.category, fail.label.as_str(), fail.tone, fail.body.as_str()), ("task", "Delegated task failed", "error", "boom"));
     }
 }

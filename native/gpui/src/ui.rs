@@ -782,6 +782,48 @@ impl Backplane {
                     else { foot.child(if stamp.is_empty() { div().into_any_element() } else { crate::screens::timeline::line_text(&reg, light, crate::i18n::trs(&stamp), "") }).child(tools) };
                 col.group(group).when(!streaming, |d| d.child(foot)).into_any_element()
             }
+            "incoming" => {
+                let cat = string(e, "category");
+                let label = string(e, "label");
+                let meta = string(e, "meta");
+                let from = string(e, "from");
+                let from_title = string(e, "fromTitle");
+                let tone = string(e, "tone");
+                let icon_name = if tone == "error" { "circle-alert" } else { match cat.as_str() { "task" => "circle-check", "thread" | "launch" => "git-branch", _ => "message-square" } };
+                let stripe = if tone == "error" { c("bad") } else if cat == "task" || cat == "launch" { c("accent") } else { c("dim") };
+                let icon_tok = if tone == "error" { "bad" } else if cat == "task" || cat == "launch" { "accent" } else { "dim" };
+                let mut left = div().id(SharedString::from(format!("inc-h-{id}"))).min_w_0().flex().items_center().gap_2()
+                    .child(ic(light, icon_name, 12., icon_tok))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).text_size(crate::scale::tpx(12.)).text_color(if tone == "error" { c("bad") } else { c("text") }).child(trs(&label)))
+                    .children((!from_title.is_empty()).then(|| div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(from_title)))
+                    .children((!meta.is_empty()).then(|| div().flex_shrink_0().px_1().border_1().border_color(c("line")).bg(c("raise")).font(art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(meta)));
+                if !from.is_empty() {
+                    let target = format!("backplane://thread/{from}");
+                    left = left.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(cx.listener(move |this, _, _, cx| { this.go("link-open", target.clone(), cx); }));
+                }
+                let head = div().flex().items_center().justify_between().gap_2()
+                    .child(left)
+                    .children((!stamp.is_empty()).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&stamp))));
+                let mut body_col = div().flex().flex_col().gap_2();
+                match e["blocks"].as_array() {
+                    Some(blocks) if !blocks.is_empty() => {
+                        let parsed = self.screens.parsed.get(&id, &text, blocks);
+                        for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { body_col = body_col.child(el); }
+                    }
+                    _ => { body_col = body_col.child(crate::screens::timeline::user_text_scoped(&reg, light, &text, &[], allow_rel)); }
+                }
+                let cid = SharedString::from(format!("msg-{id}"));
+                let done = crate::screens::copyable::just_copied(&cid);
+                let copy = text.clone();
+                let copy_btn = div().id(SharedString::from(format!("copy-{id}"))).px_1().cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "faint" })).hover(|s| s.text_color(c("text")))
+                    .flex().items_center().gap_1().child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
+                    /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
+                    .on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
+                let card = div().relative().w_full().max_w(px(720.)).pl(px(14.)).pr_3().py_2().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().gap_2()
+                    .child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(stripe))
+                    .child(head).child(body_col).child(div().flex().items_center().gap_2().child(copy_btn));
+                div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(card).into_any_element()
+            }
             "term" => { let e = e.clone(); self.term_card(&e, light, cx) }
             "handoff" => crate::screens::handoff::card(cx, light, e),
             "halt" => { let e = e.clone(); crate::screens::halt::card(self, cx, light, &e) }
