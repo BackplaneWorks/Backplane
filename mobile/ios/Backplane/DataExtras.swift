@@ -283,7 +283,7 @@ struct DataMentionBar: View {
             if client.has("mentions"), let t = tail, resultAnchor == anchor, !items.isEmpty {
                 DLine()
                 HStack(alignment: .top, spacing: 0) {
-                    ScrollView { VStack(spacing: 0) { ForEach(items.prefix(5)) { m in
+                    ScrollView { VStack(spacing: 0) { ForEach(items) { m in
                         Button {
                             let completed = t.completing(text, with: m.written)
                             pick(completed.text, completed.caret, m)
@@ -298,7 +298,7 @@ struct DataMentionBar: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("data.mention." + m.written)
                         DLine()
-                    } } }.frame(height: CGFloat(min(items.count, 2)) * 45)
+                    } } }.frame(height: CGFloat(min(items.count, 4)) * 45)
                     Button(action: dismiss) {
                         Image(systemName: "xmark").frame(width: 44, height: 44)
                     }

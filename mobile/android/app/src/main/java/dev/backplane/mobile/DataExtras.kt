@@ -326,14 +326,14 @@ fun MentionPopup(field: TextFieldValue, thread: String, pick: (TextFieldValue) -
     var items by remember(thread, token.start, token.sigil) { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
     LaunchedEffect(thread, token) { items = runCatching { DataClient.mentions(q, sigil, if (sigil == "$") thread else "") }.getOrDefault(emptyList()) }
     if (items.isEmpty()) return
-    Column(Modifier.fillMaxWidth().heightIn(max = 100.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions").verticalScroll(rememberScrollState())) {
-        items.take(6).forEach { it ->
+    Column(Modifier.fillMaxWidth().heightIn(max = 176.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions").verticalScroll(rememberScrollState())) {
+        items.forEach { it ->
             Row(Modifier.fillMaxWidth().clickable {
                 // a picked word is a pill at once: the hub offered it, so it names something (a skill: one the agent has)
                 DataClient.pillPicked(thread, it)
                 val word = it.word.ifEmpty { it.sigil + (if (it.sigil in listOf("@", "#", "&")) it.label else it.id) }
                 pick(token.complete(draft, word))
-            }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            }.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 // a skill's row: its name whole, then as much of its description as fits
                 if (it.sigil == "$") { DMono(it.label, dcs.onSurface, 12); Spacer(Modifier.width(10.dp)); DMono(it.detail, modifier = Modifier.weight(1f)) }
                 else { DMono(it.sigil + it.label, dcs.onSurface, 12, Modifier.weight(1f)); DMono(Tr.t(it.detail)) }
