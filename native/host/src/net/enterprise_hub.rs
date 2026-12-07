@@ -97,6 +97,8 @@ struct State {
     bridges: HashMap<String, BridgeProcess>,
     next_bridge_gen: u64,
     autolink: super::enterprise_autolink::AutolinkState,
+    last_refresh_at_ms: u64,
+    refresh_in_flight: bool,
     note: String,
     err: String,
 }
@@ -400,10 +402,52 @@ pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         g.vault_secrets.clear();
         g.vm_grants.clear();
         g.selected_vm = None;
+        g.last_refresh_at_ms = 0;
+        g.refresh_in_flight = false;
         g.note.clear();
         g.err.clear();
     }
     sh.publish(hub).await;
+}
+
+const AUTO_REFRESH_MIN_INTERVAL_MS: u64 = 20_000;
+
+/// Non-blocking, throttled background refresh of Enterprise Cloud Hubs when
+/// `Settings -> Machines` is opened while signed in (at most once per 20 s,
+/// never concurrent, silent no-op when signed out or in copy mode).
+pub fn refresh_soon(hub: &Arc<Hub>) {
+    refresh_soon_with(hub, &shared());
+}
+
+pub(crate) fn refresh_soon_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
+    if copy::on() {
+        return;
+    }
+    let now = now_ms();
+    {
+        let mut g = sh.st.lock().unwrap();
+        if !g.signed_in || g.refresh_in_flight {
+            return;
+        }
+        if g.last_refresh_at_ms != 0
+            && now.saturating_sub(g.last_refresh_at_ms) < AUTO_REFRESH_MIN_INTERVAL_MS
+        {
+            return;
+        }
+        g.refresh_in_flight = true;
+        g.last_refresh_at_ms = now;
+    }
+    let hub = hub.clone();
+    let sh = sh.clone();
+    tokio::spawn(async move {
+        let _ = refresh_account(&hub, &sh).await;
+        {
+            let mut g = sh.st.lock().unwrap();
+            g.refresh_in_flight = false;
+            g.last_refresh_at_ms = now_ms();
+        }
+        sh.publish(&hub).await;
+    });
 }
 
 /// Write `<home>/secrets/enterprise.json` using the unified `crate::enterprise::Secrets` schema
@@ -887,6 +931,7 @@ async fn refresh_account_with(
             .unwrap_or_default();
         g.policy = pol_state.summary_json();
         g.vms = vms;
+        g.last_refresh_at_ms = now_ms();
         g.err.clear();
         g.selected_vm.clone()
     };
@@ -1689,6 +1734,8 @@ pub async fn act(
                 g.vault_secrets.clear();
                 g.vm_grants.clear();
                 g.selected_vm = None;
+                g.last_refresh_at_ms = 0;
+                g.refresh_in_flight = false;
                 g.note.clear();
                 g.err.clear();
             }
@@ -3094,5 +3141,50 @@ mod tests {
         let r_rev = rows(&rev_info, &|_| String::new());
         assert!(r_rev.iter().any(|row| row["label"] == "Organization policy" && row["tone"] == "bad"));
         policy::clear(&th.cfg.home);
+    }
+
+    #[tokio::test]
+    async fn refresh_soon_fetches_new_cloud_hubs_in_background_and_throttles_repeats() {
+        let th = test_hub("refresh-soon").await;
+        let sh = Arc::new(Shared::default());
+        let vm_id = rand_uuid();
+        let routes = Arc::new(Mutex::new(vec![
+            ("GET".into(), "/v1/me".into(), 200, json!({"email": "person@example.com", "tenantName": "Acme", "role": "org_admin"})),
+            ("GET".into(), "/v1/policy".into(), 404, json!({})),
+            ("GET".into(), "/v1/vms".into(), 200, json!([{"id": vm_id, "name": "Bot Home", "state": "running", "tunnelState": "connected_mtls", "region": "us-east"}])),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        write_credentials(&th.cfg.home, &url, "bpe_u_refresh_soon_tok").unwrap();
+
+        // Signed-out state is a no-op.
+        refresh_soon_with(&th.hub, &sh);
+        assert_eq!(routes.lock().unwrap().len(), 3);
+
+        // Signed-in state triggers one background refresh and populates vms + hub.info.
+        sh.st.lock().unwrap().signed_in = true;
+        refresh_soon_with(&th.hub, &sh);
+        // Immediate repeat while in flight or within 20 s throttle window is a no-op.
+        refresh_soon_with(&th.hub, &sh);
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let done = {
+                    let g = sh.st.lock().unwrap();
+                    !g.refresh_in_flight && g.vms.iter().any(|v| v.id == vm_id && v.name == "Bot Home")
+                };
+                if done {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("background refresh_soon should populate new Cloud Hub");
+
+        assert!(routes.lock().unwrap().is_empty(), "all 3 mock routes consumed once");
+        // Another immediate call after completion is still throttled (< 20 s).
+        refresh_soon_with(&th.hub, &sh);
+        assert!(!sh.st.lock().unwrap().refresh_in_flight);
+        assert!(th.hub.info_now()["enterprise"].as_str().unwrap_or("").contains("Bot Home"));
     }
 }
