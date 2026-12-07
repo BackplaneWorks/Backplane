@@ -681,7 +681,7 @@ fn zone_ok(z: &str) -> bool {
 }
 /// The records of a settings family (`rule.<id>`, `board.<id>`), oldest first: the agents' side reads the same ones (agents/rules.rs, bots/ledger.rs).
 fn family(st: &State, pre: &str) -> Vec<Value> {
-    let mut v: Vec<Value> = st.settings.iter().filter(|(k, x)| k.starts_with(pre) && !x.is_empty()).filter_map(|(k, x)| {
+    let mut v: Vec<Value> = st.settings_prefix(pre).filter(|(_, x)| !x.is_empty()).filter_map(|(k, x)| {
         let mut o: Value = serde_json::from_str(x).ok()?; if !o.is_object() { return None }
         if s(&o, "id").is_empty() { o["id"] = json!(&k[pre.len()..]); } Some(o) }).collect();
     v.sort_by(|a, b| (a["at"].as_u64().unwrap_or(0), s(a, "id")).cmp(&(b["at"].as_u64().unwrap_or(0), s(b, "id")))); v
@@ -1047,7 +1047,7 @@ fn bug_url(info: &Value) -> String {
 
 /// Settings > Voice: the same rows the phones get (voice/page.rs), with the Add a term field as typed here.
 fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
-    let p: crate::voice::page::Prefs = st.settings.iter().filter(|(k, _)| k.starts_with("voice.")).filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
+    let p: crate::voice::page::Prefs = st.settings_prefix("voice.").filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
     let mut rows = crate::voice::page::rows(&p, info, draft(session, "@f.vterm"), draft(session, "@key.err"));
     for r in rows.iter_mut().filter(|r| r["label"] == "Send by voice") { r["fields"][0]["value"] = json!(draft(session, "@f.vphrase")); }
     for r in rows.iter_mut().filter(|r| r["label"] == "End of turn: Jev (TypeSafe)") { let d = draft(session, "@f.vjevmodel"); if !d.is_empty() { r["fields"][1]["value"] = json!(d); } }

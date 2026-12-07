@@ -582,7 +582,7 @@ pub fn review_json(st: &State, thread: &str) -> Value { crate::agents::review_mo
 
 /// Sbox.asks: the secrets the agents asked for and the person has not answered: `(name, purpose, thread)`, oldest key first.
 pub fn secret_asks(st: &State) -> Vec<(String, String, String)> {
-    st.settings.iter().filter_map(|(k, v)| { let n = k.strip_prefix("secret.ask.")?; if v.is_empty() { return None } let b: Value = serde_json::from_str(v).ok()?;
+    st.settings_prefix("secret.ask.").filter_map(|(k, v)| { let n = k.strip_prefix("secret.ask.")?; if v.is_empty() { return None } let b: Value = serde_json::from_str(v).ok()?;
         Some((n.to_string(), b["purpose"].as_str().unwrap_or("").to_string(), b["thread"].as_str().unwrap_or("").to_string())) }).collect()
 }
 

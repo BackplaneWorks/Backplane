@@ -9,7 +9,7 @@
 //! WorktreeSet/Skipped/Removed, ThreadMerged, SettingSet, ThreadParentSet, ThreadForked, ProviderSet, ModesSet, UsageSet (the usage.<thread> setting). Not folded here: bots,
 //! mail, tasks, asks, devices, nav, queues, TurnUsage's token totals (tok.*), deploy, routines, todos lists.
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 // the digest-skipped families (UberOp, wakes, locks, TurnUsage, deploys, todos by tools/person/agent, Reminded): the state lane's
 pub mod fam;
@@ -102,7 +102,7 @@ pub struct State {
     pub threads: HashMap<String, Thread>,
     /// entry ids per thread, oldest first (State.mine is newest first)
     pub entries: HashMap<String, Vec<String>>,
-    pub settings: HashMap<String, String>,
+    pub settings: BTreeMap<String, String>,
     pub seq: u64,
     /// AskOpened/AskClosed: ask id -> (thread, open)
     pub asks: HashMap<String, (String, bool)>,
@@ -201,6 +201,15 @@ impl State {
         if v.is_empty() && (blank_gone(k) || self.lean && fam::policy::gate_presence(k)) { self.settings.remove(k); } else { self.settings.insert(k.to_string(), v.to_string()); }
     }
     fn get(&self, k: &str, d: &str) -> String { self.settings.get(k).cloned().unwrap_or_else(|| d.to_string()) }
+    /// Settings entries whose key starts with `prefix`, in sorted key order (O(log N + K), zero allocation).
+    pub fn settings_prefix<'a, 'b>(&'a self, prefix: &'b str) -> impl Iterator<Item = (&'a String, &'a String)> + 'b
+    where
+        'a: 'b,
+    {
+        self.settings
+            .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+            .take_while(move |(k, _)| k.starts_with(prefix))
+    }
 
     /// One event line. Returns false when decoder would refuse it (it then counts nowhere).
     pub fn apply_line(&mut self, line: &str) -> bool {
@@ -552,5 +561,18 @@ mod tests {
         let got = bot_about(long);
         assert!(got.chars().count() <= 80 && got.ends_with('…'), "got: {got}");
         assert!(!got.contains("notices"));
+    }
+    #[test] fn settings_prefix_scans_only_matching_keys_in_order() {
+        let mut s = State::new();
+        for i in 0..5000 { s.settings.insert(format!("tok.t.{i:05}"), "1".into()); }
+        s.settings.insert("secret.ask.b".into(), "{\"thread\":\"t2\"}".into());
+        s.settings.insert("secret.ask.a".into(), "{\"thread\":\"t1\"}".into());
+        s.settings.insert("secret.other".into(), "x".into());
+        s.settings.insert("sidebar.folder.def.f1".into(), "{\"p\":\"p1\",\"at\":1}".into());
+        let asks: Vec<&str> = s.settings_prefix("secret.ask.").map(|(k, _)| k.as_str()).collect();
+        assert_eq!(asks, vec!["secret.ask.a", "secret.ask.b"]);
+        let defs: Vec<&str> = s.settings_prefix("sidebar.folder.def.").map(|(k, _)| k.as_str()).collect();
+        assert_eq!(defs, vec!["sidebar.folder.def.f1"]);
+        assert_eq!(s.settings_prefix("nonexistent.").count(), 0);
     }
 }

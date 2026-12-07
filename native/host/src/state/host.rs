@@ -130,7 +130,6 @@ fn read_log(hub: &Hub) -> (Core, u64) {
             });
         }
     }
-    core.st.settings.shrink_to_fit();
     core.st.threads.shrink_to_fit();
     core.st.ext.sum.shrink_to_fit();
     (core, len as u64)

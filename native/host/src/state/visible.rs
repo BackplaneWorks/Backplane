@@ -18,8 +18,24 @@ fn doing(l: &str) -> &str { l.split('\t').nth(1).unwrap_or("") }
 pub fn owns_work(st: &State, id: &str) -> bool {
     bg_lines(get(st, &format!("bg.{id}"))).any(|l| !doing(l).starts_with(ENDED))
         || bg_lines(get(st, &format!("watch.{id}"))).any(|l| !doing(l).starts_with(ENDED))
-        || st.tasks.values().any(|(p, _, term, _)| p == id && !*term)
+        || has_active_task(st, id)
         || !get(st, &format!("order.wait.{id}")).is_empty()
+}
+/// Whether `id` owns any non-terminal delegated task. Cached per `(state ptr, seq, tasks.len())` so a sidebar scan over thousands of threads does not rescan `st.tasks` per thread.
+fn has_active_task(st: &State, id: &str) -> bool {
+    if st.tasks.is_empty() { return false }
+    thread_local! { static C: std::cell::RefCell<HashMap<usize, (u64, usize, HashSet<String>)>> = Default::default(); }
+    let key = st as *const State as usize;
+    C.with(|c| {
+        let mut c = c.borrow_mut();
+        let fresh = c.get(&key).map_or(false, |(seq, n, _)| *seq == st.seq && *n == st.tasks.len());
+        if !fresh {
+            let set: HashSet<String> = st.tasks.values().filter(|(_, _, term, _)| !*term).map(|(p, _, _, _)| p.clone()).collect();
+            if c.len() > 16 { c.clear(); }
+            c.insert(key, (st.seq, st.tasks.len(), set));
+        }
+        c.get(&key).map_or(false, |(_, _, s)| s.contains(id))
+    })
 }
 /// The person is asked something: an open ask (approval, question, plan, browser), a permission pending, a sign-in or a secret it waits on.
 pub fn wants_person(st: &State, id: &str) -> bool {
@@ -37,7 +53,7 @@ pub(crate) fn secret_asks(st: &State, id: &str) -> bool {
         let mut c = c.borrow_mut();
         let fresh = c.get(&key).map_or(false, |(seq, n, _)| *seq == st.seq && *n == st.settings.len());
         if !fresh {
-            let set: HashSet<String> = st.settings.iter().filter(|(k, v)| k.starts_with("secret.ask.") && !v.is_empty())
+            let set: HashSet<String> = st.settings_prefix("secret.ask.").filter(|(_, v)| !v.is_empty())
                 .filter_map(|(_, v)| serde_json::from_str::<Value>(v).ok().and_then(|j| j["thread"].as_str().map(String::from))).filter(|t| !t.is_empty()).collect();
             if c.len() > 16 { c.clear(); }
             c.insert(key, (st.seq, st.settings.len(), set));
@@ -143,5 +159,18 @@ pub fn meta(st: &State, e: &Value) -> Vec<Value> {
     let th = e["thread"].as_str().unwrap_or("");
     if th.is_empty() || get(st, &format!("sidebar.cut.{th}")).is_empty() { return vec![] }
     vec![json!({"$":"SettingSet","key":format!("sidebar.cut.{th}"),"value":"","at":e["at"].as_u64().unwrap_or(0)})]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn owns_work_tracks_active_tasks_and_updates_when_terminal() {
+        let mut st = State::new();
+        st.apply(&json!({"$":"TaskDelegated","task":"k1","parent":"t1","child":"c1","at":1}));
+        assert!(owns_work(&st, "t1"));
+        assert!(!owns_work(&st, "t2"));
+        st.apply(&json!({"$":"TaskStateSet","task":"k1","state":"done","summary":"ok","at":2}));
+        assert!(!owns_work(&st, "t1"));
+    }
 }
 
