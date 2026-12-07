@@ -207,7 +207,7 @@ impl Composer {
     /// A key or a click on the text: `f` does it, then the pills settle (screens/pills.rs `Draft::settle`): the word being typed is found again, and a caret
     /// left inside a pill goes to an edge, the nearer one for a click (`nearest`).
     fn settled(&mut self, cx: &mut Context<Self>, nearest: bool, f: impl FnOnce(&mut Editor)) {
-        if !self.ed.text().contains('$') { f(&mut self.ed); self.pills.settle(&mut self.ed, "", 0, nearest); return self.sync(cx); }
+        if !super::pills::has_sigil(self.ed.text()) { f(&mut self.ed); self.pills.settle(&mut self.ed, "", 0, nearest); return self.sync(cx); }
         let (old, head) = (self.ed.text().to_string(), self.ed.head());
         f(&mut self.ed); self.pills.settle(&mut self.ed, &old, head, nearest); self.sync(cx);
     }

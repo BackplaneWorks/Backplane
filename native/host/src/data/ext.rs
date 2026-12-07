@@ -705,11 +705,25 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     }
     if want("$") {
         let th = s(p, "thread");
-        let scope = super::skill_scope_of(th).unwrap_or_else(|| {
-            std::sync::Arc::new(crate::session::composer::mention::skill_scope_of((
-                String::new(), "claude".into(), String::new(), String::new(), false, String::new(),
-            )))
-        });
+        let scope = match super::skill_scope_of(th) {
+            Some(scope) => scope,
+            None => {
+                let (project, root, worktree, provider, model) = {
+                    let state = hub.model().await;
+                    state.threads.get(th).map(|t| (t.project.clone(),
+                        state.projects.get(&t.project).map(|p| p.root.clone()).unwrap_or_default(),
+                        t.worktree.clone(), t.provider.clone(), t.model.clone()))
+                        .unwrap_or_else(|| (String::new(), String::new(), String::new(), "claude".into(), String::new()))
+                };
+                let cwd = if !worktree.is_empty() && hub.setting(&format!("kicad.main.{th}")).await.as_deref() != Some("on") { worktree } else { root };
+                let bound = hub.setting(&format!("account.thread.{th}.{provider}")).await.is_some_and(|r|
+                    serde_json::from_str::<Value>(&r).ok().is_none_or(|j| !s(&j, "id").is_empty()));
+                let directory = crate::bots::api::directory(hub).await;
+                let bot = directory["bots"].as_array().into_iter().flatten()
+                    .find(|b| !th.is_empty() && b["thread"] == th).map(|b| s(b, "id").to_owned()).unwrap_or_default();
+                Arc::new(crate::session::composer::mention::skill_scope_of((cwd, provider, project, bot, bound, model)))
+            }
+        };
         for row in crate::agents::skills::rows(&scope.skills, &format!("${q}"), &scope.provider, scope.isolated) {
             let word = s(&row, "word").to_string();
             if word.starts_with('$') && !word.starts_with("$install") && !word.starts_with("$replace") {

@@ -5,9 +5,15 @@ use crate::{hub::Command, Backplane};
 use gpui::*;
 use serde_json::Value;
 
-pub fn popup_matches_editor(thread: &serde_json::Value, text: &str, caret: usize) -> bool {
-    thread["draft"].as_str() == Some(text) &&
-        thread["draftCaret"].as_u64().map_or(text.len(), |pos| pos as usize) == caret
+#[path = "../../../host/src/session/composer_token.rs"]
+mod composer_token;
+
+pub fn popup_matches_editor(thread: &Value, text: &str, caret: usize) -> bool {
+    let Some(shown) = thread["draft"].as_str() else { return false };
+    let shown_caret = thread["draftCaret"].as_u64().map_or(shown.len(), |n| n as usize);
+    if shown == text && shown_caret == caret { return true; }
+    composer_token::anchor(shown, shown_caret).is_some_and(|anchor|
+        composer_token::anchor(text, caret) == Some(anchor) && shown[..anchor.0] == text[..anchor.0])
 }
 
 /// The popup's highlighted row after Up (-1) or Down (1): it goes round.
@@ -617,6 +623,13 @@ mod tests {
         assert!(popup_matches_editor(&thread, draft, draft.len()));
         assert!(!popup_matches_editor(&thread, draft, draft.find('$').unwrap() + 1));
         assert!(!popup_matches_editor(&thread, "🧭 $first and %", draft.len()));
+        for suffix in ["k", "kag", "kaggle-review"] {
+            let refined = format!("{draft}{suffix}");
+            assert!(popup_matches_editor(&thread, &refined, refined.len()));
+        }
+        for invalid in ["user@example.com", "100%off", "$a.b"] {
+            assert!(composer_token::anchor(invalid, invalid.len()).is_none());
+        }
     }
     #[test] fn the_popup_cursor_goes_round() {
         assert_eq!(popup_step(0, 1, 3), 1); assert_eq!(popup_step(2, 1, 3), 0, "past the last, the first"); assert_eq!(popup_step(0, -1, 3), 2, "over the top, the last"); assert_eq!(popup_step(0, 1, 0), 0);

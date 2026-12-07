@@ -244,6 +244,13 @@ struct MentionToken {
         return nil
     }
 
+    func completing(_ text: String, with word: String) -> (text: String, caret: Int) {
+        let suffix = text[range.upperBound...]
+        let space = suffix.first?.isWhitespace == true ? "" : " "
+        let before = String(text[..<range.lowerBound]) + word + space
+        return (before + suffix, before.utf16.count + (suffix.first == " " ? 1 : 0))
+    }
+
     private static func valid(_ c: Character, for sigil: Character) -> Bool {
         (c.isASCII && (c.isLetter || c.isNumber)) || "_-".contains(c)
             || (sigil == "&" && "/.:+[]".contains(c)) || (sigil == "$" && c == ":")
