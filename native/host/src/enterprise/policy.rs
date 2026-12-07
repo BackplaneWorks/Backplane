@@ -3464,12 +3464,8 @@ mod tests {
 
     #[tokio::test]
     async fn boot_race_waits_for_initial_sync_and_respects_disk_cache_and_failures() {
-        let dir = std::env::temp_dir().join(format!(
-            "bp-pol-boot-race-{}-{}",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::SeqCst)
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let _dir_guard = crate::plat::tmp::dir("pol-boot-race");
+        let dir = _dir_guard.to_path_buf();
         let sec = super::super::Secrets {
             url: "https://enterprise.example.com".into(),
             token: "bpe_u_boot_race_tok".into(),
@@ -3536,6 +3532,5 @@ mod tests {
         );
 
         clear(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
