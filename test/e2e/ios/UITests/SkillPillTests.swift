@@ -28,7 +28,7 @@ final class SkillPillRows: XCTestCase {
         field.typeText("and $")
         XCTAssertTrue(skill.waitForExistence(timeout: 10))
         d.shot("subsequent")
-        field.typeText(XCUIKeyboardKey.escape.rawValue)
+        field.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(skill.waitForNonExistence(timeout: 5))
         d.shot("dismiss")
         field.typeText(" %")

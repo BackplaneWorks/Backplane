@@ -58,6 +58,14 @@ final class ComposerUITextView: UITextView {
 
     // Return on a hardware keyboard sends, Shift+Return (and the software keyboard's Return) inserts a newline
     // A press we consume gets none of the later phases passed to UIKit (all phases of a press, or none).
+    override var keyCommands: [UIKeyCommand]? {
+        guard markedTextRange == nil, dismissHints != nil, MentionToken.at(text, selectedRange) != nil else { return super.keyCommands }
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(dismissMentionHints))
+        escape.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [escape]
+    }
+    @objc private func dismissMentionHints() { _ = dismissHints?() }
+
     private var consumed = Set<UIPress>()
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         if markedTextRange == nil, let p = presses.first(where: { $0.key?.keyCode == .keyboardEscape }), dismissHints?() == true {
