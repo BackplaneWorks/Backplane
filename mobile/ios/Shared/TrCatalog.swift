@@ -6021,6 +6021,26 @@ push.ui.reason.deferred	Holding while you are active on desktop or web.	デス�
 push.ui.scope.phone	This phone	このスマートフォン	Este teléfono
 push.ui.scope.phone.note	These switches apply only to this phone. Categories below apply to all of your phones.	これらの設定はこのスマートフォンのみに適用されます。下のカテゴリはすべてのスマートフォンに適用されます。	Estos interruptores se aplican solo a este teléfono. Las categorías de abajo se aplican a todos tus teléfonos.
 push.ui.scope.all	All my phones	すべてのスマートフォン	Todos mis teléfonos
+gpui.detach.window.title	{what} — Viewer · Backplane	{what} — ビューア · Backplane	{what} — Visor · Backplane
+gpui.detach.window.title.none	Viewer · Backplane	ビューア · Backplane	Visor · Backplane
+gpui.detach.dock	Dock back	メインに戻す	Volver a acoplar
+gpui.detach.dock.tip	Dock the viewer back into the main window	ビューアをメインウィンドウに戻す	Volver a acoplar el visor en la ventana principal
+gpui.detach.dock.where	Put the viewer back beside the thread in the main window	ビューアをメインウィンドウのスレッドの横に戻す	Devolver el visor junto al hilo en la ventana principal
+gpui.detach.popout.tip	Pop the viewer out into its own window	ビューアを別ウィンドウで開く	Sacar el visor a su propia ventana
+gpui.detach.empty	Nothing is open in the viewer	ビューアには何も開いていません	No hay nada abierto en el visor
+gpui.detach.empty.next	Pick a page above, or ask the agent to show a board, a schematic or a file.	上のページを選ぶか、エージェントに基板・回路図・ファイルの表示を頼んでください。	Elige una página arriba, o pide al agente que muestre una placa, un esquema o un archivo.
+gpui.detach.nothread	No thread is open	スレッドが開いていません	No hay ningún hilo abierto
+gpui.detach.nothread.next	Open a thread in the main window: its viewer shows here.	メインウィンドウでスレッドを開くと、そのビューアがここに表示されます。	Abre un hilo en la ventana principal: su visor aparece aquí.
+gpui.detach.chat	Show chat	チャットを表示	Mostrar chat
+gpui.detach.chat.tip	Bring the main window with the thread to the front	スレッドのあるメインウィンドウを前面に出す	Traer al frente la ventana principal con el hilo
+gpui.detach.front.tip	Bring the viewer's window to the front	ビューアのウィンドウを前面に出す	Traer al frente la ventana del visor
+gpui.detach.failed	The viewer's window could not open:	ビューアのウィンドウを開けませんでした:	No se pudo abrir la ventana del visor:
+gpui.detach.cmd.dock	Viewer: Dock back into the main window	ビューア: メインウィンドウに戻す	Visor: volver a acoplar en la ventana principal
+gpui.detach.cmd.show	Viewer: Show its window	ビューア: ウィンドウを前面に出す	Visor: mostrar su ventana
+gpui.detach.cmd.popout	Viewer: Pop out into its own window	ビューア: 別ウィンドウで開く	Visor: sacar a su propia ventana
+gpui.detach.key	Pop the viewer out into its own window, or dock it back	ビューアを別ウィンドウで開く／メインに戻す	Sacar el visor a su propia ventana, o volver a acoplarlo
+gpui.detach.cef.stranded	This browser cannot move between windows here. Dock the viewer back to use it.	このブラウザはここではウィンドウ間を移動できません。使うにはビューアをメインに戻してください。	Este navegador no puede moverse entre ventanas aquí. Vuelve a acoplar el visor para usarlo.
+gpui.detach.focus	Focus viewer	ビューアを前面に	Enfocar visor
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9790,4 +9810,7 @@ push.ui.scope.all	All my phones	すべてのスマートフォン	Todos mis tel�
 
     /// push.ui.in.mins = {n}m
     static func push_ui_in_mins(n: String) -> String { f("push.ui.in.mins", ["n": n]) }
+
+    /// gpui.detach.window.title = {what} — Viewer · Backplane
+    static func gpui_detach_window_title(what: String) -> String { f("gpui.detach.window.title", ["what": what]) }
 }
