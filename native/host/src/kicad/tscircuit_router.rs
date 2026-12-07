@@ -610,7 +610,7 @@ pub fn parse_traces_mapped(
 }
 
 fn materialize_runner_script() -> Result<std::path::PathBuf, String> {
-    let p = std::env::temp_dir().join("backplane-tscircuit-autoroute.mjs");
+    let p = crate::plat::tmp::base().join("backplane-tscircuit-autoroute.mjs");
     if std::fs::read_to_string(&p).ok().as_deref() != Some(RUNNER_SCRIPT) {
         std::fs::write(&p, RUNNER_SCRIPT).map_err(|e| format!("failed to write tscircuit runner script: {e}"))?;
     }
