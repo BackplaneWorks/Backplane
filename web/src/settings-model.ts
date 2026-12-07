@@ -583,12 +583,12 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
     machines,
     hint: local && quiet && steps.length === 0
       ? {
-          title: tr("web.machines.hint.title", "Keep Uberbot running while {here} sleeps", args),
-          detail: tr("web.machines.hint", "Run your assistant always-on in three steps."),
+          title: tr("web.machines.hint.title", "Keep assistant running while {here} sleeps", args),
+          detail: tr("web.machines.hint", "Set up an always-on Cloud VM in the desktop or phone app (Settings → Machines)."),
           steps: [
             { label: tr("web.machines.hint.pair", "1. Pair a Cloud VM"), note: tr("web.machines.hint.pair.note", "Its threads and projects then show in your sidebar.") },
             { label: tr("web.machines.hint.sign", "2. Sign in your agents on it"), note: tr("web.machines.hint.sign.note", "Claude, Codex and the others sign in once on the Cloud VM.") },
-            { label: tr("web.machines.hint.move", "3. Move Uberbot there"), note: tr("web.machines.hint.move.note", "Moves your assistant, bots, routines, and alerts.") + " " + tr("web.machines.hint.move.stays", "Projects, KiCad, and hardware stay on {here}.", args) },
+            { label: tr("web.machines.hint.move", "3. Move assistant there"), note: tr("web.machines.hint.move.note", "Moves your assistant, bots, routines, and alerts.") + " " + tr("web.machines.hint.move.stays", "Projects, KiCad, and hardware stay on {here}.", args) },
           ],
         }
       : null,

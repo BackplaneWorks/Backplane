@@ -540,11 +540,11 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     if let Some(people) = st.snap["people"].as_array() {
         // the logins in use first (the default one always), then one fold line over the providers that are not set up
         let (up, quiet) = arrange(&st.snap, people);
-        for (i, e) in up.iter().enumerate() { out.push(person(cx, light, st, e, i, avail < ADD_ROW_MIN, false)); }
+        for (i, e) in up.iter().enumerate() { out.push(person(cx, light, st, e, i, avail < 460.0, false)); }
         if !quiet.is_empty() {
-            out.push(super::settings::fold_el(cx, light, "accounts", &trs("Not set up"), quiet.len(), fold_open));
+            out.push(super::settings::fold_el(cx, light, "accounts", &trs("Providers not set up"), quiet.len(), fold_open));
             // the folded cards start a gap under the fold's hairline, as the cards above it sit under the add row
-            if fold_open { out.push(div().h(px(12.)).flex_shrink_0().into_any_element()); for (k, e) in quiet.iter().enumerate() { out.push(person(cx, light, st, e, up.len() + k, avail < ADD_ROW_MIN, true)); } }
+            if fold_open { out.push(div().h(px(12.)).flex_shrink_0().into_any_element()); for (k, e) in quiet.iter().enumerate() { out.push(person(cx, light, st, e, up.len() + k, avail < 460.0, true)); } }
         }
     } else {
     // the CLI's own login is always there, for each provider whose CLI said anything (Claude always): who it is, and an added account of the same identity folded in
@@ -592,7 +592,7 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
             .child(div().flex().items_center().gap_2().flex_1().min_w(px(140.)).child(super::picker::logo(&pv))
                 .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
                 .when(l["default"] == true, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
-            .child(div().flex().items_center().gap_2().flex_shrink_0().child(div().size(px(8.)).bg(c(tok))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
+            .child(div().flex().items_center().gap_2().flex_shrink_0().when(tok != "faint", |d| d.child(div().size(px(8.)).bg(c(tok)))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
         let mut col = div().flex().flex_col().gap_2().when(j > 0, |d| d.pt_3().border_t_1().border_color(c("line"))).child(head);
         for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, b)); }
         let note = if quiet { quiet_note(&string(l, "note")) } else { trs(&string(l, "note")) };

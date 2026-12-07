@@ -6039,3 +6039,5 @@ settings.sub.voice = Dictado, micrófono y grabaciones del anillo.
 settings.sub.machines = Teléfonos vinculados, navegadores y equipos enlazados.
 settings.sub.editors = KiCad, SolidCraft, FreeCAD y enrutado.
 settings.sub.about = Actualizaciones, privacidad, licencias y configuración.
+settings.accounts.notsetup = Proveedores sin configurar
+settings.about.pkg = Las actualizaciones se instalan con el paquete del sistema.

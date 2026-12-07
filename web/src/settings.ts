@@ -449,8 +449,8 @@ export class SettingsModal {
     this.searchInput = document.createElement("input");
     this.searchInput.type = "text";
     this.searchInput.className = "bp-settings-search-input";
-    this.searchInput.placeholder = "Search settings…";
-    this.searchInput.setAttribute("aria-label", "Search settings");
+    this.searchInput.placeholder = "Search";
+    this.searchInput.setAttribute("aria-label", "Search");
     this.searchInput.setAttribute("data-testid", "settings-search");
 
     this.searchClearBtn = document.createElement("button");
@@ -2550,11 +2550,9 @@ export class SettingsModal {
     // nothing linked yet: the same three steps, all still to do
     if (view.hint) {
       sec.appendChild(subhead(view.hint.title));
-      const lead = el("div", "bp-settings-row-detail bp-machines-lead", view.hint.detail);
+      const lead = el("div", "bp-settings-row-detail bp-machines-lead bp-machines-do", view.hint.detail);
       lead.setAttribute("data-testid", "machines-hint");
       sec.appendChild(lead);
-      const where = el("div", "bp-settings-row-detail bp-machines-lead bp-machines-do", t("web.machines.do", "Do these in the Backplane desktop or phone app: Settings → Machines."));
-      sec.appendChild(where);
       for (const h of view.hint.steps) sec.appendChild(stepRow(h.label, h.note, "todo", ""));
     }
 
@@ -2866,18 +2864,38 @@ export class SettingsModal {
 
   private skillButtons(buttons: SkillPageButton[]): HTMLElement {
     const group = document.createElement("div");
-    group.className = "bp-chip-group";
+    group.className = "bp-settings-switch-wrap";
     for (const b of buttons) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bp-chip" + (b.on ? " active" : "");
-      btn.textContent = trs(b.label);
-      btn.setAttribute("data-testid", `skill-btn-${b.action}`);
-      btn.addEventListener("click", () => {
-        btn.disabled = true;
-        void this.actSkills(b.action, b.value);
-      });
-      group.appendChild(btn);
+      const lbl = b.label.trim().toLowerCase();
+      if (lbl === "on" || lbl === "off") {
+        const sw = document.createElement("button");
+        sw.type = "button";
+        const checked = b.on;
+        sw.className = "bp-switch" + (checked ? " on" : "");
+        sw.setAttribute("role", "switch");
+        sw.setAttribute("aria-checked", checked ? "true" : "false");
+        sw.setAttribute("aria-label", checked ? "Enabled" : "Disabled");
+        sw.setAttribute("data-testid", `skill-btn-${b.action}`);
+        const thumb = document.createElement("span");
+        thumb.className = "bp-switch-thumb";
+        sw.appendChild(thumb);
+        sw.addEventListener("click", () => {
+          sw.disabled = true;
+          void this.actSkills(b.action, b.value);
+        });
+        group.appendChild(sw);
+      } else {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "bp-chip" + (b.on ? " active" : "");
+        btn.textContent = trs(b.label);
+        btn.setAttribute("data-testid", `skill-btn-${b.action}`);
+        btn.addEventListener("click", () => {
+          btn.disabled = true;
+          void this.actSkills(b.action, b.value);
+        });
+        group.appendChild(btn);
+      }
     }
     return group;
   }

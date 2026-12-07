@@ -6062,3 +6062,5 @@ settings.sub.voice = 音声入力、マイク、リング録音。
 settings.sub.machines = ペアリング済みのスマートフォン、ブラウザ、接続マシン。
 settings.sub.editors = KiCad、SolidCraft、FreeCAD、配線設定。
 settings.sub.about = 更新、プライバシー、ライセンス、初期設定。
+settings.accounts.notsetup = 未設定のプロバイダー
+settings.about.pkg = アップデートはシステムパッケージでインストールされます。
