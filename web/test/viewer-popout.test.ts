@@ -77,8 +77,19 @@ describe("the owner's record of what is popped out", () => {
   test("dock hands the page back; closed forgets it; another id changes nothing", () => {
     expect(applyPopoutMsg(base, { t: "dock", id: "vA1", owner: "o1", kind: "board", thread: "t1", target: { path: "x.kicad_pcb" } }))
       .toEqual({ next: null, effect: { do: "dock", kind: "board", thread: "t1", target: { path: "x.kicad_pcb" } } });
-    expect(applyPopoutMsg(base, { t: "closed", id: "vA1", owner: "o1" })).toEqual({ next: null, effect: { do: "gone" } });
-    expect(applyPopoutMsg(base, { t: "closed", id: "vQ", owner: "o1" })).toEqual({ next: base, effect: { do: "none" } });
+    expect(applyPopoutMsg(base, { t: "closed", id: "vA1", owner: "o1", how: "close" })).toEqual({ next: null, effect: { do: "gone" } });
+    expect(applyPopoutMsg(base, { t: "closed", id: "vQ", owner: "o1", how: "close" })).toEqual({ next: base, effect: { do: "none" } });
+  });
+  test("the window going by itself (OS close) docks back what it showed; kept until that is sure (a reload comes back)", () => {
+    const shown = { ...base, kind: "mech", path: "mech/bracket.step" };
+    expect(applyPopoutMsg(shown, { t: "closed", id: "vA1", owner: "o1", how: "window" }))
+      .toEqual({ next: shown, effect: { do: "lost", kind: "mech", thread: "t1", target: { path: "mech/bracket.step" } } });
+    // the same pop-out saying ready again (it reloaded) keeps it popped out
+    expect(applyPopoutMsg(shown, { t: "ready", id: "vA1", owner: "o1", kind: "mech", thread: "t1", path: "mech/bracket.step" }).next?.id).toBe("vA1");
+  });
+  test("`how` defaults to the pop-out's own close", () => {
+    expect(parsePopoutMsg({ t: "closed", id: "vA1", owner: "o1" }, "o1")).toEqual({ t: "closed", id: "vA1", owner: "o1", how: "close" });
+    expect(parsePopoutMsg({ t: "closed", id: "vA1", owner: "o1", how: "window" }, "o1")?.t).toBe("closed");
   });
 });
 

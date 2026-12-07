@@ -10,6 +10,7 @@ import {
   canPopOut,
   POPOUT_POLL_MS,
   applyPopoutMsg,
+  lostTarget,
   makePopoutId,
   parseOwnerMsg,
   parsePopoutMsg,
@@ -60,6 +61,9 @@ export class ViewerPopoutHost {
   private cur: PoppedState | null = null;
   private win: Window | null = null;
   private poll = 0;
+  private lostTimer = 0;
+  /** bumped by every `ready`: a window that said it was going and then came back (a reload) is not lost */
+  private readyGen = 0;
 
   constructor(private readonly ev: PopoutHostEvents) {
     this.owner = popoutOwnerId();
@@ -148,6 +152,19 @@ export class ViewerPopoutHost {
     this.post({ t: "focus", id: this.cur.id, owner: this.owner });
   }
 
+  /** Dock Back from the main window: the page comes back inline (same page, thread and file) and its window closes. */
+  dockBack(): void {
+    const cur = this.cur;
+    if (!cur) return;
+    const back = lostTarget(cur);
+    this.post({ t: "close", id: cur.id, owner: this.owner });
+    if (this.win && !this.win.closed) {
+      try { this.win.close(); } catch { /* ignore */ }
+    }
+    this.drop();
+    this.ev.onDock(back.kind, back.thread, back.target);
+  }
+
   /** Close the pop-out window from the main tab. */
   close(): void {
     const cur = this.cur;
@@ -160,6 +177,7 @@ export class ViewerPopoutHost {
   }
 
   private onMsg(msg: PopoutMsg): void {
+    if (msg.t === "ready") this.readyGen++;
     const { next, effect } = applyPopoutMsg(this.cur, msg);
     this.cur = next;
     switch (effect.do) {
@@ -177,10 +195,38 @@ export class ViewerPopoutHost {
       case "gone":
         this.drop();
         return;
+      case "lost":
+        this.confirmLost(msg.id);
+        return;
     }
   }
 
+  /** The pop-out's window said it is going. Gone for good (OS close): dock back. Reloading: it says ready again; keep it. */
+  private confirmLost(id: string): void {
+    if (this.lostTimer) window.clearTimeout(this.lostTimer);
+    const gen = this.readyGen;
+    const held = this.win;
+    this.lostTimer = window.setTimeout(() => {
+      this.lostTimer = 0;
+      if (!this.cur || this.cur.id !== id) return;
+      // a window we hold answers for itself; an adopted one is gone if it did not come back
+      const gone = held ? held.closed : this.readyGen === gen;
+      if (gone) this.lose();
+    }, held ? 400 : 1500);
+  }
+
+  /** The window went without docking or closing the page: put the page back in the main window. */
+  private lose(): void {
+    const cur = this.cur;
+    if (!cur) return;
+    const back = lostTarget(cur);
+    this.drop();
+    this.ev.onDock(back.kind, back.thread, back.target);
+  }
+
   private drop(): void {
+    if (this.lostTimer) window.clearTimeout(this.lostTimer);
+    this.lostTimer = 0;
     this.stopPoll();
     this.win = null;
     this.cur = null;
@@ -190,7 +236,12 @@ export class ViewerPopoutHost {
   private startPoll(): void {
     this.stopPoll();
     this.poll = window.setInterval(() => {
-      if (this.win && this.win.closed) this.drop();
+      if (this.win && this.win.closed) {
+        // closed from outside; a ✕ in the pop-out says so first (its message may still be on the way): let it land
+        this.stopPoll();
+        const id = this.cur?.id;
+        window.setTimeout(() => { if (this.cur && this.cur.id === id) this.lose(); }, 200);
+      }
     }, POPOUT_POLL_MS);
   }
 
@@ -250,7 +301,7 @@ export function runPopoutWindow(
   const end = (): void => {
     if (ending) return;
     ending = true;
-    post({ t: "closed", id: spec.id, owner });
+    post({ t: "closed", id: spec.id, owner, how: "close" });
     window.close();
   };
 
@@ -326,7 +377,8 @@ export function runPopoutWindow(
   }
 
   window.addEventListener("pagehide", () => {
-    if (!ending) post({ t: "closed", id: spec.id, owner });
+    // the window itself is going (OS close, Ctrl+W, a reload): the owner docks the page back unless we say ready again
+    if (!ending) post({ t: "closed", id: spec.id, owner, how: "window" });
   });
   window.addEventListener("keydown", (e) => {
     // Ctrl/Cmd+W closes the window anyway; Escape is the viewer's own (probe, menus)

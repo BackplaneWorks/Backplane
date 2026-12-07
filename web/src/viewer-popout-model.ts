@@ -46,7 +46,9 @@ export type PopoutMsg =
   | { t: "ready"; id: string; owner: string; kind: string; thread: string; path?: string }
   | { t: "state"; id: string; owner: string; kind: string; thread: string; path?: string }
   | { t: "dock"; id: string; owner: string; kind: string; thread: string; target?: PopoutTarget }
-  | { t: "closed"; id: string; owner: string };
+  /** `how`: "close" the pop-out's own ✕ (the page is closed); "window" the window itself went (OS close, Ctrl+W, a reload
+   *  that may come back): the owner docks the page back unless the same pop-out says ready again */
+  | { t: "closed"; id: string; owner: string; how: "close" | "window" };
 
 /** Kinds a pop-out can show: every viewer page except the legacy layout pseudo-kinds. */
 const POPPABLE = new Set(["board", "schematic", "3d", "gerbers", "mech", "files", "diff", "review", "browser", "terminal"]);
@@ -140,7 +142,7 @@ export function parsePopoutMsg(raw: unknown, owner: string): PopoutMsg | null {
       return { t, id, owner, kind, thread, ...(target ? { target } : {}) };
     }
     case "closed":
-      return { t, id, owner };
+      return { t, id, owner, how: m.how === "window" ? "window" : "close" };
     default:
       return null;
   }
@@ -203,7 +205,9 @@ export type HostEffect =
   | { do: "none" }
   | { do: "changed" }
   | { do: "dock"; kind: string; thread: string; target?: PopoutTarget }
-  | { do: "gone" };
+  | { do: "gone" }
+  /** the window went without asking (OS close): dock it back once it is sure the window is gone, not reloading */
+  | { do: "lost"; kind: string; thread: string; target?: PopoutTarget };
 
 /** Apply a popout's message to the owner's record of what is popped out. */
 export function applyPopoutMsg(cur: PoppedState | null, msg: PopoutMsg): { next: PoppedState | null; effect: HostEffect } {
@@ -226,8 +230,17 @@ export function applyPopoutMsg(cur: PoppedState | null, msg: PopoutMsg): { next:
       return { next: null, effect: { do: "dock", kind: msg.kind, thread: msg.thread, ...(msg.target ? { target: msg.target } : {}) } };
     case "closed":
       if (!cur || cur.id !== msg.id) return { next: cur, effect: { do: "none" } };
+      if (msg.how === "window") {
+        // kept until the runtime knows the window is really gone (a reload says ready again with the same id)
+        return { next: cur, effect: { do: "lost", ...lostTarget(cur) } };
+      }
       return { next: null, effect: { do: "gone" } };
   }
+}
+
+/** What to dock back when a pop-out's window is gone: the page, thread and file it showed. */
+export function lostTarget(cur: PoppedState): { kind: string; thread: string; target?: PopoutTarget } {
+  return { kind: cur.kind, thread: cur.thread, ...(cur.path ? { target: { path: cur.path } } : {}) };
 }
 
 export function makePopoutId(): string {

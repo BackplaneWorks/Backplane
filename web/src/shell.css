@@ -5009,3 +5009,17 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   padding: 4px 10px; background: var(--panel); border: 1px solid var(--rule); color: var(--dim); font-size: 12px;
 }
 .bp-popout-status[hidden] { display: none; }
+/* main window, top bar: the page in its own window, with Focus and Dock back */
+.bp-popout-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 9px; margin-right: 8px;
+  border: 1px dashed var(--accent); background: var(--panel); color: var(--text); font-size: 12px; white-space: nowrap;
+}
+.bp-popout-chip[hidden] { display: none; }
+.bp-popout-chip-lbl { color: var(--dim); }
+.bp-popout-chip-btn {
+  height: 20px; padding: 0 8px; border: 1px solid var(--rule); background: var(--raise); color: var(--text);
+  font: inherit; font-size: 12px; cursor: pointer;
+}
+.bp-popout-chip-btn:hover { border-color: var(--accent); }
+.bp-popout-chip-btn.is-primary { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 900px) { .bp-popout-chip-lbl { display: none; } }
