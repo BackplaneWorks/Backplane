@@ -163,7 +163,7 @@ pub fn worth(old: &str, new: &Value, now: u64) -> bool {
 
 // ---- reading the CLIs ----
 
-async fn run(cmd: &Path, args: &[&str], limit: Duration) -> Option<(i32, String, String)> { run_unset(cmd, args, limit, &[]).await }
+async fn run(cmd: &Path, args: &[&str], limit: Duration) -> Option<(i32, String, String)> { run_env_unset(cmd, args, limit, &[], &[]).await }
 fn unshim_cmd(cmd: &Path) -> (std::path::PathBuf, Vec<String>) {
     if cfg!(windows) {
         if let Some((prog, pre)) = crate::agents::proc::unshim(cmd, &|| crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", true)) {
@@ -172,11 +172,28 @@ fn unshim_cmd(cmd: &Path) -> (std::path::PathBuf, Vec<String>) {
     }
     (cmd.to_path_buf(), vec![])
 }
-/// [`run`] with `unset` taken out of the CLI's environment (agy's sign-in store: agy_cli.rs `storage_unset`).
-async fn run_unset(cmd: &Path, args: &[&str], limit: Duration, unset: &[&str]) -> Option<(i32, String, String)> {
+/// Extra environment variables for `agy usage --json`: disables CLI auto-update and passes
+/// `SSH_CONNECTION=backplane` when a file-based refresh token is present with no SSH var set
+/// (matching `agy.rs`, `models_probe.rs`, and `onboard.rs` after headless remote OAuth sign-in).
+pub(crate) fn agy_usage_env(file: Option<&str>, var: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, &'static str)> {
+    let mut env = vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")];
+    if crate::agents::providers::agy_cli::storage_need_ssh(file, var) {
+        env.push(("SSH_CONNECTION", "backplane"));
+    }
+    env
+}
+fn agy_usage_env_here(home: &Path) -> Vec<(&'static str, &'static str)> {
+    agy_usage_env(
+        std::fs::read_to_string(crate::agents::providers::agy_cli::token_file(home)).ok().as_deref(),
+        |k| std::env::var(k).ok(),
+    )
+}
+/// [`run`] with `env` added and `unset` taken out of the CLI's environment (agy's sign-in store: agy_cli.rs `storage_unset` / `storage_need_ssh`).
+async fn run_env_unset(cmd: &Path, args: &[&str], limit: Duration, env: &[(&str, &str)], unset: &[&str]) -> Option<(i32, String, String)> {
     let (prog, pre) = unshim_cmd(cmd);
     let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     for k in unset { c.env_remove(k); }
+    for (k, v) in env { c.env(k, v); }
     if let Some(p) = Cli::from_env().child_path() { c.env("PATH", p); }
     // a read in its own scratch folder, so nothing the CLI writes beside its working folder lands in a project
     let tmp = std::env::temp_dir(); c.current_dir(&tmp);
@@ -228,14 +245,18 @@ pub async fn read(cli: &Cli, home: &str, provider: &str, now: u64) -> Option<Val
         "antigravity" if !agy_signed_in_in(cli.test_mode(), crate::plat::dirs::OS, &user_home, &crate::plat::dirs::process_env) => json!({"provider":provider,"state":"unreported","at":0,"attempted_at":now,"source":"none","reason":"Antigravity is not signed in","windows":[]}),
         // `agy usage --json` and nothing else of agy's: no model turn, no local service, no file of its own. It answers in JSON when it fails too (`status`), so
         // its output is read before its exit code.
-        "antigravity" => reading(provider, "agy-usage", match run_unset(&prog, &["usage", "--json"], Duration::from_secs(30), &crate::agents::providers::agy_cli::storage_unset_here(&user_home)).await {
-            Some((c, o, e)) => match json_out(&o) {
-                Some(v) => agy_usage(&v).map(|w| (w, String::new())),
-                None if c == 0 => Err("agy usage printed no JSON".into()),
-                None => Err(format!("agy usage failed: {}", { let l = last_line(&format!("{o}\n{e}")); if l.is_empty() { format!("exit {c}") } else { l } })),
-            },
-            None => Err("agy usage did not answer in time".into()),
-        }, now),
+        "antigravity" => {
+            let env = agy_usage_env_here(&user_home);
+            let unset = crate::agents::providers::agy_cli::storage_unset_here(&user_home);
+            reading(provider, "agy-usage", match run_env_unset(&prog, &["usage", "--json"], Duration::from_secs(30), &env, &unset).await {
+                Some((c, o, e)) => match json_out(&o) {
+                    Some(v) => agy_usage(&v).map(|w| (w, String::new())),
+                    None if c == 0 => Err("agy usage printed no JSON".into()),
+                    None => Err(format!("agy usage failed: {}", { let l = last_line(&format!("{o}\n{e}")); if l.is_empty() { format!("exit {c}") } else { l } })),
+                },
+                None => Err("agy usage did not answer in time".into()),
+            }, now)
+        }
         "grok" => reading(provider, "grok-acp-billing", rpc(&prog, &["agent", "stdio"], &[json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}),
             json!({"jsonrpc":"2.0","id":2,"method":"_x.ai/billing","params":{}})], Duration::from_secs(30)).await.map(|r| grok_billing(&r)).map_err(|e| format!("Grok did not report its usage: {e}")), now),
         "muse" => reading(provider, "muse-usage", match run(&prog, &["usage", "--json"], Duration::from_secs(30)).await {
@@ -564,5 +585,19 @@ mod tests {
         assert!(pi["hold"].as_str().unwrap().starts_with("rate-limited until "), "{pi}");
         assert_eq!(pi["note"], "Usage not reported by Pi. Seen here today: 3 turns, 1k tokens");
         assert_eq!(p[2]["logins"][0]["note"], "Usage not reported by OpenCode");
+    }
+    #[test] fn agy_usage_env_passes_ssh_connection_for_headless_file_token() {
+        let full = r#"{"token":{"refresh_token":"rt-123"}}"#;
+        let meta = r#"{"token":{"expiry":"2026-12-31T00:00:00Z"}}"#;
+        let no_env = |_: &str| None;
+        let has_ssh = |k: &str| (k == "SSH_CONNECTION").then(|| "1 2 3 4".to_string());
+        assert_eq!(
+            agy_usage_env(Some(full), no_env),
+            vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1"), ("SSH_CONNECTION", "backplane")],
+            "headless remote OAuth file token needs SSH_CONNECTION=backplane so agy usage reads the file store",
+        );
+        assert_eq!(agy_usage_env(Some(full), has_ssh), vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")]);
+        assert_eq!(agy_usage_env(Some(meta), no_env), vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")]);
+        assert_eq!(agy_usage_env(None, no_env), vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")]);
     }
 }
