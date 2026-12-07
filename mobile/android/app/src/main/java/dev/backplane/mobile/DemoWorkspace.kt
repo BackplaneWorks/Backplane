@@ -257,8 +257,10 @@ private fun DemoThreadContent(
                     Box(Modifier.size(7.dp).background(dok, CircleShape))
                     Spacer(Modifier.width(8.dp))
                     DMono(Msg.native_demo_tools_header, dcs.onSurface, 12, bold = true)
-                    Spacer(Modifier.weight(1f))
-                    DMono(DEMO_TOOL_TAGS, dcs.onSurfaceVariant, 10, lines = 1)
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        DMono(DEMO_TOOL_TAGS, dcs.onSurfaceVariant, 10, lines = 1)
+                    }
                 }
 
                 if (toolsExpanded) {
@@ -270,8 +272,10 @@ private fun DemoThreadContent(
                                     Icon(Icons.Filled.CheckCircle, null, tint = dok, modifier = Modifier.size(13.dp))
                                     Spacer(Modifier.width(6.dp))
                                     DMono(item.tool, dcs.primary, 12, bold = true)
-                                    Spacer(Modifier.weight(1f))
-                                    DMono(item.target, dcs.onSurfaceVariant, 10, lines = 1)
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                                        DMono(item.target, dcs.onSurfaceVariant, 10, lines = 1)
+                                    }
                                 }
                                 DText(item.summary, dcs.onSurface, 13)
                                 Box(
@@ -629,8 +633,9 @@ private fun DemoModelPreview() {
             ) {
                 DMono(Msg.native_demo_model_wireframe, if (wireframe) dcs.onPrimary else dcs.onSurfaceVariant, 11, bold = wireframe)
             }
-            Spacer(Modifier.weight(1f))
-            DMono(DEMO_STEP_FILE, dcs.onSurfaceVariant, 11, lines = 1)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                DMono(DEMO_STEP_FILE, dcs.onSurfaceVariant, 11, lines = 1)
+            }
             Box(
                 Modifier
                     .height(28.dp)
@@ -641,7 +646,7 @@ private fun DemoModelPreview() {
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                DMono(Msg.native_demo_model_reset, dcs.onSurfaceVariant, 11)
+                DMono(Msg.native_demo_model_reset, dcs.onSurfaceVariant, 11, lines = 1)
             }
         }
         DLine()
