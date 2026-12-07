@@ -1784,6 +1784,7 @@ approval.stale = This was already decided. Here is how it stands now.
 memory.conflict.prompt = "{key}" was edited on {first} and on {second}. Keep which?
 memory.conflict.prompt.many = "{key}" was edited on {count} machines. Keep which?
 memory.conflict.keep = Keep the one from {machine}
+gpui.settings.group.app = App
 gpui.settings.group.general = General
 gpui.settings.group.agents = Agents
 gpui.settings.group.workspace = Workspace

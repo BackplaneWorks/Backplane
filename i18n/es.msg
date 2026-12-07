@@ -1786,6 +1786,7 @@ approval.stale = Esto ya se decidió. Así está ahora.
 memory.conflict.prompt = «{key}» se editó en {first} y en {second}. ¿Cuál conservar?
 memory.conflict.prompt.many = «{key}» se editó en {count} máquinas. ¿Cuál conservar?
 memory.conflict.keep = Conservar la de {machine}
+gpui.settings.group.app = Aplicación
 gpui.settings.group.general = General
 gpui.settings.group.agents = Agentes
 gpui.settings.group.workspace = Espacio de trabajo

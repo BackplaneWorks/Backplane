@@ -442,7 +442,7 @@ pub fn hits_in(finds: &[Find], page_title: &str, page_akas: &[String], q: &str) 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavLine { Head(String), Item { id: String, title: String, hits: Vec<Found> } }
 /// The nav with no hub: the canonical pages that hold this device's rows and Hubs/Enterprise.
-/* i18n-ok: drawn through trs by row_el, nav_title or the title */ pub const LOCAL_PAGES: &[(&str, &str, &str)] = &[("General", "general", "General"), ("General", "enterprise", "Enterprise"), ("General", "notifications", "Notifications")];
+/* i18n-ok: drawn through trs by row_el, nav_title or the title */ pub const LOCAL_PAGES: &[(&str, &str, &str)] = &[("App", "general", "General"), ("App", "enterprise", "Enterprise"), ("App", "notifications", "Notifications")];
 /// Local page aliases for GPUI-owned pages (`@accounts`, `@hubs`, `@keys`) when the hub sends none.
 fn local_akas(id: &str) -> Vec<String> {
     match id {
@@ -466,7 +466,9 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
     let terms = query_terms(q);
     let q_low = terms.join(" ");
     let mut out: Vec<NavLine> = Vec::new(); let mut last = String::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut put = |head: &str, id: &str, title: &str, pairs: &[Find]| {
+        if !seen.insert(id.to_string()) { return; }
         let mut page_akas = akas.get(id).cloned().unwrap_or_default();
         if page_akas.is_empty() { page_akas = local_akas(id); }
         let mut found = hits_in(pairs, title, &page_akas, q);
@@ -495,18 +497,24 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
     for (page, title) in nav {
         let head = groups.get(page).map_or(HUB, String::as_str);
         if !unified {
-            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "agents" { put(head, "@accounts", "Accounts", &[]); put(head, "@permissions", "Permissions", &[]); }
+            if page == "agents" {
+                /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("accounts") { put(head, "@accounts", "Accounts", &[]); }
+                /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("permissions") { put(head, "@permissions", "Permissions", &[]); }
+            }
             /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "mouse" { put(head, "@keys", "Keyboard", &pairs("@keys")); }
         }
         put(head, page, title, &pairs(page));
         if !unified {
-            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "machines" { put(head, "@hubs", "Hubs", &[]); }
+            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "machines" && !has("enterprise") && !has("hubs") { put(head, "@hubs", "Hubs", &[]); }
         }
     }
     if !unified {
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("agents") { put(HERE, "@accounts", "Accounts", &[]); put(HERE, "@permissions", "Permissions", &[]); }
+        if !has("agents") {
+            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("accounts") { put(HERE, "@accounts", "Accounts", &[]); }
+            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("permissions") { put(HERE, "@permissions", "Permissions", &[]); }
+        }
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("mouse") { put(HERE, "@keys", "Keyboard", &pairs("@keys")); }
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("machines") { put(HERE, "@hubs", "Hubs", &[]); }
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("machines") && !has("enterprise") && !has("hubs") { put(HERE, "@hubs", "Hubs", &[]); }
         /* i18n-ok: drawn through trs by nav_title */ for (_, id, title) in [("General", "appearance", "Appearance"), ("General", "notifications", "Notifications"), ("System", "privacy", "Privacy")] {
             if !has(id) { put(HERE, id, title, &pairs(id)); }
         }
@@ -1284,8 +1292,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
         out
     } else if on_acct || page == "accounts" {
-        let mut head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
-        head_items.extend(super::accounts::usage_summary(cx, light, acct));
+        let head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
         out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }));
         out
@@ -1770,7 +1777,43 @@ mod tests {
         assert_eq!(ids(&all).len(), 23);
         // no hub: the canonical pages that hold this device's rows and Enterprise/Hubs
         let none = nav_lines(&[], &HashMap::new(), &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
-        assert_eq!(ids(&none), ["general", "enterprise", "notifications"]); assert_eq!(heads(&none), ["General"]);
+        assert_eq!(ids(&none), ["general", "enterprise", "notifications"]); assert_eq!(heads(&none), ["App"]);
+    }
+    #[test] fn unified_nav_has_no_duplicate_items_and_no_group_repeats_a_submenu_title() {
+        let pages = [
+            ("general", "General", "App"),
+            ("accounts", "Accounts", "App"),
+            ("enterprise", "Enterprise", "App"),
+            ("notifications", "Notifications", "App"),
+            ("agents", "Agents", "Workspace"),
+            ("voice", "Voice", "Workspace"),
+            ("machines", "Machines", "Workspace"),
+            ("editors", "Editors", "Workspace"),
+            ("about", "About", "System"),
+        ];
+        let nav: Vec<(String, String)> = pages.iter().map(|(id, t, _)| ((*id).into(), (*t).into())).collect();
+        let groups: HashMap<String, String> = pages.iter().map(|(id, _, g)| ((*id).into(), (*g).into())).collect();
+        let lines = nav_lines(&nav, &groups, &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
+        assert_eq!(heads(&lines), ["App", "Workspace", "System"]);
+        assert_eq!(ids(&lines), ["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"]);
+        let mut seen_ids = HashSet::new();
+        let mut seen_titles = HashSet::new();
+        let mut cur_head = String::new();
+        for l in &lines {
+            match l {
+                NavLine::Head(h) => cur_head = h.to_lowercase(),
+                NavLine::Item { id, title, .. } => {
+                    assert!(seen_ids.insert(id.clone()), "duplicate nav id: {id}");
+                    assert!(seen_titles.insert(title.to_lowercase()), "duplicate nav title: {title}");
+                    assert_ne!(cur_head, title.to_lowercase(), "group header {cur_head:?} must not repeat submenu item {title:?}");
+                }
+            }
+        }
+        // Duplicate input rows or transitional hubs never produce duplicate nav items.
+        let mut dup_nav = nav.clone();
+        dup_nav.push(("general".into(), "General".into()));
+        let deduped = nav_lines(&dup_nav, &groups, &HashMap::new(), &HashMap::new(), &HashMap::new(), "");
+        assert_eq!(ids(&deduped), ids(&lines));
     }
     #[test] fn the_search_finds_a_page_by_its_other_names_and_this_devices_rows_where_they_are() {
         assert!(hit_ids(&hub_lines("time zone")).contains(&"notifications"), "Time zone was a page of its own");

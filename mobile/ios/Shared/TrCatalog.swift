@@ -2274,6 +2274,7 @@ approval.stale	This was already decided. Here is how it stands now.	すでに決
 memory.conflict.prompt	"{key}" was edited on {first} and on {second}. Keep which?	「{key}」は {first} と {second} の両方で編集されました。どちらを残しますか？	«{key}» se editó en {first} y en {second}. ¿Cuál conservar?
 memory.conflict.prompt.many	"{key}" was edited on {count} machines. Keep which?	「{key}」は {count} 台のマシンで編集されました。どれを残しますか？	«{key}» se editó en {count} máquinas. ¿Cuál conservar?
 memory.conflict.keep	Keep the one from {machine}	{machine} の内容を残す	Conservar la de {machine}
+gpui.settings.group.app	App	アプリ	Aplicación
 gpui.settings.group.general	General	一般	General
 gpui.settings.group.agents	Agents	エージェント	Agentes
 gpui.settings.group.workspace	Workspace	ワークスペース	Espacio de trabajo

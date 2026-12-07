@@ -82,12 +82,20 @@ const SAMPLE_ITEMS: SettingsSearchItem[] = [
 describe("Web Settings model", () => {
   test("defines clean grouped pages with valid group references and canonical IA order", () => {
     const groupIds = new Set(SETTINGS_GROUPS.map((g) => g.id));
-    expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["General", "Workspace", "System"]);
+    expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["App", "Workspace", "System"]);
     expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "about"]);
     expect(SETTINGS_PAGES.map((p) => p.title)).toEqual(["General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "About"]);
+    const groupById = new Map(SETTINGS_GROUPS.map((g) => [g.id, g.label]));
+    const seenIds = new Set<string>();
+    const seenTitles = new Set<string>();
     for (const p of SETTINGS_PAGES) {
       expect(groupIds.has(p.group)).toBe(true);
       expect(p.headerTitle.length).toBeGreaterThan(0);
+      expect(seenIds.has(p.id)).toBe(false);
+      seenIds.add(p.id);
+      expect(seenTitles.has(p.title.toLowerCase())).toBe(false);
+      seenTitles.add(p.title.toLowerCase());
+      expect(groupById.get(p.group)?.toLowerCase()).not.toBe(p.title.toLowerCase());
     }
     expect(canonSettingsPage("appearance")).toBe("general");
     expect(canonSettingsPage("limits")).toBe("accounts");
