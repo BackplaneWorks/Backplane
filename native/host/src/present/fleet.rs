@@ -485,8 +485,9 @@ pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
     }
 }
 
-/// The view with `calm`: true for the line that only says every machine is on one version. A client with little room (a phone's home screen)
-/// draws a calm line in Settings alone; any other line (an update rolling, a machine restarting or behind, a refusal) is drawn where the person looks.
+/// The view with `calm`: true for the line that only says every machine is on one version. All clients (desktop, web, iOS, Android) hide
+/// a calm line from the sidebar / home screen (phones still show it in Settings > Home machine); any non-calm line (an update rolling,
+/// a machine restarting or behind, a refusal) is drawn in the sidebar / home screen.
 pub fn with_calm(mut v: Value) -> Value {
     if v.is_object() { let calm = v["label_key"] == "fleet.current"; v["calm"] = json!(calm); }
     v
@@ -605,6 +606,8 @@ mod tests {
         assert_eq!(find_arg(&v_cur.args, "current").unwrap().v, 3);
         assert_eq!(find_arg(&v_cur.args, "total").unwrap().v, 3);
         assert_eq!(find_arg(&v_cur.args, "version").unwrap().v, "0.18.2");
+        let v_cur_json = with_calm(serde_json::to_value(&v_cur).unwrap());
+        assert_eq!(v_cur_json["calm"], true, "all machines aligned on one version must be marked calm");
 
         // 2. Rolling update
         let roll = FleetFacts {
@@ -621,6 +624,8 @@ mod tests {
         assert_eq!(find_arg(&v_roll.args, "next").unwrap().v, "Laptop");
         assert_eq!(find_arg(&v_roll.args, "current").unwrap().v, 2);
         assert!(find_arg(&v_roll.args, "next_mid").is_none(), "ids must not appear in args");
+        let v_roll_json = with_calm(serde_json::to_value(&v_roll).unwrap());
+        assert_eq!(v_roll_json["calm"], false, "mixed versions must not be marked calm");
 
         // 3. Draining machine (even if away flag set during socket drop) -> draining, NEVER away!
         let drain = FleetFacts {

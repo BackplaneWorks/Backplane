@@ -38,5 +38,13 @@ class FleetLineTest {
         val f = parseFleet(o)!!
         Tr.fixed = "en"
         assertTrue(f.calm); assertEquals("2 of 2 machines on 0.18.2", f.line()!!.first)
+        assertNull(f.bannerLine())
+
+        val legacy = parseFleet(org.json.JSONObject("""{"label_key":"fleet.current","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.18.2"}]}"""))!!
+        assertTrue(legacy.calm)
+        assertNull(legacy.bannerLine())
+
+        val rolling = parseFleet(org.json.JSONObject("""{"label_key":"fleet.rolling","tone":"neutral","calm":false,"args":[{"k":"current","v":1},{"k":"total","v":2},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]}"""))!!
+        assertEquals("1 of 2 machines on 0.18.2 \u00b7 Laptop is on an older version", rolling.bannerLine()!!.first)
     }
 }

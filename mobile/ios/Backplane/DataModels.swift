@@ -803,10 +803,14 @@ struct DFleet: Decodable, Equatable {
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         labelKey = c.str(.label_key); tone = c.str(.tone); args = (try? c.decode([DPresenceArg].self, forKey: .args)) ?? []
-        calm = (try? c.decode(Bool.self, forKey: .calm)) ?? false
+        calm = (try? c.decode(Bool.self, forKey: .calm)) ?? (labelKey == "fleet.current")
     }
     func line() -> (text: String, attention: Bool)? {
         return Tr.said(labelKey, DPresenceArg.vars(args)).map { ($0, tone == "attention") }
+    }
+    /// The home-screen / sidebar fleet bar: hidden when all machines are already on the same version (`calm`).
+    func bannerLine() -> (text: String, attention: Bool)? {
+        calm ? nil : line()
     }
 }
 /// The second-machine prompt (feature `secondmachine`, docs/PHONE-DATA.md): a machine paired after the bot got its home, and the question

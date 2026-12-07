@@ -382,11 +382,14 @@ data class DFleet(val labelKey: String, val args: Map<String, Any>, val tone: St
         val text = Tr.keyed(labelKey, args)
         return if (text == labelKey || text.contains("{")) null else text to (tone == "attention")
     }
+    /** The home-screen / sidebar fleet bar: hidden when all machines are already on the same version (`calm`). */
+    fun bannerLine(): Pair<String, Boolean>? = if (calm || labelKey == "fleet.current") null else line()
 }
 fun parseFleet(o: JSONObject?): DFleet? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let {
     val args = LinkedHashMap<String, Any>()
     it.optJSONArray("args")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> args[x.optString("k")] = presenceArg(x) } }
-    DFleet(it.str("label_key"), args, it.str("tone"), it.optBoolean("calm"))
+    val labelKey = it.str("label_key")
+    DFleet(labelKey, args, it.str("tone"), it.optBoolean("calm", labelKey == "fleet.current"))
 }
 /** A presence value as the catalog takes it ([HubSays.arg]); a value that cannot be said fills its place with nothing, as before. */
 fun presenceArg(a: JSONObject): Any = HubSays.arg(a) ?: ""
