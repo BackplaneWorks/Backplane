@@ -14,7 +14,7 @@ function catalog(lang: string): Record<string, string> {
 }
 const CATALOGS = { en: catalog("en"), es: catalog("es"), ja: catalog("ja") };
 mock.module("virtual:i18n", () => ({ CATALOGS }));
-const { presenceBannerState, presenceVars, botMoodWord, fleetBannerState } = await import("../src/sidebar");
+const { presenceBannerState, presenceVars, botMoodWord, fleetBannerState, fleetLineText } = await import("../src/sidebar");
 const { setLocale } = await import("../src/i18n");
 import type { PresenceInfo } from "../src/ws";
 
@@ -67,10 +67,14 @@ describe("presence banner", () => {
     expect(botMoodWord("error", "failed").word).toBe("failed");
   });
 
-  test("the fleet bar says the hub's key in the page's language, and nothing for one machine or a line with a hole", () => {
+  test("the fleet bar says the hub's key in the page's language, hides calm all-aligned state, and hides one machine or a line with a hole", () => {
     setLocale("en");
     expect(fleetBannerState(null)).toBeNull();
-    const rolling = { label_key: "fleet.rolling", tone: "neutral", args: [{ k: "current", v: 2 }, { k: "total", v: 3 }, { k: "version", v: "0.18.2" }, { k: "next", v: "Laptop" }] };
+    const aligned = { label_key: "fleet.current", tone: "neutral", calm: true, args: [{ k: "current", v: 2 }, { k: "total", v: 2 }, { k: "version", v: "0.16.4" }] };
+    expect(fleetBannerState(aligned)).toBeNull();
+    const alignedLegacy = { label_key: "fleet.current", tone: "neutral", args: [{ k: "current", v: 2 }, { k: "total", v: 2 }, { k: "version", v: "0.16.4" }] };
+    expect(fleetBannerState(alignedLegacy)).toBeNull();
+    const rolling = { label_key: "fleet.rolling", tone: "neutral", calm: false, args: [{ k: "current", v: 2 }, { k: "total", v: 3 }, { k: "version", v: "0.18.2" }, { k: "next", v: "Laptop" }] };
     expect(fleetBannerState(rolling)).toEqual({ text: "2 of 3 machines on 0.18.2 · Laptop is on an older version", attention: false });
     setLocale("ja");
     expect(fleetBannerState(rolling)?.text).toBe("3 台中 2 台が 0.18.2 · Laptop は古いバージョンです");
@@ -86,9 +90,9 @@ describe("presence banner", () => {
     for (const lang of ["en", "es", "ja"]) {
       setLocale(lang);
       for (const k of keys) {
-        const st = fleetBannerState({ label_key: k, tone: "neutral", args });
-        expect(st, `${lang} ${k}`).not.toBeNull();
-        expect(st!.text.includes("{") || st!.text.includes("fleet."), `${lang} ${k}: ${st!.text}`).toBe(false);
+        const text = fleetLineText({ label_key: k, tone: "neutral", args });
+        expect(text, `${lang} ${k}`).not.toBeNull();
+        expect(text!.includes("{") || text!.includes("fleet."), `${lang} ${k}: ${text}`).toBe(false);
       }
     }
     setLocale("en");

@@ -53,6 +53,7 @@ export interface FleetInfo {
   reason_code?: string | null;
   args: PresenceArg[];
   tone: string;
+  calm?: boolean;
   machines?: Array<{ mid: string; name: string; version: string; state: string; label_key?: string }>;
   revision?: string;
 }

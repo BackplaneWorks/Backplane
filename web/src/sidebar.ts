@@ -627,12 +627,20 @@ export function presenceBannerState(p: PresenceInfo | null | undefined): HomeBan
   return { text, isError: p.tone === "bad", dismissible: (p.allowed_actions || []).some((a) => a.id === "dismiss") };
 }
 
-/** The fleet bar from the hub's `fleet`: its key said from this client's catalog. Null for one machine (the hub sends none), a key this
- *  build has no words for, or a line left with a hole. */
-export function fleetBannerState(f: FleetInfo | null | undefined): { text: string; attention: boolean } | null {
+/** Format any fleet catalog key with its args; returns null if the key is unknown or has an unfilled placeholder. */
+export function fleetLineText(f: FleetInfo | null | undefined): string | null {
   if (!f || !f.label_key) return null;
   const text = t(f.label_key, "", presenceVars(f));
   if (!text || text === f.label_key || /\{[a-zA-Z0-9_.-]+\}/.test(text)) return null;
+  return text;
+}
+
+/** The fleet bar from the hub's `fleet`: its key said from this client's catalog. Null for one machine (the hub sends none), when all
+ *  machines are already on the same version (`calm: true` or `fleet.current`), a key this build has no words for, or a line left with a hole. */
+export function fleetBannerState(f: FleetInfo | null | undefined): { text: string; attention: boolean } | null {
+  if (!f || !f.label_key || f.calm || f.label_key === "fleet.current") return null;
+  const text = fleetLineText(f);
+  if (!text) return null;
   return { text, attention: f.tone === "attention" };
 }
 

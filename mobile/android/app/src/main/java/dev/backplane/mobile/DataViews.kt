@@ -317,7 +317,7 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
     }
     // the fleet's versions, one line under it while there is something to know (an update rolling, a machine restarting or behind, a refusal);
     // the calm count (every machine on one version) is in Settings, Home machine, and takes no row here
-    DataClient.fleet?.takeIf { !it.calm }?.line()?.let { (line, attention) ->
+    DataClient.fleet?.bannerLine()?.let { (line, attention) ->
         Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("fleet.bar"), verticalAlignment = Alignment.CenterVertically) {
             DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 4)
         }

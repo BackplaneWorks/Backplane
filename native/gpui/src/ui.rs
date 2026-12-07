@@ -866,8 +866,9 @@ impl Backplane {
             }
             rows.push(row.into_any_element());
         }
-        // the fleet's versions, one quiet line under it (nothing for one machine): which version the machines are on, who is next, who restarts
-        if let Some((line, attention)) = fleet_line(&self.data["fleet"]) {
+        // the fleet's versions, one quiet line under it while there is something to know (an update rolling, a machine restarting or behind, a refusal);
+        // hidden when all machines are already on the same version (`calm: true` / `fleet.current`).
+        if let Some((line, attention)) = fleet_sidebar_line(&self.data["fleet"]) {
             rows.push(/* i18n-ok: a ui: id the drivers read */ with_rect(div().id("fleet-bar-row"), || "ui:Fleet versions".to_string())
                 .px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
                 .text_size(crate::scale::tpx(11.)).text_color(if attention { c("warn") } else { c("dim") })
@@ -2400,6 +2401,12 @@ pub(crate) fn fleet_line(f: &Value) -> Option<(String, bool)> {
     if !f.is_object() { return None; }
     Some((keyed_text(f)?, f["tone"] == "attention"))
 }
+/// The sidebar fleet bar: hidden when all machines are already on the same version (`calm: true` or `fleet.current`), and shown for any
+/// active rollout, version mismatch, restart, soak, probation, or downgrade refusal.
+pub(crate) fn fleet_sidebar_line(f: &Value) -> Option<(String, bool)> {
+    if !f.is_object() || f["calm"] == true || f["label_key"] == "fleet.current" { return None; }
+    fleet_line(f)
+}
 /// Whether the hub offers this action on the presence now (`allowed_actions`): the client draws what is offered and decides nothing.
 pub(crate) fn presence_offers(p: &Value, id: &str) -> bool { p["allowed_actions"].as_array().into_iter().flatten().any(|a| a["id"] == id) }
 
@@ -2487,12 +2494,20 @@ mod home_tests {
     }
     #[test]
     fn fleet_line_says_the_hubs_key_and_nothing_for_one_machine_or_a_line_with_a_hole() {
-        use super::fleet_line;
+        use super::{fleet_line, fleet_sidebar_line};
         assert_eq!(fleet_line(&Value::Null), None, "one machine: the hub sends none, and no bar is drawn");
+        assert_eq!(fleet_sidebar_line(&Value::Null), None);
+        let calm = json!({"label_key":"fleet.current","tone":"neutral","calm":true,"args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.16.4"}]});
+        assert_eq!(fleet_sidebar_line(&calm), None, "all machines on the same version: sidebar bar is hidden");
+        let calm_legacy = json!({"label_key":"fleet.current","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.16.4"}]});
+        assert_eq!(fleet_sidebar_line(&calm_legacy), None, "fleet.current without calm flag from an older hub: sidebar bar is still hidden");
+        let f = json!({"label_key":"fleet.rolling","tone":"neutral","calm":false,"args":[{"k":"current","v":1},{"k":"total","v":2},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});
+        /* i18n-ok: test */ assert_eq!(fleet_sidebar_line(&f), Some(("1 of 2 machines on 0.18.2 \u{b7} Laptop is on an older version".into(), false)));
         let f = json!({"label_key":"fleet.rolling","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":3},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});
         /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("2 of 3 machines on 0.18.2 \u{b7} Laptop is on an older version".into(), false)));
         let f = json!({"label_key":"fleet.refused.log.too.new.generic","tone":"attention","args":[{"k":"this","v":"0.18.1"}]});
         /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("This computer cannot go back to 0.18.1: its data was already upgraded.".into(), true)));
+        /* i18n-ok: test */ assert_eq!(fleet_sidebar_line(&f), Some(("This computer cannot go back to 0.18.1: its data was already upgraded.".into(), true)));
         assert_eq!(fleet_line(&json!({"label_key":"fleet.away.behind","args":[{"k":"machine","v":"Laptop"}]})), None, "a value the line needs is missing: nothing, never a brace on screen");
     }
     #[test]

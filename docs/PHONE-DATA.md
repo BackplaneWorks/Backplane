@@ -479,8 +479,9 @@ A key the client has no words for, or a line left with an unfilled `{name}`, dra
 `args`, never inside them. A press sends the object's `revision`; a stale one is answered with the fresh object and a `*.stale` key.
 - **Fleet** (present/fleet.rs): `hello.fleet`, `k:"fleet"` `{fleet}` on a `lists` subscription, `shown.fleet`. Null for one machine, and while
   a machine's version is not known yet. `{label_key, reason_code?, args, tone: "neutral"|"attention", machines:[{mid, name, version, state, label_key}], revision}`.
-  `calm: true` on the line that only says every machine is on one version: the desktop and the web client draw it as one quiet line under the
-  presence line; a phone draws a calm line in Settings, Home machine alone and every other line on its home screen too. `attention` (a refused
+  `calm: true` on the line that only says every machine is on one version: every client (desktop, web, iOS, Android) hides a calm line from
+  the sidebar / home screen (phones still draw it in Settings, Home machine) and draws every non-calm line (a version mismatch, a machine
+  restarting or behind, soak, probation, or a refusal) under the presence line. `attention` (a refused
   downgrade) in the warning colour. The calm count is not sent while a machine's version is unknown or a machine does not answer (the
   presence line says who).
 - **The second-machine prompt** (present/prompts.rs): `hello.secondMachinePrompt`, `k:"secondMachinePrompt"` `{secondMachinePrompt}` on a
