@@ -72,6 +72,7 @@ import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromH
 import { HubClient, HubRpcError, type DataPush, type HelloFrame, type FleetInfo, type HomeInfo, type PresenceInfo } from "./ws";
 import { swarmOfRoomLink } from "./linkroom";
 import { ViewerPopoutHost, canPopOut, runPopoutWindow } from "./viewer-popout";
+import { overflowEdges } from "./overflow-edges";
 import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-model";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore resolved by web/build.ts to ./viewers/viewer-pane.ts when present
@@ -97,10 +98,8 @@ export interface ViewerHostApi {
   onOpenThread?: (threadId: string) => void;
   /** Main window: move this page into a window of its own (viewer-popout.ts). */
   popOut?: (kind: string, target?: { path?: string }) => void;
-  /** Popped-out window: go back into the main window. */
-  dock?: (kind: string, target?: { path?: string }) => void;
-  /** Popped-out window: false while no main window owns it (Dock is then disabled). */
-  canDock?: () => boolean;
+  /** Popped-out window: no ✕ in the pane header (the window's own header has Dock back). */
+  hideClose?: boolean;
   /** The pane's page or file changed (the popped-out window reports it to the main one and titles itself). */
   onPageChange?: (kind: string, label: string, file: string, path: string) => void;
 }
@@ -333,8 +332,10 @@ function mountApp(): void {
   popoutChip.className = "bp-popout-chip";
   popoutChip.setAttribute("data-testid", "popout-chip");
   popoutChip.hidden = true;
-  const popoutChipLbl = document.createElement("span");
-  popoutChipLbl.className = "bp-popout-chip-lbl";
+  popoutChip.setAttribute("role", "group");
+  const popoutChipSep = document.createElement("span");
+  popoutChipSep.className = "bp-popout-chip-sep";
+  popoutChipSep.setAttribute("aria-hidden", "true");
   const popoutFocusBtn = document.createElement("button");
   popoutFocusBtn.type = "button";
   popoutFocusBtn.className = "bp-popout-chip-btn";
@@ -343,7 +344,7 @@ function mountApp(): void {
   popoutDockBtn.type = "button";
   popoutDockBtn.className = "bp-popout-chip-btn is-primary";
   popoutDockBtn.setAttribute("data-testid", "popout-dock-btn");
-  popoutChip.append(popoutChipLbl, popoutFocusBtn, popoutDockBtn);
+  popoutChip.append(popoutFocusBtn, popoutChipSep, popoutDockBtn);
   topRight.append(crewHost, impBtn, cmdBox, settingsBtn);
   topRight.prepend(popoutChip);
   topbar.append(sideToggle, brand, stateBox, topActs, topRight);
@@ -452,8 +453,10 @@ function mountApp(): void {
     if (!st) return;
     const page = railItems.find((it) => it.id === st.kind)?.label;
     const name = page ? trs(page) : st.kind.charAt(0).toUpperCase() + st.kind.slice(1);
-    popoutChipLbl.textContent = `${name} ${t("web.popout.where", "in its own window")}`;
-    popoutFocusBtn.textContent = t("web.popout.focus", "Focus");
+    const where = `${name} ${t("web.popout.where", "in its own window")}`;
+    popoutChip.setAttribute("aria-label", where);
+    popoutChip.title = where;
+    popoutFocusBtn.textContent = t("web.popout.focus.viewer", "Focus viewer");
     popoutFocusBtn.title = t("web.popout.focus.tip", "Bring the viewer window to the front");
     popoutDockBtn.textContent = t("web.popout.dock.back", "Dock back");
     popoutDockBtn.title = t("web.popout.dock.back.tip", "Put the viewer back in this window and close its own");
@@ -3543,7 +3546,13 @@ function mountPopoutApp(spec: PopoutSpec): void {
   tabsEl.className = "bp-popout-tabs";
   tabsEl.setAttribute("aria-label", t("web.popout.tabs", "Viewer pages"));
   tabsEl.setAttribute("data-testid", "popout-tabs");
-  head.append(crumb, tabsEl);
+  // the window's one exit: back into the main window (closing the window does the same)
+  const dockBtn = document.createElement("button");
+  dockBtn.type = "button";
+  dockBtn.className = "bp-popout-dock";
+  dockBtn.textContent = t("web.popout.dock.back", "Dock back");
+  dockBtn.setAttribute("data-testid", "popout-dock-btn");
+  head.append(crumb, tabsEl, dockBtn);
 
   const mainRow = document.createElement("div");
   mainRow.className = "bp-popout-main";
@@ -3558,10 +3567,12 @@ function mountPopoutApp(spec: PopoutSpec): void {
   statusEl.setAttribute("data-testid", "popout-status");
   statusEl.hidden = true;
   root.replaceChildren(head, mainRow, footEl, statusEl);
+  overflowEdges(tabsEl, t("web.popout.tabs", "Viewer pages"), "popout-tabs");
 
   const hub = new HubClient();
   let curKind = spec.kind;
   let curThread = spec.thread;
+  let curPath = spec.target?.path || "";
   let threadGen = 0;
   let railRows: RailEntry[] = [];
   let railGen = 0;
@@ -3665,13 +3676,21 @@ function mountPopoutApp(spec: PopoutSpec): void {
     });
     hub.onState((state) => { if (state === "connected") void watchStrip(); });
 
+    const syncDock = (): void => {
+      const can = papi.canDock();
+      dockBtn.disabled = !can;
+      dockBtn.title = can
+        ? t("web.popout.dock.tip", "Put the viewer back in the main window (Ctrl+Shift+D)")
+        : t("web.popout.dock.none", "The main window is closed: open Backplane to dock this");
+    };
+    dockBtn.addEventListener("click", () => papi.dock(curKind, curPath ? { path: curPath } : undefined));
     const ctl = (mountViewerPane as ViewerMountFn)(paneEl, {
       hub,
       getThreadId: papi.getThreadId,
       closeViewer: papi.closeViewer,
-      dock: papi.dock,
-      canDock: papi.canDock,
+      hideClose: true,
       onPageChange: (kind, label, file, path) => {
+        curPath = path;
         if (kind && kind !== curKind) {
           curKind = kind;
           renderTabs();
@@ -3695,11 +3714,22 @@ function mountPopoutApp(spec: PopoutSpec): void {
       void refreshRail();
     };
     openPage = (kind) => open(kind, curThread);
+    // rows that may not fit a narrow window: one line each, scrolled, with named ‹ › edges when something is cut off
+    const actions = paneEl.querySelector<HTMLElement>(".bp-vh-actions");
+    if (actions) overflowEdges(actions, t("web.popout.tools", "Viewer tools"), "popout-tools");
+    const historyBar = paneEl.querySelector<HTMLElement>(".bp-history-bar");
+    if (historyBar) overflowEdges(historyBar, t("web.popout.history", "History"), "popout-history");
+    const strip = footEl.querySelector<HTMLElement>(".bp-mgmt-strip");
+    if (strip) overflowEdges(strip, t("web.popout.project.tools", "Project tools"), "popout-strip");
+    syncDock();
     return {
       open,
       // `has` from the main window: re-read the tabs (the pane picks another page rather than closing the window)
       reconcileHas: () => { void refreshRail(); },
-      refreshHeader: () => ctl.refreshHeader?.(),
+      refreshHeader: () => {
+        syncDock();
+        ctl.refreshHeader?.();
+      },
       setContext: (ctx) => {
         fillCrumb(ctx.project, ctx.title);
         if (ctx.root !== ctxRoot) {
