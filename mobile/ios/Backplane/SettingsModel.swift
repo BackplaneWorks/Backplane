@@ -1,0 +1,334 @@
+import Foundation
+
+/// Canonical 9-section Settings IA shared 1:1 across GPUI, Web, iOS, and Android.
+/// Order, slugs, nav labels, and page headers are locked across all four clients.
+enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
+    case general
+    case accounts
+    case enterprise
+    case notifications
+    case agents
+    case voice
+    case machines
+    case editors
+    case about
+
+    var id: String { rawValue }
+
+    /// Single-noun navigation label (identical across GPUI, Web, iOS, Android).
+    var navLabel: String {
+        switch self {
+        case .general: "General"
+        case .accounts: "Accounts"
+        case .enterprise: "Enterprise"
+        case .notifications: "Notifications"
+        case .agents: "Agents"
+        case .voice: "Voice"
+        case .machines: "Machines"
+        case .editors: "Editors"
+        case .about: "About"
+        }
+    }
+
+    /// Full page header title (identical across GPUI, Web, iOS, Android).
+    var pageHeader: String {
+        switch self {
+        case .general: "General"
+        case .accounts: "Accounts & Providers"
+        case .enterprise: "Enterprise & Cloud"
+        case .notifications: "Notifications"
+        case .agents: "Agents & Permissions"
+        case .voice: "Voice & Audio"
+        case .machines: "Machines & Pairing"
+        case .editors: "Hardware & Editors"
+        case .about: "About & System"
+        }
+    }
+
+    /// SF Symbol icon for the Settings index row.
+    var icon: String {
+        switch self {
+        case .general: "slider.horizontal.3"
+        case .accounts: "person.2"
+        case .enterprise: "building.2"
+        case .notifications: "bell"
+        case .agents: "cpu"
+        case .voice: "waveform"
+        case .machines: "desktopcomputer"
+        case .editors: "wrench.and.screwdriver"
+        case .about: "info.circle"
+        }
+    }
+
+    /// Visual card group bucket on the Settings index (0 = core, 1 = workspace/tools, 2 = system).
+    var groupBucket: Int {
+        switch self {
+        case .general, .accounts, .enterprise, .notifications: 0
+        case .agents, .voice, .machines, .editors: 1
+        case .about: 2
+        }
+    }
+
+    /// Canonical DPage name used in NavigationStack routing.
+    var pageName: String {
+        switch self {
+        case .accounts: "accounts"
+        default: "settings.\(rawValue)"
+        }
+    }
+
+    /// Accessibility identifier for the Settings index row (preserves legacy IDs where applicable).
+    var accessibilityId: String {
+        switch self {
+        case .accounts: "settings.accounts"
+        case .enterprise: "settings.hubs"
+        case .general: "settings.appearance"
+        case .about: "settings.updates"
+        default: "settings.\(rawValue)"
+        }
+    }
+
+    /// Maps both canonical (`settings.<slug>` or `<slug>`) and legacy page IDs (`settings.appearance`,
+    /// `settings.hubs`, `settings.permissions`, `settings.ring`, `settings.updates`, `settings.browser`,
+    /// `settings.devices`, `settings.improve`) to the canonical section so deep links never break.
+    static func canonical(from raw: String) -> SettingsSectionId? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = trimmed.hasPrefix("settings.") ? String(trimmed.dropFirst("settings.".count)) : trimmed
+        switch key {
+        case "general", "appearance", "browser", "threads", "mouse", "keyboard", "lang":
+            return .general
+        case "accounts", "providers", "limits", "keys", "usage", "ordering":
+            return .accounts
+        case "enterprise", "hubs", "hub", "cloud":
+            return .enterprise
+        case "notifications", "notify", "alerts", "timezone":
+            return .notifications
+        case "agents", "permissions", "bots", "cats", "mcp", "skills", "rules":
+            return .agents
+        case "voice", "ring", "audio":
+            return .voice
+        case "machines", "devices", "home", "pairing", "web":
+            return .machines
+        case "editors", "hardware", "cad":
+            return .editors
+        case "about", "updates", "privacy", "setup", "diagnostics", "advanced", "improvements":
+            return .about
+        default:
+            return nil
+        }
+    }
+}
+
+/// Capabilities exposed by the connected hub, used to compute visible sections without empty groups.
+struct SettingsCapabilities: Equatable {
+    var accounts: Bool = false
+    var mcpsettings: Bool = false
+    var approvalcards: Bool = false
+    var cats: Bool = false
+    var hasDeletableBots: Bool = false
+    var voice: Bool = false
+    var ring: Bool = false
+    var machines: Bool = false
+    var devices: Bool = false
+    var hasHome: Bool = false
+    var browserstart: Bool = false
+    var notifysettings: Bool = false
+    var push: Bool = false
+    var editors: Bool = false
+}
+
+/// One searchable setting entry pointing to a canonical section and an optional row anchor.
+struct SettingsSearchEntry: Identifiable, Equatable {
+    let id: String
+    let section: SettingsSectionId
+    let rowId: String
+    let title: String
+    let subtitle: String
+    let keywords: [String]
+    let inAdvanced: Bool
+
+    init(
+        _ section: SettingsSectionId,
+        _ rowId: String,
+        _ title: String,
+        subtitle: String = "",
+        keywords: [String] = [],
+        inAdvanced: Bool = false
+    ) {
+        self.id = "\(section.rawValue)/\(rowId)"
+        self.section = section
+        self.rowId = rowId
+        self.title = title
+        self.subtitle = subtitle
+        self.keywords = keywords
+        self.inAdvanced = inAdvanced
+    }
+}
+
+/// Ranked search result with match explanation when matched via synonym/keyword.
+struct SettingsSearchHit: Identifiable, Equatable {
+    let entry: SettingsSearchEntry
+    /// 0 = title prefix, 1 = title contains, 2 = keyword/synonym, 3 = subtitle or section name
+    let rank: Int
+    /// Non-empty when matched via a synonym/keyword rather than the visible title.
+    let matchedKeyword: String?
+
+    var id: String { entry.id }
+}
+
+/// Pure, unit-tested Settings IA visibility and search engine.
+enum SettingsCatalog {
+    /// Returns visible sections in canonical 9-section order, hiding empty/unsupported sections (e.g. Editors on mobile).
+    static func visibleSections(for cap: SettingsCapabilities) -> [SettingsSectionId] {
+        SettingsSectionId.allCases.filter { section in
+            switch section {
+            case .general, .enterprise, .notifications, .about:
+                return true
+            case .accounts:
+                return cap.accounts
+            case .agents:
+                return cap.cats || cap.hasDeletableBots || cap.approvalcards || cap.mcpsettings
+            case .voice:
+                return cap.voice || cap.ring
+            case .machines:
+                return cap.hasHome || cap.machines || cap.devices
+            case .editors:
+                return cap.editors
+            }
+        }
+    }
+
+    /// Groups visible sections into visual card buckets preserving exact canonical order.
+    static func groupedSections(for cap: SettingsCapabilities) -> [[SettingsSectionId]] {
+        let visible = visibleSections(for: cap)
+        return [0, 1, 2].compactMap { bucket in
+            let group = visible.filter { $0.groupBucket == bucket }
+            return group.isEmpty ? nil : group
+        }
+    }
+
+    /// Full searchable index of settings for the active capabilities.
+    static func searchEntries(for cap: SettingsCapabilities) -> [SettingsSearchEntry] {
+        var list: [SettingsSearchEntry] = [
+            // General
+            SettingsSearchEntry(.general, "theme", "Appearance", subtitle: "System, Light, or Dark", keywords: ["theme", "dark", "light", "dark mode", "light mode", "color", "colour"]),
+            SettingsSearchEntry(.general, "language", "Language", subtitle: "App display language", keywords: ["locale", "english", "japanese", "spanish", "ja", "es", "en"]),
+            SettingsSearchEntry(.general, "textsize", "Text size", subtitle: "System or custom scale", keywords: ["font", "font size", "dynamic type", "scale", "bigger", "smaller"]),
+            SettingsSearchEntry(.general, "viewerbg", "3D viewer background", subtitle: "Auto, Light, Dark, or Custom", keywords: ["3d", "background", "backdrop", "swatch", "hex", "cad", "mech"]),
+        ]
+        if cap.browserstart {
+            list.append(SettingsSearchEntry(.general, "browser", "Browser start page", subtitle: "Default URL for new tabs", keywords: ["browser", "start page", "homepage", "url", "web"]))
+        }
+        // Accounts
+        if cap.accounts {
+            list += [
+                SettingsSearchEntry(.accounts, "providers", "AI providers", subtitle: "Sign in and manage accounts", keywords: ["accounts", "claude", "codex", "antigravity", "grok", "openai", "anthropic", "google", "login", "oauth"]),
+                SettingsSearchEntry(.accounts, "usage", "Usage & limits", subtitle: "Active usage windows", keywords: ["usage", "quota", "limits", "budget", "spend", "rate limit", "5-hour", "weekly"]),
+            ]
+        }
+        // Enterprise
+        list += [
+            SettingsSearchEntry(.enterprise, "hubs", "Connected hubs", subtitle: "Switch, reconnect, or add a hub", keywords: ["hub", "hubs", "pair", "add hub", "reconnect", "home hub", "switch"]),
+            SettingsSearchEntry(.enterprise, "enterprise", "Enterprise & Cloud", subtitle: "SSO sign-in and Cloud Hubs", keywords: ["enterprise", "sso", "cloud", "cloud hub", "cloud vm", "autolink", "organization"]),
+            SettingsSearchEntry(.enterprise, "diagnostics", "Hub status & diagnostics", subtitle: "Connection details and logs", keywords: ["diagnostics", "status", "hub info", "connection", "error", "advanced"], inAdvanced: true),
+            SettingsSearchEntry(.enterprise, "forget", "Forget hub", subtitle: "Remove saved hub from this phone", keywords: ["forget", "remove hub", "disconnect", "unpair"]),
+        ]
+        // Notifications (extensible for sibling notifications swarm)
+        list += [
+            SettingsSearchEntry(.notifications, "alerts", "Alerts on this phone", subtitle: "Push notifications on this device", keywords: ["alerts", "push", "mute", "notifications", "dnd"]),
+            SettingsSearchEntry(.notifications, "sound", "Alert sound", subtitle: "Play chime for incoming alerts", keywords: ["sound", "chime", "audio", "ringtone", "test sound"]),
+            SettingsSearchEntry(.notifications, "haptics", "Haptics", subtitle: "Tactile feedback on taps", keywords: ["haptics", "vibrate", "vibration", "taptic"]),
+            SettingsSearchEntry(.notifications, "quiet", "Quiet hours", subtitle: "Mute alerts during scheduled hours", keywords: ["quiet", "dnd", "do not disturb", "sleep", "schedule", "urgent", "timezone"]),
+        ]
+        if cap.notifysettings {
+            list.append(SettingsSearchEntry(.notifications, "rules", "Notification rules", subtitle: "Hub alert categories and webhook", keywords: ["rules", "webhook", "categories", "needs me", "settled", "reminders", "push"]))
+        }
+        // Agents
+        if cap.cats {
+            list.append(SettingsSearchEntry(.agents, "assistant", "Assistant", subtitle: "Name, color, and avatar", keywords: ["assistant", "uberbot", "cat", "name", "colour", "color", "avatar"]))
+        }
+        if cap.hasDeletableBots {
+            list.append(SettingsSearchEntry(.agents, "bots", "Bots", subtitle: "Manage or delete custom bots", keywords: ["bots", "delete bot", "agent"]))
+        }
+        if cap.approvalcards {
+            list.append(SettingsSearchEntry(.agents, "permissions", "Permissions", subtitle: "Saved tool approval grants", keywords: ["permissions", "grants", "approval", "revoke", "tools", "allow"]))
+        }
+        if cap.mcpsettings {
+            list.append(SettingsSearchEntry(.agents, "mcp", "MCP servers", subtitle: "External tool servers for agents", keywords: ["mcp", "servers", "tools", "plugins", "extensions"]))
+        }
+        // Voice
+        if cap.voice {
+            list += [
+                SettingsSearchEntry(.voice, "dictation", "Speech to text", subtitle: "Voice dictation and microphone", keywords: ["voice", "dictation", "mic", "microphone", "speech", "transcribe", "whisper", "always on"]),
+                SettingsSearchEntry(.voice, "voice-adv", "Voice dictionary & commands", subtitle: "Custom terms and silence tuning", keywords: ["dictionary", "learned fixes", "eagerness", "silence", "voice commands", "advanced"], inAdvanced: true),
+            ]
+        }
+        if cap.ring {
+            list.append(SettingsSearchEntry(.voice, "ring", "Ring & recordings", subtitle: "Pebble Index wearable voice notes", keywords: ["ring", "pebble", "pebble index", "recordings", "notes", "wearable"]))
+        }
+        // Machines
+        if cap.hasHome {
+            list.append(SettingsSearchEntry(.machines, "home", "Home machine", subtitle: "Where your assistant runs", keywords: ["home", "home machine", "move here", "fleet", "presence", "cloud vm"]))
+        }
+        if cap.machines {
+            list.append(SettingsSearchEntry(.machines, "machines", "Paired machines", subtitle: "Linked computers and remote hosts", keywords: ["machines", "computers", "linked", "pair", "tailscale", "remote"]))
+        }
+        if cap.devices {
+            list.append(SettingsSearchEntry(.machines, "devices", "Paired devices", subtitle: "Phones, web access, and QR pairing", keywords: ["devices", "phone", "qr", "web ui", "shared files", "add device"]))
+        }
+        // About
+        list += [
+            SettingsSearchEntry(.about, "updates", "Updates", subtitle: "Hub version and release channel", keywords: ["updates", "version", "stable", "beta", "check now", "upgrade"]),
+            SettingsSearchEntry(.about, "improvements", "Improvements", subtitle: "Send feedback or ideas", keywords: ["improvements", "feedback", "suggestions", "bugs"]),
+            SettingsSearchEntry(.about, "diagnostics", "System diagnostics", subtitle: "Build, hub address, and capabilities", keywords: ["diagnostics", "advanced", "debug", "build", "version", "tailscale"], inAdvanced: true),
+            SettingsSearchEntry(.about, "unpair", "Unpair this device", subtitle: "Disconnect from all hubs", keywords: ["unpair", "reset", "sign out", "forget"]),
+        ]
+        return list
+    }
+
+    /// Searches entries by title, keywords/synonyms, subtitle, and section name.
+    /// Deterministic ranking: 0 = title prefix, 1 = title contains, 2 = keyword match, 3 = subtitle/section match.
+    static func search(_ rawQuery: String, in entries: [SettingsSearchEntry]) -> [SettingsSearchHit] {
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return [] }
+        let tokens = q.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else { return [] }
+
+        var hits: [SettingsSearchHit] = []
+        for entry in entries {
+            let title = entry.title.lowercased()
+            let subtitle = entry.subtitle.lowercased()
+            let sectionLabel = entry.section.navLabel.lowercased()
+            let sectionHeader = entry.section.pageHeader.lowercased()
+            let keywordsLower = entry.keywords.map { $0.lowercased() }
+
+            // Every token must match somewhere in the entry
+            let allMatch = tokens.allSatisfy { tok in
+                title.contains(tok)
+                    || subtitle.contains(tok)
+                    || sectionLabel.contains(tok)
+                    || sectionHeader.contains(tok)
+                    || keywordsLower.contains(where: { $0.contains(tok) })
+            }
+            guard allMatch else { continue }
+
+            if title.hasPrefix(q) {
+                hits.append(SettingsSearchHit(entry: entry, rank: 0, matchedKeyword: nil))
+            } else if title.contains(q) || tokens.allSatisfy({ title.contains($0) }) {
+                hits.append(SettingsSearchHit(entry: entry, rank: 1, matchedKeyword: nil))
+            } else if let kwIdx = keywordsLower.firstIndex(where: { kw in kw.contains(q) || tokens.contains(where: { kw.contains($0) }) }) {
+                hits.append(SettingsSearchHit(entry: entry, rank: 2, matchedKeyword: entry.keywords[kwIdx]))
+            } else {
+                hits.append(SettingsSearchHit(entry: entry, rank: 3, matchedKeyword: nil))
+            }
+        }
+
+        return hits.sorted { a, b in
+            if a.rank != b.rank { return a.rank < b.rank }
+            let secA = SettingsSectionId.allCases.firstIndex(of: a.entry.section) ?? 0
+            let secB = SettingsSectionId.allCases.firstIndex(of: b.entry.section) ?? 0
+            if secA != secB { return secA < secB }
+            return a.entry.title.localizedCaseInsensitiveCompare(b.entry.title) == .orderedAscending
+        }
+    }
+}

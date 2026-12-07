@@ -1,7 +1,6 @@
 # Literals the i18n check (scripts/check-android-i18n.py) lets through: <literal><TAB># <reason>. Keep each reason honest and short.
 BACKPLANE	# the product name, a wordmark
 Backplane	# the product name
-Backplane ${s.optString("current")}	# the product name and its version number
 http://host:3787/pair#invite=…	# the shape of a pairing link, not words
 host:port	# the shape of an address, not words
 ABCD-2345	# the shape of a short code, not words

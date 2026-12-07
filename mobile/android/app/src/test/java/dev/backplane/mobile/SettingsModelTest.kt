@@ -1,0 +1,125 @@
+package dev.backplane.mobile
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SettingsModelTest {
+    @Test
+    fun canonicalSectionOrderAndLabelsMatchContract() {
+        val ids = SettingsSectionId.entries
+        assertEquals(
+            listOf("general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"),
+            ids.map { it.slug },
+        )
+        assertEquals(
+            listOf("General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "Editors", "About"),
+            ids.map { it.navLabel },
+        )
+        assertEquals(
+            listOf(
+                "General", "Accounts & Providers", "Enterprise & Cloud", "Notifications",
+                "Agents & Permissions", "Voice & Audio", "Machines & Pairing", "Hardware & Editors", "About & System",
+            ),
+            ids.map { it.pageHeader },
+        )
+    }
+
+    @Test
+    fun legacyPageIdsMapToCanonicalSections() {
+        assertEquals(SettingsSectionId.GENERAL, SettingsSectionId.canonical("settings.appearance"))
+        assertEquals(SettingsSectionId.GENERAL, SettingsSectionId.canonical("settings.browser"))
+        assertEquals(SettingsSectionId.ENTERPRISE, SettingsSectionId.canonical("settings.hubs"))
+        assertEquals(SettingsSectionId.AGENTS, SettingsSectionId.canonical("settings.permissions"))
+        assertEquals(SettingsSectionId.VOICE, SettingsSectionId.canonical("settings.ring"))
+        assertEquals(SettingsSectionId.ABOUT, SettingsSectionId.canonical("settings.updates"))
+        assertEquals(SettingsSectionId.ACCOUNTS, SettingsSectionId.canonical("accounts"))
+        assertEquals(SettingsSectionId.NOTIFICATIONS, SettingsSectionId.canonical("settings.notifications"))
+        assertEquals(SettingsSectionId.MACHINES, SettingsSectionId.canonical("settings.machines"))
+        assertNull(SettingsSectionId.canonical("unknown.page"))
+    }
+
+    @Test
+    fun visibilityHidesUnsupportedAndNeverShowsEmptyGroups() {
+        val minimal = SettingsCapabilities()
+        val vis = SettingsCatalog.visibleSections(minimal)
+        assertEquals(
+            listOf(SettingsSectionId.GENERAL, SettingsSectionId.ENTERPRISE, SettingsSectionId.NOTIFICATIONS, SettingsSectionId.ABOUT),
+            vis,
+        )
+        assertFalse(SettingsSectionId.EDITORS in vis)
+        assertTrue(SettingsCatalog.groupedSections(minimal).all { it.isNotEmpty() })
+
+        val full = SettingsCapabilities(
+            accounts = true, mcpsettings = true, approvalcards = true, cats = true,
+            hasDeletableBots = true, voice = true, ring = true, machines = true,
+            devices = true, hasHome = true, browserstart = true, notifysettings = true,
+            push = true, editors = false,
+        )
+        assertEquals(
+            listOf(
+                SettingsSectionId.GENERAL, SettingsSectionId.ACCOUNTS, SettingsSectionId.ENTERPRISE,
+                SettingsSectionId.NOTIFICATIONS, SettingsSectionId.AGENTS, SettingsSectionId.VOICE,
+                SettingsSectionId.MACHINES, SettingsSectionId.ABOUT,
+            ),
+            SettingsCatalog.visibleSections(full),
+        )
+    }
+
+    @Test
+    fun searchRankingAndSynonymMatching() {
+        val cap = SettingsCapabilities(
+            accounts = true, mcpsettings = true, approvalcards = true, cats = true,
+            voice = true, ring = true, machines = true, devices = true, hasHome = true,
+            browserstart = true, notifysettings = true,
+        )
+        val entries = SettingsCatalog.searchEntries(cap)
+
+        // Exact title prefix ranks first
+        val appHits = SettingsCatalog.search("appear", entries)
+        assertEquals("theme", appHits.first().entry.rowId)
+        assertEquals(0, appHits.first().rank)
+        assertNull(appHits.first().matchedKeyword)
+
+        // Synonym match surfaces matched keyword
+        val dndHits = SettingsCatalog.search("dnd", entries)
+        val quietHit = dndHits.firstOrNull { it.entry.section == SettingsSectionId.NOTIFICATIONS && it.entry.rowId == "quiet" }
+        assertNotNull(quietHit)
+        assertEquals(2, quietHit!!.rank)
+        assertNotNull(quietHit.matchedKeyword)
+
+        // Legacy jargon "uberbot" finds plain "Assistant"
+        val assistantHits = SettingsCatalog.search("uberbot", entries)
+        assertEquals(SettingsSectionId.AGENTS, assistantHits.first().entry.section)
+        assertEquals("Assistant", assistantHits.first().entry.title)
+
+        // "pebble" finds plain "Ring & recordings"
+        val ringHits = SettingsCatalog.search("pebble", entries)
+        assertEquals(SettingsSectionId.VOICE, ringHits.first().entry.section)
+        assertEquals("Ring & recordings", ringHits.first().entry.title)
+
+        // Advanced row is flagged inAdvanced
+        val diagHits = SettingsCatalog.search("diagnostics", entries)
+        assertTrue(diagHits.any { it.entry.inAdvanced })
+
+        // Empty query returns empty
+        assertTrue(SettingsCatalog.search("   ", entries).isEmpty())
+    }
+
+    @Test
+    fun zeroBoatBrandingInSearchEntries() {
+        val cap = SettingsCapabilities(
+            accounts = true, mcpsettings = true, approvalcards = true, cats = true,
+            hasDeletableBots = true, voice = true, ring = true, machines = true,
+            devices = true, hasHome = true, browserstart = true, notifysettings = true,
+            push = true, editors = true,
+        )
+        for (entry in SettingsCatalog.searchEntries(cap)) {
+            assertFalse("Boat found in title: ${entry.title}", entry.title.contains("boat", ignoreCase = true))
+            assertFalse("Boat found in subtitle: ${entry.subtitle}", entry.subtitle.contains("boat", ignoreCase = true))
+        }
+    }
+}

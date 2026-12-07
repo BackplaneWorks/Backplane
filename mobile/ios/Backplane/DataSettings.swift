@@ -1,172 +1,1075 @@
 import SwiftUI
 
-// Settings: a top-level page of groups, each opening its own page (Accounts & Usage, Hubs, Agents, Machines & devices, Notifications, Appearance, Updates,
-// Improvements), and a search over every setting's name that opens the page it is on. Every setting of this phone keeps its key (AppSettings) and its
-// accessibility id; only where it is drawn moved. Accounts & Usage is the accounts page (DataAccounts.swift) with a bar a limit window.
+// Settings: unified 9-section IA matching GPUI, Web, iOS, and Android (SettingsModel.swift).
+// Every AppSettings key, hub RPC, legacy DSettingsPage route, and accessibility identifier is preserved.
 
-/// A page under Settings (DPage name); Accounts & Usage and Improvements are pages of their own ("accounts", "improvements").
+/// Legacy & canonical page enum for Settings navigation (kept backward-compatible for deep links & tests).
 enum DSettingsPage: String, CaseIterable {
+    // Canonical slugs
+    case general = "settings.general"
+    case enterprise = "settings.enterprise"
+    case notifications = "settings.notifications"
+    case agents = "settings.agents"
+    case voice = "settings.voice"
+    case machines = "settings.machines"
+    case editors = "settings.editors"
+    case about = "settings.about"
+    // Legacy aliases (routed to their canonical section)
     case permissions = "settings.permissions"
-    case hubs = "settings.hubs", agents = "settings.agents", ring = "settings.ring", machines = "settings.machines", notifications = "settings.notifications",
-         appearance = "settings.appearance", updates = "settings.updates", browser = "settings.browser"
+    case hubs = "settings.hubs"
+    case ring = "settings.ring"
+    case appearance = "settings.appearance"
+    case updates = "settings.updates"
+    case browser = "settings.browser"
+
+    var canonicalSection: SettingsSectionId {
+        SettingsSectionId.canonical(from: rawValue) ?? .general
+    }
+
+    var defaultHighlightRow: String? {
+        switch self {
+        case .permissions: "permissions"
+        case .ring: "ring"
+        case .browser: "browser"
+        case .updates: "updates"
+        default: nil
+        }
+    }
 }
 
-/// One row of the top level: where it goes, its icon, its title, and whether this hub has it.
-private struct DSettingsGroup: Identifiable {
-    let id: String; let icon: String; let title: String; let page: DPage
+/// Parses `settings.<slug>#<rowId>` or legacy page names into a canonical section + optional highlighted row.
+struct DSettingsDestination {
+    let section: SettingsSectionId
+    let highlightRow: String?
+
+    static func parse(_ pageName: String) -> DSettingsDestination? {
+        let parts = pageName.split(separator: "#", maxSplits: 1).map(String.init)
+        let base = parts[0]
+        let explicitRow = parts.count > 1 && !parts[1].isEmpty ? parts[1] : nil
+        if let legacy = DSettingsPage(rawValue: base) {
+            return DSettingsDestination(section: legacy.canonicalSection, highlightRow: explicitRow ?? legacy.defaultHighlightRow)
+        }
+        guard base.hasPrefix("settings."), let section = SettingsSectionId.canonical(from: base) else { return nil }
+        return DSettingsDestination(section: section, highlightRow: explicitRow)
+    }
 }
 
-/// One setting by name, for the search: its words and the page it is on.
-private struct DSettingsEntry: Identifiable {
-    let title: String; let page: DPage; let group: String
-    var id: String { page.name + "/" + title }
+// MARK: - Reusable Settings Card & Row Primitives
+
+/// Clean rounded card container for a logical group of settings rows.
+struct DSettingsCard<Content: View>: View {
+    let title: String?
+    var danger: Bool = false
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String? = nil, danger: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.danger = danger
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title, !title.isEmpty {
+                Text(title.uppercased())
+                    .dmono(11, bold: true)
+                    .foregroundStyle(danger ? BackplaneDesign.bad : BackplaneDesign.faint)
+                    .padding(.horizontal, 4)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
+            .overlay(
+                RoundedRectangle(cornerRadius: DRadius.card)
+                    .strokeBorder(danger ? BackplaneDesign.bad.opacity(0.4) : BackplaneDesign.line, lineWidth: 1)
+            )
+        }
+    }
 }
+
+/// Consistent settings row with left-aligned label/subtitle and right-aligned control.
+/// Automatically stacks vertically at accessibility Dynamic Type sizes so text never truncates or clips.
+struct DSettingsRow<Control: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    var subtitle: String? = nil
+    var highlighted: Bool = false
+    @ViewBuilder let control: () -> Control
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    labelBlock
+                    control()
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    labelBlock
+                    Spacer(minLength: 8)
+                    control()
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(highlighted ? BackplaneDesign.accent.opacity(0.14) : Color.clear)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(highlighted ? BackplaneDesign.accent : Color.clear, lineWidth: 1.5)
+                .padding(2)
+        )
+    }
+
+    private var labelBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .dui(15, weight: .medium)
+                .foregroundStyle(BackplaneDesign.text)
+                .fixedSize(horizontal: false, vertical: true)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .dui(12)
+                    .foregroundStyle(BackplaneDesign.dim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// Consistent stacked settings row for segmented/choice controls or multi-part widgets inside a card.
+struct DSettingsBlockRow<Content: View>: View {
+    let title: String?
+    var subtitle: String? = nil
+    var highlighted: Bool = false
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let title, !title.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .dui(15, weight: .medium)
+                        .foregroundStyle(BackplaneDesign.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .dui(12)
+                            .foregroundStyle(BackplaneDesign.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            content()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(highlighted ? BackplaneDesign.accent.opacity(0.14) : Color.clear)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(highlighted ? BackplaneDesign.accent : Color.clear, lineWidth: 1.5)
+                .padding(2)
+        )
+    }
+}
+
+/// Clean collapsible Advanced disclosure card.
+struct DSettingsAdvancedCard<Content: View>: View {
+    let title: String
+    let count: Int?
+    let id: String
+    @Binding var isOpen: Bool
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { isOpen.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(BackplaneDesign.dim)
+                        .frame(width: 14)
+                    Text(title)
+                        .dui(14, weight: .medium)
+                        .foregroundStyle(BackplaneDesign.text)
+                    if let count, count > 0 {
+                        Text(verbatim: "\(count)")
+                            .dmono(11)
+                            .foregroundStyle(BackplaneDesign.dim)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(BackplaneDesign.raised, in: Capsule())
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 46)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier(id)
+
+            if isOpen {
+                DLine()
+                content()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: DRadius.card)
+                .strokeBorder(BackplaneDesign.line, lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Settings Index Screen
 
 struct DataSettingsView: View {
     @Bindable var client: DataClient
     @Bindable private var settings = AppSettings.shared
-    @State private var query = ""
+    @State private var query: String = {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_QUERY"] ?? ""
+        #else
+        return ""
+        #endif
+    }()
     @State private var accounts: DAccountsPage?
 
-    private func groups() -> [[DSettingsGroup]] {
-        var top: [DSettingsGroup] = []
-        if client.has("accounts") { top.append(DSettingsGroup(id: "settings.accounts", icon: "person.2", title: Tr.t("Accounts & Usage"), page: DPage(name: "accounts"))) }
-        top.append(DSettingsGroup(id: "settings.hubs", icon: "server.rack", title: Tr.t("Hubs"), page: DPage(name: DSettingsPage.hubs.rawValue)))
-        var work: [DSettingsGroup] = []
-        if client.has("mcpsettings") || client.has("voice") || client.has("cats") || client.bots.contains(where: { $0.delete }) { work.append(DSettingsGroup(id: "settings.agents", icon: "cpu", title: Tr.t("Agents"), page: DPage(name: DSettingsPage.agents.rawValue))) }
-        if client.has("approvalcards") {
-            work.append(DSettingsGroup(id: "settings.permissions", icon: "lock.shield", title: Tr.k("approval.grants.head"), page: DPage(name: DSettingsPage.permissions.rawValue)))
-        }
-        if client.has("ring") { work.append(DSettingsGroup(id: "settings.ring", icon: "waveform.circle", title: Tr.t("Ring"), page: DPage(name: DSettingsPage.ring.rawValue))) }
-        if client.has("browserstart") { work.append(DSettingsGroup(id: "settings.browser", icon: "globe", title: Tr.t("Browser"), page: DPage(name: DSettingsPage.browser.rawValue))) }
-        if client.has("machines") || client.has("devices") { work.append(DSettingsGroup(id: "settings.machines", icon: "desktopcomputer", title: Tr.t("Machines & devices"), page: DPage(name: DSettingsPage.machines.rawValue))) }
-        let phone = [DSettingsGroup(id: "settings.notifications", icon: "bell", title: Tr.t("Notifications"), page: DPage(name: DSettingsPage.notifications.rawValue)),
-                     DSettingsGroup(id: "settings.appearance", icon: "textformat", title: Tr.t("Appearance"), page: DPage(name: DSettingsPage.appearance.rawValue))]
-        let about = [DSettingsGroup(id: "settings.updates", icon: "arrow.down.circle", title: Tr.t("Updates"), page: DPage(name: DSettingsPage.updates.rawValue)),
-                     DSettingsGroup(id: "settings.improve", icon: "lightbulb", title: Tr.t("Improvements"), page: DPage(name: "improvements"))]
-        return [top, work, phone, about].filter { !$0.isEmpty }
+    private var capabilities: SettingsCapabilities {
+        SettingsCapabilities(
+            accounts: client.has("accounts"),
+            mcpsettings: client.has("mcpsettings"),
+            approvalcards: client.has("approvalcards"),
+            cats: client.has("cats"),
+            hasDeletableBots: client.bots.contains(where: { $0.delete }),
+            voice: client.has("voice"),
+            ring: client.has("ring"),
+            machines: client.has("machines"),
+            devices: client.has("devices"),
+            hasHome: client.home != nil,
+            browserstart: client.has("browserstart"),
+            notifysettings: client.has("notifysettings"),
+            push: client.has("push"),
+            editors: false
+        )
     }
-    /// Every setting by name, on the page it is drawn on.
-    private func entries() -> [DSettingsEntry] {
-        let g = Dictionary(groups().flatMap { $0 }.map { ($0.page.name, $0.title) }, uniquingKeysWith: { a, _ in a })
-        func e(_ t: String, _ p: String) -> DSettingsEntry? { g[p].map { DSettingsEntry(title: t, page: DPage(name: p), group: $0) } }
-        let (hubs, agents, machines, notify, look, updates) = (DSettingsPage.hubs.rawValue, DSettingsPage.agents.rawValue, DSettingsPage.machines.rawValue,
-                                                               DSettingsPage.notifications.rawValue, DSettingsPage.appearance.rawValue, DSettingsPage.updates.rawValue)
-        var all: [DSettingsEntry?] = [
-            e(Tr.t("Accounts"), "accounts"), e(Tr.t("Usage"), "accounts"),
-            e(Tr.k("approval.grants.head"), DSettingsPage.permissions.rawValue),
-            e(Tr.t("Hubs"), hubs), e(Tr.t("Hub"), hubs), e(Tr.t("Add a hub"), hubs), e(Tr.t("Reconnect"), hubs), e(Tr.k("mobile.enterprise.title"), hubs), e(Tr.k("mobile.enterprise.hubs"), hubs),
-            e(Tr.t("Alerts on this phone"), notify), e(Tr.t("Alert sound"), notify), e(Tr.t("Haptics"), notify), e(Tr.t("Quiet hours"), notify),
-            e(Tr.k("settings.lang"), look), e(Tr.t("Appearance"), look), e(Tr.t("Text size"), look), e(Tr.k("ios.viewerbg"), look),
-            e(Tr.t("Updates"), updates), e(Tr.t("Improvements"), "improvements"),
-        ]
-        if client.has("notifysettings") { all.append(e(Tr.t("Notifications"), notify)) }
-        if client.has("ring") {
-            let ring = DSettingsPage.ring.rawValue
-            all += [e(Tr.t("Ring"), ring), e(Tr.t("Pebble Index ring"), ring), e(Tr.t("Recordings"), ring)]
-        }
-        if client.has("cats") { all += [e(Tr.t("Your uberbot"), agents), e(Tr.t("Name"), agents), e(Tr.t("Colour"), agents), e(Tr.t("Cat"), agents)] }
-        if client.bots.contains(where: { $0.delete }) { all += [e(Tr.k("bots.settings.head"), agents), e(Tr.t("Delete bot"), agents)] }
-        if client.has("mcpsettings") { all.append(e(Tr.t("MCP servers"), agents)) }
-        if client.has("voice") { all.append(e(Tr.t("Voice"), agents)) }
-        if client.has("machines") { all.append(e(Tr.t("Machines"), machines)) }
-        if client.has("devices") { all.append(e(Tr.t("Devices"), machines)) }
-        if client.has("browserstart") { all += [e(Tr.t("Browser"), DSettingsPage.browser.rawValue), e(Tr.t("Start page"), DSettingsPage.browser.rawValue)] }
-        return all.compactMap { $0 }
+
+    private var groupedSections: [[SettingsSectionId]] {
+        SettingsCatalog.groupedSections(for: capabilities)
     }
-    private var found: [DSettingsEntry] {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        return q.isEmpty ? [] : entries().filter { $0.title.localizedCaseInsensitiveContains(q) || $0.group.localizedCaseInsensitiveContains(q) }
+
+    private var searchHits: [SettingsSearchHit] {
+        SettingsCatalog.search(query, in: SettingsCatalog.searchEntries(for: capabilities))
     }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(BackplaneDesign.faint)
-                    TextField(Tr.t("Search settings"), text: $query).dui(15).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityIdentifier("settings.search")
-                    if !query.isEmpty { Button { query = "" } label: { Image(systemName: "xmark").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }.accessibilityLabel(Tr.t("Clear")) }
-                }.padding(.horizontal, 10).frame(height: 40).dbox().dChromeCap()
-                if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    let f = found
-                    if f.isEmpty { Text(Tr.t("No matches")).dui(14).foregroundStyle(BackplaneDesign.faint) }
-                    VStack(spacing: 0) {
-                        ForEach(f) { x in
-                            NavigationLink(value: x.page) {
-                                HStack { Text(x.title).dui(15).foregroundStyle(BackplaneDesign.text); Spacer(); Text(x.group).dmono(11).foregroundStyle(BackplaneDesign.faint)
-                                    Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
-                                    .padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
-                            }.buttonStyle(.plain).accessibilityIdentifier("settings.found." + x.id)
-                            if x.id != f.last?.id { DLine() }
-                        }
-                    }.dbox(radius: DRadius.card)
+                searchBar
+                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchResultsView
                 } else {
-                    ForEach(Array(groups().enumerated()), id: \.offset) { _, rows in
+                    ForEach(Array(groupedSections.enumerated()), id: \.offset) { _, sections in
                         VStack(spacing: 0) {
-                            ForEach(rows) { r in
-                                NavigationLink(value: r.page) { row(r) }.buttonStyle(.plain).accessibilityIdentifier(r.id)
-                                if r.id != rows.last?.id { DLine().padding(.leading, 52) }
+                            ForEach(sections) { section in
+                                NavigationLink(value: DPage(name: section.pageName)) {
+                                    sectionRow(section)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier(section.accessibilityId)
+                                if section != sections.last {
+                                    DLine().padding(.leading, 56)
+                                }
                             }
-                        }.dbox(radius: DRadius.card)
+                        }
+                        .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DRadius.card)
+                                .strokeBorder(BackplaneDesign.line, lineWidth: 1)
+                        )
                     }
-                    let i = Bundle.main.infoDictionary
-                    Text(Tr.ios_version(version: i?["CFBundleShortVersionString"] as? String ?? "?", build: i?["CFBundleVersion"] as? String ?? "?")).dmono(11).foregroundStyle(BackplaneDesign.faint)
-                        .frame(maxWidth: .infinity)
+                    versionFooter
                 }
-            }.padding(16)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
         }
         .scrollDismissesKeyboard(.immediately)
         .background(BackplaneDesign.background)
         .dataBar(Tr.t("Settings"))
-        .task(id: client.conn) { if client.has("accounts") { accounts = try? await client.call("accounts.page") } }
+        .task(id: client.conn) {
+            if client.has("accounts") { accounts = try? await client.call("accounts.page") }
+        }
     }
-    private func row(_ r: DSettingsGroup) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: r.icon).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 28, height: 28).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 8))
-            VStack(alignment: .leading, spacing: 4) {
-                Text(r.title).dui(15).foregroundStyle(BackplaneDesign.text)
-                summary(r)
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 13))
+                .foregroundStyle(BackplaneDesign.faint)
+            TextField(Tr.t("Search settings"), text: $query)
+                .dui(15)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("settings.search")
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(BackplaneDesign.faint)
+                }
+                .accessibilityLabel(Tr.t("Clear"))
             }
-            Spacer(minLength: 6)
-            Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint)
-        }.padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: 52).contentShape(Rectangle())
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 42)
+        .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: DRadius.card)
+                .strokeBorder(BackplaneDesign.line, lineWidth: 1)
+        )
     }
-    /// A row's one line of what it holds now: the fullest window of any account, the hub in use, this phone's choices.
-    @ViewBuilder private func summary(_ r: DSettingsGroup) -> some View {
-        switch r.id {
-        case "settings.accounts":
+
+    @ViewBuilder
+    private var searchResultsView: some View {
+        let hits = searchHits
+        if hits.isEmpty {
+            VStack(spacing: 6) {
+                Text(Tr.t("No matches"))
+                    .dui(15, weight: .medium)
+                    .foregroundStyle(BackplaneDesign.dim)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 28)
+        } else {
+            VStack(spacing: 0) {
+                ForEach(hits) { hit in
+                    let targetName = hit.entry.section == .accounts
+                        ? "accounts"
+                        : "\(hit.entry.section.pageName)#\(hit.entry.rowId)"
+                    NavigationLink(value: DPage(name: targetName)) {
+                        HStack(alignment: .center, spacing: 10) {
+                            Image(systemName: hit.entry.section.icon)
+                                .font(.system(size: 13))
+                                .foregroundStyle(BackplaneDesign.accent)
+                                .frame(width: 26, height: 26)
+                                .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 7))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(Tr.t(hit.entry.title))
+                                    .dui(15, weight: .medium)
+                                    .foregroundStyle(BackplaneDesign.text)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let kw = hit.matchedKeyword {
+                                    Text(Tr.gpui_settings_matches(q: kw))
+                                        .dmono(11)
+                                        .foregroundStyle(BackplaneDesign.accent)
+                                } else if !hit.entry.subtitle.isEmpty {
+                                    Text(Tr.t(hit.entry.subtitle))
+                                        .dui(12)
+                                        .foregroundStyle(BackplaneDesign.dim)
+                                        .lineLimit(2)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Text(Tr.t(hit.entry.section.navLabel))
+                                .dmono(11)
+                                .foregroundStyle(BackplaneDesign.faint)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(BackplaneDesign.faint)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .frame(minHeight: 50)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.found.\(hit.id)")
+                    if hit.id != hits.last?.id {
+                        DLine().padding(.leading, 50)
+                    }
+                }
+            }
+            .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
+            .overlay(
+                RoundedRectangle(cornerRadius: DRadius.card)
+                    .strokeBorder(BackplaneDesign.line, lineWidth: 1)
+            )
+        }
+    }
+
+    private func sectionRow(_ section: SettingsSectionId) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: section.icon)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(BackplaneDesign.accent)
+                .frame(width: 30, height: 30)
+                .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(Tr.t(section.navLabel))
+                    .dui(15, weight: .medium)
+                    .foregroundStyle(BackplaneDesign.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                sectionSummary(section)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(BackplaneDesign.faint)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(minHeight: 54)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private func sectionSummary(_ section: SettingsSectionId) -> some View {
+        switch section {
+        case .general:
+            let themeLabel = settings.appearance == "light" ? Tr.t("Light") : settings.appearance == "dark" ? Tr.t("Dark") : Tr.t("System")
+            Text(themeLabel)
+                .dui(12)
+                .foregroundStyle(BackplaneDesign.faint)
+                .lineLimit(1)
+        case .accounts:
             if let p = accounts {
                 let rows = (p.own ?? []) + p.providers.flatMap { $0.accounts }
                 let all = p.people.map { $0.flatMap { $0.logins.flatMap { $0.bars } } } ?? rows.flatMap { $0.bars ?? [] }
-                if let b = all.max(by: { $0.used < $1.used }) { DUsageBar(bar: b, compact: true) }
-                else { Text(Tr.ios_settings_accounts_n(n: p.people?.count ?? rows.count)).dui(12).foregroundStyle(BackplaneDesign.faint) }
+                if let b = all.max(by: { $0.used < $1.used }) {
+                    DUsageBar(bar: b, compact: true)
+                } else {
+                    Text(Tr.ios_settings_accounts_n(n: p.people?.count ?? rows.count))
+                        .dui(12)
+                        .foregroundStyle(BackplaneDesign.faint)
+                        .lineLimit(1)
+                }
             }
-        case "settings.hubs":
-            Text(client.hubDisplayName + " · " + Tr.t(client.conn.rawValue)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
-        case "settings.notifications":
-            Text(Tr.t(settings.alerts ? "Alerts on" : "Alerts off")).dui(12).foregroundStyle(BackplaneDesign.faint)
-        default: EmptyView()
+        case .enterprise:
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(client.conn == .online ? BackplaneDesign.ok : client.conn == .connecting ? BackplaneDesign.warn : BackplaneDesign.bad)
+                    .frame(width: 6, height: 6)
+                Text(client.hubDisplayName + " · " + Tr.t(client.conn.rawValue))
+                    .dui(12)
+                    .foregroundStyle(BackplaneDesign.faint)
+                    .lineLimit(1)
+            }
+        case .notifications:
+            Text(Tr.t(settings.alerts ? "Alerts on" : "Alerts off"))
+                .dui(12)
+                .foregroundStyle(BackplaneDesign.faint)
+                .lineLimit(1)
+        default:
+            EmptyView()
+        }
+    }
+
+    private var versionFooter: some View {
+        let info = Bundle.main.infoDictionary
+        return Text(Tr.ios_version(
+            version: info?["CFBundleShortVersionString"] as? String ?? "?",
+            build: info?["CFBundleVersion"] as? String ?? "?"
+        ))
+        .dmono(11)
+        .foregroundStyle(BackplaneDesign.faint)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 4)
+    }
+}
+
+// MARK: - Settings Sub-Page Screen
+
+struct DataSettingsPageView: View {
+    @Bindable var client: DataClient
+    let section: SettingsSectionId
+    let highlightRow: String?
+    @Bindable private var settings = AppSettings.shared
+    @State private var forgetKey: String?
+    @State private var activeHighlight: String?
+    @State private var enterpriseAdvOpen: Bool = {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_ADV"] == "1"
+        #else
+        return false
+        #endif
+    }()
+    @State private var aboutAdvOpen: Bool = {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_ADV"] == "1"
+        #else
+        return false
+        #endif
+    }()
+
+    init(client: DataClient, page: DSettingsPage) {
+        self.client = client
+        self.section = page.canonicalSection
+        self.highlightRow = page.defaultHighlightRow
+    }
+
+    init(client: DataClient, section: SettingsSectionId, highlightRow: String? = nil) {
+        self.client = client
+        self.section = section
+        self.highlightRow = highlightRow
+    }
+
+    private func isLit(_ rowId: String) -> Bool {
+        activeHighlight == rowId
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch section {
+                    case .general: generalPage
+                    case .accounts: DataAccountsView(client: client)
+                    case .enterprise: enterprisePage
+                    case .notifications: notificationsPage
+                    case .agents: agentsPage
+                    case .voice: voicePage
+                    case .machines: machinesPage
+                    case .editors: editorsPage
+                    case .about: aboutPage
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(BackplaneDesign.background)
+            .dataBar(Tr.t(section.pageHeader))
+            .refreshable { if section == .voice && client.has("ring") { await client.ring.load() } }
+            .onAppear {
+                let target: String? = {
+                    if let h = highlightRow, !h.isEmpty { return h }
+                    #if DEBUG
+                    let envH = ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_HIGHLIGHT"] ?? ""
+                    return envH.isEmpty ? nil : envH
+                    #else
+                    return nil
+                    #endif
+                }()
+                if let target {
+                    if target == "diagnostics" {
+                        enterpriseAdvOpen = true
+                        aboutAdvOpen = true
+                    }
+                    activeHighlight = target
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                    }
+                    #if DEBUG
+                    let hold = !(ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_HIGHLIGHT"] ?? "").isEmpty
+                    #else
+                    let hold = false
+                    #endif
+                    if !hold {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                            withAnimation(.easeOut(duration: 0.35)) {
+                                if activeHighlight == target { activeHighlight = nil }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            Tr.ios_hub_forget_ask(hub: forgetKey ?? Tr.t("this hub")),
+            isPresented: Binding(get: { forgetKey != nil }, set: { if !$0 { forgetKey = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button(Tr.t("Forget"), role: .destructive) {
+                if let k = forgetKey { client.forgetHub(k) }
+                forgetKey = nil
+            }
+            Button(Tr.t("Cancel"), role: .cancel) {}
+        } message: {
+            Text(Tr.t("This phone's saved copy of its threads is removed. Pair again to come back."))
+        }
+    }
+
+    // MARK: 1. General
+
+    @ViewBuilder private var generalPage: some View {
+        DSettingsCard(Tr.t("Appearance")) {
+            DSettingsBlockRow(title: Tr.t("Theme"), highlighted: isLit("theme")) {
+                DChoices(
+                    options: [(label: Tr.t("System"), value: "system"), (label: Tr.t("Light"), value: "light"), (label: Tr.t("Dark"), value: "dark")],
+                    value: $settings.appearance
+                )
+                .accessibilityIdentifier("settings.appearance.mode")
+            }
+            .id("theme")
+            DLine()
+            DSettingsBlockRow(title: Tr.k("settings.lang"), subtitle: Tr.k("settings.lang.note"), highlighted: isLit("language")) {
+                DChoices(
+                    options: [
+                        (label: Tr.k("settings.lang.auto"), value: "auto"),
+                        (label: Tr.k("settings.lang.en"), value: "en"),
+                        (label: Tr.k("settings.lang.ja"), value: "ja"),
+                        (label: Tr.k("settings.lang.es"), value: "es")
+                    ],
+                    value: $settings.lang
+                )
+                .accessibilityIdentifier("settings.lang")
+            }
+            .id("language")
+            DLine()
+            textSizeRow
+                .id("textsize")
+        }
+
+        DSettingsCard(Tr.k("ios.viewerbg")) {
+            DSettingsBlockRow(title: nil, highlighted: isLit("viewerbg")) {
+                DataViewerBackgroundSection(settings: settings)
+            }
+            .id("viewerbg")
+        }
+
+        if client.has("browserstart") {
+            DataBrowserStartSection(client: client)
+                .id("browser")
+        }
+    }
+
+    private var textSizeRow: some View {
+        let useSystemSize = Binding<Bool>(
+            get: { settings.textSize == "system" },
+            set: { on in settings.textSize = on ? "system" : "m" }
+        )
+        let stepIdx = Binding<Double>(
+            get: { Double(AppSettings.textSteps.firstIndex(where: { $0.tag == settings.textSize }) ?? 2) },
+            set: { v in
+                let i = max(0, min(AppSettings.textSteps.count - 1, Int(v.rounded())))
+                settings.textSize = AppSettings.textSteps[i].tag
+            }
+        )
+        return DSettingsBlockRow(title: Tr.t("Text size"), subtitle: Tr.k("settings.textsize.note"), highlighted: isLit("textsize")) {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle(isOn: useSystemSize) {
+                    Text(Tr.t("System")).dui(14).foregroundStyle(BackplaneDesign.text)
+                }
+                .toggleStyle(.switch)
+                .tint(BackplaneDesign.accent)
+                if settings.textSize != "system" {
+                    HStack(spacing: 12) {
+                        Text(verbatim: "A").font(.system(size: 12, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
+                        Slider(value: stepIdx, in: 0...Double(AppSettings.textSteps.count - 1), step: 1)
+                            .tint(BackplaneDesign.accent)
+                        Text(verbatim: "A").font(.system(size: 20, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
+                    }
+                }
+            }
+            .accessibilityIdentifier("settings.textsize")
+        }
+    }
+
+    // MARK: 3. Enterprise & Cloud
+
+    @ViewBuilder private var enterprisePage: some View {
+        let keys = client.links.compactMap { Pairing.key($0) }
+
+        DSettingsCard(Tr.t("Hubs")) {
+            if keys.isEmpty {
+                DSettingsBlockRow(title: Tr.t("Not paired"), highlighted: isLit("hubs")) {
+                    EmptyView()
+                }
+                .id("hubs")
+            } else {
+                ForEach(keys.indices, id: \.self) { i in
+                    let k = keys[i]
+                    let on = k == client.usingKey
+                    DSettingsRow(
+                        title: client.hubLabel(k),
+                        subtitle: k == client.homeKey ? Tr.t("Home") : (i == 0 && client.onHome ? Tr.t("Cannot be reached") : nil),
+                        highlighted: isLit("hubs") && i == 0
+                    ) {
+                        HStack(spacing: 8) {
+                            if on {
+                                DStatusPill(pill: HomePill(
+                                    label: client.conn.rawValue,
+                                    tone: client.conn == .online ? "ok" : client.conn == .connecting ? "wait" : "bad",
+                                    symbol: client.conn == .online ? "checkmark" : client.conn == .connecting ? "clock" : "xmark"
+                                ))
+                                .accessibilityIdentifier("settings.hub.state.\(k)")
+                            } else if i > 0 {
+                                Button(Tr.t("Use")) { client.useHub(k) }
+                                    .buttonStyle(DButton(compact: true))
+                                    .accessibilityIdentifier("settings.hub.use.\(k)")
+                            }
+                        }
+                    }
+                    .id(i == 0 ? "hubs" : "hub.\(k)")
+                    if i < keys.count - 1 { DLine() }
+                }
+            }
+
+            if !client.failure.isEmpty, client.conn != .online {
+                DLine()
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(BackplaneDesign.bad)
+                    Text(Tr.t(client.failure))
+                        .dmono(12)
+                        .foregroundStyle(BackplaneDesign.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+
+            DLine()
+            FlowRow(spacing: 8) {
+                Button(Tr.t("Reconnect")) { client.connect() }
+                    .buttonStyle(DButton(compact: true))
+                Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }
+                    .buttonStyle(DButton(primary: true, compact: true))
+                    .accessibilityIdentifier("settings.hub.add")
+                NavigationLink(value: DPage(name: "hub")) {
+                    Text(Tr.t("Hub"))
+                }
+                .buttonStyle(DButton(compact: true))
+                .accessibilityIdentifier("settings.hub")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+
+        DSettingsCard(nil) {
+            DSettingsBlockRow(title: nil, highlighted: isLit("enterprise")) {
+                EnterpriseAccountView(client: client)
+            }
+            .id("enterprise")
+        }
+
+        DSettingsAdvancedCard(title: Tr.k("mobile.settings.advanced"), count: 2, id: "settings.enterprise.adv", isOpen: $enterpriseAdvOpen) {
+            DSettingsRow(title: Tr.k("bots.tab.status"), subtitle: client.hubDisplayName, highlighted: isLit("diagnostics")) {
+                Text(Tr.t(client.conn.rawValue)).dmono(12).foregroundStyle(BackplaneDesign.dim)
+            }
+            .id("diagnostics")
+            DLine()
+            DSettingsRow(title: Tr.t("Hubs")) {
+                Text(verbatim: "\(keys.count)").dmono(12).foregroundStyle(BackplaneDesign.dim)
+            }
+        }
+
+        // Separated danger zone at page bottom (never mid-list)
+        if !keys.isEmpty {
+            DSettingsCard(Tr.k("delivery.action.remove"), danger: true) {
+                ForEach(keys.indices, id: \.self) { i in
+                    let k = keys[i]
+                    DSettingsRow(title: client.hubLabel(k), highlighted: isLit("forget") && i == 0) {
+                        Button(Tr.t("Forget"), role: .destructive) { forgetKey = k }
+                            .buttonStyle(DButton(danger: true, compact: true))
+                            .accessibilityIdentifier("settings.hub.forget.\(k)")
+                    }
+                    .id(i == 0 ? "forget" : "forget.\(k)")
+                    if i < keys.count - 1 { DLine() }
+                }
+            }
+        }
+    }
+
+    // MARK: 4. Notifications (cleanly extensible for sibling notifications swarm)
+
+    @ViewBuilder private var notificationsPage: some View {
+        DSettingsCard(Tr.k("gpui.this.device")) {
+            DSettingsRow(
+                title: Tr.t("Alerts on this phone"),
+                highlighted: isLit("alerts")
+            ) {
+                Toggle("", isOn: $settings.alerts)
+                    .labelsHidden()
+                    .tint(BackplaneDesign.accent)
+                    .accessibilityIdentifier("settings.alerts")
+                    .onChange(of: settings.alerts) { _, on in
+                        Task {
+                            if on { await client.enablePush(ask: true) }
+                            await client.pushMute()
+                            if client.has("notifysettings") { await client.notify.load() }
+                        }
+                    }
+            }
+            .id("alerts")
+
+            if settings.alerts {
+                DLine()
+                DSettingsRow(
+                    title: Tr.t("Alert sound"),
+                    highlighted: isLit("sound")
+                ) {
+                    Toggle("", isOn: $settings.alertSound)
+                        .labelsHidden()
+                        .tint(BackplaneDesign.accent)
+                        .accessibilityIdentifier("settings.sound")
+                }
+                .id("sound")
+            }
+
+            DLine()
+            DSettingsRow(
+                title: Tr.t("Haptics"),
+                highlighted: isLit("haptics")
+            ) {
+                Toggle("", isOn: $settings.haptics)
+                    .labelsHidden()
+                    .tint(BackplaneDesign.accent)
+                    .accessibilityIdentifier("settings.haptics")
+            }
+            .id("haptics")
+        }
+
+        // Hub-driven notification rules (extensible container for sibling notifications swarm)
+        if client.has("push") && !client.has("notifysettings") {
+            DSettingsCard(Tr.t("Quiet hours")) {
+                DSettingsBlockRow(title: nil, highlighted: isLit("quiet")) {
+                    DataQuietSection(client: client)
+                }
+                .id("quiet")
+            }
+        }
+        if client.has("notifysettings") {
+            DataNotifySection(client: client)
+                .id("rules")
+        }
+    }
+
+    // MARK: 5. Agents & Permissions
+
+    @ViewBuilder private var agentsPage: some View {
+        if client.has("cats") {
+            DSettingsCard(Tr.t("Agents")) {
+                DSettingsBlockRow(title: nil, highlighted: isLit("assistant")) {
+                    DataUberSection(client: client)
+                }
+                .id("assistant")
+            }
+        }
+
+        let deletableBots = client.bots.filter { $0.delete }
+        if !deletableBots.isEmpty {
+            DSettingsCard(Tr.k("bots.settings.head")) {
+                DSettingsBlockRow(title: nil, highlighted: isLit("bots")) {
+                    DataBotsSection(client: client)
+                }
+                .id("bots")
+            }
+        }
+
+        if client.has("mcpsettings") {
+            DSettingsCard(Tr.t("MCP servers")) {
+                NavigationLink(value: DPage(name: "mcp")) {
+                    HStack(spacing: 12) {
+                        Image(systemName: "puzzlepiece.extension")
+                            .font(.system(size: 14))
+                            .foregroundStyle(BackplaneDesign.accent)
+                            .frame(width: 28, height: 28)
+                            .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 7))
+                        Text(Tr.t("MCP servers")).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("settings.mcp")
+                .id("mcp")
+            }
+        }
+
+        if client.has("approvalcards") {
+            DSettingsCard(Tr.k("approval.grants.head")) {
+                DSettingsBlockRow(title: nil, highlighted: isLit("permissions")) {
+                    DataPermissionsSection(client: client)
+                }
+                .id("permissions")
+            }
+        }
+    }
+
+    // MARK: 6. Voice & Audio
+
+    @ViewBuilder private var voicePage: some View {
+        if client.has("voice") {
+            DataVoiceSection(client: client)
+                .id("dictation")
+        }
+        if client.has("ring") {
+            DSettingsCard(Tr.t("Ring")) {
+                DSettingsBlockRow(title: nil, highlighted: isLit("ring")) {
+                    DataRingSection(client: client)
+                }
+                .id("ring")
+            }
+        }
+    }
+
+    // MARK: 7. Machines & Pairing
+
+    @ViewBuilder private var machinesPage: some View {
+        if let h = client.home {
+            DSettingsCard(Tr.k("home.machine")) {
+                DSettingsBlockRow(title: nil, highlighted: isLit("home")) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let whereText = h.kind == "local"
+                            ? "\(h.name.isEmpty ? "This machine" : h.name) (this machine)"
+                            : (h.kind == "boat"
+                                ? "\(h.name.isEmpty ? "Cloud VM" : h.name) (Cloud VM)"
+                                : (h.name.isEmpty ? "Linked machine" : h.name))
+                        Text(client.presence?.whereText ?? whereText)
+                            .dui(15, weight: .medium)
+                            .foregroundStyle(BackplaneDesign.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let away = client.presence != nil ? client.presence?.line() : h.awayLine() {
+                            Text(away.text)
+                                .dmono(12)
+                                .foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let f = client.fleet?.line() {
+                            Text(f.text)
+                                .dmono(12)
+                                .foregroundStyle(f.attention ? BackplaneDesign.warn : BackplaneDesign.dim)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings.home.fleet")
+                        }
+                        if client.presenceStale {
+                            Text(Tr.k("presence.stale"))
+                                .dmono(12)
+                                .foregroundStyle(BackplaneDesign.dim)
+                                .accessibilityIdentifier("settings.home.stale")
+                        }
+                        if client.presence?.offers("move_here") ?? h.canMoveHere, !DataMachinesSection.movesHome(client) {
+                            Button(client.presence.map { Tr.presence_act_move_here(bot: $0.name) } ?? Tr.k("home.move.here")) {
+                                Task { await client.moveHomeHere() }
+                            }
+                            .buttonStyle(DButton(primary: true, compact: true))
+                            .accessibilityIdentifier("settings.home.move")
+                        }
+                    }
+                }
+                .id("home")
+            }
+        }
+        if client.has("machines") {
+            DataMachinesSection(client: client)
+                .id("machines")
+        }
+        if client.has("devices") {
+            DataDevicesSection(client: client)
+                .id("devices")
+        }
+    }
+
+    // MARK: 8. Hardware & Editors
+
+    @ViewBuilder private var editorsPage: some View {
+        EmptyView()
+    }
+
+    // MARK: 9. About & System
+
+    @ViewBuilder private var aboutPage: some View {
+        DSettingsCard(Tr.t("Updates")) {
+            DSettingsBlockRow(title: nil, highlighted: isLit("updates")) {
+                DataUpdateSection(client: client)
+            }
+            .id("updates")
+        }
+
+        DSettingsCard(Tr.t("About")) {
+            NavigationLink(value: DPage(name: "improvements")) {
+                HStack(spacing: 12) {
+                    Image(systemName: "lightbulb")
+                        .font(.system(size: 14))
+                        .foregroundStyle(BackplaneDesign.accent)
+                        .frame(width: 28, height: 28)
+                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 7))
+                    Text(Tr.t("Improvements")).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("settings.improve")
+            .id("improvements")
+
+            DLine()
+            let info = Bundle.main.infoDictionary
+            let ver = info?["CFBundleShortVersionString"] as? String ?? "?"
+            let bld = info?["CFBundleVersion"] as? String ?? "?"
+            DSettingsRow(title: Tr.ios_version(version: ver, build: bld)) {
+                EmptyView()
+            }
+        }
+
+        DSettingsAdvancedCard(title: Tr.k("mobile.settings.advanced"), count: 2, id: "settings.about.adv", isOpen: $aboutAdvOpen) {
+            DSettingsRow(title: Tr.k("bots.tab.status"), subtitle: client.hubDisplayName, highlighted: isLit("diagnostics")) {
+                Text(Tr.t(client.conn.rawValue)).dmono(12).foregroundStyle(BackplaneDesign.dim)
+            }
+            .id("diagnostics")
+            DLine()
+            DSettingsRow(title: Tr.t("Hubs")) {
+                Text(verbatim: "\(client.links.count)").dmono(12).foregroundStyle(BackplaneDesign.dim)
+            }
+        }
+
+        // Danger zone at bottom
+        if !client.usingKey.isEmpty {
+            let key = client.usingKey
+            DSettingsCard(Tr.k("delivery.action.remove"), danger: true) {
+                DSettingsRow(
+                    title: client.hubLabel(key),
+                    highlighted: isLit("unpair")
+                ) {
+                    Button(Tr.k("native.pair.unpair"), role: .destructive) { forgetKey = key }
+                        .buttonStyle(DButton(danger: true, compact: true))
+                        .accessibilityIdentifier("settings.unpair")
+                }
+                .id("unpair")
+            }
         }
     }
 }
 
-/// Settings, Agents: Bots. This hub's bots the hub offers Delete bot for (`bots.list` rows with `delete`; never the uberbot), each with Delete bot,
-/// asked first with the hub's words (`ask`: the bot by name, what goes with it).
+// MARK: - Bots Section
+
 struct DataBotsSection: View {
     @Bindable var client: DataClient
     @State private var ask: DBot?
     var body: some View {
         let bots = client.bots.filter { $0.delete }
         VStack(alignment: .leading, spacing: 10) {
-            if !bots.isEmpty {
-                DHeading(text: Tr.k("bots.settings.head"))
-                ForEach(bots) { b in
-                    HStack(spacing: 8) {
-                        Text(b.name).dmono(13).lineLimit(1)
-                        Spacer()
-                        Button(Tr.t("Delete bot"), role: .destructive) { ask = b }.buttonStyle(DButton()).accessibilityIdentifier("settings.bot.delete.\(b.id)")
-                    }
+            ForEach(bots) { b in
+                HStack(spacing: 8) {
+                    Text(b.name).dmono(13).lineLimit(1)
+                    Spacer()
+                    Button(Tr.t("Delete bot"), role: .destructive) { ask = b }
+                        .buttonStyle(DButton(danger: true, compact: true))
+                        .accessibilityIdentifier("settings.bot.delete.\(b.id)")
                 }
-                DLine()
+                if b.id != bots.last?.id { DLine() }
             }
         }
         .task(id: client.conn) { if client.conn == .online { await client.loadBots() } }
@@ -175,7 +1078,6 @@ struct DataBotsSection: View {
 }
 
 extension View {
-    /// Delete bot's confirm (a long press on a bot row, or Settings' Bots): the hub's words, then `bot.delete`.
     func botDeleteDialog(client: DataClient, bot: Binding<DBot?>) -> some View {
         let a = bot.wrappedValue.map(DBotAsk.of)
         return confirmationDialog(a?.title ?? "", isPresented: Binding(get: { bot.wrappedValue != nil }, set: { if !$0 { bot.wrappedValue = nil } }), titleVisibility: .visible) {
@@ -185,201 +1087,8 @@ extension View {
     }
 }
 
-/// A page under Settings: the same sections as before, grouped.
-struct DataSettingsPageView: View {
-    @Bindable var client: DataClient
-    let page: DSettingsPage
-    @Bindable private var settings = AppSettings.shared
-    @State private var forgetKey: String?
+// MARK: - Usage Bar
 
-    private func onOff(_ title: String, _ on: Binding<Bool>, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DHeading(text: title)
-            DChoices(options: [(label: Tr.t("On"), value: true), (label: Tr.t("Off"), value: false)], value: on).accessibilityIdentifier(id)
-        }
-    }
-    private var title: String {
-        switch page {
-        case .permissions: Tr.k("approval.grants.head")
-        case .hubs: Tr.t("Hubs")
-        case .agents: Tr.t("Agents")
-        case .ring: Tr.t("Ring")
-        case .machines: Tr.t("Machines & devices")
-        case .notifications: Tr.t("Notifications")
-        case .appearance: Tr.t("Appearance")
-        case .updates: Tr.t("Updates")
-        case .browser: Tr.t("Browser")
-        }
-    }
-    var body: some View {
-        ScrollViewReader { proxy in
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                switch page {
-                case .appearance: appearance
-                case .notifications: notifications
-                case .permissions: DataPermissionsSection(client: client)
-                case .hubs: hubs
-                case .agents:
-                    if client.has("cats") { DataUberSection(client: client); if client.has("mcpsettings") || client.has("voice") { DLine() } }
-                    DataBotsSection(client: client)
-                    if client.has("mcpsettings") { NavigationLink(value: DPage(name: "mcp")) { Text(Tr.t("MCP servers")) }.buttonStyle(DButton()).accessibilityIdentifier("settings.mcp") }
-                    if client.has("voice") { if client.has("mcpsettings") { DLine() }; DataVoiceSection(client: client) }
-                case .ring: DataRingSection(client: client)
-                case .machines:
-                    if let h = client.home {
-                        VStack(alignment: .leading, spacing: 6) {
-                            DHeading(text: Tr.k("home.machine"))
-                            let whereText = h.kind == "local" ? "\(h.name.isEmpty ? "This machine" : h.name) (this machine)" : (h.kind == "boat" ? "\(h.name.isEmpty ? "Cloud VM" : h.name) (Cloud VM)" : (h.name.isEmpty ? "Linked machine" : h.name))
-                            Text(client.presence?.whereText ?? whereText).dmono(13)
-                            if let away = client.presence != nil ? client.presence?.line() : h.awayLine() {
-                                Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
-                            }
-                            // the machines' versions, calm or not: here is where a person looks for it
-                            if let f = client.fleet?.line() { Text(f.text).dmono(11).foregroundStyle(f.attention ? BackplaneDesign.warn : BackplaneDesign.dim).accessibilityIdentifier("settings.home.fleet") }
-                            if client.presenceStale { Text(Tr.k("presence.stale")).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("settings.home.stale") }
-                            // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
-                            // and only once: when the Machines rows under this are there and offer the same move (`machine-home`), theirs is the button
-                            if client.presence?.offers("move_here") ?? h.canMoveHere, !DataMachinesSection.movesHome(client) {
-                                Button(client.presence.map { Tr.presence_act_move_here(bot: $0.name) } ?? Tr.k("home.move.here")) { Task { await client.moveHomeHere() } }
-                                    .buttonStyle(DButton(primary: true)).accessibilityIdentifier("settings.home.move")
-                            }
-                        }
-                        DLine()
-                    }
-                    if client.has("machines") { DataMachinesSection(client: client) }
-                    if client.has("devices") { if client.has("machines") { DLine() }; DataDevicesSection(client: client) }
-                case .updates: DataUpdateSection(client: client)
-                case .browser: DataBrowserStartSection(client: client)
-                }
-            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-        }
-        #if DEBUG
-        .onChange(of: client.notify.status != nil) { _, ready in
-            guard ready, page == .notifications else { return }
-            let env = ProcessInfo.processInfo.environment
-            if let target = env["BACKPLANE_SCROLL"], !target.isEmpty {
-                Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    proxy.scrollTo(target, anchor: .top)
-                }
-            }
-            if env["BACKPLANE_TEST_PUSH"] == "1" {
-                Task { @MainActor in
-                    await client.notify.sendTest(force: false)
-                    if let target = env["BACKPLANE_SCROLL"], !target.isEmpty {
-                        try? await Task.sleep(nanoseconds: 150_000_000)
-                        proxy.scrollTo(target, anchor: .top)
-                    }
-                }
-            }
-        }
-        #endif
-        }
-        .background(BackplaneDesign.background)
-        .dataBar(title)
-        .refreshable { if page == .ring { await client.ring.load() } }
-        .confirmationDialog(Tr.ios_hub_forget_ask(hub: forgetKey ?? Tr.t("this hub")), isPresented: Binding(get: { forgetKey != nil }, set: { if !$0 { forgetKey = nil } }), titleVisibility: .visible) {
-            Button(Tr.t("Forget"), role: .destructive) { if let k = forgetKey { client.forgetHub(k) }; forgetKey = nil }
-        } message: { Text(Tr.t("This phone's saved copy of its threads is removed. Pair again to come back.")) }
-    }
-    @ViewBuilder private var appearance: some View {
-        DHeading(text: Tr.k("settings.lang"))
-        DChoices(options: [(label: Tr.k("settings.lang.auto"), value: "auto"), (label: Tr.k("settings.lang.en"), value: "en"), (label: Tr.k("settings.lang.ja"), value: "ja"), (label: Tr.k("settings.lang.es"), value: "es")], value: $settings.lang).accessibilityIdentifier("settings.lang")
-        Text(Tr.k("settings.lang.note")).dui(13).foregroundStyle(BackplaneDesign.dim)
-        DHeading(text: Tr.t("Appearance"))
-        DChoices(options: [(label: Tr.t("System"), value: "system"), (label: Tr.t("Light"), value: "light"), (label: Tr.t("Dark"), value: "dark")], value: $settings.appearance)
-        DHeading(text: Tr.t("Text size"))
-        let useSystemSize = Binding<Bool>(get: { settings.textSize == "system" }, set: { on in settings.textSize = on ? "system" : "m" })
-        let stepIdx = Binding<Double>(
-            get: { Double(AppSettings.textSteps.firstIndex(where: { $0.tag == settings.textSize }) ?? 2) },
-            set: { v in
-                let i = max(0, min(AppSettings.textSteps.count - 1, Int(v.rounded())))
-                settings.textSize = AppSettings.textSteps[i].tag
-            }
-        )
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: useSystemSize) {
-                Text(Tr.t("System")).dui(15).foregroundStyle(BackplaneDesign.text)
-            }
-            .toggleStyle(.switch)
-            .tint(BackplaneDesign.accent)
-            if settings.textSize != "system" {
-                HStack(spacing: 12) {
-                    Text(verbatim: "A").font(.system(size: 12, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
-                    Slider(value: stepIdx, in: 0...Double(AppSettings.textSteps.count - 1), step: 1)
-                        .tint(BackplaneDesign.accent)
-                    Text(verbatim: "A").font(.system(size: 20, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
-                }
-            }
-        }
-        .accessibilityIdentifier("settings.textsize")
-        DLine()
-        DataViewerBackgroundSection(settings: settings)
-    }
-    @ViewBuilder private var notifications: some View {
-        DHeading(text: Tr.k("push.ui.scope.phone"))
-        Toggle(isOn: $settings.alerts) {
-            Text(Tr.t("Alerts on this phone")).dui(15).foregroundStyle(BackplaneDesign.text)
-        }
-        .toggleStyle(.switch)
-        .tint(BackplaneDesign.accent)
-        .accessibilityIdentifier("settings.alerts")
-        .onChange(of: settings.alerts) { _, on in Task { if on { await client.enablePush(ask: true) }; await client.pushMute(); if client.has("notifysettings") { await client.notify.load() } } }
-        if settings.alerts {
-            Toggle(isOn: $settings.alertSound) {
-                Text(Tr.t("Alert sound")).dui(15).foregroundStyle(BackplaneDesign.text)
-            }
-            .toggleStyle(.switch)
-            .tint(BackplaneDesign.accent)
-            .accessibilityIdentifier("settings.sound")
-        }
-        Toggle(isOn: $settings.haptics) {
-            Text(Tr.t("Haptics")).dui(15).foregroundStyle(BackplaneDesign.text)
-        }
-        .toggleStyle(.switch)
-        .tint(BackplaneDesign.accent)
-        .accessibilityIdentifier("settings.haptics")
-        Text(Tr.k("push.ui.scope.phone.note")).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-        // an older hub has no Notifications page: its quiet hours and urgent switch are drawn here
-        if client.has("push") && !client.has("notifysettings") { DLine(); DataQuietSection(client: client) }
-        if client.has("notifysettings") {
-            DLine()
-            DHeading(text: Tr.k("push.ui.scope.all"))
-            DataNotifySection(client: client)
-        }
-    }
-    @ViewBuilder private var hubs: some View {
-        let keys = client.links.compactMap { Pairing.key($0) }
-        ForEach(keys.indices, id: \.self) { i in
-            let k = keys[i]
-            // the hub connected to now: the one in use, or the home hub while that one cannot be reached
-            let on = k == client.usingKey
-            HStack(spacing: 8) {
-                Text(client.hubLabel(k)).dmono(13).lineLimit(1)
-                if k == client.homeKey { Text(Tr.t("Home")).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("settings.hub.home.\(k)") }
-                Spacer()
-                // its state as the app's small pill, on the address's line
-                if on { DStatusPill(pill: HomePill(label: client.conn.rawValue, tone: client.conn == .online ? "ok" : client.conn == .connecting ? "wait" : "bad",
-                                                   symbol: client.conn == .online ? "checkmark" : client.conn == .connecting ? "clock" : "xmark")).accessibilityIdentifier("settings.hub.state.\(k)") }
-                else if i == 0, client.onHome { Text(Tr.t("Cannot be reached")).dmono(11).foregroundStyle(BackplaneDesign.dim) }
-                else if i > 0 { Button(Tr.t("Use")) { client.useHub(k) }.buttonStyle(DButton()).accessibilityIdentifier("settings.hub.use.\(k)") }
-                Button(Tr.t("Forget")) { forgetKey = k }.buttonStyle(DButton(danger: true)).accessibilityIdentifier("settings.hub.forget.\(k)")
-            }
-        }
-        if client.links.isEmpty { Text(Tr.t("Not paired")).dui(15) }
-        if !client.failure.isEmpty, client.conn != .online { Text(Tr.t(client.failure)).dmono(11).foregroundStyle(BackplaneDesign.dim) }
-        HStack(spacing: 6) {
-            Button(Tr.t("Reconnect")) { client.connect() }.buttonStyle(DButton())
-            Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.buttonStyle(DButton()).accessibilityIdentifier("settings.hub.add")
-        }
-        NavigationLink(value: DPage(name: "hub")) { Text(Tr.t("Hub")) }.buttonStyle(DButton()).accessibilityIdentifier("settings.hub")
-        DLine()
-        EnterpriseAccountView(client: client)
-    }
-}
-
-/// A limit window as a bar: its name, the share used filled in its tone, and the hub's words (used, when it resets). `compact`: one line, for the Settings row.
 struct DUsageBar: View {
     let bar: DAccBar
     var compact = false
@@ -387,21 +1096,30 @@ struct DUsageBar: View {
         let tone = dTone(bar.tone)
         let fill = GeometryReader { g in
             ZStack(alignment: .leading) {
-                Rectangle().fill(BackplaneDesign.raised)
-                Rectangle().fill(tone).frame(width: g.size.width * min(max(bar.used, 0), 100) / 100)
+                RoundedRectangle(cornerRadius: 3).fill(BackplaneDesign.raised)
+                RoundedRectangle(cornerRadius: 3).fill(tone).frame(width: g.size.width * min(max(bar.used, 0), 100) / 100)
             }
-        }.frame(height: compact ? 4 : 6).overlay(Rectangle().strokeBorder(BackplaneDesign.line, lineWidth: compact ? 0 : 1))
+        }.frame(height: compact ? 4 : 6)
         if compact {
-            HStack(spacing: 8) { Text(bar.name).dmono(11).foregroundStyle(BackplaneDesign.faint); fill.frame(maxWidth: 120); Text(verbatim: "\(Int(bar.used.rounded()))%").dmono(11).foregroundStyle(tone) }
+            HStack(spacing: 8) {
+                Text(bar.name).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                fill.frame(maxWidth: 120)
+                Text(verbatim: "\(Int(bar.used.rounded()))%").dmono(11).foregroundStyle(tone)
+            }
         } else {
             VStack(alignment: .leading, spacing: 4) {
-                HStack { Text(bar.name).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim); Spacer(); Text(Tr.t(bar.text)).dmono(11).foregroundStyle(bar.tone == "ok" ? BackplaneDesign.faint : tone).lineLimit(1) }
+                HStack {
+                    Text(bar.name).dmono(11, bold: true).foregroundStyle(BackplaneDesign.dim)
+                    Spacer()
+                    Text(Tr.t(bar.text)).dmono(11).foregroundStyle(bar.tone == "ok" ? BackplaneDesign.faint : tone).lineLimit(1)
+                }
                 fill
             }.accessibilityElement(children: .combine)
         }
     }
 }
 
+// MARK: - Permissions Section
 
 private struct DataPermissionsSection: View {
     struct Grant: Decodable, Identifiable {
@@ -453,10 +1171,12 @@ private struct DataPermissionsSection: View {
     @State private var failureMessage: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(Tr.k("approval.grants.note")).dui(14).foregroundStyle(BackplaneDesign.dim)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(Tr.k("approval.grants.note"))
+                .dui(13)
+                .foregroundStyle(BackplaneDesign.dim)
             if let failureMessage {
-                Text(failureMessage).dui(14).foregroundStyle(BackplaneDesign.bad)
+                Text(failureMessage).dui(13).foregroundStyle(BackplaneDesign.bad)
                 if grants == nil {
                     Button(Tr.k("gpui.c.kicad.try.again")) { Task { await update() } }
                         .buttonStyle(DButton(compact: true)).disabled(busy || client.conn != .online)
@@ -464,21 +1184,21 @@ private struct DataPermissionsSection: View {
             }
             if let grants {
                 if grants.isEmpty {
-                    Text(Tr.k("approval.grants.empty")).dui(14)
+                    Text(Tr.k("approval.grants.empty")).dui(14).foregroundStyle(BackplaneDesign.dim)
                 }
                 ForEach(grants) { grant in
                     DLine()
                     VStack(alignment: .leading, spacing: 5) {
                         Text(grant.tool).dui(15, weight: .semibold)
-                        if !grant.context.isEmpty { Text(grant.context).dui(14) }
-                        if let status = grant.statusLabel { Text(status).dui(13).foregroundStyle(BackplaneDesign.dim) }
-                        if let duration = grant.duration { Text(duration).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                        if !grant.context.isEmpty { Text(grant.context).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                        if let status = grant.statusLabel { Text(status).dmono(11).foregroundStyle(BackplaneDesign.dim) }
+                        if let duration = grant.duration { Text(duration).dmono(11).foregroundStyle(BackplaneDesign.dim) }
                         if grant.status == "active" {
-                            HStack {
+                            HStack(spacing: 8) {
                                 Button(Tr.k(confirming == grant.id ? "approval.grants.confirm" : "approval.grants.revoke")) {
                                     if confirming == grant.id { Task { await update(revoke: grant.id) } }
                                     else { confirming = grant.id }
-                                }.buttonStyle(DButton(compact: true)).disabled(busy || client.conn != .online)
+                                }.buttonStyle(DButton(danger: true, compact: true)).disabled(busy || client.conn != .online)
                                 if confirming == grant.id {
                                     Button(Tr.k("common.cancel")) { confirming = nil }
                                         .buttonStyle(DButton(compact: true)).disabled(busy)
