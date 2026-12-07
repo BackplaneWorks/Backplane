@@ -41,10 +41,13 @@ struct EnterpriseAccountView: View {
             HStack(spacing: 8) { ProgressView(); Text(Tr.k("mobile.enterprise.signing")).dui(13).foregroundStyle(BackplaneDesign.dim) }.accessibilityIdentifier("enterprise.signing")
         } else if orgEmpty {
             Text(Tr.k("mobile.enterprise.org.hint")).dui(12).foregroundStyle(BackplaneDesign.faint)
-            Button(Tr.k("mobile.enterprise.google")) { browser("google") }.buttonStyle(DButton(primary: true)).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.google")
-            Button(Tr.k("mobile.enterprise.github")) { browser("github") }.buttonStyle(DButton()).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.github")
+            Button { browser("google") } label: { Text(Tr.k("mobile.enterprise.google")).frame(maxWidth: .infinity) }
+                .buttonStyle(DButton(primary: true)).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.google")
+            Button { browser("github") } label: { Text(Tr.k("mobile.enterprise.github")).frame(maxWidth: .infinity) }
+                .buttonStyle(DButton()).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.github")
         } else {
-            Button(Tr.k("mobile.enterprise.sso")) { browser("") }.buttonStyle(DButton(primary: true)).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.sso")
+            Button { browser("") } label: { Text(Tr.k("mobile.enterprise.sso")).frame(maxWidth: .infinity) }
+                .buttonStyle(DButton(primary: true)).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.sso")
         }
         Button(Tr.k(tokenShown ? "mobile.enterprise.token.hide" : "mobile.enterprise.token.use")) { tokenShown.toggle() }
             .dui(13).foregroundStyle(BackplaneDesign.accent).buttonStyle(.plain).accessibilityIdentifier("enterprise.token.toggle")

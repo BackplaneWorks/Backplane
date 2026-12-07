@@ -26,9 +26,12 @@ object DataBrowserStart {
 }
 
 @Composable
-internal fun BrowserStartSettings() {
+internal fun BrowserStartSettings(highlighted: Boolean = false) {
     LaunchedEffect(DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) DataBrowserStart.load() }
-    PageRows(Msg.android_browser_head, "browser", DataBrowserStart.rows, DataBrowserStart.error) { action, value, sent ->
+    val filtered = remember(DataBrowserStart.rows) {
+        DataBrowserStart.rows.filter { it.optString("label").trim().lowercase() != "opens" }
+    }
+    PageRows(Msg.android_browser_head, "browser", filtered, DataBrowserStart.error, highlighted = highlighted) { action, value, sent ->
         // a kept press shows the hub's address again (a bare host with https://, the default after Reset); a refused one keeps what was typed
         DataBrowserStart.act(action, value, sent); if (DataBrowserStart.error.isEmpty()) "bstart" else null }
 }

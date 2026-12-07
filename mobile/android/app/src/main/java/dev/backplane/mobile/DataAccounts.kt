@@ -50,7 +50,7 @@ internal fun AccountsScreen(back: () -> Unit, open: (String) -> Unit) {
     suspend fun load() { try { page = DataClient.call("accounts.page"); failure = "" } catch (e: Exception) { failure = e.message ?: "" } }
     LaunchedEffect(DataClient.conn) { load() }
     Column(Modifier.fillMaxSize()) {
-        DBar(Msg.android_accounts, back)
+        DBar(Tr.t(SettingsSectionId.ACCOUNTS.pageHeader), back)
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             val p = page
             if (p == null) DMono(if (failure.isEmpty()) Msg.android_rescue_asking else Tr.t(failure), if (failure.isEmpty()) dfaint else dcs.error, 12)

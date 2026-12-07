@@ -3317,14 +3317,24 @@ struct DataViewerBackgroundSection: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            DChoices(options: [(label: Tr.k("ios.viewerbg.auto"), value: "auto"), (label: Tr.k("settings.theme.light"), value: "light"),
-                               (label: Tr.k("settings.theme.dark"), value: "dark"), (label: Tr.k("ios.viewerbg.custom"), value: "custom")],
-                     value: $settings.viewerBg).accessibilityIdentifier("settings.viewerbg")
+            FlowRow(spacing: 8) {
+                ForEach([
+                    (label: Tr.k("ios.viewerbg.auto"), value: "auto"),
+                    (label: Tr.k("settings.theme.light"), value: "light"),
+                    (label: Tr.k("settings.theme.dark"), value: "dark"),
+                    (label: Tr.k("ios.viewerbg.custom"), value: "custom")
+                ], id: \.value) { opt in
+                    Button(opt.label) { settings.viewerBg = opt.value }
+                        .buttonStyle(DButton(primary: settings.viewerBg == opt.value, compact: true))
+                        .accessibilityAddTraits(settings.viewerBg == opt.value ? .isSelected : [])
+                }
+            }
+            .accessibilityIdentifier("settings.viewerbg")
             if settings.viewerBg == "custom" {
                 ColorPicker(Tr.k("ios.viewerbg.color"), selection: colour, supportsOpacity: false)
                     .dui(14).accessibilityIdentifier("settings.viewerbg.color")
             }
-            Text(Tr.k("ios.viewerbg.note")).dui(12).foregroundStyle(BackplaneDesign.dim)
+            Text(Tr.k("ios.viewerbg.note")).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

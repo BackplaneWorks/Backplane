@@ -31,6 +31,9 @@ object AppSettings {
         private set
     var viewerBgCustom by mutableStateOf(ViewerBg.hex(ViewerBg.SWATCHES[0]))
         private set
+    // "system", "s", "m", "l", or "xl"
+    var textSize by mutableStateOf("system")
+        private set
 
     fun init(c: Context) {
         if (ctx != null) return
@@ -42,6 +45,7 @@ object AppSettings {
         haptics = prefs.getBoolean("app.haptics", true)
         viewerBg = (prefs.getString("app.viewer_bg", "auto") ?: "auto").takeIf { it in ViewerBg.MODES } ?: "auto"
         viewerBgCustom = prefs.getString("app.viewer_bg_custom", null)?.let { ViewerBg.parse(it) }?.let { ViewerBg.hex(it) } ?: viewerBgCustom
+        textSize = prefs.getString("app.textSize", "system") ?: "system"
     }
 
     fun putLang(v: String) { lang = v; prefs.edit().putString("app.lang", v).apply() }
@@ -54,6 +58,7 @@ object AppSettings {
     fun putThreadList(v: String) { threadList = v; prefs.edit().putString("app.threadList", v).apply() }
     fun putDefaultTab(v: String) { defaultTab = v; prefs.edit().putString("app.defaultTab", v).apply() }
     fun putHaptics(v: Boolean) { haptics = v; prefs.edit().putBoolean("app.haptics", v).apply() }
+    fun putTextSize(v: String) { textSize = v; prefs.edit().putString("app.textSize", v).apply() }
     fun putViewerBg(v: String) { if (v !in ViewerBg.MODES) return; viewerBg = v; prefs.edit().putString("app.viewer_bg", v).apply() }
     /** A custom colour ("#rrggbb"): kept, and the background becomes custom; anything else is ignored. */
     fun putViewerBgCustom(v: String) {

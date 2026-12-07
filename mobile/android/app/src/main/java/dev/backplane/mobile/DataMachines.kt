@@ -34,7 +34,7 @@ object DataMachines {
 }
 
 @Composable
-internal fun MachinesSettings() {
+internal fun MachinesSettings(highlighted: Boolean = false) {
     val ctx = LocalContext.current
     // also when the bot's presence changes (its home moved): the page says where it runs, and said the old machine until a reconnect
     LaunchedEffect(DataClient.conn, DataClient.presence?.revision) { if (DataClient.conn == DataClient.Conn.ONLINE) DataMachines.load() }
@@ -42,8 +42,16 @@ internal fun MachinesSettings() {
     LaunchedEffect(DataClient.conn, DataMachines.busy) {
         while (DataClient.conn == DataClient.Conn.ONLINE && DataMachines.busy) { kotlinx.coroutines.delay(2000); DataMachines.load() }
     }
+    val filtered = remember(DataMachines.rows) {
+        DataMachines.rows.filter { r ->
+            val low = r.optString("label").lowercase()
+            val bs = r.optJSONArray("buttons")
+            val isEntBtn = bs != null && (0 until bs.length()).any { bs.optJSONObject(it)?.optString("action") == "enterprise-login" }
+            !low.contains("enterprise") && !isEntBtn
+        }
+    }
     // a masked box's Send (the sign-in panel's): its text is emptied once sent, never kept
-    PageRows(Msg.android_machines_head, "machines", DataMachines.rows, DataMachines.error) { action, value, sent ->
+    PageRows(Msg.android_machines_head, "machines", filtered, DataMachines.error, highlighted = highlighted) { action, value, sent ->
         DataMachines.act(action, value, sent) { url -> pageLocal(ctx, "open-url", url) }
         if (action == "secret-save") (if (value == "@signin-sync") "sicode" else "sikeys") else null
     }

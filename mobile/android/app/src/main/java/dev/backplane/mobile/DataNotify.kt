@@ -340,12 +340,12 @@ object DataNotify {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun NotifySettings() {
+internal fun NotifySettings(highlighted: Boolean = false) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) DataNotify.load() }
     val snap = DataNotify.status
     if (snap == null) {
-        PageRows(Msg.android_notify_head, "notify", DataNotify.rows, DataNotify.error) { action, value, sent -> DataNotify.act(action, value, sent); null }
+        PageRows("", "notify", DataNotify.rows, DataNotify.error, highlighted = highlighted) { action, value, sent -> DataNotify.act(action, value, sent); null }
         return
     }
 

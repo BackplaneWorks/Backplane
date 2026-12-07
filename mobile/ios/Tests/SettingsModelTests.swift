@@ -35,7 +35,28 @@ do {
     expect(SettingsSectionId.canonical(from: "accounts") == .accounts, "accounts -> accounts")
     expect(SettingsSectionId.canonical(from: "settings.notifications") == .notifications, "notifications")
     expect(SettingsSectionId.canonical(from: "settings.machines") == .machines, "machines")
+    expect(SettingsSectionId.canonical(from: "improve") == .about, "improve -> about")
+    expect(SettingsSectionId.canonical(from: "writing") == .agents, "writing -> agents")
+    expect(SettingsSectionId.canonical(from: "git") == .general, "git -> general")
+    expect(SettingsSectionId.canonical(from: "network") == .about, "network -> about")
+    expect(SettingsSectionId.canonical(from: "import") == .about, "import -> about")
+    expect(SettingsSectionId.canonical(from: "developer") == .about, "developer -> about")
     expect(SettingsSectionId.canonical(from: "unknown.page") == nil, "unknown -> nil")
+}
+
+// 2b. Copy condensation keeps hub rows <= 1 short line and tucks details behind disclosure
+do {
+    let short = SettingsCopy.concise("Short one-line helper.")
+    expect(short.summary == "Short one-line helper.", "short unchanged")
+    expect(short.detail == nil, "short has no detail")
+
+    let verbose = SettingsCopy.concise("The microphone stays open on this machine. A message starts when you say real words, goes into the open thread, and sends itself when you are done.")
+    expect(verbose.summary == "The microphone stays open on this machine.", "first sentence extracted")
+    expect(verbose.summary.count <= 72, "summary <= 72 chars")
+    expect(verbose.detail != nil && verbose.detail!.contains("sends itself"), "full detail preserved")
+
+    expect(SettingsCopy.cleanOfflineError("offline Can't reach 10.0.2.2:3898: check network") == "Can't reach 10.0.2.2:3898: check network", "strip offline prefix")
+    expect(SettingsCopy.cleanOfflineError("offline: timed out") == "Timed out", "capitalize after offline:")
 }
 
 // 3. Visibility hides unsupported sections (e.g. Editors on mobile) and never shows empty groups

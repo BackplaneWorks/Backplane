@@ -30,23 +30,69 @@ enum class SettingsSectionId(
         }
 
     companion object {
-        /** Maps canonical and legacy page IDs to the canonical section so deep links never break. */
+        /** Maps canonical and legacy page IDs (including hub `canon()` aliases) so deep links never break. */
         fun canonical(raw: String): SettingsSectionId? {
             val trimmed = raw.trim().lowercase()
             val key = if (trimmed.startsWith("settings.")) trimmed.removePrefix("settings.") else trimmed
             return when (key) {
-                "general", "appearance", "browser", "threads", "mouse", "keyboard", "lang" -> GENERAL
+                "general", "appearance", "browser", "threads", "git", "mouse", "keyboard", "lang" -> GENERAL
                 "accounts", "providers", "limits", "keys", "usage", "ordering" -> ACCOUNTS
                 "enterprise", "hubs", "hub", "cloud" -> ENTERPRISE
                 "notifications", "notify", "alerts", "timezone" -> NOTIFICATIONS
-                "agents", "permissions", "bots", "cats", "mcp", "skills", "rules" -> AGENTS
+                "agents", "permissions", "bots", "cats", "mcp", "skills", "rules", "writing" -> AGENTS
                 "voice", "ring", "audio" -> VOICE
                 "machines", "devices", "home", "pairing", "web" -> MACHINES
                 "editors", "hardware", "cad" -> EDITORS
-                "about", "updates", "privacy", "setup", "diagnostics", "advanced", "improvements" -> ABOUT
+                "about", "updates", "privacy", "setup", "diagnostics", "advanced", "improvements", "improve", "network", "import", "developer" -> ABOUT
                 else -> null
             }
         }
+    }
+}
+
+/**
+ * Pure copy helpers that keep hub-driven rows crisp (<= 1 short helper line by default,
+ * with any multi-sentence detail tucked behind an expandable info disclosure).
+ */
+object SettingsCopy {
+    data class ConciseNote(val summary: String, val detail: String?)
+
+    fun concise(raw: String, maxChars: Int = 72): ConciseNote {
+        val cleaned = raw
+            .replace("\r\n", "\n")
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
+        if (cleaned.isEmpty()) return ConciseNote("", null)
+
+        val sentenceSplit = Regex("(?<=[.!?])\\s+").find(cleaned)
+        val firstSentence: String
+        val hasMoreSentences: Boolean
+        if (sentenceSplit != null) {
+            firstSentence = cleaned.substring(0, sentenceSplit.range.first).trim()
+            hasMoreSentences = cleaned.substring(sentenceSplit.range.last + 1).trim().isNotEmpty()
+        } else {
+            firstSentence = cleaned
+            hasMoreSentences = false
+        }
+
+        if (firstSentence.length <= maxChars) {
+            return ConciseNote(firstSentence, if (hasMoreSentences) cleaned else null)
+        }
+
+        val prefix = firstSentence.substring(0, (maxChars - 1).coerceAtLeast(1))
+        val lastSpace = prefix.lastIndexOf(' ')
+        val cut = if (lastSpace > 0) prefix.substring(0, lastSpace).trimEnd(' ', ',', ';', ':', '—', '-') else prefix
+        return ConciseNote("$cut…", cleaned)
+    }
+
+    fun cleanOfflineError(raw: String): String {
+        var s = raw.trim()
+        if (s.lowercase().startsWith("offline ")) s = s.drop("offline ".length).trim()
+        if (s.lowercase().startsWith("offline:")) s = s.drop("offline:".length).trim()
+        if (s.isEmpty()) return ""
+        return s.replaceFirstChar { it.uppercase() }
     }
 }
 
@@ -118,6 +164,7 @@ object SettingsCatalog {
             // General
             SettingsSearchEntry(SettingsSectionId.GENERAL, "theme", "Appearance", "System, Light, or Dark", listOf("theme", "dark", "light", "dark mode", "light mode", "color", "colour")),
             SettingsSearchEntry(SettingsSectionId.GENERAL, "language", "Language", "App display language", listOf("locale", "english", "japanese", "spanish", "ja", "es", "en")),
+            SettingsSearchEntry(SettingsSectionId.GENERAL, "textsize", "Text size", "System or custom scale", listOf("font", "font size", "scale", "bigger", "smaller")),
             SettingsSearchEntry(SettingsSectionId.GENERAL, "viewerbg", "3D viewer background", "Auto, Light, Dark, or Custom", listOf("3d", "background", "backdrop", "swatch", "hex", "cad", "mech")),
         )
         if (cap.browserstart) {
@@ -131,8 +178,8 @@ object SettingsCatalog {
         // Enterprise
         list += SettingsSearchEntry(SettingsSectionId.ENTERPRISE, "hubs", "Connected hubs", "Switch, reconnect, or add a hub", listOf("hub", "hubs", "pair", "add hub", "reconnect", "home hub", "switch"))
         list += SettingsSearchEntry(SettingsSectionId.ENTERPRISE, "enterprise", "Enterprise & Cloud", "SSO sign-in and Cloud Hubs", listOf("enterprise", "sso", "cloud", "cloud hub", "cloud vm", "autolink", "organization"))
-        list += SettingsSearchEntry(SettingsSectionId.ENTERPRISE, "diagnostics", "Hub status & diagnostics", "Connection details and logs", listOf("diagnostics", "status", "hub info", "connection", "error", "advanced"), inAdvanced = true)
-        list += SettingsSearchEntry(SettingsSectionId.ENTERPRISE, "forget", "Forget hub", "Remove saved hub from this phone", listOf("forget", "remove hub", "disconnect", "unpair"))
+        list += SettingsSearchEntry(SettingsSectionId.ENTERPRISE, "diagnostics", "Hub diagnostics", "Address, status, and hub logs", listOf("diagnostics", "status", "hub info", "connection", "error", "advanced"), inAdvanced = true)
+        list += SettingsSearchEntry(SettingsSectionId.ENTERPRISE, "forget", "Forget hub", "Remove saved hub from this device", listOf("forget", "remove hub", "disconnect", "unpair"))
         // Notifications (extensible for sibling notifications swarm)
         list += SettingsSearchEntry(SettingsSectionId.NOTIFICATIONS, "alerts", "Alerts on this phone", "Push notifications on this device", listOf("alerts", "push", "mute", "notifications", "dnd"))
         list += SettingsSearchEntry(SettingsSectionId.NOTIFICATIONS, "haptics", "Haptics", "Tactile feedback on taps", listOf("haptics", "vibrate", "vibration"))
@@ -175,7 +222,7 @@ object SettingsCatalog {
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "updates", "Updates", "Hub version and release channel", listOf("updates", "version", "stable", "beta", "check now", "upgrade"))
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "improvements", "Improvements", "Send feedback or ideas", listOf("improvements", "feedback", "suggestions", "bugs"))
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "diagnostics", "System diagnostics", "Build, hub address, and capabilities", listOf("diagnostics", "advanced", "debug", "build", "version", "tailscale"), inAdvanced = true)
-        list += SettingsSearchEntry(SettingsSectionId.ABOUT, "unpair", "Unpair this device", "Disconnect from all hubs", listOf("unpair", "reset", "sign out", "forget"))
+        list += SettingsSearchEntry(SettingsSectionId.ABOUT, "unpair", "Unpair this device", "Disconnect this device from its hub", listOf("unpair", "reset", "sign out", "forget"))
         return list
     }
 

@@ -475,8 +475,17 @@ struct FlowRow: Layout {
 /// Settings, Voice: the hub's rows (voice.page); a press goes to voice.page.act, the OpenAI key's Save to voice.key.
 struct DataVoiceSection: View {
     @Bindable var client: DataClient
+    var highlightRow: String? = nil
     var body: some View {
-        DPageRows(title: Tr.t("Voice"), idPrefix: "voice", rows: client.voice.rows, empty: Tr.t("Not connected")) { _, b, fields in
+        DPageRows(
+            title: "",
+            idPrefix: "voice",
+            rows: client.voice.rows,
+            empty: Tr.t("Not connected"),
+            autoOpenAdv: highlightRow == "voice-adv",
+            advAnchorId: "voice-adv",
+            highlighted: highlightRow == "dictation"
+        ) { _, b, fields in
             await client.voice.pageAct(action: b.action, value: b.value, fields: fields)
         }
         .task(id: client.conn) { if client.conn == .online { await client.voice.loadPage() } }
@@ -513,6 +522,9 @@ struct DPageRows: View {
     let idPrefix: String
     let rows: [DVoiceRow]
     var empty = ""
+    var autoOpenAdv = false
+    var advAnchorId: String? = nil
+    var highlighted = false
     let act: (DVoiceRow, (label: String, action: String, value: String, on: Bool), [String: String]) async -> String
     @State private var typed: [String: String] = [:]
     @State private var errors: [Int: String] = [:]
@@ -531,7 +543,7 @@ struct DPageRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if !plainRows.isEmpty {
-                DSettingsCard(title) {
+                DSettingsCard(title.isEmpty ? nil : title) {
                     ForEach(Array(plainRows.enumerated()), id: \.element.id) { idx, r in
                         rowView(r)
                             .padding(.horizontal, 14)
@@ -541,8 +553,12 @@ struct DPageRows: View {
                         }
                     }
                 }
+                .overlay(
+                    RoundedRectangle(cornerRadius: DRadius.card)
+                        .strokeBorder(highlighted ? BackplaneDesign.accent : Color.clear, lineWidth: 1.5)
+                )
             } else if rows.isEmpty, !empty.isEmpty {
-                DSettingsCard(title) {
+                DSettingsCard(title.isEmpty ? nil : title) {
                     Text(empty)
                         .dmono(12)
                         .foregroundStyle(BackplaneDesign.dim)
@@ -561,8 +577,15 @@ struct DPageRows: View {
                         }
                     }
                 }
+                .overlay(
+                    RoundedRectangle(cornerRadius: DRadius.card)
+                        .strokeBorder(autoOpenAdv ? BackplaneDesign.accent : Color.clear, lineWidth: 1.5)
+                )
+                .id(advAnchorId ?? "\(idPrefix).adv")
             }
         }
+        .onAppear { if autoOpenAdv { advOpen = true } }
+        .onChange(of: autoOpenAdv) { _, open in if open { advOpen = true } }
     }
     private func rowView(_ r: DVoiceRow) -> some View {
         DPageRowView(row: r, idPrefix: idPrefix, note: errors[r.id] ?? r.note, noteTone: errors[r.id] != nil ? "bad" : r.tone, told: told[r.id],
@@ -587,6 +610,7 @@ struct DPageRows: View {
 /// drawn inside a card (Settings > MCP servers).
 struct DPageRowView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showFullNote = false
     let row: DVoiceRow
     let idPrefix: String
     let note: String
@@ -596,47 +620,79 @@ struct DPageRowView: View {
     let text: (DVoiceField) -> Binding<String>
     let press: ((label: String, action: String, value: String, on: Bool)) -> Void
 
-    /// Detects a pure boolean On/Off hub row so it can render as a native switch instead of two chunky buttons.
-    private var togglePair: (onBtn: (label: String, action: String, value: String, on: Bool), offBtn: (label: String, action: String, value: String, on: Bool))? {
-        guard !compact, row.fields.isEmpty, row.qr.isEmpty, row.costCard == nil, row.buttons.count == 2 else { return nil }
-        let b0 = row.buttons[0], b1 = row.buttons[1]
-        let l0 = b0.label.trimmingCharacters(in: .whitespaces).lowercased()
-        let l1 = b1.label.trimmingCharacters(in: .whitespaces).lowercased()
-        if l0 == "on" && l1 == "off" { return (b0, b1) }
-        if l0 == "off" && l1 == "on" { return (b1, b0) }
-        return nil
+    /// Detects a boolean On/Off hub row (with optional extra action buttons like "Test sound")
+    /// so it renders as a sleek native switch instead of chunky On/Off buttons.
+    private var toggleSpec: (onBtn: (label: String, action: String, value: String, on: Bool), offBtn: (label: String, action: String, value: String, on: Bool), extras: [(label: String, action: String, value: String, on: Bool)])? {
+        guard !compact, row.fields.isEmpty, row.qr.isEmpty, row.costCard == nil, row.buttons.count >= 2 else { return nil }
+        let onBtn = row.buttons.first { $0.label.trimmingCharacters(in: .whitespaces).lowercased() == "on" }
+        let offBtn = row.buttons.first { $0.label.trimmingCharacters(in: .whitespaces).lowercased() == "off" }
+        guard let onB = onBtn, let offB = offBtn else { return nil }
+        let extras = row.buttons.filter {
+            let l = $0.label.trimmingCharacters(in: .whitespaces).lowercased()
+            return l != "on" && l != "off"
+        }
+        return (onB, offB, extras)
+    }
+
+    @ViewBuilder
+    private func conciseNoteView(_ rawNote: String) -> some View {
+        let translated = DVoiceRow.noteText(rawNote)
+        let parsed = SettingsCopy.concise(translated)
+        let toneColor = noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(showFullNote ? (parsed.detail ?? parsed.summary) : parsed.summary)
+                    .dui(12)
+                    .foregroundStyle(toneColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                if parsed.detail != nil {
+                    Button { showFullNote.toggle() } label: {
+                        Image(systemName: showFullNote ? "chevron.up.circle" : "info.circle")
+                            .font(.system(size: 13))
+                            .foregroundStyle(BackplaneDesign.faint)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Tr.k("mobile.plan.details"))
+                }
+            }
+        }
     }
 
     var body: some View {
         let r = row
         // a section header (the hub's `head`): its label alone, as the page's own heading
         if r.head { DHeading(text: Tr.t(r.label)).padding(.top, 4).accessibilityIdentifier(idPrefix + ".head") }
-        else if let pair = togglePair {
+        else if let spec = toggleSpec {
             let binding = Binding<Bool>(
-                get: { pair.onBtn.on },
-                set: { newVal in press(newVal ? pair.onBtn : pair.offBtn) }
+                get: { spec.onBtn.on },
+                set: { newVal in press(newVal ? spec.onBtn : spec.offBtn) }
             )
             let labelCol = VStack(alignment: .leading, spacing: 3) {
                 Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
-                if !note.isEmpty {
-                    Text(DVoiceRow.noteText(note)).dui(12)
-                        .foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                if !note.isEmpty { conciseNoteView(note) }
             }
-            Group {
+            VStack(alignment: .leading, spacing: 8) {
                 if typeSize.isAccessibilitySize {
                     VStack(alignment: .leading, spacing: 8) {
                         labelCol
                         Toggle("", isOn: binding).labelsHidden().tint(BackplaneDesign.accent)
-                            .accessibilityIdentifier(idPrefix + ".page." + pair.onBtn.action)
+                            .accessibilityIdentifier(idPrefix + ".page." + spec.onBtn.action)
                     }
                 } else {
                     HStack(alignment: .center, spacing: 12) {
                         labelCol
                         Spacer(minLength: 8)
                         Toggle("", isOn: binding).labelsHidden().tint(BackplaneDesign.accent)
-                            .accessibilityIdentifier(idPrefix + ".page." + pair.onBtn.action)
+                            .accessibilityIdentifier(idPrefix + ".page." + spec.onBtn.action)
+                    }
+                }
+                if !spec.extras.isEmpty {
+                    FlowRow(spacing: 6) {
+                        ForEach(Array(spec.extras.enumerated()), id: \.offset) { _, b in
+                            Button(Tr.t(b.label)) { press(b) }
+                                .buttonStyle(DButton(primary: b.on, compact: true))
+                                .accessibilityIdentifier(idPrefix + ".page." + b.action)
+                        }
                     }
                 }
             }
@@ -654,7 +710,7 @@ struct DPageRowView: View {
             }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
-            else if !note.isEmpty { Text(DVoiceRow.noteText(note)).dui(13).foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+            else if !note.isEmpty { conciseNoteView(note) }
             if let t = told { Text(t).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier(idPrefix + ".told") }
             // the price of what the row's button makes, before the button: the specs and prices, then who bills (nothing for a line this build cannot say whole)
             if let cost = r.costCard?.lines {
