@@ -184,7 +184,7 @@ pub fn status_rows(v: &Value, now_s: u64) -> Vec<Value> {
 pub fn other_rows(picked: &Value, linked: &Value, fname: &dyn Fn(&str) -> String, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     let mut r = vec![row("Install Backplane there", &format!("On that machine: {}. Then open Settings, Machines, Make a code.", super::other::INSTALL), vec![btn("Copy", "copy", super::other::INSTALL, false)])];
     let mut p = row("Pair with it", "Its address and the code it shows. You approve the request on that machine.", vec![btn("Pair", "alwayson-other-pair", "", true)]);
-    p["fields"] = json!([field(&fname("addr"), "Address (https://box.example.ts.net or http://box:3787)", &draft("addr")), field(&fname("code"), "Code", &draft("code"))]);
+    p["fields"] = json!([field(&fname("addr"), "https://host:3787", &draft("addr")), field(&fname("code"), "Code", &draft("code"))]);
     r.push(p);
     let chosen = s(picked, "link");
     for l in linked.as_array().into_iter().flatten().filter(|l| s(l, "state") == "paired") {

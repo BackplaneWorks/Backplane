@@ -2391,6 +2391,10 @@ export class SettingsModal {
     this.ringRows.clear();
     this.ringShownQuery = this.ringQuery;
     for (const n of this.ringList.notes) sec.appendChild(this.renderRingNote(n));
+    const foot = document.createElement("div");
+    foot.className = "bp-settings-footnote";
+    foot.textContent = "Microphone and speech-to-text settings are managed in the desktop app.";
+    sec.appendChild(foot);
     frag.appendChild(sec);
   }
 

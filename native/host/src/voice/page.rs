@@ -57,7 +57,7 @@ fn model_rows(p: &Prefs, info: &Value) -> Value {
 }
 fn key_row(info: &Value, err: &str) -> Value {
     let key = info["voice.key"].as_str().unwrap_or("");
-    let note = if !err.is_empty() { err.to_string() } else if key.is_empty() { "For GPT-Live-Transcribe. Kept in this machine's secrets; never shown again.".into() } else { format!("Saved: {key}. Paste a new one to replace it.") };
+    let note = if !err.is_empty() { err.to_string() } else if key.is_empty() { "For GPT-Live-Transcribe; stored in the local vault.".into() } else { format!("Saved: {key}. Paste a new one to replace it.") };
     let mut b = vec![btn("Save", "secret-save", &format!("@apikey\u{1f}{KEY_NAME}"), true)]; if !key.is_empty() { b.push(btn("Remove", "voice-op", "unkey", false)) }
     let mut r = json!({"label": "OpenAI API key", "note": note, "fields": [{"name": "kval", "hint": "sk-…", "secret": true, "vault": true, "value": ""}], "buttons": b});
     if !err.is_empty() { r["tone"] = json!("bad") }
@@ -153,7 +153,7 @@ fn command_rows(p: &Prefs) -> Vec<Value> {
     use super::cmds::{self, AUTO, AUTO_CHOICES, CANCEL, NEWLINE, SCRATCH, SEND};
     let own = set(p, SEND, "").trim(); let off = own == "-"; let now = cmds::send_text(p);
     let note = if off { "Off. Enter phrases or press Default.".to_string() }
-        else { format!("Say “{}” to send after 3 s (Now: {now}).", now.split(',').next().unwrap_or("").trim()) };
+        else { format!("Say “{}” to auto-send after 3 s.", now.split(',').next().unwrap_or("").trim()) };
     let b = vec![btn("Save", "voice-phrases", "", true), btn("Default", "setting", &format!("{SEND}="), own.is_empty()), btn("Off", "setting", &format!("{SEND}=-"), off)];
     let toggle = |label: &str, k: &str| { let on = set(p, k, "") == "on"; btn(label, "setting", &format!("{k}={}", if on { "" } else { "on" }), on) };
     let auto = set(p, AUTO, ""); let mut ab = vec![btn("Off", "setting", &format!("{AUTO}="), auto.is_empty())];

@@ -261,7 +261,7 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         r.push(y);
     }
     let mut p = row("Pair another computer", "Enter the other machine's address and pairing code.", vec![btn("Pair", "machine-pair", "", false)]);
-    p["fields"] = json!([field("maddr", "Address (https://box.example.ts.net or http://box:3787)", &draft("maddr")), crate::present::settings::field_w("mcode", "Code", &draft("mcode"), 10)]);
+    p["fields"] = json!([field("maddr", "https://host:3787", &draft("maddr")), crate::present::settings::field_w("mcode", "Code", &draft("mcode"), 10)]);
     r.push(p);
     // attempts made from here, under the form so the form does not move when one appears. One that ended in a link says nothing more: the
     // machine is in the list above, with its set-up list

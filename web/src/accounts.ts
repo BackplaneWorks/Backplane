@@ -185,7 +185,7 @@ export class AccountsPanel {
       const bar = el("div", "bp-settings-row bp-accounts-group");
       const info = el("div", "bp-settings-row-info");
       info.appendChild(el("div", "bp-settings-row-title", trs(g.title)));
-      if (g.note) info.appendChild(el("div", "bp-settings-row-detail", trs(g.note)));
+      if (g.note) info.appendChild(el("div", "bp-settings-row-detail", g.note.includes("google-client-id") ? trs("Google OAuth not configured.") : trs(g.note)));
       bar.appendChild(info);
       if (g.add) {
         const btns = el("div", "bp-set-btns");

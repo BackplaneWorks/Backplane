@@ -534,10 +534,10 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
   const args = { name, here };
   let state: MachinesView["state"] = { text: tr("web.machines.state.online", "Online"), tone: "ok" };
   let detail = local
-    ? tr("web.machines.local", "Uberbot, your bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware stay on {here}.", args)
+    ? tr("web.machines.local", "Projects, hardware, and assistant run on {here} while it is on.", args)
     : cloud
-      ? tr("web.machines.cloud", "Uberbot, your bots, routines, reminders and phone alerts run on your Cloud VM, so they keep going while {here} sleeps. Projects, KiCad, repos and hardware stay on {here}.", args)
-      : tr("web.machines.peer", "Uberbot, your bots, routines, reminders and phone alerts run on {name}, another of your computers. Projects, KiCad, repos and hardware stay on {here}.", args);
+      ? tr("web.machines.cloud", "Projects stay on {here}; assistant runs always-on on your Cloud VM.", args)
+      : tr("web.machines.peer", "Projects stay on {here}; assistant runs on {name}.", args);
   let detailTone: MachinesTone = "neutral";
   const mv = home.moving;
   if (mv?.state === "moving") {
@@ -584,11 +584,11 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
     hint: local && quiet && steps.length === 0
       ? {
           title: tr("web.machines.hint.title", "Keep Uberbot running while {here} sleeps", args),
-          detail: tr("web.machines.hint", "A Cloud VM is a small server that stays on. Three steps and Uberbot runs there."),
+          detail: tr("web.machines.hint", "Run your assistant always-on in three steps."),
           steps: [
             { label: tr("web.machines.hint.pair", "1. Pair a Cloud VM"), note: tr("web.machines.hint.pair.note", "Its threads and projects then show in your sidebar.") },
             { label: tr("web.machines.hint.sign", "2. Sign in your agents on it"), note: tr("web.machines.hint.sign.note", "Claude, Codex and the others sign in once on the Cloud VM.") },
-            { label: tr("web.machines.hint.move", "3. Move Uberbot there"), note: tr("web.machines.hint.move.note", "Moves: your always-on assistant, bots, routines, reminders and phone alerts.") + "\n" + tr("web.machines.hint.move.stays", "Stays on {here}: your projects, KiCad, repos and hardware.", args) },
+            { label: tr("web.machines.hint.move", "3. Move Uberbot there"), note: tr("web.machines.hint.move.note", "Moves your assistant, bots, routines, and alerts.") + " " + tr("web.machines.hint.move.stays", "Projects, KiCad, and hardware stay on {here}.", args) },
           ],
         }
       : null,

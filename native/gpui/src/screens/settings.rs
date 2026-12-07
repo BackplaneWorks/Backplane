@@ -127,7 +127,7 @@ pub struct Fit { pub pad: f32, pub nav: f32, pub gutter: f32, pub rows: f32 }
 pub fn fit(w: f32, h: f32) -> Fit {
     let pad = if w < 900. || h < 640. { 8. } else { 24. };
     let dialog = (w - 2. * pad).min(1040.);
-    let nav = if dialog < 640. { 150. } else if dialog < 860. { 180. } else { 220. };
+    let nav = if dialog < 640. { 168. } else if dialog < 860. { 180. } else { 220. };
     let gutter = if dialog < 640. { 12. } else { 24. };
     Fit { pad, nav, gutter, rows: (dialog - 2. - nav - 2. * gutter).max(120.) }
 }
@@ -305,7 +305,7 @@ pub fn group_name(h: &str) -> String {
 /// A page list entry's icon keeps its size and sits on its title's first line; a title too long for the list wraps onto a second line
 /// (never cut, never under the icon).
 fn nav_icon_el(icon: AnyElement) -> Div { div().flex_shrink_0().mt(px(((13. * NAV_LINE * crate::scale::s() - 16.) / 2.).max(0.))).child(icon) }
-fn nav_title(t: &str) -> Div { div().flex_1().min_w_0().child(trs(t)) }
+fn nav_title(t: &str) -> Div { div().flex_1().min_w_0().whitespace_nowrap().child(trs(t)) }
 /// A text line's height over its size (gpui's default line height, the golden ratio): the nav's 16 px icon is centred on its title's first
 /// line by a margin above it, so the entry is no taller than its title.
 const NAV_LINE: f32 = 1.618;
@@ -633,7 +633,7 @@ fn sync_nav(this: &mut Backplane, rows: &[Row], cx: &mut Context<Backplane>) {
     if this.screens.settings_ui.search.is_none() {
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
         // (popup_open: Up and Down move the results' highlight instead of the caret)
-        input.update(cx, |i, _| { i.set_placeholder(&trs("Search settings")); i.popup_open = true; });
+        input.update(cx, |i, _| { i.set_placeholder(&trs("Search")); i.popup_open = true; });
         cx.observe(&input, |this, input, cx| { let q = input.read(cx).content.to_string(); if q != this.screens.settings_ui.q { searched(this, q); cx.notify(); } }).detach();
         // Enter opens the result highlighted (the first one found unless Up or Down moved it); Up and Down move the highlight
         cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| match ev {
@@ -802,7 +802,7 @@ pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
     let pr = page_rows(&this.data["settings"], &this.screens.settings_ui, &this.local, &device_rows(&this.local));
     if pr.page != page { return }
     let Some(at) = nth_row(&pr.list, &label, nth) else { if pr.on_page || !this.data["settings"].is_object() || page.starts_with('@') { this.screens.settings_ui.pending = None; } return };
-    let ix = row_child(&pr.list, at, page == "@keys", (page == "usage") as usize);
+    let ix = row_child(&pr.list, at, page == "@keys", matches!(page.as_str(), "usage" | "accounts" | "enterprise") as usize);
     let ui = &mut this.screens.settings_ui; ui.pending = None;
     if is_adv(&pr.list[at]) { ui.adv.insert(page.clone()); }
     ui.lit_gen += 1; let mine = ui.lit_gen; ui.lit = Some((page, label, nth));
@@ -1225,13 +1225,15 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
-        let mut out = super::enterprise::section(cx, light, &acct.enterprise);
-        out.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)));
+        let mut head_items = super::enterprise::section(cx, light, &acct.enterprise);
+        head_items.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)));
+        let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
         out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
         out
     } else if on_acct || page == "accounts" {
-        let mut out = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
-        out.extend(super::accounts::usage_summary(cx, light, acct));
+        let mut head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
+        head_items.extend(super::accounts::usage_summary(cx, light, acct));
+        let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
         out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }));
         out
     } else if on_perms {
@@ -1267,11 +1269,12 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let lines = nav_lines(if hub_on { &ui.nav } else { &[] }, &ui.groups, &ui.finds, &ui.akas, &device_finds(&dev_rows), &ui.q);
     // while something is typed every page stays where it is: the ones with nothing found dimmed, the others with how many were found
     let searching = !ui.q.trim().is_empty();
+    let results_active = results_shown(ui);
     for (n, line) in lines.iter().enumerate() {
         match line {
             NavLine::Head(h) => nav = nav.child(div().px_3().pt(px(if n == 0 { 2. } else { 8. })).pb(px(2.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(group_name(h).to_uppercase())),
             NavLine::Item { id, title, hits } => {
-                let on = match id.as_str() { "@keys" => on_keys, "@hubs" => on_hubs, "@accounts" => on_acct, "@permissions" => on_perms, p => !on_keys && !on_acct && !on_hubs && !on_perms && p == page };
+                let on = !results_active && match id.as_str() { "@keys" => on_keys, "@hubs" => on_hubs, "@accounts" => on_acct, "@permissions" => on_perms, p => !on_keys && !on_acct && !on_hubs && !on_perms && p == page };
                 let none = searching && hits.is_empty();
                 // each entry its own element id, this app's pages keeping their `@`: the hub's API keys page is `keys`, and Keyboard as `set-nav-keys` too
                 // took its clicks (two elements of one id: the press went to Keyboard's, so the API keys row never opened)
@@ -1450,7 +1453,7 @@ mod tests {
         assert_eq!(fit(1400., 900.), Fit { pad: 24., nav: 220., gutter: 24., rows: 1040. - 2. - 220. - 48. }, "a desktop window");
         let f = fit(1024., 600.); assert_eq!(f.pad, 8., "a short window keeps its height for the rows");
         let f = fit(800., 600.); assert_eq!(f.nav, 180.);
-        let f = fit(600., 500.); assert_eq!((f.nav, f.gutter), (150., 12.)); assert!(f.rows > 300., "the rows keep room to read");
+        let f = fit(600., 500.); assert_eq!((f.nav, f.gutter), (168., 12.)); assert!(f.rows > 300., "the rows keep room to read");
         let f = fit(420., 600.); assert!(f.rows >= 200., "{f:?}");
     }
     #[test] fn setup_path_boxes_keep_one_line_while_typing() {

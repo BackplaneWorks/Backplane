@@ -592,10 +592,12 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
             .child(div().flex().items_center().gap_2().flex_1().min_w(px(140.)).child(super::picker::logo(&pv))
                 .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
                 .when(l["default"] == true, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
-            .child(div().flex().items_center().gap_2().flex_shrink_0().child(div().size(px(8.)).bg(c(tok))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word)));
+            .child(div().flex().items_center().gap_2().flex_shrink_0().child(div().size(px(8.)).bg(c(tok))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
         let mut col = div().flex().flex_col().gap_2().when(j > 0, |d| d.pt_3().border_t_1().border_color(c("line"))).child(head);
         for b in l["bars"].as_array().into_iter().flatten() { col = col.child(usage_bar(cx, light, b)); }
-        let note = if quiet { quiet_note(&string(l, "note")) } else { trs(&string(l, "note")) }; if !note.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), note)); }
+        let note = if quiet { quiet_note(&string(l, "note")) } else { trs(&string(l, "note")) };
+        let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
+        if !note.is_empty() && !dup_unavail { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), note)); }
         let also: Vec<String> = l["also"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_string)).collect();
         if !also.is_empty() { col = col.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), format!("{} {}: {}", trs("Also added as"), also.join(", "), trs("the same account, counted once")))); }
         if let Some(p) = profiles(&st.snap).into_iter().find(|p| string(p, "id") == pid && !pid.is_empty()) {
@@ -626,9 +628,11 @@ pub fn usage_summary(cx: &mut Context<Backplane>, light: bool, st: &Accounts) ->
             let (word, tok) = if l["out"] == true { (trs(&string(l, "hold")), "warn") } else { (trs(&string(l, "line")), bar_color(l["tone"].as_str().unwrap_or(""))) };
             card = card.child(div().flex().items_center().gap_2().child(super::picker::logo(&pv))
                 .child(super::settings::words(cx, light, div().flex_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
-                .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word)));
+                .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));
             for b in l["bars"].as_array().into_iter().flatten() { card = card.child(usage_bar(cx, light, b)); }
-            let note = string(l, "note"); if !note.is_empty() { card = card.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), trs(&note))); }
+            let note = string(l, "note");
+            let dup_unavail = note.to_ascii_lowercase().starts_with("usage not reported") && word.to_ascii_lowercase().contains("usage");
+            if !note.is_empty() && !dup_unavail { card = card.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(11.)).text_color(c("faint")), trs(&note))); }
         }
         out.push(card.into_any_element());
     }

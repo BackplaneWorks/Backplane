@@ -87,7 +87,7 @@ pub fn rows(info: &Value, ui: &Ui) -> Vec<Value> {
 
     let n = custom.len();
     let lead = if n == 0 {
-        "Custom and built-in skills for every agent Backplane runs: Claude, Codex, Antigravity, Grok, Muse, OpenCode, Pi, and Oh My Pi. Changes apply from each thread's next turn.".to_string()
+        "Custom and built-in skills shared across all agents.".to_string()
     } else {
         format!("{} registered for every agent Backplane runs. Changes apply from each thread's next turn.", plural(n, "custom skill"))
     };
@@ -127,7 +127,7 @@ pub fn rows(info: &Value, ui: &Ui) -> Vec<Value> {
             "kind": "empty",
             "icon": "zap",
             "label": "No custom skills yet",
-            "note": "Add a SKILL.md from markdown, a local folder, or a git repository to expose it across all providers and $skill autocomplete.",
+            "note": "Add a SKILL.md from markdown, a local folder, or git.",
             "buttons": [],
         }));
     }
