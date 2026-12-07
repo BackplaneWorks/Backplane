@@ -376,8 +376,8 @@ describe("Web Settings model", () => {
     const local = machinesView(base, "desk", tr)!;
     expect([local.where, local.kind, local.state.text, local.moveBack]).toEqual(["desk", "This computer", "Online", ""]);
     expect(local.detail).toContain("run on desk while it is on");
-    expect(local.hint?.title).toBe("Keep Uberbot running while desk sleeps");
-    expect(local.hint?.steps.map((h) => h.label)).toEqual(["1. Pair a Cloud VM", "2. Sign in your agents on it", "3. Move Uberbot there"]);
+    expect(local.hint?.title).toBe("Keep assistant running while desk sleeps");
+    expect(local.hint?.steps.map((h) => h.label)).toEqual(["1. Pair a Cloud VM", "2. Sign in your agents on it", "3. Move assistant there"]);
     expect(local.hint?.steps[2].note).toContain("Projects, KiCad, and hardware stay on desk.");
 
     // on the Cloud VM: what moved, what stayed, and the way back

@@ -42,7 +42,7 @@ fn model_rows(p: &Prefs, info: &Value) -> Value {
     let err = j["error"].as_str().filter(|e| !e.is_empty()).or(l["error"].as_str().filter(|e| !e.is_empty()));
     let (name, size) = (m["label"].as_str().unwrap_or(id), m["size"].as_u64().unwrap_or(0));
     let note = if busy { progress(&j) }
-        else if let Some(e) = err { format!("Download failed: {e}") }
+        else if let Some(e) = err { if e.contains("voice helper is not installed") { "Voice helper not installed.".into() } else { format!("Download failed: {e}") } }
         else if l["supported"] == false { format!("Local dictation unavailable on {}.", l["platform"].as_str().unwrap_or("this machine")) }
         else if m["size"].is_null() { "Checking local voice helper…".into() }
         else if ready(&l, &m) { format!("{name} is ready.{}", resident_note(info)) }

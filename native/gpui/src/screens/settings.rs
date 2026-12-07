@@ -1179,7 +1179,19 @@ pub fn page_rows(settings: &Value, ui: &SettingsUi, local: &crate::local::Local,
         let form = if page == "network" || rows.iter().any(|r| r.label == "Update channel") { "network" } else { "about" };
         if let Some(r) = crate::selfupdate::row(local, form) {
             let at = crate::selfupdate::row_at(&rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>());
-            rows.insert(at, r);
+            let merged = at > 0
+                && rows[at - 1].buttons.is_empty()
+                && r.buttons.is_empty()
+                && rows[at - 1].note == "Updated by its package."
+                && r.note == "Updated by its package.";
+            if merged {
+                let hv = rows[at - 1].label.strip_prefix("Hub: Backplane ").or_else(|| rows[at - 1].label.strip_prefix("Backplane ")).unwrap_or(&rows[at - 1].label).to_string();
+                let av = r.label.strip_prefix("This computer's app: ").unwrap_or(&r.label).to_string();
+                /* i18n-ok: version numbers with catalog note */ rows[at - 1].label = format!("Version · Hub {hv} · App {av}");
+                /* i18n-ok: drawn through trs by row_el */ rows[at - 1].note = "Updates install with your system package.".into();
+            } else {
+                rows.insert(at, r);
+            }
         }
     }
     let dev = if on_acct || on_hubs || on_perms { vec![] } else { device_section(&page, dev_rows) };

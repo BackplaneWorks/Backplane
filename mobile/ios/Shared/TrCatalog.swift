@@ -5723,8 +5723,8 @@ web.machines.away.queued	{name} does not answer, so Uberbot is out of reach. {n}
 web.machines.move.back	Move Uberbot back to {here}	Uberbot を {here} に戻す	Devolver Uberbot a {here}
 web.machines.steps	Finish setting up	セットアップを完了する	Termina la configuración
 web.machines.yours	Your machines	あなたのマシン	Tus máquinas
-web.machines.hint.title	Keep Uberbot running while {here} sleeps	{here} のスリープ中も Uberbot を動かし続ける	Mantén Uberbot en marcha mientras {here} duerme
-web.machines.hint	Run your assistant always-on in three steps.	クラウド VM は常時稼働する小さなサーバーです。3 つの手順で Uberbot をそこで動かせます。	Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos y Uberbot se ejecuta allí.
+web.machines.hint.title	Keep assistant running while {here} sleeps	{here} のスリープ中も Uberbot を動かし続ける	Mantén Uberbot en marcha mientras {here} duerme
+web.machines.hint	Set up an always-on Cloud VM in the desktop or phone app (Settings → Machines).	クラウド VM は常時稼働する小さなサーバーです。3 つの手順で Uberbot をそこで動かせます。	Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos y Uberbot se ejecuta allí.
 web.machines.footnote	Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines.	ペアリング、エージェントのサインイン、Uberbot の移動は、Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	La vinculación, el inicio de sesión de agentes y el traslado de Uberbot se hacen en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
 web.machines.do	Do these in the Backplane desktop or phone app: Settings → Machines.	これらは Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	Haz estos pasos en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
 web.machines.kind.here	This computer	このコンピューター	Este ordenador
@@ -5732,7 +5732,7 @@ web.machines.hint.pair	1. Pair a Cloud VM	1. クラウド VM をペアリング	
 web.machines.hint.pair.note	Its threads and projects then show in your sidebar.	そのスレッドとプロジェクトがサイドバーに表示されます。	Sus hilos y proyectos aparecen entonces en tu barra lateral.
 web.machines.hint.sign	2. Sign in your agents on it	2. そこでエージェントにサインイン	2. Inicia la sesión de tus agentes en ella
 web.machines.hint.sign.note	Claude, Codex and the others sign in once on the Cloud VM.	Claude、Codex などはクラウド VM で一度だけサインインします。	Claude, Codex y los demás inician sesión una vez en la VM en la nube.
-web.machines.hint.move	3. Move Uberbot there	3. Uberbot をそこへ移動	3. Mueve Uberbot allí
+web.machines.hint.move	3. Move assistant there	3. Uberbot をそこへ移動	3. Mueve Uberbot allí
 web.machines.hint.move.note	Moves your assistant, bots, routines, and alerts.	移動するもの: 常時稼働のアシスタント、ボット、ルーティン、リマインダー、スマホへの通知。	Se mueve: tu asistente siempre activo, bots, rutinas, recordatorios y alertas del teléfono.
 web.machines.hint.move.stays	Projects, KiCad, and hardware stay on {here}.	{here} に残るもの: プロジェクト、KiCad、リポジトリ、ハードウェア。	Se queda en {here}: tus proyectos, KiCad, repositorios y hardware.
 web.accounts.loading	Loading accounts…	アカウントを読み込み中…	Cargando cuentas…
@@ -5887,6 +5887,8 @@ settings.sub.voice	Dictation, microphone, and ring recordings.	音声入力、�
 settings.sub.machines	Paired phones, browsers, and linked computers.	ペアリング済みのスマートフォン、ブラウザ、接続マシン。	Teléfonos vinculados, navegadores y equipos enlazados.
 settings.sub.editors	KiCad, SolidCraft, FreeCAD, and routing.	KiCad、SolidCraft、FreeCAD、配線設定。	KiCad, SolidCraft, FreeCAD y enrutado.
 settings.sub.about	Updates, privacy, licences, and setup.	更新、プライバシー、ライセンス、初期設定。	Actualizaciones, privacidad, licencias y configuración.
+settings.accounts.notsetup	Providers not set up	未設定のプロバイダー	Proveedores sin configurar
+settings.about.pkg	Updates install with your system package.	アップデートはシステムパッケージでインストールされます。	Las actualizaciones se instalan con el paquete del sistema.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9528,7 +9530,7 @@ settings.sub.about	Updates, privacy, licences, and setup.	更新、プライバ�
     /// web.machines.move.back = Move Uberbot back to {here}
     static func web_machines_move_back(here: String) -> String { f("web.machines.move.back", ["here": here]) }
 
-    /// web.machines.hint.title = Keep Uberbot running while {here} sleeps
+    /// web.machines.hint.title = Keep assistant running while {here} sleeps
     static func web_machines_hint_title(here: String) -> String { f("web.machines.hint.title", ["here": here]) }
 
     /// web.machines.hint.move.stays = Projects, KiCad, and hardware stay on {here}.
