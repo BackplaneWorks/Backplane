@@ -19,7 +19,7 @@ pub fn note_for(w: &super::world::World, id: &str, k: &super::world::Tk, word: &
     if !eff.is_empty() { base.push_str(&format!(", {eff}")); }
     let spd = w.setting(&format!("speed.{}", k.child));
     if !spd.is_empty() { base.push_str(&format!(", {spd}")); }
-    if super::review_mode::is_on(w.setting(&super::review_mode::review_key(&k.child))) { base.push_str(", read-only"); }
+    if super::review_mode::is_on(&w.setting(&super::review_mode::review_key(&k.child))) { base.push_str(", read-only"); }
     let (_, tokens, cost_nano) = w.usage_of(&k.child);
     let mut spent = vec![];
     if tokens > 0 { spent.push(format!("{} tok", crate::present::tokstats::short(tokens))); }
@@ -44,10 +44,10 @@ fn task_json(w: &super::world::World, id: &str, k: &super::world::Tk) -> Value {
     let spd = w.setting(&format!("speed.{}", k.child));
     if !spd.is_empty() {
         v["speed"] = json!(spd);
-        let sc = super::speed::cost(&k.provider, spd);
+        let sc = super::speed::cost(&k.provider, &spd);
         if !sc.is_empty() { v["speedCost"] = json!(sc); }
     }
-    if super::review_mode::is_on(w.setting(&super::review_mode::review_key(&k.child))) { v["readOnly"] = json!(true); }
+    if super::review_mode::is_on(&w.setting(&super::review_mode::review_key(&k.child))) { v["readOnly"] = json!(true); }
     if let Some(u) = usage_json(w, &k.child) { v["usage"] = u; }
     v
 }
