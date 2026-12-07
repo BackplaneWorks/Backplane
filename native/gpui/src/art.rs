@@ -349,8 +349,8 @@ impl Cats {
         r
     }
 }
-/// A moving cat's next pose comes this long after the last: 30 a second, not every display frame (each one draws the view the cat is in).
-pub const CAT_STEP: std::time::Duration = std::time::Duration::from_millis(33);
+/// A moving cat's next pose comes this long after the last: 15 a second, not every display frame (each one draws only the crew pane, not the project list).
+pub const CAT_STEP: std::time::Duration = std::time::Duration::from_millis(66);
 /// Ask the view a moving cat is drawn in to draw again in CAT_STEP; one wait per view, however many cats it has.
 fn cat_tick(window: &mut Window, cx: &mut App) {
     thread_local! { static WAITING: std::cell::RefCell<std::collections::HashSet<Option<EntityId>>> = Default::default(); }

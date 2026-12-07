@@ -143,6 +143,13 @@ pub fn write_userbase(base: &std::path::Path) -> std::io::Result<()> {
 }
 /// The kinds that run what an agent or a person supplies.
 fn scrubbed(kind: Kind) -> bool { matches!(kind, Kind::Agent | Kind::PersonTurn | Kind::Shell | Kind::Terminal) }
+/// Kinds whose process trees run at lowered CPU/IO priority (nice +10 / best-effort low I/O on Unix,
+/// `BELOW_NORMAL_PRIORITY_CLASS` on Windows) so agent builds, QEMU, and headless Chrome never starve
+/// `backplane-hub` or `backplane-gpui`. `Kind::Local` keeps fast `posix_spawn` and normal priority;
+/// `Kind::Terminal` is the user's own interactive shell.
+pub fn background_qos(kind: Kind) -> bool {
+    matches!(kind, Kind::Agent | Kind::PersonTurn | Kind::Shell | Kind::Browser)
+}
 fn hub_only_present() -> Vec<std::ffi::OsString> { std::env::vars_os().map(|(k, _)| k).filter(|k| k.to_str().map_or(false, hub_only)).collect() }
 
 fn dead(program: &str, why: &str) -> String { eprintln!("{why}"); format!("/nonexistent/backplane-copy-refused/{}", program.rsplit('/').next().unwrap_or(program)) }
@@ -152,8 +159,9 @@ pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Com
     let p = program.as_ref().to_string_lossy().into_owned();
     let mut c = match refusal(kind, &p) { None => { let (prog, pre) = crate::plat::hub::launch(program.as_ref()); let mut c = tokio::process::Command::new(prog); c.args(pre); c } Some(why) => tokio::process::Command::new(dead(&p, &why)) };
     crate::plat::proc::default_signals_tokio(&mut c);
+    if background_qos(kind) { crate::plat::proc::lower_priority_tokio(&mut c); }
     // Windows: no console window for what the hub starts, whether or not the hub has a console to share (a guard's, a task's); own_group keeps it
-    #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW);
+    #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
@@ -170,7 +178,8 @@ pub fn tokio_cmd_in<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<St
     let sr = std::env::var("BACKPLANE_SYSTEMD_RUN").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "systemd-run".into());
     let mut c = tokio::process::Command::new(sr); c.args(w).arg(prog).args(pre);
     crate::plat::proc::default_signals_tokio(&mut c);
-    #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW);
+    if background_qos(kind) { crate::plat::proc::lower_priority_tokio(&mut c); }
+    #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
@@ -597,7 +606,8 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
     let p = program.as_ref().to_string_lossy().into_owned();
     let mut c = match refusal(kind, &p) { None => { let (prog, pre) = crate::plat::hub::launch(program.as_ref()); let mut c = std::process::Command::new(prog); c.args(pre); c } Some(why) => std::process::Command::new(dead(&p, &why)) };
     crate::plat::proc::default_signals(&mut c);
-    #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(crate::plat::proc::NO_WINDOW); }
+    if background_qos(kind) { crate::plat::proc::lower_priority(&mut c); }
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 }); }
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
@@ -1232,5 +1242,35 @@ mod tests {
         let end = std::time::Instant::now() + std::time::Duration::from_millis(25);
         let res_late = probe_output_until(c, end, Some(end), std::time::Duration::from_millis(25));
         assert!(matches!(res_late, Err(ProbeError::Timeout)), "late completion must time out: {res_late:?}");
+    }
+
+    #[test]
+    fn background_qos_applies_to_agent_shell_and_browser_only() {
+        assert!(background_qos(Kind::Agent));
+        assert!(background_qos(Kind::PersonTurn));
+        assert!(background_qos(Kind::Shell));
+        assert!(background_qos(Kind::Browser));
+        assert!(!background_qos(Kind::Local));
+        assert!(!background_qos(Kind::Net));
+        assert!(!background_qos(Kind::Terminal));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_qos_lowers_child_nice_on_unix() {
+        let parent_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let mut sh = tokio_cmd(Kind::Shell, "sh");
+        sh.args(["-c", "nice"]);
+        let out = output(&mut sh).await.unwrap();
+        assert!(out.status.success());
+        let child_nice: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        assert!(child_nice >= 10 && child_nice >= parent_nice, "Shell child nice={child_nice} parent={parent_nice}");
+
+        let mut loc = tokio_cmd(Kind::Local, "sh");
+        loc.args(["-c", "nice"]);
+        let loc_out = output(&mut loc).await.unwrap();
+        assert!(loc_out.status.success());
+        let local_nice: i32 = String::from_utf8_lossy(&loc_out.stdout).trim().parse().unwrap();
+        assert_eq!(local_nice, parent_nice, "Local child keeps parent nice");
     }
 }

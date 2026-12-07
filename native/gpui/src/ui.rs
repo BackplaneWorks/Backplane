@@ -849,56 +849,44 @@ impl Backplane {
         } else { inner.into_any_element() };
         div().w_full().flex().justify_center().child(inner).into_any_element()
     }
-    /// The sidebar's rows, a part of the window (part.rs): the uberbot, projects and their threads, the Active view, pagers, conversation history, Older, BOTS and ROOMS.
-    pub(crate) fn sidebar_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The Crew pane body, a cached part of its own (part.rs) so moving cats only repaint this small pane
+    /// instead of rebuilding the 40-project sidebar list on every animation tick.
+    pub(crate) fn sidebar_crew_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let light = self.light();
+        let mut ctl: Vec<CtlEntry> = Vec::new();
+        let crew = self.side_crew(cx, light, &mut ctl);
+        self.screens.parts.crew_ctl = ctl;
+        let scroll = self.pane_scroll("crew");
+        div().size_full().relative().flex().flex_col()
+            .child(div().id("sidebar-list-crew").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pb_2().children(crew.rows))
+            .child(crate::screens::scrollbar::bar("sidebar-crew", crate::screens::scrollbar::Src::Handle(scroll), light))
+            .into_any_element()
+    }
+    /// The Focus pane body, cached independently from Crew animations and Projects.
+    pub(crate) fn sidebar_focus_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let light = self.light();
+        let searching = !crate::screens::projects::query(&self.data).is_empty();
+        let sectioned = crate::screens::sections::on(&self.data);
+        let mut ctl: Vec<CtlEntry> = Vec::new();
+        let mut focus_rows: Vec<AnyElement> = Vec::new();
+        if sectioned { self.section_rows(cx, light, "focus", searching, &mut focus_rows, &mut ctl); }
+        self.screens.parts.focus_ctl = ctl;
+        let scroll = self.pane_scroll("focus");
+        div().size_full().relative().flex().flex_col()
+            .child(div().id("sidebar-list-focus").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pb_2().children(focus_rows))
+            .child(crate::screens::scrollbar::bar("sidebar-focus", crate::screens::scrollbar::Src::Handle(scroll), light))
+            .into_any_element()
+    }
+    /// The Projects pane body, cached independently so cat animations in Crew never rebuild the project/thread list.
+    pub(crate) fn sidebar_projects_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if let Some(r) = crate::screens::onboard::resume_row(cx, light, &self.data) { rows.push(r); }
-        // always on: listening is shown at the top of the sidebar whenever it is on
-        if let Some(r) = crate::screens::voice::always_row(cx, light, &self.screens.voice, self.screens.voice.always_wanted) { rows.push(r); }
-        let mut ctl: Vec<CtlEntry> = Vec::new();
-        // the three panes (Crew, Focus, Projects: screens/sidetabs.rs), stacked and all in sight, each with its own scroll. What comes before
-        // them (a setup to resume, listening, the home's move) is `rows`, over the stack; `focus_rows` and `rows` after `top` are the panes'
         let searching = !crate::screens::projects::query(&self.data).is_empty();
-        let crew = self.side_crew(cx, light, &mut ctl);
-        // the bot's one line (the hub's presence: its key and values, said from this client's catalog); a hub from before it sends the home alone
-        let presence = &self.data["presence"];
-        let said = if presence.is_object() { presence_line(presence) } else { home_away_line(&self.data["home"]) };
-        if let Some((line, bad)) = said {
-            let dismissible = if presence.is_object() { presence_offers(presence, "dismiss") } else { home_move_dismissible(&self.data["home"]) };
-            let mut row = div().id("home-away-row").px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
-                .flex().items_center().gap_1()
-                .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else { c("dim") })
-                .child(div().flex_1().min_w_0().child(line));
-            if dismissible {
-                row = row.child(
-                    /* i18n-ok: a ui: id the drivers press */ with_rect(div().id("home-away-dismiss"), || "ui:Dismiss home move".to_string())
-                        .flex_shrink_0().px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
-                        .tooltip(crate::keys::tip_raw(&crate::i18n::t("approval.dismiss"), "", light))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let _ = this.tx.try_send(home_move_dismiss_cmd());
-                            cx.notify();
-                        }))
-                        .child("×"),
-                );
-            }
-            rows.push(row.into_any_element());
-        }
-        // the fleet's versions, one quiet line under it while there is something to know (an update rolling, a machine restarting or behind, a refusal);
-        // hidden when all machines are already on the same version (`calm: true` / `fleet.current`).
-        if let Some((line, attention)) = fleet_sidebar_line(&self.data["fleet"]) {
-            rows.push(/* i18n-ok: a ui: id the drivers read */ with_rect(div().id("fleet-bar-row"), || "ui:Fleet versions".to_string())
-                .px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
-                .text_size(crate::scale::tpx(11.)).text_color(if attention { c("warn") } else { c("dim") })
-                .child(div().min_w_0().child(line)).into_any_element());
-        }
         let new_here = crate::keys::new_target(&self.data, &self.selected, self.project_page.as_deref());
-        // the hub's sections (Needs you, Pinned, Active, groups, Quiet: screens/sections.rs); an older hub sends projects and the Active view
         let sectioned = crate::screens::sections::on(&self.data);
-        let top = rows.len();
-        let mut focus_rows: Vec<AnyElement> = Vec::new();
-        if sectioned { self.section_rows(cx, light, "focus", searching, &mut focus_rows, &mut ctl); self.section_rows(cx, light, "projects", searching, &mut rows, &mut ctl); }
+        let mut ctl: Vec<CtlEntry> = Vec::new();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if sectioned { self.section_rows(cx, light, "projects", searching, &mut rows, &mut ctl); }
         // the Search field's words match no name: one dim line in place of the list
         rows.extend(crate::screens::projects::nomatch(light, &self.data));
         // what follows is the Projects pane's too (an older hub's lists, the chats with no project)
@@ -1005,23 +993,79 @@ impl Backplane {
                 .child(ic(light, if open { "chevron-down" } else { "chevron-right" }, 14., "dim")).child(tf(if open { "gpui.b.older.open" } else { "gpui.b.older" }, &[("n", n.into())]))
                 .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("side-older".into(), String::new())); cx.notify(); })).into_any_element());
         }
-        let project_rows = rows.split_off(top);
-        let mut bodies: std::collections::HashMap<&'static str, Vec<AnyElement>> = [("crew", crew.rows), ("focus", focus_rows), ("projects", project_rows)].into_iter().collect();
+        self.screens.parts.projects_ctl = ctl;
+        let scroll = self.pane_scroll("projects");
+        div().size_full().relative().flex().flex_col()
+            .child(div().id("sidebar-list-projects").flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pb_2().children(rows))
+            .child(crate::screens::scrollbar::bar("sidebar", crate::screens::scrollbar::Src::Handle(scroll), light))
+            .into_any_element()
+    }
+    /// The sidebar's shell: top banners + the three pane headers, mounting each open pane's body as its own cached `Part`.
+    pub(crate) fn sidebar_shell(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let light = self.light();
+        let c = |name: &str| theme::color(light, name);
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if let Some(r) = crate::screens::onboard::resume_row(cx, light, &self.data) { rows.push(r); }
+        // always on: listening is shown at the top of the sidebar whenever it is on
+        if let Some(r) = crate::screens::voice::always_row(cx, light, &self.screens.voice, self.screens.voice.always_wanted) { rows.push(r); }
+        // the bot's one line (the hub's presence: its key and values, said from this client's catalog); a hub from before it sends the home alone
+        let presence = &self.data["presence"];
+        let said = if presence.is_object() { presence_line(presence) } else { home_away_line(&self.data["home"]) };
+        if let Some((line, bad)) = said {
+            let dismissible = if presence.is_object() { presence_offers(presence, "dismiss") } else { home_move_dismissible(&self.data["home"]) };
+            let mut row = div().id("home-away-row").px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
+                .flex().items_center().gap_1()
+                .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else { c("dim") })
+                .child(div().flex_1().min_w_0().child(line));
+            if dismissible {
+                row = row.child(
+                    /* i18n-ok: a ui: id the drivers press */ with_rect(div().id("home-away-dismiss"), || "ui:Dismiss home move".to_string())
+                        .flex_shrink_0().px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
+                        .tooltip(crate::keys::tip_raw(&crate::i18n::t("approval.dismiss"), "", light))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let _ = this.tx.try_send(home_move_dismiss_cmd());
+                            cx.notify();
+                        }))
+                        .child("×"),
+                );
+            }
+            rows.push(row.into_any_element());
+        }
+        // the fleet's versions, one quiet line under it while there is something to know (an update rolling, a machine restarting or behind, a refusal);
+        // hidden when all machines are already on the same version (`calm: true` / `fleet.current`).
+        if let Some((line, attention)) = fleet_sidebar_line(&self.data["fleet"]) {
+            rows.push(/* i18n-ok: a ui: id the drivers read */ with_rect(div().id("fleet-bar-row"), || "ui:Fleet versions".to_string())
+                .px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
+                .text_size(crate::scale::tpx(11.)).text_color(if attention { c("warn") } else { c("dim") })
+                .child(div().min_w_0().child(line)).into_any_element());
+        }
+        let mut ctl: Vec<CtlEntry> = Vec::new();
         let panes = self.side_panes();
         let mut stack = div().flex_1().min_h_0().flex().flex_col();
         // the open pane over the one being drawn: the divider on a header's top edge is between those two
         let mut above: Option<String> = None;
         for (i, p) in panes.iter().enumerate() {
             stack = stack.child(self.pane_head(cx, light, p, above.clone(), i == 0, &mut ctl));
-            if !p.open { continue }
+            if !p.open {
+                match p.id.as_str() {
+                    "crew" => self.screens.parts.crew_ctl.clear(),
+                    "focus" => self.screens.parts.focus_ctl.clear(),
+                    _ => self.screens.parts.projects_ctl.clear(),
+                }
+                continue;
+            }
             above = Some(p.id.clone());
-            let (scroll, key) = (self.pane_scroll(&p.id), match p.id.as_str() { "crew" => "sidebar-crew", "focus" => "sidebar-focus", _ => "sidebar" });
-            let mut body = div().min_h(px(crate::screens::sidetabs::PANE_LEAST.min(40.))).relative().flex().flex_col()
-                .child(div().id(SharedString::from(format!("sidebar-list-{}", p.id))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).pb_2().children(bodies.remove(p.id.as_str()).unwrap_or_default()))
-                .child(crate::screens::scrollbar::bar(key, crate::screens::scrollbar::Src::Handle(scroll), light));
             // the open panes share the height left by the headers in proportion to their sizes
-            { let st = body.style(); st.flex_grow = Some(p.size.max(1.)); st.flex_shrink = Some(1.); st.flex_basis = Some(relative(0.).into()); }
-            stack = stack.child(body);
+            let mut st = StyleRefinement::default().min_h(px(crate::screens::sidetabs::PANE_LEAST.min(40.)));
+            st.flex_grow = Some(p.size.max(1.));
+            st.flex_shrink = Some(1.);
+            st.flex_basis = Some(relative(0.).into());
+            let draw: crate::part::Draw = match p.id.as_str() {
+                "crew" => Backplane::sidebar_crew_part,
+                "focus" => Backplane::sidebar_focus_part,
+                _ => Backplane::sidebar_projects_part,
+            };
+            stack = stack.child(self.screens.parts.el(draw, st, cx));
         }
         // every pane folded: the headers stay at the top
         self.screens.parts.side_ctl = ctl;
@@ -1237,6 +1281,7 @@ impl Render for Backplane {
         // the crew pill for the top bar's right group (screens/crewbar.rs); the sidebar's fold it reads is last frame's (a full-window
         // KiCad folds the top bar to no height, the pill with it)
         let top_crew = self.top_crew(cx, light);
+        let sidebar_el = self.sidebar_shell(cx);
         let thread = &self.data["thread"];
         let dictating = self.screens.voice.views.get(&self.selected).map_or(false, |v| v["on"] == true);
         let has_thread = thread.is_object();
@@ -1778,7 +1823,7 @@ impl Render for Backplane {
                     .child(div().flex().items_center().h(crate::scale::tpx(crate::screens::siderow::FOLD_ROW)).px(px(10.)).child(crate::screens::projects::search_box(light, &self.screens.projects)))
                     // linked machines: All, this one, each other one (the hub filters the list below)
                     .children(crate::screens::machines::switch(cx, light, &self.data["machines"], &mut ctl))
-                    .child(self.screens.parts.el(Backplane::sidebar_part, StyleRefinement::default().flex_1().min_h_0(), cx))
+                    .child(div().flex_1().min_h_0().child(sidebar_el))
                     // this app beside its hub: a newer build waiting (Restart to update), or the two versions apart (selfupdate.rs)
                     .children(crate::selfupdate::notice(cx, light))
                     .child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(crate::i18n::trs(&self.status)))

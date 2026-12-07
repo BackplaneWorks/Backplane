@@ -178,10 +178,12 @@ pub mod proc {
     /// Handles of groups that die with the hub (kill-on-close): the hub holds them until the group is killed, or it exits.
     static KEPT: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
 
+    /// Below-normal Windows process priority class for agent, shell, and browser children.
+    pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
     /// Its own process group and no console window. The Job Object that makes it a group is made by `adopt` after the spawn.
     pub fn own_group(c: &mut std::process::Command) { use std::os::windows::process::CommandExt; c.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW); }
     pub fn own_group_tokio(c: &mut tokio::process::Command) { c.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW); }
-    pub fn agent_group(c: &mut tokio::process::Command) { own_group_tokio(c) }
+    pub fn agent_group(c: &mut tokio::process::Command) { c.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS); }
     /// No handle is handed to the child: a lock stays with the hub, which holds it for the job until the job ends.
     pub fn inherit(_c: &mut tokio::process::Command, _f: &std::fs::File) {}
     /// Put a just-started leader in its group's Job Object; with `die_with_hub` the job is killed when the hub exits (the PDEATHSIG of Linux).
@@ -252,6 +254,10 @@ pub mod proc {
     /// No signal dispositions to inherit on Windows.
     pub fn default_signals(_: &mut std::process::Command) {}
     pub fn default_signals_tokio(_: &mut tokio::process::Command) {}
+    #[allow(dead_code)]
+    pub fn lower_priority(_: &mut std::process::Command) {}
+    #[allow(dead_code)]
+    pub fn lower_priority_tokio(_: &mut tokio::process::Command) {}
     /// What a process has used so far: CPU seconds (kernel and user), bytes read and written, and seconds since it started (a KiCad
     /// start's timing log: a start held by real-time scanning shows a long age with little CPU and reading).
     pub fn usage(pid: u32) -> Option<(f64, u64, u64, f64)> {
