@@ -174,7 +174,15 @@ fun DataRoot() {
     Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (demoMode && (DataClient.link == null || DataClient.needsRepair) && !DataClient.adding) {
             DemoWorkspaceScreen { demoMode = false }
-        } else if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) { if (DataClient.adding && DataClient.link != null) BackHandler { DataClient.adding = false }; PairScreen(onDemo = if (!DataClient.adding) ({ demoMode = true }) else null) }
+        } else if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) {
+            if (DataClient.adding && DataClient.link != null) BackHandler { DataClient.adding = false }
+            OnboardingScreen(
+                repair = DataClient.needsRepair,
+                adding = DataClient.adding,
+                onDemo = if (!DataClient.adding) ({ demoMode = true }) else null,
+                onDone = { DataClient.adding = false },
+            )
+        }
         else CompositionLocalProvider(LocalTermOpen provides { k: String -> page = Page.Term(k, page.let { if (it is Page.Term) it.from else it }) }, LocalTermsOpen provides { pr: String? -> page = Page.Terms(pr, page) }) { when (val p = page) {
             Page.Home -> HomeScreen({ page = Page.Thread(it) }, { page = Page.Settings }, { page = Page.Hub(Page.Home) }, { page = Page.Folders() }, { page = Page.New(it) }, { page = Page.Swarm(it) }, { id, file -> page = Page.Viewer(id, file) }) { page = Page.Room(it) }
             is Page.Term -> { BackHandler { page = p.from }; TermFull(p.key, Msg.palette_terminal) { page = p.from } }
