@@ -370,9 +370,11 @@ struct DataThreadsView: View {
                 // New chat: a thread in no project, from every tab (the hub keeps it under Chats until it is settled or moved to a project)
                 Button { newThread = Home.chats } label: { Image(systemName: "square.and.pencil").foregroundStyle(BackplaneDesign.dim) }
                     .accessibilityLabel(Tr.t("New chat")).accessibilityIdentifier("data.home.chat.new")
-                DataFocusToolbarButton(client: client) { path.append(DPage(name: "focus")) }
-                Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim) }
-                    .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
+                HStack(spacing: 12) {
+                    DataFocusToolbarButton(client: client) { path.append(DPage(name: "focus")) }
+                    Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim) }
+                        .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
+                }
             }.dflat()
         }
         .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
