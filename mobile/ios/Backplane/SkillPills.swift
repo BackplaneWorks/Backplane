@@ -238,7 +238,7 @@ struct MentionToken {
             let query = String(text[text.index(after: start)..<cursor])
             guard query.utf16.count <= 64, query.allSatisfy({ valid($0, for: c) }) else { return nil }
             var end = cursor
-            while end < text.endIndex && valid(text[end], for: c) { end = text.index(after: end) }
+            while end < text.endIndex && !text[end].isWhitespace && !",;)]}\"'`".contains(text[end]) { end = text.index(after: end) }
             return MentionToken(sigil: String(c), query: query, range: start..<end)
         }
         return nil
