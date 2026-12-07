@@ -352,16 +352,60 @@ impl OnboardRpc {
     async fn uber(hub: &Arc<Hub>, who: &Caller) {
         for name in ["Bub", "Bub2", "Bub3"] { if Self::inner(hub, who, "bots.create", json!({"name": name, "uber": true})).await["ok"] == true { break } }
     }
-    /// `onboard.act` from a phone: a press on the 0.14 import card (`ob-import`), the only setup press a phone has, carried out with this caller's
-    /// rights. Phones have no setup steps (D9), so it never answers a step.
-    async fn card_press(hub: &Arc<Hub>, who: &Caller, p: &Value) {
+    /// `onboard.view` for Web desktop clients (`p["web"] == true`): returns the same hub-driven `tour` as GPUI.
+    /// Phones (`web != true`) keep D9 behavior (`tour: null`).
+    async fn web_view(hub: &Arc<Hub>, p: &Value) -> Value {
         use crate::present::onboard as ob;
+        if p["web"] != true { return json!({"tour": Value::Null}) }
+        let Some(pol) = crate::statehost::policies() else { return json!({"tour": Value::Null}) };
+        let drafts = p.get("drafts").filter(|d| d.is_object()).cloned().unwrap_or_else(|| json!({}));
+        let session = json!({"rid": 1, "drafts": drafts, "open": {}});
+        let info = hub.info_now();
+        let c = ob::Client { phone: false, os: hub.cfg.os.clone(), launcher: false };
+        let tour = pol.with_state(|st| {
+            if p["force"] == true {
+                Some(ob::page(st, &session, &info, &c, &ob::home_dir()))
+            } else {
+                ob::view(st, &session, &info, &c, &ob::home_dir())
+            }
+        }).flatten();
+        json!({"tour": tour})
+    }
+
+    /// `onboard.act` for Web desktop clients (`p["web"] == true`) or phone import card (`ob-import`).
+    async fn handle_act(hub: &Arc<Hub>, who: &Caller, p: &Value) -> Value {
+        use crate::present::onboard as ob;
+        let is_web = p["web"] == true;
         let (a, v) = (p["action"].as_str().unwrap_or(""), p["value"].as_str().unwrap_or(""));
-        if a != "ob-import" { return } // a phone cannot move, skip or end the computer's setup
-        let Some(pol) = crate::statehost::policies() else { return };
-        let (session, info, c) = (json!({"rid": 1, "drafts": {}, "open": {}}), hub.info_now(), ob::Client { phone: true, os: String::new(), launcher: false });
-        let Some(Some(o)) = pol.with_state(|st| ob::act(st, "", &session, &info, &c, &ob::home_dir(), a, v)) else { return };
-        for cmd in &o.cmds { if let Ok(r) = serde_json::from_str::<Value>(cmd["text"].as_str().unwrap_or("")) { if let Some(h) = r["m"].as_str().and_then(|m| hub.rpc_for(m)) { let m = r["m"].as_str().unwrap_or(""); h.call(hub, who, &r["id"], m, &r["p"]).await; } } }
+        if !is_web && a != "ob-import" { return json!({"tour": Value::Null}) }
+        let Some(pol) = crate::statehost::policies() else { return json!({"tour": Value::Null}) };
+        let mut drafts = p.get("drafts").filter(|d| d.is_object()).cloned().unwrap_or_else(|| json!({}));
+        let session = json!({"rid": 1, "drafts": drafts.clone(), "open": {}});
+        let info = hub.info_now();
+        let c = ob::Client { phone: !is_web, os: if is_web { hub.cfg.os.clone() } else { String::new() }, launcher: false };
+        let Some(Some(o)) = pol.with_state(|st| ob::act(st, "", &session, &info, &c, &ob::home_dir(), a, v)) else {
+            return if is_web { Self::web_view(hub, p).await } else { json!({"tour": Value::Null}) };
+        };
+        if let Some(patch_drafts) = o.patch.get("drafts").and_then(Value::as_object) {
+            if let Some(dm) = drafts.as_object_mut() {
+                for (k, val) in patch_drafts {
+                    if val.is_null() { dm.remove(k); } else { dm.insert(k.clone(), val.clone()); }
+                }
+            }
+        }
+        for cmd in &o.cmds {
+            if let Ok(r) = serde_json::from_str::<Value>(cmd["text"].as_str().unwrap_or("")) {
+                if let Some(h) = r["m"].as_str().and_then(|m| hub.rpc_for(m)) {
+                    let m = r["m"].as_str().unwrap_or("");
+                    h.call(hub, who, &r["id"], m, &r["p"]).await;
+                }
+            }
+        }
+        if !is_web { return json!({"tour": Value::Null}) }
+        let info_after = hub.info_now();
+        let session_after = json!({"rid": 1, "drafts": drafts.clone(), "open": {}});
+        let tour = pol.with_state(|st| ob::view(st, &session_after, &info_after, &c, &ob::home_dir())).flatten();
+        json!({"tour": tour, "drafts": drafts, "ended": ob::ended(a, &o.patch)})
     }
 }
 impl RpcHandler for OnboardRpc {
@@ -374,9 +418,8 @@ impl RpcHandler for OnboardRpc {
                 "onboard.install" => match OnboardRpc::install(hub, p["tool"].as_str().unwrap_or("")).await { Ok(m) => vec![json!({"t":"reply","id":id,"ok":true,"result":{"message":m}})], Err(e) => vec![json!({"t":"reply","id":id,"ok":false,"error":e})] },
                 "onboard.uber" => { OnboardRpc::uber(hub, who).await; vec![ok] }
                 "onboard.connect" => { let r = OnboardRpc::connect(hub, who, p["provider"].as_str().unwrap_or("")).await; vec![json!({"t":"reply","id":id,"ok":r["error"].as_str().unwrap_or("").is_empty(),"result":r})] }
-                // phones have no setup (D9): no step to draw; a press is the import card's
-                "onboard.act" => { OnboardRpc::card_press(hub, who, p).await; vec![json!({"t":"reply","id":id,"ok":true,"result":{"tour":null}})] }
-                _ => vec![json!({"t":"reply","id":id,"ok":true,"result":{"tour":null}})],
+                "onboard.act" => { let r = OnboardRpc::handle_act(hub, who, p).await; vec![json!({"t":"reply","id":id,"ok":true,"result":r})] }
+                _ => { let r = OnboardRpc::web_view(hub, p).await; vec![json!({"t":"reply","id":id,"ok":true,"result":r})] }
             }
         })
     }

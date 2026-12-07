@@ -1,96 +1,388 @@
-//! Setup's step 2, "Backplane Cloud": an account is offered, never required. Signing in (or making the account: the sign-in page does
-//! both) links this computer by itself (net/enterprise_autolink.rs), lets the phone connect without Tailscale and makes an always-on
-//! Cloud VM possible; Stay local leaves everything on this computer. Next takes Stay local, so the step is one press either way.
-//!
-//! The interface onboard.rs calls:
-//! - `step(f, session)`: the step as drawn.
-//! - `next(f, ask)`: Next was pressed on this step; records Stay local when nothing is chosen.
-//! - `act(f, session, action, value, ask)`: a press whose action starts `ob-cloud-`; Some(session patch) when it is this step's.
-//! - `open_url(info)`: the sign-in page of a sign-in in flight, which the desktop opens once after its Continue press.
-//! The server address box is `obcloudurl`, kept as the draft `@f.obcloudurl` by onboard::act (`bfield`).
-use super::onboard::{btn, draft, row, Ask, Facts, Step};
+//! Setup's step 2 ("Sign in"): equal-weight choice between Backplane Enterprise and Local.
+//! Signing in links this computer, pulls org policies and providers, and auto-skips redundant steps;
+//! Local uses your own provider logins with no account needed. Both paths are reversible anytime in Settings → Accounts.
+use super::onboard::{draft, Ask, Facts, Step};
 use serde_json::{json, Value};
 
-/// "local" once the person chose to stay local; empty until then. Signing in needs no mark: the sign-in is the choice.
+/// "local" once the person chose Local; empty until then. Signing in needs no mark: the sign-in is the choice.
 pub const CHOICE: &str = "onboard.cloud";
-pub const TITLE: &str = "Backplane Cloud";
-pub const BODY: &str = "Optional. Backplane works fully on this computer with no account. An account links this computer, connects your phone without Tailscale, and can keep your uberbot running on an always-on Cloud VM.";
-const FIELD: &str = "obcloudurl";
+pub const TITLE: &str = "How will you sign in?";
+pub const BODY: &str = "Change anytime in Settings → Accounts.";
+const FIELD_URL: &str = "obcloudurl";
+const FIELD_ORG: &str = "obcloudorg";
+const FIELD_TOKEN: &str = "obcloudtoken";
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn parsed(info: &Value, k: &str) -> Value { serde_json::from_str(s(info, k)).unwrap_or(Value::Null) }
-/// The account as the hub's two Enterprise views have it: (signed in, email, organization, the link's state).
-fn account(info: &Value) -> (bool, String, String, String) {
+
+/// Structured summary of what Backplane Enterprise configured for this hub, and which setup steps are auto-skipped.
+/// Pure and deterministic: signing out or switching to local immediately restores all skipped steps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OrgConfigured {
+    pub signed_in: bool,
+    pub org: String,
+    pub email: String,
+    pub seat_tier: String,
+    pub pricing_line: String,
+    pub policy_status: String,
+    pub policy_title: String,
+    pub policy_error: String,
+    pub providers_managed: bool,
+    pub policy_enforced: bool,
+    pub cloud_bot_home: bool,
+    pub skipped_steps: Vec<&'static str>,
+    pub summary: String,
+}
+
+impl OrgConfigured {
+    pub fn to_json(&self) -> Value {
+        if !self.signed_in { return Value::Null }
+        json!({
+            "org": self.org,
+            "email": self.email,
+            "seat_tier": self.seat_tier,
+            "pricing_line": self.pricing_line,
+            "policy_status": self.policy_status,
+            "policy_title": self.policy_title,
+            "policy_error": self.policy_error,
+            "providers_managed": self.providers_managed,
+            "policy_enforced": self.policy_enforced,
+            "cloud_bot_home": self.cloud_bot_home,
+            "skipped_steps": self.skipped_steps,
+            "summary": self.summary,
+        })
+    }
+}
+
+/// The account as the hub's two Enterprise views have it.
+fn account(info: &Value) -> (bool, String, String, String, String, bool, bool) {
     let (st, hub) = (parsed(info, "enterprise.status"), parsed(info, "enterprise"));
     let pick = |a: &str, b: &str| if a.is_empty() { b.to_string() } else { a.to_string() };
-    (st["connected"] == true || hub["signedIn"] == true, pick(s(&st, "email"), s(&hub, "email")), pick(s(&st, "org_name"), s(&hub, "tenantName")),
-        if hub["autolink"].is_object() { pick(s(&hub["autolink"], "state"), "idle") } else { String::new() })
+    let signed = st["connected"] == true || hub["signedIn"] == true;
+    let email = pick(s(&st, "email"), s(&hub, "email"));
+    let org = pick(s(&st, "org_name"), s(&hub, "tenantName"));
+    let link = if hub["autolink"].is_object() { pick(s(&hub["autolink"], "state"), "idle") } else { String::new() };
+    let seat_tier = pick(s(&st, "seat_tier"), s(&hub, "seat_tier"));
+    let pricing = st["pricing_enabled"] == true || hub["pricing_enabled"] == true;
+    let cloud_home = st["cloud_bot_home"] == true
+        || st["remote_hub"]["online"] == true
+        || hub["remote_hub"]["online"] == true;
+    (signed, email, org, link, seat_tier, pricing, cloud_home)
 }
+
+fn policy_json(f: &Facts) -> Value {
+    let from_info = parsed(f.info, "enterprise.policy");
+    if from_info.is_object() { return from_info }
+    if let Some(raw) = f.st.settings.get(crate::enterprise::policy::SETTING_KEY) {
+        let state = crate::enterprise::policy::PolicyState::from_setting(raw);
+        return state.summary_json();
+    }
+    Value::Null
+}
+
+/// Single source of truth for Enterprise auto-skip and org-configured summary.
+pub fn org_configured(f: &Facts) -> OrgConfigured {
+    let (signed, email, org, _link, seat_tier_info, pricing_enabled, cloud_bot_home) = account(f.info);
+    if !signed { return OrgConfigured::default() }
+
+    let st = parsed(f.info, "enterprise.status");
+    let hub = parsed(f.info, "enterprise");
+    let pol = policy_json(f);
+    let pol_status = s(&pol, "status").to_string();
+    let pol_enforced = pol["enforced"] == true;
+
+    let seat_tier = if !seat_tier_info.is_empty() {
+        seat_tier_info
+    } else {
+        s(&pol, "seatTier").to_string()
+    };
+
+    // Unconditional fail-closed: never auto-skip steps when org policy is revoked, invalid, or unverified.
+    if matches!(pol_status.as_str(), "revoked" | "invalid" | "unverified") {
+        let (title, msg) = match pol_status.as_str() {
+            "revoked" => ("Access revoked", "Your organization ended this session. Sign in again."),
+            "unverified" => ("Policy not verified", "Could not verify your organization's policy. Sign in again."),
+            _ => ("Policy invalid", "Your organization's policy could not be read. Sign in again."),
+        };
+        return OrgConfigured {
+            signed_in: true,
+            org,
+            email,
+            seat_tier,
+            pricing_line: String::new(),
+            policy_status: pol_status,
+            policy_title: title.to_string(),
+            policy_error: msg.to_string(),
+            providers_managed: false,
+            policy_enforced: true,
+            cloud_bot_home: false,
+            skipped_steps: vec![],
+            summary: String::new(),
+        };
+    }
+
+    let policy_active = pol_enforced && pol_status == "active";
+    let allowed_providers = pol["constraints"]["allowedProviders"]
+        .as_array()
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    let providers_managed = allowed_providers
+        || st["managed_providers"] == true
+        || hub["managedProviders"] == true
+        || hub["proxy"]["enabled"] == true;
+
+    let mut skipped_steps = vec![];
+    if providers_managed { skipped_steps.push("agents"); }
+    if seat_tier == "bot_only" {
+        skipped_steps.push("tools");
+        skipped_steps.push("project");
+    }
+    if cloud_bot_home { skipped_steps.push("alwayson"); }
+
+    let pricing_line = match (pricing_enabled, seat_tier.as_str()) {
+        (true, "bot_only") => "Bot-Only · $5/mo".to_string(),
+        (true, "enterprise_full" | "full") => "Enterprise Full · $49/mo".to_string(),
+        (false, "bot_only") => "Bot-Only seat".to_string(),
+        (false, "enterprise_full" | "full") => "Enterprise Full seat".to_string(),
+        _ => String::new(),
+    };
+
+    let org_label = if org.is_empty() { "your organization" } else { org.as_str() };
+    let summary = match (providers_managed, policy_active, cloud_bot_home) {
+        (true, true, true) => format!("Providers, policy and Cloud Hub set by {org_label}."),
+        (true, true, false) => format!("Providers and policy set by {org_label}."),
+        (true, false, true) => format!("Providers and Cloud Hub set by {org_label}."),
+        (true, false, false) => format!("Providers set by {org_label}."),
+        (false, true, true) => format!("Policy and Cloud Hub set by {org_label}."),
+        (false, true, false) => format!("Policy set by {org_label}."),
+        (false, false, true) => format!("Cloud Hub set by {org_label}."),
+        (false, false, false) if !org.is_empty() => format!("Managed by {org_label}."),
+        _ => String::new(),
+    };
+
+    OrgConfigured {
+        signed_in: true,
+        org,
+        email,
+        seat_tier,
+        pricing_line,
+        policy_status: if pol_status.is_empty() { "unenrolled".into() } else { pol_status },
+        policy_title: String::new(),
+        policy_error: String::new(),
+        providers_managed,
+        policy_enforced: policy_active,
+        cloud_bot_home,
+        skipped_steps,
+        summary,
+    }
+}
+
 fn local(f: &Facts) -> bool { f.st.settings.get(CHOICE).map(String::as_str) == Some("local") }
 
 /// The sign-in page of a sign-in in flight; empty when none is.
 pub fn open_url(info: &Value) -> String { s(&parsed(info, "enterprise")["login"], "url").to_string() }
 
-/// Done once signed in, or once Stay local is chosen.
-pub fn done(f: &Facts) -> bool { account(f.info).0 || local(f) }
+/// Done once signed in with a valid (non-blocked) policy, or once Local is chosen.
+pub fn done(f: &Facts) -> bool {
+    let oc = org_configured(f);
+    (oc.signed_in && oc.policy_error.is_empty()) || local(f)
+}
 
-/// What this computer's own link says, in the step's words; None where there is nothing to say (the server does not link desktops).
-fn link_note(state: &str) -> Option<&'static str> {
-    Some(match state {
-        "connected" => "Linked to your account. Your other devices reach it without Tailscale.",
-        "linking" | "idle" | "reconnecting" => "Linking to your account.",
-        "unlinked" | "unlinked_by_admin" => "Not linked. Link it in Settings, Accounts.",
-        "" | "disabled_on_server" => return None,
-        _ => "Not linked yet. Settings, Accounts says why.",
-    })
+fn link_note(state: &str) -> &'static str {
+    match state {
+        "connected" => "This computer is linked to your account.",
+        "linking" | "idle" | "reconnecting" => "Linking this computer to your account.",
+        "unlinked" | "unlinked_by_admin" => "Not linked. Link it in Settings → Accounts.",
+        "" | "disabled_on_server" => "",
+        _ => "Not linked yet. Check Settings → Accounts.",
+    }
+}
+
+/// Classify raw sign-in error into `(kind, title, detail)` with zero triple-retry slop.
+fn classify_error(raw: &str) -> (&'static str, String, String) {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("timed out") || low.contains("expired") {
+        ("expired", String::new(), "Sign-in expired.".to_string())
+    } else if low.contains("connection refused") || low.contains("could not connect") || low.contains("dns") || low.contains("unreachable") || low.contains("resolve") {
+        ("unreachable", "Can't reach the server.".to_string(), "Check the address below.".to_string())
+    } else {
+        ("generic", "Sign-in failed".to_string(), raw.to_string())
+    }
 }
 
 pub fn step(f: &Facts, session: &Value) -> Step {
-    let (signed, email, org, link) = account(f.info);
+    let (signed, email, org, link, _seat, _pricing, _cloud_home) = account(f.info);
     let hub = parsed(f.info, "enterprise");
-    let mut rows = vec![];
+    let oc = org_configured(f);
+    let mut choice_cards = vec![];
+    let mut enterprise_form = Value::Null;
+    let mut title = TITLE.to_string();
+    let mut body = BODY.to_string();
+
     if signed {
-        let who = match (email.is_empty(), org.is_empty()) {
-            (false, false) => format!("Signed in as {email} ({org})."),
-            (false, true) => format!("Signed in as {email}."),
-            _ => "Signed in.".to_string(),
-        };
-        rows.push(row("Your account", &who, vec![btn("Manage", "ob-open-accounts", "", false)]));
-        if let Some(n) = link_note(&link) { rows.push(row("This computer", n, vec![])); }
-        rows.push(row("Your phone", "Sign in with the same account in the Backplane app on your phone. It connects without Tailscale.", vec![]));
-        rows.push(row("Always-on Cloud VM", "Optional. It keeps your uberbot running while this computer is off. Choose it in Where your uberbot lives, later in setup.", vec![]));
+        if !oc.policy_error.is_empty() {
+            title = "Sign in to Enterprise".into();
+            body = String::new();
+            enterprise_form = json!({
+                "mode": "policy_blocked",
+                "email": email,
+                "org": org,
+                "error_kind": "policy",
+                "error_title": oc.policy_title,
+                "error_detail": oc.policy_error,
+            });
+        } else {
+            title = "Backplane Enterprise".into();
+            body = if !oc.summary.is_empty() {
+                oc.summary.clone()
+            } else {
+                "Connected to your organization.".into()
+            };
+            let who = match (email.is_empty(), org.is_empty()) {
+                (false, false) => format!("{email} · {org}"),
+                (false, true) => email.clone(),
+                _ => "Signed in".to_string(),
+            };
+            enterprise_form = json!({
+                "mode": "signed_in",
+                "who": who,
+                "seat_line": oc.pricing_line,
+                "seat_tier": oc.seat_tier,
+                "link_note": link_note(&link),
+            });
+        }
     } else {
         let pending = open_url(f.info);
+        let err = hub["err"].as_str().filter(|e| !e.is_empty());
+        let in_enterprise_form = draft(session, "@ob.cloud.mode") == "enterprise" || err.is_some();
+
         if !pending.is_empty() {
-            rows.push(row("Finish signing in", "Sign in or make your account on the page in your browser. This page carries on by itself.",
-                vec![btn("Open the sign-in page", "open-url", &pending, false), btn("Cancel", "ob-cloud-cancel", "", false)]));
-        } else {
-            let url = if session["drafts"][format!("@f.{FIELD}")].is_string() { draft(session, &format!("@f.{FIELD}")).to_string() } else { s(&hub, "url").to_string() };
+            title = "Finish in your browser".into();
+            body = "This screen updates when you're done.".into();
+            enterprise_form = json!({
+                "mode": "waiting",
+                "open_url": pending,
+            });
+        } else if in_enterprise_form {
+            title = "Sign in to Enterprise".into();
+            body = "Opens your browser.".into();
+            let (err_kind, err_title, err_detail) = err.map(classify_error).unwrap_or(("", String::new(), String::new()));
+            let url = if session["drafts"][format!("@f.{FIELD_URL}")].is_string() {
+                draft(session, &format!("@f.{FIELD_URL}")).to_string()
+            } else {
+                s(&hub, "url").to_string()
+            };
             let url = if url.trim().is_empty() { crate::enterprise::DEFAULT_URL.to_string() } else { url };
-            let mut r = row("Sign in or create an account", "One sign-in does both: new here, it makes your account. This computer then links itself. Running your own server? Put its address in the box.",
-                vec![btn("Continue with GitHub", "ob-cloud-signin", "github", true), btn("Continue with Google", "ob-cloud-signin", "google", false)]);
-            r["fields"] = json!([{"name": FIELD, "hint": "Server address", "secret": false, "value": url}]);
-            r["sublink"] = json!({"label": "Use single sign-on or an API token", "action": "ob-open-accounts", "value": ""});
-            rows.push(r);
+            let show_server = draft(session, "@ob.cloud.server") == "1" || err_kind == "unreachable";
+            let show_token = draft(session, "@ob.cloud.token") == "1";
+            enterprise_form = json!({
+                "mode": "idle",
+                "org": draft(session, &format!("@f.{FIELD_ORG}")),
+                "server_url": url,
+                "show_server": show_server,
+                "show_token": show_token,
+                "token": draft(session, &format!("@f.{FIELD_TOKEN}")),
+                "error_kind": err_kind,
+                "error_title": err_title,
+                "error_detail": err_detail,
+            });
+        } else {
+            // Equal-weight two-option Choice screen (1:1 with mobile)
+            choice_cards = vec![
+                json!({
+                    "id": "enterprise",
+                    "icon": "cloud",
+                    "title": "Backplane Enterprise",
+                    "desc": "Your organization's providers, policy, and settings, already set up.",
+                    "cta": "Sign in",
+                    "action": "ob-cloud-mode",
+                    "value": "enterprise",
+                    "chosen": false,
+                }),
+                json!({
+                    "id": "local",
+                    "icon": "computer",
+                    "title": "Local",
+                    "desc": "Use your own provider logins. No account needed.",
+                    "cta": "Continue",
+                    "action": "ob-cloud-local",
+                    "value": "",
+                    "chosen": local(f),
+                }),
+            ];
         }
-        if let Some(e) = hub["err"].as_str().filter(|e| !e.is_empty()) { let mut r = row("The sign-in did not finish", e, vec![]); r["tone"] = json!("warn"); rows.push(r); }
-        const LOCAL: &str = "No account. Everything stays on this computer and nothing is sent to Backplane Cloud. You can sign in later in Settings, Accounts.";
-        rows.push(if local(f) { row("Stay local", &format!("Chosen\n{LOCAL}"), vec![]) } else { row("Stay local", LOCAL, vec![btn("Skip, stay local", "ob-cloud-local", "", false)]) });
     }
-    Step { id: "cloud", group: "", title: TITLE.into(), body: BODY.into(), rows, choices: vec![], panel: String::new(), done: done(f), task: true, accept: true }
+
+    Step {
+        id: "cloud",
+        rail_title: "Sign in",
+        group: "",
+        title,
+        body,
+        rows: vec![],
+        choice_cards,
+        enterprise_form,
+        choices: vec![],
+        panel: String::new(),
+        done: done(f),
+        task: true,
+        accept: true,
+    }
 }
 
-/// Next with nothing chosen is Stay local: the account is offered, never required.
+/// Next with nothing chosen is Local: the account is offered, never required.
 pub fn next(f: &Facts, ask: &mut Ask) { if !done(f) { ask.put(CHOICE, "local"); } }
 
-/// This step's presses. `ob-cloud-local` is finished by onboard::act (it goes on to the next step), so it is not here.
+/// This step's presses. `ob-cloud-local` is finished by onboard::act (it goes on to the next step).
 pub fn act(_f: &Facts, session: &Value, action: &str, value: &str, ask: &mut Ask) -> Option<Value> {
     match action {
-        "ob-cloud-signin" if matches!(value, "github" | "google") => {
-            ask.send("enterprise.act", json!({"action": "enterprise-login", "value": value, "fields": {"ent_url": draft(session, &format!("@f.{FIELD}")).trim(), "ent_org": ""}}));
-            Some(json!({}))
+        "ob-cloud-mode" if matches!(value, "enterprise" | "choose") => {
+            let mode = if value == "enterprise" { "enterprise" } else { "" };
+            Some(json!({"drafts": {"@ob.cloud.mode": mode, "@ob.cloud.token": "", "@ob.cloud.server": ""}}))
         }
-        "ob-cloud-cancel" => { ask.send("enterprise.act", json!({"action": "enterprise-login-cancel", "value": "", "fields": {}})); Some(json!({})) }
+        "ob-cloud-server-toggle" => {
+            let next = if draft(session, "@ob.cloud.server") == "1" { "" } else { "1" };
+            Some(json!({"drafts": {"@ob.cloud.server": next}}))
+        }
+        "ob-cloud-token-toggle" => {
+            let next = if draft(session, "@ob.cloud.token") == "1" { "" } else { "1" };
+            Some(json!({"drafts": {"@ob.cloud.token": next}}))
+        }
+        "ob-cloud-signin" if matches!(value, "github" | "google") => {
+            let raw_url = draft(session, &format!("@f.{FIELD_URL}")).trim().to_string();
+            let ent_url = if raw_url.is_empty() { crate::enterprise::DEFAULT_URL.to_string() } else { raw_url };
+            let ent_org = draft(session, &format!("@f.{FIELD_ORG}")).trim().to_string();
+            ask.send("enterprise.act", json!({
+                "action": "enterprise-login",
+                "value": value,
+                "fields": {"ent_url": ent_url, "ent_org": ent_org},
+            }));
+            Some(json!({"drafts": {"@ob.cloud.mode": "enterprise"}}))
+        }
+        "ob-cloud-token" => {
+            let token = draft(session, &format!("@f.{FIELD_TOKEN}")).trim().to_string();
+            let raw_url = draft(session, &format!("@f.{FIELD_URL}")).trim().to_string();
+            let url = if raw_url.is_empty() { crate::enterprise::DEFAULT_URL.to_string() } else { raw_url };
+            let org = draft(session, &format!("@f.{FIELD_ORG}")).trim().to_string();
+            if token.is_empty() { return Some(json!({})) }
+            ask.send("enterprise.act", json!({
+                "action": "enterprise-token",
+                "value": "",
+                "fields": {"ent_url": url, "ent_token": token, "ent_org": org},
+            }));
+            ask.send("enterprise", json!({"op": "set_token", "url": url, "token": token}));
+            Some(json!({"drafts": {format!("@f.{FIELD_TOKEN}"): ""}}))
+        }
+        "ob-cloud-cancel" => {
+            ask.send("enterprise.act", json!({"action": "enterprise-login-cancel", "value": "", "fields": {}}));
+            Some(json!({"drafts": {"@ob.cloud.mode": "enterprise"}}))
+        }
+        "ob-cloud-signout" => {
+            ask.send("enterprise.act", json!({"action": "enterprise-logout", "value": "", "fields": {}}));
+            ask.send("enterprise", json!({"op": "sign_out"}));
+            ask.put(CHOICE, "");
+            Some(json!({"drafts": {"@ob.cloud.mode": "", "@ob.cloud.token": "", "@ob.cloud.server": ""}}))
+        }
         _ => None,
     }
 }
@@ -99,69 +391,105 @@ pub fn act(_f: &Facts, session: &Value, action: &str, value: &str, ask: &mut Ask
 mod tests {
     use super::*;
     fn info(status: Value, hub: Value) -> Value { json!({"enterprise.status": status.to_string(), "enterprise": hub.to_string()}) }
-    fn labels(x: &Step) -> Vec<String> { x.rows.iter().map(|r| s(r, "label").to_string()).collect() }
-    fn acts(x: &Step) -> Vec<String> { x.rows.iter().flat_map(|r| r["buttons"].as_array().cloned().unwrap_or_default()).map(|b| format!("{}:{}", s(&b, "action"), s(&b, "value"))).collect() }
 
-    #[test] fn signed_out_offers_an_account_a_server_address_and_staying_local() {
-        let st = crate::state::State::default(); let i = info(json!({"connected": false}), json!({"signedIn": false})); let f = Facts::of(&st, &i);
+    #[test] fn choice_screen_offers_equal_weight_enterprise_and_local_cards() {
+        let st = crate::state::State::default();
+        let i = info(json!({"connected": false}), json!({"signedIn": false}));
+        let f = Facts::of(&st, &i);
         let x = step(&f, &json!({}));
-        assert_eq!(labels(&x), ["Sign in or create an account", "Stay local"]);
-        assert_eq!(acts(&x), ["ob-cloud-signin:github", "ob-cloud-signin:google", "ob-cloud-local:"]);
-        assert_eq!(x.rows[0]["fields"][0]["name"], FIELD); assert_eq!(x.rows[0]["fields"][0]["value"], crate::enterprise::DEFAULT_URL, "the server address is there to change");
-        assert!(!x.done && x.task && x.accept, "nothing chosen: not done, and Next takes Stay local");
-        // a self-hoster's address, as typed, goes with the sign-in; nothing else does
-        let session = json!({"drafts": {"@f.obcloudurl": " https://cloud.example.com "}});
-        assert_eq!(step(&f, &session).rows[0]["fields"][0]["value"], " https://cloud.example.com ");
+        assert_eq!(x.rail_title, "Sign in");
+        assert_eq!(x.title, "How will you sign in?");
+        assert_eq!(x.body, "Change anytime in Settings → Accounts.");
+        assert_eq!(x.choice_cards.len(), 2);
+        assert_eq!(x.choice_cards[0]["id"], "enterprise");
+        assert_eq!(x.choice_cards[1]["id"], "local");
+        assert_eq!(x.choice_cards[1]["desc"], "Use your own provider logins. No account needed.");
+        let text = serde_json::to_string(&x.choice_cards).unwrap().to_lowercase() + &BODY.to_lowercase();
+        assert!(!text.contains("boat") && !text.contains("recommended") && !text.contains("leaves your machines"), "{text}");
+    }
+
+    #[test] fn enterprise_form_sends_url_org_token_and_signout_rpcs() {
+        let st = crate::state::State::default();
+        let i = info(json!({"connected": false}), json!({"signedIn": false}));
+        let f = Facts::of(&st, &i);
+        let session = json!({"drafts": {"@ob.cloud.mode": "enterprise", "@f.obcloudurl": " https://cloud.example.com ", "@f.obcloudorg": " acme ", "@f.obcloudtoken": " bpe_u_123 "}});
+        let x = step(&f, &session);
+        assert_eq!(x.title, "Sign in to Enterprise");
+        assert_eq!(x.enterprise_form["mode"], "idle");
+        assert_eq!(x.enterprise_form["show_server"], false, "server address collapsed by default");
+
         let mut ask = Ask { hub: "h", rid: 1, cmds: vec![] };
         assert!(act(&f, &session, "ob-cloud-signin", "google", &mut ask).is_some());
         let cmd = ask.cmds.last().unwrap().to_string();
-        assert!(cmd.contains("enterprise.act") && cmd.contains("enterprise-login") && cmd.contains("https://cloud.example.com") && cmd.contains("google"), "{cmd}");
-        assert!(act(&f, &session, "ob-cloud-signin", "evil", &mut ask).is_none() && act(&f, &session, "ob-kicad", "", &mut ask).is_none());
-        // Next with nothing chosen records Stay local, and nothing is sent anywhere else
-        let mut ask = Ask { hub: "h", rid: 1, cmds: vec![] }; next(&f, &mut ask);
-        assert_eq!(ask.cmds.len(), 1); assert!(ask.cmds[0].to_string().contains("onboard.cloud") && ask.cmds[0].to_string().contains("local"));
-        let text = serde_json::to_string(&x.rows).unwrap().to_lowercase() + &BODY.to_lowercase();
-        assert!(!text.contains("boat") && !text.contains("relay") && !text.contains("mtls"), "plain words only: {text}");
+        assert!(cmd.contains("enterprise-login") && cmd.contains("https://cloud.example.com") && cmd.contains("acme") && cmd.contains("google"), "{cmd}");
+
+        // Token sign-in sends both enterprise-token and enterprise set_token
+        let mut ask_tok = Ask { hub: "h", rid: 1, cmds: vec![] };
+        assert!(act(&f, &session, "ob-cloud-token", "", &mut ask_tok).is_some());
+        let joined = ask_tok.cmds.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        assert!(joined.contains("enterprise-token") && joined.contains("set_token") && joined.contains("bpe_u_123"), "{joined}");
+
+        // Sign-out sends BOTH enterprise-logout and enterprise sign_out (never "signout")
+        let mut ask_out = Ask { hub: "h", rid: 1, cmds: vec![] };
+        assert!(act(&f, &session, "ob-cloud-signout", "", &mut ask_out).is_some());
+        let out_str = ask_out.cmds.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+        assert!(out_str.contains("enterprise-logout") && out_str.contains("sign_out") && !out_str.contains("\"signout\""), "{out_str}");
     }
 
-    #[test] fn staying_local_is_done_and_says_chosen() {
-        let mut st = crate::state::State::default(); st.settings.insert(CHOICE.into(), "local".into());
-        let i = info(json!({"connected": false}), json!({"signedIn": false})); let f = Facts::of(&st, &i);
-        let x = step(&f, &json!({}));
-        assert!(x.done); assert!(s(&x.rows[1], "note").starts_with("Chosen\n")); assert!(x.rows[1]["buttons"].as_array().unwrap().is_empty());
-        assert!(acts(&x).contains(&"ob-cloud-signin:github".to_string()), "the account is still offered");
-        let mut ask = Ask { hub: "h", rid: 1, cmds: vec![] }; next(&f, &mut ask); assert!(ask.cmds.is_empty());
-    }
-
-    #[test] fn a_sign_in_in_flight_shows_its_page_and_cancel() {
+    #[test] fn waiting_expired_unreachable_and_policy_blocked_states_are_crisp() {
         let st = crate::state::State::default();
-        let i = info(json!({"connected": false}), json!({"signedIn": false, "login": {"url": "https://cloud.example.com/v1/signup/start?x=1"}, "err": ""})); let f = Facts::of(&st, &i);
-        let x = step(&f, &json!({}));
-        assert_eq!(labels(&x), ["Finish signing in", "Stay local"]);
-        assert_eq!(acts(&x)[..2], ["open-url:https://cloud.example.com/v1/signup/start?x=1".to_string(), "ob-cloud-cancel:".to_string()]);
-        assert_eq!(open_url(&i), "https://cloud.example.com/v1/signup/start?x=1");
-        let mut ask = Ask { hub: "h", rid: 1, cmds: vec![] };
-        assert!(act(&f, &json!({}), "ob-cloud-cancel", "", &mut ask).is_some() && ask.cmds[0].to_string().contains("enterprise-login-cancel"));
-        // a sign-in that failed says why, and offers the account again
-        let i = info(json!({"connected": false}), json!({"signedIn": false, "err": "Enterprise sign-in timed out"})); let f = Facts::of(&st, &i);
-        let x = step(&f, &json!({}));
-        assert_eq!(labels(&x), ["Sign in or create an account", "The sign-in did not finish", "Stay local"]); assert_eq!(x.rows[1]["tone"], "warn");
+        let i = info(json!({"connected": false}), json!({"signedIn": false, "login": {"url": "https://cloud.example.com/start?x=1"}}));
+        let x = step(&Facts::of(&st, &i), &json!({}));
+        assert_eq!(x.title, "Finish in your browser");
+        assert_eq!(x.body, "This screen updates when you're done.");
+        assert_eq!(x.enterprise_form["mode"], "waiting");
+
+        let i_exp = info(json!({"connected": false}), json!({"signedIn": false, "err": "Enterprise sign-in timed out"}));
+        let x_exp = step(&Facts::of(&st, &i_exp), &json!({}));
+        assert_eq!(x_exp.enterprise_form["error_kind"], "expired");
+        assert_eq!(x_exp.enterprise_form["error_title"], "");
+        assert_eq!(x_exp.enterprise_form["error_detail"], "Sign-in expired.");
+
+        let i_unr = info(json!({"connected": false}), json!({"signedIn": false, "err": "connection refused"}));
+        let x_unr = step(&Facts::of(&st, &i_unr), &json!({}));
+        assert_eq!(x_unr.enterprise_form["error_kind"], "unreachable");
+        assert_eq!(x_unr.enterprise_form["show_server"], true, "unreachable auto-expands custom server");
+
+        // Revoked policy fails closed unconditionally (even if enforced omitted) and done() is false
+        let i_rev = json!({
+            "enterprise.status": json!({"connected": true, "email": "alex@example.com", "org_name": "Acme"}).to_string(),
+            "enterprise": json!({"signedIn": true}).to_string(),
+            "enterprise.policy": json!({"status": "revoked"}).to_string(),
+        });
+        let f_rev = Facts::of(&st, &i_rev);
+        assert!(!done(&f_rev), "policy-blocked session must NOT be marked done");
+        let oc_rev = org_configured(&f_rev);
+        assert!(oc_rev.skipped_steps.is_empty());
+        assert_eq!(oc_rev.policy_title, "Access revoked");
+        let x_rev = step(&f_rev, &json!({}));
+        assert_eq!(x_rev.enterprise_form["mode"], "policy_blocked");
     }
 
-    #[test] fn signed_in_says_who_and_what_the_account_gives() {
+    #[test] fn org_configured_computes_auto_skips_and_pricing_format() {
         let st = crate::state::State::default();
-        let i = info(json!({"connected": true, "email": "alex@example.com", "org_name": "Lab"}), json!({"signedIn": true, "autolink": {"enabled": true, "state": "connected"}})); let f = Facts::of(&st, &i);
-        let x = step(&f, &json!({}));
-        assert!(x.done); assert_eq!(labels(&x), ["Your account", "This computer", "Your phone", "Always-on Cloud VM"]);
-        assert_eq!(s(&x.rows[0], "note"), "Signed in as alex@example.com (Lab)."); assert!(s(&x.rows[1], "note").starts_with("Linked to your account."));
-        assert_eq!(acts(&x), ["ob-open-accounts:"], "no sign-in buttons once signed in");
-        // a server that does not link desktops, and a copy hub (no `autolink` at all): no line about this computer, and no error
-        for hub in [json!({"signedIn": true, "autolink": {"enabled": true, "state": "disabled_on_server", "reason": "x"}}), json!({"signedIn": true})] {
-            let i = info(json!({"connected": true, "email": "alex@example.com"}), hub); let f = Facts::of(&st, &i);
-            let x = step(&f, &json!({}));
-            assert_eq!(labels(&x), ["Your account", "Your phone", "Always-on Cloud VM"]); assert!(x.rows.iter().all(|r| r["tone"].is_null()));
-        }
-        assert_eq!(link_note("unlinked"), Some("Not linked. Link it in Settings, Accounts."));
-        assert_eq!(link_note("error"), Some("Not linked yet. Settings, Accounts says why."));
+        let i = json!({
+            "enterprise.status": json!({"connected": true, "email": "alex@example.com", "org_name": "Acme", "seat_tier": "enterprise_full", "pricing_enabled": true}).to_string(),
+            "enterprise": json!({"signedIn": true}).to_string(),
+            "enterprise.policy": json!({"enforced": true, "status": "active", "seatTier": "enterprise_full", "constraints": {"allowedProviders": ["anthropic"]}}).to_string(),
+        });
+        let oc = org_configured(&Facts::of(&st, &i));
+        assert_eq!(oc.skipped_steps, vec!["agents"]);
+        assert_eq!(oc.summary, "Providers and policy set by Acme.");
+        assert_eq!(oc.pricing_line, "Enterprise Full · $49/mo");
+
+        let i_bot = json!({
+            "enterprise.status": json!({"connected": true, "email": "sam@example.com", "org_name": "Acme", "seat_tier": "bot_only", "pricing_enabled": true, "cloud_bot_home": true}).to_string(),
+            "enterprise": json!({"signedIn": true}).to_string(),
+            "enterprise.policy": json!({"enforced": true, "status": "active", "seatTier": "bot_only", "constraints": {"allowedProviders": ["anthropic"]}}).to_string(),
+        });
+        let oc_bot = org_configured(&Facts::of(&st, &i_bot));
+        assert_eq!(oc_bot.skipped_steps, vec!["agents", "tools", "project", "alwayson"]);
+        assert_eq!(oc_bot.pricing_line, "Bot-Only · $5/mo");
+        assert_eq!(oc_bot.summary, "Providers, policy and Cloud Hub set by Acme.");
     }
 }

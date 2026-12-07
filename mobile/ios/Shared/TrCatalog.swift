@@ -5889,6 +5889,25 @@ settings.sub.editors	KiCad, SolidCraft, FreeCAD, and routing.	KiCad、SolidCraft
 settings.sub.about	Updates, privacy, licences, and setup.	更新、プライバシー、ライセンス、初期設定。	Actualizaciones, privacidad, licencias y configuración.
 settings.accounts.notsetup	Providers not set up	未設定のプロバイダー	Proveedores sin configurar
 settings.about.pkg	Updates install with your system package.	アップデートはシステムパッケージでインストールされます。	Las actualizaciones se instalan con el paquete del sistema.
+onboard.agents.subhead	Install and connect one coding agent to get started.	コーディングエージェントを1つインストールして接続すると開始できます。	Instala y conecta un agente de código para empezar.
+onboard.alwayson.subhead	Keep your assistant and alerts running while this computer sleeps.	このコンピュータがスリープ中でもアシスタントと通知を稼働させます。	Mantén tu asistente y alertas activos mientras este equipo duerme.
+onboard.enterprise.back	Back to options	選択肢に戻る	Volver a las opciones
+onboard.enterprise.server.custom	Custom server	カスタムサーバー	Servidor personalizado
+onboard.enterprise.server.hide	Hide custom server	カスタムサーバーを隠す	Ocultar servidor personalizado
+onboard.project.subhead	Pick an existing project folder or create a new one.	既存のプロジェクトフォルダを選ぶか、新しく作成します。	Elige una carpeta de proyecto existente o crea una nueva.
+onboard.rail.agents	Agents	エージェント	Agentes
+onboard.rail.alwayson	Always-on	常時稼働	Siempre activo
+onboard.rail.assistant	Assistant	アシスタント	Asistente
+onboard.rail.project	First project	最初のプロジェクト	Primer proyecto
+onboard.rail.ready	Ready	完了	Listo
+onboard.rail.signin	Sign in	サインイン	Iniciar sesión
+onboard.rail.tools	Design tools	設計ツール	Herramientas de diseño
+onboard.rail.welcome	Welcome	ようこそ	Bienvenida
+onboard.skip.setup	Skip setup	セットアップをスキップ	Omitir configuración
+onboard.tools.subhead	KiCad for boards and schematics; SolidCraft and FreeCAD for mechanical parts.	基板・回路図にはKiCad、機構部品にはSolidCraftやFreeCADを使用します。	KiCad para placas y esquemáticos; SolidCraft y FreeCAD para piezas mecánicas.
+onboard.uber.subhead	Name your main assistant and pick its cat.	メインアシスタントの名前と猫アイコンを選びます。	Ponle nombre a tu asistente principal y elige su gato.
+onboard.welcome.usage.off	Anonymous usage: Off	匿名利用データ: オフ	Uso anónimo: Desactivado
+onboard.welcome.usage.on	Anonymous usage: On	匿名利用データ: オン	Uso anónimo: Activado
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

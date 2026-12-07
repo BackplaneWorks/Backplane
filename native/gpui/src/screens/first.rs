@@ -17,16 +17,16 @@ pub struct First {
 pub fn addr_enter_connects(text: &str) -> bool { launch::parse_hub(text).and_then(|(_, s)| s).is_some() }
 
 /// Words a person reads before a hub exists; every_word below checks them with the same rules as setup.
-/* i18n-ok: drawn through trs */ const TITLE: &str = "Where should Backplane keep your data?";
-/* i18n-ok: drawn through trs */ const INTRO: &str = "Backplane keeps your threads, settings and keys in one folder on this computer. A background program, the hub, runs your agents from that folder. It keeps running when you close this window, so agents finish their work. The folder below is a good choice.";
+/* i18n-ok: drawn through trs */ const TITLE: &str = "Choose your data folder";
+/* i18n-ok: drawn through trs */ const INTRO: &str = "Threads, settings, and keys live here. The hub stays running after you close this window.";
 /* i18n-ok: drawn through trs */ const USE: &str = "Use this folder";
-/* i18n-ok: drawn through trs */ const PICK: &str = "Choose a folder";
-/* i18n-ok: drawn through trs */ const OTHER: &str = "Connect to a hub on another computer";
-/* i18n-ok: drawn through trs */ const OTHER_NOTE: &str = "A hub is the Backplane program on another computer. On that computer, open Settings, Devices, Add a device. Paste its pairing link here, or type its address and short code. Each code works once, for ten minutes.";
+/* i18n-ok: drawn through trs */ const PICK: &str = "Choose folder";
+/* i18n-ok: drawn through trs */ const OTHER: &str = "Connect to another hub";
+/* i18n-ok: drawn through trs */ const OTHER_NOTE: &str = "Paste a pairing link, or enter the address and short code from Settings, Devices.";
 /* i18n-ok: drawn through trs */ const CONNECT: &str = "Connect";
 /* i18n-ok: drawn through trs */ const BACK: &str = "Back";
-/* i18n-ok: drawn through trs */ const HAS_DATA: &str = "This folder already has a hub's data. Backplane opens it as it is.";
-/* i18n-ok: drawn through trs */ const OLD_NOTE: &str = "Backplane 0.14 data is in that folder. This version only reads it. Once the hub starts, setup offers to copy your projects, threads and bots into the folder you choose here.";
+/* i18n-ok: drawn through trs */ const HAS_DATA: &str = "Existing hub data found. Backplane opens it as is.";
+/* i18n-ok: drawn through trs */ const OLD_NOTE: &str = "Backplane 0.14 data found. Setup offers a read-only import after launch.";
 const GUIDE: &str = "https://github.com/BackplaneWorks/Backplane/blob/main/docs/onboarding.md";
 
 impl First {

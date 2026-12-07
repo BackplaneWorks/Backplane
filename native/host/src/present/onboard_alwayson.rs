@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 pub const CHOICE: &str = "alwayson.choice";
 /// The three options, in order: id, label, what it means.
 pub const OPTIONS: &[(&str, &str, &str)] = &[
-    ("here", "Stay on this computer", "Your uberbot runs here, while this computer is on. You can move it later in Settings, Machines."),
-    ("boat", "An always-on Cloud VM", "A small cloud server that stays on, set up and managed by Backplane. It runs on your own account with the hosting provider, which bills you, not Backplane, and you can move back later."),
-    ("machine", "Another machine of yours", "A home server or a desktop that stays on runs your uberbot."),
+    ("here", "Stay on this computer", "Runs while this computer is on. Change anytime in Settings → Machines."),
+    ("boat", "An always-on Cloud VM", "A managed cloud server that stays on. Billed by your hosting provider, not Backplane."),
+    ("machine", "Another machine of yours", "Run your assistant on a home server or desktop that stays on."),
 ];
 
 /// Boat's own page: what it is and its prices (checked Nov 16 2026: plans from $20 a month of server time; small $0.018 an hour, about $13 a month).
@@ -156,7 +156,7 @@ mod tests {
         let r = rows(&f, &json!({"drafts": {"@ob.aon": "machine"}}), &c);
         assert!(r.iter().any(|x| x["label"] == "Install Backplane there"));
         assert!(!done(&f), "nothing saved: not done yet (Stay on this computer is preselected, and Next saves it)");
-        let r = rows(&f, &json!({}), &c); assert!(r.iter().any(|x| x["label"] == "An always-on Cloud VM" && x["sublink"]["value"] == BOAT_PAGE && x["sublink"]["label"] == "Pricing and details" && x["note"].as_str().unwrap().contains("which bills you, not Backplane")), "what it is, who bills, and a link to the provider");
+        let r = rows(&f, &json!({}), &c); assert!(r.iter().any(|x| x["label"] == "An always-on Cloud VM" && x["sublink"]["value"] == BOAT_PAGE && x["sublink"]["label"] == "Pricing and details" && x["note"].as_str().unwrap().contains("not Backplane")), "what it is, who bills, and a link to the provider");
         assert!(!r.iter().filter(|x| x["buttons"][0]["action"] == "ob-aon-pick" || x["note"].as_str().is_some_and(|n| n.starts_with("Chosen"))).any(|x| format!("{}{}{}", x["label"], x["note"], x["sublink"]["label"]).to_lowercase().contains("boat")), "the three choices say Cloud VM");
         let r = rows(&f, &json!({}), &c); assert!(r[0]["buttons"].as_array().unwrap().is_empty() && r[0]["note"].as_str().unwrap().starts_with("Chosen\n"), "the option in effect says Chosen, with no button: {}", r[0]);
         assert!(r.iter().skip(1).filter(|x| x["buttons"][0]["action"] == "ob-aon-pick").all(|x| x["buttons"][0]["label"] == "Choose" && x["buttons"][0]["on"] == false), "the others are quiet Choose buttons");
