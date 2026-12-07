@@ -133,7 +133,7 @@ fn work_ready(st: &State, th: &str) -> bool {
 }
 /// Policy.ready: the thread's work is all done: no request open, no reporting helper it launched still works
 fn ready(st: &State, th: &str) -> bool {
-    if !work_ready(st, th) || st.asks.values().any(|(a, open)| *open && a == th) { return false }
+    if !work_ready(st, th) || st.pebble.has_open_ask(th) { return false }
     lines(&st.get(&format!("launched.{th}"), "")).iter().all(|id| {
         let v = st.get(&format!("launch.{id}"), ""); let reports = v.starts_with('1') && v.chars().count() > 1;
         !(reports && !work_ready(st, id))

@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// Tokens longer than this are cut (hashes and base64 would only bloat the vocabulary; a word past the cut is still found when the rest of the query narrows it).
 const TOKEN_MAX: usize = 48;
@@ -33,6 +33,120 @@ const HEADER_LEN: usize = 80;
 #[derive(Clone, Copy)]
 struct Doc { thread: u32, line: u32, at: u32, user: bool, live: bool }
 
+const TERM_BLOCK_SIZE: usize = 64;
+
+/// Compact in-memory block directory + trigram-to-block index over `search.bin`'s sorted `terms` section.
+/// Avoids O(V) full-vocabulary disk scans on queries of length >= 3 while keeping RSS tiny.
+struct TermDir {
+    /// `(offset_from_terms_off, byte_len)` for each 64-term block.
+    blocks: Vec<(u64, u32)>,
+    /// 3-byte trigram -> sorted ascending block indices containing at least one term with that trigram.
+    tri_blocks: HashMap<[u8; 3], Vec<u32>>,
+}
+
+impl TermDir {
+    fn build(file: &File, terms_off: u64, terms_len: u64) -> Self {
+        let mut blocks: Vec<(u64, u32)> = Vec::new();
+        let mut tri_blocks: HashMap<[u8; 3], Vec<u32>> = HashMap::new();
+        if terms_len == 0 {
+            return Self { blocks, tri_blocks };
+        }
+        let mut pos = terms_off;
+        let end = terms_off + terms_len;
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut off = 0usize;
+        let mut valid = 0usize;
+
+        let mut block_start = 0u64;
+        let mut block_count = 0usize;
+        let mut cur_rel = 0u64;
+        let mut block_id = 0u32;
+
+        loop {
+            if valid - off < 1 {
+                let rem = valid - off;
+                if rem > 0 && off > 0 { buf.copy_within(off..valid, 0); }
+                off = 0; valid = rem;
+                let avail = (end - pos) as usize;
+                if avail == 0 { break }
+                let want = avail.min(buf.len() - valid);
+                if file.read_exact_at(&mut buf[valid..valid + want], pos).is_err() { break }
+                pos += want as u64; valid += want;
+            }
+            let tlen = buf[off] as usize;
+            let rec_len = 1 + tlen + 12;
+            if valid - off < rec_len {
+                let rem = valid - off;
+                if rem > 0 && off > 0 { buf.copy_within(off..valid, 0); }
+                off = 0; valid = rem;
+                let avail = (end - pos) as usize;
+                if avail == 0 { break }
+                let want = avail.min(buf.len() - valid);
+                if file.read_exact_at(&mut buf[valid..valid + want], pos).is_err() { break }
+                pos += want as u64; valid += want;
+                if valid - off < rec_len { break }
+            }
+            let term = &buf[off + 1..off + 1 + tlen];
+            if term.len() >= 3 {
+                for w in term.windows(3) {
+                    let tri = [w[0], w[1], w[2]];
+                    let v = tri_blocks.entry(tri).or_default();
+                    if v.last().copied() != Some(block_id) {
+                        v.push(block_id);
+                    }
+                }
+            }
+            off += rec_len;
+            cur_rel += rec_len as u64;
+            block_count += 1;
+            if block_count >= TERM_BLOCK_SIZE {
+                blocks.push((block_start, (cur_rel - block_start) as u32));
+                block_start = cur_rel;
+                block_count = 0;
+                block_id += 1;
+            }
+        }
+        if block_count > 0 && cur_rel > block_start {
+            blocks.push((block_start, (cur_rel - block_start) as u32));
+        }
+        Self { blocks, tri_blocks }
+    }
+
+    fn candidate_blocks(&self, needle: &[u8]) -> Option<Vec<u32>> {
+        if needle.len() < 3 || self.blocks.is_empty() {
+            return None;
+        }
+        let mut lists: Vec<&[u32]> = Vec::new();
+        for w in needle.windows(3) {
+            let tri = [w[0], w[1], w[2]];
+            match self.tri_blocks.get(&tri) {
+                Some(v) => lists.push(v.as_slice()),
+                None => return Some(Vec::new()),
+            }
+        }
+        if lists.is_empty() {
+            return Some(Vec::new());
+        }
+        lists.sort_by_key(|l| l.len());
+        let mut cur = lists[0].to_vec();
+        let mut next = Vec::with_capacity(cur.len());
+        for other in &lists[1..] {
+            if cur.is_empty() { break }
+            next.clear();
+            let (mut i, mut j) = (0usize, 0usize);
+            while i < cur.len() && j < other.len() {
+                match cur[i].cmp(&other[j]) {
+                    std::cmp::Ordering::Equal => { next.push(cur[i]); i += 1; j += 1; }
+                    std::cmp::Ordering::Less => i += 1,
+                    std::cmp::Ordering::Greater => j += 1,
+                }
+            }
+            std::mem::swap(&mut cur, &mut next);
+        }
+        Some(cur)
+    }
+}
+
 struct DiskBase {
     file: File,
     #[allow(dead_code)]
@@ -40,6 +154,7 @@ struct DiskBase {
     terms_off: u64,
     terms_len: u64,
     postings_off: u64,
+    dir: TermDir,
 }
 
 #[derive(Default)]
@@ -294,12 +409,15 @@ impl Index {
         self.newest = newest;
         self.delta_terms.clear();
         self.delta_docs = 0;
+        let terms_len = postings_off - terms_off;
+        let dir = TermDir::build(&file, terms_off, terms_len);
         self.base = Some(DiskBase {
             file,
             through,
             terms_off,
-            terms_len: postings_off - terms_off,
+            terms_len,
             postings_off,
+            dir,
         });
         true
     }
@@ -328,12 +446,15 @@ impl Index {
         if file.read_exact_at(&mut hdr, 0).is_err() || file.read_exact_at(&mut tail, fsize - 8).is_err() { return false }
         let terms_off = read_u64(&hdr, 72);
         let postings_off = read_u64(&tail, 0);
+        let terms_len = postings_off - terms_off;
+        let dir = TermDir::build(&file, terms_off, terms_len);
         self.base = Some(DiskBase {
             file,
             through: self.through,
             terms_off,
-            terms_len: postings_off - terms_off,
+            terms_len,
             postings_off,
+            dir,
         });
         self.delta_terms = HashMap::new();
         self.delta_docs = 0;
@@ -556,20 +677,44 @@ impl Index {
             }
             if let Some(base) = &self.base {
                 spans.clear();
-                let mut stream = TermStream::new(base);
                 let nb = p.as_bytes();
                 let first = nb[0];
                 let nlen = nb.len();
-                while let Some((term, post_off, post_len)) = stream.next_entry() {
-                    if term.len() >= nlen {
-                        let mut hit = false;
-                        let mut pos = 0usize;
-                        let end = term.len() - nlen;
-                        while pos <= end {
-                            if term[pos] == first && &term[pos..pos + nlen] == nb { hit = true; break }
-                            pos += 1;
+                let term_matches = |term: &[u8]| -> bool {
+                    if term.len() < nlen { return false }
+                    let end = term.len() - nlen;
+                    let mut pos = 0usize;
+                    while pos <= end {
+                        if term[pos] == first && &term[pos..pos + nlen] == nb { return true }
+                        pos += 1;
+                    }
+                    false
+                };
+                if let Some(cblocks) = base.dir.candidate_blocks(nb) {
+                    // Trigram-pruned block reads: only read the matching 64-term blocks instead of streaming the whole vocabulary!
+                    let mut bbuf = Vec::new();
+                    for bid in cblocks {
+                        let (boff, blen) = base.dir.blocks[bid as usize];
+                        bbuf.resize(blen as usize, 0);
+                        if base.file.read_exact_at(&mut bbuf, base.terms_off + boff).is_err() { continue }
+                        let mut bp = 0usize;
+                        while bp < bbuf.len() {
+                            let tlen = bbuf[bp] as usize;
+                            let rec_len = 1 + tlen + 12;
+                            if bp + rec_len > bbuf.len() { break }
+                            let term = &bbuf[bp + 1..bp + 1 + tlen];
+                            if term_matches(term) {
+                                let post_off = read_u64(&bbuf, bp + 1 + tlen);
+                                let post_len = read_u32(&bbuf, bp + 1 + tlen + 8);
+                                spans.push((post_off, post_len));
+                            }
+                            bp += rec_len;
                         }
-                        if hit { spans.push((post_off, post_len)); }
+                    }
+                } else {
+                    let mut stream = TermStream::new(base);
+                    while let Some((term, post_off, post_len)) = stream.next_entry() {
+                        if term_matches(term) { spans.push((post_off, post_len)); }
                     }
                 }
                 // Coalesce nearby posting spans into batched `pread`s (spans are already ascending by post_off).
@@ -615,46 +760,103 @@ impl Index {
         let mut out = vec![];
         if words.is_empty() { return (out, false) }
         let set = self.candidates(words);
-        let is = |d: u32| set.as_ref().map_or(true, |s| s[d as usize >> 6] & (1 << (d & 63)) != 0);
-        let docs: Box<dyn Iterator<Item = u32>> = match thread {
-            Some(t) => {
-                let Some(ix) = self.thread_ix.get(t) else { return (out, false) };
-                let v = &self.by_thread[*ix as usize];
-                if newest { Box::new(v.iter().rev().copied()) } else { Box::new(v.iter().copied()) }
-            }
-            None => if newest { Box::new((0..self.docs.len() as u32).rev()) } else { Box::new(0..self.docs.len() as u32) },
-        };
         let mut count: HashMap<u32, usize> = HashMap::new();
-        for d in docs {
+        let mut visit = |d: u32| -> Option<bool> {
             let doc = self.docs[d as usize];
-            if !doc.live || !is(d) { continue }
-            if per.map_or(false, |c| count.get(&doc.thread).copied().unwrap_or(0) >= c) { continue }
+            if !doc.live { return None }
+            if per.map_or(false, |c| count.get(&doc.thread).copied().unwrap_or(0) >= c) { return None }
             let name = &self.threads[doc.thread as usize];
-            if !keep(name) { continue }
-            let Ok(line) = store.get(doc.line as usize) else { continue };
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if !keep(name) { return None }
+            let Ok(line) = store.get(doc.line as usize) else { return None };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { return None };
             let text = v["text"].as_str().unwrap_or("");
-            if !has_all(&text.to_lowercase(), words) { continue }
-            if out.len() >= limit { return (out, true) }
+            if !has_all(&text.to_lowercase(), words) { return None }
+            if out.len() >= limit { return Some(true) }
             *count.entry(doc.thread).or_default() += 1;
             out.push(Found { thread: name.to_string(), msg: v["msg"].as_str().unwrap_or("").to_string(), role: if doc.user { "user" } else { "assistant" }.into(), text: text.to_string(), at: doc.at as u64 });
+            None
+        };
+        match (thread, &set) {
+            (Some(t), _) => {
+                let Some(ix) = self.thread_ix.get(t) else { return (out, false) };
+                let v = &self.by_thread[*ix as usize];
+                let is = |d: u32| set.as_ref().map_or(true, |s| s[d as usize >> 6] & (1 << (d & 63)) != 0);
+                if newest {
+                    for &d in v.iter().rev() {
+                        if is(d) { if let Some(more) = visit(d) { return (out, more) } }
+                    }
+                } else {
+                    for &d in v {
+                        if is(d) { if let Some(more) = visit(d) { return (out, more) } }
+                    }
+                }
+            }
+            (None, Some(bits)) => {
+                // Jump directly between set bits in O(set_bits + words) instead of scanning every doc.
+                let max_d = self.docs.len() as u32;
+                if newest {
+                    for wi in (0..bits.len()).rev() {
+                        let mut w = bits[wi];
+                        while w != 0 {
+                            let bit = 63 - w.leading_zeros();
+                            w &= !(1u64 << bit);
+                            let d = ((wi as u32) << 6) | bit;
+                            if d < max_d {
+                                if let Some(more) = visit(d) { return (out, more) }
+                            }
+                        }
+                    }
+                } else {
+                    for (wi, &word) in bits.iter().enumerate() {
+                        let mut w = word;
+                        while w != 0 {
+                            let bit = w.trailing_zeros();
+                            w &= w - 1;
+                            let d = ((wi as u32) << 6) | bit;
+                            if d < max_d {
+                                if let Some(more) = visit(d) { return (out, more) }
+                            }
+                        }
+                    }
+                }
+            }
+            (None, None) => {
+                if newest {
+                    for d in (0..self.docs.len() as u32).rev() {
+                        if let Some(more) = visit(d) { return (out, more) }
+                    }
+                } else {
+                    for d in 0..self.docs.len() as u32 {
+                        if let Some(more) = visit(d) { return (out, more) }
+                    }
+                }
+            }
         }
         (out, false)
     }
 }
 
 /// The index of a log: one per store (a test runs many hubs in one process), built on first use.
-static ALL: Mutex<Vec<(std::path::PathBuf, Arc<Mutex<Index>>)>> = Mutex::new(Vec::new());
-pub fn of(store: &Store) -> Arc<Mutex<Index>> {
+/// Protected by an `RwLock` so concurrent searches run side-by-side without blocking each other.
+static ALL: Mutex<Vec<(std::path::PathBuf, Arc<RwLock<Index>>)>> = Mutex::new(Vec::new());
+pub fn of(store: &Store) -> Arc<RwLock<Index>> {
     let mut all = ALL.lock().unwrap();
     if let Some((_, i)) = all.iter().find(|(p, _)| p == store.path()) { return i.clone() }
     if all.len() > 32 { all.remove(0); }
-    let i = Arc::new(Mutex::new(Index::default())); all.push((store.path().to_path_buf(), i.clone())); i
+    let i = Arc::new(RwLock::new(Index::default())); all.push((store.path().to_path_buf(), i.clone())); i
 }
-/// Bring the index up to the log now (blocking: call it off the async threads). The first call reads the whole log once (or loads `ckpt/search.bin`).
-pub fn synced(store: &Store) -> Arc<Mutex<Index>> {
+/// Bring the index up to the log now (blocking: call it off the async threads).
+/// Fast path: when already caught up, takes only a shared read lock (zero write contention).
+pub fn synced(store: &Store) -> Arc<RwLock<Index>> {
     let i = of(store);
-    i.lock().unwrap_or_else(|e| e.into_inner()).sync(store);
+    let total = store.len();
+    {
+        let r = i.read().unwrap_or_else(|e| e.into_inner());
+        if r.through >= total && (r.through > 0 || total == 0) {
+            return i.clone();
+        }
+    }
+    i.write().unwrap_or_else(|e| e.into_inner()).sync(store);
     i
 }
 /// At start: build/load the index on a thread of its own, so the first search does not wait for it, and keep it up with each checkpoint round.
@@ -663,7 +865,7 @@ pub fn start(store: &Store) {
     std::thread::spawn(move || {
         let t = std::time::Instant::now();
         let i = synced(&s);
-        let g = i.lock().unwrap_or_else(|e| e.into_inner());
+        let g = i.read().unwrap_or_else(|e| e.into_inner());
         eprintln!("search index: {} messages from {} lines in {} ms", g.messages(), g.lines(), t.elapsed().as_millis());
         drop(g);
         crate::ckpt::trim_heap();

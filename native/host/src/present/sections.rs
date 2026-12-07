@@ -47,7 +47,7 @@ fn listed(f: &Th) -> bool { (!f.t.archived || f.word == "needs") && !f.t.src.is_
 /// `viewer.rail {project, ensure}` and the desktop's page) and that nobody has written in yet: it is in no list, so looking at a project's
 /// files leaves no "New thread" row behind. Its first message makes it a thread like any other.
 pub fn page_host_quiet(st: &State, id: &str) -> bool {
-    !get(st, &format!("sidebar.pagehost.{id}")).is_empty() && st.threads.get(id).is_some_and(|t| t.activity == t.created && t.pending == 0 && matches!(t.turn, Turn::Idle))
+    st.pebble.has_pagehost(id) && st.threads.get(id).is_some_and(|t| t.activity == t.created && t.pending == 0 && matches!(t.turn, Turn::Idle))
 }
 fn word_of(s: &str) -> &'static str {
     match s { "needs" => "needs", "running" => "running", "limit" => "limit", "failed" => "failed", "cut" => "cut", "interrupted" => "interrupted", "monitoring" => "monitoring", "done" => "done", _ => "idle" }
@@ -78,10 +78,17 @@ fn facts_here<'a>(t: &'a MergedThread<'a>) -> Th<'a> {
     match t.src {
         Some(st) => {
             let w = status(st, &t.id); let lk = looked(st, &t.id); let se = settled(st, &t.id);
-            // a delegated child hangs under its parent: it is listed alone only when it asks the person
-            let kid = st.tasks.values().any(|(p, c, _, _)| c == &t.id && st.threads.contains_key(p) && !st.bot_threads_has(p));
+            // a delegated child hangs under its parent: it is listed alone only when it asks the person (O(1) via PebbleIndex)
+            let kid = st.pebble.has_non_bot_task_parent(&t.id, st);
             let member = crate::state::visible::swarm_member(st, &t.id); // (its live swarm's row carries it)
-            Th { t, word: w, show: visible(st, &t.id), needs: !member && needs_you(w, own(st, &t.id), lk, se), kid: kid || member, settled: se }
+            let is_own = if crate::state::visible::abnormal(w) && !lk && !se { own(st, &t.id) } else { false };
+            let show = if member { false } else if let Some(th) = st.threads.get(&t.id) {
+                if th.deleted || st.run_hidden(&t.id) { false }
+                else if w == "needs" { true }
+                else if th.archived { false }
+                else { th.pinned || live(w) || crate::state::visible::owns_work(st, &t.id) || (crate::state::visible::abnormal(w) && is_own) }
+            } else { false };
+            Th { t, word: w, show, needs: !member && needs_you(w, is_own, lk, se), kid: kid || member, settled: se }
         }
         None => { let w = word_of(&t.status); Th { t, word: w, show: visible_word(w, t.pinned), needs: w == "needs", kid: false, settled: w == "done" || w == "idle" } }
     }
@@ -102,7 +109,7 @@ fn want(t: &MergedThread, word: &str) -> &'static str {
     match t.src {
         Some(st) if word == "needs" => {
             if st.ask_data.iter().any(|a| a.1 == t.id && a.2 == "approval") || st.threads.get(&t.id).map_or(false, |x| x.pending > 0) { "approval" }
-            else if st.asks.values().any(|(th, open)| *open && th == &t.id) { "question" } else { "sign-in" }
+            else if st.pebble.has_open_ask(&t.id) { "question" } else { "sign-in" }
         }
         _ => match word { "needs" => "question", "failed" => "failed", "cut" | "interrupted" => "stopped", _ => "" },
     }
@@ -640,7 +647,7 @@ fn order_of(p: &MergedProject) -> Option<Wait> {
         let v = get(st, &format!("{ORDER_STATE}{}", t.id));
         if let Some((state, at)) = v.split_once('|') { return order_wait(state, at.parse().ok()?) }
         let watches_only = !get(st, &format!("order.wait.{}", t.id)).is_empty() && get(st, &format!("bg.{}", t.id)).is_empty() && get(st, &format!("watch.{}", t.id)).is_empty()
-            && !st.tasks.values().any(|(p, _, _, _)| p == &t.id) && !t.archived && t.activity > 0;
+            && !st.pebble.has_any_task(&t.id) && !t.archived && t.activity > 0;
         watches_only.then(|| Wait { on: "fab", since: t.activity, until: t.activity + ORDER_MADE })
     }).max_by_key(|w| w.since)
 }
@@ -648,7 +655,7 @@ fn order_of(p: &MergedProject) -> Option<Wait> {
 fn order_only(f: &Th) -> bool {
     let Some(st) = f.t.src else { return false };
     f.word == "monitoring" && !get(st, &format!("order.wait.{}", f.t.id)).is_empty() && get(st, &format!("bg.{}", f.t.id)).is_empty() && get(st, &format!("watch.{}", f.t.id)).is_empty()
-        && !st.tasks.values().any(|(p, _, _, _)| p == &f.t.id)
+        && !st.pebble.has_any_task(&f.t.id)
 }
 /// What a project waits on: the wait the person set, else its order's (unless they resumed it since: `off|<when>|0`).
 pub fn wait_for(st: &State, p: &MergedProject) -> Option<Wait> {
@@ -1084,12 +1091,14 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
       let mut states: Vec<(&State, String)> = vec![(st, String::new())];
       for p in rows { for t in &p.threads { if let Some(s) = t.src { if !t.machine.is_empty() && !states.iter().any(|(x, _)| std::ptr::eq(*x, s)) { states.push((s, t.machine.clone())); } } } }
       for (s, machine) in states { // (another machine's ask is believed for ACTIVE, as `far_word` has it)
-      for (id, t) in s.threads.iter().filter(|(id, t)| !t.deleted && !s.run_hidden(id) && !listed.contains(id.as_str()) && !crate::state::visible::swarm_member(s, id) && wants_person(s, id) && (machine.is_empty() || (far_word("needs", false, c.now.saturating_sub(t.activity)) == "needs" && hidden_at(st, id) < t.activity.max(1)))) {
+      for id in s.pebble.attention_candidates() {
+          let Some(t) = s.threads.get(id) else { continue };
+          if t.deleted || s.run_hidden(id) || listed.contains(id) || crate::state::visible::swarm_member(s, id) || !wants_person(s, id) || !(machine.is_empty() || (far_word("needs", false, c.now.saturating_sub(t.activity)) == "needs" && hidden_at(st, id) < t.activity.max(1))) { continue }
           let is_chat = t.project == crate::sidebar::CHATS;
-          let place = if is_chat { crate::sidebar::CHATS_TITLE.to_string() } else { s.bots_nav.values().find(|b| &b.thread == id).map(|b| b.name.clone()).unwrap_or_else(|| crate::sidebar::NO_PROJECT.into()) };
+          let place = if is_chat { crate::sidebar::CHATS_TITLE.to_string() } else { s.pebble.bot_of_thread(id).and_then(|bid| s.bots_nav.get(bid)).map(|b| b.name.clone()).unwrap_or_else(|| crate::sidebar::NO_PROJECT.into()) };
           if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(&place, c.query) { continue }
-          if is_chat && machine.is_empty() { needs.push((if want(&MergedThread { machine: String::new(), id: id.clone(), title: t.title.clone(), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), status: String::new() }, "needs") == "approval" { 0 } else { 1 }, t.activity, chat_row(s, c, id, t))); continue }
-          let mt = MergedThread { machine: machine.clone(), id: id.clone(), title: t.title.clone(), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), status: String::new() };
+          if is_chat && machine.is_empty() { needs.push((if want(&MergedThread { machine: String::new(), id: id.to_string(), title: t.title.clone(), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), status: String::new() }, "needs") == "approval" { 0 } else { 1 }, t.activity, chat_row(s, c, id, t))); continue }
+          let mt = MergedThread { machine: machine.clone(), id: id.to_string(), title: t.title.clone(), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), status: String::new() };
           let w = want(&mt, "needs");
           let mark = if machine.is_empty() { Value::Null } else { crate::mirror::mark_of(&machine, false) };
           let mut r = json!({"id":qid(c.hub,id),"title":t.title,"provider":t.provider,"word":"needs","say":say("needs"),"want":w,"status":"blocked","state":"idle","depth":0,"children":0,"expanded":false,"agents":"",
@@ -1125,7 +1134,9 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
                 if !c.query.is_empty() && !hit(text_of(&x.row, "title"), c.query) && !hit(&p.name, c.query) { continue }
                 running.push((x.activity, with_project_mark(x.row, p))); }
         }
-        for (id, t) in st.threads.iter().filter(|(id, t)| t.project == crate::sidebar::CHATS && !t.deleted && !t.archived && !st.run_hidden(id) && !crate::state::visible::swarm_member(st, id)) {
+        for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
+            let Some(t) = st.threads.get(id) else { continue };
+            if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
             let w = status(st, id);
             let until = st.snooze_until.get(id).copied().unwrap_or(0);
             if w == "needs" || !live(w) || until > c.now || uber == Some(id.as_str()) { continue }

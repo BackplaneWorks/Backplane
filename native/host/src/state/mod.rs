@@ -11,6 +11,7 @@
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
+pub mod pebble;
 // the digest-skipped families (UberOp, wakes, locks, TurnUsage, deploys, todos by tools/person/agent, Reminded): the state lane's
 pub mod fam;
 /// a thread's status word and the sidebar's visibility rule (D11)
@@ -137,6 +138,9 @@ pub struct State {
     pub ext: fam::Ext,
     /// the hub-side policy copy keeps no entry ids (the digest does): set by state::host, entries stay empty
     pub lean: bool,
+    /// Incremental hub index for O(1) secondary lookups (asks, tasks, bots, hot settings) and sub-ms sigil/title search.
+    #[serde(skip)]
+    pub pebble: pebble::PebbleIndex,
 }
 
 /// every event name decoder knows
@@ -190,15 +194,30 @@ impl State {
     pub fn run_hidden(&self, thread: &str) -> bool {
         self.private_thread(thread) || self.runs.contains_key(thread) || is_mail_run_id(thread)
     }
-    /// BotSet's thread: a task delegated by a bot's thread is not hidden under it
-    pub fn bot_threads_has(&self, thread: &str) -> bool { self.bot_threads.values().any(|t| t == thread) }
-    pub fn bot_of_thread(&self, thread: &str) -> Option<String> { self.bot_threads.iter().find(|(_, t)| t.as_str() == thread).map(|(b, _)| b.clone()) }
+    /// BotSet's thread: a task delegated by a bot's thread is not hidden under it (O(1) via PebbleIndex)
+    pub fn bot_threads_has(&self, thread: &str) -> bool { self.pebble.is_bot_thread(thread) }
+    pub fn bot_of_thread(&self, thread: &str) -> Option<String> { self.pebble.bot_of_thread(thread).map(str::to_string) }
+    /// Rebuild the incremental hub index from the current state (called after checkpoint deserialization).
+    pub fn rebuild_pebble_index(&mut self) {
+        self.pebble = pebble::PebbleIndex::rebuild_from(self);
+    }
+    #[inline]
+    fn sync_pebble_thread(&mut self, id: &str) {
+        let hidden = self.run_hidden(id);
+        if let Some(t) = self.threads.get(id) {
+            self.pebble.upsert_thread(id, t, hidden);
+        }
+    }
 
     fn thread_mut(&mut self, id: &str) -> &mut Thread { self.threads.entry(id.to_string()).or_insert_with(Thread::blank) }
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
         let kept; let v = if self.lean { kept = fam::policy::lean_value(k, v); kept.as_str() } else { v };
         if v.is_empty() && (blank_gone(k) || self.lean && fam::policy::gate_presence(k)) { self.settings.remove(k); } else { self.settings.insert(k.to_string(), v.to_string()); }
+        self.pebble.on_setting(k, v);
+        if let Some(th) = k.strip_prefix("mail.private.owner.") {
+            self.sync_pebble_thread(th);
+        }
     }
     fn get(&self, k: &str, d: &str) -> String { self.settings.get(k).cloned().unwrap_or_else(|| d.to_string()) }
     /// Settings entries whose key starts with `prefix`, in sorted key order (O(log N + K), zero allocation).
@@ -225,24 +244,26 @@ impl State {
 
     fn fold(&mut self, kind: &str, e: &Value) -> Option<()> {
         match kind {
-            "ProjectCreated" => { let id = s(e, "id")?; self.projects.insert(id.into(), Project { title: s(e, "title")?.into(), root: s(e, "root")?.into(), created: n(e, "at")?, removed: false }); }
-            "ProjectRemoved" => { let id = s(e, "id")?; let p = self.projects.entry(id.into()).or_insert(Project { title: String::new(), root: String::new(), created: 0, removed: true }); p.removed = true; }
+            "ProjectCreated" => { let id = s(e, "id")?; let proj = Project { title: s(e, "title")?.into(), root: s(e, "root")?.into(), created: n(e, "at")?, removed: false }; self.pebble.upsert_project(id, &proj); self.projects.insert(id.into(), proj); }
+            "ProjectRemoved" => { let id = s(e, "id")?; let p = self.projects.entry(id.into()).or_insert(Project { title: String::new(), root: String::new(), created: 0, removed: true }); p.removed = true; self.pebble.remove_project(id); }
             "ThreadCreated" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
                 let mode = s(e, "env")?;
                 self.threads.insert(id.into(), Thread { project: s(e, "project")?.into(), title: s(e, "title")?.into(), created: at, activity: at, turn: Turn::Idle, pending: 0,
                     archived: false, override_: Override::None, settled_at: 0, unsettled_at: 0, pinned: false, pinned_at: 0, worktree_mode: mode == "worktree",
                     branch: s(e, "branch")?.into(), worktree: s(e, "worktree")?.into(), provider: s(e, "provider")?.into(), model: s(e, "model")?.into(), session: String::new(), deleted: false });
+                self.sync_pebble_thread(id);
             }
-            "ThreadRenamed" => { let id = s(e, "id")?; let t = s(e, "title")?.to_string(); self.thread_mut(id).title = t; }
+            "ThreadRenamed" => { let id = s(e, "id")?; let t = s(e, "title")?.to_string(); self.thread_mut(id).title = t; self.sync_pebble_thread(id); }
             "ThreadProjectSet" => {
                 let id = s(e, "id")?; let p = s(e, "project")?.to_string();
                 let t = self.thread_mut(id);
                 t.project = p; t.worktree_mode = false; t.branch.clear(); t.worktree.clear();
+                self.sync_pebble_thread(id);
             }
             "MessagePosted" => {
                 let th = s(e, "thread")?; let id = s(e, "msg")?; let role = s(e, "role")?; let at = n(e, "at")?; let text = s(e, "text")?;
-                if role == "user" { let t = self.thread_mut(th); t.activity = at; t.unsettled_at = at; }
+                if role == "user" { let t = self.thread_mut(th); t.activity = at; t.unsettled_at = at; self.sync_pebble_thread(th); }
                 self.post(th, id); fam::on_post(self, th, id, at, Some((role, text)));
             }
             "TurnChanged" => {
@@ -252,8 +273,9 @@ impl State {
                 if st == Turn::Running && at > 0 { self.ext.turn_start.insert(th.into(), at); }
                 if st != Turn::Running { self.settings.remove(&format!("plan.executing.{th}")); }
                 let t = self.thread_mut(th); t.activity = t.activity.max(at); t.turn = st;
+                self.sync_pebble_thread(th);
             }
-            "PendingChanged" => { let th = s(e, "thread")?; let c = n(e, "count")?; self.thread_mut(th).pending = c; }
+            "PendingChanged" => { let th = s(e, "thread")?; let c = n(e, "count")?; self.thread_mut(th).pending = c; self.pebble.on_pending(th, c); }
             "ActivityLogged" => { let th = s(e, "thread")?; let id = s(e, "act")?; s(e, "tone")?; s(e, "kind")?; s(e, "summary")?; let at = n(e, "at")?; self.post(th, id); fam::on_post(self, th, id, at, None); }
             "ThreadSettled" => {
                 let id = s(e, "id")?; let manual = fam::json::gbool(e, "manual", false); let at = n(e, "at")?;
@@ -263,6 +285,7 @@ impl State {
             "ThreadUnsettled" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
                 let t = self.thread_mut(id); t.activity = t.activity.max(at); t.override_ = Override::ForcedActive; t.unsettled_at = t.settled_at.max(at);
+                self.sync_pebble_thread(id);
             }
             "ThreadWoke" => {
                 let id = s(e, "id")?; let at = n(e, "at")?;
@@ -273,7 +296,7 @@ impl State {
             // manual settle, so an archived thread is in its project's Done list and no thread is out of sight; an unarchive changes nothing
             "ThreadArchived" => { let id = s(e, "id")?; if fam::json::gbool(e, "archived", false) { let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); t.override_ = Override::ForcedSettled; t.settled_at = t.settled_at.max(at); t.pinned = false; if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); } } } }
             "ThreadPinned" => { let id = s(e, "id")?; let b = fam::json::gbool(e, "pinned", false); let at = fam::json::gnat(e, "at", 0); let t = self.thread_mut(id); if b && !t.pinned { t.pinned_at = at; } t.pinned = b; }
-            "ThreadDeleted" => { let id = s(e, "id")?; self.thread_mut(id).deleted = true; if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } } }
+            "ThreadDeleted" => { let id = s(e, "id")?; self.thread_mut(id).deleted = true; self.pebble.remove_thread(id); if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = String::new(); sum.last_reply = String::new(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } } }
             "WorktreeSet" => { let id = s(e, "id")?; let (b, w) = (s(e, "branch")?.to_string(), s(e, "worktree")?.to_string()); let t = self.thread_mut(id); t.worktree_mode = true; t.branch = b; t.worktree = w; }
             "WorktreeSkipped" => { let id = s(e, "id")?; let t = self.thread_mut(id); t.worktree_mode = false; t.branch.clear(); t.worktree.clear(); }
             "WorktreeRemoved" => { let id = s(e, "id")?; self.thread_mut(id).worktree.clear(); }
@@ -304,15 +327,18 @@ impl State {
                 self.runs.insert(th.into(), bot.into());
                 if conv.starts_with("routine:") { self.ext.routine_runs.insert(th.into()); }
                 else { self.ext.routine_runs.remove(th); }
+                self.sync_pebble_thread(th);
             }
             "UberSet" => { let (bot, uid) = (s(e, "bot")?, s(e, "uid")?); self.set("uber.bot", bot); self.set("uber.uid", uid); }
             "BotSet" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); // Bot.keep.k: an edit with an empty thread keeps the one the bot has
-                if !th.is_empty() || !self.bot_threads.contains_key(id) { self.bot_threads.insert(id.into(), th.into()); }
+                if !th.is_empty() || !self.bot_threads.contains_key(id) { self.bot_threads.insert(id.into(), th.into()); self.pebble.set_bot_thread(id, th); }
                 let old = self.bots_nav.get(id);
                 let about = e.get("persona").and_then(Value::as_str).map(bot_about).unwrap_or_else(|| old.map_or(String::new(), |b| b.about.clone()));
-                self.bots_nav.insert(id.into(), BotNav { name: s(e,"name")?.into(), thread: self.bot_threads[id].clone(), look:cat_look(e), color:cat::parse_color(s(e,"color")?).map(cat::color_hex).unwrap_or_default(), auto:cat::follows_name(e["auto"].as_bool(), e["look"].as_u64().unwrap_or(0), e["name"].as_str().unwrap_or("")),
-                    about, created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) }); }
-            "BotDeleted" => { let id = s(e, "id")?; self.bot_threads.remove(id); self.bots_nav.remove(id); }
+                let bnav = BotNav { name: s(e,"name")?.into(), thread: self.bot_threads[id].clone(), look:cat_look(e), color:cat::parse_color(s(e,"color")?).map(cat::color_hex).unwrap_or_default(), auto:cat::follows_name(e["auto"].as_bool(), e["look"].as_u64().unwrap_or(0), e["name"].as_str().unwrap_or("")),
+                    about, created:old.map_or(n(e,"at")?,|b|b.created), talked:old.map_or(0,|b|b.talked) };
+                self.pebble.upsert_bot(id, &bnav);
+                self.bots_nav.insert(id.into(), bnav); }
+            "BotDeleted" => { let id = s(e, "id")?; self.bot_threads.remove(id); self.bots_nav.remove(id); self.pebble.remove_bot(id); }
             "RoomSet" => { let id = s(e,"id")?; let old = self.rooms_nav.get(id).cloned(); let was = old.as_ref().map_or((false,false),|r|(r.ephemeral,r.closed)); let (ephemeral,closed) = room_life(e,was);
                 let keep = |k: &str, o: Option<&String>| e.get(k).and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| o.cloned().unwrap_or_default());
                 let o = old.as_ref(); let ms: Vec<&str> = s(e,"members")?.split('\n').filter(|s|!s.is_empty()).collect();
@@ -320,29 +346,38 @@ impl State {
                 let kind = keep("kind", o.map(|r| &r.kind)); let threads: Vec<String> = ms.iter().filter_map(|m| m.strip_prefix("thread:")).map(str::to_string).collect();
                 if kind == "swarm" { for t in &threads { self.swarm_of.insert(t.clone(), id.to_string()); } }
                 let at = e["at"].as_u64().unwrap_or(0);
-                self.rooms_nav.insert(id.into(), RoomNav { name:s(e,"name")?.into(), members:ms.len(), ephemeral, closed, kind, project: keep("project", o.map(|r| &r.project)), state: keep("state", o.map(|r| &r.state)), reason: keep("reason", o.map(|r| &r.reason)),
-                    threads, created: o.map_or(at, |r| r.created), last: o.map_or(at, |r| r.last.max(at)) }); }
-            "RoomDeleted" => { if let Some(r) = self.rooms_nav.remove(s(e,"id")?) { for t in r.threads { self.swarm_of.remove(&t); } } }
-            "RoomPosted" => { if let Some(r) = self.rooms_nav.get_mut(s(e,"room")?) { r.last = r.last.max(e["at"].as_u64().unwrap_or(0)) } if let Some(bot)=self.bots_nav.get_mut(s(e,"from")?) { bot.talked=n(e,"at")?; } }
+                let rnav = RoomNav { name:s(e,"name")?.into(), members:ms.len(), ephemeral, closed, kind, project: keep("project", o.map(|r| &r.project)), state: keep("state", o.map(|r| &r.state)), reason: keep("reason", o.map(|r| &r.reason)),
+                    threads, created: o.map_or(at, |r| r.created), last: o.map_or(at, |r| r.last.max(at)) };
+                self.pebble.upsert_room(id, &rnav);
+                self.rooms_nav.insert(id.into(), rnav); }
+            "RoomDeleted" => { let id = s(e,"id")?; if let Some(r) = self.rooms_nav.remove(id) { for t in r.threads { self.swarm_of.remove(&t); } } self.pebble.remove_room(id); }
+            "RoomPosted" => { if let Some(r) = self.rooms_nav.get_mut(s(e,"room")?) { r.last = r.last.max(e["at"].as_u64().unwrap_or(0)) } let from = s(e,"from")?; if let Some(bot)=self.bots_nav.get_mut(from) { let at = n(e,"at")?; bot.talked=at; self.pebble.on_bot_talked(from, at); } }
             "TaskDelegated" => {
                 let (task, parent, child) = (s(e, "task")?, s(e, "parent")?, s(e, "child")?); n(e, "depth")?;
                 let before = fam::ext::task_before(self, task);
                 self.tasks.insert(task.into(), (parent.into(), child.into(), false, TaskSt::Queued));
+                self.pebble.on_task(task, parent, child, false);
                 fam::ext::task_index(self, task, before);
                 // State.delegated -> State.task_parent: seed thread.parent.<child> once, unless a bot's thread delegated
                 let (parent, child) = (s(e, "parent")?, s(e, "child")?);
-                if !self.bot_threads.values().any(|t| t == parent) {
+                if !self.bot_threads_has(parent) {
                     let k = format!("thread.parent.{child}");
                     if !self.settings.contains_key(&k) { self.set(&k, parent); }
                 }
             }
             "TaskStateSet" => { let (task, want) = (s(e, "task")?, TaskSt::parse(s(e, "state")?).unwrap_or(TaskSt::Cancelled)); s(e, "summary")?;
                 let before = fam::ext::task_before(self, task);
-                let t = self.tasks.entry(task.into()).or_insert((String::new(), String::new(), true, TaskSt::Cancelled)); t.3 = TaskSt::next(t.3, want); t.2 = t.3.terminal();
+                let (p, c, term) = {
+                    let t = self.tasks.entry(task.into()).or_insert((String::new(), String::new(), true, TaskSt::Cancelled));
+                    t.3 = TaskSt::next(t.3, want);
+                    t.2 = t.3.terminal();
+                    (t.0.clone(), t.1.clone(), t.2)
+                };
+                self.pebble.on_task(task, &p, &c, term);
                 fam::ext::task_index(self, task, before); }
-            "AskOpened" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); self.asks.insert(id.into(), (th.into(), true));
+            "AskOpened" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); self.asks.insert(id.into(), (th.into(), true)); self.pebble.on_ask_opened(id, th);
                 self.ask_data.retain(|a| a.0 != id); self.ask_data.push((id.into(), th.into(), s(e, "kind")?.into(), s(e, "tool")?.into(), s(e, "detail")?.into(), s(e, "options")?.into())); }
-            "AskClosed" => { let id = s(e, "id")?; self.ask_data.retain(|a| a.0 != id); if self.lean { self.asks.remove(id); } else if let Some(a) = self.asks.get_mut(id) { a.1 = false; } else { self.asks.insert(id.into(), (String::new(), false)); } }
+            "AskClosed" => { let id = s(e, "id")?; self.ask_data.retain(|a| a.0 != id); self.pebble.on_ask_closed(id); if self.lean { self.asks.remove(id); } else if let Some(a) = self.asks.get_mut(id) { a.1 = false; } else { self.asks.insert(id.into(), (String::new(), false)); } }
             "TurnQueued" => { let (th, msg, text) = (s(e, "thread")?, s(e, "msg")?, s(e, "text")?);
                 if msg.starts_with("handoff:") { let x = self.ext.sess.entry(th.into()).or_default(); x.handed = e.get("at").and_then(Value::as_u64).unwrap_or(0); x.why = fam::ext::handoff_why(msg).into(); }
                 self.queue.entry(th.into()).or_default().push((msg.into(), text.into())); }

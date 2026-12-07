@@ -182,7 +182,7 @@ pub fn want(st: &State, id: &str, status: &str) -> &'static str {
         "failed" => "failed",
         "blocked" => {
             if st.ask_data.iter().any(|a| a.1 == id && a.2 == "approval") { "approval" }
-            else if st.asks.values().any(|(th, open)| *open && th == id) { "question" }
+            else if st.pebble.has_open_ask(id) { "question" }
             else if st.threads.get(id).map_or(false, |t| t.pending > 0) { "approval" } else { "" }
         }
         _ => "",
@@ -195,7 +195,7 @@ fn agents_note(st: &State, id: &str) -> String {
         let why = st.settings.get(&format!("liveness.{id}")).and_then(|v| serde_json::from_str::<Value>(v).ok()).and_then(|v| v.get("reason").and_then(|r| r.as_str().map(|s| s.to_string()))).unwrap_or_default();
         return format!("Stalled: {why}");
     }
-    let kids = st.tasks.values().filter(|(p, _, term, _)| p == id && !*term).count();
+    let kids = st.pebble.active_task_count(id);
     let bg = st.settings.get(&format!("bg.{id}")).map(|s| s.as_str()).unwrap_or("");
     let agents = bg.split('\n').filter(|l| !l.is_empty()).filter(|l| l.split('\t').nth(4).map_or(false, |k| k == "subagent") && !l.split('\t').nth(1).unwrap_or("").starts_with("\u{1}ended:")).count();
     let n = kids + agents;
@@ -272,7 +272,7 @@ pub fn swarm_rows(st: &State, o: &Opts, pid: &str) -> Vec<Value> {
 struct Shelves<'a> { pinned: Vec<&'a str>, active: Vec<&'a str>, settled: Vec<&'a str>, hidden: Vec<&'a str>, snoozed: Vec<&'a str> }
 
 fn shelves_of<'a>(st: &'a State, project: &str, now: u64, kids: &HashSet<&str>) -> Shelves<'a> {
-    let mut ids: Vec<&str> = st.threads.iter().filter(|(i, t)| t.project == project && !kids.contains(i.as_str()) && !st.run_hidden(i)).map(|(i, _)| i.as_str()).collect();
+    let mut ids: Vec<&str> = st.pebble.project_threads(project).into_iter().flatten().map(String::as_str).filter(|i| !kids.contains(i) && !st.run_hidden(i)).collect();
     ids.sort();
     shelves_from(st, &ids, now)
 }
@@ -393,7 +393,10 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
 /// The Scratch chats (Conversation history), newest first, each with whether it wants attention (Legacy.live): the open one, one with an ask or a running turn,
 /// or one still on the Pinned or Active shelf. The sidebar's group and the phones' `history.list` both read this, so they list the same chats.
 pub fn scratch_chats<'a>(st: &'a State, now: u64, selected: &str) -> Vec<(&'a str, &'a Thread, bool)> {
-    let mut all: Vec<(&str, &Thread)> = st.threads.iter().filter(|(i, t)| t.project == SCRATCH && !t.deleted && !t.archived && display_parent(st, i).is_empty() && !st.run_hidden(i)).map(|(i, t)| (i.as_str(), t)).collect();
+    let mut all: Vec<(&str, &Thread)> = st.pebble.project_threads(SCRATCH).into_iter().flatten()
+        .filter_map(|i| st.threads.get(i).map(|t| (i.as_str(), t)))
+        .filter(|(i, t)| !t.deleted && !t.archived && display_parent(st, i).is_empty() && !st.run_hidden(i))
+        .collect();
     all.sort_by(|a, b| b.1.activity.cmp(&a.1.activity).then(a.0.cmp(b.0)));
     let wants = |id: &str, t: &Thread| { let until = st.snooze_until.get(id).copied().unwrap_or(0); id == selected || t.pending > 0 || t.turn == Turn::Running || matches!(shelf_at(t, until, now), Shelf::Pinned | Shelf::Active) };
     all.into_iter().map(|(id, t)| (id, t, wants(id, t))).collect()
