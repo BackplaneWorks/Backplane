@@ -40,11 +40,18 @@ pub fn provider_row(link: &str, name: &str, p: &Value, keymode: bool) -> Value {
         // a sign-in with a link is two steps in words: its screen, the terminal keys and the key mode are for the ones with none (a CLI
         // that signs in only in its own terminal)
         if !url.is_empty() {
-            let second = if code.is_empty() { "2. Paste the code the page shows into the box, then Send.".to_string() } else { format!("2. Enter this code there: {code}") };
             let mut b = vec![btn("Open the link", "open-url", url, true), btn("Copy the link", "copy", url, false)];
-            if !code.is_empty() { b.push(btn("Copy the code", "copy", code, false)) }
+            if !code.is_empty() {
+                b.push(btn("Copy the code", "copy", code, false));
+                b.push(btn("Stop", "machine-signin-stop", &v, false));
+                return row(
+                    &format!("{title}: signing in on {name}"),
+                    &format!("1. Open the link and sign in.\n2. Enter this code there: {code}\nThis updates automatically once you finish in the browser — no code to paste back."),
+                    b,
+                )
+            }
             b.push(send); b.push(btn("Stop", "machine-signin-stop", &v, false));
-            let mut r = row(&format!("{title}: signing in on {name}"), &format!("1. Open the link and sign in.\n{second}"), b);
+            let mut r = row(&format!("{title}: signing in on {name}"), "1. Open the link and sign in.\n2. Paste the code the page shows into the box, then Send.", b);
             r["fields"] = json!([masked("sikeys", "The code the page shows")]);
             return r
         }
@@ -229,19 +236,24 @@ mod tests {
         let r = rows("p1", &info(d, json!({}), "")); assert_eq!((actions(&r[5]), r[5]["tone"].as_str().unwrap()), (vec!["machine-signin-install".to_string()], "bad"));
     }
     #[test] fn a_sign_in_running_there_is_two_steps_with_its_link_and_a_box_and_a_terminal_only_one_shows_its_screen() {
+        // device-auth (url + code, e.g. Codex): no paste box and no Send button; finishes automatically in the browser
         let r = &rows("p1", &info(data(), json!({}), ""))[3];
-        assert_eq!(actions(r), ["open-url", "copy", "copy", "secret-save", "machine-signin-stop"], "the link, the code, Send and Stop: no terminal keys");
-        assert_eq!(r["note"], "1. Open the link and sign in.\n2. Enter this code there: ABCD-EFGH"); assert!(r["tone"].is_null(), "a sign-in is not a warning");
-        assert_eq!(r["fields"][0], json!({"name":"sikeys","hint":"The code the page shows","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
-        assert!(r["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}codex"));
+        assert_eq!(actions(r), ["open-url", "copy", "copy", "machine-signin-stop"], "device auth has no Send button or terminal keys");
+        assert_eq!(r["note"], "1. Open the link and sign in.\n2. Enter this code there: ABCD-EFGH\nThis updates automatically once you finish in the browser — no code to paste back.");
+        assert!(r["tone"].is_null(), "a sign-in is not a warning");
+        assert!(r["fields"].is_null(), "device auth has no code paste box");
         let mut d = data(); d["providers"][1]["session"] = json!(null);
         let quiet = rows("p1", &info(d, json!({}), ""));
         assert_eq!(quiet.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect::<Vec<_>>(), ["p1\u{1f}codex"], "Claude is signed in there: the lit button is the first agent that is not");
         let all = rows("p1", &info(data(), json!({}), ""));
         assert_eq!(all.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).count(), 1, "the link is the one lit button while a sign-in runs");
-        // no code on the screen: the page shows one to paste
+        // no code on the screen (e.g. Claude, Antigravity): the page shows one to paste back
         let mut d = data(); d["providers"][1]["session"]["code"] = json!("");
-        assert_eq!(rows("p1", &info(d, json!({}), ""))[3]["note"], "1. Open the link and sign in.\n2. Paste the code the page shows into the box, then Send.");
+        let paste = &rows("p1", &info(d, json!({}), ""))[3];
+        assert_eq!(paste["note"], "1. Open the link and sign in.\n2. Paste the code the page shows into the box, then Send.");
+        assert_eq!(actions(paste), ["open-url", "copy", "secret-save", "machine-signin-stop"]);
+        assert_eq!(paste["fields"][0], json!({"name":"sikeys","hint":"The code the page shows","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
+        assert!(paste["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}codex"));
         // no link: the CLI signs in in its own terminal, so its last lines and the keys are shown
         let mut d = data(); d["providers"][1]["session"]["url"] = json!(""); d["providers"][1]["session"]["code"] = json!("");
         let mut i = info(d, json!({}), "");
