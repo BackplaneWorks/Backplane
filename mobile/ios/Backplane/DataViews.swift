@@ -388,7 +388,7 @@ struct DataThreadsView: View {
             else if !r.file.isEmpty { DataViewerView(client: client, thread: DThread.stub(id: r.id, title: (r.file as NSString).lastPathComponent), openFile: r.file, line: r.line) }
             else { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) } // never a blank page while the thread list comes
         }
-        .navigationDestination(for: DPage.self) { p in if p.name == "settings" { DataSettingsView(client: client) } else if let sub = DSettingsPage(rawValue: p.name) { DataSettingsPageView(client: client, page: sub) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }
+        .navigationDestination(for: DPage.self) { p in if p.name == "settings" { DataSettingsView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }
         .navigationDestination(for: DAccountRoute.self) { DataAccountView(client: client, route: $0) }
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
@@ -3316,14 +3316,15 @@ struct DataViewerBackgroundSection: View {
         })
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DHeading(text: Tr.k("ios.viewerbg"))
+        VStack(alignment: .leading, spacing: 10) {
             DChoices(options: [(label: Tr.k("ios.viewerbg.auto"), value: "auto"), (label: Tr.k("settings.theme.light"), value: "light"),
                                (label: Tr.k("settings.theme.dark"), value: "dark"), (label: Tr.k("ios.viewerbg.custom"), value: "custom")],
                      value: $settings.viewerBg).accessibilityIdentifier("settings.viewerbg")
-            ColorPicker(Tr.k("ios.viewerbg.color"), selection: colour, supportsOpacity: false)
-                .dui(15).accessibilityIdentifier("settings.viewerbg.color")
-            Text(Tr.k("ios.viewerbg.note")).dui(13).foregroundStyle(BackplaneDesign.dim)
+            if settings.viewerBg == "custom" {
+                ColorPicker(Tr.k("ios.viewerbg.color"), selection: colour, supportsOpacity: false)
+                    .dui(14).accessibilityIdentifier("settings.viewerbg.color")
+            }
+            Text(Tr.k("ios.viewerbg.note")).dui(12).foregroundStyle(BackplaneDesign.dim)
         }
     }
 }
@@ -3334,17 +3335,19 @@ struct DataUpdateSection: View {
     @State private var status: DUpdate?
     private func load(_ m: String, _ p: [String: Any] = [:]) async { if let r: DUpdate = try? await client.call(m, p) { status = r } }
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DHeading(text: Tr.t("Updates"))
+        VStack(alignment: .leading, spacing: 10) {
             if let u = status {
-                Text(verbatim: "Backplane \(u.current)").dmono(13)
-                Text(Tr.t(u.line)).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("settings.update.line")
-                DChoices(options: [(label: Tr.t("stable"), value: "stable"), (label: Tr.t("beta"), value: "beta")],
+                HStack {
+                    Text(verbatim: "Backplane \(u.current)").dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                    Spacer()
+                }
+                Text(Tr.t(u.line)).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("settings.update.line")
+                DChoices(options: [(label: Tr.t("Stable"), value: "stable"), (label: Tr.t("Beta"), value: "beta")],
                          value: Binding(get: { u.channel }, set: { c in Task { await load("update.channel", ["channel": c]) } })).accessibilityIdentifier("settings.update.channel")
                 if u.canCheck {
-                    Button(Tr.t("Check now")) { Task { await load("update.check"); try? await Task.sleep(for: .seconds(3)); await load("update.status") } }.buttonStyle(DButton()).accessibilityIdentifier("settings.update.check")
+                    Button(Tr.t("Check now")) { Task { await load("update.check"); try? await Task.sleep(for: .seconds(3)); await load("update.status") } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("settings.update.check")
                 }
-            } else { Text(Tr.t("Not connected")).dmono(11).foregroundStyle(BackplaneDesign.dim) }
+            } else { Text(Tr.t("Not connected")).dmono(12).foregroundStyle(BackplaneDesign.dim) }
         }
         .task(id: client.conn) { await load("update.status") }
     }

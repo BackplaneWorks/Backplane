@@ -115,7 +115,7 @@ internal fun dAgo(ms: Long): String {
 @Composable internal fun DDot(c: Color, size: Int = 6) = Box(Modifier.size(size.dp).background(c))
 @Composable internal fun DLine() = Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.outlineVariant))
 
-private sealed interface Page { object Improve : Page; data class Room(val room: DataClient.Room) : Page; data class Viewer(val id: String, val file: String = "", val line: Int = 0, val from: Page? = null) : Page; object Home : Page; data class Hub(val from: Page) : Page; data class Thread(val id: String, val from: Page? = null) : Page; data class Swarm(val room: String) : Page; data class Sub(val id: String, val key: String) : Page; object Settings : Page; data class Folders(val clone: CloneAsk? = null) : Page; data class New(val project: String) : Page; object Accounts : Page; object Mcp : Page; data class Term(val key: String, val from: Page) : Page; data class Terms(val project: String?, val from: Page) : Page; data class Account(val id: String, val start: Boolean, val n: Long = System.nanoTime()) : Page }
+private sealed interface Page { object Improve : Page; data class Room(val room: DataClient.Room) : Page; data class Viewer(val id: String, val file: String = "", val line: Int = 0, val from: Page? = null) : Page; object Home : Page; data class Hub(val from: Page) : Page; data class Thread(val id: String, val from: Page? = null) : Page; data class Swarm(val room: String) : Page; data class Sub(val id: String, val key: String) : Page; object Settings : Page; data class SettingsSub(val section: SettingsSectionId, val highlightRow: String? = null) : Page; data class Folders(val clone: CloneAsk? = null) : Page; data class New(val project: String) : Page; object Accounts : Page; object Mcp : Page; data class Term(val key: String, val from: Page) : Page; data class Terms(val project: String?, val from: Page) : Page; data class Account(val id: String, val start: Boolean, val n: Long = System.nanoTime()) : Page }
 
 @Composable
 fun DataRoot() {
@@ -160,7 +160,7 @@ fun DataRoot() {
             LinkTarget.Kind.FILE -> page = Page.Viewer(t.id, t.path, t.line, from = page)
             // (a project's page left open over the list would stay in front of the project the link names: the list shows, that project lit)
             LinkTarget.Kind.PROJECT -> { DataClient.focusProject = t.id; homeSecPage = null; page = Page.Home }
-            LinkTarget.Kind.SETTINGS -> page = if (t.id == "accounts") Page.Accounts else Page.Settings
+            LinkTarget.Kind.SETTINGS -> page = if (t.id == "accounts") Page.Accounts else SettingsSectionId.canonical(t.id)?.let { Page.SettingsSub(it) } ?: Page.Settings
             LinkTarget.Kind.ROOM -> {
                 // a swarm's page is its room's: as the hub's link.resolve says (`swarm`), else as the swarm list knows it (loaded once if it does not yet)
                 if (!t.swarm && Swarms.on() && !Swarms.isSwarm(t.id)) Swarms.load()
@@ -192,7 +192,8 @@ fun DataRoot() {
             is Page.Thread -> { BackHandler { page = p.from ?: Page.Home }; CompositionLocalProvider(LocalOpenSub provides { k -> page = Page.Sub(p.id, k) }) { ThreadScreen(p.id, { page = Page.Viewer(p.id) }, { page = Page.Hub(p) }, { page = Page.Thread(it) }, { page = Page.Settings }, openProject = { row -> homeSecPage = DataClient.usingKey to row; page = Page.Home }) { page = p.from ?: Page.Home } } }
             is Page.Swarm -> { BackHandler { page = Page.Home }; SwarmScreen(p.room, { page = Page.Home }, openProject = { row -> homeSecPage = DataClient.usingKey to row; page = Page.Home }) { page = Page.Thread(it, p) } }
             is Page.Sub -> { BackHandler { page = Page.Thread(p.id) }; SubScreen(p.id, p.key) { page = Page.Thread(p.id) } }
-            Page.Settings -> { BackHandler { page = Page.Home }; SettingsScreen({ page = Page.Home }, { page = Page.Hub(Page.Settings) }, { page = Page.Accounts }, { page = Page.Mcp }) { page = Page.Improve } }
+            Page.Settings -> { BackHandler { page = Page.Home }; SettingsIndexScreen(back = { page = Page.Home }, openSection = { sec, hl -> page = Page.SettingsSub(sec, hl) }, openAccounts = { page = Page.Accounts }) }
+            is Page.SettingsSub -> { BackHandler { page = Page.Settings }; SettingsSubScreen(section = p.section, highlightRow = p.highlightRow, back = { page = Page.Settings }, home = { page = Page.Home }, hub = { page = Page.Hub(p) }, mcp = { page = Page.Mcp }, improve = { page = Page.Improve }) }
             Page.Mcp -> { BackHandler { page = Page.Settings }; McpScreen { page = Page.Settings } }
             Page.Accounts -> { BackHandler { page = Page.Settings }; AccountsScreen({ page = Page.Settings }) { page = Page.Account(it, false) } }
             is Page.Account -> { BackHandler { page = Page.Accounts }; key(p) { AccountScreen(p.id, p.start, { page = Page.Accounts }) { page = Page.Account(it, false) } } } // each opening its own screen: an alert's tap reads the account afresh and starts the sign-in
@@ -2105,7 +2106,7 @@ private fun BotTasksPanel(bot: String, threadState: String?) {
 }
 
 private const val APPROVAL_LABEL_KEY = "label_key"
-private const val APPROVAL_UNTIL_TIME = "until_time"
+internal const val APPROVAL_UNTIL_TIME = "until_time"
 
 private fun approvalLine(card: org.json.JSONObject, label: String, args: String): String? =
     HubSays.line(card.optString(label), HubSays.args(card.optJSONArray(args)))
@@ -2371,7 +2372,7 @@ internal fun BotDeleteDialog(b: DataClient.Bot, done: () -> Unit) {
 
 /** Settings' Bots: this hub's bots the hub offers Delete bot for (`bots.list` rows with `delete`; never the uberbot), each with Delete bot. */
 @Composable
-private fun BotsSettings() {
+internal fun BotsSettings() {
     LaunchedEffect(Unit) { runCatching { DataClient.loadBots() } }
     val bots = DataClient.bots.filter { it.delete }
     if (bots.isEmpty()) return
@@ -2388,285 +2389,6 @@ private fun BotsSettings() {
 }
 
 // ---- settings, folders, new thread
-@Composable
-private fun SettingsScreen(back: () -> Unit, hub: () -> Unit, accounts: () -> Unit, mcp: () -> Unit, improve: () -> Unit) {
-    Column(Modifier.fillMaxSize()) {
-        DBar(Msg.palette_settings, back)
-        val scroll = rememberScrollState()
-        val index = remember { SettingsIndex() }
-        CompositionLocalProvider(LocalSettingsIndex provides index) {
-        Column(Modifier.padding(16.dp).verticalScroll(scroll).onGloballyPositioned { index.content(it) }, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            // the section index: a chip per heading below, a tap scrolls to it
-            SettingsIndexChips(index, scroll)
-            SettingsSection("hubs", Msg.native_settings_hubs, upper = true)
-            var forget by remember { mutableStateOf<String?>(null) }
-            DataClient.links.mapNotNull { Pairing.key(it) }.forEachIndexed { i, k ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // the hub connected to now: the one in use, or the home hub while that one cannot be reached
-                    val on = k == DataClient.usingKey
-                    Text(DataClient.hubLabel(k), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    // its state as the app's small pill, on the address's line
-                    if (on) StatusPill(when (DataClient.conn) {
-                        DataClient.Conn.ONLINE -> StatusPillModel(PillKind.DONE, Msg.android_online, PillTone.OK)
-                        DataClient.Conn.CONNECTING -> StatusPillModel(PillKind.WAITING, Msg.android_connecting_word, PillTone.WAIT)
-                        else -> StatusPillModel(PillKind.FAILED, Msg.android_offline_word, PillTone.BAD_OUTLINE)
-                    }, Modifier.testTag("settings.hub.state.$k"))
-                    if (k == DataClient.homeKey) DMono(Msg.native_hub_home, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.hub.home.$k"))
-                    if (i == 0 && DataClient.onHome) DMono(Msg.native_hub_unreachable, dcs.onSurfaceVariant, 12)
-                    if (i > 0 && !on) DBtn(Msg.android_hub_use, false, modifier = Modifier.testTag("settings.hub.use.$k")) { DataClient.useHub(k); back() }
-                    DBtn(Msg.bots_memory_forget, false, modifier = Modifier.testTag("settings.hub.forget.$k"), danger = true) { forget = k }
-                }
-            }
-            // why it is offline, when known (the state itself is the pill above)
-            if (DataClient.conn == DataClient.Conn.OFFLINE && DataClient.failure.isNotEmpty()) DMono(Msg.android_offline(DataClient.failure), dcs.onSurfaceVariant, 12)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DBtn(Msg.android_hub, false, modifier = Modifier.testTag("settings.hub"), onClick = hub)
-                DBtn(Msg.android_hub_add, false, modifier = Modifier.testTag("settings.hub.add")) { DataClient.pairingError = ""; DataClient.adding = true }
-            }
-            DLine()
-            EnterpriseCard(inSettings = true, onConnected = back)
-            DLine()
-            // the uberbot's name and cat (feature cats), beside the agents' settings
-            if (DataClient.has("cats")) UberSettings()
-            BotsSettings()
-            // the agents' accounts, and the MCP servers every agent gets (feature mcpsettings)
-            if (DataClient.has("accounts") || DataMcp.available) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (DataClient.has("accounts")) DBtn(Msg.android_accounts, false, modifier = Modifier.testTag("settings.accounts"), onClick = accounts)
-                if (DataMcp.available) McpEntry(mcp)
-            }
-            forget?.let { k ->
-                AlertDialog(shape = dShapeDialog, onDismissRequest = { forget = null }, title = { Text(Msg.android_hub_forget_ask(k)) },
-                    text = { Text(Msg.android_hub_forget_note) },
-                    confirmButton = { TextButton({ forget = null; DataClient.forgetHub(k); if (DataClient.link == null) back() }) { Text(Msg.bots_memory_forget) } },
-                    dismissButton = { TextButton({ forget = null }) { Text(Msg.common_cancel) } })
-            }
-            DLine()
-            UpdateSection()
-            DLine()
-            DBtn(Msg.android_improve, false, modifier = Modifier.testTag("settings.improve"), onClick = improve)
-            DLine()
-            if (DataClient.has("approvalcards")) {
-                SettingsSection("permissions", Msg.approval_grants_head)
-                key(DataClient.usingKey, DataClient.conn) { PermissionsSettings() }
-                DLine()
-            }
-            if (DataVoice.available) VoiceSettings()
-            if (DataDevices.available) { DevicesSettings(); DLine() }
-            DataClient.home?.let { h ->
-                SettingsSection("home", Msg.home_machine)
-                val whereText = when (h.kind) {
-                    "local" -> "${h.name.ifEmpty { "This machine" }} (this machine)"
-                    "boat" -> "${h.name.ifEmpty { "Cloud VM" }} (Cloud VM)"
-                    else -> h.name.ifEmpty { "Linked machine" }
-                }
-                DMono(DataClient.presence?.whereText ?: whereText, dcs.onSurface, 13)
-                (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) -> DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8) }
-                // the machines' versions, calm or not: here is where a person looks for it
-                DataClient.fleet?.line()?.let { (line, attention) -> DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.fleet"), lines = 4) }
-                // what may be pressed is what the hub offers on the presence (an older hub: the home's own flag)
-                val pr = DataClient.presence
-                if (DataClient.presenceStale) DMono(Msg.presence_stale, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.stale"), lines = 4)
-                // one button for one move: when the Machines rows under this section already offer it (`machine-home`), theirs is the one
-                val movedBelow = DataMachines.available && PageRow.offers(SettingsNav.split(DataMachines.rows, SettingsNav.debugAdv).first, "machine-home")
-                if ((pr?.offers("move_here") ?: h.canMoveHere) && !movedBelow) {
-                    DBtn(if (pr != null) Msg.presence_act_move_here(pr.name) else Msg.home_move_here, true, modifier = Modifier.testTag("settings.home.move")) { DataClient.moveHomeHere() }
-                }
-                DLine()
-            }
-            if (DataMachines.available) { MachinesSettings(); DLine() }
-            if (DataNotify.available) { NotifySettings(); DLine() }
-            if (DataBrowserStart.available) { BrowserStartSettings(); DLine() }
-            if (DataRing.available) { RingSettings(); DLine() }
-            SettingsSection("alerts", Msg.android_alerts_head)
-            var alerts by remember { mutableStateOf(AppSettings.alertsOn()) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(true to "on", false to "off").forEach { (v, l) -> DBtn(if (v) Msg.option_on else Msg.option_off, alerts == v, modifier = Modifier.testTag("settings.alerts.$l")) { alerts = v; AppSettings.putAlerts(v) } } }
-            DText(Msg.android_alerts_note, dcs.onSurfaceVariant, 13, lines = 3)
-            // an older hub has no Notifications page: its quiet hours and urgent switch are drawn here
-            if (DataClient.has("push") && !DataNotify.available) {
-                val quietOn = DataClient.quiet.isNotEmpty() && DataClient.quiet != "off"
-                DText(Msg.android_quiet_head, size = 15, lines = 1)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DBtn(Msg.option_on, quietOn, modifier = Modifier.testTag("settings.quiet.on")) { if (!quietOn) DataClient.putQuiet("22:00-07:00") }
-                    DBtn(Msg.option_off, !quietOn, modifier = Modifier.testTag("settings.quiet.off")) { DataClient.putQuiet("off") }
-                }
-                if (quietOn) DMono(DataClient.quiet.split("-", limit = 2).let { if (it.size == 2) Msg.android_quiet_range(it[0], it[1]) else DataClient.quiet }, dcs.onSurfaceVariant, 12)
-                DText(Msg.android_urgent_head, size = 15, lines = 1)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DBtn(Msg.option_on, DataClient.quietUrgent, modifier = Modifier.testTag("settings.urgent.on")) { DataClient.putQuietUrgent(true) }
-                    DBtn(Msg.option_off, !DataClient.quietUrgent, modifier = Modifier.testTag("settings.urgent.off")) { DataClient.putQuietUrgent(false) }
-                }
-                DText(Msg.android_quiet_note, dcs.onSurfaceVariant, 13, lines = 2)
-            }
-            DLine()
-            SettingsSection("lang", Msg.settings_lang, upper = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("auto" to Msg.settings_lang_auto, "en" to Msg.settings_lang_en, "ja" to Msg.settings_lang_ja, "es" to Msg.settings_lang_es).forEach { (v, l) ->
-                    DBtn(l, AppSettings.lang == v, modifier = Modifier.testTag("settings.lang.$v")) { AppSettings.putLang(v); DataClient.channels() }
-                }
-            }
-            DText(Msg.settings_lang_note, dcs.onSurfaceVariant, 13, lines = 3)
-            DLine()
-            SettingsSection("appearance", Msg.settings_appearance, upper = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("system" to Msg.native_settings_system, "light" to Msg.settings_theme_light, "dark" to Msg.settings_theme_dark).forEach { (m, l) -> DBtn(l, AppSettings.appearance == m, modifier = Modifier.testTag("settings.appearance.$m")) { AppSettings.putAppearance(m) } }
-            }
-            DLine()
-            ViewerBgSettings()
-            DLine()
-            DBtn(Msg.android_unpair, false, modifier = Modifier.testTag("settings.unpair")) { DataClient.unpair(); back() }
-        }
-        }
-    }
-}
-
-// the 3D viewers' background (docs/VIEWER-BACKGROUND.md): Auto, Light, Dark or Custom, a swatch or a typed #rrggbb; kept on this device, live
-private data class PermissionGrant(
-    val id: String,
-    val tool: String,
-    val scope: String,
-    val status: String,
-    val threadTitle: String,
-    val projectName: String,
-    val expiresAt: Long,
-    val untilRevoked: Boolean,
-) {
-    companion object {
-        fun read(reply: org.json.JSONObject): List<PermissionGrant> {
-            val rows = reply.getJSONArray("grants")
-            return List(rows.length()) { i ->
-                val row = rows.getJSONObject(i)
-                PermissionGrant(
-                    row.getString("id"), row.getString("tool"), row.getString("scope"), row.getString("status"),
-                    (row.opt("thread_title") as? String).orEmpty(), (row.opt("project_name") as? String).orEmpty(),
-                    row.optLong("expires_at_ms"), row.optBoolean("until_revoked"),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PermissionsSettings() {
-    val scope = rememberCoroutineScope()
-    val online = DataClient.conn == DataClient.Conn.ONLINE
-    var grants by remember { mutableStateOf<List<PermissionGrant>?>(null) }
-    var confirming by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
-
-    suspend fun load(revoke: String? = null) {
-        busy = true
-        failure = null
-        try {
-            val reply = if (revoke == null) DataClient.call("approval.grants.get")
-                else DataClient.call("approval.grants.revoke", org.json.JSONObject().put("id", revoke))
-            grants = PermissionGrant.read(reply)
-            confirming = null
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            failure = if (revoke == null) Msg.approval_grants_load_failed else Msg.approval_grants_revoke_failed
-        } finally {
-            busy = false
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (online) load() else failure = Msg.approval_grants_load_failed
-    }
-    DText(Msg.approval_grants_note, dcs.onSurfaceVariant, 14, lines = 5)
-    failure?.let {
-        DText(it, dcs.error, 14, lines = 3)
-        if (grants == null) DBtn(Msg.gpui_c_kicad_try_again, false, online && !busy) { scope.launch { load() } }
-    }
-    if (grants == null && failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (grants?.isEmpty() == true) DText(Msg.approval_grants_empty, dcs.onSurface, 14)
-    grants.orEmpty().forEach { grant ->
-        DLine()
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            DText(grant.tool, dcs.onSurface, 15, bold = true, lines = 3)
-            val context = when (grant.scope) {
-                "this_project" -> if (grant.projectName.isBlank()) Msg.approval_grants_project_scope
-                    else Msg.approval_grants_project_named(grant.projectName)
-                "session", APPROVAL_UNTIL_TIME -> if (grant.threadTitle.isBlank()) Msg.approval_grants_thread_scope
-                    else Msg.approval_grants_thread_named(grant.threadTitle)
-                else -> grant.threadTitle
-            }
-            if (context.isNotEmpty()) DText(context, dcs.onSurface, 14, lines = 3)
-            val status = when (grant.status) {
-                "active" -> Msg.approval_grants_active
-                "expired" -> Msg.approval_grants_expired
-                "revoked" -> Msg.approval_grants_revoked
-                else -> null
-            }
-            status?.let { DText(it, dcs.onSurfaceVariant, 13) }
-            val duration = when {
-                grant.expiresAt > 0 -> Msg.approval_scope_until(HubSays.dateTime(grant.expiresAt))
-                grant.untilRevoked -> Msg.approval_grants_until_revoked
-                else -> null
-            }
-            duration?.let { DText(it, dcs.onSurfaceVariant, 13, lines = 2) }
-            if (grant.status == "active") {
-                val confirm = confirming == grant.id
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DBtn(if (confirm) Msg.approval_grants_confirm else Msg.approval_grants_revoke,
-                        false, online && !busy, Modifier.weight(1f), danger = true) {
-                        if (confirm) scope.launch { load(grant.id) } else confirming = grant.id
-                    }
-                    if (confirm) DBtn(Msg.common_cancel, false, !busy) { confirming = null }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ViewerBgSettings() {
-    SettingsSection("viewerbg", Msg.android_viewerbg, upper = true)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf("auto" to Msg.android_viewerbg_auto, "light" to Msg.android_viewerbg_light, "dark" to Msg.android_viewerbg_dark, "custom" to Msg.android_viewerbg_custom)
-            .forEach { (m, l) -> DBtn(l, AppSettings.viewerBg == m, modifier = Modifier.testTag("settings.viewerbg.$m")) { AppSettings.putViewerBg(m) } }
-    }
-    val custom = ViewerBg.parse(AppSettings.viewerBgCustom)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        ViewerBg.SWATCHES.forEach { c ->
-            val on = AppSettings.viewerBg == "custom" && custom == c
-            Box(Modifier.size(30.dp).background(Color(0xFF000000.toInt() or c)).border(BorderStroke(if (on) 2.dp else 1.dp, if (on) dcs.primary else dcs.outlineVariant))
-                .clickable { AppSettings.putViewerBgCustom(ViewerBg.hex(c)) }.testTag("settings.viewerbg.swatch.${ViewerBg.hex(c).drop(1)}"))
-        }
-    }
-    var typed by remember { mutableStateOf(AppSettings.viewerBgCustom) }
-    LaunchedEffect(AppSettings.viewerBgCustom) { if (ViewerBg.parse(typed) != custom) typed = AppSettings.viewerBgCustom }
-    val (top, bottom) = viewerBackdrop()
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        // what the viewers draw now
-        Box(Modifier.size(56.dp, 30.dp).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF000000.toInt() or top), Color(0xFF000000.toInt() or bottom))))
-            .border(BorderStroke(1.dp, dcs.outlineVariant)).testTag("settings.viewerbg.preview"))
-        DField(typed, { v -> typed = v.take(7); if (v.trim().removePrefix("#").length == 6 && ViewerBg.parse(v) != null) AppSettings.putViewerBgCustom(v) },
-            Msg.android_viewerbg_hex, Modifier.width(120.dp).testTag("settings.viewerbg.hex"), mono = true)
-    }
-    DText(Msg.android_viewerbg_note, dcs.onSurfaceVariant, 13, lines = 2)
-}
-
-// the hub's updates: the hub says what to show (update.status); this draws it
-@Composable
-private fun UpdateSection() {
-    val scope = rememberCoroutineScope()
-    var u by remember { mutableStateOf<org.json.JSONObject?>(null) }
-    suspend fun load(m: String, p: org.json.JSONObject = org.json.JSONObject()) { runCatching { DataClient.call(m, p) }.onSuccess { u = it } }
-    LaunchedEffect(DataClient.conn) { load("update.status") }
-    SettingsSection("updates", Msg.android_updates_head)
-    val s = u
-    if (s == null) DMono(Msg.settings_tailscale_notconnected, dcs.onSurfaceVariant, 11) else {
-        Text("Backplane ${s.optString("current")}", color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-        DText(Tr.t(s.optString("line")), dcs.onSurfaceVariant, 13, Modifier.testTag("settings.update.line"), lines = 2)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("stable", "beta").forEach { c -> DBtn(if (c == "stable") Msg.option_stable else Msg.android_option_beta, s.optString("channel") == c, modifier = Modifier.testTag("settings.update.$c")) { scope.launch { load("update.channel", org.json.JSONObject().put("channel", c)) } } }
-        }
-        if (s.optBoolean("canCheck")) DBtn(Msg.settings_update_check, false, modifier = Modifier.testTag("settings.update.check")) { scope.launch { load("update.check"); kotlinx.coroutines.delay(3000); load("update.status") } }
-    }
-}
-
 /** Add project: Open folder (a folder on the hub's machine) or, when the hub has it (feature "clone"), Clone from git. */
 @Composable
 private fun FolderScreen(ask: CloneAsk?, back: () -> Unit, added: (String) -> Unit, cloned: (String?) -> Unit) {

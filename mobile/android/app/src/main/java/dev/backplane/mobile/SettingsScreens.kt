@@ -1,0 +1,961 @@
+package dev.backplane.mobile
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+private val SettingsCardShape = RoundedCornerShape(14.dp)
+private val SettingsIconShape = RoundedCornerShape(8.dp)
+
+private fun SettingsSectionId.iconVector(): ImageVector = when (this) {
+    SettingsSectionId.GENERAL -> Icons.Default.Tune
+    SettingsSectionId.ACCOUNTS -> Icons.Default.People
+    SettingsSectionId.ENTERPRISE -> Icons.Default.Business
+    SettingsSectionId.NOTIFICATIONS -> Icons.Default.Notifications
+    SettingsSectionId.AGENTS -> Icons.Default.Memory
+    SettingsSectionId.VOICE -> Icons.Default.GraphicEq
+    SettingsSectionId.MACHINES -> Icons.Default.Computer
+    SettingsSectionId.EDITORS -> Icons.Default.Build
+    SettingsSectionId.ABOUT -> Icons.Default.Info
+}
+
+// MARK: - Reusable Settings Card & Row Primitives
+
+@Composable
+internal fun SettingsCard(
+    title: String? = null,
+    danger: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!title.isNullOrEmpty()) {
+            Text(
+                title.uppercase(),
+                color = if (danger) dcs.error else dfaint,
+                fontFamily = BpMono,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(SettingsCardShape)
+                .background(dcs.surface)
+                .border(BorderStroke(1.dp, if (danger) dcs.error.copy(alpha = 0.45f) else dcs.outlineVariant), SettingsCardShape),
+            content = content,
+        )
+    }
+}
+
+@Composable
+internal fun SettingsRow(
+    title: String,
+    subtitle: String? = null,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
+    control: @Composable () -> Unit,
+) {
+    val largeFont = LocalDensity.current.fontScale >= 1.45f
+    val rowMod = modifier
+        .fillMaxWidth()
+        .background(if (highlighted) dcs.primary.copy(alpha = 0.14f) else Color.Transparent)
+        .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, dcs.primary), RoundedCornerShape(8.dp)) else Modifier)
+        .padding(horizontal = 14.dp, vertical = 12.dp)
+
+    if (largeFont) {
+        Column(rowMod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                if (!subtitle.isNullOrEmpty()) {
+                    Text(subtitle, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                }
+            }
+            control()
+        }
+    } else {
+        Row(rowMod, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                if (!subtitle.isNullOrEmpty()) {
+                    Text(subtitle, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                }
+            }
+            control()
+        }
+    }
+}
+
+@Composable
+internal fun SettingsBlockRow(
+    title: String? = null,
+    subtitle: String? = null,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(if (highlighted) dcs.primary.copy(alpha = 0.14f) else Color.Transparent)
+            .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, dcs.primary), RoundedCornerShape(8.dp)) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (!title.isNullOrEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                if (!subtitle.isNullOrEmpty()) {
+                    Text(subtitle, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                }
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+internal fun SettingsAdvancedCard(
+    title: String,
+    count: Int?,
+    tag: String,
+    isOpen: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(SettingsCardShape)
+            .background(dcs.surface)
+            .border(BorderStroke(1.dp, dcs.outlineVariant), SettingsCardShape),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 14.dp)
+                .testTag(tag),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                if (isOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                if (isOpen) Msg.common_hide else Msg.common_show,
+                tint = dcs.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            if (count != null && count > 0) {
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(dcs.surfaceVariant)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text("$count", color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+        }
+        if (isOpen) {
+            DLine()
+            content()
+        }
+    }
+}
+
+private fun currentCapabilities(): SettingsCapabilities = SettingsCapabilities(
+    accounts = DataClient.has("accounts"),
+    mcpsettings = DataMcp.available,
+    approvalcards = DataClient.has("approvalcards"),
+    cats = DataClient.has("cats"),
+    hasDeletableBots = DataClient.bots.any { it.delete },
+    voice = DataVoice.available,
+    ring = DataRing.available,
+    machines = DataMachines.available,
+    devices = DataDevices.available,
+    hasHome = DataClient.home != null,
+    browserstart = DataBrowserStart.available,
+    notifysettings = DataNotify.available,
+    push = DataClient.has("push"),
+    editors = false,
+)
+
+// MARK: - Settings Index Screen
+
+@Composable
+internal fun SettingsIndexScreen(
+    back: () -> Unit,
+    openSection: (SettingsSectionId, String?) -> Unit,
+    openAccounts: () -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val cap = currentCapabilities()
+    val groups = remember(cap) { SettingsCatalog.groupedSections(cap) }
+    val entries = remember(cap) { SettingsCatalog.searchEntries(cap) }
+    val hits = remember(query, entries) { SettingsCatalog.search(query, entries) }
+    val scroll = rememberScrollState()
+
+    Column(Modifier.fillMaxSize().background(dcs.background)) {
+        DBar(Msg.palette_settings, back)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Search bar
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(SettingsCardShape)
+                    .background(dcs.surface)
+                    .border(BorderStroke(1.dp, dcs.outlineVariant), SettingsCardShape)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Default.Search, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                Box(Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(Msg.settings_search, color = dfaint, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp),
+                        cursorBrush = SolidColor(dcs.primary),
+                        modifier = Modifier.fillMaxWidth().testTag("settings.search"),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Close, Msg.common_clear, tint = dfaint, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            if (query.trim().isNotEmpty()) {
+                if (hits.isEmpty()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(Msg.gpui_no_matches, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    }
+                } else {
+                    SettingsCard {
+                        hits.forEachIndexed { idx, hit ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (hit.entry.section == SettingsSectionId.ACCOUNTS) openAccounts()
+                                        else openSection(hit.entry.section, hit.entry.rowId)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("settings.found.${hit.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(28.dp).clip(SettingsIconShape).background(dcs.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(hit.entry.section.iconVector(), null, tint = dcs.primary, modifier = Modifier.size(16.dp))
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(Tr.t(hit.entry.title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    if (hit.matchedKeyword != null) {
+                                        Text(Msg.gpui_settings_matches(hit.matchedKeyword), color = dcs.primary, fontFamily = BpMono, fontSize = 11.sp)
+                                    } else if (hit.entry.subtitle.isNotEmpty()) {
+                                        Text(Tr.t(hit.entry.subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Text(Tr.t(hit.entry.section.navLabel), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
+                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
+                            }
+                            if (idx < hits.lastIndex) DLine()
+                        }
+                    }
+                }
+            } else {
+                groups.forEach { group ->
+                    SettingsCard {
+                        group.forEachIndexed { idx, section ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 56.dp)
+                                    .clickable {
+                                        if (section == SettingsSectionId.ACCOUNTS) openAccounts()
+                                        else openSection(section, null)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp)
+                                    .testTag(section.testTag),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(32.dp).clip(SettingsIconShape).background(dcs.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(section.iconVector(), null, tint = dcs.primary, modifier = Modifier.size(18.dp))
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(Tr.t(section.navLabel), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    SettingsSectionSummary(section)
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                            }
+                            if (idx < group.lastIndex) DLine()
+                        }
+                    }
+                }
+                Text(
+                    Msg.ios_version(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                    color = dfaint,
+                    fontFamily = BpMono,
+                    fontSize = 11.sp,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp).wrapContentWidth(Alignment.CenterHorizontally),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionSummary(section: SettingsSectionId) {
+    when (section) {
+        SettingsSectionId.GENERAL -> {
+            val theme = when (AppSettings.appearance) {
+                "light" -> Msg.settings_theme_light
+                "dark" -> Msg.settings_theme_dark
+                else -> Msg.native_settings_system
+            }
+            Text(theme, color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        SettingsSectionId.ENTERPRISE -> {
+            val hubName = DataClient.usingKey?.let { DataClient.hubLabel(it) } ?: Msg.ios_notpaired
+            val dotColor = when (DataClient.conn) {
+                DataClient.Conn.ONLINE -> dok
+                DataClient.Conn.CONNECTING -> dwarn
+                else -> dcs.error
+            }
+            val connWord = when (DataClient.conn) {
+                DataClient.Conn.ONLINE -> Msg.android_online
+                DataClient.Conn.CONNECTING -> Msg.android_connecting_word
+                else -> Msg.android_offline_word
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                Text("$hubName · $connWord", color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        SettingsSectionId.NOTIFICATIONS -> {
+            val on = AppSettings.alertsOn()
+            Text(if (on) Msg.ios_settings_alerts_on else Msg.ios_settings_alerts_off, color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+        }
+        else -> {}
+    }
+}
+
+// MARK: - Settings Sub-Page Screen
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SettingsSubScreen(
+    section: SettingsSectionId,
+    highlightRow: String?,
+    back: () -> Unit,
+    home: () -> Unit,
+    hub: () -> Unit,
+    mcp: () -> Unit,
+    improve: () -> Unit,
+) {
+    val scroll = rememberScrollState()
+    var activeHighlight by remember(section, highlightRow) { mutableStateOf(highlightRow) }
+    var forgetKey by remember { mutableStateOf<String?>(null) }
+    var enterpriseAdvOpen by rememberSaveable { mutableStateOf(highlightRow == "diagnostics") }
+    var aboutAdvOpen by rememberSaveable { mutableStateOf(highlightRow == "diagnostics") }
+
+    LaunchedEffect(section, highlightRow) {
+        if (!highlightRow.isNullOrEmpty()) {
+            if (highlightRow == "diagnostics") {
+                enterpriseAdvOpen = true
+                aboutAdvOpen = true
+            }
+            delay(2800)
+            if (activeHighlight == highlightRow) activeHighlight = null
+        }
+    }
+
+    fun isLit(rowId: String) = activeHighlight == rowId
+
+    Column(Modifier.fillMaxSize().background(dcs.background)) {
+        DBar(Tr.t(section.pageHeader), back)
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(scroll)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .navigationBarsPadding(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            when (section) {
+                SettingsSectionId.GENERAL -> {
+                    SettingsCard(Msg.settings_appearance) {
+                        SettingsBlockRow(Msg.settings_theme, highlighted = isLit("theme")) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("system" to Msg.native_settings_system, "light" to Msg.settings_theme_light, "dark" to Msg.settings_theme_dark).forEach { (m, l) ->
+                                    DBtn(l, AppSettings.appearance == m, modifier = Modifier.testTag("settings.appearance.$m")) { AppSettings.putAppearance(m) }
+                                }
+                            }
+                        }
+                        DLine()
+                        SettingsBlockRow(Msg.settings_lang, Msg.settings_lang_note, highlighted = isLit("language")) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("auto" to Msg.settings_lang_auto, "en" to Msg.settings_lang_en, "ja" to Msg.settings_lang_ja, "es" to Msg.settings_lang_es).forEach { (v, l) ->
+                                    DBtn(l, AppSettings.lang == v, modifier = Modifier.testTag("settings.lang.$v")) { AppSettings.putLang(v); DataClient.channels() }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCard(Msg.android_viewerbg) {
+                        SettingsBlockRow(highlighted = isLit("viewerbg")) {
+                            ViewerBgSettingsContent()
+                        }
+                    }
+
+                    if (DataBrowserStart.available) {
+                        BrowserStartSettings()
+                    }
+                }
+
+                SettingsSectionId.ENTERPRISE -> {
+                    val keys = DataClient.links.mapNotNull { Pairing.key(it) }
+                    SettingsCard(Msg.native_settings_hubs) {
+                        if (keys.isEmpty()) {
+                            SettingsBlockRow(Msg.ios_notpaired, highlighted = isLit("hubs")) {}
+                        } else {
+                            keys.forEachIndexed { i, k ->
+                                val on = k == DataClient.usingKey
+                                SettingsRow(
+                                    title = DataClient.hubLabel(k),
+                                    subtitle = if (k == DataClient.homeKey) Msg.native_hub_home else if (i == 0 && DataClient.onHome) Msg.native_hub_unreachable else null,
+                                    highlighted = isLit("hubs") && i == 0,
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (on) {
+                                            StatusPill(
+                                                when (DataClient.conn) {
+                                                    DataClient.Conn.ONLINE -> StatusPillModel(PillKind.DONE, Msg.android_online, PillTone.OK)
+                                                    DataClient.Conn.CONNECTING -> StatusPillModel(PillKind.WAITING, Msg.android_connecting_word, PillTone.WAIT)
+                                                    else -> StatusPillModel(PillKind.FAILED, Msg.android_offline_word, PillTone.BAD_OUTLINE)
+                                                },
+                                                Modifier.testTag("settings.hub.state.$k"),
+                                            )
+                                        } else if (i > 0) {
+                                            DBtn(Msg.android_hub_use, false, small = true, modifier = Modifier.testTag("settings.hub.use.$k")) { DataClient.useHub(k); home() }
+                                        }
+                                    }
+                                }
+                                if (i < keys.lastIndex) DLine()
+                            }
+                        }
+                        if (DataClient.conn == DataClient.Conn.OFFLINE && DataClient.failure.isNotEmpty()) {
+                            DLine()
+                            Text(
+                                Msg.android_offline(DataClient.failure),
+                                color = dcs.error,
+                                fontFamily = BpMono,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            )
+                        }
+                        DLine()
+                        FlowRow(
+                            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            DBtn(Msg.android_hub_add, true, small = true, modifier = Modifier.testTag("settings.hub.add")) { DataClient.pairingError = ""; DataClient.adding = true }
+                            DBtn(Msg.android_hub, false, small = true, modifier = Modifier.testTag("settings.hub"), onClick = hub)
+                        }
+                    }
+
+                    EnterpriseCard(inSettings = true, onConnected = home)
+
+                    SettingsAdvancedCard(
+                        title = Msg.mobile_settings_advanced,
+                        count = 2,
+                        tag = "settings.enterprise.adv",
+                        isOpen = enterpriseAdvOpen,
+                        onToggle = { enterpriseAdvOpen = !enterpriseAdvOpen },
+                    ) {
+                        SettingsRow(
+                            title = Msg.bots_tab_status,
+                            subtitle = DataClient.usingKey?.let { DataClient.hubLabel(it) } ?: Msg.ios_notpaired,
+                            highlighted = isLit("diagnostics"),
+                        ) {
+                            DMono(DataClient.conn.name.lowercase(), dcs.onSurfaceVariant, 12)
+                        }
+                        DLine()
+                        SettingsRow(Msg.native_settings_hubs) {
+                            DMono("${keys.size}", dcs.onSurfaceVariant, 12)
+                        }
+                    }
+
+                    if (keys.isNotEmpty()) {
+                        SettingsCard(Msg.delivery_action_remove, danger = true) {
+                            keys.forEachIndexed { i, k ->
+                                SettingsRow(
+                                    title = DataClient.hubLabel(k),
+                                    highlighted = isLit("forget") && i == 0,
+                                ) {
+                                    DBtn(Msg.bots_memory_forget, false, small = true, danger = true, modifier = Modifier.testTag("settings.hub.forget.$k")) { forgetKey = k }
+                                }
+                                if (i < keys.lastIndex) DLine()
+                            }
+                        }
+                    }
+                }
+
+                SettingsSectionId.NOTIFICATIONS -> {
+                    var alerts by remember { mutableStateOf(AppSettings.alertsOn()) }
+                    var haptics by remember { mutableStateOf(AppSettings.haptics) }
+
+                    SettingsCard(Msg.gpui_this_device) {
+                        SettingsRow(
+                            title = Msg.ios_settings_alerts,
+                            highlighted = isLit("alerts"),
+                        ) {
+                            Switch(
+                                checked = alerts,
+                                onCheckedChange = { v -> alerts = v; AppSettings.putAlerts(v) },
+                                modifier = Modifier.testTag("settings.alerts"),
+                            )
+                        }
+                        DLine()
+                        SettingsRow(
+                            title = Msg.native_settings_haptics,
+                            highlighted = isLit("haptics"),
+                        ) {
+                            Switch(
+                                checked = haptics,
+                                onCheckedChange = { v -> haptics = v; AppSettings.putHaptics(v) },
+                                modifier = Modifier.testTag("settings.haptics"),
+                            )
+                        }
+                    }
+
+                    if (DataClient.has("push") && !DataNotify.available) {
+                        val quietOn = DataClient.quiet.isNotEmpty() && DataClient.quiet != "off"
+                        SettingsCard(Msg.android_quiet_head) {
+                            SettingsRow(
+                                title = Msg.android_quiet_head,
+                                subtitle = if (quietOn) DataClient.quiet else null,
+                                highlighted = isLit("quiet"),
+                            ) {
+                                Switch(
+                                    checked = quietOn,
+                                    onCheckedChange = { on -> DataClient.putQuiet(if (on) "22:00-07:00" else "off") },
+                                    modifier = Modifier.testTag("settings.quiet"),
+                                )
+                            }
+                            DLine()
+                            SettingsRow(title = Msg.android_urgent_head) {
+                                Switch(
+                                    checked = DataClient.quietUrgent,
+                                    onCheckedChange = { DataClient.putQuietUrgent(it) },
+                                    modifier = Modifier.testTag("settings.urgent"),
+                                )
+                            }
+                        }
+                    }
+                    if (DataNotify.available) {
+                        NotifySettings()
+                    }
+                }
+
+                SettingsSectionId.AGENTS -> {
+                    if (DataClient.has("cats")) {
+                        SettingsCard(Msg.gpui_f_group_agents) {
+                            SettingsBlockRow(highlighted = isLit("assistant")) {
+                                UberSettings()
+                            }
+                        }
+                    }
+                    if (DataClient.bots.any { it.delete }) {
+                        SettingsCard(Msg.bots_settings_head) {
+                            SettingsBlockRow(highlighted = isLit("bots")) {
+                                BotsSettings()
+                            }
+                        }
+                    }
+                    if (DataMcp.available) {
+                        SettingsCard(Msg.android_mcp) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = mcp)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("settings.mcp"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    Modifier.size(30.dp).clip(SettingsIconShape).background(dcs.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Default.Extension, null, tint = dcs.primary, modifier = Modifier.size(16.dp))
+                                }
+                                Text(Msg.android_mcp, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    if (DataClient.has("approvalcards")) {
+                        SettingsCard(Msg.approval_grants_head) {
+                            SettingsBlockRow(highlighted = isLit("permissions")) {
+                                key(DataClient.usingKey, DataClient.conn) { PermissionsSettingsContent() }
+                            }
+                        }
+                    }
+                }
+
+                SettingsSectionId.VOICE -> {
+                    if (DataVoice.available) {
+                        VoiceSettings()
+                    }
+                    if (DataRing.available) {
+                        SettingsCard(Msg.ring_ring) {
+                            SettingsBlockRow(highlighted = isLit("ring")) {
+                                RingSettings()
+                            }
+                        }
+                    }
+                }
+
+                SettingsSectionId.MACHINES -> {
+                    DataClient.home?.let { h ->
+                        SettingsCard(Msg.home_machine) {
+                            SettingsBlockRow(highlighted = isLit("home")) {
+                                val whereText = when (h.kind) {
+                                    "local" -> "${h.name.ifEmpty { "This machine" }} (this machine)"
+                                    "boat" -> "${h.name.ifEmpty { "Cloud VM" }} (Cloud VM)"
+                                    else -> h.name.ifEmpty { "Linked machine" }
+                                }
+                                Text(DataClient.presence?.whereText ?: whereText, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
+                                    DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8)
+                                }
+                                DataClient.fleet?.line()?.let { (line, attention) ->
+                                    DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.fleet"), lines = 4)
+                                }
+                                val pr = DataClient.presence
+                                if (DataClient.presenceStale) {
+                                    DMono(Msg.presence_stale, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.stale"), lines = 4)
+                                }
+                                val movedBelow = DataMachines.available && PageRow.offers(SettingsNav.split(DataMachines.rows, SettingsNav.debugAdv).first, "machine-home")
+                                if ((pr?.offers("move_here") ?: h.canMoveHere) && !movedBelow) {
+                                    DBtn(if (pr != null) Msg.presence_act_move_here(pr.name) else Msg.home_move_here, true, small = true, modifier = Modifier.testTag("settings.home.move")) {
+                                        DataClient.moveHomeHere()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (DataMachines.available) MachinesSettings()
+                    if (DataDevices.available) DevicesSettings()
+                }
+
+                SettingsSectionId.ABOUT -> {
+                    SettingsCard(Msg.android_updates_head) {
+                        SettingsBlockRow(highlighted = isLit("updates")) {
+                            UpdateSectionContent()
+                        }
+                    }
+
+                    SettingsCard(Msg.native_settings_about) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = improve)
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("settings.improve"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                Modifier.size(30.dp).clip(SettingsIconShape).background(dcs.surfaceVariant),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(Icons.Default.Lightbulb, null, tint = dcs.primary, modifier = Modifier.size(16.dp))
+                            }
+                            Text(Msg.android_improve, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                        }
+                        DLine()
+                        SettingsRow(Msg.ios_version(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {}
+                    }
+
+                    SettingsAdvancedCard(
+                        title = Msg.mobile_settings_advanced,
+                        count = 2,
+                        tag = "settings.about.adv",
+                        isOpen = aboutAdvOpen,
+                        onToggle = { aboutAdvOpen = !aboutAdvOpen },
+                    ) {
+                        SettingsRow(
+                            title = Msg.bots_tab_status,
+                            subtitle = DataClient.usingKey?.let { DataClient.hubLabel(it) } ?: Msg.ios_notpaired,
+                            highlighted = isLit("diagnostics"),
+                        ) {
+                            DMono(DataClient.conn.name.lowercase(), dcs.onSurfaceVariant, 12)
+                        }
+                        DLine()
+                        SettingsRow(Msg.native_settings_hubs) {
+                            DMono("${DataClient.links.size}", dcs.onSurfaceVariant, 12)
+                        }
+                    }
+
+                    SettingsCard(Msg.delivery_action_remove, danger = true) {
+                        SettingsRow(
+                            title = Msg.android_unpair,
+                            highlighted = isLit("unpair"),
+                        ) {
+                            DBtn(Msg.native_pair_unpair, false, small = true, danger = true, modifier = Modifier.testTag("settings.unpair")) {
+                                DataClient.unpair()
+                                home()
+                            }
+                        }
+                    }
+                }
+
+                SettingsSectionId.ACCOUNTS, SettingsSectionId.EDITORS -> {}
+            }
+        }
+    }
+
+    forgetKey?.let { k ->
+        AlertDialog(
+            shape = dShapeDialog,
+            onDismissRequest = { forgetKey = null },
+            title = { Text(Msg.android_hub_forget_ask(k)) },
+            text = { Text(Msg.android_hub_forget_note) },
+            confirmButton = {
+                TextButton({
+                    forgetKey = null
+                    DataClient.forgetHub(k)
+                    if (DataClient.link == null) home()
+                }) { Text(Msg.bots_memory_forget) }
+            },
+            dismissButton = { TextButton({ forgetKey = null }) { Text(Msg.common_cancel) } },
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ViewerBgSettingsContent() {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(
+            "auto" to Msg.android_viewerbg_auto,
+            "light" to Msg.android_viewerbg_light,
+            "dark" to Msg.android_viewerbg_dark,
+            "custom" to Msg.android_viewerbg_custom,
+        ).forEach { (m, l) ->
+            DBtn(l, AppSettings.viewerBg == m, small = true, modifier = Modifier.testTag("settings.viewerbg.$m")) { AppSettings.putViewerBg(m) }
+        }
+    }
+    if (AppSettings.viewerBg == "custom") {
+        val custom = ViewerBg.parse(AppSettings.viewerBgCustom)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ViewerBg.SWATCHES.forEach { c ->
+                val on = AppSettings.viewerBg == "custom" && custom == c
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFF000000.toInt() or c))
+                        .border(BorderStroke(if (on) 2.dp else 1.dp, if (on) dcs.primary else dcs.outlineVariant), RoundedCornerShape(6.dp))
+                        .clickable { AppSettings.putViewerBgCustom(ViewerBg.hex(c)) }
+                        .testTag("settings.viewerbg.swatch.${ViewerBg.hex(c).drop(1)}"),
+                )
+            }
+        }
+        var typed by remember { mutableStateOf(AppSettings.viewerBgCustom) }
+        LaunchedEffect(AppSettings.viewerBgCustom) { if (ViewerBg.parse(typed) != custom) typed = AppSettings.viewerBgCustom }
+        val (top, bottom) = viewerBackdrop()
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                Modifier
+                    .size(56.dp, 30.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF000000.toInt() or top), Color(0xFF000000.toInt() or bottom))))
+                    .border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(6.dp))
+                    .testTag("settings.viewerbg.preview"),
+            )
+            DField(
+                typed,
+                { v -> typed = v.take(7); if (v.trim().removePrefix("#").length == 6 && ViewerBg.parse(v) != null) AppSettings.putViewerBgCustom(v) },
+                Msg.android_viewerbg_hex,
+                Modifier.width(120.dp).testTag("settings.viewerbg.hex"),
+                mono = true,
+            )
+        }
+    }
+    Text(Msg.android_viewerbg_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
+}
+
+@Composable
+internal fun UpdateSectionContent() {
+    val scope = rememberCoroutineScope()
+    var u by remember { mutableStateOf<JSONObject?>(null) }
+    suspend fun load(m: String, p: JSONObject = JSONObject()) { runCatching { DataClient.call(m, p) }.onSuccess { u = it } }
+    LaunchedEffect(DataClient.conn) { load("update.status") }
+    val s = u
+    if (s == null) {
+        DMono(Msg.settings_tailscale_notconnected, dcs.onSurfaceVariant, 12)
+    } else {
+        Text(Msg.android_hub_update_row(s.optString("current")), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Text(Tr.t(s.optString("line")), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.testTag("settings.update.line"))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("stable" to Msg.settings_channel_stable, "beta" to Msg.settings_channel_beta).forEach { (c, label) ->
+                DBtn(label, s.optString("channel") == c, small = true, modifier = Modifier.testTag("settings.update.$c")) {
+                    scope.launch { load("update.channel", JSONObject().put("channel", c)) }
+                }
+            }
+        }
+        if (s.optBoolean("canCheck")) {
+            DBtn(Msg.settings_update_check, false, small = true, modifier = Modifier.testTag("settings.update.check")) {
+                scope.launch { load("update.check"); delay(3000); load("update.status") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PermissionsSettingsContent() {
+    val scope = rememberCoroutineScope()
+    val online = DataClient.conn == DataClient.Conn.ONLINE
+    var grants by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var confirming by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+
+    suspend fun load(revoke: String? = null) {
+        busy = true
+        failure = null
+        try {
+            val reply = if (revoke == null) DataClient.call("approval.grants.get")
+            else DataClient.call("approval.grants.revoke", JSONObject().put("id", revoke))
+            val arr = reply.optJSONArray("grants")
+            grants = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            confirming = null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            failure = if (revoke == null) Msg.approval_grants_load_failed else Msg.approval_grants_revoke_failed
+        } finally {
+            busy = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (online) load() else failure = Msg.approval_grants_load_failed
+    }
+    Text(Msg.approval_grants_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
+    failure?.let {
+        DText(it, dcs.error, 13, lines = 3)
+        if (grants == null) DBtn(Msg.gpui_c_kicad_try_again, false, online && !busy, small = true) { scope.launch { load() } }
+    }
+    if (grants == null && failure == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (grants?.isEmpty() == true) DText(Msg.approval_grants_empty, dcs.onSurfaceVariant, 14)
+    grants.orEmpty().forEach { row ->
+        val id = row.optString("id")
+        val tool = row.optString("tool")
+        val scopeStr = row.optString("scope")
+        val statusStr = row.optString("status")
+        val threadTitle = row.optString("thread_title")
+        val projectName = row.optString("project_name")
+        val expiresAt = row.optLong("expires_at_ms")
+        val untilRevoked = row.optBoolean("until_revoked")
+        DLine()
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DText(tool, dcs.onSurface, 15, bold = true, lines = 3)
+            val context = when (scopeStr) {
+                "this_project" -> if (projectName.isBlank()) Msg.approval_grants_project_scope else Msg.approval_grants_project_named(projectName)
+                "session", APPROVAL_UNTIL_TIME -> if (threadTitle.isBlank()) Msg.approval_grants_thread_scope else Msg.approval_grants_thread_named(threadTitle)
+                else -> threadTitle
+            }
+            if (context.isNotEmpty()) DText(context, dcs.onSurfaceVariant, 13, lines = 3)
+            val statusLabel = when (statusStr) {
+                "active" -> Msg.approval_grants_active
+                "expired" -> Msg.approval_grants_expired
+                "revoked" -> Msg.approval_grants_revoked
+                else -> null
+            }
+            statusLabel?.let { DMono(it, dcs.onSurfaceVariant, 11) }
+            val duration = when {
+                expiresAt > 0 -> Msg.approval_scope_until(HubSays.dateTime(expiresAt))
+                untilRevoked -> Msg.approval_grants_until_revoked
+                else -> null
+            }
+            duration?.let { DMono(it, dcs.onSurfaceVariant, 11) }
+            if (statusStr == "active") {
+                val confirm = confirming == id
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DBtn(
+                        if (confirm) Msg.approval_grants_confirm else Msg.approval_grants_revoke,
+                        false,
+                        online && !busy,
+                        small = true,
+                        danger = true,
+                    ) {
+                        if (confirm) scope.launch { load(id) } else confirming = id
+                    }
+                    if (confirm) DBtn(Msg.common_cancel, false, !busy, small = true) { confirming = null }
+                }
+            }
+        }
+    }
+}

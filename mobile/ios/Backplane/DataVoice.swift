@@ -517,27 +517,51 @@ struct DPageRows: View {
     @State private var typed: [String: String] = [:]
     @State private var errors: [Int: String] = [:]
     @State private var told: [Int: String] = [:]   // what a press the phone did itself says (Copied), under the row's note
-    @State private var advOpen = false   // the Advanced fold: rows the hub marks `adv`, closed at first
+    @State private var advOpen: Bool = {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_ADV"] == "1"
+        #else
+        return false
+        #endif
+    }()
 
     private var plainRows: [DVoiceRow] { rows.filter { !$0.adv } }
     private var advRows: [DVoiceRow] { rows.filter { $0.adv } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            DHeading(text: title)
-            ForEach(plainRows) { r in rowView(r) }
-            if !advRows.isEmpty {
-                Button { advOpen.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: advOpen ? "chevron.down" : "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.dim)
-                        Text(Tr.k("mobile.settings.advanced")).dui(14).foregroundStyle(BackplaneDesign.dim)
-                        Text(verbatim: "\(advRows.count)").dmono(12).foregroundStyle(BackplaneDesign.faint)
-                        Spacer()
-                    }.frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier(idPrefix + ".adv")
-                if advOpen { ForEach(advRows) { r in rowView(r) } }
+        VStack(alignment: .leading, spacing: 14) {
+            if !plainRows.isEmpty {
+                DSettingsCard(title) {
+                    ForEach(Array(plainRows.enumerated()), id: \.element.id) { idx, r in
+                        rowView(r)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, r.head ? 8 : 11)
+                        if idx < plainRows.count - 1 && !r.head && !plainRows[idx + 1].head {
+                            DLine()
+                        }
+                    }
+                }
+            } else if rows.isEmpty, !empty.isEmpty {
+                DSettingsCard(title) {
+                    Text(empty)
+                        .dmono(12)
+                        .foregroundStyle(BackplaneDesign.dim)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                }
             }
-            if rows.isEmpty, !empty.isEmpty { Text(empty).dmono(11).foregroundStyle(BackplaneDesign.dim) }
+            if !advRows.isEmpty {
+                DSettingsAdvancedCard(title: Tr.k("mobile.settings.advanced"), count: advRows.count, id: idPrefix + ".adv", isOpen: $advOpen) {
+                    ForEach(Array(advRows.enumerated()), id: \.element.id) { idx, r in
+                        rowView(r)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, r.head ? 8 : 11)
+                        if idx < advRows.count - 1 && !r.head && !advRows[idx + 1].head {
+                            DLine()
+                        }
+                    }
+                }
+            }
         }
     }
     private func rowView(_ r: DVoiceRow) -> some View {
@@ -562,6 +586,7 @@ struct DPageRows: View {
 /// One of those rows: its label, note (in its tone), what a press said, a code, its fields and its buttons. `compact`: smaller buttons, for a row
 /// drawn inside a card (Settings > MCP servers).
 struct DPageRowView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let row: DVoiceRow
     let idPrefix: String
     let note: String
@@ -570,10 +595,53 @@ struct DPageRowView: View {
     var compact = false
     let text: (DVoiceField) -> Binding<String>
     let press: ((label: String, action: String, value: String, on: Bool)) -> Void
+
+    /// Detects a pure boolean On/Off hub row so it can render as a native switch instead of two chunky buttons.
+    private var togglePair: (onBtn: (label: String, action: String, value: String, on: Bool), offBtn: (label: String, action: String, value: String, on: Bool))? {
+        guard !compact, row.fields.isEmpty, row.qr.isEmpty, row.costCard == nil, row.buttons.count == 2 else { return nil }
+        let b0 = row.buttons[0], b1 = row.buttons[1]
+        let l0 = b0.label.trimmingCharacters(in: .whitespaces).lowercased()
+        let l1 = b1.label.trimmingCharacters(in: .whitespaces).lowercased()
+        if l0 == "on" && l1 == "off" { return (b0, b1) }
+        if l0 == "off" && l1 == "on" { return (b1, b0) }
+        return nil
+    }
+
     var body: some View {
         let r = row
         // a section header (the hub's `head`): its label alone, as the page's own heading
-        if r.head { DHeading(text: Tr.t(r.label)).padding(.top, 10).accessibilityIdentifier(idPrefix + ".head") } else {
+        if r.head { DHeading(text: Tr.t(r.label)).padding(.top, 4).accessibilityIdentifier(idPrefix + ".head") }
+        else if let pair = togglePair {
+            let binding = Binding<Bool>(
+                get: { pair.onBtn.on },
+                set: { newVal in press(newVal ? pair.onBtn : pair.offBtn) }
+            )
+            let labelCol = VStack(alignment: .leading, spacing: 3) {
+                Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
+                if !note.isEmpty {
+                    Text(DVoiceRow.noteText(note)).dui(12)
+                        .foregroundStyle(noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 8) {
+                        labelCol
+                        Toggle("", isOn: binding).labelsHidden().tint(BackplaneDesign.accent)
+                            .accessibilityIdentifier(idPrefix + ".page." + pair.onBtn.action)
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 12) {
+                        labelCol
+                        Spacer(minLength: 8)
+                        Toggle("", isOn: binding).labelsHidden().tint(BackplaneDesign.accent)
+                            .accessibilityIdentifier(idPrefix + ".page." + pair.onBtn.action)
+                    }
+                }
+            }
+            .padding(.leading, r.sub ? 22 : 0)
+        } else {
         VStack(alignment: .leading, spacing: 6) {
             // a checklist row (the hub's `step`): a check when done, an open ring when still to do, before the label
             let mark = DVoiceRow.stepMark(r.step)

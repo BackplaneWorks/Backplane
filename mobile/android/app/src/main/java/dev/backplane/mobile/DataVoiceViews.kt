@@ -145,28 +145,49 @@ internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject
     val (plain, adv) = SettingsNav.split(rows, SettingsNav.debugAdv)
     var advOpen by androidx.compose.runtime.saveable.rememberSaveable(tag) { mutableStateOf(false) }
     LaunchedEffect(atRow, pressed) { if (atRow && adv.any { it.optString("label") == pressed }) advOpen = true }
-    Column(Modifier.fillMaxWidth().testTag("settings.$tag"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SettingsSection(tag, title)
+    Column(Modifier.fillMaxWidth().testTag("settings.$tag"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (error.isNotEmpty() && !atRow) DMono(Tr.t(error), dcs.error, 12)
-        @Composable fun row(r: JSONObject) {
+        @Composable fun rowItem(r: JSONObject) {
             val label = r.optString("label")
-            PlainRow(r, tag, { name, hub -> typed[name] ?: hub }, { name, v -> typed[name] = v }, error = if (atRow && label == pressed) error else "") { b ->
+            PlainRow(
+                r, tag,
+                { name, hub -> typed[name] ?: hub },
+                { name, v -> typed[name] = v },
+                error = if (atRow && label == pressed) error else "",
+            ) { b ->
                 val action = b.optString("action"); val value = b.optString("value"); val sent = typed.toMap(); pressed = label
                 if (!pageLocal(ctx, action, value)) scope.launch { act(action, value, sent)?.let { typed.remove(it) } }
             }
-            if (!r.optBoolean("head")) DLine()
         }
-        plain.forEach { row(it) }
-        if (adv.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { advOpen = !advOpen }.testTag("settings.$tag.adv"), verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (advOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (advOpen) Msg.common_hide else Msg.common_show, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                DText(Msg.mobile_settings_advanced, dcs.onSurfaceVariant, 14, lines = 1)
-                Spacer(Modifier.width(6.dp))
-                DMono("${adv.size}", dfaint, 12)
+        if (plain.isNotEmpty()) {
+            SettingsCard(title) {
+                plain.forEachIndexed { idx, r ->
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (r.optBoolean("head")) 8.dp else 11.dp)) {
+                        rowItem(r)
+                    }
+                    if (idx < plain.lastIndex && !r.optBoolean("head") && !plain[idx + 1].optBoolean("head")) {
+                        DLine()
+                    }
+                }
             }
-            DLine()
-            if (advOpen) adv.forEach { row(it) }
+        }
+        if (adv.isNotEmpty()) {
+            SettingsAdvancedCard(
+                title = Msg.mobile_settings_advanced,
+                count = adv.size,
+                tag = "settings.$tag.adv",
+                isOpen = advOpen,
+                onToggle = { advOpen = !advOpen },
+            ) {
+                adv.forEachIndexed { idx, r ->
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (r.optBoolean("head")) 8.dp else 11.dp)) {
+                        rowItem(r)
+                    }
+                    if (idx < adv.lastIndex && !r.optBoolean("head") && !adv[idx + 1].optBoolean("head")) {
+                        DLine()
+                    }
+                }
+            }
         }
     }
 }
@@ -178,7 +199,58 @@ internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject
 internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> String, type: (String, String) -> Unit, compact: Boolean = false, error: String = "", press: (JSONObject) -> Unit) {
     val label = r.optString("label"); val tone = r.optString("tone")
     // a section header (the hub's `head`): its label alone, as the page's own heading is drawn
-    if (r.optBoolean("head")) { DMono(Tr.t(label).uppercase(), dfaint, modifier = Modifier.padding(top = 10.dp).testTag("$tag.head.$label")); return }
+    if (r.optBoolean("head")) { DMono(Tr.t(label).uppercase(), dfaint, modifier = Modifier.padding(top = 4.dp).testTag("$tag.head.$label")); return }
+    // a simple 2-button On/Off hub row renders as a sleek native Switch aligned left-label / right-control
+    val fieldsArr = r.optJSONArray("fields").objs()
+    val bs = r.optJSONArray("buttons").objs()
+    val qr = PageRow.qr(r)
+    val costCard = parseCostCard(r.optJSONObject("costCard"))
+    if (!compact && fieldsArr.isEmpty() && qr.isEmpty() && costCard == null && bs.size == 2) {
+        val l0 = bs[0].optString("label").trim().lowercase()
+        val l1 = bs[1].optString("label").trim().lowercase()
+        val pair = when {
+            l0 == "on" && l1 == "off" -> bs[0] to bs[1]
+            l0 == "off" && l1 == "on" -> bs[1] to bs[0]
+            else -> null
+        }
+        if (pair != null) {
+            val (onBtn, offBtn) = pair
+            val noteText = r.optString("note")
+            val largeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
+            val mod = Modifier.fillMaxWidth().padding(start = if (r.optBoolean("sub")) 22.dp else 0.dp).testTag("$tag.row.$label")
+            val switchControl: @Composable () -> Unit = {
+                androidx.compose.material3.Switch(
+                    checked = onBtn.optBoolean("on"),
+                    onCheckedChange = { checked -> press(if (checked) onBtn else offBtn) },
+                    modifier = Modifier.testTag("$tag.btn.$label.0"),
+                )
+            }
+            if (largeFont) {
+                Column(mod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    if (noteText.isNotEmpty()) {
+                        Text(Tr.lines(noteText), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                    }
+                    switchControl()
+                    if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+                }
+            } else {
+                Column(mod, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                            if (noteText.isNotEmpty()) {
+                                Text(Tr.lines(noteText), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                            }
+                        }
+                        switchControl()
+                    }
+                    if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+                }
+            }
+            return
+        }
+    }
     // a checklist row (the hub's `step`): a check when done, an open ring when still to do, before the label
     val step = PageRow.stepMark(r.optString("step"))
     // a row inside the step above it (the hub's `sub`: the sign-in panel under its step): set in to the step's text
