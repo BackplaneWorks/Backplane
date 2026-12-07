@@ -250,6 +250,7 @@ struct DataMentionBar: View {
     let text: String
     let selection: NSRange?
     var thread = ""   // the thread the draft is for: its `$skill` words are its project's and its agent's
+    let dismiss: () -> Void
     /// The draft with the picked word in it, the caret's place after that word (UTF-16), and the row picked.
     let pick: (String, Int, DMention) -> Void
     private struct Anchor: Hashable {
@@ -281,6 +282,7 @@ struct DataMentionBar: View {
         VStack(spacing: 0) {
             if client.has("mentions"), let t = tail, resultAnchor == anchor, !items.isEmpty {
                 DLine()
+                HStack(alignment: .top, spacing: 0) {
                 ScrollView { VStack(spacing: 0) { ForEach(items.prefix(5)) { m in
                     Button {
                         let completed = t.completing(text, with: m.written)
@@ -297,6 +299,12 @@ struct DataMentionBar: View {
                     .accessibilityIdentifier("data.mention." + m.written)
                     DLine()
                 } } }.frame(height: CGFloat(min(items.count, 2)) * 45)
+                    Button(action: dismiss) {
+                        Image(systemName: "xmark").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(Tr.t("Close"))
+                    .accessibilityIdentifier("data.mentions.dismiss")
+                }
             } else {
                 Color.clear.frame(height: 0)
             }
