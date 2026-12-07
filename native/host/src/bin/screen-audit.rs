@@ -93,7 +93,7 @@ mod enterprise {
         pub fn apply_to_picker(p: Value, _: &PolicyState, _: &str) -> Value { p }
     }
 }
-mod agents { pub use crate::bg_ as bg; pub use crate::inputs_ as inputs; pub use crate::skills_ as skills; pub use crate::lockrec_ as lockrec; pub use crate::halt_ as halt; pub use crate::unanswered_ as unanswered; pub use crate::budget_ as budget; pub use crate::quota_ as quota; pub use crate::review_mode_ as review_mode; pub use crate::speed_ as speed; pub use crate::ask_ as ask; }
+mod agents { pub use crate::bg_ as bg; pub use crate::inputs_ as inputs; pub use crate::skills_ as skills; pub use crate::lockrec_ as lockrec; pub use crate::halt_ as halt; pub use crate::unanswered_ as unanswered; pub use crate::budget_ as budget; pub use crate::quota_ as quota; pub use crate::review_mode_ as review_mode; pub use crate::speed_ as speed; pub use crate::ask_ as ask; pub mod prices { pub fn estimate(_: &str, _: u64, _: u64, _: u64, _: u64) -> Option<u64> { None } pub fn table_estimate(_: &str, _: u64, _: u64, _: u64, _: u64) -> Option<u64> { None } } }
 use serde_json::json;
 use std::{collections::{BTreeMap,HashSet},path::Path};
 fn main() -> anyhow::Result<()> {

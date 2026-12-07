@@ -488,18 +488,25 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
         let pre = format!("{b}\u{1f}");
         let mems = st.ext.mems.iter().filter(|(k, _)| k.starts_with(&pre)).map(|(_, m)| (m.0.clone(), m.1 as u64)).collect();
         let waiting = st.queue.get(id).into_iter().flatten().filter(|(m, _)| m.starts_with("handoff:")).map(|(m, x)| (crate::state::fam::ext::handoff_why(m).to_string(), x.clone())).collect();
-        let lanes = ["runs", "office"].iter().map(|l| { let v = get(format!("{tok}bl.{b}|{l}")).to_string();
+        let lanes = ["runs", "routines", "office"].iter().map(|l| { let v = get(format!("{tok}bl.{b}|{l}")).to_string();
             let mut it = v.split('|').skip(2); let (pv, acct) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
             (l.to_string(), v.clone(), account_name(st, pv, acct)) }).collect();
-        ts::Bot { name: st.bots_nav.get(&b).map(|n| n.name.clone()).unwrap_or_default(), uber, routines_filed: uber || get("mail.on".into()) == "on", mems, waiting, lanes }
+        let role_mix = ["runs", "routines", "office"].iter()
+            .map(|l| (l.to_string(), get(format!("{tok}bm.{b}|{l}")).to_string()))
+            .filter(|(_, m)| !m.is_empty())
+            .collect();
+        ts::Bot { name: st.bots_nav.get(&b).map(|n| n.name.clone()).unwrap_or_default(), uber, routines_filed: uber || get("mail.on".into()) == "on", mems, waiting, lanes, role_mix }
     });
     let lv = live(st, id); let sess = st.ext.sess.get(id).cloned().unwrap_or_default();
+    let last_dur_ms = st.ext.last_dur_ms.get(id).copied().unwrap_or(0);
     let x = ts::In { provider: &t.provider, model: &t.model, usage: get(format!("usage.{id}")), last: get(format!("turn.last.{id}")), tv: get(format!("{tok}t.{id}")), speed: get(format!("turn.speed.{id}")), tier: get(format!("turn.tier.{id}")),
         models: get(format!("turn.models.{id}")), live: &lv, ring: get(format!("{tok}tr.{id}")), today: get(format!("{tok}td.{id}")), day: &crate::state::fam::day_of(now),
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
         tasks: { let kids = task_tree(st, id); let tvs: Vec<&str> = kids.iter().map(|k| get(format!("{tok}t.{k}"))).collect();
             (ts::tv_sum(&tvs), kids.len(), kids.iter().map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n")) },
-        mix: get(format!("{tok}tm.{id}")) };
+        mix: get(format!("{tok}tm.{id}")),
+        last_dur_ms,
+        price_fn: Some(&crate::agents::prices::estimate) };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(get(format!("{tok}t.{id}"))).1;
     let b = crate::agents::budget::usage_summary(
@@ -513,7 +520,7 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
 /// An account's name for the panel: a saved account's label, else the CLI's own login
 fn account_name(st: &State, provider: &str, id: &str) -> String {
     if provider.is_empty() { return String::new() }
-    if id.is_empty() { let a = serde_json::from_str::<Value>(st.settings.get(&format!("allowance.{provider}")).map(String::as_str).unwrap_or("")).unwrap_or(Value::Null); return a["email"].as_str().and_then(|e| e.split('@').next()).filter(|e| !e.is_empty()).unwrap_or("default login").to_string() }
+    if id.is_empty() { let a = serde_json::from_str::<Value>(st.settings.get(&format!("allowance.{provider}")).map(String::as_str).unwrap_or("")).unwrap_or(Value::Null); return a["email"].as_str().and_then(|e| e.split('@').next()).filter(|e| !e.is_empty()).unwrap_or("").to_string() }
     let inv = st.settings.get("accounts.inventory").map(String::as_str).unwrap_or("");
     let p = serde_json::from_str::<Value>(inv).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter().find(|p| p["id"].as_str() == Some(id)).unwrap_or(Value::Null);
     let l = p["label"].as_str().filter(|l| !l.is_empty()).or_else(|| p["identity"]["email"].as_str()).unwrap_or("saved account");
@@ -535,7 +542,7 @@ pub fn tok_chip(st: &State, id: &str) -> String {
     let kids = task_tree(st, id);
     let mut tvs: Vec<&str> = vec![get(format!("{tok}t.{id}"))]; tvs.extend(kids.iter().map(|k| get(format!("{tok}t.{k}"))));
     let mix = std::iter::once(id).chain(kids.iter().map(String::as_str)).map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
-    super::tokstats::chip(get(format!("usage.{id}")), &super::tokstats::tv_sum(&tvs), &live(st, id), &mix)
+    super::tokstats::chip_with_prices(get(format!("usage.{id}")), &super::tokstats::tv_sum(&tvs), &live(st, id), &mix, Some(&crate::agents::prices::estimate))
 }
 /// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
 /// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.

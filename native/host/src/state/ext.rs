@@ -52,6 +52,14 @@ pub struct Ext {
     /// SessionSet/TurnQueued: when a thread's agent session last began afresh (a new id, or cleared) and when it was last handed the conversation
     /// (`handoff:*`) and why. Bounded by threads.
     #[serde(default)] pub sess: HashMap<String, Sess>,
+    /// RunSet threads whose `conv` starts with `"routine:"`, so `fam.rs` attributes their tokens to `"routines"` rather than `"runs"` (mailroom triage).
+    #[serde(default)] pub routine_runs: HashSet<String>,
+    /// Last raw cumulative `[in, cread, cwrite, out, reasoning, cost]` seen per `"<thread>\u{1f}<sid>"` for historical Antigravity `t:<sid>:` TurnUsage events,
+    /// so the fold recovers true per-turn deltas from logs written before `agy_cli.rs` stopped emitting `"turn": true`.
+    #[serde(default)] pub agy_cum: HashMap<String, [u64; 6]>,
+    /// Last `TurnChanged { state: "running", at }` timestamp (Unix seconds) per thread, and the computed wall-time duration (ms) of the last completed turn.
+    #[serde(default)] pub turn_start: HashMap<String, u64>,
+    #[serde(default)] pub last_dur_ms: HashMap<String, u64>,
 }
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Sess { pub began: u64, pub handed: u64, pub why: String }

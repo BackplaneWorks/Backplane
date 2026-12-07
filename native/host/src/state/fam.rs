@@ -102,7 +102,56 @@ impl State {
     }
     fn turn_usage(&mut self, e: &Value) {
         let (th, pv, mo, key, known, basis, at) = (s(e, "thread"), s(e, "provider"), s(e, "model"), s(e, "key"), s(e, "known"), s(e, "basis"), n(e, "at"));
-        let p = [n(e, "input"), n(e, "cread"), n(e, "cwrite"), n(e, "output"), n(e, "reasoning"), n(e, "cost")];
+        let mut p = [n(e, "input"), n(e, "cread"), n(e, "cwrite"), n(e, "output"), n(e, "reasoning"), n(e, "cost")];
+        // Historical recovery: before agy_cli.rs stopped setting `"turn": true`, every Antigravity CLI turn emitted
+        // cumulative conversation totals under key `"t:<sid>:<at>:<ci>/<co>"`. Recover true per-turn deltas on fold
+        // so existing logs (and their totals, last turn, and 24-turn sparkline) telescope cleanly without double-counting.
+        if pv == "antigravity" && basis.is_empty() {
+            if let Some(sid) = key.strip_prefix("t:").and_then(|r| r.split(':').next()).filter(|s| !s.is_empty()) {
+                let ck_key = format!("{th}\u{1f}{sid}");
+                let raw = p;
+                let mut stored = raw;
+                if let Some(&prev) = self.ext.agy_cum.get(&ck_key) {
+                    let prev_tok = prev[0] + prev[1] + prev[2] + prev[3];
+                    let raw_tok = raw[0] + raw[1] + raw[2] + raw[3];
+                    // Gate monotonicity on the 3 core cumulative counters (input, cache_read, output);
+                    // optional counters (cwrite, reasoning/thinking_tokens) may be omitted (0) on a turn.
+                    if prev_tok > 0
+                        && raw[0] >= prev[0]
+                        && raw[1] >= prev[1]
+                        && raw[3] >= prev[3]
+                        && raw_tok >= prev_tok
+                    {
+                        let d_in = raw[0] - prev[0];
+                        let d_cr = raw[1] - prev[1];
+                        let d_cw = raw[2].saturating_sub(prev[2]);
+                        let d_out = raw[3] - prev[3];
+                        let d_reas = raw[4].saturating_sub(prev[4]);
+                        // Mid-session pricing cliff: if earlier turns were unpriced (prev[5] == 0) and this turn
+                        // carries a cumulative cost (raw[5] > 0), price only this turn's delta instead of raw[5] - 0.
+                        let d_cost = if prev[5] == 0 && raw[5] > 0 {
+                            agy_cliff_cost(mo, d_in, d_cr, d_cw, d_out, raw[5], raw_tok)
+                        } else if raw[5] >= prev[5] {
+                            raw[5] - prev[5]
+                        } else {
+                            raw[5]
+                        };
+                        p = [d_in, d_cr, d_cw, d_out, d_reas, d_cost];
+                        // Preserve high-water mark for optional counters omitted on this turn
+                        stored[2] = raw[2].max(prev[2]);
+                        stored[4] = raw[4].max(prev[4]);
+                    }
+                }
+                self.ext.agy_cum.insert(ck_key, stored);
+            }
+        }
+        if let Some(&start) = self.ext.turn_start.get(th) {
+            if at > start && at - start < 86_400 {
+                self.ext.last_dur_ms.insert(th.into(), (at - start) * 1000);
+            } else {
+                self.ext.last_dur_ms.remove(th);
+            }
+        }
         let x = { let ep = format!("{}{}", self.get("tok.epoch", ""), self.get("tok.recount", "")); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
         let pj = self.threads.get(th).map(|t| t.project.clone()).unwrap_or_default();
         let pm = format!("{pv}|{}", if mo.is_empty() { "default" } else { mo });
@@ -114,23 +163,61 @@ impl State {
         let ml = format!("{x}ml.{month}"); let cur = self.get(&ml, "");
         let v = if cur.split('\n').any(|l| l == pm) { cur } else if cur.is_empty() { pm.clone() } else { format!("{cur}\n{pm}") }; self.set(&ml, &v);
         let sk = format!("{x}since"); if self.get(&sk, "").is_empty() { self.set(&sk, &at.to_string()); }
-        // the Context panel's extra readings (present/tokstats.rs): the thread's day, its last turns (tokens/cost/context held after it), and a mailroom lane's day with
-        // the account its last turn ran on; a day's key starts again on a new day, so each is one short string
+        // the Context panel's extra readings (present/tokstats.rs): the thread's day, its last turns (tokens/cost/context/at/model), and a mailroom lane's day + per-model mix
         self.tok_today(&format!("{x}td.{th}"), &day, p, ck, kk, "");
-        // the thread's turns by agent and model (Tok.mix): the panel's breakdown by agent and the models it has no cost for
+        // the thread's turns by agent and model (Tok.mix): the panel's per-model & role breakdown
         let mk = format!("{x}tm.{th}"); let v = mix_add(&self.get(&mk, ""), &pm, p, ck, kk, known.contains('e')); self.set(&mk, &v);
         let used = self.get(&format!("usage.{th}"), "").split('/').next().unwrap_or("0").parse::<u64>().unwrap_or(0);
         let rk = format!("{x}tr.{th}"); let ring = self.get(&rk, "");
-        let me = format!("{}/{}/{used}", p[0] + p[1] + p[2] + p[3], p[5]);
+        let safe_mo: String = (if mo.is_empty() { "default" } else { mo }).chars().map(|c| if c == ' ' || c == '/' { '_' } else { c }).collect();
+        let me = format!("{}/{}/{used}/{at}/{safe_mo}", p[0] + p[1] + p[2] + p[3], p[5]);
         let mut r: Vec<&str> = ring.split(' ').filter(|x| !x.is_empty()).collect(); r.push(&me);
         let v = r[r.len().saturating_sub(24)..].join(" "); self.set(&rk, &v);
-        let lane = if let Some(b) = self.runs.get(th).cloned() { Some((b, "runs")) } else { let o = self.get(&format!("mail.private.owner.{th}"), ""); if o.is_empty() { None } else { Some((o, "office")) } };
+        let lane = if let Some(b) = self.runs.get(th).cloned() {
+            let l = if self.ext.routine_runs.contains(th) { "routines" } else { "runs" };
+            Some((b, l))
+        } else {
+            let o = self.get(&format!("mail.private.owner.{th}"), "");
+            if o.is_empty() { None } else { Some((o, "office")) }
+        };
         if let Some((bot, l)) = lane {
             let acct = serde_json::from_str::<Value>(&self.get(&format!("account.thread.{th}.{pv}"), "")).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
             self.tok_today(&format!("{x}bl.{bot}|{l}"), &day, p, ck, kk, &format!("{pv}|{acct}"));
+            let bmk = format!("{x}bm.{bot}|{l}");
+            let bmv = mix_add(&self.get(&bmk, ""), &pm, p, ck, kk, known.contains('e'));
+            self.set(&bmk, &bmv);
         }
         self.set(&format!("tok.key.{th}"), key); self.set(&format!("tok.basis.{th}"), basis);
         self.set(&format!("turn.last.{th}"), &format!("{}/{}/{}/{}/{}/{}/{at}/{known}/{pm}", p[0], p[1], p[2], p[3], p[4], p[5]));
+    }
+}
+
+/// Pure deterministic delta cost for a historical Antigravity mid-session pricing cliff (prev cost == 0, raw cost > 0).
+/// Kept self-contained in `state/fam.rs` so standalone state binaries (`rust-digest`, `screen-audit`) stay decoupled from `agents/`.
+fn agy_cliff_cost(mo: &str, d_in: u64, d_cr: u64, d_cw: u64, d_out: u64, raw_cost: u64, raw_tok: u64) -> u64 {
+    let base = mo.trim().to_ascii_lowercase();
+    let base = base.rsplit('|').next().unwrap_or(&base);
+    let base = base.rsplit('/').next().unwrap_or(base);
+    let base = base.split('[').next().unwrap_or(base);
+    let rates: Option<(u64, u64, u64, u64)> = if base.starts_with("gemini-4-neon") {
+        Some((3_000, 150, 3_000, 15_000))
+    } else if base.starts_with("gemini-4-carbon") {
+        Some((4_000, 200, 4_000, 20_000))
+    } else if base.starts_with("gemini-4-hydrogen") {
+        Some((1_500, 75, 1_500, 7_500))
+    } else {
+        None
+    };
+    if let Some((ri, rcr, rcw, ro)) = rates {
+        d_in.saturating_mul(ri)
+            .saturating_add(d_cr.saturating_mul(rcr))
+            .saturating_add(d_cw.saturating_mul(rcw))
+            .saturating_add(d_out.saturating_mul(ro))
+    } else if raw_tok > 0 {
+        let d_tok = d_in.saturating_add(d_cr).saturating_add(d_cw).saturating_add(d_out);
+        ((raw_cost as u128) * (d_tok as u128) / (raw_tok as u128)) as u64
+    } else {
+        0
     }
 }
 
@@ -204,10 +291,70 @@ mod tests {
             ev(json!({"$":"RunSet","thread":"run-b-1","bot":"b","conv":"c","mail":"m","at":1})), t("run-b-1", 1_793_800_000), t("run-b-1", 1_793_900_000),
             ev(json!({"$":"MemorySaved","bot":"b","key":"k1","kind":"pref","text":"quiet","tags":"","at":5})), ev(json!({"$":"MemorySaved","bot":"b","key":"k2","kind":"fact","text":"x","tags":"t","at":5})), ev(json!({"$":"MemoryForgot","bot":"b","key":"k2","at":6})),
             ev(json!({"$":"SessionSet","id":"t1","session":"S1","at":7})), ev(json!({"$":"TurnQueued","thread":"t1","msg":"handoff:switch:account9-1","text":"x","at":9}))]);
-        assert_eq!(st.settings["tok.td.t1"], "2026-11-05|2/2/4/6/8/0/12/2/2|"); assert_eq!(st.settings["tok.tr.t1"], "10/6/500 10/6/500");
+        assert_eq!(st.settings["tok.td.t1"], "2026-11-05|2/2/4/6/8/0/12/2/2|"); assert_eq!(st.settings["tok.tr.t1"], "10/6/500/1793900000/default 10/6/500/1793900100/default");
         assert_eq!(st.settings["tok.bl.b|runs"], "2026-11-05|1/1/2/3/4/0/6/1/1|claude|", "a new day starts the lane's count again");
+        assert!(st.settings["tok.bm.b|runs"].starts_with("claude|default\t2/2/4/6/8/0/12/2/2/0/0"), "bot role mix tracks all turns for that role");
         assert_eq!(st.ext.mems.len(), 1); assert_eq!(st.ext.mems["b\u{1f}k1"], ("pref".to_string(), "- [pref] k1: quiet".chars().count() as u32, 5));
         let s = &st.ext.sess["t1"]; assert_eq!((s.began, s.handed, s.why.as_str()), (7, 9, "account switch"));
+    }
+    #[test] fn historical_antigravity_cumulative_turn_usage_recovers_true_deltas_and_handles_compaction() {
+        // Reproduces the exact 920M/turn -> 231B bug: 5 historical Antigravity turns on one session emitting cumulative totals
+        let mk = |at: u64, inp: u64, cread: u64, out: u64, cost: u64| ev(json!({
+            "$":"TurnUsage","thread":"t-bot","provider":"antigravity","model":"gemini-4-neon",
+            "key":format!("t:sid-1:{at}:{}/{out}", inp + cread),
+            "input":inp,"cread":cread,"cwrite":0,"output":out,"reasoning":0,"cost":cost,"known":"irwotce","at":at
+        }));
+        let st = fold_all(&[
+            ev(json!({"$":"TurnChanged","thread":"t-bot","state":"running","at":1000})),
+            mk(1012, 100_000, 900_000, 1_000, 450_000_000),
+            ev(json!({"$":"TurnChanged","thread":"t-bot","state":"running","at":1100})),
+            mk(1108, 120_000, 1_500_000, 2_500, 622_500_000),
+            ev(json!({"$":"TurnChanged","thread":"t-bot","state":"running","at":1200})),
+            mk(1215, 130_000, 2_100_000, 3_000, 750_000_000),
+            // Compaction/reset drops counters below previous cumulative reading -> takes new reading directly, no negative delta
+            ev(json!({"$":"TurnChanged","thread":"t-bot","state":"running","at":1300})),
+            mk(1305, 25_000, 100_000, 500, 97_500_000),
+        ]);
+        // Sum must telescope to (130k+25k) in, (2.1M+100k) cread, (3k+500) out, (750M+97.5M) cost — NOT the triangular sum!
+        assert_eq!(st.settings["tok.t.t-bot"], "4/155000/2200000/0/3500/0/847500000/4/4");
+        assert_eq!(st.settings["turn.last.t-bot"], "25000/100000/0/500/0/97500000/1305/irwotce/antigravity|gemini-4-neon");
+        assert_eq!(st.ext.last_dur_ms.get("t-bot").copied(), Some(5_000));
+        // Ring has 4 distinct, non-flat per-turn token counts with timestamps and model names
+        let ring: Vec<&str> = st.settings["tok.tr.t-bot"].split(' ').collect();
+        assert_eq!(ring, [
+            "1001000/450000000/0/1012/gemini-4-neon",
+            "621500/172500000/0/1108/gemini-4-neon",
+            "610500/127500000/0/1215/gemini-4-neon",
+            "125500/97500000/0/1305/gemini-4-neon",
+        ]);
+    }
+    #[test] fn historical_antigravity_handles_mid_session_pricing_cliff_and_omitted_thinking_tokens() {
+        let mk = |at: u64, inp: u64, cread: u64, out: u64, reas: u64, cost: u64, known: &str| ev(json!({
+            "$":"TurnUsage","thread":"t-cliff","provider":"antigravity","model":"gemini-4-neon",
+            "key":format!("t:sid-cliff:{at}:{}/{out}", inp + cread),
+            "input":inp,"cread":cread,"cwrite":0,"output":out,"reasoning":reas,"cost":cost,"known":known,"at":at
+        }));
+        let st = fold_all(&[
+            // Turn 1: pre-pricing era (cost=0), has thinking_tokens=5000
+            mk(100, 60_000_000, 850_000_000, 2_000_000, 5_000, 0, "irwot"),
+            // Turn 2: first turn AFTER pricing landed (cumulative cost=$340!), AND thinking_tokens omitted (0)!
+            // Must NOT inject a +912M token spike (from reasoning 0 < 5000) AND must NOT assign $340 cumulative cost to Turn 2!
+            mk(200, 60_100_000, 851_000_000, 2_002_000, 0, 340_000_000_000, "irwotce"),
+        ]);
+        // Delta for Turn 2: 100k in ($0.30) + 1M cread ($0.15) + 2k out ($0.03) = $0.48 = 480_000_000 nano-USD (NOT $340!)
+        assert_eq!(st.settings["turn.last.t-cliff"], "100000/1000000/0/2000/0/480000000/200/irwotce/antigravity|gemini-4-neon");
+        assert_eq!(st.settings["tok.t.t-cliff"], "2/60100000/851000000/0/2002000/5000/480000000/1/2");
+    }
+    #[test] fn routine_runs_attribute_separately_from_mailroom_triage() {
+        let u = |th: &str, mo: &str, at: u64| ev(json!({"$":"TurnUsage","thread":th,"provider":"claude","model":mo,"key":"k","input":100,"cread":200,"cwrite":0,"output":50,"reasoning":0,"cost":500,"known":"irwoc","basis":"b","at":at}));
+        let st = fold_all(&[
+            ev(json!({"$":"RunSet","thread":"run-mail","bot":"b1","conv":"mail:m1","mail":"m1","at":1})),
+            ev(json!({"$":"RunSet","thread":"run-rout","bot":"b1","conv":"routine:daily","mail":"m2","at":2})),
+            u("run-mail", "claude-haiku-4-5", 1_793_900_000),
+            u("run-rout", "claude-sonnet-5-5", 1_793_900_010),
+        ]);
+        assert!(st.settings["tok.bm.b1|runs"].starts_with("claude|claude-haiku-4-5\t1/100/200/0/50"));
+        assert!(st.settings["tok.bm.b1|routines"].starts_with("claude|claude-sonnet-5-5\t1/100/200/0/50"));
     }
     #[test] fn wake_drop_unindexes_and_blanks_the_record() {
         // rust wake_drop_unindexes_and_blanks_the_record

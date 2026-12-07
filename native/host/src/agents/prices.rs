@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 /// When the built-in rates were last checked against their sources.
-pub const CHECKED: &str = "2026-12-02";
+pub const CHECKED: &str = "2026-12-07";
 /// OpenRouter's API: its public models list is `<this>/v1/models`.
 pub const SOURCE: &str = "https://openrouter.ai/api";
 /// Where the last list read is kept, under the hub's home.
@@ -41,13 +41,25 @@ pub const TABLE: &[(&str, Rate)] = &[
     ("google/gemini-4-neon", plain(3.00, 0.15, 15.00)),
     ("google/gemini-4-carbon", plain(4.00, 0.20, 20.00)), // $2/$10 before 2026-12-01
     ("google/gemini-4-hydrogen", plain(1.50, 0.075, 7.50)),
+    ("google/gemini-3.1-pro", plain(2.00, 0.20, 12.00)),
+    ("google/gemini-3-flash", plain(0.50, 0.05, 3.00)),
     ("openai/gpt-6.2-sol", plain(2.00, 0.10, 10.00)),
     ("openai/gpt-6.2-astra", plain(8.00, 0.40, 40.00)),
     ("openai/gpt-6.1-terra", plain(1.00, 0.05, 5.00)),
     ("openai/gpt-6.1-sol", plain(2.00, 0.10, 10.00)),
     ("openai/gpt-6-luna", plain(0.10, 0.01, 0.50)),
+    ("openai/gpt-5.4", plain(2.50, 0.25, 15.00)),
+    ("openai/gpt-5.3-codex", plain(1.75, 0.175, 14.00)),
+    ("openai/gpt-5.2-codex", plain(1.75, 0.175, 14.00)),
+    ("openai/gpt-5.1-codex", plain(1.25, 0.125, 10.00)),
+    ("anthropic/claude-fable-5.2", anthropic(8.00, 0.20, 40.00)),
     ("anthropic/claude-sonnet-5.5", anthropic(2.00, 0.10, 10.00)),
     ("anthropic/claude-opus-5.5", anthropic(4.00, 0.20, 20.00)), // Anthropic's own API price list
+    ("anthropic/claude-haiku-4.5", anthropic(1.00, 0.10, 5.00)),
+    ("anthropic/claude-opus-4.6", anthropic(5.00, 0.50, 25.00)),
+    ("anthropic/claude-sonnet-4.6", anthropic(3.00, 0.30, 15.00)),
+    ("anthropic/claude-opus-4.5", anthropic(5.00, 0.50, 25.00)),
+    ("anthropic/claude-sonnet-4.5", anthropic(3.00, 0.30, 15.00)),
 ];
 
 /// The levels a model id may end in ("-high"), as Antigravity and Codex variants spell them.
@@ -58,11 +70,19 @@ const LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
 /// dated suffix ("-20251101", "@20251101") are dropped; None for a family it cannot place.
 pub fn openrouter_id(model: &str) -> Option<String> {
     let m = model.trim().to_ascii_lowercase();
-    let m = m.rsplit('/').next().unwrap_or(&m);
-    let m = m.split('[').next().unwrap_or(m);
-    let m = m.split('@').next().unwrap_or(m);
+    let m = m.rsplit('|').next().unwrap_or(&m);
+    let m = m.rsplit('/').next().unwrap_or(m);
+    let m = m.split('[').next().unwrap_or(m).trim();
+    let m = m.split('@').next().unwrap_or(m).trim();
     let m = match m.rsplit_once('-') { Some((b, d)) if d.len() == 8 && d.bytes().all(|c| c.is_ascii_digit()) => b, _ => m };
     if m.is_empty() { return None }
+    match m {
+        "opus" => return Some("anthropic/claude-opus-5.5".into()),
+        "sonnet" => return Some("anthropic/claude-sonnet-5.5".into()),
+        "haiku" => return Some("anthropic/claude-haiku-4.5".into()),
+        "fable" | "fable 5.2" | "fable-5.2" | "fable-5-2" => return Some("anthropic/claude-fable-5.2".into()),
+        _ => {}
+    }
     if m.starts_with("gemini-") { return Some(format!("google/{m}")) }
     if m.starts_with("gpt-") || m.starts_with("codex-") { return Some(format!("openai/{m}")) }
     if m.starts_with("claude-") {
@@ -86,9 +106,11 @@ fn ids(model: &str) -> Vec<String> {
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Prices { pub rates: HashMap<String, Rate>, pub fetched: u64, pub tried: u64 }
 impl Prices {
-    /// A model's rate: OpenRouter's once its list has been read, else the built-in table's; None when the source in use does not list it.
+    /// A model's rate: OpenRouter's when listed, else the built-in `TABLE` fallback; None when neither lists it.
     pub fn rate(&self, model: &str) -> Option<Rate> {
-        ids(model).iter().find_map(|id| if self.rates.is_empty() { TABLE.iter().find(|(k, _)| k == id).map(|(_, r)| *r) } else { self.rates.get(id).copied() })
+        ids(model).iter().find_map(|id| {
+            self.rates.get(id).copied().or_else(|| TABLE.iter().find(|(k, _)| k == id).map(|(_, r)| *r))
+        })
     }
     /// The copy kept under the home: compact, the rates only.
     pub fn to_cache(&self) -> String {
@@ -131,6 +153,10 @@ pub fn cost(r: Rate, input: u64, cread: u64, cwrite: u64, output: u64) -> u64 {
 }
 /// A turn's cost in nano-dollars at the model's rate, None for a model no source in use lists.
 pub fn estimate(model: &str, input: u64, cread: u64, cwrite: u64, output: u64) -> Option<u64> { rate(model).map(|r| cost(r, input, cread, cwrite, output)) }
+/// Pure, deterministic cost estimate using only the built-in static `TABLE` (safe for deterministic event-log folds).
+pub fn table_estimate(model: &str, input: u64, cread: u64, cwrite: u64, output: u64) -> Option<u64> {
+    ids(model).iter().find_map(|id| TABLE.iter().find(|(k, _)| k == id).map(|(_, r)| cost(*r, input, cread, cwrite, output)))
+}
 
 /// The hub's reader: the copy under the home at once, then OpenRouter's list when it is a day old, and daily after. Never on a copy of a hub
 /// or a hub on stand-in agents (a test). Nothing waits for it: a turn prices with what is there.
@@ -168,8 +194,12 @@ pub fn start(hub: Arc<crate::hub::Hub>) {
         assert_eq!(m("claude-opus-4-5@20251101").as_deref(), Some("anthropic/claude-opus-4.5"));
         assert_eq!(m("claude-opus-5").as_deref(), Some("anthropic/claude-opus-5"), "a single version number stays");
         assert_eq!(m("anthropic/claude-sonnet-5-5").as_deref(), Some("anthropic/claude-sonnet-5.5"), "a provider prefix is dropped first");
+        assert_eq!(m("antigravity|gemini-4-neon").as_deref(), Some("google/gemini-4-neon"), "a provider|model prefix is dropped");
+        assert_eq!(m("claude|claude-fable-5-2[1m]").as_deref(), Some("anthropic/claude-fable-5.2"));
+        assert_eq!(m("opus").as_deref(), Some("anthropic/claude-opus-5.5"));
+        assert_eq!(m("Fable 5.2").as_deref(), Some("anthropic/claude-fable-5.2"));
         assert_eq!(m("Google/Gemini-4-Carbon").as_deref(), Some("google/gemini-4-carbon"));
-        for x in ["grok-4.7", "default", "", "mystery"] { assert_eq!(m(x), None, "{x}") }
+        for x in ["grok-4.7", "default", "", "mystery", "codex"] { assert_eq!(m(x), None, "{x}") }
     }
     /// OpenRouter's list as it answers (trimmed): USD a token, as strings; a batch variant and a pro model listed apart; the auto router's -1.
     const CANNED: &str = r#"{"data":[
@@ -190,13 +220,16 @@ pub fn start(hub: Arc<crate::hub::Hub>) {
         assert!((p.rate("gemini-4-neon:batch").unwrap().input - 1.5).abs() < 1e-9, "a variant only when the model is literally that id");
         assert!((p.rate("gemini-4-neon-high").unwrap().input - 3.0).abs() < 1e-9, "a level takes its base model's rate");
     }
-    #[test] fn the_list_once_read_is_the_source_and_the_table_only_before() {
+    #[test] fn openrouter_overrides_table_and_table_backs_up_missing_models() {
         let p = fetched();
-        assert_eq!(p.rate("gpt-6.1-terra"), None, "read from OpenRouter, which does not list it here: unpriced");
-        assert_eq!(p.rate("gemini-pro-orchestrator-7"), None);
+        assert_eq!(cost(p.rate("gpt-6.1-terra").unwrap(), 0, 0, 0, 1_000), 5_000_000, "missing from OpenRouter cache: falls back to TABLE");
+        assert!(p.rate("claude-fable-5-2[1m]").is_some(), "fable-5-2 is covered by TABLE fallback");
+        assert!(p.rate("opus").is_some(), "short alias resolves to TABLE");
+        assert_eq!(p.rate("gemini-pro-orchestrator-7"), None, "truly unknown stays unpriced");
         let none = Prices::default();
         assert_eq!(cost(none.rate("gpt-6.1-terra").unwrap(), 0, 0, 0, 1_000), 5_000_000, "never read: the table; 1,000 out at $5/M");
         assert_eq!(cost(none.rate("claude-opus-5-5").unwrap(), 0, 0, 1_000_000, 0), 5_000_000_000, "cache write 1.25x");
+        assert_eq!(cost(none.rate("claude-fable-5-2[1m]").unwrap(), 1_000_000, 0, 0, 1_000_000), 48_000_000_000, "$8 + $40");
         assert_eq!(none.rate("gemini-pro-orchestrator-7"), None, "in neither: unpriced");
         assert_eq!(none.rate("gpt-5.6-codex"), None);
     }
