@@ -523,7 +523,11 @@ pub fn rows(ss: &[Found], word: &str, provider: &str, isolated: bool) -> Vec<Val
     let rank = |g: &str| -> usize { let pre = match provider { "claude" => "Claude", "codex" => "Codex", _ => "" }; if g == "Backplane · custom" { 1 } else if g == "Backplane" { 2 } else if g.starts_with("Agents") && provider == "codex" { 1 } else if !pre.is_empty() && g.starts_with(pre) { 0 } else { 3 } };
     for x in c.iter_mut() { x.2 = rank(&x.3.group) }
     c.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.3.name.cmp(&b.3.name))); c.truncate(MAX);
-    c.sort_by(|a, b| a.2.cmp(&b.2).then(a.3.group.cmp(&b.3.group))); // stable: score order stays within a source
+    // a source's skills stay together, and the source of the best match comes first, so the top row (Enter, Tab) is the best match:
+    // `$kag` offers $kaggle-review first, not a loose match from a source ranked ahead of it. Stable: score order stays within a source.
+    let mut best: HashMap<&str, u32> = HashMap::new();
+    for x in &c { let b = best.entry(x.3.group.as_str()).or_default(); *b = (*b).max(x.0) }
+    c.sort_by_key(|x| (std::cmp::Reverse(best[x.3.group.as_str()]), x.2, x.3.group.clone()));
     c.into_iter().map(|(_, nat, _, f)| { let note = if nat { "" } else { "read from file" };
         json!({"word": format!("${}", f.name), "label": format!("${}", f.name), "desc": f.description, "group": f.group, "note": note}) }).collect()
 }
@@ -625,6 +629,12 @@ mod tests {
         assert_eq!(rows(&ss, "$", "claude", false).len(), 4); assert_eq!(rows(&ss, "$", "claude", false)[3]["group"], "Codex · yours");
         assert_eq!(rows(&ss, "$", "claude", false)[3]["note"], "read from file"); assert!(rows(&ss, "$zz", "claude", false).is_empty());
         let i = rows(&ss, "$https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md", "claude", false); assert_eq!(i.len(), 1); assert_eq!(i[0]["label"], "install unslop");
+        // the best match is the top row (Enter takes it), even when its source ranks after a source with only a loose match
+        let ss = vec![f("kanban-guide", Kind::ClaudeUser, "Claude · yours"), f("kaggle-review", Kind::Hub, "Backplane"), f("kicad-bom", Kind::Hub, "Backplane")];
+        let w: Vec<String> = rows(&ss, "$kag", "claude", false).iter().map(|x| x["word"].as_str().unwrap().to_string()).collect();
+        assert_eq!(w, vec!["$kaggle-review", "$kanban-guide"], "{w:?}");
+        let w: Vec<String> = rows(&ss, "$", "claude", false).iter().map(|x| x["word"].as_str().unwrap().to_string()).collect();
+        assert_eq!(w, vec!["$kanban-guide", "$kaggle-review", "$kicad-bom"], "a bare $: every skill, the thread's provider's own source first");
     }
     #[test] fn a_link_is_read_into_a_raw_address_and_a_folder_name() {
         assert_eq!(raw_url("https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md"), "https://raw.githubusercontent.com/cursor/plugins/main/pstack/skills/unslop/SKILL.md");
