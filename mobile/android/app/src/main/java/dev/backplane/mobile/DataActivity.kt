@@ -4,10 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 
 // The launcher: the data/1 app (docs/PHONE-DATA.md). No engine; the hub sends plain data and these screens draw it.
 class DataActivity : ComponentActivity() {
@@ -54,23 +50,7 @@ class DataActivity : ComponentActivity() {
             return
         }
         DataClient.pendingAsk = intent?.getStringExtra("ask") ?: ""
-        setContent {
-            Theme(AppSettings.appearance) {
-                var demoMode by remember { mutableStateOf(false) }
-                if (demoMode && (DataClient.link == null || DataClient.needsRepair)) {
-                    DemoWorkspaceScreen(onExit = { demoMode = false })
-                } else if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) {
-                    OnboardingScreen(
-                        repair = DataClient.needsRepair,
-                        adding = DataClient.adding,
-                        onDemo = if (!DataClient.adding) { { demoMode = true } } else null,
-                        onDone = { DataClient.adding = false },
-                    )
-                } else {
-                    DataRoot()
-                }
-            }
-        }
+        setContent { Theme(AppSettings.appearance) { DataRoot() } }
     }
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
