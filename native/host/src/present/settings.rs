@@ -461,7 +461,7 @@ pub fn boat_hub_rows(raw: &str, now_s: u64) -> Vec<Value> {
 }
 
 /// The pairing row (About and updates, Network) when the hub has no tailnet link: where links are made now.
-pub const PAIR_ELSEWHERE: &str = "Devices, Add a device makes one: for your tailnet, the local network or this computer.";
+pub const PAIR_ELSEWHERE: &str = "Create a pairing link for tailnet, local network, or this computer.";
 /// What a device invitation says when every address it names is this computer's own (`localOnly`): a phone that scans it opens 127.0.0.1 on itself.
 pub const LOCAL_DEVICE: &str = "This link names only this computer (127.0.0.1): a phone or another computer cannot reach it. Start the hub with Tailscale on, or on an address they can reach, then make a new link.";
 /// The same for a machine invite (`bp1:<url>:<peer>:<secret>`) whose address is this computer's own.
@@ -534,7 +534,7 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
         else if at > now { r.extend(invitation(&inv, link, &until, draft(session, "@pair.url"), list)) }
         else { r.push(row("Pairing link", &format!("Expired at {until}. Each link works for ten minutes."), vec![btn("Add a device", "device-invite", "", false)])) }
     } else if let Some(e) = inv["error"].as_str() { r.push(row("Add a device", &format!("Could not make an invitation: {e}."), vec![btn("Try again", "device-invite", "", false)])) }
-    else { r.push(row("Add a device", "Makes a link, a QR code and a short code for one new device. Each works once, for ten minutes.", vec![btn("Add a device", "device-invite", "", false)])) }
+    else { r.push(row("Add a device", "Generate a one-time link, QR code, and short code (valid 10 min).", vec![btn("Add a device", "device-invite", "", false)])) }
     let enabled = set(st, "web.enabled", "") == "1";
     r.push(row("Browser access", "Pair a browser over HTTPS on your tailnet. A paired browser can use the terminal.",
         vec![btn(if enabled { "Turn off" } else { "Turn on" }, "device-web-access", if enabled { "0" } else { "1" }, false)]));
@@ -894,7 +894,7 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
         else if !cli.is_empty() { format!("command line only · {cli}{by}. Agents model and render with it; the 3D pane needs its window program.") }
         else if rt.is_null() { "checking".to_string() }
         else if !saved.trim().is_empty() { "SolidCraft was not found in that folder.".to_string() }
-        else { "SolidCraft was not found. 3D models open and are edited in it. Install it below, or set the folder of one you have.".to_string() };
+        else { "Not found. Install below or set a custom folder.".to_string() };
     let status = if !saved.trim().is_empty() && source != "set" && (!gui.is_empty() || !cli.is_empty()) { format!("{status}. Nothing runs in {}, so this one is used.", saved.trim()) } else { status };
     let path = if session["drafts"]["@f.scpath"].is_string() { draft(session, "@f.scpath") } else { saved };
     let mut v = vec![row_f("SolidCraft", &status, vec![field("scpath", "SolidCraft's folder", path)], vec![btn("Set", "solidcraft-path", "", true)])];
@@ -918,7 +918,7 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
         } else if state == "failed" {
             row(&format!("{verb} SolidCraft"), &format!("{}.", note.trim_end_matches('.')), vec![btn("Try again", "solidcraft-install-ask", "", true)])
         } else {
-            row(&format!("{verb} SolidCraft"), &format!("SolidCraft {ov} for this computer, from {}. 3D models open in it inside Backplane, and agents model parts with it.", g(offer, "from")), vec![btn(&format!("{verb} SolidCraft"), "solidcraft-install-ask", "", true)])
+            row(&format!("{verb} SolidCraft"), &format!("SolidCraft {ov}: 3D CAD viewer and modeler for mechanical parts."), vec![btn(&format!("{verb} SolidCraft"), "solidcraft-install-ask", "", true)])
         });
     } else if gui.is_empty() && cli.is_empty() && !rt.is_null() && offer["available"] != true {
         v.push(row("Install SolidCraft", "No SolidCraft download is published for this computer. Install it from github.com/tangency-labs/solidcraft, then set its folder above.", vec![]));
@@ -940,7 +940,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let kicad = match (i("kicad.status"), i("kicad.version"), i("kicad.cli")) {
         ("stock", v, c) if !c.is_empty() => if v.is_empty() { "Stock KiCad".to_string() } else { format!("Stock KiCad {v}") },
         (_, v, c) if !c.is_empty() => format!("{}{}", if v.is_empty() { "Found".to_string() } else { format!("Version {v}") },
-            if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library")) }),
+            if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library").split(' ').next().unwrap_or("")) }),
         ("checking", _, _) => "Checking…".to_string(),
         _ => "Not found. Install below or set a custom path.".to_string(),
     };
@@ -1661,7 +1661,7 @@ mod tests {
         let none = json!({"installed": false, "gui": "", "cli": "", "version": "", "source": "", "offer": offer});
         // none: the row says so with its folder field, and the install row under it asks first
         let r = solidcraft_rows(&st(&[]), &json!({"drafts": {}}), &info(none.clone(), Value::Null));
-        assert_eq!(r.len(), 2); assert_eq!(r[0]["label"], "SolidCraft"); assert!(r[0]["note"].as_str().unwrap().starts_with("SolidCraft was not found."));
+        assert_eq!(r.len(), 2); assert_eq!(r[0]["label"], "SolidCraft"); assert!(r[0]["note"].as_str().unwrap().starts_with("Not found."));
         assert_eq!((r[0]["fields"][0]["name"].as_str(), r[0]["buttons"][0]["action"].as_str()), (Some("scpath"), Some("solidcraft-path")));
         assert_eq!((r[1]["label"].as_str(), r[1]["buttons"][0]["action"].as_str()), (Some("Install SolidCraft"), Some("solidcraft-install-ask")));
         let r = solidcraft_rows(&st(&[]), &json!({"drafts": {"@scinstall": "ask"}}), &info(none.clone(), Value::Null));
@@ -2163,7 +2163,7 @@ mod tests {
         let cur = cad_rows(json!({"kicad.cli": format!("/h/kicad/{}/bin/kicad-cli", LINUX.version), "kicad.version": LINUX.version, "kicad.status": "ok"}), json!({}), Some(&LINUX));
         assert_eq!(cur[1]["label"], "FreeCAD", "no update row for the current one");
         let lib = cad_rows(json!({"kicad.cli": "/h/kicad/10.99.0-bp.13/bin/kicad-cli", "kicad.version": "10.99.0-bp.13", "kicad.status": "ok", "kicad.library": "2026.11.13 (314532f)"}), json!({}), Some(&LINUX));
-        assert!(lib[0].to_string().contains("Version 10.99.0-bp.13 · library 2026.11.13 (314532f)"), "{}", lib[0]);
+        assert!(lib[0].to_string().contains("Version 10.99.0-bp.13 · library 2026.11.13"), "{}", lib[0]);
     }
     #[test] fn install_is_sent_only_after_the_ask_and_cancel_sends_nothing() {
         let o = act("h", &json!({"rid": 4, "drafts": {}}), "kicad-install-ask", "").unwrap(); assert!(o.cmds.is_empty()); assert_eq!(o.patch["drafts"]["@kinstall"], "ask");

@@ -29,7 +29,7 @@ pub fn rows(setup: &Value, notes: &Value, busy: &str, q: &str, when: &dyn Fn(u64
         return v
     }
     if s(setup, "hook").is_empty() {
-        v.push(row("Pebble Index ring", "Not set up. Set up makes the Pebble bot (it sorts each note into a request, a reminder, a calendar ask, an errand, a todo or a note), its webhook and the #ring-requests room.", vec![btn("Set up", "ring-op", "setup", true)]));
+        v.push(row("Pebble Index ring", "Not set up. Configure the Pebble bot and #ring-requests room.", vec![btn("Set up", "ring-op", "setup", true)]));
     } else {
         let https = if url.starts_with("https://") { "" } else { " This address is plain HTTP: the Pebble app wants HTTPS (share the hub with tailscale serve, docs/ring.md)." };
         v.push(row("Pebble Index ring", &format!("In the Pebble app: Index 01 Settings › Webhook › Hold & talk (and Double click & hold if you like). URL: {url}. Header: Authorization, with the value Copy header gives. What to send: Both. Save, then Send test event. The phone must be on your tailnet.{https}"),

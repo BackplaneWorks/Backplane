@@ -189,7 +189,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, g: &Google) -> Vec<AnyE
     if !v.is_object() { return vec![] }
     let mut out: Vec<AnyElement> = vec![div().pt_3().pb_2().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD).child("Google" /* i18n-ok: the product name */).into_any_element()];
     let notice = notice_shown(&g.notice, v);
-    if !notice.is_empty() { out.push(div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::trs(&notice)).into_any_element()); }
+    if !notice.is_empty() { out.push(div().mb_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::trs(&notice)).into_any_element()); }
     for (i, a) in account_rows(v).into_iter().enumerate() {
         let (id, armed) = (a.id.clone(), g.armed == a.id);
         let head = div().flex().items_center().gap_3()
