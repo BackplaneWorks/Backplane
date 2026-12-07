@@ -697,6 +697,8 @@ struct DataFocusHomeEntry: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
                 .accessibilityIdentifier("data.home.focus")
+            } else {
+                Color.clear.frame(height: 0)
             }
         }
         .task(id: client.conn) {
