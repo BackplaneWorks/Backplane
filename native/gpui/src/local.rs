@@ -45,9 +45,12 @@ pub struct Local {
     pub app_channel: String,
     /// The sidebar's tab on show (Focus, Projects, Crew: screens/sidetabs.rs), so the window opens on the one the person left
     pub side_tab: String,
+    /// The viewer in a window of its own (screens/detach.rs): whether it was out when the app last closed (it opens out again), and where that
+    /// window was (x, y, width, height in logical px, and 1 when maximized; empty: never placed), kept across docking and restarts.
+    pub viewer_detached: bool, pub viewer_window: Vec<f32>,
 }
 impl Default for Local {
-    fn default() -> Self { Local { lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new() } }
+    fn default() -> Self { Local { lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new() } }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -76,6 +79,7 @@ impl Local {
         if !VIEWS.iter().any(|(k, _)| *k == l.default_view) { l.default_view = "last".into() }
         if l.font.is_empty() { l.font = FONTS[0].0.into() }
         for r in [&mut l.split_main, &mut l.split_side] { if !(r.is_finite() && *r > 0. && *r < 1.) { *r = 0. } }
+        if !(l.viewer_window.len() == 5 && l.viewer_window.iter().all(|v| v.is_finite()) && l.viewer_window[2] >= 200. && l.viewer_window[3] >= 150.) { l.viewer_window.clear(); }
         l.shortcuts.retain(|a, k| crate::keys::rebindable(a) && crate::keys::storable(a, k));
         l
     }

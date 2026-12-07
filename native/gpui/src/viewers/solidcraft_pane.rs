@@ -1480,7 +1480,8 @@ impl SolidCraftPane {
             return;
         };
         self.toplevel = top;
-        self.home = top;
+        // the main window, even when first drawn in the viewer's own window (screens/detach.rs)
+        self.home = crate::screens::detach::main_top().unwrap_or(top);
         if let Some(k) = take_kept(top, self.pane_key()) {
             self.container = Some(k.container);
             self.frames = nc::frames(k.container);

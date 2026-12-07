@@ -166,7 +166,7 @@ impl Backplane {
         /* i18n-ok: an env name */ let mut c=std::process::Command::new(&app);c.args(crate::hubs::relaunch_with(&args,&crate::hubs::load())).env_remove("BACKPLANE_GPUI_SCRIPT");
         match c.spawn(){Ok(_)=>std::process::exit(0),Err(e)=>{self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
     }
-    fn before_exit(&mut self) {crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
+    fn before_exit(&mut self) {if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
         let timed=perf::on().then(||(event.name(),Instant::now()));
         if let Some(s)=hub::status_for(&event){self.status=s.into();}

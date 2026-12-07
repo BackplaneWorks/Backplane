@@ -6173,3 +6173,24 @@ push.ui.reason.deferred = Holding while you are active on desktop or web.
 push.ui.scope.phone = This phone
 push.ui.scope.phone.note = These switches apply only to this phone. Categories below apply to all of your phones.
 push.ui.scope.all = All my phones
+
+# the viewer in a window of its own (native/gpui/src/screens/detach.rs)
+gpui.detach.window.title = {what} — Viewer · Backplane
+gpui.detach.window.title.none = Viewer · Backplane
+gpui.detach.dock = Dock back
+gpui.detach.dock.tip = Dock the viewer back into the main window
+gpui.detach.dock.where = Put the viewer back beside the thread in the main window
+gpui.detach.popout.tip = Pop the viewer out into its own window
+gpui.detach.empty = Nothing is open in the viewer
+gpui.detach.empty.next = Pick a page above, or ask the agent to show a board, a schematic or a file.
+gpui.detach.nothread = No thread is open
+gpui.detach.nothread.next = Open a thread in the main window: its viewer shows here.
+gpui.detach.chat = Show chat
+gpui.detach.chat.tip = Bring the main window with the thread to the front
+gpui.detach.front.tip = Bring the viewer's window to the front
+gpui.detach.failed = The viewer's window could not open:
+gpui.detach.cmd.dock = Viewer: Dock back into the main window
+gpui.detach.cmd.show = Viewer: Show its window
+gpui.detach.cmd.popout = Viewer: Pop out into its own window
+gpui.detach.key = Pop the viewer out into its own window, or dock it back
+gpui.detach.cef.stranded = This browser cannot move between windows here. Dock the viewer back to use it.

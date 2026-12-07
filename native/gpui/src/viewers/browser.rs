@@ -358,6 +358,15 @@ impl BrowserPage {
         r
     }
     /// Give the images back to the atlas (call before dropping the page, with the window).
+    /// The embedded Chromium's native windows moved into the client window `window` (the viewer popped out or docked back, screens/detach.rs):
+    /// called before the window they are in now closes, which would take its children with it. The off-screen page has nothing to move.
+    pub fn move_native(&mut self, _window: &Window, _cx: &mut Context<Self>) {
+        #[cfg(feature = "cef")]
+        if let Some(page) = &self.cef {
+            use raw_window_handle::HasWindowHandle;
+            if let Some(h) = HasWindowHandle::window_handle(_window).ok().map(|h| h.as_raw()).and_then(super::cef::native::Host::of) { page.update(_cx, |p, _| p.move_to(h)); }
+        }
+    }
     pub fn release(&mut self, window: &mut Window) { for i in self.retired.drain(..).chain(self.image.take()) { let _ = window.drop_image(i); } }
 }
 impl Drop for BrowserPage { fn drop(&mut self) { self.stop.store(true, Ordering::Relaxed); let _ = self.wake.try_send(()); } }

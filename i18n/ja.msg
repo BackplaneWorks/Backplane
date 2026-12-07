@@ -6196,3 +6196,24 @@ push.ui.reason.deferred = デスクトップまたはWebで操作中のため保
 push.ui.scope.phone = このスマートフォン
 push.ui.scope.phone.note = これらの設定はこのスマートフォンのみに適用されます。下のカテゴリはすべてのスマートフォンに適用されます。
 push.ui.scope.all = すべてのスマートフォン
+
+# the viewer in a window of its own (native/gpui/src/screens/detach.rs)
+gpui.detach.window.title = {what} — ビューア · Backplane
+gpui.detach.window.title.none = ビューア · Backplane
+gpui.detach.dock = メインに戻す
+gpui.detach.dock.tip = ビューアをメインウィンドウに戻す
+gpui.detach.dock.where = ビューアをメインウィンドウのスレッドの横に戻す
+gpui.detach.popout.tip = ビューアを別ウィンドウで開く
+gpui.detach.empty = ビューアには何も開いていません
+gpui.detach.empty.next = 上のページを選ぶか、エージェントに基板・回路図・ファイルの表示を頼んでください。
+gpui.detach.nothread = スレッドが開いていません
+gpui.detach.nothread.next = メインウィンドウでスレッドを開くと、そのビューアがここに表示されます。
+gpui.detach.chat = チャットを表示
+gpui.detach.chat.tip = スレッドのあるメインウィンドウを前面に出す
+gpui.detach.front.tip = ビューアのウィンドウを前面に出す
+gpui.detach.failed = ビューアのウィンドウを開けませんでした:
+gpui.detach.cmd.dock = ビューア: メインウィンドウに戻す
+gpui.detach.cmd.show = ビューア: ウィンドウを前面に出す
+gpui.detach.cmd.popout = ビューア: 別ウィンドウで開く
+gpui.detach.key = ビューアを別ウィンドウで開く／メインに戻す
+gpui.detach.cef.stranded = このブラウザはここではウィンドウ間を移動できません。使うにはビューアをメインに戻してください。

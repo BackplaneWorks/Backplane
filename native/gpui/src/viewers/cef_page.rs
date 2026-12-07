@@ -20,6 +20,9 @@ pub struct CefPage {
     /// where each tab's child was put (by tab), whether something drawn later covers the pane, gpui keys from the page waiting for a window
     host: Option<Option<native::Host>>, marker: Arc<Mutex<Option<HitboxId>>>, placed: std::collections::HashMap<usize, (Option<native::R>, u64)>, covered: bool,
     from_page: Vec<(String, cef::KeyEvent)>, lat_native: Arc<Mutex<f64>>, focus_handoff: super::cef_focus::FocusHandoff, pending_self_blur_seq: Option<u64>, dispatching: Arc<std::sync::atomic::AtomicBool>, subs: Vec<Subscription>,
+    /// windowed: the client windows whose frames place the page (the main window, the viewer's own window: screens/detach.rs), and whether
+    /// a move between them failed on this platform (the page then says to dock the viewer back instead of drawing over the wrong window)
+    watched: Vec<native::Host>, stranded: bool,
 }
 
 impl CefPage {
@@ -33,7 +36,7 @@ impl CefPage {
             }
         }).detach();
         let mut me = CefPage { header_owner: None, tabs: Vec::new(), active: 0, focus: cx.focus_handle(), bar_focus: cx.focus_handle(), bar_text: String::new(), bar_edit: false, bounds: Arc::default(), image: None, retired: Vec::new(), wake, hub, owner, port, taken: false, light: false, start: "about:blank".into(), fresh: false, sample: [0; 3], lat_probe: None, lat_ms: -1.0, buttons: 0, visible: false, composing: false, attached: Vec::new(), status: String::new(), stats: (0, 0, 0), last_mouse: (0, 0),
-            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new() };
+            host: None, marker: Arc::default(), placed: Default::default(), covered: false, from_page: Vec::new(), lat_native: Arc::new(Mutex::new(-1.0)), focus_handoff: super::cef_focus::FocusHandoff::new(), pending_self_blur_seq: None, dispatching: Arc::default(), subs: Vec::new(), watched: Vec::new(), stranded: false };
         me
     }
     pub(super) fn settled(&self) -> Option<&'static str> {
@@ -56,22 +59,51 @@ impl CefPage {
         let host = if why.is_empty() { host } else { None };
         eprintln!("GPUI_LOG {{\"cef_mode\":\"{}\",\"why\":{},\"host\":\"{:?}\"}}", if host.is_some() { "windowed" } else { "offscreen" }, serde_json::Value::String(why.into()), host);
         self.host = Some(host);
-        if host.is_some() {
-            let weak = cx.entity().downgrade();
-            window.on_frame_drawn(move |window, cx| weak.update(cx, |this, cx| this.after_frame(window, cx)).is_ok());
-            // the keyboard follows gpui's focus: onto the page, Chromium's window has it; off the page (only while this window is the active one,
-            // so another program's never is taken), the client's window has it again
-            self.subs.push(cx.on_focus(&self.focus, window, |this, _, _| {
-                this.pending_self_blur_seq = None;
-                this.focus_handoff.on_host_focus();
-                if let Some(t) = this.tab() { t.give_keyboard(true); }
-            }));
-            self.subs.push(cx.on_blur(&self.focus, window, |this, window, cx| {
-                let self_blur = this.pending_self_blur_seq.take();
-                if window.is_window_active() {
-                    if let Some(plan_seq) = self_blur {
-                        if let Some(t) = this.tab().cloned()
-                            && let Some(press_seq) = native::fresh_press_seq_after(t.outer(), plan_seq)
+        if let Some(h) = host { self.watch(h, window, cx); }
+    }
+    /// windowed: the client window of this frame as CEF's parent names it
+    fn host_of(window: &Window) -> Option<native::Host> { use raw_window_handle::HasWindowHandle; HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()).and_then(native::Host::of) }
+    /// windowed: `window`'s frames place the page and its focus moves the keyboard (once per window)
+    fn watch(&mut self, h: native::Host, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watched.contains(&h) { return }
+        self.watched.push(h);
+        let weak = cx.entity().downgrade();
+        window.on_frame_drawn(move |window, cx| weak.update(cx, |this, cx| this.after_frame(window, cx)).is_ok());
+        // the keyboard follows gpui's focus: onto the page, Chromium's window has it; off the page (only while this window is the active one,
+        // so another program's never is taken), the client's window has it again
+        self.subs.push(cx.on_focus(&self.focus, window, |this, _, _| {
+            this.pending_self_blur_seq = None;
+            this.focus_handoff.on_host_focus();
+            if let Some(t) = this.tab() { t.give_keyboard(true); }
+        }));
+        self.subs.push(cx.on_blur(&self.focus, window, |this, window, cx| {
+            let self_blur = this.pending_self_blur_seq.take();
+            if window.is_window_active() {
+                if let Some(plan_seq) = self_blur {
+                    if let Some(t) = this.tab().cloned()
+                        && let Some(press_seq) = native::fresh_press_seq_after(t.outer(), plan_seq)
+                        && this.focus_handoff.recover_click_after_yank(t.focus_id, press_seq)
+                    {
+                        window.focus(&this.focus);
+                        this.bar_edit = false;
+                        t.give_keyboard(true);
+                        this.take_over();
+                        let weak = cx.entity().downgrade();
+                        window.defer(cx, move |window, cx| {
+                            window.refresh();
+                            let _ = weak.update(cx, |_, cx| cx.notify());
+                        });
+                        return;
+                    }
+                    this.focus_handoff.on_host_blur(plan_seq);
+                    for t in &this.tabs { native::clear_press_up_to(t.outer(), plan_seq); }
+                } else {
+                    let outers: Vec<u64> = this.tabs.iter().map(|t| t.outer()).collect();
+                    let seq = native::clear_presses(&outers);
+                    this.focus_handoff.on_host_blur(seq);
+                    if let Some(t) = this.tab().cloned() {
+                        t.yank_keyboard_up_to(seq);
+                        if let Some(press_seq) = native::fresh_press_seq_after(t.outer(), seq)
                             && this.focus_handoff.recover_click_after_yank(t.focus_id, press_seq)
                         {
                             window.focus(&this.focus);
@@ -83,35 +115,21 @@ impl CefPage {
                                 window.refresh();
                                 let _ = weak.update(cx, |_, cx| cx.notify());
                             });
-                            return;
-                        }
-                        this.focus_handoff.on_host_blur(plan_seq);
-                        for t in &this.tabs { native::clear_press_up_to(t.outer(), plan_seq); }
-                    } else {
-                        let outers: Vec<u64> = this.tabs.iter().map(|t| t.outer()).collect();
-                        let seq = native::clear_presses(&outers);
-                        this.focus_handoff.on_host_blur(seq);
-                        if let Some(t) = this.tab().cloned() {
-                            t.yank_keyboard_up_to(seq);
-                            if let Some(press_seq) = native::fresh_press_seq_after(t.outer(), seq)
-                                && this.focus_handoff.recover_click_after_yank(t.focus_id, press_seq)
-                            {
-                                window.focus(&this.focus);
-                                this.bar_edit = false;
-                                t.give_keyboard(true);
-                                this.take_over();
-                                let weak = cx.entity().downgrade();
-                                window.defer(cx, move |window, cx| {
-                                    window.refresh();
-                                    let _ = weak.update(cx, |_, cx| cx.notify());
-                                });
-                            }
                         }
                     }
                 }
-            }));
-            self.subs.push(cx.observe_window_activation(window, |this, window, _| { if !window.is_window_active() { this.on_window_deactivate(); } }));
-        }
+            }
+        }));
+        self.subs.push(cx.observe_window_activation(window, |this, window, _| { if !window.is_window_active() { this.on_window_deactivate(); } }));
+    }
+    /// windowed: every tab moved into the client window `to` (the viewer popped out into its own window, or docked back: screens/detach.rs),
+    /// placed there by that window's next frame. Called before the window it leaves closes, whose children would go with it.
+    pub fn move_to(&mut self, to: native::Host) {
+        let Some(Some(now)) = self.host else { return };
+        if now == to { return }
+        let ok = self.tabs.iter().all(|t| t.rehost(to));
+        eprintln!("GPUI_LOG {}", serde_json::json!({"cef_move": format!("{to:?}"), "ok": ok}));
+        self.stranded = !ok; self.host = Some(Some(to)); self.placed.clear(); self.covered = false;
     }
     fn on_window_deactivate(&mut self) {
         self.pending_self_blur_seq = None;
@@ -121,6 +139,9 @@ impl CefPage {
     /// windowed, after every frame gpui drew: each tab's child over the pane (the active one, when the pane was drawn and nothing drawn later covers
     /// it) or hidden (the rest). A sliver under 12 px (a splitter's grip at the pane's edge) does not count as covering.
     fn after_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // a window the page is not in now (the viewer left it for its own window, or came back) places nothing
+        if Self::host_of(window) != self.host.flatten() { return }
+        if self.stranded { for t in &self.tabs { if t.outer() != 0 { t.place(None); } } self.placed.clear(); return }
         let seen = self.marker.lock().unwrap().and_then(|id| window.hitbox_drawn_after(id));
         let over = seen.as_ref().map_or(false, |(_, o)| o.iter().any(|b| f32::from(b.size.width) >= 12. && f32::from(b.size.height) >= 12.));
         if over != self.covered { self.covered = over; cx.notify(); }
@@ -306,6 +327,11 @@ impl Render for CefPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         for old in self.retired.drain(..) { let _ = window.drop_image(old); }
         if self.host.is_none() { self.decide(window, cx); }
+        // drawn in another client window now (the viewer popped out into its own, or docked back): the tabs move there and that window's frames place them
+        if let (Some(Some(now)), Some(here)) = (self.host, Self::host_of(window)) {
+            if now != here { self.move_to(here); }
+            self.watch(here, window, cx);
+        }
         if self.tabs.is_empty() { self.new_tab(&self.start.clone(), cx); }
         if self.drain_focus_events() { self.take_over(); }
         let active_id = self.tab().map(|t| t.focus_id);
@@ -405,6 +431,7 @@ impl Render for CefPage {
                     b
                 }, move |b, _, window, cx| { window.handle_input(&focus, ElementInputHandler::new(b, me), cx); }).absolute().size_full())
                 .children(self.image.clone().map(|i| img(i).absolute().size_full().object_fit(ObjectFit::Fill)))
+                .when(windowed && self.stranded, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().text_color(rgb(0x8a93a3)).child(crate::i18n::trs("This browser cannot move between windows here. Dock the viewer back to use it."))))
                 .when(windowed && covered && !title.is_empty(), |d| d.child(div().absolute().top_2().left_2().text_color(rgb(0x8a93a3)).child(title.clone())))
                 .when(!windowed && !err.is_empty(), |d| d.child(div().absolute().top_2().left_2().px_2().py_1().text_size(crate::scale::tpx(12.)).bg(rgb(0x1a1e25)).text_color(rgb(0xf06a6a)).child(crate::i18n::trs(&err))))
                 .when(!windowed && !status.is_empty(), |d| d.child(div().absolute().bottom_2().left_2().px_2().py_1().text_size(crate::scale::tpx(12.)).bg(rgb(0x1a1e25)).text_color(rgb(0xd7dbe3)).child(crate::i18n::trs(&status))))

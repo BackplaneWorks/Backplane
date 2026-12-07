@@ -8,8 +8,8 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub(crate) struct RailRow<'a> {
-    pub id: &'a str, pub label: &'a str, icon: &'a str, group: &'a str, pub key: &'a str,
-    pub state: &'a str, why: &'a str, present: bool,
+    pub id: &'a str, pub label: &'a str, pub icon: &'a str, pub group: &'a str, pub key: &'a str,
+    pub state: &'a str, why: &'a str, pub present: bool,
     /// The hub's `fold`: the entry cannot open here, so the rail does not draw it; the palette still lists it and says why.
     pub fold: bool,
     /// The hub's `badge`: its text (empty for a dot) and tone.
@@ -1029,6 +1029,27 @@ impl Backplane {
             .children(rows)
             .child(stack).into_any_element()
     }
+    /// The 3D pages' upkeep, once a frame by the window that draws the viewer: retired pages give their pictures back to that window's atlas,
+    /// the background follows the setting and the theme, and pictures no longer on show leave the atlas once the GPU is done with them.
+    pub(crate) fn solid_upkeep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for page in self.screens.retired_solids.drain(..) { page.update(cx, |p, _| p.release(window)); }
+        let back = self.local.viewer_backdrop(self.light()); back.make_current();
+        let renderer = self.local.renderer_mode(); renderer.make_current();
+        if let Some(s) = self.screens.active_solid().cloned() { let (part, split) = (crate::screens::plotview::probed_part(self), self.data["thread"]["viewer"]["open"] == "split"); s.update(cx, |p, _| { p.set_backdrop(back); p.set_renderer(renderer); p.set_probe(&part); p.names_probe = !split; }); }
+        if crate::screens::viewer::is_tiled(&self.data["thread"]["viewer"]) {
+            let part = crate::screens::plotview::probed_part(self);
+            for page in self.screens.tile_solids() {
+                page.update(cx, |p, _| { p.set_backdrop(back); p.set_renderer(renderer); p.set_probe(&part); p.collect(window); });
+            }
+        }
+        for (slot, page) in &self.screens.solids {
+            if page.read(cx).atlas_images() > 0 {
+                let shown = self.screens.plots.watches(slot) || self.screens.solid_slot.as_ref().is_some_and(|active| active == slot)
+                    && crate::screens::viewer::shows_solid(&self.data["thread"]);
+                page.update(cx, |p, _| { if !shown { p.put_away(); } p.collect(window); });
+            }
+        }
+    }
     /// The viewer's page, a part of the window (part.rs): a board or schematic is drawn again only when the page itself changed, not for
     /// a hover in the sidebar or the caret's blink.
     pub(crate) fn viewer_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1104,6 +1125,7 @@ impl Backplane {
 impl Render for Backplane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::scale::set(self.local.text_pct); // every text size this frame draws at goes through it (scale.rs)
+        crate::screens::detach::note_main(window); if let Ok(mut h) = crate::screens::detach::HINT.lock() { *h = crate::keys::hint(&self.local, "viewer-window"); } self.viewer_restore(window, cx);
         self.voice_watch(window.is_window_active()); // always on: the open thread and the window's focus, to the hub when they change
         self.screens.plots[0].layers_key = crate::keys::hint(&self.local, "layers");
         let t_render = std::time::Instant::now();
@@ -1112,23 +1134,8 @@ impl Render for Backplane {
         // a 3D page not drawn this frame gives its pictures back to the GPU (they stayed in the atlas until the window closed)
         // and its old pictures leave the atlas once the GPU is done with them (SolidPage::collect)
         // the 3D pages' background follows the setting and the theme, live
-        for page in self.screens.retired_solids.drain(..) { page.update(cx, |p, _| p.release(window)); }
-        let back = self.local.viewer_backdrop(self.light()); back.make_current();
-        let renderer = self.local.renderer_mode(); renderer.make_current();
-        if let Some(s) = self.screens.active_solid().cloned() { let (part, split) = (crate::screens::plotview::probed_part(self), self.data["thread"]["viewer"]["open"] == "split"); s.update(cx, |p, _| { p.set_backdrop(back); p.set_renderer(renderer); p.set_probe(&part); p.names_probe = !split; }); }
-        if crate::screens::viewer::is_tiled(&self.data["thread"]["viewer"]) {
-            let part = crate::screens::plotview::probed_part(self);
-            for page in self.screens.tile_solids() {
-                page.update(cx, |p, _| { p.set_backdrop(back); p.set_renderer(renderer); p.set_probe(&part); p.collect(window); });
-            }
-        }
-        for (slot, page) in &self.screens.solids {
-            if page.read(cx).atlas_images() > 0 {
-                let shown = self.screens.plots.watches(slot) || self.screens.solid_slot.as_ref().is_some_and(|active| active == slot)
-                    && crate::screens::viewer::shows_solid(&self.data["thread"]);
-                page.update(cx, |p, _| { if !shown { p.put_away(); } p.collect(window); });
-            }
-        }
+        // the 3D pages' pictures live in the atlas of the window that draws the viewer: this one, or the viewer's own (screens/detach.rs)
+        if !self.screens.detach.out() { self.solid_upkeep(window, cx); }
         crate::screens::desk::tick(self, window, cx);
         self.term_layout(window, cx);
         self.term_script(window, cx);
@@ -1202,7 +1209,7 @@ impl Render for Backplane {
         if self.screens.focus_settings { self.screens.focus_settings = false;
             if !self.screens.settings_ui.search.as_ref().is_some_and(|i| i.focus_handle(cx).is_focused(window)) { window.focus(&self.screens.settings_focus); focused_backplane = true; } }
         if self.screens.setup.want_focus { self.screens.setup.want_focus = false; window.focus(&self.screens.setup_focus); focused_backplane = true; }
-        if self.screens.palette.focus { self.screens.palette.focus = false; if let Some(i) = self.screens.palette.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
+        if self.screens.palette.focus && !self.screens.detach.palette_here { self.screens.palette.focus = false; if let Some(i) = self.screens.palette.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
         if self.screens.find.focus { self.screens.find.focus = false; if let Some(i) = self.screens.find.input.clone() { window.focus(&i.focus_handle(cx)); focused_backplane = true; } }
         let proposal_open = crate::screens::proposal_modal::first(&self.data["thread"]["asks"]).is_some();
         if proposal_open != self.screens.proposal_was_open {
@@ -1213,6 +1220,7 @@ impl Render for Backplane {
         self.frame_marks(window, cx);
         self.hints_frame(window, cx);
         let light = self.light();
+        let viewer_pill = self.detached_pill(cx, light);
         if self.swatches { return crate::swatch::view(light).into_any_element(); }
         if self.gallery { return crate::swatch::gallery(light).into_any_element(); }
         if self.fonts { return crate::swatch::fonts(light).into_any_element(); }
@@ -1234,7 +1242,8 @@ impl Render for Backplane {
         let has_thread = thread.is_object();
         // how the window's width is shared: in a narrow window the thread gives way, then the viewer, then the sidebar folds (the rail stays)
         // (a project's page over another project's thread: that thread's panes are not the page's, so none is drawn beside it)
-        let pane_up = crate::screens::viewer::is_open(thread) && !crate::screens::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected);
+        // the viewer in its own window (screens/detach.rs): none here, the thread takes the room
+        let pane_up = crate::screens::viewer::is_open(thread) && !crate::screens::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected) && !self.screens.detach.out();
         let (win_w, viewer_open) = (f32::from(window.viewport_size().width), pane_up);
         if crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, false, viewer_open).0 { self.screens.side_force = false; } // room again: "anyway" is over
         let (side_shown, thread_least, pane_least, share) = crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, self.screens.side_force, viewer_open);
@@ -1748,6 +1757,8 @@ impl Render for Backplane {
                 .child(div().relative().min_w_0().flex().items_center().gap_3().child(crate::screens::head::measure(cx, self.screens.head.right.clone()))
                     // the crew: Bub and the switcher (screens/crewbar.rs), first in the group so the command bar gives up room before it does
                     .children(top_crew)
+                    // the viewer out in its own window: where it went, Show and Dock back (screens/detach.rs)
+                    .children(viewer_pill)
                     /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .child(with_rect(div().id("palette-bar").cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.palette_open(cx))).tooltip(crate::keys::tip("Jump or run a command", &crate::keys::hint(&self.local, "palette"), light)), || "ui:Jump or run a command".to_string()).w(crate::scale::tpx(320.)).min_w(px(120.)).flex_shrink().overflow_hidden().px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(ic(light, "chevron-right", 13., "faint")).child(trs("Jump or run a command"))
                         // held Ctrl: its key at the end of the bar (0.14's "Ctrl K"), in room the bar always has
                         .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(div().flex_1()).child(div().flex().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "palette")).iter().map(|k| crate::screens::hints::cap(light, k, false))))))
@@ -1880,7 +1891,7 @@ impl Render for Backplane {
                     .children(crate::screens::projects::view(cx, light, &self.screens.projects, &self.data))
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))
                     .children(crate::screens::swarm::form(cx, light, &self.screens.fields, &self.data))
-                    .children(crate::screens::palette::view(cx, light, &self.data, &self.screens.palette, &self.local, &self.selected))
+                    .children((!self.screens.detach.palette_here).then(|| crate::screens::palette::view(cx, light, &self.data, &self.screens.palette, &self.local, &self.selected)).flatten())
                     .children(crate::screens::images::lightbox(cx, self.screens.lightbox.as_ref(), window.scale_factor()))
                 )
                 .children(crate::perf::mark("viewer"))

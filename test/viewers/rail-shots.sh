@@ -494,6 +494,13 @@ ev = [
 ]
 if use_embed == "1" and kcli:
     ev.append({"$": "SettingSet", "key": "kicad.path", "value": kcli, "at": now})
+# RAIL_SEED_EVENTS=<jsonl>: more events for the thread (a conversation to shoot beside the viewer), "$NOW" in an `at` is now
+import os
+seed = os.environ.get("RAIL_SEED_EVENTS", "")
+if seed:
+    for i, line in enumerate(open(seed, encoding="utf-8")):
+        if line.strip():
+            e = json.loads(line); e["at"] = now - 600 + i * 30 if e.get("at") == "$NOW" else e.get("at", now); ev.append(e)
 with open(f"{hhome}/events.jsonl", "w", encoding="utf-8") as f:
     for e in ev:
         f.write(json.dumps(e, separators=(",", ":")) + "\n")
