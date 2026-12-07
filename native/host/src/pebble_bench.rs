@@ -320,13 +320,27 @@ fn live_scale_benchmark() {
         assert!(!hits.is_empty());
     });
 
-    // 2b. give_hits on 7,500 threads (formerly O(N²))
+    // 2b. give_hits on 7,500 threads (PebbleIndex O(W) vs legacy O(N) slice)
+    bench("pebble.give_hits (O(W) indexed)", 50, || {
+        let hits = st.pebble.give_hits("hand >fix-pcb-router-schematic-review-00000 and %lidar-sensor-rev1 to @bub");
+        assert_eq!(hits.len(), 3);
+    });
     let all_threads: Vec<(String, String)> = st.threads.iter().map(|(i, t)| (i.clone(), t.title.clone())).collect();
     let all_projects: Vec<(String, String)> = st.projects.iter().map(|(i, p)| (i.clone(), p.title.clone())).collect();
     let all_bots: Vec<(String, String)> = st.bots_nav.iter().map(|(i, b)| (i.clone(), b.name.clone())).collect();
-    bench("give_hits (7.5k threads)", 30, || {
+    bench("mention::give_hits (slice, 7.5k th)", 30, || {
         let hits = mention::give_hits("hand >fix-pcb-router-schematic-review-00000 and %lidar-sensor-rev1 to @bub", &all_threads, &all_projects, &all_bots);
-        assert!(!hits.is_empty());
+        assert_eq!(hits.len(), 3);
+    });
+
+    // 2b2. Thread switch / busy thread render prep (RefIndex + status + owns_work + wants_person)
+    bench("thread switch prep (busy Bub/thread)", 100, || {
+        let ri = mention::RefIndex::new(&st);
+        let r = ri.refs_in("local", "check >fix-pcb-router-schematic-review-00000 %lidar-sensor-rev1 @bub #hw-team-pcb-router");
+        let w = crate::state::visible::status(&st, "t-00001");
+        let ow = crate::state::visible::owns_work(&st, "t-00001");
+        let wp = crate::state::visible::wants_person(&st, "t-00001");
+        assert!(!r.is_empty() && !w.is_empty() && (ow || !ow) && (wp || !wp));
     });
 
     // 2c. Checkpoint reload + rebuild_pebble_index() startup latency

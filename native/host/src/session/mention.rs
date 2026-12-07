@@ -125,10 +125,16 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
     let here_project = st.threads.get(here).map(|t| t.project.clone()).unwrap_or_default();
     let mut c: Vec<Cand> = vec![];
     match sig {
-        '@' => for b in st.pebble.bots_iter() {
-            let sc = crate::state::pebble::sigil_score(&b.slug, &b.name_lower, &q);
-            if sc > 0 && !b.slug.is_empty() { c.push(Cand { word: format!("@{}", b.slug), about: about(st, &b.thread, "bot".into()), score: sc, same: false, at: b.talked.max(b.created) }) }
-        },
+        '@' => {
+            let uber = st.settings.get("uber.bot").map(String::as_str).unwrap_or("");
+            for b in st.pebble.bots_iter() {
+                let sc = crate::state::pebble::sigil_score(&b.slug, &b.name_lower, &q);
+                if sc > 0 && !b.slug.is_empty() {
+                    let plain = if !uber.is_empty() && b.id == uber { "uberbot" } else { "bot" };
+                    c.push(Cand { word: format!("@{}", b.slug), about: about(st, &b.thread, plain.into()), score: sc, same: false, at: b.talked.max(b.created) });
+                }
+            }
+        }
         '~' => for m in &ms {
             let s = slug(&m.name); let sc = score(&s, &m.name, &q);
             if sc > 0 && !s.is_empty() { c.push(Cand { word: format!("~{s}"), about: format!("machine · {}", if m.away { "away" } else { "here" }), score: sc + if m.away { 0 } else { 5 }, same: false, at: 0 }) }
@@ -176,7 +182,7 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
         },
         _ => for r in st.pebble.rooms_iter() {
             let sc = crate::state::pebble::sigil_score(&r.slug, &r.name_lower, &q);
-            if sc > 0 && !r.slug.is_empty() { c.push(Cand { word: format!("#{}", r.slug), about: if r.members == 1 { "1 member".into() } else { format!("{} members", r.members) }, score: sc, same: false, at: 0 }) }
+            if sc > 0 && !r.slug.is_empty() { c.push(Cand { word: format!("#{}", r.slug), about: if r.members == 1 { "1 member".into() } else { format!("{} members", r.members) }, score: sc, same: false, at: r.members as u64 }) }
         },
     }
     c.sort_by(|a, b| b.score.cmp(&a.score).then(b.same.cmp(&a.same)).then(b.at.cmp(&a.at)).then(a.word.cmp(&b.word)));

@@ -119,6 +119,8 @@ pub struct PebbleIndex {
 
     /// project_id -> live non-deleted thread ids
     threads_by_project: HashMap<String, HashSet<String>>,
+    /// thread_id -> project_id for ALL non-deleted threads (including run_hidden), preventing leaks in threads_by_project
+    thread_project: HashMap<String, String>,
 
     // --- Fast per-thread hot-setting indexes (avoids format! + 140k BTreeMap lookup per thread) ---
     auth_wait: HashSet<String>,
@@ -131,6 +133,7 @@ pub struct PebbleIndex {
     active_watch: HashSet<String>,
     pending_threads: HashSet<String>,
     looked_at: HashMap<String, u64>,
+    read_at: HashMap<String, u64>,
     looked_since: u64,
     summaries: HashMap<String, String>,
 
@@ -520,6 +523,11 @@ impl PebbleIndex {
             if n == 0 { self.looked_at.remove(id); } else { self.looked_at.insert(id.to_string(), n); }
             return;
         }
+        if let Some(id) = k.strip_prefix("sidebar.read.") {
+            let n: u64 = v.parse().unwrap_or(0);
+            if n == 0 { self.read_at.remove(id); } else { self.read_at.insert(id.to_string(), n); }
+            return;
+        }
         if let Some(id) = k.strip_prefix("bg.") {
             if has_active_work_line(v) { self.active_bg.insert(id.to_string()); } else { self.active_bg.remove(id); }
             return;
@@ -554,20 +562,23 @@ impl PebbleIndex {
             self.remove_thread(id);
             return;
         }
-        // Maintain threads_by_project for all live non-deleted threads
-        if let Some(&slot_id) = self.id_to_slot.get(id) {
-            if let Some(old) = &self.slots[slot_id as usize] {
-                if old.project != t.project {
-                    if let Some(set) = self.threads_by_project.get_mut(&old.project) {
-                        set.remove(id);
-                        if set.is_empty() {
-                            self.threads_by_project.remove(&old.project);
-                        }
+        // Maintain threads_by_project for all live non-deleted threads using `thread_project` so run_hidden threads never leak.
+        if let Some(old_proj) = self.thread_project.get(id) {
+            if old_proj != &t.project {
+                let old_proj = old_proj.clone();
+                if let Some(set) = self.threads_by_project.get_mut(&old_proj) {
+                    set.remove(id);
+                    if set.is_empty() {
+                        self.threads_by_project.remove(&old_proj);
                     }
                 }
+                self.thread_project.insert(id.to_string(), t.project.clone());
+                self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
             }
+        } else {
+            self.thread_project.insert(id.to_string(), t.project.clone());
+            self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
         }
-        self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
 
         if run_hidden {
             self.remove_thread_slot(id);
@@ -656,13 +667,11 @@ impl PebbleIndex {
 
     pub fn remove_thread(&mut self, id: &str) {
         self.pending_threads.remove(id);
-        if let Some(&slot_id) = self.id_to_slot.get(id) {
-            if let Some(old) = &self.slots[slot_id as usize] {
-                if let Some(set) = self.threads_by_project.get_mut(&old.project) {
-                    set.remove(id);
-                    if set.is_empty() {
-                        self.threads_by_project.remove(&old.project);
-                    }
+        if let Some(old_proj) = self.thread_project.remove(id) {
+            if let Some(set) = self.threads_by_project.get_mut(&old_proj) {
+                set.remove(id);
+                if set.is_empty() {
+                    self.threads_by_project.remove(&old_proj);
                 }
             }
         }
@@ -811,6 +820,8 @@ impl PebbleIndex {
     #[inline]
     pub fn looked_at(&self, thread: &str) -> u64 { self.looked_at.get(thread).copied().unwrap_or(0) }
     #[inline]
+    pub fn read_at(&self, thread: &str) -> u64 { self.read_at.get(thread).copied().unwrap_or(0) }
+    #[inline]
     pub fn looked_since(&self) -> u64 { self.looked_since }
     #[inline]
     pub fn summary(&self, id: &str) -> Option<&str> { self.summaries.get(id).map(String::as_str) }
@@ -897,6 +908,7 @@ impl PebbleIndex {
         let mut hits: Vec<ThreadSigilHit<'a>> = Vec::new();
         let mut seen: HashSet<u32> = HashSet::new();
 
+        let boost_project = !here_project.is_empty() && here_project != "scratch" && here_project != "chats";
         let consider = |sid: u32, hits: &mut Vec<ThreadSigilHit<'a>>, seen: &mut HashSet<u32>| {
             if !seen.insert(sid) {
                 return;
@@ -913,7 +925,7 @@ impl PebbleIndex {
                 hits.push(ThreadSigilHit {
                     slot,
                     score: sc,
-                    same_project: !here_project.is_empty() && slot.project == here_project,
+                    same_project: boost_project && slot.project == here_project,
                     duplicate_slug: dup,
                 });
             }
@@ -921,7 +933,7 @@ impl PebbleIndex {
 
         if q.is_empty() {
             // Fast path: empty query -> score is 1 for all; same_project threads first, then top by_activity.
-            if !here_project.is_empty() {
+            if boost_project {
                 if let Some(ps) = self.project_slots.get(here_project) {
                     for &sid in ps {
                         consider(sid, &mut hits, &mut seen);
@@ -962,21 +974,9 @@ impl PebbleIndex {
                     }
                 }
             } else {
-                // 1–2 char query: prefix range scan on word_index for score 100 / 60 matches
-                for (w, slots) in self.word_index.range(q.to_string()..).take_while(|(w, _)| w.starts_with(q)) {
-                    let _ = w;
-                    for &sid in slots {
-                        consider(sid, &mut hits, &mut seen);
-                    }
-                }
-                // If fewer than limit high-scoring hits, scan by_activity for substring/subsequence hits
-                if hits.len() < limit {
-                    for &(_, sid) in &self.by_activity {
-                        consider(sid, &mut hits, &mut seen);
-                        if hits.len() >= limit * 4 {
-                            break;
-                        }
-                    }
+                // 1–2 char query: scan all indexed slots so no score=40 / same_project hit is ever dropped behind score=15 subsequence hits.
+                for &(_, sid) in &self.by_activity {
+                    consider(sid, &mut hits, &mut seen);
                 }
             }
 
@@ -1179,6 +1179,37 @@ impl PebbleIndex {
     pub fn indexed_threads(&self) -> usize {
         self.id_to_slot.len()
     }
+
+    /// O(W) `/give` reference resolution backed by `PebbleIndex` (zero full-table scan).
+    pub fn give_hits(&self, text: &str) -> Vec<(char, String, String)> {
+        let mut out: Vec<(char, String, String)> = Vec::new();
+        for raw in text.split(|c: char| c.is_whitespace()) {
+            let mut w = raw.trim_start_matches(|c| matches!(c, '(' | '[' | '"' | '\'' | '`'));
+            loop {
+                let trimmed = w.trim_end_matches(|c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | ')' | '"' | '\'' | '`'));
+                if trimmed.len() < w.len() { w = trimmed; continue }
+                if w.ends_with(']') && w.bytes().filter(|&b| b == b']').count() > w.bytes().filter(|&b| b == b'[').count() {
+                    w = &w[..w.len() - 1]; continue
+                }
+                break;
+            }
+            if w.len() <= 1 { continue }
+            let sig = w.chars().next().unwrap();
+            let rest = w[1..].to_ascii_lowercase();
+            let hit: Option<(&str, &str)> = match sig {
+                '>' => self.resolve_thread_ref(&rest).map(|t| (t.id.as_str(), t.title.as_str())),
+                '%' => self.resolve_project_ref(&rest).map(|p| (p.id.as_str(), p.title.as_str())),
+                '@' => self.resolve_bot_ref(&rest).map(|b| (b.id.as_str(), b.name.as_str())),
+                _ => None,
+            };
+            if let Some((id, name)) = hit {
+                if !out.iter().any(|h| h.0 == sig && h.1 == id) {
+                    out.push((sig, id.to_string(), name.to_string()));
+                }
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
@@ -1261,5 +1292,124 @@ mod tests {
         assert_eq!(restored.pebble.resolve_project_ref("solar-mppt").map(|p| p.id.as_str()), Some("p1"));
         assert_eq!(restored.pebble.search_titles(&["buck".into(), "efficiency".into()], true, 5).len(), 1);
         assert_eq!(st.digest_json(), restored.digest_json());
+    }
+
+    #[test]
+    fn randomized_differential_oracle_matches_brute_force_state() {
+        let mut st = State::new();
+        let mut rng: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || -> u64 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let words_pool = ["lidar", "motor", "pcb", "thermal", "usb", "solar", "bus", "rf", "cad", "audio"];
+        for p in 0..8 {
+            st.apply(&json!({"$": "ProjectCreated", "id": format!("p{p}"), "title": format!("proj-{p}-{}", words_pool[p]), "root": format!("/home/user/p{p}"), "at": 10 + p as u64}));
+        }
+        st.apply(&json!({"$": "BotSet", "id": "b0", "name": "Bub", "thread": "t-bot-0", "persona": "Uber", "at": 1}));
+        st.apply(&json!({"$": "UberSet", "bot": "b0", "uid": "u1", "at": 2}));
+
+        // Drive 600 randomized events including RunSet, mail.private.owner.*, ThreadProjectSet, ThreadRenamed, ThreadDeleted, AskOpened/Closed, TaskDelegated/StateSet
+        for step in 0..600u64 {
+            let r = next();
+            let tid = format!("t-{}", r % 60);
+            let pid = format!("p{}", (r >> 8) % 8);
+            let w1 = words_pool[((r >> 16) as usize) % words_pool.len()];
+            let w2 = words_pool[((r >> 24) as usize) % words_pool.len()];
+            let at = 1000 + step * 10;
+            match r % 11 {
+                0 | 1 | 2 => {
+                    // Duplicate slugs occur naturally when w1 == w2 or repeated pairs
+                    st.apply(&json!({"$": "ThreadCreated", "id": tid, "project": pid, "title": format!("{w1} {w2} check"), "provider": "claude", "model": "sonnet", "at": at}));
+                }
+                3 => {
+                    st.apply(&json!({"$": "ThreadRenamed", "id": tid, "title": format!("{w2} {w1} renamed"), "at": at}));
+                }
+                4 => {
+                    st.apply(&json!({"$": "ThreadProjectSet", "id": tid, "project": pid, "at": at}));
+                }
+                5 => {
+                    st.apply(&json!({"$": "ThreadDeleted", "id": tid, "at": at}));
+                }
+                6 => {
+                    st.apply(&json!({"$": "RunSet", "thread": tid, "bot": "b0", "conv": "mail:1", "mail": "m1", "at": at}));
+                }
+                7 => {
+                    let priv_th = format!("mailcoord-b0-{}", r % 10);
+                    st.apply(&json!({"$": "ThreadCreated", "id": priv_th, "project": pid, "title": "private coord", "provider": "claude", "model": "sonnet", "at": at}));
+                    st.apply(&json!({"$": "SettingSet", "key": format!("mail.private.owner.{priv_th}"), "value": "b0", "at": at}));
+                }
+                8 => {
+                    let aid = format!("a-{}", r % 20);
+                    if (r >> 32) % 2 == 0 {
+                        st.apply(&json!({"$": "AskOpened", "id": aid, "thread": tid, "kind": "question", "tool": "ask", "detail": "?", "options": "", "at": at}));
+                    } else {
+                        st.apply(&json!({"$": "AskClosed", "id": aid, "answer": "ok", "at": at}));
+                    }
+                }
+                9 => {
+                    let kid = format!("k-{}", r % 20);
+                    let child = format!("t-{}", (r >> 12) % 60);
+                    if (r >> 32) % 2 == 0 {
+                        st.apply(&json!({"$": "TaskDelegated", "task": kid, "parent": tid, "child": child, "depth": 1, "at": at}));
+                    } else {
+                        st.apply(&json!({"$": "TaskStateSet", "task": kid, "state": "done", "summary": "ok", "at": at}));
+                    }
+                }
+                _ => {
+                    st.apply(&json!({"$": "MessagePosted", "thread": tid, "msg": format!("m-{step}"), "role": "user", "text": "ping", "at": at}));
+                }
+            }
+        }
+
+        // 1. Verify threads_by_project has ZERO stale or leaked entries (including run_hidden & deleted threads!)
+        for p in 0..8 {
+            let pid = format!("p{p}");
+            let expected: HashSet<&str> = st.threads.iter().filter(|(_, t)| !t.deleted && t.project == pid).map(|(i, _)| i.as_str()).collect();
+            let actual: HashSet<&str> = st.pebble.project_threads(&pid).into_iter().flatten().map(String::as_str).collect();
+            assert_eq!(actual, expected, "threads_by_project mismatch for {pid}");
+        }
+
+        // 2. Verify open asks, active tasks, and task child index match brute-force scan for every thread
+        for id in st.threads.keys() {
+            let exp_open = st.asks.values().any(|(th, open)| *open && th == id);
+            assert_eq!(st.pebble.has_open_ask(id), exp_open, "has_open_ask mismatch for {id}");
+            let exp_act_tasks = st.tasks.values().filter(|(p, _, term, _)| p == id && !*term).count();
+            assert_eq!(st.pebble.active_task_count(id), exp_act_tasks, "active_task_count mismatch for {id}");
+            let exp_child = st.tasks.values().any(|(_, c, _, _)| c == id);
+            assert_eq!(st.pebble.is_task_child(id), exp_child, "is_task_child mismatch for {id}");
+        }
+
+        // 3. Verify 1-char, 2-char, and 3+-char '>' sigil queries match brute-force State scan identically!
+        for q in ["", "l", "th", "usb", "lidar", "pcb", "zz"] {
+            let got: Vec<String> = st.pebble.query_thread_sigil(q, "t-0", "p0", true, 6).into_iter().map(|h| h.slot.id.clone()).collect();
+            let mut brute: Vec<(u32, bool, u64, String, String)> = st.threads.iter()
+                .filter(|(i, t)| !t.deleted && !st.run_hidden(i) && i.as_str() != "t-0")
+                .filter_map(|(i, t)| {
+                    let s = slug(&t.title);
+                    if s.is_empty() { return None }
+                    let sc = sigil_score(&s, &t.title.to_lowercase(), q);
+                    (sc > 0).then(|| (sc, t.project == "p0", t.activity, s, i.clone()))
+                }).collect();
+            brute.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)).then(a.3.cmp(&b.3)).then(a.4.cmp(&b.4)));
+            let exp: Vec<String> = brute.into_iter().take(6).map(|x| x.4).collect();
+            assert_eq!(got, exp, "query_thread_sigil('{q}') mismatch against brute-force oracle");
+        }
+
+        // 4. Verify search_titles matches brute-force scan identically
+        for ws in [vec!["lidar".to_string()], vec!["usb".to_string(), "check".to_string()], vec!["rf".to_string()]] {
+            let got: Vec<String> = st.pebble.search_titles(&ws, true, 12).into_iter().map(|s| s.id.clone()).collect();
+            let mut brute: Vec<(u64, String)> = st.threads.iter()
+                .filter(|(i, t)| !t.deleted && !st.run_hidden(i))
+                .filter(|(_, t)| { let low = t.title.to_lowercase(); ws.iter().all(|w| low.contains(w.as_str())) })
+                .map(|(i, t)| (t.activity.max(t.created), i.clone()))
+                .collect();
+            brute.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            let exp: Vec<String> = brute.into_iter().take(12).map(|x| x.1).collect();
+            assert_eq!(got, exp, "search_titles({ws:?}) mismatch against brute-force oracle");
+        }
     }
 }

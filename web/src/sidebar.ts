@@ -3616,7 +3616,22 @@ export class SidebarView {
         if (savedScroll > 0) queueMicrotask(() => { body.scrollTop = savedScroll; });
         body.addEventListener("scroll", () => { this.paneScrollTop.set(tb.id, body.scrollTop); }, { passive: true });
         pane.appendChild(body);
-        if (tb.id === "focus") {
+        if (q) {
+          const filteredCount = body.querySelectorAll(
+            ".bp-thread-row, .bp-sec-proj-row, .bp-proj-head, .bp-bot-row, .bp-room-row",
+          ).length;
+          let badge = head.querySelector<HTMLElement>(".bp-side-tab-cnt");
+          if (filteredCount > 0) {
+            if (!badge) {
+              badge = document.createElement("span");
+              badge.className = "bp-side-tab-cnt";
+              head.appendChild(badge);
+            }
+            badge.textContent = String(filteredCount);
+          } else if (badge) {
+            badge.remove();
+          }
+        } else if (tb.id === "focus") {
           const baseCount = tb.count;
           const baseTone = tb.tone;
           const syncFocusBadge = (): void => {

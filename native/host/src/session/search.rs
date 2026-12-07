@@ -70,18 +70,25 @@ pub async fn search_for(hub: &Arc<Hub>, q: &str, thread: &str, limit: usize) -> 
     let store = hub.store.clone();
     let (one, ws2) = (thread.to_string(), ws.clone());
 
-    // Fast path: when policy State (with PebbleIndex) is booted, avoid cloning 7,500 threads under `hub.model().await`.
+    // Fast path: when policy State (with PebbleIndex) is booted:
+    // 1. Collect candidate docs under `idx.read()`, then immediately drop `idx.read()` (zero nested locks, zero disk I/O under lock).
+    // 2. Filter candidate threads in ONE brief `policies().with_state` read.
+    // 3. Verify candidate messages via `store.get()` completely lock-free!
     let has_policies = crate::statehost::policies().and_then(|p| p.with_state(|_| true)).unwrap_or(false);
     if has_policies {
         let (raw_hits, more) = tokio::task::spawn_blocking(move || {
             let idx = super::index::synced(&store);
-            let keep = |t: &str| {
-                crate::statehost::policies()
-                    .and_then(|p| p.with_state(|st| st.threads.get(t).is_some_and(|x| !x.deleted) && !st.run_hidden(t)))
-                    .unwrap_or_else(|| !crate::state::is_mail_run_id(t))
+            let cands = {
+                let g = idx.read().unwrap_or_else(|e| e.into_inner());
+                g.candidate_docs(&ws2, (!one.is_empty()).then_some(one.as_str()), true)
             };
-            let g = idx.read().unwrap_or_else(|e| e.into_inner());
-            g.query(&store, &ws2, (!one.is_empty()).then_some(one.as_str()), &keep, if one.is_empty() { Some(PER_THREAD) } else { None }, limit, true)
+            // Drop `idx.read()` BEFORE touching `policies()` or `store.get()`!
+            let filtered: Vec<super::index::CandidateDoc> = crate::statehost::policies()
+                .and_then(|p| p.with_state(|st| {
+                    cands.into_iter().filter(|c| st.threads.get(&c.thread).is_some_and(|x| !x.deleted) && !st.run_hidden(&c.thread)).collect()
+                }))
+                .unwrap_or_default();
+            super::index::verify_candidates(&store, &filtered, &ws2, if one.is_empty() { Some(PER_THREAD) } else { None }, limit)
         }).await.unwrap_or_default();
 
         let (hits, titles) = crate::statehost::policies()

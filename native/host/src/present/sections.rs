@@ -1165,7 +1165,9 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
               if !c.query.is_empty() && !hit(text_of(&r, "title"), c.query) && !hit(&p.name, c.query) { continue }
               recent.push((at, concise(with_project_mark(r, p)))); }
       }
-      for (id, t) in st.threads.iter().filter(|(id, t)| t.project == crate::sidebar::CHATS && !t.deleted && !t.archived && !st.run_hidden(id) && !crate::state::visible::swarm_member(st, id)) {
+      for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
+        let Some(t) = st.threads.get(id) else { continue };
+        if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
           if !super::home::is_recent(status(st, id), t.activity, c.now, false) || st.snooze_until.get(id).copied().unwrap_or(0) > c.now { continue }
           if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
           recent.push((t.activity, concise(chat_row(st, c, id, t))));
@@ -1202,7 +1204,9 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
           let mut r = with_project_mark(thread_row(c.hub, c.now, p, f), p); let until = snooze_end(f);
           r["wake"] = json!(format!("{}|off", qid(c.hub, &f.t.id))); r["until"] = json!(until); r["ago"] = json!(crate::sidebar::ago(until, c.now)); r["status"] = json!("snoozed"); r["glyph"] = json!("clock"); r["tone"] = json!(""); r["want"] = json!(""); r["label"] = json!(""); r["snooze"] = json!([]); r["settle"] = json!("");
           snz.push((until, r)); } }
-      for (id, t) in st.threads.iter().filter(|(id, t)| t.project == crate::sidebar::CHATS && !t.deleted && !t.archived && !st.run_hidden(id) && !crate::state::visible::swarm_member(st, id)) {
+      for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
+        let Some(t) = st.threads.get(id) else { continue };
+        if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
           let until = st.snooze_until.get(id).copied().unwrap_or(0);
           if until <= c.now || status(st, id) == "needs" { continue }
           if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
@@ -1214,18 +1218,18 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
       snoozed_rows = snz.into_iter().map(|x| x.1).collect(); }
     // Quick Chats (project-free threads): active unsettled chats (plus pinned or currently open), newest first; search includes settled chats too; omitted when empty
     {
-        let mut chats: Vec<(&str, &crate::state::Thread)> = st.threads.iter()
-            .filter(|(id, t)| t.project == crate::sidebar::CHATS && !t.deleted && !t.archived && !st.run_hidden(id) && !crate::state::visible::swarm_member(st, id))
+        let mut chats: Vec<(&str, &crate::state::Thread)> = st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten()
+            .filter_map(|id| st.threads.get(id).map(|t| (id.as_str(), t)))
+            .filter(|(id, t)| !t.deleted && !t.archived && !st.run_hidden(id) && !crate::state::visible::swarm_member(st, id))
             .filter(|(id, t)| {
                 if !c.query.is_empty() {
                     crate::sidebar::word_hit(&t.title, c.query) || crate::sidebar::word_hit("New chat", c.query) && t.title.is_empty()
                 } else {
-                    let until = st.snooze_until.get(id.as_str()).copied().unwrap_or(0);
+                    let until = st.snooze_until.get(*id).copied().unwrap_or(0);
                     let is_snoozed = until > c.now && status(st, id) != "needs";
-                    !is_snoozed && (!settled(st, id) || t.pinned || id.as_str() == c.selected)
+                    !is_snoozed && (!settled(st, id) || t.pinned || *id == c.selected)
                 }
             })
-            .map(|(id, t)| (id.as_str(), t))
             .collect();
         chats.sort_by(|(ia, a), (ib, b)| {
             b.pinned.cmp(&a.pinned)
@@ -1247,9 +1251,9 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
     let folders = folders_by_project(st);
     let held = rows.iter().zip(&facts_of).find(|(_, ths)| ths.iter().any(|f| f.t.id == c.selected)).map(|(p, _)| p.key.clone()).unwrap_or_default();
     for (p, ths) in rows.iter().zip(&facts_of) {
+        if !c.query.is_empty() && !hit(&p.name, c.query) && !ths.iter().any(|f| crate::sidebar::word_hit(&f.t.title, c.query)) && swarms_of(p, c).is_empty() { continue }
         let gid = all.of_project(st, p);
         let mut row = project_row(st, c, p, ths, &gid, &all, &folders);
-        if !c.query.is_empty() && !hit(&p.name, c.query) && !ths.iter().any(|f| crate::sidebar::word_hit(&f.t.title, c.query)) && row["swarms"].as_array().map_or(true, |a| a.is_empty()) { continue }
         let pin = pinned_at(st, &p.key);
         let shows = ths.iter().any(|f| f.show && !f.kid && !snoozed(f, c.now)) || row["swarms"].as_array().map_or(false, |a| !a.is_empty()) || row["running"].as_u64().unwrap_or(0) > 0 || row["needsCount"].as_u64().unwrap_or(0) > 0;
         let shows = shows || wait_for(st, p).is_some_and(|w| w.due(c.now));
@@ -1452,7 +1456,9 @@ pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: b
 /// is off says so and opens nothing). What needs the person first, then the newest. Bounded.
 pub fn jump(st: &State, rows: &[MergedProject], c: &Ctx) -> Value {
     let mut v: Vec<(u8, u64, Value)> = vec![];
-    for (id, t) in st.threads.iter().filter(|(id, t)| t.project == crate::sidebar::CHATS && !t.deleted && !t.archived && !st.run_hidden(id) && !crate::state::visible::swarm_member(st, id)) {
+    for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
+        let Some(t) = st.threads.get(id) else { continue };
+        if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
         let w = status(st, id);
         let se = settled(st, id);
         let mt = MergedThread { machine: String::new(), id: id.clone(), title: t.title.clone(), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(st), status: String::new() };
@@ -1483,7 +1489,7 @@ pub fn jump(st: &State, rows: &[MergedProject], c: &Ctx) -> Value {
                 "action":if t.src.is_some() { "select" } else { "" },"value":qid(c.hub,&t.id),"off":t.src.is_none()})));
         }
     }
-    v.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+    v.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2["label"].as_str().cmp(&b.2["label"].as_str())));
     v.truncate(JUMP);
     json!(v.into_iter().map(|x| x.2).collect::<Vec<_>>())
 }
