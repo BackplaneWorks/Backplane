@@ -715,6 +715,7 @@ async fn signed_here(hub: &Arc<Hub>, cli: &crate::agents::proc::Cli, provider: &
     let (mut signed, who) = match provider {
         "claude" => run(&prog, &["auth", "status"]).await.map_or(("unknown", String::new()), |r| crate::settings::onboard::claude_signed(r.0, &r.1)),
         "codex" => (run(&prog, &["login", "status"]).await.map_or("unknown", |r| crate::settings::onboard::codex_signed(r.0, &r.1, &r.2)), String::new()),
+        "antigravity" => (crate::settings::onboard::probe_agy_signed(&prog, None, std::time::Duration::from_secs(15)).await, String::new()),
         _ => ("unknown", String::new()),
     };
     if !named.is_empty() { signed = "yes" }
@@ -752,7 +753,7 @@ pub fn providers_of(lines: &[String]) -> Vec<String> {
 /// What one provider lacks on `name` (st: the receiver's answer), in words; None when it is signed in there (or its CLI has no status to read).
 fn provider_issue(name: &str, st: &Value, p: &str) -> Option<String> {
     let s = &st["providers"][p];
-    let nm = crate::present::onboard::AGENTS.iter().find(|a| a.id == p).map_or(p, |a| a.name);
+    let nm = crate::present::onboard::AGENTS.iter().find(|a| a.id == crate::settings::agent_versions::program(p)).map_or(p, |a| a.name);
     if s["installed"] == false && s["signed"] != "yes" { Some(format!("{nm} is not installed on {name}")) }
     else if s["signed"] == "no" { Some(format!("{nm} is not signed in on {name}")) } else { None }
 }

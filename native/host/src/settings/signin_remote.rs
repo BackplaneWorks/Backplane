@@ -37,8 +37,19 @@ pub fn turned(p: &serde_json::Value, local_client: bool, headless: bool) -> Opti
 /// A provider's own login command for a sign-in shown on another machine, with no browser to open here: `env BROWSER=/bin/true <prog> <args>`
 /// on Unix (the terminal takes no environment of its own); as it is on Windows, where the hub's session is the person's.
 pub fn quiet_login(prog: &str, args: &[String], unix: bool) -> (String, Vec<String>) {
+    quiet_login_for("", prog, args, unix)
+}
+/// [`quiet_login`] with provider-specific headless flags on Unix: `agy` needs `SSH_CONNECTION` so it uses file-based token storage and prints its
+/// remote OAuth URL + code-paste prompt instead of attempting a local browser callback or OS keyring on a headless Cloud VM.
+pub fn quiet_login_for(provider: &str, prog: &str, args: &[String], unix: bool) -> (String, Vec<String>) {
     if !unix || prog.is_empty() { return (prog.to_string(), args.to_vec()) }
-    let mut a = vec![format!("BROWSER={NO_BROWSER}"), prog.to_string()]; a.extend(args.iter().cloned());
+    let mut a = vec![format!("BROWSER={NO_BROWSER}")];
+    if provider == "agy" {
+        a.push("SSH_CONNECTION=backplane".to_string());
+        a.push("AGY_CLI_DISABLE_AUTO_UPDATE=1".to_string());
+    }
+    a.push(prog.to_string());
+    a.extend(args.iter().cloned());
     ("/usr/bin/env".to_string(), a)
 }
 
@@ -74,5 +85,13 @@ mod tests {
         assert_eq!(quiet_login("/usr/bin/claude", &args, true), ("/usr/bin/env".to_string(), vec!["BROWSER=/bin/true".to_string(), "/usr/bin/claude".to_string(), "auth".to_string(), "login".to_string()]));
         assert_eq!(quiet_login("C:\\claude.exe", &args, false), ("C:\\claude.exe".to_string(), args.clone()));
         assert_eq!(quiet_login("", &[], true), (String::new(), vec![]), "a login shell is the person's own");
+        assert_eq!(
+            quiet_login_for("agy", "/home/user/.local/bin/agy", &[], true),
+            ("/usr/bin/env".to_string(), vec!["BROWSER=/bin/true".to_string(), "SSH_CONNECTION=backplane".to_string(), "AGY_CLI_DISABLE_AUTO_UPDATE=1".to_string(), "/home/user/.local/bin/agy".to_string()])
+        );
+        assert_eq!(
+            quiet_login_for("codex", "/usr/local/bin/codex", &["login".to_string(), "--device-auth".to_string()], true),
+            ("/usr/bin/env".to_string(), vec!["BROWSER=/bin/true".to_string(), "/usr/local/bin/codex".to_string(), "login".to_string(), "--device-auth".to_string()])
+        );
     }
 }

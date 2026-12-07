@@ -66,7 +66,7 @@ pub fn is_cloud(l: &Value, info: &Value) -> bool {
 pub struct Agents { pub note: String, pub signed: bool, pub known: bool, pub uber: Option<bool>, pub uber_title: String }
 pub fn agents_note(name: &str, sum: &Value, uber_id: &str) -> Agents {
     let list = |f: &dyn Fn(&Value) -> bool| sum["providers"].as_array().into_iter().flatten().filter(|p| f(p)).map(|p| s(p, "title")).collect::<Vec<_>>().join(", ");
-    let uber_id = if uber_id.is_empty() { "claude" } else { uber_id };
+    let uber_id = if uber_id.is_empty() { "claude" } else { crate::settings::agent_versions::program(uber_id) };
     let up = sum["providers"].as_array().into_iter().flatten().find(|p| s(p, "id") == uber_id);
     let uber_title = up.map_or_else(|| crate::settings::accounts_there::provider(uber_id).map_or(uber_id, |p| p.title).to_string(), |p| s(p, "title").to_string());
     if sum["known"] != true {
@@ -483,6 +483,13 @@ mod tests {
         let info = inf(json!({"signin.summary": json!({"@uber": "codex", "p1": {"known": true, "providers": [{"id": "claude", "title": "Claude", "installed": true, "signed": "yes"}, {"id": "codex", "title": "Codex", "installed": true, "signed": "no"}]}}).to_string()}));
         let rs = page(&facts(&d, &info, ""), &|_| String::new());
         assert!(s(&rs[4], "note").starts_with("Uberbot runs on Codex. Sign in Codex on cloud-vm first (step 2).\n") && rs[3]["step"] == "done");
+        // uberbot on antigravity maps to the "agy" provider id in signin.summary
+        let info = inf(json!({"signin.summary": json!({"@uber": "antigravity", "p1": {"known": true, "providers": [{"id": "agy", "title": "Antigravity", "installed": false, "signed": "unknown"}]}}).to_string()}));
+        let rs = page(&facts(&d, &info, ""), &|_| String::new());
+        assert!(s(&rs[4], "note").starts_with("Uberbot runs on Antigravity. Sign in Antigravity on cloud-vm first (step 2).\n"), "{}", rs[4]["note"]);
+        let info = inf(json!({"signin.summary": json!({"@uber": "antigravity", "p1": {"known": true, "providers": [{"id": "agy", "title": "Antigravity", "installed": true, "signed": "yes"}]}}).to_string()}));
+        let rs = page(&facts(&d, &info, ""), &|_| String::new());
+        assert_eq!(rs[4]["buttons"][0], json!({"label": "Move Uberbot to cloud-vm", "action": "alwayson-move", "value": "p1", "on": true}));
         // nothing under Add a machine is lit while the list is up
         let add = rs.iter().position(|r| s(r, "label") == "Add a machine").unwrap();
         assert!(rs[add..].iter().filter(|r| r["adv"].is_null()).flat_map(|r| r["buttons"].as_array().cloned().unwrap_or_default()).all(|b| b["on"] != true), "{:?}", &rs[add..]);
