@@ -4570,8 +4570,7 @@ mod tests {
 
     #[test]
     fn outside_written_board_appears_in_dropdown_banner_and_switches() {
-        let root = std::env::temp_dir().join(format!("bp-outside-board-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::plat::tmp::dir("outside-board");
         let proj_dir = root.join("proj_a");
         let sib_dir = root.join("sibling_b");
         std::fs::create_dir_all(&proj_dir).unwrap();
