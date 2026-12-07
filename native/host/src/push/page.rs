@@ -14,7 +14,8 @@ pub fn handle(token: &str) -> String { Sha256::digest(token.as_bytes()).iter().t
 pub fn devices_info<'a>(devices: impl Iterator<Item = &'a Device>) -> String {
     let mut v: Vec<(String, Value)> = devices.filter(|d| d.kind == "alert").map(|d| {
         let h = handle(&d.token);
-        let name = if !d.name.is_empty() { d.name.clone() } else if d.platform == "android" { format!("Android {}", &h[..4]) } else { format!("iPhone{} {}", if d.env == "sandbox" { " (test build)" } else { "" }, &h[..4]) };
+        let short_h = h.get(..4).unwrap_or(&h);
+        let name = if !d.name.is_empty() { d.name.clone() } else if d.platform == "android" { format!("Android {short_h}") } else { format!("iPhone{} {short_h}", if d.env == "sandbox" { " (test build)" } else { "" }) };
         (h.clone(), json!({"h": h, "name": name, "mute": d.mute, "platform": d.platform, "env": d.env, "bundle": d.bundle, "registered_at": d.registered_at}))
     }).collect();
     v.sort_by(|a, b| a.0.cmp(&b.0));

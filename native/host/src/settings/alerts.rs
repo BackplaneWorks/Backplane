@@ -202,9 +202,11 @@ impl RpcHandler for DeskRpc {
                 0
             };
             self.0.say_full(who.client, thread, focused, now, active_at, kind);
-            // a focused desk showing a thread has seen it, as a phone opening it has (push.seen): its items leave the phones' badge. Without this, everything read
-            // only on the desktop stayed in the book for a week (Nov 10: a badge of 138).
-            if focused && !thread.is_empty() {
+            // Only an actively interacting focused desk marks a thread seen/read (an unattended idle window heartbeat must NOT cancel deferred pushes or mark threads read).
+            let timeout_s = crate::push::desk_timeout_s(hub.setting(crate::push::DESK_TIMEOUT).await.as_deref());
+            let read_window = if timeout_s > 0 { timeout_s } else { WINDOW_S };
+            let active_now = focused && !thread.is_empty() && active_at > 0 && now < active_at.saturating_add(read_window);
+            if active_now {
                 if let Some(h) = hub.rpc_for("push.seen") { let _ = h.call(hub, who, &Value::Null, "push.seen", &json!({"thread":thread})).await; }
                 if !hub.far().map_or(false, |f| f.has(thread)) {
                     if let Some(pol) = crate::statehost::policies() {
@@ -265,9 +267,9 @@ impl Observer for Alerts {
                 let looks = desks.live(&hub);
                 let watched = holds(&kind) && seen(&looks, &thread, now);
                 if !watched { if let Some(c) = lead(&looks) { let mut f = frame(&thread, &title, &text_body, &kind, &key); f["sound"] = json!(crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref())); hub.push(c, f); if kind == "ask" { desks.needs.lock().unwrap().told(&thread, c, &key); } } }
-                // the phones: pass through push::alert (which applies presence-aware active-session timeout, deferral, and category filters);
-                // non-ask alerts on a thread already watched by a focused desk are suppressed immediately.
-                if !watched || kind == "ask" {
+                // the phones: always route through push::alert so Worker::order + decide_presence is the single source of truth
+                // for notify.desk.timeout.s, active_at, and category filters (if !watched applies only to desktop toasts above).
+                {
                     let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };
                     let last = if kind == "done" && text.is_empty() { let m = hub.model().await; m.page(&hub.store, &thread, 0, 8).ok().and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty()).map(|r| r.text.clone())).unwrap_or_default() } else { String::new() };
                     let dedup_key = if stamp.is_empty() { key.clone() } else if key.is_empty() { stamp.clone() } else { format!("{key}:{stamp}") };
