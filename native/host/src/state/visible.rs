@@ -16,53 +16,24 @@ fn bg_lines(v: &str) -> impl Iterator<Item = &str> { v.split('\n').filter(|l| !l
 fn doing(l: &str) -> &str { l.split('\t').nth(1).unwrap_or("") }
 /// Work the thread owns runs after its turn: a background shell, monitor or subagent, a watch, a delegated task not finished, an order waited on.
 pub fn owns_work(st: &State, id: &str) -> bool {
-    bg_lines(get(st, &format!("bg.{id}"))).any(|l| !doing(l).starts_with(ENDED))
-        || bg_lines(get(st, &format!("watch.{id}"))).any(|l| !doing(l).starts_with(ENDED))
-        || has_active_task(st, id)
-        || !get(st, &format!("order.wait.{id}")).is_empty()
-}
-/// Whether `id` owns any non-terminal delegated task. Cached per `(state ptr, seq, tasks.len())` so a sidebar scan over thousands of threads does not rescan `st.tasks` per thread.
-fn has_active_task(st: &State, id: &str) -> bool {
-    if st.tasks.is_empty() { return false }
-    thread_local! { static C: std::cell::RefCell<HashMap<usize, (u64, usize, HashSet<String>)>> = Default::default(); }
-    let key = st as *const State as usize;
-    C.with(|c| {
-        let mut c = c.borrow_mut();
-        let fresh = c.get(&key).map_or(false, |(seq, n, _)| *seq == st.seq && *n == st.tasks.len());
-        if !fresh {
-            let set: HashSet<String> = st.tasks.values().filter(|(_, _, term, _)| !*term).map(|(p, _, _, _)| p.clone()).collect();
-            if c.len() > 16 { c.clear(); }
-            c.insert(key, (st.seq, st.tasks.len(), set));
-        }
-        c.get(&key).map_or(false, |(_, _, s)| s.contains(id))
-    })
+    st.pebble.has_active_bg(id)
+        || st.pebble.has_active_watch(id)
+        || st.pebble.has_active_task(id)
+        || st.pebble.has_order_wait(id)
 }
 /// The person is asked something: an open ask (approval, question, plan, browser), a permission pending, a sign-in or a secret it waits on.
 pub fn wants_person(st: &State, id: &str) -> bool {
-    st.asks.values().any(|(th, open)| *open && th == id)
+    st.pebble.has_open_ask(id)
         || st.threads.get(id).map_or(false, |t| t.pending > 0)
-        || !get(st, &format!("auth.wait.{id}")).is_empty()
-        || secret_asks(st, id)
+        || st.pebble.has_auth_wait(id)
+        || st.pebble.has_secret_ask(id)
 }
-/// Whether a secret request (`secret.ask.<name>` = {thread,...}) waits on the person for this thread. The settings are read once per state and
-/// fold position (a sidebar asks for every thread of several states each time it draws).
+/// Whether a secret request (`secret.ask.<name>` = {thread,...}) waits on the person for this thread (O(1) via PebbleIndex).
 pub(crate) fn secret_asks(st: &State, id: &str) -> bool {
-    thread_local! { static C: std::cell::RefCell<HashMap<usize, (u64, usize, HashSet<String>)>> = Default::default(); }
-    let key = st as *const State as usize;
-    C.with(|c| {
-        let mut c = c.borrow_mut();
-        let fresh = c.get(&key).map_or(false, |(seq, n, _)| *seq == st.seq && *n == st.settings.len());
-        if !fresh {
-            let set: HashSet<String> = st.settings_prefix("secret.ask.").filter(|(_, v)| !v.is_empty())
-                .filter_map(|(_, v)| serde_json::from_str::<Value>(v).ok().and_then(|j| j["thread"].as_str().map(String::from))).filter(|t| !t.is_empty()).collect();
-            if c.len() > 16 { c.clear(); }
-            c.insert(key, (st.seq, st.settings.len(), set));
-        }
-        c.get(&key).map_or(false, |(_, _, s)| s.contains(id))
-    })
+    st.pebble.has_secret_ask(id)
 }
 fn limit_held(st: &State, id: &str) -> bool {
-    st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| m.starts_with("fallback:held:"))) || !get(st, &format!("provider.resume.{id}")).is_empty()
+    st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| m.starts_with("fallback:held:"))) || st.pebble.has_provider_resume(id)
 }
 
 /// A thread's status word, the one vocabulary of the sidebar and the registry (net/registry.rs stores it for a machine that is off):
@@ -76,10 +47,10 @@ pub fn status(st: &State, id: &str) -> &'static str {
     if limit_held(st, id) { return "limit" }
     // a turn the restart's line will carry on (`carry.wait.<t>`, agents/mod.rs) is resumed by itself: running work, not a stop
     // (a queued message alone is not running work: the hub starts it at once, and the log keeps many a TurnQueued nothing took, on threads long done)
-    if t.turn == Turn::Running || (t.turn == Turn::Interrupted && get(st, &format!("carry.wait.{id}")) == "1") { return "running" }
+    if t.turn == Turn::Running || (t.turn == Turn::Interrupted && st.pebble.has_carry_wait(id)) { return "running" }
     match t.turn {
         Turn::Failed => return "failed",
-        Turn::Interrupted if !get(st, &format!("sidebar.cut.{id}")).is_empty() => return "cut",
+        Turn::Interrupted if st.pebble.has_sidebar_cut(id) => return "cut",
         Turn::Interrupted => return "interrupted",
         _ => {}
     }
@@ -97,9 +68,9 @@ pub fn needs_you(word: &str, own: bool, looked: bool, settled: bool) -> bool { w
 /// a routine's run, a delegated child (its stop is its parent's to handle), or a thread a bot launched: backend chatter never shows. A bot's
 /// failure shows once, as its bot row's state.
 pub fn own(st: &State, id: &str) -> bool {
-    let bot = |th: &str| st.bot_threads_has(th) || st.bots_nav.values().any(|b| b.thread == th) || st.runs.contains_key(th);
+    let bot = |th: &str| st.pebble.is_bot_thread(th) || st.runs.contains_key(th);
     let backend = |th: &str| bot(th) || st.run_hidden(th) || th.starts_with("run") || th.starts_with("mailcoord-");
-    if backend(id) || st.swarm_of.contains_key(id) || st.tasks.values().any(|(_, c, _, _)| c == id) { return false }
+    if backend(id) || st.swarm_of.contains_key(id) || st.pebble.is_task_child(id) { return false }
     // launched by another thread (`launch.<t>` = kind + launcher): the person's when its launcher is
     // the uberbot's chat works for the person: what it launches is theirs (a lane of a lead, a thread asked for); any other bot's is backend work
     let by = get(st, &format!("launch.{id}")); let by = by.get(1..).unwrap_or("");
@@ -113,7 +84,7 @@ pub fn own(st: &State, id: &str) -> bool {
 /// then is done), so it leaves too.
 pub fn looked(st: &State, id: &str) -> bool {
     st.threads.get(id).map_or(false, |t| {
-        let l = num(st, &format!("sidebar.looked.{id}")); let since = num(st, "sidebar.looked.since");
+        let l = st.pebble.looked_at(id); let since = st.pebble.looked_since();
         (l > 0 && l >= t.activity) || (since > 0 && t.activity < since)
     })
 }

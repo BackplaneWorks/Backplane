@@ -29,7 +29,7 @@ const AGAIN: u64 = 600;
 /// the same words). An open ask or a waiting permission is "needs".
 pub fn status(st: &State, id: &str) -> &'static str {
     let Some(t) = st.threads.get(id) else { return "idle" };
-    if t.pending > 0 || st.asks.values().any(|(th, open)| *open && th == id) { return "needs" }
+    if t.pending > 0 || st.pebble.has_open_ask(id) { return "needs" }
     match t.turn { Turn::Running => "running", Turn::Failed => "failed", Turn::Interrupted => "interrupted", _ => if crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled { "done" } else { "idle" } }
 }
 

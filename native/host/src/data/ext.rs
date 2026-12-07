@@ -622,13 +622,30 @@ async fn thread_act(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, Va
 async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let q = s(p, "q").trim().to_lowercase(); let lim = limit_of(p, 30, 100); let arch = p["archived"] == true;
     if q.is_empty() { return Ok(json!({"threads":[],"projects":[]})) }
-    let g = hub.model().await; let asks = open_ask_counts(hub);
-    let mut ts: Vec<(u64, String)> = g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i) && (arch || !t.archived) && (contains(&t.title, &q) || (t.project != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&t.project) && g.projects.get(&t.project).map_or(false, |x| contains(&x.title, &q))))).map(|(i, t)| (ms(t.activity.max(t.created)), i.clone())).collect();
-    ts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1))); ts.truncate(lim);
-    let threads: Vec<Value> = ts.iter().filter_map(|(_, i)| thread_json(hub, &g, i, &asks)).collect();
-    let mut ps: Vec<(u64, String)> = g.projects.iter().filter(|(_, x)| !x.removed && (contains(&x.title, &q) || contains(&x.root, &q))).map(|(i, _)| (0, i.clone())).collect(); ps.truncate(lim);
-    let projects: Vec<Value> = ps.iter().filter_map(|(_, i)| project_json(&g, i, &asks)).collect();
-    drop(g);
+    let asks = open_ask_counts(hub);
+    // Fast path: query PebbleIndex in policy State (zero 7,500-thread scan under hub.model().await)
+    let indexed = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
+        let tids: Vec<String> = st.pebble.search_threads_with_project(&q, arch, lim).into_iter().map(|x| x.id.clone()).collect();
+        let pids: Vec<String> = st.pebble.query_projects(&q, lim).into_iter().map(|x| x.id.clone()).collect();
+        (tids, pids)
+    }));
+    let (threads, projects) = {
+        let g = hub.model().await;
+        match indexed {
+            Some((tids, pids)) => (
+                tids.iter().filter_map(|i| thread_json(hub, &g, i, &asks)).collect::<Vec<Value>>(),
+                pids.iter().filter_map(|i| project_json(&g, i, &asks)).collect::<Vec<Value>>(),
+            ),
+            None => {
+                let mut ts: Vec<(u64, String)> = g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i) && (arch || !t.archived) && (contains(&t.title, &q) || (t.project != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&t.project) && g.projects.get(&t.project).map_or(false, |x| contains(&x.title, &q))))).map(|(i, t)| (ms(t.activity.max(t.created)), i.clone())).collect();
+                ts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1))); ts.truncate(lim);
+                let threads: Vec<Value> = ts.iter().filter_map(|(_, i)| thread_json(hub, &g, i, &asks)).collect();
+                let mut ps: Vec<(u64, String)> = g.projects.iter().filter(|(_, x)| !x.removed && (contains(&x.title, &q) || contains(&x.root, &q))).map(|(i, _)| (0, i.clone())).collect(); ps.truncate(lim);
+                let projects: Vec<Value> = ps.iter().filter_map(|(_, i)| project_json(&g, i, &asks)).collect();
+                (threads, projects)
+            }
+        }
+    };
     // what was said: the messages with every word (the desktop palette's `thread.search`); `thread` keeps one thread's ("Search in thread")
     let messages = if p["messages"] == false { json!([]) } else { crate::session::search::search_for(hub, s(p, "q"), s(p, "thread"), limit_of(p, 20, 60)).await["hits"].clone() };
     // times are unix ms on this protocol (the palette's hits say seconds)
@@ -683,15 +700,51 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     };
     if want("@") { let d = crate::bots::api::directory(hub).await; for b in d["bots"].as_array().into_iter().flatten() { push("@", s(b, "id"), s(b, "name"), if b["uber"] == true { "uberbot" } else { "bot" }, format!("@{}", slug(s(b, "name")))) } }
     if want("#") { let d = crate::bots::api::directory(hub).await; for r in d["rooms"].as_array().into_iter().flatten() { push("#", s(r, "id"), s(r, "name"), "room", format!("#{}", slug(s(r, "name")))) } }
+    let mut pebble_out: Vec<Value> = Vec::new();
     if want(">") || want("%") {
-        let g = hub.model().await;
-        if want(">") {
-            let mut seen: HashMap<String, usize> = HashMap::new(); for (i, t) in g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i)) { *seen.entry(slug(&t.title)).or_default() += 1 }
-            let mut ts: Vec<_> = g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i) && !t.archived && !slug(&t.title).is_empty()).collect(); ts.sort_by(|a, b| b.1.activity.cmp(&a.1.activity));
-            for (i, t) in ts.into_iter().take(200) { let w = slug(&t.title); let w = if seen.get(&w).copied().unwrap_or(0) > 1 { format!("{w}-{}", i.rsplit('-').next().unwrap_or("")) } else { w };
-                push(">", i, &t.title, if crate::sidebar::is_chats(&t.project) { crate::sidebar::CHATS_TITLE } else { g.projects.get(&t.project).map_or("", |x| x.title.as_str()) }, format!(">{w}")) }
+        let th_here = s(p, "thread");
+        let pebble_items = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
+            let mut out: Vec<Value> = Vec::new();
+            let here_project = st.threads.get(th_here).map(|t| t.project.as_str()).unwrap_or("");
+            if want(">") {
+                for h in st.pebble.query_thread_sigil(&q, "", here_project, false, lim) {
+                    let w = if h.duplicate_slug { format!("{}-{}", h.slot.slug, h.slot.id.rsplit('-').next().unwrap_or("")) } else { h.slot.slug.clone() };
+                    let detail = st.pebble.summary(&h.slot.id).map(str::to_string).unwrap_or_else(|| {
+                        if crate::sidebar::is_chats(&h.slot.project) { crate::sidebar::CHATS_TITLE.to_string() }
+                        else { st.projects.get(&h.slot.project).map_or(String::new(), |x| x.title.clone()) }
+                    });
+                    out.push(json!({"sigil":">","id":h.slot.id,"label":h.slot.title,"detail":detail,"word":format!(">{w}")}));
+                }
+            }
+            if want("%") {
+                let mut pr: Vec<_> = st.pebble.projects_iter()
+                    .filter(|x| x.id != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&x.id))
+                    .filter(|x| q.is_empty() || x.title_lower.contains(&q) || x.slug.contains(&q))
+                    .collect();
+                pr.sort_by(|a, b| crate::state::pebble::sigil_score(&b.slug, &b.title_lower, &q)
+                    .cmp(&crate::state::pebble::sigil_score(&a.slug, &a.title_lower, &q))
+                    .then(b.created.cmp(&a.created))
+                    .then(a.title_lower.cmp(&b.title_lower))
+                    .then(a.id.cmp(&b.id)));
+                for x in pr.into_iter().take(lim) {
+                    let detail = st.pebble.summary(&x.id).map(str::to_string).unwrap_or_else(|| x.root.clone());
+                    out.push(json!({"sigil":"%","id":x.id,"label":x.title,"detail":detail,"word":format!("%{}", x.slug)}));
+                }
+            }
+            out
+        }));
+        if let Some(pebble_items) = pebble_items {
+            pebble_out = pebble_items;
+        } else {
+            let g = hub.model().await;
+            if want(">") {
+                let mut seen: HashMap<String, usize> = HashMap::new(); for (i, t) in g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i)) { *seen.entry(slug(&t.title)).or_default() += 1 }
+                let mut ts: Vec<_> = g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i) && !t.archived && !slug(&t.title).is_empty()).collect(); ts.sort_by(|a, b| b.1.activity.cmp(&a.1.activity));
+                for (i, t) in ts.into_iter().take(200) { let w = slug(&t.title); let w = if seen.get(&w).copied().unwrap_or(0) > 1 { format!("{w}-{}", i.rsplit('-').next().unwrap_or("")) } else { w };
+                    push(">", i, &t.title, if crate::sidebar::is_chats(&t.project) { crate::sidebar::CHATS_TITLE } else { g.projects.get(&t.project).map_or("", |x| x.title.as_str()) }, format!(">{w}")) }
+            }
+            if want("%") { for (i, x) in g.projects.iter().filter(|(i, x)| !x.removed && i.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(i)) { push("%", i, &x.title, &x.root, format!("%{}", slug(&x.title))) } }
         }
-        if want("%") { for (i, x) in g.projects.iter().filter(|(i, x)| !x.removed && i.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(i)) { push("%", i, &x.title, &x.root, format!("%{}", slug(&x.title))) } }
     }
     if want("&") {
         let all = crate::settings::models::all_value();
@@ -703,6 +756,8 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             if !s_name.is_empty() { push("~", &m.link, &m.name, if m.away { "machine · away" } else { "machine · here" }, format!("~{s_name}")); }
         }
     }
+    drop(push);
+    items.extend(pebble_out);
     if want("$") {
         let th = s(p, "thread");
         let scope = match super::skill_scope_of(th) {

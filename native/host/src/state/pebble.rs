@@ -1,0 +1,1265 @@
+//! Incremental in-hub index (`PebbleIndex`) owned by `State`.
+//!
+//! Maintained incrementally in O(1)/O(log N) on every `State::fold` event (and rebuilt in one pass
+//! after checkpoint deserialization). Eliminates O(N) and O(N²) hot-path scans across:
+//! - Sigil completions (`>`, `%`, `@`, `#`) and reference pill resolution (`refs_in`, `refs_plain`, `give_hits`)
+//! - Global / sidebar / command-palette title & project search (`thread.search`, `data/1` `search`, `mentions.list`)
+//! - `view.update` / `sections::build` / `sidebar` / `visible` (O(1) open-ask, task-parent/child, bot-thread,
+//!   active-bg/watch, auth/order/carry/cut/looked/summary lookups over 7,500+ threads and 140,000+ settings).
+
+use super::{BotNav, Project, RoomNav, State, Thread};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+const ENDED: &str = "\u{1}ended:";
+
+/// Slug of a display name: lower case ASCII alphanumerics separated by single '-', no edge dashes, max 40 chars.
+/// Matches `session::mention::slug` identically.
+pub fn slug(s: &str) -> String {
+    let mut out = String::new();
+    let mut dash = true;
+    for c in s.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !dash {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let mut out: String = out.chars().take(40).collect();
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Precomputed metadata for a live, non-deleted, non-run-hidden thread.
+#[derive(Debug, Clone)]
+pub struct ThreadSlot {
+    pub id: String,
+    pub title: String,
+    pub title_lower: String,
+    pub slug: String,
+    pub project: String,
+    pub activity: u64,
+    pub created: u64,
+    pub archived: bool,
+    pub order_at: u64,
+}
+
+/// Precomputed metadata for a live, non-removed project.
+#[derive(Debug, Clone)]
+pub struct ProjectSlot {
+    pub id: String,
+    pub title: String,
+    pub title_lower: String,
+    pub root: String,
+    pub root_lower: String,
+    pub slug: String,
+    pub created: u64,
+}
+
+/// Precomputed metadata for a bot.
+#[derive(Debug, Clone)]
+pub struct BotSlot {
+    pub id: String,
+    pub name: String,
+    pub name_lower: String,
+    pub slug: String,
+    pub thread: String,
+    pub about: String,
+    pub created: u64,
+    pub talked: u64,
+}
+
+/// Precomputed metadata for a non-ephemeral room.
+#[derive(Debug, Clone)]
+pub struct RoomSlot {
+    pub id: String,
+    pub name: String,
+    pub name_lower: String,
+    pub slug: String,
+    pub members: usize,
+}
+
+/// Candidate result for `>` thread sigil ranking.
+#[derive(Debug, Clone)]
+pub struct ThreadSigilHit<'a> {
+    pub slot: &'a ThreadSlot,
+    pub score: u32,
+    pub same_project: bool,
+    pub duplicate_slug: bool,
+}
+
+#[derive(Default, Debug)]
+pub struct PebbleIndex {
+    // --- O(1) secondary indexes for tasks, asks, bots, projects ---
+    /// parent_thread -> (total_tasks, active_non_terminal_tasks)
+    tasks_by_parent: HashMap<String, (usize, usize)>,
+    /// child_thread -> { task_id -> parent_thread }
+    task_parents_by_child: HashMap<String, HashMap<String, String>>,
+    /// task_id -> (parent, child, terminal) for exact incremental delta on TaskDelegated/TaskStateSet
+    task_meta: HashMap<String, (String, String, bool)>,
+
+    /// thread_id -> open ask count
+    open_asks_by_thread: HashMap<String, usize>,
+    /// ask_id -> thread_id (only currently open asks)
+    open_ask_by_id: HashMap<String, String>,
+
+    /// secret.ask.<name> -> thread_id
+    secret_ask_by_key: HashMap<String, String>,
+    /// thread_id -> active secret ask count
+    secret_asks_by_thread: HashMap<String, usize>,
+
+    /// thread_id -> bot_id (reverse of bot_threads + bots_nav)
+    thread_to_bot: HashMap<String, String>,
+    /// bot_id -> thread_id (to clean reverse index on update/delete)
+    bot_to_thread: HashMap<String, String>,
+
+    /// project_id -> live non-deleted thread ids
+    threads_by_project: HashMap<String, HashSet<String>>,
+
+    // --- Fast per-thread hot-setting indexes (avoids format! + 140k BTreeMap lookup per thread) ---
+    auth_wait: HashSet<String>,
+    order_wait: HashSet<String>,
+    provider_resume: HashSet<String>,
+    carry_wait: HashSet<String>,
+    sidebar_cut: HashSet<String>,
+    pagehost: HashSet<String>,
+    active_bg: HashSet<String>,
+    active_watch: HashSet<String>,
+    pending_threads: HashSet<String>,
+    looked_at: HashMap<String, u64>,
+    looked_since: u64,
+    summaries: HashMap<String, String>,
+
+    // --- Dense thread sigil & title search index ---
+    slots: Vec<Option<ThreadSlot>>,
+    id_to_slot: HashMap<String, u32>,
+    free_slots: Vec<u32>,
+    /// slug -> slots sharing that slug (for O(1) refs_in / refs_plain / duplicate slug check)
+    slug_to_slots: HashMap<String, Vec<u32>>,
+    /// (Reverse(activity.max(created)), slot_id)
+    by_activity: BTreeSet<(Reverse<u64>, u32)>,
+    /// project_id -> live indexed slot ids
+    project_slots: HashMap<String, Vec<u32>>,
+    /// 3-byte trigram -> sorted ascending slot ids
+    trigrams: HashMap<[u8; 3], Vec<u32>>,
+    /// lowercase alphanumeric word -> sorted ascending slot ids
+    word_index: BTreeMap<String, Vec<u32>>,
+
+    // --- Project, bot, room sigil & search indexes ---
+    projects: HashMap<String, ProjectSlot>,
+    project_slugs: HashMap<String, Vec<String>>,
+    bots: HashMap<String, BotSlot>,
+    bot_slugs: HashMap<String, Vec<String>>,
+    rooms: HashMap<String, RoomSlot>,
+    room_slugs: HashMap<String, Vec<String>>,
+}
+
+fn sorted_insert(v: &mut Vec<u32>, val: u32) {
+    if let Err(pos) = v.binary_search(&val) {
+        v.insert(pos, val);
+    }
+}
+
+fn sorted_remove(v: &mut Vec<u32>, val: u32) {
+    if let Ok(pos) = v.binary_search(&val) {
+        v.remove(pos);
+    }
+}
+
+fn extract_trigrams(text: &str, out: &mut Vec<[u8; 3]>) {
+    let b = text.as_bytes();
+    if b.len() < 3 {
+        return;
+    }
+    for w in b.windows(3) {
+        out.push([w[0], w[1], w[2]]);
+    }
+}
+
+fn extract_words(text: &str, out: &mut Vec<String>) {
+    for w in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        out.push(w.to_string());
+    }
+}
+
+fn has_active_work_line(v: &str) -> bool {
+    v.split('\n')
+        .filter(|l| !l.is_empty())
+        .any(|l| !l.split('\t').nth(1).unwrap_or("").starts_with(ENDED))
+}
+
+/// Sigil score matching `session::mention::score` identically:
+/// 100 = slug prefix, 60 = word start in slug or title, 40 = substring in slug or title, 15 = ordered subsequence in slug, 0 = no match.
+pub fn sigil_score(slug: &str, title_lower: &str, q: &str) -> u32 {
+    if q.is_empty() {
+        return 1;
+    }
+    if slug.starts_with(q) {
+        return 100;
+    }
+    if slug.split('-').any(|p| p.starts_with(q))
+        || title_lower.split(|c: char| !c.is_alphanumeric()).any(|p| p.starts_with(q))
+    {
+        return 60;
+    }
+    if slug.contains(q) || title_lower.contains(q) {
+        return 40;
+    }
+    let mut it = slug.chars();
+    if q.chars().all(|c| it.any(|x| x == c)) {
+        15
+    } else {
+        0
+    }
+}
+
+/// Intersect sorted `u32` posting lists, shortest first.
+fn intersect_sorted<'a>(mut lists: Vec<&'a [u32]>) -> Vec<u32> {
+    if lists.is_empty() {
+        return Vec::new();
+    }
+    lists.sort_by_key(|l| l.len());
+    let mut cur = lists[0].to_vec();
+    let mut next = Vec::with_capacity(cur.len());
+    for other in &lists[1..] {
+        if cur.is_empty() {
+            break;
+        }
+        next.clear();
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < cur.len() && j < other.len() {
+            match cur[i].cmp(&other[j]) {
+                std::cmp::Ordering::Equal => {
+                    next.push(cur[i]);
+                    i += 1;
+                    j += 1;
+                }
+                std::cmp::Ordering::Less => i += 1,
+                std::cmp::Ordering::Greater => j += 1,
+            }
+        }
+        std::mem::swap(&mut cur, &mut next);
+    }
+    cur
+}
+
+impl PebbleIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Rebuild the entire index from a `State` (used once after checkpoint deserialization).
+    pub fn rebuild_from(st: &State) -> Self {
+        let mut idx = Self::new();
+        for (id, p) in &st.projects {
+            if !p.removed {
+                idx.upsert_project(id, p);
+            }
+        }
+        for (bid, th) in &st.bot_threads {
+            idx.set_bot_thread(bid, th);
+        }
+        for (bid, b) in &st.bots_nav {
+            idx.upsert_bot(bid, b);
+        }
+        for (rid, r) in &st.rooms_nav {
+            idx.upsert_room(rid, r);
+        }
+        for (tid, (parent, child, terminal, _)) in &st.tasks {
+            idx.on_task(tid, parent, child, *terminal);
+        }
+        for (aid, (th, open)) in &st.asks {
+            if *open {
+                idx.on_ask_opened(aid, th);
+            }
+        }
+        for (k, v) in &st.settings {
+            idx.on_setting(k, v);
+        }
+        for (id, t) in &st.threads {
+            if !t.deleted {
+                if t.pending > 0 {
+                    idx.pending_threads.insert(id.clone());
+                }
+                idx.upsert_thread(id, t, st.run_hidden(id));
+            }
+        }
+        idx
+    }
+
+    // ---- Incremental mutation hooks ----
+
+    pub fn upsert_project(&mut self, id: &str, p: &Project) {
+        self.remove_project(id);
+        if p.removed {
+            return;
+        }
+        let s = slug(&p.title);
+        if !s.is_empty() {
+            self.project_slugs.entry(s.clone()).or_default().push(id.to_string());
+        }
+        self.projects.insert(
+            id.to_string(),
+            ProjectSlot {
+                id: id.to_string(),
+                title: p.title.clone(),
+                title_lower: p.title.to_lowercase(),
+                root: p.root.clone(),
+                root_lower: p.root.to_lowercase(),
+                slug: s,
+                created: p.created,
+            },
+        );
+    }
+
+    pub fn remove_project(&mut self, id: &str) {
+        if let Some(old) = self.projects.remove(id) {
+            if let Some(v) = self.project_slugs.get_mut(&old.slug) {
+                v.retain(|x| x != id);
+                if v.is_empty() {
+                    self.project_slugs.remove(&old.slug);
+                }
+            }
+        }
+    }
+
+    pub fn set_bot_thread(&mut self, bot_id: &str, thread: &str) {
+        if let Some(old_th) = self.bot_to_thread.remove(bot_id) {
+            if self.thread_to_bot.get(&old_th).map(String::as_str) == Some(bot_id) {
+                self.thread_to_bot.remove(&old_th);
+            }
+        }
+        if !thread.is_empty() {
+            self.bot_to_thread.insert(bot_id.to_string(), thread.to_string());
+            self.thread_to_bot.insert(thread.to_string(), bot_id.to_string());
+        }
+    }
+
+    pub fn upsert_bot(&mut self, id: &str, b: &BotNav) {
+        self.remove_bot(id);
+        self.set_bot_thread(id, &b.thread);
+        let s = slug(&b.name);
+        if !s.is_empty() {
+            self.bot_slugs.entry(s.clone()).or_default().push(id.to_string());
+        }
+        self.bots.insert(
+            id.to_string(),
+            BotSlot {
+                id: id.to_string(),
+                name: b.name.clone(),
+                name_lower: b.name.to_lowercase(),
+                slug: s,
+                thread: b.thread.clone(),
+                about: b.about.clone(),
+                created: b.created,
+                talked: b.talked,
+            },
+        );
+    }
+
+    pub fn on_bot_talked(&mut self, id: &str, at: u64) {
+        if let Some(b) = self.bots.get_mut(id) {
+            b.talked = at;
+        }
+    }
+
+    pub fn remove_bot(&mut self, id: &str) {
+        if let Some(old_th) = self.bot_to_thread.remove(id) {
+            if self.thread_to_bot.get(&old_th).map(String::as_str) == Some(id) {
+                self.thread_to_bot.remove(&old_th);
+            }
+        }
+        if let Some(old) = self.bots.remove(id) {
+            if let Some(v) = self.bot_slugs.get_mut(&old.slug) {
+                v.retain(|x| x != id);
+                if v.is_empty() {
+                    self.bot_slugs.remove(&old.slug);
+                }
+            }
+        }
+    }
+
+    pub fn upsert_room(&mut self, id: &str, r: &RoomNav) {
+        self.remove_room(id);
+        if r.ephemeral {
+            return;
+        }
+        let s = slug(&r.name);
+        if !s.is_empty() {
+            self.room_slugs.entry(s.clone()).or_default().push(id.to_string());
+        }
+        self.rooms.insert(
+            id.to_string(),
+            RoomSlot {
+                id: id.to_string(),
+                name: r.name.clone(),
+                name_lower: r.name.to_lowercase(),
+                slug: s,
+                members: r.members,
+            },
+        );
+    }
+
+    pub fn remove_room(&mut self, id: &str) {
+        if let Some(old) = self.rooms.remove(id) {
+            if let Some(v) = self.room_slugs.get_mut(&old.slug) {
+                v.retain(|x| x != id);
+                if v.is_empty() {
+                    self.room_slugs.remove(&old.slug);
+                }
+            }
+        }
+    }
+
+    pub fn on_task(&mut self, task_id: &str, parent: &str, child: &str, terminal: bool) {
+        if let Some((old_p, old_c, old_term)) = self.task_meta.remove(task_id) {
+            if let Some((tot, act)) = self.tasks_by_parent.get_mut(&old_p) {
+                *tot = tot.saturating_sub(1);
+                if !old_term {
+                    *act = act.saturating_sub(1);
+                }
+                if *tot == 0 {
+                    self.tasks_by_parent.remove(&old_p);
+                }
+            }
+            if let Some(m) = self.task_parents_by_child.get_mut(&old_c) {
+                m.remove(task_id);
+                if m.is_empty() {
+                    self.task_parents_by_child.remove(&old_c);
+                }
+            }
+        }
+        self.task_meta.insert(task_id.to_string(), (parent.to_string(), child.to_string(), terminal));
+        if !parent.is_empty() {
+            let e = self.tasks_by_parent.entry(parent.to_string()).or_insert((0, 0));
+            e.0 += 1;
+            if !terminal {
+                e.1 += 1;
+            }
+        }
+        if !child.is_empty() {
+            self.task_parents_by_child
+                .entry(child.to_string())
+                .or_default()
+                .insert(task_id.to_string(), parent.to_string());
+        }
+    }
+
+    pub fn on_ask_opened(&mut self, ask_id: &str, thread: &str) {
+        if let Some(old_th) = self.open_ask_by_id.insert(ask_id.to_string(), thread.to_string()) {
+            if old_th == thread {
+                return;
+            }
+            if let Some(c) = self.open_asks_by_thread.get_mut(&old_th) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    self.open_asks_by_thread.remove(&old_th);
+                }
+            }
+        }
+        if !thread.is_empty() {
+            *self.open_asks_by_thread.entry(thread.to_string()).or_default() += 1;
+        }
+    }
+
+    pub fn on_ask_closed(&mut self, ask_id: &str) {
+        if let Some(th) = self.open_ask_by_id.remove(ask_id) {
+            if let Some(c) = self.open_asks_by_thread.get_mut(&th) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    self.open_asks_by_thread.remove(&th);
+                }
+            }
+        }
+    }
+
+    pub fn on_setting(&mut self, k: &str, v: &str) {
+        if let Some(id) = k.strip_prefix("summary.") {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                self.summaries.remove(id);
+            } else {
+                self.summaries.insert(id.to_string(), trimmed.to_string());
+            }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("auth.wait.") {
+            if v.is_empty() { self.auth_wait.remove(id); } else { self.auth_wait.insert(id.to_string()); }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("order.wait.") {
+            if v.is_empty() { self.order_wait.remove(id); } else { self.order_wait.insert(id.to_string()); }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("provider.resume.") {
+            if v.is_empty() { self.provider_resume.remove(id); } else { self.provider_resume.insert(id.to_string()); }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("carry.wait.") {
+            if v == "1" { self.carry_wait.insert(id.to_string()); } else { self.carry_wait.remove(id); }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.cut.") {
+            if v.is_empty() { self.sidebar_cut.remove(id); } else { self.sidebar_cut.insert(id.to_string()); }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.pagehost.") {
+            if v.is_empty() { self.pagehost.remove(id); } else { self.pagehost.insert(id.to_string()); }
+            return;
+        }
+        if k == "sidebar.looked.since" {
+            self.looked_since = v.parse().unwrap_or(0);
+            return;
+        }
+        if let Some(id) = k.strip_prefix("sidebar.looked.") {
+            let n: u64 = v.parse().unwrap_or(0);
+            if n == 0 { self.looked_at.remove(id); } else { self.looked_at.insert(id.to_string(), n); }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("bg.") {
+            if has_active_work_line(v) { self.active_bg.insert(id.to_string()); } else { self.active_bg.remove(id); }
+            return;
+        }
+        if let Some(id) = k.strip_prefix("watch.") {
+            if has_active_work_line(v) { self.active_watch.insert(id.to_string()); } else { self.active_watch.remove(id); }
+            return;
+        }
+        if k.starts_with("secret.ask.") {
+            if let Some(old_th) = self.secret_ask_by_key.remove(k) {
+                if let Some(c) = self.secret_asks_by_thread.get_mut(&old_th) {
+                    *c = c.saturating_sub(1);
+                    if *c == 0 {
+                        self.secret_asks_by_thread.remove(&old_th);
+                    }
+                }
+            }
+            if !v.is_empty() {
+                if let Ok(j) = serde_json::from_str::<serde_json::Value>(v) {
+                    if let Some(th) = j["thread"].as_str().filter(|t| !t.is_empty()) {
+                        self.secret_ask_by_key.insert(k.to_string(), th.to_string());
+                        *self.secret_asks_by_thread.entry(th.to_string()).or_default() += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Upsert a thread into the live index (or remove it if deleted or run_hidden).
+    pub fn upsert_thread(&mut self, id: &str, t: &Thread, run_hidden: bool) {
+        if t.deleted {
+            self.remove_thread(id);
+            return;
+        }
+        // Maintain threads_by_project for all live non-deleted threads
+        if let Some(&slot_id) = self.id_to_slot.get(id) {
+            if let Some(old) = &self.slots[slot_id as usize] {
+                if old.project != t.project {
+                    if let Some(set) = self.threads_by_project.get_mut(&old.project) {
+                        set.remove(id);
+                        if set.is_empty() {
+                            self.threads_by_project.remove(&old.project);
+                        }
+                    }
+                }
+            }
+        }
+        self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
+
+        if run_hidden {
+            self.remove_thread_slot(id);
+            return;
+        }
+
+        let order_at = t.activity.max(t.created);
+        // Fast path: only activity/archived changed, title & project unchanged!
+        if let Some(&slot_id) = self.id_to_slot.get(id) {
+            let same_meta = self.slots[slot_id as usize]
+                .as_ref()
+                .map_or(false, |s| s.title == t.title && s.project == t.project);
+            if same_meta {
+                if let Some(slot) = self.slots[slot_id as usize].as_mut() {
+                    if slot.order_at != order_at {
+                        self.by_activity.remove(&(Reverse(slot.order_at), slot_id));
+                        slot.order_at = order_at;
+                        self.by_activity.insert((Reverse(order_at), slot_id));
+                    }
+                    slot.activity = t.activity;
+                    slot.created = t.created;
+                    slot.archived = t.archived;
+                }
+                return;
+            }
+            self.remove_thread_slot(id);
+        }
+
+        let slot_id = if let Some(free) = self.free_slots.pop() {
+            free
+        } else {
+            let next = self.slots.len() as u32;
+            self.slots.push(None);
+            next
+        };
+
+        let title_lower = t.title.to_lowercase();
+        let s = slug(&t.title);
+
+        if !s.is_empty() {
+            sorted_insert(self.slug_to_slots.entry(s.clone()).or_default(), slot_id);
+        }
+        self.by_activity.insert((Reverse(order_at), slot_id));
+        sorted_insert(self.project_slots.entry(t.project.clone()).or_default(), slot_id);
+
+        // Index trigrams and words from both title_lower and slug
+        let mut tris = Vec::with_capacity(title_lower.len() + s.len());
+        extract_trigrams(&title_lower, &mut tris);
+        extract_trigrams(&s, &mut tris);
+        tris.sort_unstable();
+        tris.dedup();
+        for tri in tris {
+            sorted_insert(self.trigrams.entry(tri).or_default(), slot_id);
+        }
+
+        let mut words = Vec::new();
+        extract_words(&title_lower, &mut words);
+        extract_words(&s, &mut words);
+        words.sort_unstable();
+        words.dedup();
+        for w in words {
+            sorted_insert(self.word_index.entry(w).or_default(), slot_id);
+        }
+
+        self.slots[slot_id as usize] = Some(ThreadSlot {
+            id: id.to_string(),
+            title: t.title.clone(),
+            title_lower,
+            slug: s,
+            project: t.project.clone(),
+            activity: t.activity,
+            created: t.created,
+            archived: t.archived,
+            order_at,
+        });
+        self.id_to_slot.insert(id.to_string(), slot_id);
+    }
+
+    pub fn on_pending(&mut self, thread: &str, count: u64) {
+        if count > 0 {
+            self.pending_threads.insert(thread.to_string());
+        } else {
+            self.pending_threads.remove(thread);
+        }
+    }
+
+    pub fn remove_thread(&mut self, id: &str) {
+        self.pending_threads.remove(id);
+        if let Some(&slot_id) = self.id_to_slot.get(id) {
+            if let Some(old) = &self.slots[slot_id as usize] {
+                if let Some(set) = self.threads_by_project.get_mut(&old.project) {
+                    set.remove(id);
+                    if set.is_empty() {
+                        self.threads_by_project.remove(&old.project);
+                    }
+                }
+            }
+        }
+        self.remove_thread_slot(id);
+    }
+
+    fn remove_thread_slot(&mut self, id: &str) {
+        let Some(slot_id) = self.id_to_slot.remove(id) else {
+            return;
+        };
+        let Some(old) = self.slots[slot_id as usize].take() else {
+            return;
+        };
+        if !old.slug.is_empty() {
+            if let Some(v) = self.slug_to_slots.get_mut(&old.slug) {
+                sorted_remove(v, slot_id);
+                if v.is_empty() {
+                    self.slug_to_slots.remove(&old.slug);
+                }
+            }
+        }
+        self.by_activity.remove(&(Reverse(old.order_at), slot_id));
+        if let Some(v) = self.project_slots.get_mut(&old.project) {
+            sorted_remove(v, slot_id);
+            if v.is_empty() {
+                self.project_slots.remove(&old.project);
+            }
+        }
+
+        let mut tris = Vec::with_capacity(old.title_lower.len() + old.slug.len());
+        extract_trigrams(&old.title_lower, &mut tris);
+        extract_trigrams(&old.slug, &mut tris);
+        tris.sort_unstable();
+        tris.dedup();
+        for tri in tris {
+            if let Some(v) = self.trigrams.get_mut(&tri) {
+                sorted_remove(v, slot_id);
+                if v.is_empty() {
+                    self.trigrams.remove(&tri);
+                }
+            }
+        }
+
+        let mut words = Vec::new();
+        extract_words(&old.title_lower, &mut words);
+        extract_words(&old.slug, &mut words);
+        words.sort_unstable();
+        words.dedup();
+        for w in words {
+            if let Some(v) = self.word_index.get_mut(&w) {
+                sorted_remove(v, slot_id);
+                if v.is_empty() {
+                    self.word_index.remove(&w);
+                }
+            }
+        }
+
+        self.free_slots.push(slot_id);
+    }
+
+    // ---- O(1) secondary lookup queries ----
+
+    #[inline]
+    pub fn has_open_ask(&self, thread: &str) -> bool {
+        self.open_asks_by_thread.contains_key(thread)
+    }
+
+    #[inline]
+    pub fn open_ask_count(&self, thread: &str) -> usize {
+        self.open_asks_by_thread.get(thread).copied().unwrap_or(0)
+    }
+
+    pub fn open_ask_threads(&self) -> impl Iterator<Item = &str> {
+        self.open_asks_by_thread.keys().map(String::as_str)
+    }
+
+    #[inline]
+    pub fn has_secret_ask(&self, thread: &str) -> bool {
+        self.secret_asks_by_thread.contains_key(thread)
+    }
+
+    pub fn secret_ask_threads(&self) -> impl Iterator<Item = &str> {
+        self.secret_asks_by_thread.keys().map(String::as_str)
+    }
+
+    #[inline]
+    pub fn has_any_task(&self, parent: &str) -> bool {
+        self.tasks_by_parent.get(parent).map_or(false, |(tot, _)| *tot > 0)
+    }
+
+    #[inline]
+    pub fn has_active_task(&self, parent: &str) -> bool {
+        self.tasks_by_parent.get(parent).map_or(false, |(_, act)| *act > 0)
+    }
+
+    #[inline]
+    pub fn active_task_count(&self, parent: &str) -> usize {
+        self.tasks_by_parent.get(parent).map_or(0, |(_, act)| *act)
+    }
+
+    #[inline]
+    pub fn is_task_child(&self, child: &str) -> bool {
+        self.task_parents_by_child.contains_key(child)
+    }
+
+    /// True if `child` has at least one task whose parent exists in `st.threads` and is not a bot thread.
+    #[inline]
+    pub fn has_non_bot_task_parent(&self, child: &str, st: &State) -> bool {
+        let Some(parents) = self.task_parents_by_child.get(child) else {
+            return false;
+        };
+        parents.values().any(|p| st.threads.contains_key(p) && !self.is_bot_thread(p))
+    }
+
+    #[inline]
+    pub fn is_bot_thread(&self, thread: &str) -> bool {
+        self.thread_to_bot.contains_key(thread)
+    }
+
+    #[inline]
+    pub fn bot_of_thread(&self, thread: &str) -> Option<&str> {
+        self.thread_to_bot.get(thread).map(String::as_str)
+    }
+
+    #[inline]
+    pub fn project_threads(&self, project: &str) -> Option<&HashSet<String>> {
+        self.threads_by_project.get(project)
+    }
+
+    #[inline]
+    pub fn has_auth_wait(&self, thread: &str) -> bool { self.auth_wait.contains(thread) }
+    #[inline]
+    pub fn has_order_wait(&self, thread: &str) -> bool { self.order_wait.contains(thread) }
+    #[inline]
+    pub fn has_provider_resume(&self, thread: &str) -> bool { self.provider_resume.contains(thread) }
+    #[inline]
+    pub fn has_carry_wait(&self, thread: &str) -> bool { self.carry_wait.contains(thread) }
+    #[inline]
+    pub fn has_sidebar_cut(&self, thread: &str) -> bool { self.sidebar_cut.contains(thread) }
+    #[inline]
+    pub fn has_pagehost(&self, thread: &str) -> bool { self.pagehost.contains(thread) }
+    #[inline]
+    pub fn has_active_bg(&self, thread: &str) -> bool { self.active_bg.contains(thread) }
+    #[inline]
+    pub fn has_active_watch(&self, thread: &str) -> bool { self.active_watch.contains(thread) }
+    #[inline]
+    pub fn looked_at(&self, thread: &str) -> u64 { self.looked_at.get(thread).copied().unwrap_or(0) }
+    #[inline]
+    pub fn looked_since(&self) -> u64 { self.looked_since }
+    #[inline]
+    pub fn summary(&self, id: &str) -> Option<&str> { self.summaries.get(id).map(String::as_str) }
+
+    /// Threads that may currently want the person (open ask, secret ask, auth wait, pending approvals).
+    /// Used by `sections::build` to avoid scanning all 7,500 threads for off-project asks.
+    pub fn attention_candidates(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::with_capacity(
+            self.open_asks_by_thread.len()
+                + self.secret_asks_by_thread.len()
+                + self.auth_wait.len()
+                + self.pending_threads.len(),
+        );
+        out.extend(self.open_asks_by_thread.keys().map(String::as_str));
+        out.extend(self.secret_asks_by_thread.keys().map(String::as_str));
+        out.extend(self.auth_wait.iter().map(String::as_str));
+        out.extend(self.pending_threads.iter().map(String::as_str));
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    // ---- O(1) reference resolution (refs_in / refs_plain / give_hits) ----
+
+    #[inline]
+    pub fn slug_count(&self, s: &str) -> usize {
+        self.slug_to_slots.get(s).map_or(0, Vec::len)
+    }
+
+    /// Resolve a `>thread` reference slug (either `slug` or `slug-<id_tail>` when duplicated).
+    pub fn resolve_thread_ref(&self, rest: &str) -> Option<&ThreadSlot> {
+        if let Some(slots) = self.slug_to_slots.get(rest) {
+            if let Some(&sid) = slots.first() {
+                if let Some(slot) = self.slots[sid as usize].as_ref() {
+                    return Some(slot);
+                }
+            }
+        }
+        let (base, tail) = rest.rsplit_once('-')?;
+        let slots = self.slug_to_slots.get(base)?;
+        if slots.len() <= 1 {
+            return None;
+        }
+        for &sid in slots {
+            if let Some(slot) = self.slots[sid as usize].as_ref() {
+                if slot.id.rsplit('-').next().unwrap_or("") == tail {
+                    return Some(slot);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn resolve_project_ref(&self, rest_lower: &str) -> Option<&ProjectSlot> {
+        let id = self.project_slugs.get(rest_lower)?.first()?;
+        self.projects.get(id)
+    }
+
+    pub fn resolve_bot_ref(&self, rest_lower: &str) -> Option<&BotSlot> {
+        let id = self.bot_slugs.get(rest_lower)?.first()?;
+        self.bots.get(id)
+    }
+
+    pub fn resolve_room_ref(&self, rest_lower: &str) -> Option<&RoomSlot> {
+        let id = self.room_slugs.get(rest_lower)?.first()?;
+        self.rooms.get(id)
+    }
+
+    // ---- Sub-millisecond Sigil Queries ----
+
+    /// Top `limit` thread candidates for `>` sigil completion, matching `mention::rows_at` ranking identically:
+    /// (score DESC, same_project DESC, activity DESC, word ASC).
+    pub fn query_thread_sigil<'a>(
+        &'a self,
+        q: &str,
+        here: &str,
+        here_project: &str,
+        include_archived: bool,
+        limit: usize,
+    ) -> Vec<ThreadSigilHit<'a>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let mut hits: Vec<ThreadSigilHit<'a>> = Vec::new();
+        let mut seen: HashSet<u32> = HashSet::new();
+
+        let consider = |sid: u32, hits: &mut Vec<ThreadSigilHit<'a>>, seen: &mut HashSet<u32>| {
+            if !seen.insert(sid) {
+                return;
+            }
+            let Some(slot) = self.slots[sid as usize].as_ref() else {
+                return;
+            };
+            if slot.id == here || slot.slug.is_empty() || (!include_archived && slot.archived) {
+                return;
+            }
+            let sc = sigil_score(&slot.slug, &slot.title_lower, q);
+            if sc > 0 {
+                let dup = self.slug_to_slots.get(&slot.slug).map_or(false, |v| v.len() > 1);
+                hits.push(ThreadSigilHit {
+                    slot,
+                    score: sc,
+                    same_project: !here_project.is_empty() && slot.project == here_project,
+                    duplicate_slug: dup,
+                });
+            }
+        };
+
+        if q.is_empty() {
+            // Fast path: empty query -> score is 1 for all; same_project threads first, then top by_activity.
+            if !here_project.is_empty() {
+                if let Some(ps) = self.project_slots.get(here_project) {
+                    for &sid in ps {
+                        consider(sid, &mut hits, &mut seen);
+                    }
+                }
+            }
+            let mut extra = 0usize;
+            for &(_, sid) in &self.by_activity {
+                let before = hits.len();
+                consider(sid, &mut hits, &mut seen);
+                if hits.len() > before {
+                    extra += 1;
+                    if extra >= limit + 4 {
+                        break;
+                    }
+                }
+            }
+        } else {
+            // 1. Trigram candidate retrieval for q.len() >= 3 (covers all score >= 40 matches in slug or title)
+            if q.len() >= 3 {
+                let mut qtris = Vec::new();
+                extract_trigrams(q, &mut qtris);
+                qtris.sort_unstable();
+                qtris.dedup();
+                let mut lists = Vec::with_capacity(qtris.len());
+                let mut all_found = true;
+                for tri in &qtris {
+                    if let Some(v) = self.trigrams.get(tri) {
+                        lists.push(v.as_slice());
+                    } else {
+                        all_found = false;
+                        break;
+                    }
+                }
+                if all_found && !lists.is_empty() {
+                    for sid in intersect_sorted(lists) {
+                        consider(sid, &mut hits, &mut seen);
+                    }
+                }
+            } else {
+                // 1–2 char query: prefix range scan on word_index for score 100 / 60 matches
+                for (w, slots) in self.word_index.range(q.to_string()..).take_while(|(w, _)| w.starts_with(q)) {
+                    let _ = w;
+                    for &sid in slots {
+                        consider(sid, &mut hits, &mut seen);
+                    }
+                }
+                // If fewer than limit high-scoring hits, scan by_activity for substring/subsequence hits
+                if hits.len() < limit {
+                    for &(_, sid) in &self.by_activity {
+                        consider(sid, &mut hits, &mut seen);
+                        if hits.len() >= limit * 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. If fewer than `limit` hits with score >= 40, scan by_activity for score-15 subsequence matches
+            if hits.len() < limit {
+                for &(_, sid) in &self.by_activity {
+                    consider(sid, &mut hits, &mut seen);
+                }
+            }
+        }
+
+        hits.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then(b.same_project.cmp(&a.same_project))
+                .then(b.slot.activity.cmp(&a.slot.activity))
+                .then(a.slot.slug.cmp(&b.slot.slug))
+                .then(a.slot.id.cmp(&b.slot.id))
+        });
+        hits.truncate(limit);
+        hits
+    }
+
+    pub fn query_projects<'a>(&'a self, q_lower: &str, limit: usize) -> Vec<&'a ProjectSlot> {
+        let mut out: Vec<&ProjectSlot> = self
+            .projects
+            .values()
+            .filter(|p| {
+                q_lower.is_empty()
+                    || p.title_lower.contains(q_lower)
+                    || p.root_lower.contains(q_lower)
+                    || p.slug.contains(q_lower)
+            })
+            .collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out.truncate(limit);
+        out
+    }
+
+    pub fn projects_iter(&self) -> impl Iterator<Item = &ProjectSlot> {
+        self.projects.values()
+    }
+
+    pub fn bots_iter(&self) -> impl Iterator<Item = &BotSlot> {
+        self.bots.values()
+    }
+
+    pub fn rooms_iter(&self) -> impl Iterator<Item = &RoomSlot> {
+        self.rooms.values()
+    }
+
+    // ---- Sub-millisecond Title & Global Search ----
+
+    /// Threads whose title contains every lowercase word in `words`, newest `order_at` first, max `limit`.
+    /// Replaces O(N) full-table scan in `session::search::titled`.
+    pub fn search_titles<'a>(&'a self, words: &[String], include_archived: bool, limit: usize) -> Vec<&'a ThreadSlot> {
+        if words.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        // Gather trigram posting lists for all words of len >= 3
+        let mut lists: Vec<&[u32]> = Vec::new();
+        let mut has_trigram_filter = false;
+        for w in words {
+            if w.len() >= 3 {
+                has_trigram_filter = true;
+                let mut tris = Vec::new();
+                extract_trigrams(w, &mut tris);
+                tris.sort_unstable();
+                tris.dedup();
+                for tri in tris {
+                    match self.trigrams.get(&tri) {
+                        Some(v) => lists.push(v.as_slice()),
+                        None => return Vec::new(), // impossible to match!
+                    }
+                }
+            }
+        }
+
+        let mut matched: Vec<&ThreadSlot> = Vec::new();
+        if has_trigram_filter {
+            for sid in intersect_sorted(lists) {
+                let Some(slot) = self.slots[sid as usize].as_ref() else {
+                    continue;
+                };
+                if !include_archived && slot.archived {
+                    continue;
+                }
+                if words.iter().all(|w| slot.title_lower.contains(w.as_str())) {
+                    matched.push(slot);
+                }
+            }
+            matched.sort_by(|a, b| b.order_at.cmp(&a.order_at).then(a.id.cmp(&b.id)));
+            matched.truncate(limit);
+        } else {
+            // Short words (len == 2): walk `by_activity` in newest-first order and stop as soon as `limit` hits are found!
+            for &(_, sid) in &self.by_activity {
+                let Some(slot) = self.slots[sid as usize].as_ref() else {
+                    continue;
+                };
+                if !include_archived && slot.archived {
+                    continue;
+                }
+                if words.iter().all(|w| slot.title_lower.contains(w.as_str())) {
+                    matched.push(slot);
+                    if matched.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        matched
+    }
+
+    /// Global search for `data/1` `search`: threads whose title OR project title contains `q_lower`, newest first.
+    pub fn search_threads_with_project<'a>(
+        &'a self,
+        q_lower: &str,
+        include_archived: bool,
+        limit: usize,
+    ) -> Vec<&'a ThreadSlot> {
+        if q_lower.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        // Matching project IDs (excluding scratch/chats)
+        let matching_projects: HashSet<&str> = self
+            .projects
+            .values()
+            .filter(|p| p.id != "scratch" && p.id != "chats" && p.title_lower.contains(q_lower))
+            .map(|p| p.id.as_str())
+            .collect();
+
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut matched: Vec<&ThreadSlot> = Vec::new();
+
+        // 1. Add all threads belonging to matching projects
+        for pid in &matching_projects {
+            if let Some(slots) = self.project_slots.get(*pid) {
+                for &sid in slots {
+                    if seen.insert(sid) {
+                        if let Some(slot) = self.slots[sid as usize].as_ref() {
+                            if include_archived || !slot.archived {
+                                matched.push(slot);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Add threads whose title matches q_lower (trigram-accelerated for len >= 3)
+        if q_lower.len() >= 3 {
+            let mut tris = Vec::new();
+            extract_trigrams(q_lower, &mut tris);
+            tris.sort_unstable();
+            tris.dedup();
+            let mut lists = Vec::with_capacity(tris.len());
+            let mut all_found = true;
+            for tri in &tris {
+                if let Some(v) = self.trigrams.get(tri) {
+                    lists.push(v.as_slice());
+                } else {
+                    all_found = false;
+                    break;
+                }
+            }
+            if all_found && !lists.is_empty() {
+                for sid in intersect_sorted(lists) {
+                    if seen.insert(sid) {
+                        if let Some(slot) = self.slots[sid as usize].as_ref() {
+                            if (include_archived || !slot.archived) && slot.title_lower.contains(q_lower) {
+                                matched.push(slot);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Short query (1-2 chars): walk by_activity newest-first and stop once we have enough
+            let need = limit + matched.len();
+            for &(_, sid) in &self.by_activity {
+                if !seen.insert(sid) {
+                    continue;
+                }
+                if let Some(slot) = self.slots[sid as usize].as_ref() {
+                    if (include_archived || !slot.archived) && slot.title_lower.contains(q_lower) {
+                        matched.push(slot);
+                        if matched.len() >= need {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        matched.sort_by(|a, b| b.order_at.cmp(&a.order_at).then(a.id.cmp(&b.id)));
+        matched.truncate(limit);
+        matched
+    }
+
+    pub fn indexed_threads(&self) -> usize {
+        self.id_to_slot.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn incremental_consistency_zero_stale_reads_on_rename_delete_archive_project_setting() {
+        let mut st = State::new();
+        st.apply(&json!({"$": "ProjectCreated", "id": "p1", "title": "Alpha Board", "root": "/home/user/alpha", "at": 100}));
+        st.apply(&json!({"$": "ProjectCreated", "id": "p2", "title": "Beta Sensor", "root": "/home/user/beta", "at": 200}));
+        st.apply(&json!({"$": "ThreadCreated", "id": "t-1", "project": "p1", "title": "Fix impedance mismatch", "provider": "claude", "model": "sonnet", "at": 300}));
+        st.apply(&json!({"$": "ThreadCreated", "id": "t-2", "project": "p1", "title": "Fix impedance mismatch", "provider": "claude", "model": "sonnet", "at": 400}));
+        st.apply(&json!({"$": "SettingSet", "key": "summary.t-1", "value": "Checked 50 ohm traces", "at": 410}));
+        st.apply(&json!({"$": "AskOpened", "id": "a1", "thread": "t-1", "kind": "question", "tool": "ask", "detail": "?", "options": "", "at": 420}));
+        st.apply(&json!({"$": "TaskDelegated", "task": "k1", "parent": "t-1", "child": "t-2", "depth": 1, "at": 430}));
+        st.apply(&json!({"$": "BotSet", "id": "b1", "name": "Alex Bot", "thread": "t-bot", "persona": "Reviewer", "at": 440}));
+        st.apply(&json!({"$": "RoomSet", "id": "r1", "name": "hw-review", "members": "b1", "ephemeral": false, "closed": false, "at": 450}));
+
+        // Initial checks
+        assert_eq!(st.pebble.slug_count("fix-impedance-mismatch"), 2);
+        assert_eq!(st.pebble.resolve_thread_ref("fix-impedance-mismatch-2").map(|s| s.id.as_str()), Some("t-2"));
+        assert_eq!(st.pebble.summary("t-1"), Some("Checked 50 ohm traces"));
+        assert!(st.pebble.has_open_ask("t-1"));
+        assert_eq!(st.pebble.active_task_count("t-1"), 1);
+        assert!(st.pebble.is_task_child("t-2"));
+        assert!(st.pebble.is_bot_thread("t-bot"));
+        assert_eq!(st.pebble.resolve_project_ref("alpha-board").map(|p| p.id.as_str()), Some("p1"));
+        assert_eq!(st.pebble.resolve_bot_ref("alex-bot").map(|b| b.id.as_str()), Some("b1"));
+        assert_eq!(st.pebble.resolve_room_ref("hw-review").map(|r| r.id.as_str()), Some("r1"));
+
+        // Rename t-1 -> old title/trigrams must disappear immediately!
+        st.apply(&json!({"$": "ThreadRenamed", "id": "t-1", "title": "Calibrate thermal probe", "at": 500}));
+        assert_eq!(st.pebble.slug_count("fix-impedance-mismatch"), 1);
+        assert!(st.pebble.search_titles(&["impedance".into()], true, 10).iter().all(|s| s.id != "t-1"));
+        assert_eq!(st.pebble.search_titles(&["thermal".into(), "probe".into()], true, 10).len(), 1);
+        assert_eq!(st.pebble.resolve_thread_ref("calibrate-thermal-probe").map(|s| s.id.as_str()), Some("t-1"));
+
+        // Delete t-2 -> must disappear from sigils, refs, and search immediately!
+        st.apply(&json!({"$": "ThreadDeleted", "id": "t-2", "at": 600}));
+        assert_eq!(st.pebble.slug_count("fix-impedance-mismatch"), 0);
+        assert!(st.pebble.resolve_thread_ref("fix-impedance-mismatch").is_none());
+        assert!(st.pebble.search_titles(&["impedance".into()], true, 10).is_empty());
+
+        // Clear summary, close ask, finish task, remove project/bot/room -> zero stale entries
+        st.apply(&json!({"$": "SettingSet", "key": "summary.t-1", "value": "", "at": 610}));
+        assert_eq!(st.pebble.summary("t-1"), None);
+        st.apply(&json!({"$": "AskClosed", "id": "a1", "answer": "ok", "at": 620}));
+        assert!(!st.pebble.has_open_ask("t-1"));
+        st.apply(&json!({"$": "TaskStateSet", "task": "k1", "state": "done", "summary": "ok", "at": 630}));
+        assert_eq!(st.pebble.active_task_count("t-1"), 0);
+        assert!(st.pebble.has_any_task("t-1"));
+        st.apply(&json!({"$": "ProjectRemoved", "id": "p1", "at": 640}));
+        assert!(st.pebble.resolve_project_ref("alpha-board").is_none());
+        st.apply(&json!({"$": "BotDeleted", "id": "b1", "at": 650}));
+        assert!(!st.pebble.is_bot_thread("t-bot"));
+        assert!(st.pebble.resolve_bot_ref("alex-bot").is_none());
+        st.apply(&json!({"$": "RoomDeleted", "id": "r1", "at": 660}));
+        assert!(st.pebble.resolve_room_ref("hw-review").is_none());
+    }
+
+    #[test]
+    fn checkpoint_serde_roundtrip_rebuilds_identical_pebble_index() {
+        let mut st = State::new();
+        st.apply(&json!({"$": "ProjectCreated", "id": "p1", "title": "Solar MPPT", "root": "/home/user/solar", "at": 10}));
+        st.apply(&json!({"$": "ThreadCreated", "id": "t-10", "project": "p1", "title": "Verify buck converter efficiency", "provider": "claude", "model": "sonnet", "at": 20}));
+        st.apply(&json!({"$": "SettingSet", "key": "summary.t-10", "value": "94% peak at 12V", "at": 25}));
+        st.apply(&json!({"$": "AskOpened", "id": "ask-1", "thread": "t-10", "kind": "approval", "tool": "Bash", "detail": "ok?", "options": "", "at": 30}));
+        st.apply(&json!({"$": "PendingChanged", "thread": "t-10", "count": 1, "at": 31}));
+
+        let bytes = serde_json::to_vec(&st).unwrap();
+        let mut restored: State = serde_json::from_slice(&bytes).unwrap();
+        restored.rebuild_pebble_index();
+
+        assert_eq!(restored.pebble.indexed_threads(), 1);
+        assert_eq!(restored.pebble.summary("t-10"), Some("94% peak at 12V"));
+        assert!(restored.pebble.has_open_ask("t-10"));
+        assert_eq!(restored.pebble.resolve_thread_ref("verify-buck-converter-efficiency").map(|s| s.id.as_str()), Some("t-10"));
+        assert_eq!(restored.pebble.resolve_project_ref("solar-mppt").map(|p| p.id.as_str()), Some("p1"));
+        assert_eq!(restored.pebble.search_titles(&["buck".into(), "efficiency".into()], true, 5).len(), 1);
+        assert_eq!(st.digest_json(), restored.digest_json());
+    }
+}

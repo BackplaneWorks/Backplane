@@ -42,8 +42,9 @@ fn state_path(store: &crate::store::Store) -> std::path::PathBuf { crate::ckpt::
 /// The saved fold (ckpt/state.json) and the number of log lines it covers, when it is of this log.
 fn load_state(store: &crate::store::Store) -> Option<(crate::state::State, usize)> {
     #[derive(serde::Deserialize)] struct Snap { v: u64, #[serde(default)] stamp: u64, lines: usize, fp: u64, st: crate::state::State }
-    let snap: Snap = serde_json::from_slice(&std::fs::read(state_path(store)).ok()?).ok()?;
+    let mut snap: Snap = serde_json::from_slice(&std::fs::read(state_path(store)).ok()?).ok()?;
     if snap.v != crate::ckpt::VERSION || snap.stamp != crate::ckpt::stamps::STATE || snap.lines > store.len() || snap.fp != crate::ckpt::fingerprint(store, snap.lines) { return None }
+    snap.st.rebuild_pebble_index();
     Some((snap.st, snap.lines))
 }
 fn save_state(store: &crate::store::Store, st: &crate::state::State, lines: usize) {

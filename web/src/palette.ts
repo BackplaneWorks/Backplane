@@ -30,6 +30,7 @@ export class CommandPalette {
   private listed: PaletteItem[] = [];
   private searchHits: PaletteSearchResult | null = null;
   private searchHitsQuery = "";
+  private searchPending = false;
   private searchTimer: number | null = null;
   private searchGen = 0;
   private prevFocus: HTMLElement | null = null;
@@ -57,6 +58,7 @@ export class CommandPalette {
     this.activeIdx = 0;
     this.searchHits = null;
     this.searchHitsQuery = "";
+    this.searchPending = false;
     this.searchGen++;
 
     const backdrop = document.createElement("div");
@@ -158,22 +160,32 @@ export class CommandPalette {
     if (q.length < 2) {
       this.searchHits = null;
       this.searchHitsQuery = "";
+      this.searchPending = false;
       return;
     }
-    if (q === this.searchHitsQuery) return;
+    if (q === this.searchHitsQuery) {
+      this.searchPending = false;
+      return;
+    }
     const gen = ++this.searchGen;
+    this.searchPending = true;
     this.searchTimer = window.setTimeout(() => {
       this.searchTimer = null;
       void this.cb.onSearch(q)
         .then((res) => {
           if (gen !== this.searchGen || !this.backdrop) return;
           if (this.query.trim() !== q) return;
+          this.searchPending = false;
           this.searchHits = res;
           this.searchHitsQuery = q;
           this.renderList();
         })
-        .catch(() => {});
-    }, 180);
+        .catch(() => {
+          if (gen !== this.searchGen) return;
+          this.searchPending = false;
+          this.renderList();
+        });
+    }, 40);
   }
 
   private runAt(index: number): void {
@@ -196,7 +208,9 @@ export class CommandPalette {
     if (this.listed.length === 0) {
       const empty = document.createElement("div");
       empty.className = "bp-palette-empty";
-      empty.textContent = t("gpui.nothing.matches", "Nothing matches");
+      empty.textContent = this.searchPending
+        ? t("gpui.searching", "Searching…")
+        : t("gpui.nothing.matches", "Nothing matches");
       this.listEl.replaceChildren(empty);
       return;
     }

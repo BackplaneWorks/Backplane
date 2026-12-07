@@ -191,7 +191,7 @@ mod tests {
         for (i, l) in lines.iter().enumerate() {
             st.apply_line(l);
             for th in ["a", "b", "c", "d", "e", "z", "ghost", "", "nobody"] {
-                let kids = st.tasks.values().filter(|t| t.0 == th && !th.is_empty() && !t.2).count();
+                let kids = if th.is_empty() { 0 } else { st.pebble.active_task_count(th) };
                 assert_eq!(open_kids(&st, th), kids, "open kids of {th:?} after line {i}");
                 let scan = st.tasks.iter().filter(|(_, t)| t.1 == th && !th.is_empty()).min_by(|a, b| a.0.cmp(b.0)).map(|(_, t)| (t.0.as_str(), t.2));
                 assert_eq!(task_of_child(&st, th), scan, "task of child {th:?} after line {i}");

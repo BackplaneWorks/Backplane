@@ -55,17 +55,57 @@ async fn live(hub: &Arc<Hub>) -> (HashMap<String, (String, String)>, HashMap<Str
 }
 fn place(projects: &HashMap<String, String>, pid: &str) -> String { if pid == crate::sidebar::SCRATCH { crate::sidebar::NO_PROJECT.to_string() } else if pid == crate::sidebar::CHATS { crate::sidebar::CHATS_TITLE.to_string() } else { projects.get(pid).cloned().unwrap_or_default() } }
 
+fn place_of(st: &crate::state::State, pid: &str) -> String {
+    if pid == crate::sidebar::SCRATCH { crate::sidebar::NO_PROJECT.to_string() }
+    else if pid == crate::sidebar::CHATS { crate::sidebar::CHATS_TITLE.to_string() }
+    else { st.projects.get(pid).map(|p| p.title.clone()).unwrap_or_default() }
+}
+
 /// The search across every live thread (or one, `thread`), from the index (index.rs): newest first, `limit` hits at most, at most 3 a thread
 /// across threads; `more` when it stopped at the limit.
+/// Uses `State::pebble` for sub-ms title search and per-hit metadata enrichment without cloning all 7,500+ threads.
 pub async fn search_for(hub: &Arc<Hub>, q: &str, thread: &str, limit: usize) -> Value {
     let ws = words(q);
     if ws.is_empty() { return json!({"hits": [], "more": false, "titles": []}) }
-    let (meta, projects, activity, hidden) = live(hub).await;
     let store = hub.store.clone();
     let (one, ws2) = (thread.to_string(), ws.clone());
+
+    // Fast path: when policy State (with PebbleIndex) is booted, avoid cloning 7,500 threads under `hub.model().await`.
+    let has_policies = crate::statehost::policies().and_then(|p| p.with_state(|_| true)).unwrap_or(false);
+    if has_policies {
+        let (raw_hits, more) = tokio::task::spawn_blocking(move || {
+            let idx = super::index::synced(&store);
+            let keep = |t: &str| {
+                crate::statehost::policies()
+                    .and_then(|p| p.with_state(|st| st.threads.get(t).is_some_and(|x| !x.deleted) && !st.run_hidden(t)))
+                    .unwrap_or_else(|| !crate::state::is_mail_run_id(t))
+            };
+            let g = idx.read().unwrap_or_else(|e| e.into_inner());
+            g.query(&store, &ws2, (!one.is_empty()).then_some(one.as_str()), &keep, if one.is_empty() { Some(PER_THREAD) } else { None }, limit, true)
+        }).await.unwrap_or_default();
+
+        let (hits, titles) = crate::statehost::policies()
+            .and_then(|p| p.with_state(|st| {
+                let hits: Vec<Value> = raw_hits.into_iter().map(|h| {
+                    let (title, pid) = st.threads.get(&h.thread).map(|t| (t.title.clone(), t.project.clone())).unwrap_or_default();
+                    json!({"thread": h.thread, "title": title, "project": place_of(st, &pid), "msg": h.msg, "role": h.role, "text": snippet(&h.text, &ws[0]), "at": h.at})
+                }).collect();
+                let titles: Vec<Value> = if !thread.is_empty() { vec![] } else {
+                    st.pebble.search_titles(&ws, true, TITLES).into_iter().map(|slot| {
+                        json!({"thread": slot.id, "title": slot.title, "project": place_of(st, &slot.project)})
+                    }).collect()
+                };
+                (hits, titles)
+            }))
+            .unwrap_or_default();
+        return json!({"hits": hits, "more": more, "titles": titles});
+    }
+
+    // Fallback path (unit tests without policy host started)
+    let (meta, projects, activity, hidden) = live(hub).await;
     let keep_meta: HashSet<String> = meta.keys().filter(|i| !hidden.contains(*i)).cloned().collect();
     let (hits, more) = tokio::task::spawn_blocking(move || {
-        let i = super::index::synced(&store); let i = i.lock().unwrap_or_else(|e| e.into_inner());
+        let i = super::index::synced(&store); let i = i.read().unwrap_or_else(|e| e.into_inner());
         let keep = |t: &str| keep_meta.contains(t);
         i.query(&store, &ws2, (!one.is_empty()).then_some(one.as_str()), &keep, if one.is_empty() { Some(PER_THREAD) } else { None }, limit, true)
     }).await.unwrap_or_default();
@@ -73,7 +113,6 @@ pub async fn search_for(hub: &Arc<Hub>, q: &str, thread: &str, limit: usize) -> 
         let (title, pid) = meta.get(&h.thread).cloned().unwrap_or_default();
         json!({"thread": h.thread, "title": title, "project": place(&projects, &pid), "msg": h.msg, "role": h.role, "text": snippet(&h.text, &ws[0]), "at": h.at})
     }).collect();
-    // every live thread whose title has every word, newest first: the sidebar only holds its first page, settled and older threads too are found by name
     let titles: Vec<Value> = if !thread.is_empty() { vec![] } else {
         titled(meta.iter().filter(|(i, _)| !hidden.contains(*i)).map(|(i, (t, _))| (i.as_str(), t.as_str(), activity.get(i).copied().unwrap_or(0))), &ws, TITLES)
             .into_iter().map(|i| { let (title, pid) = meta.get(&i).cloned().unwrap_or_default(); json!({"thread": i, "title": title, "project": place(&projects, &pid)}) }).collect()
@@ -91,7 +130,7 @@ pub async fn find_for(hub: &Arc<Hub>, thread: &str, q: &str) -> Value {
     let store = hub.store.clone();
     let (one, ws2) = (thread.to_string(), ws.clone());
     let (found, more) = tokio::task::spawn_blocking(move || {
-        let i = super::index::synced(&store); let i = i.lock().unwrap_or_else(|e| e.into_inner());
+        let i = super::index::synced(&store); let i = i.read().unwrap_or_else(|e| e.into_inner());
         // the newest FIND_MAX when there are more (a find starts at the newest), put back in the thread's order
         let (mut v, more) = i.query(&store, &ws2, Some(one.as_str()), &|_| true, None, FIND_MAX, true); v.reverse(); (v, more)
     }).await.unwrap_or_default();

@@ -105,7 +105,9 @@ pub fn skill_refs(scope: &SkillScope, text: &str) -> Vec<Value> { crate::agents:
 pub fn has_skill_word(text: &str) -> bool { text.contains('$') && !crate::agents::skills::mention_tokens(text).is_empty() }
 
 /// What a popup row says about a thread, project or bot's thread: the one-sentence summary the writing model made of it (`summary.<id>`; 0.14's Sum.of), else `plain`.
-pub fn about(st: &State, id: &str, plain: String) -> String { st.settings.get(&format!("summary.{id}")).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or(plain, str::to_string) }
+pub fn about(st: &State, id: &str, plain: String) -> String {
+    st.pebble.summary(id).map_or(plain, str::to_string)
+}
 
 /// The popup rows for the draft in thread `here` at `caret`: `{word, label, desc}` each; empty unless the token at `caret` is a sigil word with something to offer.
 pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> {
@@ -123,9 +125,9 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
     let here_project = st.threads.get(here).map(|t| t.project.clone()).unwrap_or_default();
     let mut c: Vec<Cand> = vec![];
     match sig {
-        '@' => for b in st.bots_nav.values() {
-            let s = slug(&b.name); let sc = score(&s, &b.name, &q);
-            if sc > 0 && !s.is_empty() { c.push(Cand { word: format!("@{s}"), about: about(st, &b.thread, "bot".into()), score: sc, same: false, at: b.talked.max(b.created) }) }
+        '@' => for b in st.pebble.bots_iter() {
+            let sc = crate::state::pebble::sigil_score(&b.slug, &b.name_lower, &q);
+            if sc > 0 && !b.slug.is_empty() { c.push(Cand { word: format!("@{}", b.slug), about: about(st, &b.thread, "bot".into()), score: sc, same: false, at: b.talked.max(b.created) }) }
         },
         '~' => for m in &ms {
             let s = slug(&m.name); let sc = score(&s, &m.name, &q);
@@ -141,15 +143,17 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
             if sc > 0 && !s.is_empty() { c.push(Cand { word: format!("%{s}"), about: format!("project · {}", on.unwrap().name), score: sc, same: false, at: 0 }) }
         },
         '>' => {
-            let live: Vec<(&String, &crate::state::Thread)> = st.threads.iter().filter(|(i, t)| !t.deleted && !st.run_hidden(i) && i.as_str() != here && !t.title.trim().is_empty()).collect();
-            let mut seen: std::collections::HashMap<String, usize> = Default::default();
-            for (_, t) in &live { *seen.entry(slug(&t.title)).or_default() += 1 }
-            for (id, t) in live {
-                let mut s = slug(&t.title); if s.is_empty() { continue }
-                let sc = score(&s, &t.title, &q);
-                if seen.get(&s).copied().unwrap_or(0) > 1 { s = format!("{s}-{}", id.rsplit('-').next().unwrap_or("")) } // Refs.seq: the number the id ends with
-                let proj = st.projects.get(&t.project).map(|p| p.title.clone()).unwrap_or_default();
-                if sc > 0 { c.push(Cand { word: format!(">{s}"), about: about(st, id, if proj.is_empty() { "thread".into() } else { format!("thread · {proj}") }), score: sc, same: t.project == here_project, at: t.activity }) }
+            // Sub-millisecond lookup via incremental PebbleIndex (trigram + prefix + activity order; summary lookup only for the <= MAX winners).
+            let hits = st.pebble.query_thread_sigil(&q, here, &here_project, true, MAX);
+            for h in hits {
+                let s = if h.duplicate_slug {
+                    format!("{}-{}", h.slot.slug, h.slot.id.rsplit('-').next().unwrap_or(""))
+                } else {
+                    h.slot.slug.clone()
+                };
+                let proj = st.projects.get(&h.slot.project).map(|p| p.title.as_str()).unwrap_or("");
+                let plain = if proj.is_empty() { "thread".into() } else { format!("thread · {proj}") };
+                c.push(Cand { word: format!(">{s}"), about: about(st, &h.slot.id, plain), score: h.score, same: h.same_project, at: h.slot.activity });
             }
         }
         '&' => {
@@ -166,13 +170,13 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
                 }
             }
         }
-        '%' => for (_id, p) in st.projects.iter().filter(|(_, p)| !p.removed) {
-            let s = slug(&p.title); let sc = score(&s, &p.title, &q);
-            if sc > 0 && !s.is_empty() { c.push(Cand { word: format!("%{s}"), about: about(st, _id, "project".into()), score: sc, same: false, at: p.created }) }
+        '%' => for p in st.pebble.projects_iter() {
+            let sc = crate::state::pebble::sigil_score(&p.slug, &p.title_lower, &q);
+            if sc > 0 && !p.slug.is_empty() { c.push(Cand { word: format!("%{}", p.slug), about: about(st, &p.id, "project".into()), score: sc, same: false, at: p.created }) }
         },
-        _ => for r in st.rooms_nav.values().filter(|r| !r.ephemeral) {
-            let s = slug(&r.name); let sc = score(&s, &r.name, &q);
-            if sc > 0 && !s.is_empty() { c.push(Cand { word: format!("#{s}"), about: if r.members == 1 { "1 member".into() } else { format!("{} members", r.members) }, score: sc, same: false, at: 0 }) }
+        _ => for r in st.pebble.rooms_iter() {
+            let sc = crate::state::pebble::sigil_score(&r.slug, &r.name_lower, &q);
+            if sc > 0 && !r.slug.is_empty() { c.push(Cand { word: format!("#{}", r.slug), about: if r.members == 1 { "1 member".into() } else { format!("{} members", r.members) }, score: sc, same: false, at: 0 }) }
         },
     }
     c.sort_by(|a, b| b.score.cmp(&a.score).then(b.same.cmp(&a.same)).then(b.at.cmp(&a.at)).then(a.word.cmp(&b.word)));
@@ -247,50 +251,55 @@ pub fn model_refs_in(text: &str) -> Vec<Value> {
 
 /// What a `/give` names: `(sigil, id, name)` for each `>thread`, `%project` and `@bot` the text points at, each once, in order. Lists are `(id, title)`; a slug two threads share takes the id's tail, as the popup writes it.
 pub fn give_hits(text: &str, threads: &[(String, String)], projects: &[(String, String)], bots: &[(String, String)]) -> Vec<(char, String, String)> {
+    let words = sigil_words(text);
+    if words.is_empty() { return vec![] }
+    // Pre-index slugs in O(N) once instead of O(N²) per word.
+    let mut th_by_slug: std::collections::HashMap<String, Vec<(&str, &str)>> = std::collections::HashMap::new();
+    if words.iter().any(|w| w.starts_with('>')) {
+        for (id, t) in threads {
+            let s = slug(t);
+            if !s.is_empty() { th_by_slug.entry(s).or_default().push((id.as_str(), t.as_str())); }
+        }
+    }
+    let mut pr_by_slug: std::collections::HashMap<String, (&str, &str)> = std::collections::HashMap::new();
+    if words.iter().any(|w| w.starts_with('%')) {
+        for (id, n) in projects { pr_by_slug.entry(slug(n)).or_insert((id.as_str(), n.as_str())); }
+    }
+    let mut bt_by_slug: std::collections::HashMap<String, (&str, &str)> = std::collections::HashMap::new();
+    if words.iter().any(|w| w.starts_with('@')) {
+        for (id, n) in bots { bt_by_slug.entry(slug(n)).or_insert((id.as_str(), n.as_str())); }
+    }
     let mut out: Vec<(char, String, String)> = vec![];
-    for w in sigil_words(text) {
+    for w in words {
         let (sig, rest) = (w.chars().next().unwrap(), w[1..].to_ascii_lowercase());
-        let named = |l: &[(String, String)]| l.iter().find(|(_, n)| slug(n) == rest).cloned();
         let hit = match sig {
-            '>' => threads.iter().find(|(id, t)| { let s = slug(t); let n = threads.iter().filter(|(_, o)| slug(o) == s).count();
-                !s.is_empty() && (rest == s || (n > 1 && rest == format!("{s}-{}", id.rsplit('-').next().unwrap_or("")))) }).cloned(),
-            '%' => named(projects), '@' => named(bots), _ => None };
-        if let Some((id, name)) = hit { if !out.iter().any(|h| h.0 == sig && h.1 == id) { out.push((sig, id, name)) } }
+            '>' => th_by_slug.get(&rest).and_then(|v| v.first()).copied().or_else(|| {
+                let (base, tail) = rest.rsplit_once('-')?;
+                let v = th_by_slug.get(base)?;
+                if v.len() <= 1 { return None }
+                v.iter().find(|(id, _)| id.rsplit('-').next().unwrap_or("") == tail).copied()
+            }),
+            '%' => pr_by_slug.get(&rest).copied(),
+            '@' => bt_by_slug.get(&rest).copied(),
+            _ => None,
+        };
+        if let Some((id, name)) = hit {
+            if !out.iter().any(|h| h.0 == sig && h.1 == id) { out.push((sig, id.to_string(), name.to_string())) }
+        }
     }
     out
 }
 
-/// Fast precomputed index for resolving `@bot >thread %project #room &model ~machine` references across all user messages in a picture render without rescanning threads or re-parsing `models.all` per message.
+/// Zero-copy handle for resolving `@bot >thread %project #room &model ~machine` references in O(W) via `State::pebble`.
 pub struct RefIndex<'a> {
     st: &'a State,
     all: std::sync::Arc<Value>,
     machines: Vec<MachineRow>,
-    bots: std::collections::HashMap<String, (&'a str, &'a str)>,
-    threads: std::collections::HashMap<String, Vec<(&'a str, &'a str)>>,
-    projects: std::collections::HashMap<String, (&'a str, &'a str)>,
-    rooms: std::collections::HashMap<String, (&'a str, &'a str)>,
 }
 
 impl<'a> RefIndex<'a> {
     pub fn new(st: &'a State) -> Self {
-        let mut bots = std::collections::HashMap::with_capacity(st.bots_nav.len());
-        for (id, b) in &st.bots_nav {
-            bots.entry(slug(&b.name)).or_insert((id.as_str(), b.name.as_str()));
-        }
-        let mut threads: std::collections::HashMap<String, Vec<(&'a str, &'a str)>> = std::collections::HashMap::with_capacity(st.threads.len());
-        for (id, t) in st.threads.iter().filter(|(_, t)| !t.deleted) {
-            let s = slug(&t.title);
-            if !s.is_empty() { threads.entry(s).or_default().push((id.as_str(), t.title.as_str())); }
-        }
-        let mut projects = std::collections::HashMap::with_capacity(st.projects.len());
-        for (id, p) in st.projects.iter().filter(|(_, p)| !p.removed) {
-            projects.entry(slug(&p.title)).or_insert((id.as_str(), p.title.as_str()));
-        }
-        let mut rooms = std::collections::HashMap::with_capacity(st.rooms_nav.len());
-        for (id, r) in st.rooms_nav.iter().filter(|(_, r)| !r.ephemeral) {
-            rooms.entry(slug(&r.name)).or_insert((id.as_str(), r.name.as_str()));
-        }
-        Self { st, all: models_catalog_arc(), machines: machines(), bots, threads, projects, rooms }
+        Self { st, all: models_catalog_arc(), machines: machines() }
     }
 
     /// What a text's reference words point at, with hub-qualified ids (`<hub>|<id>`): the desktop's.
@@ -315,17 +324,13 @@ impl<'a> RefIndex<'a> {
                 l.iter().find(|(_, t)| slug(t) == lower).map(|(id, t)| (if sig == '%' { "project" } else { "thread" }, q(id), t.clone(), m.name.clone()))
             } else { match sig {
                 '~' => machine_of(&self.machines, &w).map(|m| ("machine", String::new(), m.name.clone(), String::new())),
-                '@' => self.bots.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("bot", q(id), (*name).to_string(), st.bots_nav.get(*id).map_or(String::new(), |b| said(&b.thread, &b.about)))),
-                '>' => self.threads.get(rest).and_then(|v| v.first()).copied()
-                    .or_else(|| {
-                        let (base, tail) = rest.rsplit_once('-')?;
-                        let v = self.threads.get(base)?;
-                        if v.len() <= 1 { return None }
-                        v.iter().find(|(id, _)| id.rsplit('-').next().unwrap_or("") == tail).copied()
-                    })
-                    .map(|(id, title)| ("thread", q(id), title.to_string(), said(id, st.threads.get(id).and_then(|t| st.projects.get(&t.project)).map_or("", |p| p.title.as_str())))),
-                '%' => self.projects.get(&rest.to_ascii_lowercase()).map(|(id, title)| ("project", q(id), (*title).to_string(), said(id, st.projects.get(*id).map_or("", |p| p.root.as_str())))),
-                '#' => self.rooms.get(&rest.to_ascii_lowercase()).map(|(id, name)| ("room", q(id), (*name).to_string(), String::new())),
+                '@' => st.pebble.resolve_bot_ref(&rest.to_ascii_lowercase()).map(|b| ("bot", q(&b.id), b.name.clone(), said(&b.thread, &b.about))),
+                '>' => st.pebble.resolve_thread_ref(rest).map(|t| {
+                    let proj = st.projects.get(&t.project).map_or("", |p| p.title.as_str());
+                    ("thread", q(&t.id), t.title.clone(), said(&t.id, proj))
+                }),
+                '%' => st.pebble.resolve_project_ref(&rest.to_ascii_lowercase()).map(|p| ("project", q(&p.id), p.title.clone(), said(&p.id, &p.root))),
+                '#' => st.pebble.resolve_room_ref(&rest.to_ascii_lowercase()).map(|r| ("room", q(&r.id), r.name.clone(), String::new())),
                 _ => resolve_model(&self.all, rest).map(|label| ("model", String::new(), label, String::new())),
             } };
             if let Some((kind, id, label, desc)) = hit { out.push(json!({"word": w, "kind": kind, "id": id, "label": label, "desc": desc})) }

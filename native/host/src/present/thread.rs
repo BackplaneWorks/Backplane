@@ -892,7 +892,7 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     let end = match turn { Some(Turn::Interrupted) => 1, Some(Turn::Failed) => 3, _ => 0 };
     let subs = super::panels::subs_at(st, thread, &params["subLog"], now_ms / 1000);
     // Signal.out: the turn ended but the thread waits on work it started (a subagent, a background shell, a watched job, a delegated task)
-    let waiting = subs["live"].as_u64().unwrap_or(0) > 0 || st.tasks.values().any(|(p, _, term, _)| p == thread && !*term);
+    let waiting = subs["live"].as_u64().unwrap_or(0) > 0 || st.pebble.has_active_task(thread);
     let unread = st.settings.get(&format!("wait.{thread}")).map(String::as_str).unwrap_or("");
     // the person's messages on their way in (the hub took them; the agent logs each when it takes it, after an account check or behind a turn):
     // at the end, in the order sent, as the person's own rows (a reply with its "In reply to" chip), "not read yet" while a turn runs

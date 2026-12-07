@@ -69,7 +69,7 @@ fn active(st: &State, th: &str) -> bool {
     let starting = waiting && t.worktree_mode && t.worktree.is_empty();
     let kids = super::ext::open_kids(st, th);
     let executing = t.turn == Turn::Running || starting || kids + rows(st, th) > 0;
-    executing && t.pending == 0 && !st.asks.values().any(|(a, open)| *open && a == th)
+    executing && t.pending == 0 && !st.pebble.has_open_ask(th)
 }
 /// Locks.lease.seconds: the lock lease, the setting locks.lease.minutes (digits; 0 or unreadable: 20) in seconds
 fn lease_seconds(st: &State) -> u64 { let m = num_digits(&st.get("locks.lease.minutes", "20")); (if m == 0 { 20 } else { m }) * 60 }
