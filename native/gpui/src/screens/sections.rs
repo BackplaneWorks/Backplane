@@ -458,7 +458,7 @@ impl Backplane {
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
-                                    .child(crate::ui::ic(light, "compass", 13., "accent"))
+                                    .child(crate::ui::ic(light, "star", 13., "accent"))
                                     .child(
                                         div()
                                             .text_size(crate::scale::tpx(12.))
