@@ -34,6 +34,8 @@ const WM_APP_TRAY: u32 = WM_APP + 1;
 const WM_APP_UPDATE: u32 = WM_APP + 2;
 const WM_APP_QUIT: u32 = WM_APP + 3;
 const TRAY_UID: u32 = 0x4250_5452; // "BPTR"
+// Win32 shellapi.h: NINF_KEY = 0x1, NIN_KEYSELECT = (NIN_SELECT | NINF_KEY) = WM_USER + 1.
+const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 
 struct Shared {
     snap: TraySnapshot,
@@ -96,7 +98,28 @@ struct WndState {
     taskbar_created: u32,
     hicon: HICON,
     added: bool,
+    v4: bool,
     theme: BarTheme,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayClick {
+    Open,
+    ContextMenu,
+}
+
+/// Under `NOTIFYICON_VERSION_4`, Windows sends `WM_LBUTTONUP` followed by `NIN_SELECT` for a single
+/// left-click, and `WM_RBUTTONUP` followed by `WM_CONTEXTMENU` for a single right-click. Matching
+/// both fires `OpenApp` twice and re-opens the popup menu immediately after dismissal. Only fall
+/// back to `WM_LBUTTONUP` / `WM_RBUTTONUP` if `NIM_SETVERSION` fails.
+fn classify_tray_event(ev: u32, v4: bool) -> Option<TrayClick> {
+    match ev {
+        NIN_SELECT | NIN_KEYSELECT => Some(TrayClick::Open),
+        WM_CONTEXTMENU => Some(TrayClick::ContextMenu),
+        WM_LBUTTONUP if !v4 => Some(TrayClick::Open),
+        WM_RBUTTONUP if !v4 => Some(TrayClick::ContextMenu),
+        _ => None,
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -212,7 +235,7 @@ unsafe fn sync_icon(hwnd: HWND, st: &mut WndState, force_readd: bool) {
     let nid = fill_nid(hwnd, st.hicon, &snap.tooltip());
     if !st.added || force_readd {
         if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
-            Shell_NotifyIconW(NIM_SETVERSION, &nid);
+            st.v4 = Shell_NotifyIconW(NIM_SETVERSION, &nid) != 0;
             st.added = true;
         }
     } else {
@@ -295,14 +318,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
     match msg {
         WM_APP_TRAY => {
             let ev = (lparam & 0xFFFF) as u32;
-            match ev {
-                WM_LBUTTONUP | NIN_SELECT => {
+            match classify_tray_event(ev, st.v4) {
+                Some(TrayClick::Open) => {
                     let _ = st.action_tx.send(MenuAction::OpenApp);
                 }
-                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                Some(TrayClick::ContextMenu) => {
                     show_context_menu(hwnd, st);
                 }
-                _ => {}
+                None => {}
             }
             0
         }
@@ -372,6 +395,7 @@ fn run_win_loop(shared: Arc<Mutex<Shared>>, action_tx: mpsc::UnboundedSender<Men
             taskbar_created,
             hicon: null_mut(),
             added: false,
+            v4: false,
             theme: detect_taskbar_theme(),
         });
         let state_ptr = Box::into_raw(state);
@@ -430,5 +454,25 @@ fn run_win_loop(shared: Arc<Mutex<Shared>>, action_tx: mpsc::UnboundedSender<Men
         if !st.hicon.is_null() {
             DestroyIcon(st.hicon);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v4_tray_events_do_not_double_fire_open_or_context_menu() {
+        // Under NOTIFYICON_VERSION_4, a single left-click emits WM_LBUTTONUP then NIN_SELECT,
+        // and a single right-click emits WM_RBUTTONUP then WM_CONTEXTMENU.
+        assert_eq!(classify_tray_event(WM_LBUTTONUP, true), None);
+        assert_eq!(classify_tray_event(NIN_SELECT, true), Some(TrayClick::Open));
+        assert_eq!(classify_tray_event(NIN_KEYSELECT, true), Some(TrayClick::Open));
+        assert_eq!(classify_tray_event(WM_RBUTTONUP, true), None);
+        assert_eq!(classify_tray_event(WM_CONTEXTMENU, true), Some(TrayClick::ContextMenu));
+
+        // Legacy fallback when NIM_SETVERSION failed still responds to WM_*BUTTONUP.
+        assert_eq!(classify_tray_event(WM_LBUTTONUP, false), Some(TrayClick::Open));
+        assert_eq!(classify_tray_event(WM_RBUTTONUP, false), Some(TrayClick::ContextMenu));
     }
 }
