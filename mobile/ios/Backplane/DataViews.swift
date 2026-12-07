@@ -1682,7 +1682,7 @@ struct DataThreadView: View {
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
             if let m = thread?.mark { Text(dAway(Tr.t(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
-            if !hintsDismissed { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id) { new, at, m in
+            if !hintsDismissed { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
                 text = new; client.setDraft(id, new)
                 // a picked word of any sigil is known at once (it is a pill as it lands); the caret goes after the word (its own revs, far from dictation's)
                 if let r = m.picked { refKnown[r.word] = r; if r.isSkill { refAsked.insert(r.word) } else { refAsked.remove(r.word) } }
