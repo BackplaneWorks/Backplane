@@ -370,6 +370,7 @@ fn line(b: &Value) -> String { b["room"]["need"]["line"].as_str().unwrap_or("").
 async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work_lock() {
     let dir = crate::plat::tmp::dir("swarm-claim-lock-deadlock");
     let root = dir.join("proj"); std::fs::create_dir_all(&root).unwrap();
+    let bin = dir.join("bin"); std::fs::create_dir_all(&bin).unwrap();
     let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
     let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
     hub.commit_many(&[
@@ -378,7 +379,7 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
         json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"B","provider":"codex","model":"","at":1}),
         json!({"$":"RoomSet","id":"r1","name":"race","members":"thread:t1\nthread:t2","ephemeral":false,"closed":false,"kind":"swarm","project":"p1","goal":"g","by":"","state":"","reason":"","at":1}),
     ]).await.unwrap();
-    let ag = crate::agents::Agents::start(hub.clone()).await.unwrap();
+    let ag = crate::agents::Agents::start_host(hub.clone(), crate::agents::proc::Cli::standin(&bin), crate::agents::host::HostInfo { home: dir.to_path_buf(), ..Default::default() }).await.unwrap();
     let bots = crate::bots::start(hub.clone(), ag.clone()).await;
 
     // 1. Structural check: while `agents.work_lock` is held, `room_post` with `claim` drops `bots.world` before waiting on `work_lock`,
@@ -448,7 +449,9 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
         }
         while let Some(res) = js.join_next().await { res.unwrap(); }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(15), stress).await.expect("concurrent claims and lock releases must not deadlock");
+    // Windows git snapshots and NTFS fsync across 16 concurrent claims + lock releases can exceed 15s without deadlocking.
+    let stress_budget = std::time::Duration::from_secs(if cfg!(windows) { 90 } else { 15 });
+    tokio::time::timeout(stress_budget, stress).await.expect("concurrent claims and lock releases must not deadlock");
     // 4. Verify zero-I/O `ping_writer` answers with the current log length without appending.
     let before_ping = hub.store.len() as u64;
     let pinged = tokio::time::timeout(std::time::Duration::from_secs(2), hub.ping_writer()).await.expect("ping_writer answers").unwrap();
