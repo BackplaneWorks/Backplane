@@ -3549,7 +3549,7 @@ function mountApp(): void {
     }
   });
   hub.onState((state) => {
-    if (state === "connected") void refreshStreamerIds();
+    if (state === "connected") { void refreshStreamerIds(); void focusView.refresh(); }
     else notifySound.reset();
   });
   // a project or group added or renamed: the masker learns its name (the page's lists changed after a push)
