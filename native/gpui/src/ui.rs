@@ -1757,8 +1757,6 @@ impl Render for Backplane {
                 .child(div().relative().min_w_0().flex().items_center().gap_3().child(crate::screens::head::measure(cx, self.screens.head.right.clone()))
                     // the crew: Bub and the switcher (screens/crewbar.rs), first in the group so the command bar gives up room before it does
                     .children(top_crew)
-                    // the viewer out in its own window: where it went, Show and Dock back (screens/detach.rs)
-                    .children(viewer_pill)
                     /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .child(with_rect(div().id("palette-bar").cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.palette_open(cx))).tooltip(crate::keys::tip("Jump or run a command", &crate::keys::hint(&self.local, "palette"), light)), || "ui:Jump or run a command".to_string()).w(crate::scale::tpx(320.)).min_w(px(120.)).flex_shrink().overflow_hidden().px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(ic(light, "chevron-right", 13., "faint")).child(trs("Jump or run a command"))
                         // held Ctrl: its key at the end of the bar (0.14's "Ctrl K"), in room the bar always has
                         .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(div().flex_1()).child(div().flex().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "palette")).iter().map(|k| crate::screens::hints::cap(light, k, false))))))
@@ -1800,7 +1798,9 @@ impl Render for Backplane {
                     } }, |_, _, _, _| {}).absolute().size_0()))
                     .when(has_home && !page_list, |d| d.child(div().id("home").track_scroll(&self.screens.home_scroll).overflow_y_scroll().flex_1().min_h_0().flex().flex_col().items_center().child(div().w_full().flex_none().max_w(px(930.)).p_4().flex().flex_col().gap_3().children(home_els))))
                     // a list: only the rows on screen are drawn, however much of the thread is held, and it keeps the reader's place as rows land above them
-                    .when(!has_home && !bot_room && !has_swarm, |d| d.child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx)))
+                    .when(!has_home && !bot_room && !has_swarm, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col().child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx))
+                        // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
+                        .children(viewer_pill.map(|p| div().absolute().top(px(8.)).right(px(12.)).child(p)))))
                     // (in the composer's column: their left edge is the box's)
                     .when(!self.error.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().flex().flex_wrap().items_center().gap_2()
                         .child(div().text_color(c("bad")).child(crate::i18n::trs(&self.error)))

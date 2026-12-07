@@ -861,7 +861,9 @@ impl Backplane {
                 self.pump(cx);
             }
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Step::ViewerWindow(a) => {
-                match a.as_str() { "dock" => self.viewer_dock(cx), "show" => self.viewer_show_window(cx), "wm-close" => self.viewer_wm_close(cx), _ => self.viewer_popout(None, cx) }
+                match a.as_str() { "dock" => self.viewer_dock(cx), "show" => self.viewer_show_window(cx), "wm-close" => self.viewer_wm_close(cx), "palette" => { self.palette_open(cx); self.screens.detach.palette_here = true; }
+                    // {"viewer_window":"palette:<text>"}: typed into the palette's own field (a `type` step writes the composer)
+                    q if q.starts_with("palette:") => { if let Some(i) = self.screens.palette.input.clone() { let t = q["palette:".len()..].to_string(); i.update(cx, |c, cx| c.set(t, cx)); } } _ => self.viewer_popout(None, cx) }
                 self.m("viewer_window", json!({"step": a})); cx.notify(); self.begin(format!("viewer_window:{a}"), Goal::Frame, cx);
             }
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Step::Escape => { self.win_op = Some("escape"); cx.notify(); self.begin("escape".into(), Goal::Frame, cx); }

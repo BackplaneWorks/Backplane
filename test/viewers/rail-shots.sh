@@ -142,6 +142,12 @@ RUN=$(mktemp -d "$BP_TMP/bp-rail-shots.XXXXXX")
 mkdir -p "$RUN/bin" "$RUN/fakehome/.cache" "$RUN/fakehome/.config" "$RUN/fakehome/.local/share"
 # the client ALWAYS reads and saves its own settings from this private file (BACKPLANE_GPUI_LOCAL), knobs or not: an inherited path never leaks in
 python3 "$SCRIPT_DIR/rail_local_settings.py" "$RUN/local-settings.json"
+# RAIL_LOCAL_MERGE=<json file>: keys merged into the client's private settings (a viewer window kept out at a saved place, for the restart check)
+if [[ -n ${RAIL_LOCAL_MERGE:-} ]]; then python3 - "$RUN/local-settings.json" "$RAIL_LOCAL_MERGE" <<'PY'
+import json, sys
+a = json.load(open(sys.argv[1])); a.update(json.load(open(sys.argv[2]))); json.dump(a, open(sys.argv[1], "w"))
+PY
+fi
 mkdir -p -m 700 "$RUN/run" "$RUN/tmp"
 
 # Atomic mode-0700 neutral alias directory under /var/tmp so fixture paths carry no OS user name.
@@ -335,6 +341,12 @@ ipc-socket $RUN/i3.sock
 EOF
 # RAIL_I3_FFM=yes|no sets i3's focus_follows_mouse (unset: i3's default, which follows the pointer)
 [ -z "${RAIL_I3_FFM:-}" ] || echo "focus_follows_mouse $RAIL_I3_FFM" >>"$RUN/i3.conf"
+# RAIL_I3_TITLES=1: windows keep the window manager's title bars (both of Backplane's windows' titles in the shot), and the viewer's own
+# window floats where it asked to be (its saved place), as on a desktop
+if [[ ${RAIL_I3_TITLES:-} == 1 ]]; then
+  sed -i -e '/^new_window none$/d' -e '/border none$/d' -e '/^default_border none$/d' -e '/^hide_edge_borders both$/d' "$RUN/i3.conf"
+  printf 'default_border normal 2\ndefault_floating_border normal 2\nfor_window [title="Viewer · Backplane$"] floating enable\n' >>"$RUN/i3.conf"
+fi
 own env DISPLAY="$DISP" XDG_RUNTIME_DIR="$RUN/run" i3 -c "$RUN/i3.conf" >"$RUN/i3.log" 2>&1
 for _ in $(seq 40); do [ -S "$RUN/i3.sock" ] && break; sleep 0.1; done
 
@@ -611,6 +623,7 @@ PY
   CLIENT_RC=$?
   set -e
   printf '%d\n' "$CLIENT_RC" >"$KIND_OUT/client.exit"
+  cp "$RUN/local-settings.json" "$KIND_OUT/local-settings.after.json" 2>/dev/null || true
   if [ "$CLIENT_RC" -ne 0 ]; then
     echo "rail-shots: client exited with $CLIENT_RC for kind=$kind" >&2
   fi

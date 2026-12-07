@@ -6217,3 +6217,4 @@ gpui.detach.cmd.show = ビューア: ウィンドウを前面に出す
 gpui.detach.cmd.popout = ビューア: 別ウィンドウで開く
 gpui.detach.key = ビューアを別ウィンドウで開く／メインに戻す
 gpui.detach.cef.stranded = このブラウザはここではウィンドウ間を移動できません。使うにはビューアをメインに戻してください。
+gpui.detach.focus = ビューアを前面に
