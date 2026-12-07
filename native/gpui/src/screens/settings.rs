@@ -311,9 +311,35 @@ fn nav_title(t: &str) -> Div { div().flex_1().min_w_0().child(trs(t)) }
 const NAV_LINE: f32 = 1.618;
 /// An icon (from the set the client carries) for each page.
 pub fn nav_icon(page: &str) -> &'static str {
-    match page { "appearance" => "sun", "threads" => "message-square", "git" => "git-branch", "notifications" => "bell", "agents" => "cpu", "mcp" => "plug", "skills" => "zap", "writing" => "square-pen", "cad" => "circuit-board", "ordering" => "shopping-cart",
-        "devices" => "link", "network" => "globe", "browser" => "external-link", "voice" => "mic", "keys" => "code", "timezone" => "clock", "rules" => "circle-check", "usage" => "gauge", "about" => "book", "privacy" => "file-text",
-        "machines" => "terminal", "mouse" => "zoom-in", "setup" => "wrench", "developer" => "flask-conical", "@device" => "settings", "@keys" => "settings", "@hubs" => "globe", "@accounts" => "user", "@permissions" => "circle-check", _ => "settings" }
+    match page {
+        "general" | "appearance" => "sun",
+        "accounts" | "@accounts" => "user",
+        "enterprise" | "@hubs" => "globe",
+        "notifications" => "bell",
+        "agents" => "cpu",
+        "voice" => "mic",
+        "machines" | "devices" => "terminal",
+        "editors" | "cad" => "circuit-board",
+        "about" => "book",
+        "threads" => "message-square", "git" => "git-branch", "mcp" => "plug", "skills" => "zap", "writing" => "square-pen", "ordering" => "shopping-cart",
+        "network" => "globe", "browser" => "external-link", "keys" => "code", "timezone" => "clock", "rules" => "circle-check", "usage" => "gauge", "privacy" => "file-text",
+        "mouse" => "zoom-in", "setup" => "wrench", "developer" => "flask-conical", "@device" => "settings", "@keys" => "settings", "@permissions" => "circle-check", _ => "settings"
+    }
+}
+/// Full page header title and crisp 1-line subtitle for the 9 canonical sections.
+pub fn page_header(page: &str) -> Option<(&'static str, &'static str)> {
+    Some(match page {
+        "general" => ("General", "Appearance, language, threads, and input."),
+        "accounts" | "@accounts" => ("Accounts & Providers", "AI providers, usage, budgets, API keys, and ordering."),
+        "enterprise" | "@hubs" => ("Enterprise & Cloud", "SSO sign-in, connected hubs, and remote sync."),
+        "notifications" => ("Notifications", "Alerts, sounds, quiet hours, and webhooks."),
+        "agents" | "@permissions" => ("Agents & Permissions", "Default model, permissions, skills, MCP servers, and rules."),
+        "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
+        "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
+        "editors" => ("Hardware & Editors", "KiCad, SolidCraft, FreeCAD, and routing."),
+        "about" => ("About & System", "Updates, privacy, licences, and setup."),
+        _ => return None,
+    })
 }
 /// The hub shows its page menu (rows that are each one `settings-page` button naming a page) or one page (its first row is the way back).
 #[derive(Debug, PartialEq)]
@@ -414,8 +440,8 @@ pub fn hits_in(finds: &[Find], page_title: &str, page_akas: &[String], q: &str) 
 /// what the search found on it (nothing while nothing is typed).
 #[derive(Clone, Debug, PartialEq)]
 pub enum NavLine { Head(String), Item { id: String, title: String, hits: Vec<Found> } }
-/// The nav with no hub: the pages that hold this device's rows (`device_section`) and the Hubs page, under the groups the hub would put them in.
-/* i18n-ok: drawn through trs by row_el, nav_title or the title */ pub const LOCAL_PAGES: &[(&str, &str, &str)] = &[("General", "appearance", "Appearance"), ("General", "notifications", "Notifications"), ("General", "@keys", "Keyboard"), ("Connect", "@hubs", "Hubs"), ("System", "privacy", "Privacy")];
+/// The nav with no hub: the canonical pages that hold this device's rows and Hubs/Enterprise.
+/* i18n-ok: drawn through trs by row_el, nav_title or the title */ pub const LOCAL_PAGES: &[(&str, &str, &str)] = &[("General", "general", "General"), ("General", "enterprise", "Enterprise"), ("General", "notifications", "Notifications")];
 /// Local page aliases for GPUI-owned pages (`@accounts`, `@hubs`, `@keys`) when the hub sends none.
 fn local_akas(id: &str) -> Vec<String> {
     match id {
@@ -464,17 +490,26 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
     };
     if nav.is_empty() { for (head, id, title) in LOCAL_PAGES { put(head, id, title, &pairs(id)); } return out }
     let has = |p: &str| nav.iter().any(|(id, _)| id == p);
+    let unified = has("general") && has("accounts") && has("enterprise");
     for (page, title) in nav {
         let head = groups.get(page).map_or(HUB, String::as_str);
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "agents" { put(head, "@accounts", "Accounts", &[]); put(head, "@permissions", "Permissions", &[]); }
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "mouse" { put(head, "@keys", "Keyboard", &pairs("@keys")); }
+        if !unified {
+            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "agents" { put(head, "@accounts", "Accounts", &[]); put(head, "@permissions", "Permissions", &[]); }
+            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "mouse" { put(head, "@keys", "Keyboard", &pairs("@keys")); }
+        }
         put(head, page, title, &pairs(page));
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "machines" { put(head, "@hubs", "Hubs", &[]); }
+        if !unified {
+            /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if page == "machines" { put(head, "@hubs", "Hubs", &[]); }
+        }
     }
-    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("agents") { put(HERE, "@accounts", "Accounts", &[]); put(HERE, "@permissions", "Permissions", &[]); }
-    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("mouse") { put(HERE, "@keys", "Keyboard", &pairs("@keys")); }
-    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("machines") { put(HERE, "@hubs", "Hubs", &[]); }
-    for (_, id, title) in LOCAL_PAGES { if !id.starts_with('@') && !has(id) { put(HERE, id, title, &pairs(id)); } }
+    if !unified {
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("agents") { put(HERE, "@accounts", "Accounts", &[]); put(HERE, "@permissions", "Permissions", &[]); }
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("mouse") { put(HERE, "@keys", "Keyboard", &pairs("@keys")); }
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("machines") { put(HERE, "@hubs", "Hubs", &[]); }
+        for (_, id, title) in [("General", "appearance", "Appearance"), ("General", "notifications", "Notifications"), ("System", "privacy", "Privacy")] {
+            if !has(id) { put(HERE, id, title, &pairs(id)); }
+        }
+    }
     out
 }
 /// What the search found, sorted by match quality (`rank`: label prefix > label contains > synonym > note > page) while keeping nav order within each tier.
@@ -493,25 +528,46 @@ pub fn first_found(lines: &[NavLine]) -> Option<(String, String, Found)> { found
 /// What the search looks through of this device's rows (`device_rows`), by the page that holds them (`device_section`).
 pub fn device_finds(rows: &[Row]) -> HashMap<String, Vec<Find>> {
     let also = |l: &str| DEVICE_ALSO.iter().find(|(k, _)| *k == l).map_or("", |(_, a)| *a).to_string();
-    DEVICE_PAGES.iter().map(|(_, p)| *p).chain(["@keys"]).map(|p| (p.to_string(), device_section(p, rows).iter().filter(|r| !r.label.is_empty()).map(|r| Find { label: r.label.clone(), note: r.note.clone(), also: also(&r.label) }).collect())).collect()
+    ["general", "notifications", "appearance", "privacy", "@keys"].into_iter().map(|p| (p.to_string(), device_section(p, rows).iter().filter(|r| !r.label.is_empty()).map(|r| Find { label: r.label.clone(), note: r.note.clone(), also: also(&r.label) }).collect())).collect()
 }
-/// The page that holds each section of `device_rows`, by its heading: Appearance and Layout on Appearance, Notifications on Notifications,
-/// Streaming on Privacy, the keyboard shortcuts on this app's Keyboard page (`@keys`).
-/* i18n-ok: section headings matched, not drawn */ const DEVICE_PAGES: &[(&str, &str)] = &[("Appearance", "appearance"), ("Layout", "appearance"), ("Notifications", "notifications"), ("Streaming", "privacy"), ("Keyboard shortcuts", "@keys")];
-/// This device's rows on `page` (a hub page id, or `@keys`), in their order and without their section's heading. On `@keys` Shortcuts to
-/// defaults comes first, and the keys that cannot be changed (no button) are marked rarely needed (`adv`) and go last, so the page lists what
-/// can be changed and folds the fixed ones.
+/// The page that holds each section of `device_rows`, by its heading.
+/* i18n-ok: section headings matched, not drawn */ const DEVICE_PAGES: &[(&str, &str)] = &[("Appearance", "general"), ("Layout", "general"), ("Streaming", "general"), ("Notifications", "notifications"), ("Keyboard shortcuts", "general")];
+/// Local rows tucked under Advanced on General so the default screen breathes cleanly.
+/* i18n-ok: row labels matched, not drawn */ const DEVICE_ADV_LABELS: &[&str] = &["3D viewer background", "Custom background colour", "3D renderer", "Sidebar width", "Opens on", "Turn on while the screen is shared", "Turn on while a recording app runs"];
+/// This device's rows on `page` (a canonical page id, or legacy `@keys`/`appearance`/`privacy`), in their order.
 pub fn device_section(page: &str, rows: &[Row]) -> Vec<Row> {
-    let mut at = ""; let mut out: Vec<Row> = Vec::new();
+    let mut at = ""; let mut sec = ""; let mut out: Vec<Row> = Vec::new();
     for r in rows {
-        if r.buttons.is_empty() && r.note.is_empty() { if let Some((_, p)) = DEVICE_PAGES.iter().find(|(h, _)| *h == r.label) { at = p; continue } }
-        if at == page { out.push(r.clone()); }
+        if r.buttons.is_empty() && r.note.is_empty() {
+            if let Some((h, p)) = DEVICE_PAGES.iter().find(|(h, _)| *h == r.label) {
+                sec = *h;
+                at = *p;
+                continue;
+            }
+        }
+        let matches = match page {
+            "general" => at == "general",
+            "notifications" => at == "notifications",
+            "appearance" => matches!(sec, "Appearance" | "Layout"),
+            "privacy" => sec == "Streaming",
+            "@keys" => sec == "Keyboard shortcuts",
+            _ => false,
+        };
+        if matches {
+            let mut row = r.clone();
+            if page == "general" && (sec == "Keyboard shortcuts" || DEVICE_ADV_LABELS.contains(&row.label.as_str())) {
+                row.raw["adv"] = Value::Bool(true);
+            }
+            out.push(row);
+        }
     }
-    if page != "@keys" { return out }
-    let (mut v, fixed): (Vec<Row>, Vec<Row>) = out.into_iter().partition(|r| !r.buttons.is_empty());
-    // Shortcuts to defaults first: a person who broke a key looks for it at the top, not under thirty rows
-    v.sort_by_key(|r| !r.buttons.iter().any(|b| b.action == "local:shortcuts-reset"));
-    v.extend(fixed.into_iter().map(|mut r| { r.raw["adv"] = Value::Bool(true); r })); v
+    if page == "@keys" {
+        let (mut v, fixed): (Vec<Row>, Vec<Row>) = out.into_iter().partition(|r| !r.buttons.is_empty());
+        v.sort_by_key(|r| !r.buttons.iter().any(|b| b.action == "local:shortcuts-reset"));
+        v.extend(fixed.into_iter().map(|mut r| { r.raw["adv"] = Value::Bool(true); r }));
+        return v;
+    }
+    out
 }
 /// Whether a row is marked rarely needed (the hub's `adv`, or this device's fixed keys): drawn under the page's Advanced fold.
 pub fn is_adv(r: &Row) -> bool { r.raw["adv"] == true }
@@ -642,19 +698,31 @@ fn nav_el_id(id: &str) -> String { format!("set-nav-{id}") }
 /// Send every field's pending (coalesced) text now: called before any button action, so a fast press never overtakes the last keystrokes.
 /// A hub page of the nav, chosen (a click, or the e2e `click` on `set-nav:<page>`): what is typed goes first, then the hub is asked for the page.
 pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.permissions = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
-    // Usage opens with each account's limit bars over the totals: the hub's accounts read again (and each signed-in account's usage, at most every 5 minutes)
-    if p == "usage" { super::accounts::list(this); super::accounts::refresh_usage(this); } }
-/// Where the gear opens Settings: the page it was on when it shut (`left`, this run of the app), else Appearance; as (hub page, Keyboard,
-/// Hubs, Accounts). One of this app's pages keeps Appearance as the hub's page behind it.
+    if p == "usage" || p == "accounts" { super::accounts::list(this); super::accounts::refresh_usage(this); }
+    if p == "agents" { let _ = this.tx.try_send(crate::approval_cards_view::fetch_grants_cmd()); } }
+/// Where the gear opens Settings: the page it was on when it shut (`left`, this run of the app), else General.
 pub fn reopen(left: &str) -> (String, bool, bool, bool) {
-    match left { "" => ("appearance".into(), false, false, false), "@keys" => ("appearance".into(), true, false, false), "@hubs" => ("appearance".into(), false, true, false),
-        "@accounts" => ("appearance".into(), false, false, true), p => (p.to_string(), false, false, false) }
+    match left { "" => ("general".into(), false, false, false), "@keys" => ("general".into(), true, false, false), "@hubs" => ("enterprise".into(), false, false, false),
+        "@accounts" => ("accounts".into(), false, false, false), p => (p.to_string(), false, false, false) }
 }
-/// A page of the nav, chosen: one of this app's three, or the hub's (`@device`, the page this device's rows had before they moved to the pages
-/// of their topic, is Appearance).
+/// A page of the nav, chosen: maps legacy `@accounts`/`@hubs`/`@permissions`/`@device` onto the 9 canonical pages when unified.
 pub fn open_nav(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
-    let id = if id == "@device" { "appearance" } else { id };
-    if !id.starts_with('@') { go_page(this, id); cx.notify(); return }
+    let unified = this.screens.settings_ui.nav.iter().any(|(p, _)| p == "general");
+    let id = match id {
+        "@device" => if unified { "general" } else { "appearance" },
+        "@accounts" if unified => "accounts",
+        "@hubs" if unified => "enterprise",
+        "@permissions" if unified => "agents",
+        "@keys" if unified => "general",
+        o => o,
+    };
+    if !id.starts_with('@') {
+        go_page(this, id);
+        if id == "accounts" { super::accounts::open_page(this, cx); }
+        if id == "enterprise" { super::enterprise::open_page(this, cx); }
+        cx.notify();
+        return;
+    }
     flush_fields(this); this.screens.focus_settings = true;
     let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = id == "@keys"; ui.hubs = id == "@hubs"; ui.accounts = id == "@accounts"; ui.permissions = id == "@permissions"; ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui);
     if id == "@accounts" { super::accounts::open_page(this, cx); }
@@ -1119,14 +1187,31 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
-    let mut els: Vec<AnyElement> = if on_hubs { hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)).collect() } else if on_acct { super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts")) } else if on_perms { crate::approval_cards_view::render_permissions_page(cx, light) } else { main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect() };
+    let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
+        let mut out = super::enterprise::section(cx, light, &acct.enterprise);
+        out.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)));
+        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
+        out
+    } else if on_acct || page == "accounts" {
+        let mut out = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
+        out.extend(super::accounts::usage_summary(cx, light, acct));
+        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }));
+        out
+    } else if on_perms {
+        crate::approval_cards_view::render_permissions_page(cx, light)
+    } else {
+        let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect();
+        if page == "agents" {
+            out.push(div().pt_4().pb_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("PERMISSIONS")).into_any_element());
+            out.extend(crate::approval_cards_view::render_permissions_page(cx, light));
+        }
+        out
+    };
     if !on_hubs && !on_acct && !on_perms && !folded.is_empty() {
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
         if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
     }
-    // Usage: each account's limit windows first, then the hub's lifetime totals
-    // (one child, so a row's child index is known before it is drawn: `row_child`)
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
     if more > 0 { els.push(words(cx, light, div().py_2().text_color(c("dim")), tf("gpui.settings.more", &[("n", more.into())])).into_any_element()); }
     // the left nav
@@ -1168,12 +1253,15 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         }
     }
     if !hub_on && ui.q.trim().is_empty() { nav = nav.child(div().px_3().pt_2().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("The hub's other settings open here when it serves them."))); }
-    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ let title = if on_hubs { "Hubs".to_string() } else if on_acct { "Accounts".to_string() } else if on_perms { "Permissions".to_string() } else if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
-        else { ui.nav.iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone()).or_else(|| LOCAL_PAGES.iter().find(|(_, p, _)| *p == page).map(|(_, _, t)| t.to_string())).unwrap_or_default() };
-    // this app's own pages say where they are kept; a hub page says nothing (its rows are the hub's, under "Every device" beside this device's)
-    // what the search found, in place of the page, while it holds something and nothing was opened from it since
+    let active_key = if on_hubs { "@hubs" } else if on_acct { "@accounts" } else if on_perms { "@permissions" } else if on_keys { "@keys" } else { page.as_str() };
+    let (hdr_title, hdr_sub) = page_header(active_key).map(|(h, s)| (h.to_string(), Some(s))).unwrap_or_else(|| {
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */
+        let t = if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
+            else { ui.nav.iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone()).or_else(|| LOCAL_PAGES.iter().find(|(_, p, _)| *p == page).map(|(_, _, t)| t.to_string())).unwrap_or_default() };
+        (t, None)
+    });
     let (shows, res) = (results_shown(ui), found(&lines));
-    let title = if !shows { trs(&title) } else if res.is_empty() { tf("gpui.settings.empty.title", &[("q", ui.q.trim().into())]) } else { tf("gpui.settings.found", &[("n", res.len().into())]) };
+    let title = if !shows { trs(&hdr_title) } else if res.is_empty() { tf("gpui.settings.empty.title", &[("q", ui.q.trim().into())]) } else { tf("gpui.settings.found", &[("n", res.len().into())]) };
     if shows {
         if res.is_empty() {
             els = vec![div().py_6().flex().items_center().gap_3()
@@ -1185,7 +1273,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             els = res.iter().enumerate().map(|(k, (p, t, f))| { let n = at.entry(p.as_str()).or_default(); *n += 1; hit_el(cx, light, k, k == ui.hit.min(res.len().saturating_sub(1)), p, *n - 1, t, f, fit.rows) }).collect();
         }
     }
-    /* i18n-ok: drawn through trs by row_el, nav_title or the title */ let sub = if shows { None } else if on_hubs { Some("Kept on this computer only. Each hub has its own credential here.") } else if on_acct { Some("Kept in the hub for this machine; sign-ins never leave it.") } else if on_keys { Some("Kept on this computer only. Never sent to the hub, and other devices keep their own.") } else { None };
+    let sub = if shows { None } else { hdr_sub };
     let dialog = div().id("settings-dialog").occlude().flex().flex_col().w(px(1040.)).max_w_full().h(px(840.)).max_h_full().border_1().border_color(c("line")).bg(c("bg")).overflow_hidden().on_mouse_down_out(cx.listener(|this, _, _, cx| close(this, cx)))
         .capture_any_mouse_down(cx.listener(|this, _, _, cx| if end_recording(&mut this.screens.settings_ui) { cx.notify() }))
         .child(div().h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().border_b_1().border_color(c("line"))
@@ -1193,12 +1281,12 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             .child(div().id("settings-close").p_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise"))).child(crate::art::icon("x", 16., c("dim")))
                 .on_click(cx.listener(|this, _, _, cx| close(this, cx)))))
         .child(div().flex().flex_1().min_h_0().child(nav)
-            .child(div().id("settings-rows").flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&ui.scroll).px(px(fit.gutter)).py_3().flex().flex_col()
-                // the title, and on its line what the hub refused of a press here (said by the hub, through the catalog already): beside the
-                // title, not under it, so no row moves away from the pointer that pressed it
-                .child(div().pb_1().flex().items_baseline().gap_3().child(div().flex_shrink_0().text_size(crate::scale::tpx(15.)).font_weight(FontWeight::BOLD).child(title))
-                    .children(ui.refused.clone().map(|t| div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(t))))
-                .children(sub.map(|t| words(cx, light, div().pb_2().text_size(crate::scale::tpx(12.)).text_color(c(if on_acct { "dim" } else { "accent" })), trs(t)))).children(els)));
+            .child(div().id("settings-rows").flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&ui.scroll).px(px(fit.gutter)).py_4().flex().flex_col()
+                .child(div().pb_3().mb_1().border_b_1().border_color(c("line")).flex().flex_col().gap_1()
+                    .child(div().flex().items_baseline().gap_3().child(div().flex_shrink_0().text_size(crate::scale::tpx(16.)).font_weight(FontWeight::BOLD).child(title))
+                        .children(ui.refused.clone().map(|t| div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(t))))
+                    .children(sub.map(|t| words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs(t)))))
+                .children(els)));
     // (the dim backdrop lets a press through: a thread clicked while Settings is open shuts Settings and shows that thread, as 0.14 did;
     // the dialog itself takes its own presses)
     Some(div().id("settings").absolute().inset_0().track_focus(focus).bg(gpui::hsla(0., 0., 0., 0.55)).flex().items_center().justify_center().p(px(fit.pad)).child(dialog).into_any_element())
@@ -1229,7 +1317,7 @@ fn hit_el(cx: &mut Context<Backplane>, light: bool, k: usize, on: bool, page: &s
 /// The page the dialog shows (but for Hubs and Accounts): `@keys`, the hub's page (known from its title `hub_title`, as well as from ui.page: a
 /// page the hub opened itself), else the one chosen, else Appearance.
 pub fn page_shown(ui: &SettingsUi, hub_title: &str, keys: bool) -> String {
-    let chosen = if ui.page.is_empty() { "appearance".to_string() } else { ui.page.clone() };
+    let chosen = if ui.page.is_empty() { "general".to_string() } else { ui.page.clone() };
     if keys { return "@keys".into() }
     if hub_title.is_empty() { return chosen }
     hub_page(&ui.nav, hub_title).unwrap_or(chosen)
@@ -1237,8 +1325,8 @@ pub fn page_shown(ui: &SettingsUi, hub_title: &str, keys: bool) -> String {
 /// The page id of a hub page's title (the menu's, else an older hub's titles of About and Network and updates); None while the menu is unknown.
 pub fn hub_page(nav: &[(String, String)], title: &str) -> Option<String> {
     /* i18n-ok: page titles from hub */
-    nav.iter().find(|(_, t)| *t == title).map(|(p, _)| p.clone())
-        .or_else(|| match title { "About and updates" | "About" => Some("about".to_string()), "Network and updates" => Some("network".to_string()), _ => None })
+    nav.iter().find(|(p, t)| t == title || page_header(p).map_or(false, |(h, _)| h == title)).map(|(p, _)| p.clone())
+        .or_else(|| match title { "About and updates" | "About" | "About & System" => Some("about".to_string()), "Network and updates" => Some("network".to_string()), _ => None })
 }
 /// Whether the hub still shows another page than the one chosen here (a press on the nav, or the gear, not answered yet): the dialog then draws
 /// the chosen page's title and this device's rows on it at once, and the hub's rows when they come.
@@ -1260,7 +1348,7 @@ fn adv_el(cx: &mut Context<Backplane>, light: bool, page: &str, n: usize, open: 
 pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, page: &str, label: &str, n: usize, open: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let to = page.to_string();
-    let d = div().id(SharedString::from(format!("set-adv-{page}"))).flex().items_center().py_3().border_b_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("panel")))
+    let d = div().id(SharedString::from(format!("set-adv-{page}"))).mt_3().px_3().py_2().flex().items_center().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
         .child(div().h(px(24.)).flex().items_center().gap_2().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
             .child(div().text_size(crate::scale::tpx(13.)).child(label.to_string())).child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(n.to_string())));
     // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only): `set-adv:<page>`
@@ -1551,9 +1639,9 @@ mod tests {
         assert_eq!(ids(&all), ["appearance", "notifications", "threads", "@keys", "mouse", "@accounts", "@permissions", "agents", "keys", "mcp", "skills", "rules", "voice", "usage", "cad", "browser", "ordering",
             "devices", "machines", "@hubs", "setup", "privacy", "about"], "Keyboard before Mouse and trackpad, Accounts and Permissions before Agents, Hubs after Machines");
         assert_eq!(ids(&all).len(), 23);
-        // no hub: the pages that hold this device's rows, and Hubs
+        // no hub: the canonical pages that hold this device's rows and Enterprise/Hubs
         let none = nav_lines(&[], &HashMap::new(), &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
-        assert_eq!(ids(&none), ["appearance", "notifications", "@keys", "@hubs", "privacy"]); assert_eq!(heads(&none), ["General", "Connect", "System"]);
+        assert_eq!(ids(&none), ["general", "enterprise", "notifications"]); assert_eq!(heads(&none), ["General"]);
     }
     #[test] fn the_search_finds_a_page_by_its_other_names_and_this_devices_rows_where_they_are() {
         assert!(hit_ids(&hub_lines("time zone")).contains(&"notifications"), "Time zone was a page of its own");
@@ -1600,11 +1688,11 @@ mod tests {
         assert_eq!(k.len(), crate::keys::TABLE.len() + crate::keys::MISSING.len() + 1);
     }
     #[test] fn the_gear_reopens_the_page_settings_was_left_on() {
-        assert_eq!(reopen(""), ("appearance".to_string(), false, false, false), "the first open of a run");
-        assert_eq!(reopen("cad"), ("cad".to_string(), false, false, false));
-        assert_eq!(reopen("@keys"), ("appearance".to_string(), true, false, false));
-        assert_eq!(reopen("@hubs"), ("appearance".to_string(), false, true, false));
-        assert_eq!(reopen("@accounts"), ("appearance".to_string(), false, false, true));
+        assert_eq!(reopen(""), ("general".to_string(), false, false, false), "the first open of a run");
+        assert_eq!(reopen("editors"), ("editors".to_string(), false, false, false));
+        assert_eq!(reopen("@keys"), ("general".to_string(), true, false, false));
+        assert_eq!(reopen("@hubs"), ("enterprise".to_string(), false, false, false));
+        assert_eq!(reopen("@accounts"), ("accounts".to_string(), false, false, false));
     }
     #[test] fn advanced_rows_fold_and_a_search_opens_the_fold() {
         let rows = parse(&serde_json::json!({"rows": [{"label": "Desktop", "note": "n", "buttons": [{"label": "On", "action": "x", "value": "", "on": true}]},
@@ -1616,14 +1704,14 @@ mod tests {
         assert!(!adv_open(&rows, "desktop", false), "a row above the fold leaves it shut");
     }
     #[test] fn the_page_shown_is_known_from_the_hubs_title() {
-        let mut ui = SettingsUi::default(); ui.nav = vec![("about".into(), "About and updates".into()), ("cad".into(), "CAD".into())];
-        assert_eq!(page_shown(&ui, "", false), "appearance", "nothing chosen yet: Appearance");
-        assert_eq!(page_shown(&ui, "CAD", false), "cad", "a page the hub opened itself");
-        ui.page = "cad".into(); assert_eq!(page_shown(&ui, "", false), "cad"); assert_eq!(page_shown(&ui, "CAD", true), "@keys");
-        assert!(!hub_behind(&ui, "CAD") && hub_behind(&ui, "About and updates"), "Settings opened (or a nav press) on CAD while the hub still shows another page");
-        ui.page.clear(); assert!(!hub_behind(&ui, "About and updates"), "nothing chosen here: the hub's page is the one");
+        let mut ui = SettingsUi::default(); ui.nav = vec![("about".into(), "About".into()), ("editors".into(), "Editors".into())];
+        assert_eq!(page_shown(&ui, "", false), "general", "nothing chosen yet: General");
+        assert_eq!(page_shown(&ui, "Editors", false), "editors", "a page the hub opened itself");
+        ui.page = "editors".into(); assert_eq!(page_shown(&ui, "", false), "editors"); assert_eq!(page_shown(&ui, "Editors", true), "@keys");
+        assert!(!hub_behind(&ui, "Editors") && hub_behind(&ui, "About"), "Settings opened (or a nav press) on Editors while the hub still shows another page");
+        ui.page.clear(); assert!(!hub_behind(&ui, "About"), "nothing chosen here: the hub's page is the one");
         ui.nav.clear(); assert_eq!(page_shown(&ui, "About and updates", false), "about"); assert_eq!(page_shown(&ui, "Network and updates", false), "network", "an older hub");
-        ui.page = "appearance".into(); assert!(hub_behind(&ui, "Notifications"), "the hub's pages not known yet: not taken for the one chosen");
+        ui.page = "general".into(); assert!(hub_behind(&ui, "Notifications"), "the hub's pages not known yet: not taken for the one chosen");
     }
     #[test] fn every_page_has_an_icon_in_the_set_and_the_search_filters_titles_by_substring() {
         let set: Value = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();

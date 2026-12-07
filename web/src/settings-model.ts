@@ -3,8 +3,8 @@
 
 export type WebThemePref = "auto" | "dark" | "light";
 export type WebLocalePref = "auto" | "en" | "es" | "ja";
-export type SettingsPageId = "appearance" | "limits" | "providers" | "permissions" | "skills" | "ring" | "devices" | "home";
-export type SettingsGroupId = "general" | "ai" | "connect";
+export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "about";
+export type SettingsGroupId = "general" | "workspace" | "system";
 
 export interface SettingsGroupMeta {
   id: SettingsGroupId;
@@ -14,10 +14,59 @@ export interface SettingsGroupMeta {
 export interface SettingsPageMeta {
   id: SettingsPageId;
   group: SettingsGroupId;
+  /** Single-noun sidebar nav label (1:1 across all 4 clients). */
   title: string;
+  /** Full page header title (1:1 across all 4 clients). */
+  headerTitle: string;
   subtitle: string;
-  icon: "sun" | "sliders" | "cpu" | "zap" | "mic" | "link" | "globe";
+  icon: "sun" | "user" | "globe" | "bell" | "cpu" | "mic" | "link" | "sliders" | "zap" | "info";
   keywords: string[];
+}
+
+/** Map legacy Web/hub page IDs to the canonical 9-section slugs so deep links never break. */
+export function canonSettingsPage(raw: string | null | undefined): SettingsPageId {
+  switch ((raw ?? "").trim().toLowerCase()) {
+    case "general":
+    case "appearance":
+    case "threads":
+    case "mouse":
+    case "browser":
+      return "general";
+    case "accounts":
+    case "limits":
+    case "providers":
+    case "keys":
+    case "usage":
+    case "ordering":
+      return "accounts";
+    case "enterprise":
+    case "hubs":
+      return "enterprise";
+    case "notifications":
+    case "timezone":
+      return "notifications";
+    case "agents":
+    case "permissions":
+    case "skills":
+    case "mcp":
+    case "rules":
+      return "agents";
+    case "voice":
+    case "ring":
+      return "voice";
+    case "machines":
+    case "devices":
+    case "home":
+    case "web":
+      return "machines";
+    case "about":
+    case "privacy":
+    case "setup":
+    case "network":
+      return "about";
+    default:
+      return "general";
+  }
 }
 
 export interface SettingsSearchItem {
@@ -120,100 +169,108 @@ export const QUOTA_PRESETS = ["50", "75", "80", "90"] as const;
 
 export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
   { id: "general", label: "General" },
-  { id: "ai", label: "Agents and tools" },
-  { id: "connect", label: "Connect" },
+  { id: "workspace", label: "Workspace" },
+  { id: "system", label: "System" },
 ];
 
 export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
   {
-    id: "appearance",
+    id: "general",
     group: "general",
-    title: "Appearance",
-    subtitle: "Theme, language, time zone, and screen-sharing privacy for this browser.",
+    title: "General",
+    headerTitle: "General",
+    subtitle: "Theme, language, and screen-sharing privacy.",
     icon: "sun",
     keywords: [
-      "theme", "dark", "light", "dark mode", "light mode", "auto", "color", "colour",
-      "colours", "colors", "palette", "font size", "scale", "language", "locale",
-      "english", "espanol", "japanese", "time zone", "timezone", "tz", "clock",
-      "utc", "dst", "gmt", "streamer", "privacy", "mask", "hide", "redact",
-      "screen share", "recording", "obs",
+      "appearance", "theme", "dark", "light", "dark mode", "light mode", "auto", "color", "colour",
+      "palette", "font size", "scale", "language", "locale", "english", "espanol", "japanese",
+      "streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs",
     ],
   },
   {
-    id: "limits",
+    id: "accounts",
     group: "general",
-    title: "Limits & budgets",
-    subtitle: "Optional per-task spend caps and unattended usage stop thresholds.",
-    icon: "sliders",
+    title: "Accounts",
+    headerTitle: "Accounts & Providers",
+    subtitle: "AI providers, spend caps, and unattended usage limits.",
+    icon: "user",
     keywords: [
-      "budget", "spend", "limit", "cost", "cap", "max cost", "task budget",
-      "money", "dollars", "usd", "tokens", "unlimited", "quota", "usage",
-      "5-hour", "five hour", "weekly", "7-day", "seven day", "reserve",
-      "unattended", "autonomous", "routine", "swarm", "pause", "stop",
-      "percent", "threshold", "allowance",
+      "accounts", "providers", "ai providers", "api key", "token", "secret", "credential", "vault",
+      "sign in", "login", "oauth", "google", "claude", "codex", "antigravity", "grok", "openai",
+      "budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "dollars", "usd",
+      "unlimited", "quota", "usage", "5-hour", "weekly", "reserve", "unattended", "threshold",
     ],
   },
   {
-    id: "providers",
-    group: "ai",
-    title: "AI providers",
-    subtitle: "Sign this hub in to its AI providers and Google.",
-    icon: "cpu",
-    keywords: [
-      "accounts", "api key", "token", "secret", "credential", "vault", "sign in", "login", "oauth", "device code", "google", "gmail", "calendar",
-      "claude", "codex", "antigravity", "grok", "openai", "anthropic",
-      "signin", "login", "model", "fallback", "failover", "usage limit",
-    ],
-  },
-  {
-    id: "permissions",
-    group: "ai",
-    title: "Permissions",
-    subtitle: "What you have allowed agents to do without asking. Revoke any of these at any time.",
-    icon: "sliders",
-    keywords: ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
-  },
-  {
-    id: "skills",
-    group: "ai",
-    title: "Skills",
-    subtitle: "Custom and built-in skills available across all AI providers.",
-    icon: "zap",
-    keywords: ["skill", "skills", "custom", "skill.md", "bundled", "prompt", "workflow", "instructions"],
-  },
-  {
-    id: "ring",
-    group: "ai",
-    title: "Ring",
-    subtitle: "Voice notes from your Pebble ring. Its webhook is set up in the desktop or mobile app.",
-    icon: "mic",
-    keywords: [
-      "pebble", "index", "voice", "mic", "microphone", "dictation", "whisper",
-      "note", "notes", "recording", "recordings", "play", "hear", "transcribe",
-      "audio", "search",
-    ],
-  },
-  {
-    id: "devices",
-    group: "connect",
-    title: "Devices & browser",
-    subtitle: "This browser session and paired devices on this hub.",
-    icon: "link",
-    keywords: [
-      "sign out", "logout", "session", "cookie", "revoke", "paired", "phone",
-      "android", "iphone", "qr code", "pair phone", "browser", "pair",
-      "proxy", "network", "tailscale", "vpn", "remote",
-    ],
-  },
-  {
-    id: "home",
-    group: "connect",
-    title: "Machines",
-    subtitle: "Where Uberbot runs, and what stays on this computer.",
+    id: "enterprise",
+    group: "general",
+    title: "Enterprise",
+    headerTitle: "Enterprise & Cloud",
+    subtitle: "SSO sign-in, desktop hub autolink, and cloud sync.",
     icon: "globe",
     keywords: [
-      "host", "home", "cloud", "vm", "cloud vm", "uberbot", "always-on", "always on", "server", "pair", "move", "online", "away", "queued", "linked",
-      "proxy", "network", "backup", "tailscale", "tailnet", "remote",
+      "enterprise", "cloud", "sso", "autolink", "sync", "remote", "hub", "hubs", "connect", "unlink",
+    ],
+  },
+  {
+    id: "notifications",
+    group: "general",
+    title: "Notifications",
+    headerTitle: "Notifications",
+    subtitle: "Alert sounds, time zone, and quiet hours.",
+    icon: "bell",
+    keywords: [
+      "notifications", "alerts", "sound", "chime", "test sound", "time zone", "timezone", "tz",
+      "clock", "utc", "dst", "gmt", "quiet hours", "dnd", "do not disturb", "mute",
+    ],
+  },
+  {
+    id: "agents",
+    group: "workspace",
+    title: "Agents",
+    headerTitle: "Agents & Permissions",
+    subtitle: "Tool approvals, custom skills, and extensions.",
+    icon: "cpu",
+    keywords: [
+      "agents", "permissions", "grants", "approval", "approvals", "revoke", "allow", "tool",
+      "skill", "skills", "custom", "skill.md", "bundled", "prompt", "workflow", "instructions",
+    ],
+  },
+  {
+    id: "voice",
+    group: "workspace",
+    title: "Voice",
+    headerTitle: "Voice & Audio",
+    subtitle: "Ring recordings and voice notes.",
+    icon: "mic",
+    keywords: [
+      "ring", "pebble", "index", "voice", "mic", "microphone", "dictation", "whisper",
+      "note", "notes", "recording", "recordings", "play", "hear", "transcribe", "audio", "search",
+    ],
+  },
+  {
+    id: "machines",
+    group: "workspace",
+    title: "Machines",
+    headerTitle: "Machines & Pairing",
+    subtitle: "This browser session, paired devices, and linked computers.",
+    icon: "link",
+    keywords: [
+      "devices", "sign out", "logout", "session", "cookie", "revoke", "paired", "phone",
+      "android", "iphone", "qr code", "pair phone", "browser", "pair", "proxy", "network",
+      "tailscale", "vpn", "remote", "host", "home", "cloud", "vm", "assistant", "always-on",
+      "server", "move", "online", "away", "queued", "linked",
+    ],
+  },
+  {
+    id: "about",
+    group: "system",
+    title: "About",
+    headerTitle: "About & System",
+    subtitle: "Hub connection, browser diagnostics, and privacy.",
+    icon: "info",
+    keywords: [
+      "about", "version", "updates", "diagnostics", "privacy", "system", "connection", "status",
     ],
   },
 ];
@@ -223,19 +280,23 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
  * Maps normalized row IDs or lowercase row titles to extra searchable phrases.
  */
 export const SETTINGS_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
-  "appearance-theme": ["dark mode", "light mode", "colours", "colors", "palette", "appearance", "night mode"],
-  "appearance-language": ["locale", "english", "espanol", "japanese", "language", "translation", "i18n"],
-  "appearance-timezone": ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "schedule", "night"],
-  "appearance-streamer": ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs", "anonymous"],
-  "limits-budget": ["budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "money", "dollars", "usd", "tokens", "unlimited"],
-  "limits-quota-5h": ["quota", "usage", "limit", "5-hour", "five hour", "5h", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
-  "limits-quota-weekly": ["quota", "usage", "limit", "weekly", "7-day", "seven day", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
-  "providers-connections": ["accounts", "api key", "token", "secret", "credential", "vault", "claude", "codex", "antigravity", "grok", "openai", "signin", "fallback", "failover", "enterprise", "cloud", "sync"],
-  "skills-custom": ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete", "prompt", "instructions"],
-  "ring-recordings": ["pebble", "voice", "mic", "microphone", "dictation", "whisper", "note", "recording", "play", "hear", "transcribe", "audio"],
-  "devices-this-browser": ["logout", "sign out", "session", "cookie", "revoke"],
-  "devices-paired": ["phone", "pair", "pair phone", "qr code", "android", "iphone", "revoke", "browser", "proxy", "network", "tailscale", "remote"],
-  "home-machine": ["cloud vm", "uberbot", "always-on", "home", "move", "online", "away", "queued", "machine", "proxy", "network", "backup", "tailscale", "tailnet"],
+  "general-theme": ["dark mode", "light mode", "colours", "colors", "palette", "appearance", "night mode"],
+  "general-language": ["locale", "english", "espanol", "japanese", "language", "translation", "i18n"],
+  "general-streamer": ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs", "anonymous"],
+  "notifications-sound": ["sound", "chime", "audio", "alert", "ding", "mute", "notifications"],
+  "notifications-timezone": ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "schedule", "night"],
+  "accounts-budget": ["budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "money", "dollars", "usd", "tokens", "unlimited"],
+  "accounts-quota-5h": ["quota", "usage", "limit", "5-hour", "five hour", "5h", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
+  "accounts-quota-weekly": ["quota", "usage", "limit", "weekly", "7-day", "seven day", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
+  "accounts-providers": ["accounts", "api key", "token", "secret", "credential", "vault", "claude", "codex", "antigravity", "grok", "openai", "signin", "fallback", "failover"],
+  "enterprise-status": ["enterprise", "cloud", "sso", "autolink", "sync", "remote", "hub"],
+  "agents-permissions": ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
+  "agents-skills": ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete", "prompt", "instructions"],
+  "voice-recordings": ["ring", "pebble", "voice", "mic", "microphone", "dictation", "whisper", "note", "recording", "play", "hear", "transcribe", "audio"],
+  "machines-this-browser": ["logout", "sign out", "session", "cookie", "revoke"],
+  "machines-paired": ["phone", "pair", "pair phone", "qr code", "android", "iphone", "revoke", "browser", "proxy", "network", "tailscale", "remote"],
+  "machines-linked": ["cloud vm", "assistant", "always-on", "home", "move", "online", "away", "queued", "machine", "proxy", "network", "backup", "tailscale", "tailnet"],
+  "about-connection": ["about", "version", "updates", "diagnostics", "privacy", "status"],
 };
 
 export function parseThemePref(raw: string | null | undefined): WebThemePref {

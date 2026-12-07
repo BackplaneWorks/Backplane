@@ -4,6 +4,7 @@ import {
   QUOTA_PRESETS,
   SETTINGS_GROUPS,
   SETTINGS_PAGES,
+  canonSettingsPage,
   filterSearchItems,
   filterSettingsNav,
   formatEnterpriseAutolink,
@@ -21,102 +22,112 @@ import {
 
 const SAMPLE_ITEMS: SettingsSearchItem[] = [
   {
-    pageId: "appearance",
-    pageTitle: "Appearance",
+    pageId: "general",
+    pageTitle: "General",
     groupLabel: "General",
     rowTitle: "Theme",
-    rowDetail: "Auto (follow hub), Dark, or Light in this browser.",
+    rowDetail: "Auto, Dark, or Light for this browser.",
     keywords: ["dark", "light", "auto"],
   },
   {
-    pageId: "appearance",
-    pageTitle: "Appearance",
+    pageId: "general",
+    pageTitle: "General",
     groupLabel: "General",
     rowTitle: "Language",
     rowDetail: "Interface language for this browser.",
     keywords: ["locale", "english", "espanol", "japanese"],
   },
   {
-    pageId: "providers",
-    pageTitle: "AI providers",
-    groupLabel: "Agents and tools",
+    pageId: "accounts",
+    pageTitle: "Accounts",
+    groupLabel: "General",
     rowTitle: "Provider connections",
     rowDetail: "Connect Claude, Codex, Antigravity, or other AI providers.",
     keywords: ["accounts", "claude", "codex"],
   },
   {
-    pageId: "skills",
-    pageTitle: "Skills",
-    groupLabel: "Agents and tools",
+    pageId: "agents",
+    pageTitle: "Agents",
+    groupLabel: "Workspace",
     rowTitle: "Custom skills",
     rowDetail: "Manage custom SKILL.md and built-in skills across providers.",
     keywords: ["skill", "custom", "bundled"],
   },
   {
-    pageId: "devices",
-    pageTitle: "Devices & browser",
-    groupLabel: "Connect",
+    pageId: "machines",
+    pageTitle: "Machines",
+    groupLabel: "Workspace",
     rowTitle: "This browser",
     rowDetail: "Sign out and revoke this browser's session cookie.",
     keywords: ["logout", "sign out"],
   },
   {
-    pageId: "devices",
-    pageTitle: "Devices & browser",
-    groupLabel: "Connect",
+    pageId: "machines",
+    pageTitle: "Machines",
+    groupLabel: "Workspace",
     rowTitle: "Pixel 9",
     rowDetail: "Paired device",
     keywords: ["paired", "device"],
   },
   {
-    pageId: "home",
+    pageId: "machines",
     pageTitle: "Machines",
-    groupLabel: "Connect",
+    groupLabel: "Workspace",
     rowTitle: "Workstation",
-    rowDetail: "Where Uberbot runs, and what stays on this computer.",
-    keywords: ["boat", "move", "online"],
+    rowDetail: "Where your assistant runs, and what stays local.",
+    keywords: ["cloud", "move", "online"],
   },
 ];
 
 describe("Web Settings model", () => {
-  test("defines clean grouped pages with valid group references", () => {
+  test("defines clean grouped pages with valid group references and canonical IA order", () => {
     const groupIds = new Set(SETTINGS_GROUPS.map((g) => g.id));
-    expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["General", "Agents and tools", "Connect"]);
-    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["appearance", "limits", "providers", "skills", "ring", "devices", "home"]);
+    expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["General", "Workspace", "System"]);
+    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "about"]);
+    expect(SETTINGS_PAGES.map((p) => p.title)).toEqual(["General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "About"]);
     for (const p of SETTINGS_PAGES) {
       expect(groupIds.has(p.group)).toBe(true);
+      expect(p.headerTitle.length).toBeGreaterThan(0);
     }
+    expect(canonSettingsPage("appearance")).toBe("general");
+    expect(canonSettingsPage("limits")).toBe("accounts");
+    expect(canonSettingsPage("providers")).toBe("accounts");
+    expect(canonSettingsPage("permissions")).toBe("agents");
+    expect(canonSettingsPage("skills")).toBe("agents");
+    expect(canonSettingsPage("ring")).toBe("voice");
+    expect(canonSettingsPage("devices")).toBe("machines");
+    expect(canonSettingsPage("home")).toBe("machines");
   });
 
   test("filterSettingsNav returns all pages with no hits when query is empty", () => {
     const res = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "   ");
-    expect(res.map((m) => m.page.id)).toEqual(["appearance", "limits", "providers", "skills", "ring", "devices", "home"]);
+    expect(res.map((m) => m.page.id)).toEqual(["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "about"]);
     expect(res.every((m) => m.hits.length === 0)).toBe(true);
   });
 
   test("filterSettingsNav finds pages by row title, detail, group, or keyword and surfaces matching hits", () => {
     const themeMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "light");
-    expect(themeMatch.map((m) => m.page.id)).toEqual(["appearance"]);
+    expect(themeMatch.map((m) => m.page.id)).toEqual(["general"]);
     expect(themeMatch[0].hits).toEqual(["Theme"]);
 
     const signOutMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "sign out");
-    expect(signOutMatch.map((m) => m.page.id)).toEqual(["devices"]);
+    expect(signOutMatch.map((m) => m.page.id)).toEqual(["machines"]);
     expect(signOutMatch[0].hits).toEqual(["This browser"]);
 
     const deviceMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "pixel");
-    expect(deviceMatch.map((m) => m.page.id)).toEqual(["devices"]);
+    expect(deviceMatch.map((m) => m.page.id)).toEqual(["machines"]);
     expect(deviceMatch[0].hits).toEqual(["Pixel 9"]);
 
     const providerMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "claude");
-    expect(providerMatch.map((m) => m.page.id)).toEqual(["providers"]);
+    expect(providerMatch.map((m) => m.page.id)).toEqual(["accounts"]);
 
     const skillMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "skill");
-    expect(skillMatch.map((m) => m.page.id)).toEqual(["skills"]);
+    expect(skillMatch.map((m) => m.page.id)).toEqual(["agents"]);
     expect(skillMatch[0].hits).toEqual(["Custom skills"]);
 
-    const connectGroupMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "connect");
-    expect(connectGroupMatch.some((m) => m.page.id === "devices")).toBe(true);
-    expect(connectGroupMatch.some((m) => m.page.id === "home")).toBe(true);
+    const workspaceGroupMatch = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "workspace");
+    expect(workspaceGroupMatch.some((m) => m.page.id === "agents")).toBe(true);
+    expect(workspaceGroupMatch.some((m) => m.page.id === "machines")).toBe(true);
 
     expect(filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "nonexistent-xyz")).toEqual([]);
   });
@@ -227,47 +238,47 @@ describe("Web Settings model", () => {
         groupLabel: "General",
         rowTitle: "Time zone",
         rowDetail: "Searchable IANA time zone.",
-        rowId: "appearance-timezone",
+        rowId: "notifications-timezone",
       },
       {
-        pageId: "appearance",
-        pageTitle: "Appearance",
+        pageId: "general",
+        pageTitle: "General",
         groupLabel: "General",
         rowTitle: "Streamer mode",
-        rowDetail: "Hide personal info while sharing screen.",
-        rowId: "appearance-streamer",
+        rowDetail: "Mask emails and paths while screen sharing.",
+        rowId: "general-streamer",
       },
       {
-        pageId: "limits",
-        pageTitle: "Limits & budgets",
+        pageId: "accounts",
+        pageTitle: "Accounts",
         groupLabel: "General",
         rowTitle: "Default per-task budget (USD)",
-        rowDetail: "Optional spend cap per thread.",
-        rowId: "limits-budget",
+        rowDetail: "Pause autonomous turns at this spend cap.",
+        rowId: "accounts-budget",
       },
       {
-        pageId: "limits",
-        pageTitle: "Limits & budgets",
+        pageId: "accounts",
+        pageTitle: "Accounts",
         groupLabel: "General",
         rowTitle: "Unattended 5-hour usage stop (%)",
         rowDetail: "Pause unattended agents.",
-        rowId: "limits-quota-5h",
+        rowId: "accounts-quota-5h",
       },
       {
-        pageId: "limits",
-        pageTitle: "Limits & budgets",
+        pageId: "accounts",
+        pageTitle: "Accounts",
         groupLabel: "General",
         rowTitle: "Unattended weekly usage stop (%)",
         rowDetail: "Pause unattended agents.",
-        rowId: "limits-quota-weekly",
+        rowId: "accounts-quota-weekly",
       },
     ];
 
-    expect(rankSearchItems(rows, "clock")[0]?.item.rowId).toBe("appearance-timezone");
-    expect(rankSearchItems(rows, "obs")[0]?.item.rowId).toBe("appearance-streamer");
-    expect(rankSearchItems(rows, "max cost")[0]?.item.rowId).toBe("limits-budget");
-    expect(rankSearchItems(rows, "five hour reserve")[0]?.item.rowId).toBe("limits-quota-5h");
-    expect(rankSearchItems(rows, "7-day allowance")[0]?.item.rowId).toBe("limits-quota-weekly");
+    expect(rankSearchItems(rows, "clock")[0]?.item.rowId).toBe("notifications-timezone");
+    expect(rankSearchItems(rows, "obs")[0]?.item.rowId).toBe("general-streamer");
+    expect(rankSearchItems(rows, "max cost")[0]?.item.rowId).toBe("accounts-budget");
+    expect(rankSearchItems(rows, "five hour reserve")[0]?.item.rowId).toBe("accounts-quota-5h");
+    expect(rankSearchItems(rows, "7-day allowance")[0]?.item.rowId).toBe("accounts-quota-weekly");
   });
 
   test("formatEnterpriseAutolink: nothing where the hub or server does not link, the buttons each state offers, no internal branding", () => {
