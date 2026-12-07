@@ -1704,6 +1704,7 @@ struct DataThreadView: View {
         // Edit in the strip, or a refusal: the text is back in the draft
         // (the caret goes to its end; negative revs, so they never meet dictation's)
         .onChange(of: text) { _, _ in hintsDismissed = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in hintsDismissed = true }
         .onChange(of: mentionSelection) { _, _ in hintsDismissed = false }
         .onChange(of: client.draftBack) { _, b in if b.thread == id { text = client.drafts[id] ?? ""; caret = (text.utf16.count, -b.rev) } }
         // Reply picked on a message: the box takes the keyboard
