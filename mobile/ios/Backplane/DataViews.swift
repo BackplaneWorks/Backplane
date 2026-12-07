@@ -307,6 +307,7 @@ struct DataThreadsView: View {
             DataMigrationBanner(client: client)
             DataTelemetryBanner(client: client)
             DataNoProviderBanner(client: client)
+            DataFocusHomeEntry(client: client) { path.append(DPage(name: "focus")) }
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the tabs keep the list's whole height: Search is a button of the bar, its field here only while it is used; Add project is on the Bench
             if searching || (!sectioned && (client.conn == .online || !client.projects.isEmpty)) {
@@ -370,11 +371,8 @@ struct DataThreadsView: View {
                 // New chat: a thread in no project, from every tab (the hub keeps it under Chats until it is settled or moved to a project)
                 Button { newThread = Home.chats } label: { Image(systemName: "square.and.pencil").foregroundStyle(BackplaneDesign.dim) }
                     .accessibilityLabel(Tr.t("New chat")).accessibilityIdentifier("data.home.chat.new")
-                HStack(spacing: 12) {
-                    DataFocusToolbarButton(client: client) { path.append(DPage(name: "focus")) }
-                    Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim) }
-                        .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
-                }
+                Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim) }
+                    .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
             }.dflat()
         }
         .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
