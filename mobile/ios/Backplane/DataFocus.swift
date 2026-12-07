@@ -652,6 +652,72 @@ struct DataFocusSettingsCard: View {
     }
 }
 
+/// Opt-in Home entry banner for Executive Focus (renders zero chrome when focus.enabled is OFF).
+struct DataFocusHomeEntry: View {
+    let client: DataClient
+    let onOpen: () -> Void
+    @State private var enabled = false
+    @State private var pending = 0
+
+    var body: some View {
+        Group {
+            if enabled {
+                Button(action: onOpen) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "safari")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(BackplaneDesign.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Tr.t("Executive Focus"))
+                                .dui(14, weight: .semibold)
+                                .foregroundStyle(BackplaneDesign.text)
+                            Text(Tr.t("Chief of Staff"))
+                                .dui(12)
+                                .foregroundStyle(BackplaneDesign.dim)
+                        }
+                        Spacer()
+                        if pending > 0 {
+                            Text("\(pending) \(Tr.t("Waiting").lowercased())")
+                                .dmono(11, bold: true)
+                                .foregroundStyle(BackplaneDesign.onAccent)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(BackplaneDesign.accent, in: Capsule())
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(BackplaneDesign.dim)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(BackplaneDesign.accent.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+                .accessibilityIdentifier("data.home.focus")
+            }
+        }
+        .task(id: client.conn) {
+            await fetchStatus()
+        }
+        .onAppear {
+            Task { await fetchStatus() }
+        }
+    }
+
+    private func fetchStatus() async {
+        guard client.conn == .online else { return }
+        if let raw: FocusJSONValue = try? await client.call("focus.get", [:]) {
+            let reply = raw.dict
+            let obj = (reply["result"] as? [String: Any]) ?? reply
+            enabled = obj["enabled"] as? Bool ?? false
+            pending = obj["pendingCount"] as? Int ?? 0
+        }
+    }
+}
+
 /// Opt-in Home toolbar button for Executive Focus (renders nothing when focus.enabled is OFF).
 struct DataFocusToolbarButton: View {
     let client: DataClient
