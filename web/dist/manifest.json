@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 440322,
+  "totalAssetGzipBytes": 440328,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -917,7 +917,7 @@
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "3211bddb56caa47924cb2fb924d99a568bebf7fd1b0e286de325c92de5034718",
     "web/src/addproject.ts": "06a7ff3e13cd78d993ebca7f638d5d623da06c0099186ad534bae8f184dbe44f",
-    "web/src/app.ts": "d4d3611f3fec6724e73922f2856cdecb7aaafe7f157db96142c5ac5f6524fdbb",
+    "web/src/app.ts": "9bd6c1adf5703723d396dff1b953dc7af6461661397fe397f1061019296e2be1",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/bot-tasks.css": "3432fb40976daa2cb129f454f2e12e7aaed1592254d5b8987fa34241fb350a83",
     "web/src/bot-tasks.ts": "ece713fd5f4cc0f0ccbe4c26c90565f9786dca2e62720ffc88ab078883d5dd16",
@@ -1025,9 +1025,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 992826,
-      "gzipBytes": 280263,
-      "sha256": "c8642716d8c98bea7048083f45934c9bbb38b860f248bb44ed321031275b6bb9"
+      "bytes": 992839,
+      "gzipBytes": 280269,
+      "sha256": "7112bba6f877e4cd77cd37e05cd2b2a3e3de186f1599cdb1ed197302c8c61a33"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
