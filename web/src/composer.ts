@@ -466,9 +466,9 @@ export class ComposerView {
       if (!items) return;
       const files: File[] = [];
       for (let i = 0; i < items.length; i++) {
-        if (items[i].kind === "file" && ALLOWED_MIMES.has(items[i].type)) {
+        if (items[i].kind === "file") {
           const f = items[i].getAsFile();
-          if (f) files.push(f);
+          if (f && (ALLOWED_IMAGE_MIMES.has(f.type) || isAllowedVideo(f))) files.push(f);
         }
       }
       if (files.length > 0) {
@@ -495,6 +495,11 @@ export class ComposerView {
     });
 
     this.textarea.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && (this.popupMode !== "none" || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
+        e.preventDefault();
+        this.dismissPopup();
+        return;
+      }
       if (this.popupMode !== "none") {
         const count = this.popupMode === "slash" ? this.filteredSlash.length : this.mentionItems.length;
         if (e.key === "ArrowDown") {
@@ -512,11 +517,6 @@ export class ComposerView {
         if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && this.shouldCompleteOnEnter())) {
           e.preventDefault();
           this.applyPopupChoice(this.popupIdx);
-          return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          this.closePopup();
           return;
         }
       }
@@ -1112,7 +1112,6 @@ export class ComposerView {
   }
 
   public dismissPopup(): void {
-    this.mentionReqSeq += 1;
     this.closePopup();
   }
 
@@ -1223,7 +1222,8 @@ export class ComposerView {
     }
 
     const match = findTriggerAtCaret(val, pos);
-    if (match) {
+    if (match && this.textarea.selectionStart === this.textarea.selectionEnd) {
+      this.closePopup();
       const reqSeq = ++this.mentionReqSeq;
       void this.cb.onQueryMentions(match.query, match.sigil).then((items) => {
         if (reqSeq !== this.mentionReqSeq) return;
@@ -1239,11 +1239,11 @@ export class ComposerView {
       return;
     }
 
-    this.mentionReqSeq += 1;
     this.closePopup();
   }
 
   private closePopup(): void {
+    this.mentionReqSeq += 1;
     this.popupMode = "none";
     this.popupEl.classList.add("bp-hidden");
     this.popupEl.replaceChildren();

@@ -1,6 +1,7 @@
 package dev.backplane.mobile
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.input.key.*
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -1401,7 +1402,13 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             hasSections = DataClient.has("sections"),
         )
     }
-    Column(Modifier.fillMaxSize()) {
+    var hintsDismissed by remember(id, field) { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+        if (event.key == Key.Escape && event.type == KeyEventType.KeyDown && !hintsDismissed && mentionToken(field) != null) {
+            hintsDismissed = true
+            true
+        } else false
+    }) {
         DBar(
             thread?.title ?: "",
             back,
@@ -1442,7 +1449,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
         review?.let { r -> ReviewBar(r, !reviewing) { if (!reviewing) { reviewing = true; scope.launch { try { review = DataClient.reviewSet(id, r.value) } catch (e: Exception) { notice = e.message ?: "" } finally { reviewing = false } } } } }
         order?.let { OrderCard(it) }
-        MentionPopup(draft, id) { put(it) }
+        if (!hintsDismissed) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
         DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
         if (queue.isNotEmpty()) {
             // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.

@@ -1299,6 +1299,14 @@ impl Render for Backplane {
         } else { Vec::new() };
         // popup
         // the popup is the hub's: rows are shown when thread.skills is non-empty (no client-side rows)
+        let input = self.input.read(cx);
+        let text = input.content.as_ref();
+        let caret = input.editor().head();
+        if self.screens.popup_off.as_ref().is_some_and(|(d, c)| d != text || *c != caret) {
+            self.screens.popup_off = None;
+        }
+        self.screens.popup_shut = self.screens.popup_off.is_some()
+            || !crate::screens::popup_matches_editor(thread, text, caret);
         let skills = thread["skills"].as_array();
         // the highlighted row starts at the first for each new set of rows; the composer is told so Up/Down/Tab drive the popup while it shows
         { let key = self.popup_rows().join("\u{1f}"); if key != self.screens.popup_key { self.screens.popup_key = key; self.screens.popup_ix = 0; self.screens.popup_scroll.scroll_to_item(0); } }
@@ -1335,13 +1343,7 @@ impl Render for Backplane {
           let in_sync = thread["draft"].as_str() == Some(self.input.read(cx).content.as_ref());
           if crate::screens::pills::remember(&mut self.screens.draft_skills.1, &refs, thread["draft"].as_str().unwrap_or(""), in_sync) || self.screens.draft_skills.1.is_empty() {
               let k = self.screens.draft_skills.1.clone(); self.input.update(cx, |i, cx| { i.set_skills(k, cx); }); } }
-        let shut = self.screens.popup_off.as_ref().map_or(false, |(d, c)| {
-            let r = self.input.read(cx);
-            d == r.content.as_ref() && *c == r.editor().head()
-        });
-        if !shut { self.screens.popup_off = None; }
-        self.screens.popup_shut = shut;
-        let show_popup = !shut && skills.map_or(false, |s| !s.is_empty());
+        let show_popup = !self.screens.popup_shut && skills.is_some_and(|s| !s.is_empty());
         if self.input.read(cx).popup_open != show_popup { self.input.update(cx, |c, _| c.popup_open = show_popup); }
         let (pv, pm, py) = (f32::from(self.screens.popup_scroll.bounds().size.height), f32::from(self.screens.popup_scroll.max_offset().height), -f32::from(self.screens.popup_scroll.offset().y));
         let popup_bar = crate::screens::picker::thumb(pv, pv, pm, py).map(|(top, h)| div().absolute().top(px(top)).right(px(2.)).w(px(6.)).h(px(h)).bg(c("faint")).opacity(0.7));

@@ -216,3 +216,36 @@ enum SkillPills {
         return out
     }
 }
+
+/// A composer query ending at a collapsed UIKit selection, measured in UTF-16.
+struct MentionToken {
+    let sigil: String
+    let query: String
+    let range: Range<String.Index>
+
+    static func at(_ text: String, _ selection: NSRange) -> MentionToken? {
+        guard selection.length == 0, let cursor = Range(selection, in: text)?.lowerBound else { return nil }
+        var start = cursor
+        while start > text.startIndex {
+            start = text.index(before: start)
+            let c = text[start]
+            if c.isWhitespace { break }
+            guard "@>%#&~$".contains(c) else { continue }
+            if start != text.startIndex {
+                let previous = text[text.index(before: start)]
+                guard previous.isWhitespace || "([{\"'`,;".contains(previous) else { continue }
+            }
+            let query = String(text[text.index(after: start)..<cursor])
+            guard query.utf16.count <= 64, query.allSatisfy({ valid($0, for: c) }) else { return nil }
+            var end = cursor
+            while end < text.endIndex && valid(text[end], for: c) { end = text.index(after: end) }
+            return MentionToken(sigil: String(c), query: query, range: start..<end)
+        }
+        return nil
+    }
+
+    private static func valid(_ c: Character, for sigil: Character) -> Bool {
+        (c.isASCII && (c.isLetter || c.isNumber)) || "_-".contains(c)
+            || (sigil == "&" && "/.:+[]".contains(c)) || (sigil == "$" && c == ":")
+    }
+}
