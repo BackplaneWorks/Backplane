@@ -195,6 +195,7 @@ impl Bots {
                 b.swarm_tick(now_s()).await;
                 b.uber_heal(now_s()).await;
                 b.uber_init(now_s()).await;
+                b.focus_tick(now_s()).await;
             }
         });
     }

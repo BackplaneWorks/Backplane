@@ -113,15 +113,30 @@ impl Google {
 
     /// The person's answer to an approval: a session grant skips it; else an ask is opened and waited for. In a run the charter has decided.
     async fn ask(&self, thread: &str, tool: &str, detail: &str, run: bool) -> Result<Asked, String> {
-        if run { return Ok(Asked::Yes) }
+        self.ask_with_policy(thread, tool, detail, run, true).await
+    }
+    /// Strict approval check used when Executive Focus guardrails prohibit auto-execution (emails & external calendar invites).
+    async fn ask_with_policy(&self, thread: &str, tool: &str, detail: &str, run: bool, allow_bypass: bool) -> Result<Asked, String> {
+        if allow_bypass && run { return Ok(Asked::Yes) }
         let ag = self.agents().ok_or("the agents are not running")?;
-        if ag.world().await.sessions.contains(&(thread.to_string(), tool.to_string())) { return Ok(Asked::Yes) }
+        if allow_bypass && ag.world().await.sessions.contains(&(thread.to_string(), tool.to_string())) { return Ok(Asked::Yes) }
         let now = super::now_s(); let id = crate::agents::lines::hub_id("q", now, ag.seq_n());
         let (tx, rx) = tokio::sync::oneshot::channel();
         ag.parked.lock().unwrap().insert(id.clone(), crate::agents::mcp::Parked { thread: thread.into(), tool: tool.into(), input: Value::Null, id: Value::Null, tx });
         let pend = ag.pending_ev(thread, 1, "", now).await;
         ag.commit_events(vec![json!({"$":"AskOpened","id":id,"thread":thread,"kind":"approval","tool":tool,"detail":detail,"options":"","at":now}), pend]).await;
         match rx.await { Ok(a) if a == "accept" || a == "session" => Ok(Asked::Yes), Ok(_) => Ok(Asked::No), Err(_) => Err("the question was closed before the person answered it (Backplane restarted?): nothing was done".into()) }
+    }
+    async fn focus_settings(&self) -> crate::bots::focus::FocusSettings {
+        let enabled = self.hub.setting(crate::bots::focus::SETTING_ENABLED).await;
+        let solo = self.hub.setting(crate::bots::focus::SETTING_SOLO_CALENDAR).await;
+        let rhythm = self.hub.setting(crate::bots::focus::SETTING_RHYTHM).await;
+        crate::bots::focus::FocusSettings::from_lookup(|k| match k {
+            crate::bots::focus::SETTING_ENABLED => enabled.as_deref(),
+            crate::bots::focus::SETTING_SOLO_CALENDAR => solo.as_deref(),
+            crate::bots::focus::SETTING_RHYTHM => rhythm.as_deref(),
+            _ => None,
+        })
     }
 
     // ---- Gmail ----
@@ -145,7 +160,8 @@ impl Google {
             if gmail::content(args) { return Err("send a draft as it is, or update it with gmail_draft first".into()) }
             let d = self.get_ok(a, &gmail::draft_path(&draft)).await.map_err(|e| format!("could not read the draft: {e}"))?;
             let mid = d["message"]["id"].as_str().unwrap_or("").to_string();
-            if let Asked::No = self.ask(thread, tool, &gmail::draft_review(&a.email, &d), run).await? { return Ok("The person declined this.".into()) }
+            let fs = self.focus_settings().await;
+            if let Asked::No = self.ask_with_policy(thread, tool, &gmail::draft_review(&a.email, &d), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
             // a draft is sent only as it was reviewed: updating a draft gives it a new message id
             let now = self.get_ok(a, &gmail::draft_path(&draft)).await.map(|d| d["message"]["id"].as_str().unwrap_or("").to_string()).unwrap_or_default();
             if now != mid { return Err("the draft changed after the person reviewed it; ask to send it again".into()) }
@@ -166,7 +182,8 @@ impl Google {
         let (meta, path, method) = if tool == "gmail_draft" { (gmail::json_draft(&draft, &m.thread), gmail::upload_draft(&draft), if draft.is_empty() { "POST" } else { "PUT" }) } else { (gmail::json_send(&m.thread), gmail::upload_send(), "POST") };
         let (ctype, body) = gmail::upload(&meta, &raw, &nonce);
         if tool == "gmail_send" {
-            if let Asked::No = self.ask(thread, tool, &gmail::review("", &a.email, &m, &gmail::att_line(&atts)), run).await? { return Ok("The person declined this.".into()) }
+            let fs = self.focus_settings().await;
+            if let Asked::No = self.ask_with_policy(thread, tool, &gmail::review("", &a.email, &m, &gmail::att_line(&atts)), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
         }
         let url = self.ends.api(&path);
         let r = self.api(a, |t| net::Req { method, url: url.clone(), headers: vec![format!("Authorization: Bearer {t}"), ctype.clone()], body: Some(body.clone()), secs: 120 }).await?;
@@ -185,7 +202,26 @@ impl Google {
     async fn create(&self, thread: &str, a: &Acct, args: &Value, run: bool) -> Result<String, String> {
         let all = args.get("all_day").and_then(Value::as_bool).unwrap_or(false);
         if s(args, "start").trim().is_empty() || (s(args, "end").trim().is_empty() && !all) { return Err("start and end is required".into()) }
-        if let Asked::No = self.ask(thread, "calendar_create", &format!("{}{}", Self::acct_line(args), cal::create_detail(args)), run).await? { return Ok("The person declined this.".into()) }
+        let fs = self.focus_settings().await;
+        let skip_ask = if fs.enabled {
+            let attendees = cal::emails(args.get("attendees"));
+            matches!(
+                crate::bots::focus::evaluate_autonomy(
+                    &crate::bots::focus::ActionKind::CalendarCreate {
+                        summary: s(args, "summary").to_string(),
+                        attendees,
+                        owner_email: Some(a.email.clone()),
+                    },
+                    &fs,
+                ),
+                crate::bots::focus::AutonomyDecision::AllowedAutonomous
+            )
+        } else {
+            false
+        };
+        if !skip_ask {
+            if let Asked::No = self.ask_with_policy(thread, "calendar_create", &format!("{}{}", Self::acct_line(args), cal::create_detail(args)), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
+        }
         let body = cal::create_body(args); let url = self.ends.api(&cal::insert_path(!cal::emails(args.get("attendees")).is_empty()));
         let r = self.api(a, |t| net::Req::json("POST", url.clone(), t, &body)).await?;
         if r.ok() { Ok(cal::created(&r.json())) } else { Err(r.fail()) }

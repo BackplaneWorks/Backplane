@@ -370,6 +370,7 @@ struct DataThreadsView: View {
                 // New chat: a thread in no project, from every tab (the hub keeps it under Chats until it is settled or moved to a project)
                 Button { newThread = Home.chats } label: { Image(systemName: "square.and.pencil").foregroundStyle(BackplaneDesign.dim) }
                     .accessibilityLabel(Tr.t("New chat")).accessibilityIdentifier("data.home.chat.new")
+                DataFocusToolbarButton(client: client) { path.append(DPage(name: "focus")) }
                 Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim) }
                     .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
             }.dflat()
@@ -388,7 +389,7 @@ struct DataThreadsView: View {
             else if !r.file.isEmpty { DataViewerView(client: client, thread: DThread.stub(id: r.id, title: (r.file as NSString).lastPathComponent), openFile: r.file, line: r.line) }
             else { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) } // never a blank page while the thread list comes
         }
-        .navigationDestination(for: DPage.self) { p in if p.name == "settings" { DataSettingsView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }
+        .navigationDestination(for: DPage.self) { p in if p.name == "settings" { DataSettingsView(client: client) } else if p.name == "focus" { DataFocusView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }
         .navigationDestination(for: DAccountRoute.self) { DataAccountView(client: client, route: $0) }
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))

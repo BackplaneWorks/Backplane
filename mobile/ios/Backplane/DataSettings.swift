@@ -919,6 +919,8 @@ struct DataSettingsPageView: View {
             }
         }
 
+        DataFocusSettingsCard(client: client)
+
         if client.has("approvalcards") {
             DSettingsCard(Tr.k("approval.grants.head")) {
                 DSettingsBlockRow(title: nil, highlighted: isLit("permissions")) {

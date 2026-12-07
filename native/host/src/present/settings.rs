@@ -50,7 +50,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Budget", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
     ("enterprise", &["Cloud", "SSO", "Hubs", "Remote hub", "Sync", "Autolink", "Sign in"]),
     ("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts", "Sound"]),
-    ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots"]),
+    ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots", "Executive Focus", "Chief of Staff", "Morning Brief", "End-of-Day Sweep", "Focus"]),
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
@@ -163,6 +163,34 @@ fn settle_note(minutes: &str) -> String {
 /// Att.mb: files.max.mb clamped to 1..=4000, default 512
 fn files_mb(st: &State) -> u64 { set(st, "files.max.mb", "").trim().parse::<u64>().ok().map_or(512, |n| n.clamp(1, 4000)) }
 fn url_ok(u: &str) -> bool { (u.starts_with("http://") || u.starts_with("https://")) && u.len() <= 2000 && !u.chars().any(|c| c.is_whitespace() || c.is_control()) }
+
+/// Opt-in Executive Focus / Chief-of-Staff settings (Uberbot extension; off by default).
+fn focus_rows(st: &State) -> Vec<Value> {
+    let enabled = set(st, crate::bots::focus::SETTING_ENABLED, "off") == "on";
+    let mut r = vec![row(
+        "Executive Focus (Chief of Staff)",
+        "Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep.",
+        chips(&["off", "on"], onoff(enabled), crate::bots::focus::SETTING_ENABLED),
+    )];
+    if enabled {
+        let rhythm = match set(st, crate::bots::focus::SETTING_RHYTHM, "adaptive") {
+            "manual" => "manual",
+            _ => "adaptive",
+        };
+        let solo = set(st, crate::bots::focus::SETTING_SOLO_CALENDAR, "off") == "on";
+        r.push(row(
+            "Brief & sweep rhythm",
+            "Adaptive follows your real message activity and stays silent during creative bursts; Manual runs only on demand.",
+            chips(&["adaptive", "manual"], rhythm, crate::bots::focus::SETTING_RHYTHM),
+        ));
+        r.push(row(
+            "Solo personal calendar blocks",
+            "Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval.",
+            chips(&["off", "on"], onoff(solo), crate::bots::focus::SETTING_SOLO_CALENDAR),
+        ));
+    }
+    r
+}
 
 /// Core thread settings shown on General.
 fn threads_core(st: &State) -> Vec<Value> {
@@ -1246,6 +1274,8 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
         }
         "agents" => {
             let mut a = agents(st, info);
+            a.push(head("Executive Focus"));
+            a.extend(focus_rows(st));
             a.push(head("Extensions & skills"));
             a.extend(skills(session, info));
             a.push(head("Tool servers (MCP)"));

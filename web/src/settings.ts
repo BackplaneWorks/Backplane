@@ -201,6 +201,9 @@ export interface SettingsCallbacks {
   /** Live approval grants list (`approval.grants.get` / `approval.grants.revoke`) shown under Settings › Permissions. */
   onGetApprovalGrants?: () => Promise<PersonalApprovalGrantView[]>;
   onRevokeApprovalGrant?: (id: string) => Promise<PersonalApprovalGrantView[]>;
+  /** Opt-in Executive Focus / Chief-of-Staff settings (off by default). */
+  onGetFocusSettings?: () => Promise<{ enabled: boolean; soloCalendar: boolean; rhythm: string }>;
+  onSetFocusSetting?: (key: string, value: string) => Promise<{ enabled: boolean; soloCalendar: boolean; rhythm: string }>;
   /** Accounts on the connected hub (data/1 `accounts.page`, `account.view`, `account.act`): all three, or the page says they are managed in the apps. */
   onAccountsPage?: () => Promise<unknown>;
   onAccountView?: (profile: string) => Promise<unknown>;
@@ -352,6 +355,11 @@ export class SettingsModal {
   private enterpriseStatus: EnterpriseStatus | null = null;
   private accountsPanel: AccountsPanel | null = null;
   private approvalGrants: PersonalApprovalGrantView[] = [];
+  private focusSettings: { enabled: boolean; soloCalendar: boolean; rhythm: string } = {
+    enabled: false,
+    soloCalendar: false,
+    rhythm: "adaptive",
+  };
   private enterpriseBusy = false;
   private enterpriseMsg: { text: string; bad: boolean } | null = null;
   private backdrop: HTMLElement;
@@ -598,7 +606,7 @@ export class SettingsModal {
     this.render();
     void this.loadDevices();
     if (this.activePage === "voice") void this.loadRing();
-    if (this.activePage === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
+    if (this.activePage === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (this.activePage === "enterprise") { void this.loadEnterprise(); }
     if (this.activePage === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1077,7 +1085,7 @@ export class SettingsModal {
         this.litRowId = null;
         this.render();
         if (p.id === "voice") void this.loadRing();
-        if (p.id === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
+        if (p.id === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
         if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
         if (p.id === "enterprise") void this.loadEnterprise();
         if (p.id === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1105,7 +1113,7 @@ export class SettingsModal {
     }
     this.render();
     if (item.pageId === "voice") void this.loadRing();
-    if (item.pageId === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
+    if (item.pageId === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (item.pageId === "enterprise") void this.loadEnterprise();
     if (item.pageId === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1168,6 +1176,8 @@ export class SettingsModal {
         this.renderNotificationsPage(frag);
         break;
       case "agents":
+        this.appendGroupHeading(frag, trs("Executive Focus"));
+        this.renderFocusSettingsPage(frag);
         this.appendGroupHeading(frag, "Permissions");
         this.renderPermissionsPage(frag);
         this.appendGroupHeading(frag, "Skills");
@@ -2211,6 +2221,91 @@ export class SettingsModal {
     } catch {
       // keep existing grants on transient error
     }
+  }
+
+  private async loadFocusSettings(): Promise<void> {
+    if (!this.cb.onGetFocusSettings) return;
+    try {
+      this.focusSettings = await this.cb.onGetFocusSettings();
+      if (this.openState && this.activePage === "agents") this.renderPane();
+    } catch {
+      // keep existing focus settings on transient error
+    }
+  }
+
+  private renderFocusSettingsPage(frag: DocumentFragment): void {
+    const sec = document.createElement("div");
+    sec.className = "bp-settings-section";
+    sec.setAttribute("data-testid", "settings-executive-focus");
+
+    const addToggleRow = (
+      rowId: string,
+      title: string,
+      detail: string,
+      settingKey: string,
+      options: Array<[string, string]>,
+      current: string,
+    ) => {
+      const row = document.createElement("div");
+      row.className = "bp-settings-row";
+      row.setAttribute("data-setting-row", rowId);
+      const info = document.createElement("div");
+      info.className = "bp-settings-row-info";
+      const ttl = document.createElement("div");
+      ttl.className = "bp-settings-row-title";
+      ttl.textContent = title;
+      const det = document.createElement("div");
+      det.className = "bp-settings-row-detail";
+      det.textContent = detail;
+      info.append(ttl, det);
+
+      const group = document.createElement("div");
+      group.className = "bp-seg-group";
+      for (const [val, lbl] of options) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `bp-seg-btn${current === val ? " is-active" : ""}`;
+        btn.setAttribute("data-testid", `focus-setting-${settingKey}-${val}`);
+        btn.textContent = lbl;
+        btn.addEventListener("click", async () => {
+          if (!this.cb.onSetFocusSetting) return;
+          this.focusSettings = await this.cb.onSetFocusSetting(settingKey, val);
+          if (this.openState && this.activePage === "agents") this.renderPane();
+        });
+        group.appendChild(btn);
+      }
+      row.append(info, group);
+      sec.appendChild(row);
+    };
+
+    addToggleRow(
+      "focus-enabled",
+      trs("Executive Focus (Chief of Staff)"),
+      trs("Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep."),
+      "focus.enabled",
+      [["off", "Off"], ["on", "On"]],
+      this.focusSettings.enabled ? "on" : "off",
+    );
+
+    if (this.focusSettings.enabled) {
+      addToggleRow(
+        "focus-rhythm",
+        trs("Brief & sweep rhythm"),
+        trs("Adaptive follows your real message activity and stays silent during creative bursts; Manual runs only on demand."),
+        "focus.rhythm",
+        [["adaptive", "Adaptive"], ["manual", "Manual"]],
+        this.focusSettings.rhythm === "manual" ? "manual" : "adaptive",
+      );
+      addToggleRow(
+        "focus-solo-calendar",
+        trs("Solo personal calendar blocks"),
+        trs("Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval."),
+        "focus.solo_calendar",
+        [["off", "Off"], ["on", "On"]],
+        this.focusSettings.soloCalendar ? "on" : "off",
+      );
+    }
+    frag.appendChild(sec);
   }
 
   /** The accounts panel, made once (its element is kept across redraws, so a code being pasted is never wiped) and read when first shown. */

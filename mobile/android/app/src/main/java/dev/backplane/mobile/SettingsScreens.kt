@@ -661,6 +661,7 @@ internal fun SettingsSubScreen(
                 }
 
                 SettingsSectionId.AGENTS -> {
+                    FocusSettingsCard()
                     val hasAssistant = DataClient.has("cats") && DataClient.bots.any { it.uber }
                     if (hasAssistant) {
                         SettingsCard(Msg.gpui_f_group_agents, modifier = anchorMod("assistant")) {

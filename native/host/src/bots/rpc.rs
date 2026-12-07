@@ -139,6 +139,7 @@ impl Bots {
         let b = Bots::start_with(hub.clone(), Arc::new(agents.clone())).await; b.start_ticker();
         super::ubsync::start(&hub);
         agents.add_tools(Arc::new(super::tools::BotToolSet(b.clone()))); // the bots' own MCP tools join Backplane's in a bot's thread
+        agents.add_tools(Arc::new(super::focus_tools::FocusTools(Arc::downgrade(&b)))); // Executive Focus tools (Uberbot only, opt-in)
         agents.add_tools(Arc::new(super::mail::tools::MailTools(b.clone()))); // the mailroom's, listed by what the thread is
         agents.set_mailroom(Arc::new(super::mail::funnel::Room(Arc::downgrade(&b))));
         // the memory tree (bots/recall): every bot's thread runs with infinite context unless its Settings turn it off; the compactor writes the lines in the background
@@ -167,6 +168,7 @@ impl Bots {
         b.swarm_start();
         b.start_after();
         hub.register_rpc(Arc::new(Rpc(b.clone())));
+        hub.register_rpc(Arc::new(super::focus_tools::FocusRpc(b.clone())));
         // the browser driver's wake (a task run asked for, a teach recording finished, or browser hand-back):
         // bots hear it via `say`, and regular project threads receive a person-initiated turn.
         if let Some(d) = crate::term::driver::get(&hub) {
@@ -202,6 +204,8 @@ impl Bots {
     pub fn is_bot_thread(&self, th: &str) -> bool { self.threads.read().unwrap().contains_key(th) }
     /// The bot a thread works for (its own thread, a live run's), as last folded: what a tool list is decided by (google/tools.rs; every call checks again).
     pub fn thread_bot(&self, th: &str) -> Option<String> { self.threads.read().unwrap().get(th).cloned() }
+    /// Non-blocking world lock attempt for synchronous tool-listing checks.
+    pub(super) fn world_try_lock(&self) -> Result<MutexGuard<'_, World>, tokio::sync::TryLockError> { self.world.try_lock() }
     /// The world caught up with the log; the guard is the lock a request holds from decision to commit.
     pub async fn world(&self) -> MutexGuard<'_, World> {
         let mut g = self.world.lock().await;
