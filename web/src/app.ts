@@ -2436,9 +2436,10 @@ function mountApp(): void {
     if (!hub.hasFeature("sections")) return false;
     const gen = ++sectionsGen;
     try {
+      const reqQuery = sidebarFilterQuery;
       const res = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
         open: Array.from(openSectionFolds),
-        ...(sidebarFilterQuery ? { query: sidebarFilterQuery } : {}),
+        ...(reqQuery ? { query: reqQuery } : {}),
       });
       if (gen !== sectionsGen) return true;
       const list = Array.isArray(res.sections) ? res.sections : [];
@@ -2447,7 +2448,7 @@ function mountApp(): void {
       notifySound.onSections(list);
       syncProjectsFromSections(list);
       sidebar.setData(projects, threads, bots, rooms);
-      sidebar.setSections(list, bots, rooms, tabs);
+      sidebar.setSections(list, bots, rooms, tabs, reqQuery);
       persistSidebarCache();
       updateHeader();
       if (homeProjectId) void loadHomeThreads(homeProjectId, homeGen);

@@ -626,20 +626,21 @@ async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     // Fast path: query PebbleIndex in policy State (zero 7,500-thread scan under hub.model().await)
     // Rank threads identically to GPUI's `present::sections::jump` (needs/running first, then newest activity).
     let indexed = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
-        let mut ranked: Vec<(u8, u64, String)> = st.pebble.search_threads_with_project(&q, arch, usize::MAX)
+        let mut ranked: Vec<(u8, u8, u64, String)> = st.pebble.search_threads_with_project(&q, arch, usize::MAX)
             .into_iter()
             .filter_map(|t| {
                 let id = t.id.as_str();
                 if crate::state::visible::swarm_member(st, id) || st.pebble.is_bot_thread(id) { return None }
                 let w = crate::present::sections::status(st, id);
                 let pinned = st.threads.get(id).map_or(false, |th| th.pinned);
+                let prefix = if t.title_lower.starts_with(&q) { 0u8 } else { 1u8 };
                 let rank = if w == "needs" { 0 } else if crate::state::visible::visible_word(w, pinned) { 1 } else { 3 };
-                Some((rank, t.activity.max(t.created), t.id.clone()))
+                Some((prefix, rank, t.activity.max(t.created), t.id.clone()))
             })
             .collect();
-        ranked.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)).then(a.3.cmp(&b.3)));
         ranked.truncate(lim);
-        let tids: Vec<String> = ranked.into_iter().map(|(_, _, id)| id).collect();
+        let tids: Vec<String> = ranked.into_iter().map(|(_, _, _, id)| id).collect();
         let pids: Vec<String> = st.pebble.query_projects(&q, lim).into_iter().map(|x| x.id.clone()).collect();
         (tids, pids)
     }));
