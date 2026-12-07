@@ -391,6 +391,17 @@ mod tests {
         assert_eq!(give_hits("/give >same-9 >same-9", &t, &p, &b), vec![('>', "t3-9".into(), "Same".into())], "a shared slug takes the tail; once");
         assert!(give_hits("/give >nothing here", &t, &p, &b).is_empty());
     }
+    #[test] fn midword_completion_keeps_following_delimiters() {
+        assert_eq!(complete_at("@bob.x later", 3, "@bot"), ("@bot later".into(), 5));
+        assert_eq!(complete_at("$kag,", 2, "$skill"), ("$skill ,".into(), 7));
+        for text in ["user@example.com", "100%off", "$a.b"] {
+            assert!(rows(&State::default(), "", text).is_empty());
+        }
+        let (picked, _) = complete_at("$", 1, "$first");
+        let next = format!("{picked}%");
+        assert_eq!(token(&next), "%");
+        assert_eq!(token(&format!("{next} ~")), "~");
+    }
     #[test] fn a_title_is_a_slug() { assert_eq!(slug("Fix the perf lag!"), "fix-the-perf-lag"); assert_eq!(slug("--A  b--"), "a-b"); assert_eq!(slug(&"x".repeat(50)).len(), 40); }
     #[test] fn only_a_sigil_word_is_offered() { assert!(typing("hello").is_none() && typing("@").is_some() && typing(">fo").is_some() && typing("@a.b").is_none()); }
     #[test] fn the_chosen_row_replaces_the_word_being_typed() {

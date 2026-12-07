@@ -19,6 +19,24 @@ class SkillPillsTest {
         }
     }
 
+    @Test fun activeQueryAndPickUseTheCaretAndStopAtPunctuation() {
+        fun field(text: String, at: Int = text.length) = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(at))
+        for (invalid in listOf("user@example.com", "100%off", "\$a.b")) assertNull(mentionToken(field(invalid)))
+        for ((text, at, chosen, expected) in listOf(
+            listOf("@bob.x later", "3", "@bot", "@bot later"),
+            listOf("\$kag,", "2", "\$skill", "\$skill ,")
+        )) {
+            val query = mentionToken(field(text, at.toInt()))!!
+            assertEquals(expected, query.complete(text, chosen).text)
+        }
+        val chosen = mentionToken(field("\$"))!!.complete("\$", "\$first")
+        val second = field(chosen.text + "%")
+        val next = field(second.text + " ~")
+        assertEquals('%', mentionToken(second)?.sigil)
+        assertEquals('~', mentionToken(next)?.sigil)
+        assertEquals(mentionToken(next)?.start, mentionToken(field(next.text + "w"))?.start)
+    }
+
     private val cases: JSONObject by lazy {
         var f = File("").absoluteFile
         while (!File(f, "test/fixtures/skill_pills.json").exists()) f = f.parentFile

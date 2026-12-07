@@ -273,6 +273,7 @@ struct DataMentionBar: View {
         case "#": "number"
         case "&": "cpu"
         case "$": "sparkles"
+        case "~": "desktopcomputer"
         default: "at"
         }
     }
@@ -282,10 +283,8 @@ struct DataMentionBar: View {
                 DLine()
                 ScrollView { VStack(spacing: 0) { ForEach(items.prefix(5)) { m in
                     Button {
-                        let suffix = text[t.range.upperBound...]
-                        let space = suffix.first?.isWhitespace == true ? "" : " "
-                        let before = String(text[..<t.range.lowerBound]) + m.written + space
-                        pick(before + suffix, before.utf16.count + (suffix.first == " " ? 1 : 0), m)
+                        let completed = t.completing(text, with: m.written)
+                        pick(completed.text, completed.caret, m)
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: sigilIcon(m.sigil)).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 20)

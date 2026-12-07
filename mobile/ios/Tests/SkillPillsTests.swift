@@ -23,6 +23,21 @@ for prefix in ["", "hello ", "$first ", "%proj ", "@bot ", "🧭\n", "(", "word,
     }
 }
 
+func query(_ text: String, _ caret: Int? = nil) -> MentionToken? {
+    MentionToken.at(text, NSRange(location: caret ?? text.utf16.count, length: 0))
+}
+for text in ["user@example.com", "100%off", "$a.b"] {
+    check(query(text) == nil, text, "invalid trigger")
+}
+for (text, caret, word, expected) in [("@bob.x later", 3, "@bot", "@bot later"), ("$kag,", 2, "$skill", "$skill ,")] {
+    check(query(text, caret)?.completing(text, with: word).text == expected, text, expected)
+}
+let picked = query("$")!.completing("$", with: "$first").text
+let second = picked + "%"
+let nextQuery = second + " ~"
+check(query(second)?.sigil == "%" && query(nextQuery)?.sigil == "~", nextQuery, "new token")
+check(query(nextQuery)?.range.lowerBound == query(nextQuery + "w")?.range.lowerBound, nextQuery, "same token")
+
 // the $name words of a text
 for c in cases("tokens") {
     let want = (c["want"] as! [[Any]]).map { PillToken(start: int($0[0]), end: int($0[1]), word: str($0[2])) }

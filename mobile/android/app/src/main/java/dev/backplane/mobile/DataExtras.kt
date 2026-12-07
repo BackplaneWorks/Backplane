@@ -286,7 +286,15 @@ fun SpeedDial(choices: List<DChoice>, pick: (DChoice) -> Unit) {
     }
 }
 
-internal data class MentionToken(val sigil: Char, val query: String, val start: Int, val end: Int)
+internal data class MentionToken(val sigil: Char, val query: String, val start: Int, val end: Int) {
+    fun complete(draft: String, word: String): TextFieldValue {
+        val suffix = draft.substring(end)
+        val prefix = draft.take(start) + word
+        val space = if (suffix.firstOrNull()?.isWhitespace() == true) "" else " "
+        val next = prefix + space + suffix
+        return TextFieldValue(next, TextRange(prefix.length + if (space.isNotEmpty() || suffix.startsWith(" ")) 1 else 0))
+    }
+}
 internal fun mentionToken(field: TextFieldValue): MentionToken? {
     if (!field.selection.collapsed || field.composition != null) return null
     val text = field.text
@@ -324,11 +332,7 @@ fun MentionPopup(field: TextFieldValue, thread: String, pick: (TextFieldValue) -
                 // a picked word is a pill at once: the hub offered it, so it names something (a skill: one the agent has)
                 DataClient.pillPicked(thread, it)
                 val word = it.word.ifEmpty { it.sigil + (if (it.sigil in listOf("@", "#", "&")) it.label else it.id) }
-                val suffix = draft.substring(token.end)
-                val prefix = draft.take(token.start) + word
-                val space = if (suffix.firstOrNull()?.isWhitespace() == true) "" else " "
-                val next = prefix + space + suffix
-                pick(TextFieldValue(next, TextRange(prefix.length + if (space.isNotEmpty() || suffix.startsWith(" ")) 1 else 0)))
+                pick(token.complete(draft, word))
             }.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 // a skill's row: its name whole, then as much of its description as fits
                 if (it.sigil == "$") { DMono(it.label, dcs.onSurface, 12); Spacer(Modifier.width(10.dp)); DMono(it.detail, modifier = Modifier.weight(1f)) }
