@@ -58,7 +58,8 @@ pub fn signin_field(packed: &str) -> Option<&'static str> {
 pub fn save_request(packed: &str, typed_name: &str, value: &str) -> Result<(String, Value), &'static str> {
     // a line or a key typed into a sign-in on another machine, or the sync token's code (host present/signin_there.rs): Settings, Machines' own request
     if let Some(field) = signin_field(packed) {
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if value.trim().is_empty() { return Err("Type it first."); }
+        let value = value.trim();
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if value.is_empty() { return Err("Type it first."); }
         return Ok(("machines.page.act".into(), serde_json::json!({"action": "secret-save", "value": packed, "fields": {field: value}})));
     }
     let value = value.trim();
@@ -586,7 +587,7 @@ impl FieldSlot { fn remember(&mut self, t: &str) { self.echo.remember(t); } }
 /// An always-on machine's address and code too, and setup's boxes of that kind (`ob*`: the first project's folder, where KiCad and FreeCAD
 /// are, the always-on address and code), so a box keeps its height while a path is typed and the button beside it stays where it was.
 pub const ONE_LINE: &[&str] = &["kpath", "fpath", "scpath", "tzname", "whurl", "whsec", "bstart", "qfrom", "qto", "maddr", "mcode", "kname", "aonaddr", "aoncode",
-    "obproject", "obkicad", "obfreecad", "obaonaddr", "obaoncode", "skname", "skdesc", "skpath", "skgit", "skref", "sksub"];
+    "obproject", "obkicad", "obfreecad", "obaonaddr", "obaoncode", "skname", "skdesc", "skpath", "skgit", "skref", "sksub", "sikeys", "sicode"];
 /// One composer per field name. A form field's typing goes out as `bfield`, coalesced (the first change at once, the rest the newest after
 /// 30 ms); the hub's value is taken only when it is a real change. A vault field holds its text here and sends nothing until Save.
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
@@ -866,22 +867,36 @@ pub fn submit(this: &mut Backplane, name: &str, cx: &mut Context<Backplane>) {
         /* i18n-ok: a button the row draws through trs */ "sname" | "sval" => if let Some(packed) = secret_enter(&this.data) { save_vault(this, &Btn { label: "Save".into(), action: "secret-save".into(), value: packed, on: true }, cx); },
         "todonew" => send_todo(this, cx),
         n if n.starts_with("todo.") => { flush_fields(this); let _ = this.tx.try_send(Command::Action("todo-text".into(), n[5..].to_string())); cx.notify(); }
-        n => if let Some(a) = n.strip_prefix("sp.") { super::bots::send_space(this, a, cx) } else if let Some(b) = enter_press(&parse(&this.data["settings"]), n) { on_press(this, &b, cx) } }
+        n => if let Some(a) = n.strip_prefix("sp.") { super::bots::send_space(this, a, cx) }
+            else if let Some(b) = enter_press(&parse(&this.data["settings"]), n)
+                .or_else(|| this.data["tour"].is_object().then(|| enter_press(&parse(&serde_json::json!({"rows": this.data["tour"]["rows"]})), n)).flatten())
+            { on_press(this, &b, cx) } }
 }
-/// What Enter in a Settings box presses: its row's button when the row has just one (KiCad's path and Set, a machine's address and Connect).
+/// What Enter in a Settings box presses: its row's button when the row has just one (KiCad's path and Set, a machine's address and Connect),
+/// or the row's sign-in Send button for `sikeys` / `sicode`.
 pub fn enter_press(rows: &[Row], field: &str) -> Option<Btn> {
     let r = rows.iter().find(|r| r.fields.iter().any(|f| f.name == field))?;
-    if r.buttons.len() == 1 { r.buttons.first().cloned() } else { None }
+    if r.buttons.len() == 1 { return r.buttons.first().cloned() }
+    r.buttons.iter().find(|b| is_vault_save(b) && signin_field(&b.value) == Some(field)).cloned()
 }
 
 /// A vault Save: the field is the button's (`@apikey` is `kval`, else `sval`); the typed value leaves in one request straight to the hub, and
 /// the field is emptied (history too) only when the hub accepted it. Nothing sent says why, as the phones do (`key-err`, `secret-err`).
 pub fn save_vault(this: &mut Backplane, b: &Btn, cx: &mut Context<Backplane>) {
     let key = b.value.starts_with("@apikey\u{1f}");
-    // a sign-in panel's box: sent as it is, emptied once the hub took it; a refusal is the panel's own row (the hub keeps why)
+    // a sign-in panel's box: trimmed and sent straight to machines.page.act, emptied once the hub took it; any refusal shows in the Settings header
     if let Some(field) = signin_field(&b.value) {
         let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) else { return };
-        if let Ok((m, p)) = save_request(&b.value, "", &input.read(cx).content.to_string()) { let _ = this.tx.try_send(Command::Rpc(m, Secret(p), if field == "sicode" { "signin-code" } else { "signin" })); }
+        let value = input.read(cx).content.to_string();
+        match save_request(&b.value, "", &value) {
+            Err(why) => this.screens.settings_ui.refused = Some(trs(why)),
+            Ok((m, p)) => {
+                let tag = if field == "sicode" { "signin-code" } else { "signin" };
+                /* i18n-ok: drawn through trs */ if this.tx.try_send(Command::Rpc(m, Secret(p), tag)).is_err() {
+                    this.screens.settings_ui.refused = Some(trs("The hub is not reachable. Try again."));
+                }
+            }
+        }
         cx.notify(); return;
     }
     // an MCP server's key has a box of its own (`msec.<vault name>`, mcpx/page.rs); every other secret is the masked box's `sval`
@@ -908,13 +923,30 @@ pub fn reply_error(x: &Value) -> String {
     e.as_str().or_else(|| e["message"].as_str()).or_else(|| e["code"].as_str()).unwrap_or("").to_string()
 }
 
+/// Outcome of a `signin` / `signin-code` RPC: clears `refused` and returns the field name to empty on ok,
+/// or sets `refused` to the hub's reason (or a fallback) on failure.
+pub fn signin_rpc_outcome(tag: &str, ok: bool, why: &str, refused: &mut Option<String>) -> Option<&'static str> {
+    let field = match tag { "signin" => "sikeys", "signin-code" => "sicode", _ => return None };
+    if ok {
+        *refused = None;
+        Some(field)
+    } else {
+        /* i18n-ok: drawn through trs */
+        *refused = Some(if why.is_empty() { trs("The hub refused that.") } else { trs(why) });
+        None
+    }
+}
+
 /// The hub answered a direct request: a secret's outcome is shown by the client (`secret-sent` shuts the box, `secret-err` says why).
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
     if tag == "browser" { if !ok { if let Some((_, page)) = &this.screens.browser { let page = page.clone(); page.update(cx, |p, cx| p.open_failed(why, cx)); } } return; }
     if tag == "cef" { if !ok { if let Some((_, page)) = &this.screens.browser { let page = page.clone(); page.update(cx, |p, cx| p.cef_attach_failed(why, cx)); } } return; }
     if tag.starts_with("hook") { return super::bots::hook_done(this, tag, ok, why, cx); }
     if tag == "signin" || tag == "signin-code" {
-        if ok { if let Some(input) = this.screens.fields.get(if tag == "signin" { "sikeys" } else { "sicode" }).map(|s| s.input.clone()) { input.update(cx, |i, cx| i.set(String::new(), cx)); } }
+        if let Some(field) = signin_rpc_outcome(tag, ok, why, &mut this.screens.settings_ui.refused) {
+            if let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) { input.update(cx, |i, cx| i.set(String::new(), cx)); }
+        }
+        cx.notify();
         return;
     }
     let (name, sent, err) = match tag { "key" => ("kval", "key-sent", "key-err"), "secret" => ("sval", "secret-sent", "secret-err"), _ => return };
@@ -1563,7 +1595,37 @@ mod tests {
         let (m, p) = save_request("@signin-key\u{1f}p1\u{1f}grok", "", "xai-SECRET").unwrap();
         assert_eq!((m.as_str(), p["action"].as_str(), p["value"].as_str(), p["fields"]["sikeys"].as_str()), ("machines.page.act", Some("secret-save"), Some("@signin-key\u{1f}p1\u{1f}grok"), Some("xai-SECRET")));
         assert_eq!(save_request("@signin-sync", "", "CODE#S").unwrap().1["fields"]["sicode"], "CODE#S");
-        assert_eq!(signin_field("@apikey\u{1f}X"), None); assert!(save_request("@signin\u{1f}p1\u{1f}codex", "", " ").is_err());
+        assert_eq!(save_request("@signin\u{1f}p1\u{1f}claude", "", "  CODE#STATE\r\n").unwrap().1["fields"]["sikeys"], "CODE#STATE", "trailing newlines/spaces from pasting are trimmed");
+        assert_eq!(save_request("@signin-sync", "", "\nCODE#STATE \n").unwrap().1["fields"]["sicode"], "CODE#STATE");
+        assert_eq!(signin_field("@apikey\u{1f}X"), None); assert!(save_request("@signin\u{1f}p1\u{1f}codex", "", " \r\n ").is_err());
+        assert!(ONE_LINE.contains(&"sikeys") && ONE_LINE.contains(&"sicode"), "sign-in code boxes stay single-line");
+    }
+    #[test] fn enter_in_a_sign_in_box_presses_its_send_button() {
+        let rows = parse(&j(r#"{"rows":[
+            {"label":"Claude: signing in on bot-home","note":"","fields":[{"name":"sikeys","hint":"The code","secret":true,"vault":true,"value":""}],
+             "buttons":[{"label":"Open the link","action":"open-url","value":"https://claude.ai/oauth","on":true},{"label":"Copy the link","action":"copy","value":"https://claude.ai/oauth","on":false},{"label":"Send","action":"secret-save","value":"@signin\u001fp1\u001fclaude","on":false},{"label":"Stop","action":"machine-signin-stop","value":"p1\u001fclaude","on":false}]},
+            {"label":"Claude on all your machines","note":"","fields":[{"name":"sicode","hint":"The code","secret":true,"vault":true,"value":""}],
+             "buttons":[{"label":"Open the link","action":"open-url","value":"https://claude.ai/oauth","on":true},{"label":"Send the code","action":"secret-save","value":"@signin-sync","on":false},{"label":"Cancel","action":"machine-signin-sync-cancel","value":"","on":false}]},
+            {"label":"Other","note":"","fields":[{"name":"other","hint":"","secret":false,"value":""}],
+             "buttons":[{"label":"A","action":"a","value":"","on":false},{"label":"B","action":"b","value":"","on":false}]}
+        ]}"#));
+        let b = enter_press(&rows, "sikeys").expect("Send button for sikeys");
+        assert_eq!((b.action.as_str(), b.value.as_str()), ("secret-save", "@signin\u{1f}p1\u{1f}claude"));
+        let b2 = enter_press(&rows, "sicode").expect("Send the code button for sicode");
+        assert_eq!((b2.action.as_str(), b2.value.as_str()), ("secret-save", "@signin-sync"));
+        assert!(enter_press(&rows, "other").is_none(), "non-signin multi-button rows still need an explicit click");
+    }
+    #[test] fn signin_rpc_outcome_clears_field_on_ok_and_records_refusal_on_error() {
+        let mut refused = Some("stale".to_string());
+        assert_eq!(signin_rpc_outcome("signin", true, "", &mut refused), Some("sikeys"));
+        assert_eq!(refused, None);
+        assert_eq!(signin_rpc_outcome("signin", false, "that sign-in is not running", &mut refused), None);
+        assert_eq!(refused.as_deref(), Some("that sign-in is not running"));
+        assert_eq!(signin_rpc_outcome("signin-code", false, "", &mut refused), None);
+        assert_eq!(refused.as_deref(), Some("The hub refused that."));
+        assert_eq!(signin_rpc_outcome("signin-code", true, "", &mut refused), Some("sicode"));
+        assert_eq!(refused, None);
+        assert_eq!(signin_rpc_outcome("other", true, "", &mut refused), None);
     }
     /// The secret never rides a view action: typing in a vault field sends nothing, and the Save is a direct request.
     #[test] fn only_web_addresses_open() { assert!(openable("https://backplane.works/privacy") && openable("http://127.0.0.1:1/x")); for u in ["file:///etc/passwd", "javascript:alert(1)", "https://a b", "", "ftp://x"] { assert!(!openable(u), "{u}"); } }

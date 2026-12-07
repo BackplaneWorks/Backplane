@@ -39,6 +39,35 @@ const ROWS: u16 = 30;
 const LINES: usize = 12;
 /// A typed line at most this long.
 const TYPED_MAX: usize = 4096;
+/// How long after typing/pasting a line into a remote sign-in terminal its Enter is sent:
+/// as a separate PTY write, never in one go with the text (Claude Code's Ink TUI treats
+/// a long code + `\r` in one write as pasted text and never submits).
+const ENTER_AFTER: Duration = Duration::from_millis(150);
+
+/// One line typed or pasted into a remote sign-in box: trims leading/trailing whitespace and newlines
+/// (e.g. a pasted OAuth code or URL with a trailing `\r\n`), and refuses embedded newlines, NUL bytes, or overlong input.
+pub fn clean_line(text: &str) -> Result<&str, &'static str> {
+    if text.len() > TYPED_MAX { return Err("type one line") }
+    let trimmed = text.trim();
+    if trimmed.contains(['\r', '\n', '\0']) { return Err("type one line") }
+    Ok(trimmed)
+}
+
+/// The PTY writes that submit `line` into a sign-in terminal: the text itself (as a bracketed paste
+/// when the CLI enabled `?2004`, with ESC stripped), followed by `\r` as its own write so TUI prompts
+/// like Claude Code's Ink input do not treat text + `\r` in one write as pasted text that never submits.
+pub fn submit_writes(line: &str, bracketed_paste: bool) -> Vec<Vec<u8>> {
+    if line.is_empty() { return vec![b"\r".to_vec()] }
+    let payload = if bracketed_paste {
+        let mut w = b"\x1b[200~".to_vec();
+        w.extend(line.bytes().filter(|&b| b != 0x1b));
+        w.extend_from_slice(b"\x1b[201~");
+        w
+    } else {
+        line.as_bytes().to_vec()
+    };
+    vec![payload, b"\r".to_vec()]
+}
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 
@@ -205,7 +234,7 @@ pub fn known(id: &str) -> bool { id == GOOGLE || provider(id).is_some() }
 async fn act_here(hub: &Arc<Hub>, prov: &str, action: &str, text: &str) -> Result<(), String> {
     if crate::copy::on() { return Err(crate::copy::refusal("a sign-in")) }
     if prov == GOOGLE {
-        if text.len() > TYPED_MAX || text.contains(['\r', '\n', '\0']) { return Err("paste one line".into()) }
+        let text = clean_line(text).map_err(|_| "paste one line".to_string())?;
         return google_of(hub).ok_or("Google is not running on that machine")?.there_act(action, text).await
     }
     let p = provider(prov).ok_or("not a provider Backplane signs in")?;
@@ -224,19 +253,23 @@ async fn act_here(hub: &Arc<Hub>, prov: &str, action: &str, text: &str) -> Resul
         }
         // a line typed, or a key: the key is kept in this machine's vault first (so every mask here covers it) and typed from there
         "keys" | "secret" => {
-            if text.len() > TYPED_MAX || text.contains(['\r', '\n', '\0']) { return Err("type one line".into()) }
+            let clean = clean_line(text).map_err(str::to_string)?;
             let t = terms()?;
             let line = if action == "secret" {
-                if text.trim().is_empty() { return Err("paste the key first".into()) }
-                let (name, v) = (vault_name(p.id), text.trim().to_string());
+                if clean.is_empty() { return Err("paste the key first".into()) }
+                let (name, v) = (vault_name(p.id), clean.to_string());
                 let purpose = format!("{} sign-in, typed from another of your machines", p.title);
                 let r = { let (n, v) = (name.clone(), v.clone()); tokio::task::spawn_blocking(move || crate::settings::vault::own_put(&n, &v, &purpose)).await.unwrap_or_else(|_| "fail".into()) };
                 if r.starts_with("fail") { return Err("the key could not be kept in that machine's vault (is it locked?)".into()) }
                 crate::settings::vault::own_get(&name).ok_or("the key could not be read back from that machine's vault")?
-            } else { text.to_string() };
+            } else { clean.to_string() };
             remember_typed(hub, p.id, line.trim());
-            let mut b = line.into_bytes(); b.push(b'\r');
-            if t.input(&key, b).await { Ok(()) } else { Err("that sign-in is not running".into()) }
+            let writes = submit_writes(&line, t.bpaste(&key).await);
+            for (i, w) in writes.into_iter().enumerate() {
+                if i > 0 { tokio::time::sleep(ENTER_AFTER).await; }
+                if !t.input(&key, w).await { return Err("that sign-in is not running".into()) }
+            }
+            Ok(())
         }
         "key" => {
             let k = KEYS.iter().find(|(n, _)| *n == text).ok_or("not a key")?;
@@ -461,7 +494,7 @@ pub async fn act(hub: &Arc<Hub>, action: &str, value: &str, fields: &Value) -> R
                 "machine-signin" if prov == GOOGLE => ("start", google_of(hub).map(|g| g.own_redirect()).unwrap_or_default()),
                 "machine-signin" => ("start", String::new()), "machine-signin-shell" => ("shell", String::new()), "machine-signin-stop" => ("stop", String::new()),
                 "machine-signin-install" => ("install", String::new()), "machine-signin-check" => ("check", String::new()),
-                "machine-signin-key" => ("key", extra), "machine-signin-secret" => ("secret", s(fields, "sikeys").to_string()), _ => ("keys", s(fields, "sikeys").to_string()),
+                "machine-signin-key" => ("key", extra), "machine-signin-secret" => ("secret", s(fields, "sikeys").trim().to_string()), _ => ("keys", s(fields, "sikeys").trim().to_string()),
             };
             let before = panel(hub).data;
             let r = ask(hub, &link, "signin.act", &json!({"provider": prov, "action": a, "text": text})).await;
@@ -612,5 +645,33 @@ mod tests {
         let keys: std::collections::HashSet<String> = PROVIDERS.iter().map(|p| key_of(p.id)).collect(); assert_eq!(keys.len(), PROVIDERS.len());
         assert!(crate::term::quiet(&key_of("claude")), "no client there sees its bytes");
         assert!(KEYS.iter().all(|(_, b)| b.len() <= 3));
+    }
+    #[test] fn clean_line_trims_pasted_newlines_and_refuses_multiline_or_nul() {
+        assert_eq!(clean_line("  CODE#STATE\r\n"), Ok("CODE#STATE"));
+        assert_eq!(clean_line("\nCODE#STATE\n"), Ok("CODE#STATE"));
+        assert_eq!(clean_line("   "), Ok(""));
+        assert_eq!(clean_line("line1\nline2"), Err("type one line"));
+        assert_eq!(clean_line("line1\rline2"), Err("type one line"));
+        assert_eq!(clean_line("bad\0nul"), Err("type one line"));
+        assert_eq!(clean_line(&"a".repeat(TYPED_MAX + 1)), Err("type one line"));
+    }
+    #[test] fn submit_writes_splits_text_and_enter_and_uses_bracketed_paste_when_enabled() {
+        let code = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_AbCdEfGhIjKlMnOp#StateToken1234567890AbCdEfGhIjKlMn";
+        let bp = submit_writes(code, true);
+        assert_eq!(bp.len(), 2, "text and Enter must be separate PTY writes");
+        assert_eq!(bp[0], format!("\x1b[200~{code}\x1b[201~").into_bytes());
+        assert_eq!(bp[1], b"\r".to_vec());
+
+        let bp_esc = submit_writes("abc\x1b[201~def", true);
+        assert_eq!(bp_esc[0], b"\x1b[200~abc[201~def\x1b[201~".to_vec(), "ESC is stripped inside bracketed paste");
+        assert_eq!(bp_esc[1], b"\r".to_vec());
+
+        let plain = submit_writes(code, false);
+        assert_eq!(plain.len(), 2, "even without bracketed paste, Enter is sent as a separate write");
+        assert_eq!(plain[0], code.as_bytes().to_vec());
+        assert_eq!(plain[1], b"\r".to_vec());
+
+        assert_eq!(submit_writes("", true), vec![b"\r".to_vec()]);
+        assert_eq!(submit_writes("", false), vec![b"\r".to_vec()]);
     }
 }

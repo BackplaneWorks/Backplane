@@ -29,4 +29,13 @@ class DMachinesTest {
         assertNull(machinesActOpenUrl(JSONObject("""{"url":""}""")))
         assertNull(machinesActOpenUrl(JSONObject("""{}""")))
     }
+    @Test fun machines_secret_save_trims_codes_and_clears_only_on_success() {
+        assertEquals(mapOf("sikeys" to "CODE#STATE", "other" to " keep "), machinesActFields("secret-save", mapOf("sikeys" to "  CODE#STATE\r\n", "other" to " keep ")))
+        assertEquals(mapOf("sicode" to "SYNC#1"), machinesActFields("secret-save", mapOf("sicode" to "\nSYNC#1 \n")))
+        assertEquals(mapOf("sikeys" to " raw\n"), machinesActFields("machine-signin", mapOf("sikeys" to " raw\n")))
+        assertEquals("sikeys", machinesClearField("secret-save", "@signin\u001fp1\u001fclaude", true))
+        assertEquals("sicode", machinesClearField("secret-save", "@signin-sync", true))
+        assertNull(machinesClearField("secret-save", "@signin\u001fp1\u001fclaude", false))
+        assertNull(machinesClearField("machine-signin-stop", "p1\u001fclaude", true))
+    }
 }

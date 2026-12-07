@@ -11,6 +11,15 @@ internal fun machinesActOpenUrl(reply: JSONObject?): String? {
     return u.takeIf { it.isNotEmpty() && PageRow.webUrl(it) }
 }
 
+/** Trims pasted sign-in codes/keys (`sikeys`/`sicode`) before `machines.page.act` sends `secret-save`. */
+internal fun machinesActFields(action: String, fields: Map<String, String>): Map<String, String> =
+    if (action != "secret-save") fields
+    else fields.mapValues { (k, v) -> if (k == "sikeys" || k == "sicode") v.trim() else v }
+
+/** The masked sign-in field to clear after `machines.page.act`: only cleared when the hub accepted the send. */
+internal fun machinesClearField(action: String, value: String, ok: Boolean): String? =
+    if (ok && action == "secret-save") (if (value == "@signin-sync") "sicode" else "sikeys") else null
+
 /** Settings, Machines: the hub's rows (machines.page), drawn by the same PageRows as Voice. A press goes to machines.page.act {action, value, fields}. */
 object DataMachines {
     var rows by mutableStateOf<List<JSONObject>>(emptyList()); private set
@@ -23,13 +32,22 @@ object DataMachines {
         try { val r = DataClient.call("machines.page"); rows = r.optJSONArray("rows").let { a -> if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) } }; busy = r.optBoolean("busy"); error = "" }
         catch (e: Exception) { error = e.message ?: "" }
     }
-    suspend fun act(action: String, value: String, fields: Map<String, String>, openUrl: ((String) -> Unit)? = null) {
-        try {
-            val reply = DataClient.call("machines.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(fields as Map<*, *>)))
+    suspend fun act(action: String, value: String, fields: Map<String, String>, openUrl: ((String) -> Unit)? = null): Boolean {
+        val sendFields = machinesActFields(action, fields)
+        var actError = ""
+        val ok = try {
+            val reply = DataClient.call("machines.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(sendFields as Map<*, *>)))
             machinesActOpenUrl(reply)?.let { openUrl?.invoke(it) }
             error = ""
-        } catch (e: Exception) { error = e.message ?: "" }
+            true
+        } catch (e: Exception) {
+            actError = e.message ?: ""
+            error = actError
+            false
+        }
         load()
+        if (actError.isNotEmpty()) error = actError
+        return ok
     }
 }
 
@@ -50,9 +68,9 @@ internal fun MachinesSettings(highlighted: Boolean = false) {
             !low.contains("enterprise") && !isEntBtn
         }
     }
-    // a masked box's Send (the sign-in panel's): its text is emptied once sent, never kept
+    // a masked box's Send (the sign-in panel's): its text is emptied only once the hub accepted it
     PageRows(Msg.android_machines_head, "machines", filtered, DataMachines.error, highlighted = highlighted) { action, value, sent ->
-        DataMachines.act(action, value, sent) { url -> pageLocal(ctx, "open-url", url) }
-        if (action == "secret-save") (if (value == "@signin-sync") "sicode" else "sikeys") else null
+        val ok = DataMachines.act(action, value, sent) { url -> pageLocal(ctx, "open-url", url) }
+        machinesClearField(action, value, ok)
     }
 }
