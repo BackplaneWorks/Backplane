@@ -406,3 +406,140 @@ export function mountTerminalPane(
     },
   };
 }
+
+import { startMachineSession } from "./terminal-state";
+import type { HubClient } from "../ws";
+
+export function openMachineTerminal(hub: HubClient, link: string, name: string): void {
+  ensureXtermCss();
+  const dialog = document.createElement("dialog");
+  dialog.className = "bp-machine-terminal";
+  dialog.setAttribute("aria-label", "Terminal on " + name);
+  const header = document.createElement("header");
+  const destination = document.createElement("strong");
+  destination.textContent = name;
+  destination.title = link;
+  const status = document.createElement("span");
+  status.setAttribute("role", "status");
+  const retry = document.createElement("button");
+  retry.textContent = "Reconnect";
+  retry.hidden = true;
+  const close = document.createElement("button");
+  close.textContent = "Close";
+  const host = document.createElement("div");
+  host.className = "bp-term-host";
+  const copy = document.createElement("button");
+  copy.textContent = "Copy";
+  const paste = document.createElement("button");
+  paste.textContent = "Paste";
+  header.append(destination, status, copy, paste, retry, close);
+  dialog.append(header, host);
+  document.body.append(dialog);
+  dialog.showModal();
+  const term = new Terminal({ scrollback: 5000, cursorBlink: true, theme: xtermTheme(document.documentElement.classList.contains("light")) });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.open(host);
+  let session = "", generation = 0, ready = false, ended = false;
+  const fail = (message: unknown) => {
+    ready = false;
+    const reason = message instanceof Error ? message.message : String(message);
+    status.textContent = reason.startsWith("Disconnected") ? reason : "Disconnected · " + reason;
+    retry.hidden = false;
+  };
+  const resize = () => {
+    fit.fit();
+    if (ready) void hub.rpc("term.resize", { key: session, cols: term.cols, rows: term.rows }).catch(fail);
+  };
+  copy.onclick = async () => {
+    const text = term.getSelection();
+    if (text) try { await navigator.clipboard.writeText(text); } catch { status.textContent = "Clipboard unavailable"; }
+    term.focus();
+  };
+  paste.onclick = async () => {
+    if (!ready) return;
+    const gen = generation;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (ready && gen === generation && dialog.open) term.paste(text);
+    } catch { status.textContent = "Clipboard unavailable"; }
+    term.focus();
+  };
+  const connect = async () => {
+    const gen = ++generation;
+    ready = false;
+    retry.hidden = true;
+    status.textContent = "Connecting…";
+    try {
+      if (!link || link.includes("~") || !hub.hasFeature("machineTerminal")) throw Error("Remote terminal unavailable");
+      fit.fit();
+      if (ended && session) {
+        await hub.rpc("term.unwatch", { key: session });
+        if (gen !== generation) return;
+        session = "";
+        ended = false;
+      }
+      if (!session) {
+        const key = await startMachineSession(link, hub.hasFeature("machineTerminal"), term.cols, term.rows, (m,p) => hub.rpc(m,p));
+        if (gen !== generation) {
+          if (!dialog.open) void hub.rpc("term.stop", { key }).catch(() => {});
+          return;
+        }
+        session = key;
+      }
+      const snap = await hub.rpc<{key?: string; on?: string; b?: string; state?: string}>("term.watch", { key: session });
+      if (gen !== generation) return;
+      if (snap.key !== session || snap.on !== link) throw Error("Terminal destination mismatch");
+      term.reset();
+      if (snap.b && snap.b.length <= 4194304) term.write(decodeBase64Bytes(snap.b));
+      ready = snap.state === "running";
+      status.textContent = ready ? "Connected" : "Disconnected · " + (snap.state || "No session");
+      ended = snap.state === "stopped" || !!snap.state?.startsWith("exited ");
+      retry.hidden = ready;
+      resize();
+      term.focus();
+    } catch (err) { if (gen === generation) fail(err); }
+  };
+  let writes = Promise.resolve();
+  let queued = 0;
+  term.onData((input) => {
+    if (!ready || !input) return;
+    const bytes = new TextEncoder().encode(input).length;
+    if (queued + bytes > 65536) { status.textContent = "Input buffer full"; return; }
+    const gen = generation;
+    queued += bytes;
+    writes = writes.then(async () => {
+      try {
+        if (ready && gen === generation) await hub.rpc("term.write", { key: session, b: encodeBase64Utf8(input) });
+      } catch (err) { if (gen === generation) fail(err); }
+      finally { queued -= bytes; }
+    });
+  });
+  const off = hub.onFrame(f => {
+    if (!ready || f.t !== "d" || f.k !== "term" || f.key !== session) return;
+    if (f.reset) term.reset();
+    if (typeof f.b === "string" && f.b.length <= 4194304) term.write(decodeBase64Bytes(f.b));
+    if (typeof f.state === "string" && f.state !== "running") {
+      ended = f.state === "stopped" || f.state.startsWith("exited ");
+      fail("Disconnected · " + f.state);
+    }
+  });
+  const stateOff = hub.onState(state => {
+    if (state !== "connected") { ++generation; fail("Disconnected"); }
+  });
+  const observer = new ResizeObserver(resize);
+  observer.observe(host);
+  retry.onclick = () => void connect();
+  close.onclick = () => dialog.close();
+  dialog.addEventListener("close", () => {
+    ++generation;
+    ready = false;
+    observer.disconnect(); off(); stateOff(); term.dispose(); dialog.remove();
+    if (session) {
+      void hub.rpc("term.stop", { key: session }).catch(() => {}).finally(() => {
+        void hub.rpc("term.unwatch", { key: session }).catch(() => {});
+      });
+    }
+  }, { once: true });
+  void connect();
+}

@@ -69,3 +69,25 @@ describe("TerminalSwitchState", () => {
     expect(st.canSendInput()).toBe(true);
   });
 });
+
+import { machineSession, startMachineSession } from "../src/viewers/terminal-state";
+test("paired terminal requires a remote session for the requested owner", () => {
+  for (const reply of [{}, {key:"desk"}, {on:"desk", key:"desk~local"}, {on:"other", key:"desk~rterm:1"}, {on:"desk", key:"other~rterm:1"}])
+    expect(machineSession("desk",reply)).toBe("");
+  expect(machineSession("desk",{on:"desk",key:"desk~rterm:1"})).toBe("desk~rterm:1");
+});
+
+test("unavailable or refused transport cannot create a local shell or attach a mismatched session", async () => {
+  const methods: string[] = [];
+  const refused = async (method: string) => { methods.push(method); throw Error("unknown method"); };
+  for (const [link, supported] of [["desk", false], ["", true], ["desk~other", true]] as const) {
+    await expect(startMachineSession(link, supported, 80, 24, refused)).rejects.toThrow("unavailable");
+  }
+  expect(methods).toEqual([]);
+  await expect(startMachineSession("desk", true, 80, 24, refused)).rejects.toThrow("unknown method");
+  await expect(startMachineSession("desk", true, 80, 24, async (m) => {
+    methods.push(m);
+    return {on:"desk", key:"other~rterm:2"};
+  })).rejects.toThrow("destination mismatch");
+  expect(methods).toEqual(["machine.term.new","machine.term.new"]);
+});

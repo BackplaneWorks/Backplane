@@ -11,6 +11,7 @@
 use crate::{hub::Command, i18n::{t, tf, trs}, screens::settings::Secret, theme, vt::{self, Vt}, Backplane};
 use gpui::{actions, prelude::*, *};
 use serde_json::json;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 actions!(term, [Copy, Paste]);
@@ -39,7 +40,21 @@ impl Sel {
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum Unit { #[default] Cell, Word, Row }
 
+const MACHINE_TAG: u64 = 1 << 55;
+fn remote_key<'a>(link: &str, reply: &'a serde_json::Value) -> Option<&'a str> {
+    let key = reply["key"].as_str()?;
+    let (owner, session) = key.split_once('~')?;
+    (reply["on"] == link && owner == link && !owner.is_empty()
+        && session.strip_prefix("rterm:").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))).then_some(key)
+}
+
 pub struct Term {
+    remote: Option<String>,
+    remote_status: String,
+    remote_name: String,
+    remote_ready: bool,
+    remote_tag: u64,
+    pending: HashMap<u64, String>,
     pub open: bool,
     /// The thread whose shell is on show ("" before the first).
     pub key: String,
@@ -141,6 +156,17 @@ pub fn panel_in(vw: f32, vh: f32, left: f32, right: f32) -> (f32, f32, f32, f32)
     let w = (area - 160.).min(1000.).max(320.).min(area); let h = (vh * 0.48).min(460.).max(180.);
     ((left + (area - w) / 2.).max(0.), (vh - h - 150.).max(40.), w, h)
 }
+fn remote_state(state: &str) -> String {
+    match state {
+        "running" => trs("Connected"),
+        "" => trs("Disconnected"),
+        _ => format!("{} · {}", trs("Disconnected"), state_word(state)),
+    }
+}
+fn panel_bounds(remote: bool, v: Size<Pixels>, left: f32) -> (f32,f32,f32,f32) {
+    if remote { (0., 0., f32::from(v.width), f32::from(v.height)) }
+    else { panel_in(f32::from(v.width), f32::from(v.height), left, super::viewer::RAIL_W) }
+}
 /// The text of one absolute row (the scrollback's first row is 0).
 fn row_text(vt: &Vt, abs: usize) -> String {
     let (hist, rows) = (vt.history(), vt.rows());
@@ -212,7 +238,7 @@ pub fn shown_runs(runs: &[vt::VRun]) -> std::borrow::Cow<'_, [vt::VRun]> {
 impl Term {
     pub fn new(focus: FocusHandle) -> Term { Term { focus: Some(focus), ..Term::new_detached() } }
     pub fn new_detached() -> Term {
-        Term { open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, scroll: 0, tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
+        Term { remote: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, scroll: 0, tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
     }
     pub fn focused(&self, window: &Window) -> bool { self.focus.as_ref().is_some_and(|f| f.is_focused(window)) }
     pub fn take_keys(&self, window: &mut Window) { if let Some(f) = &self.focus { f.focus(window) } }
@@ -308,9 +334,88 @@ impl Term {
 
 impl Backplane {
     fn term_rpc(&self, m: &str, p: serde_json::Value) { let _ = self.tx.try_send(Command::Rpc(m.into(), Secret(p), "term")); }
+    pub(crate) fn machine_terminal(&mut self, packed: &str, cx: &mut Context<Self>) {
+        let link = packed.split('\u{1f}').next().unwrap_or("");
+        if link.is_empty() || link.contains('~') { self.error = t("delivery.action.choose.machine"); cx.notify(); return }
+        self.term_hide(cx);
+        self.kicad_lend(cx);
+        self.solidcraft_lend(cx);
+        let t = &mut self.screens.term;
+        t.open = true;
+        t.key.clear();
+        t.sel = None;
+        t.scroll = 0;
+        t.prefill = None;
+        t.focus_panel = true;
+        t.remote_tag += 1;
+        let rows = || ["settings","tour"].into_iter().flat_map(|page| self.data[page]["rows"].as_array().into_iter().flatten());
+        t.remote_name = rows().flat_map(|row| row["buttons"].as_array().into_iter().flatten())
+            .find(|b| b["action"] == "machine-terminal-open" && b["value"] == link && b["machineName"].is_string())
+            .and_then(|b| b["machineName"].as_str())
+            .or_else(|| rows().find(|r| r["machine"] == link).and_then(|r| r["label"].as_str())).unwrap_or(link).to_owned();
+        t.remote = Some(link.to_owned());
+        t.remote_ready = false;
+        t.remote_status = trs("Connecting…");
+        self.remote_request(cx);
+    }
+    fn remote_request(&mut self, cx: &mut Context<Self>) {
+        let t = &mut self.screens.term;
+        let Some(link) = t.remote.clone() else { return };
+        if t.pending.contains_key(&t.remote_tag) { return }
+        t.remote_ready = false;
+        t.remote_status = trs("Connecting…");
+        t.remote_tag += 1;
+        if t.screens.get(&t.key).is_some_and(|s| s.state == "stopped" || s.state.starts_with("exited ")) {
+            t.screens.remove(&t.key);
+            t.key.clear();
+            t.sel = None;
+            t.scroll = 0;
+        }
+        let (method, params) = if t.key.is_empty() {
+            ("machine.term.new", json!({"on":link,"cols":t.size.0,"rows":t.size.1}))
+        } else {
+            ("machine.term.read", json!({"thread":t.key}))
+        };
+        if self.tx.try_send(Command::Ask(method.into(), params, t.remote_tag)).is_ok() {
+            t.pending.insert(t.remote_tag, link);
+        } else { t.remote_status = trs("Disconnected"); }
+        cx.notify();
+    }
+    pub(crate) fn remote_answer(&mut self, tag: u64, reply: &serde_json::Value, cx: &mut Context<Self>) -> bool {
+        let t = &mut self.screens.term;
+        let Some(link) = t.pending.remove(&tag) else { return false };
+        let result = &reply["result"];
+        let key = if reply["ok"] == true { remote_key(&link,result) } else { None };
+        if t.remote_tag != tag || t.remote.as_ref() != Some(&link) {
+            if let Some(key) = key.filter(|key| *key != t.key) { self.term_rpc("machine.term.stop", json!({"thread":key})); }
+            return true
+        }
+        if let Some(key) = key.filter(|key| t.key.is_empty() || *key == t.key) {
+            t.focus_panel = true;
+            t.key = key.to_owned();
+            t.ensure(key);
+            t.remote_ready = result["state"] == "running";
+            t.remote_status = remote_state(result["state"].as_str().unwrap_or(""));
+            let bytes = result["b"].as_str().filter(|s| s.len() <= 4*1024*1024).and_then(|s| STANDARD.decode(s).ok()).unwrap_or_default();
+            let size = (t.size.0 as usize, t.size.1 as usize);
+            t.frame(key,None,&bytes,Some(size),result["state"].as_str());
+            if t.remote_ready { self.term_rpc("machine.term.resize", json!({"thread":key,"cols":size.0,"rows":size.1})); }
+        } else {
+            let reason = if reply["ok"] == false { crate::hub::rpc_error(reply) } else { crate::i18n::t("remote.reply.failed") };
+            t.remote_status = tf("machines.setup.ui.disconnected", &[("reason",reason.into())]);
+        }
+        cx.notify();
+        true
+    }
     fn term_send(&mut self, bytes: Vec<u8>) {
         if bytes.is_empty() || self.screens.term.key.is_empty() { return }
         let key = self.screens.term.key.clone();
+        if self.screens.term.remote.is_some() {
+            if self.screens.term.remote_ready {
+                for chunk in bytes.chunks(MAX_INPUT) { self.term_rpc("machine.term.write", json!({"thread":key,"b":STANDARD.encode(chunk)})); }
+            }
+            return
+        }
         for chunk in bytes.chunks(MAX_INPUT) { self.term_rpc("term.input", json!({"thread": key, "b": chunk})); }
     }
     /// Show the open thread's shell and give it the keyboard (the hub starts it, or only resizes one that runs).
@@ -318,6 +423,7 @@ impl Backplane {
     /// which the hub may not have selected under the page (term_key_of).
     pub(crate) fn term_chat(&self) -> String { term_key_of(&self.data, &self.selected) }
     fn term_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screens.term.remote.is_some() { self.term_hide(cx); }
         let key = self.term_chat();
         if key.is_empty() { self.error = trs("Open a thread first: the terminal works in its folder."); cx.notify(); return }
         self.kicad_lend(cx);
@@ -331,6 +437,11 @@ impl Backplane {
     /// Put the terminal away; the shell runs on, and the message box has the keyboard.
     pub(crate) fn term_hide(&mut self, cx: &mut Context<Self>) -> bool {
         if !self.screens.term.open { return false }
+        if self.screens.term.remote.take().is_some() {
+            let key = std::mem::take(&mut self.screens.term.key);
+            self.screens.term.screens.remove(&key);
+            if !key.is_empty() { self.term_rpc("machine.term.stop",json!({"thread":key})); }
+        }
         let t = &mut self.screens.term; t.open = false; t.dragging = false;
         // a chat terminal popped out goes back to its card's size
         if let Some(home) = t.card(&t.key).map(|c| c.home).filter(|h| h.0 > 0) { let key = t.key.clone(); self.term_rpc("term.resize", json!({"thread": key, "cols": home.0, "rows": home.1})); }
@@ -382,11 +493,14 @@ impl Backplane {
         }
     }
     pub(crate) fn term_frame(&mut self, key: &str, pid: Option<i32>, bytes: &[u8], reset: Option<(usize, usize)>, state: Option<String>, cx: &mut Context<Self>) {
+        if self.screens.term.remote.is_some() && key == self.screens.term.key {
+            if let Some(st) = &state { self.screens.term.remote_ready = st == "running"; self.screens.term.remote_status = remote_state(st); }
+        }
         let rows_before = self.screens.term.card(key).map(|c| card_window(c.vt, c.open).1);
         let (replies, off) = self.screens.term.frame(key, pid, bytes, reset, state.as_deref());
         // the panel puts a screen of another size back to its own, only while it shows it (a phone may hold it at another size meanwhile)
-        if off && self.screens.term.open { let (c, r) = self.screens.term.size; self.screens.term.resize(c, r); self.term_rpc("term.resize", json!({"thread": key, "cols": c, "rows": r})); }
-        self.term_send(replies);
+        if off && key == self.screens.term.key && self.screens.term.open { let (c, r) = self.screens.term.size; self.screens.term.resize(c, r); self.term_rpc(if self.screens.term.remote.is_some() && self.screens.term.key == key { "machine.term.resize" } else { "term.resize" }, json!({"thread": key, "cols": c, "rows": r})); }
+        if key == self.screens.term.key { self.term_send(replies); }
         if self.screens.term.prefill.as_ref().is_some_and(|p| p.0 == key) { self.term_prefill(cx); }
         if (key == self.screens.term.key && self.screens.term.open) || self.screens.term.has_card(key) {
             // a card that grew or shrank is measured again
@@ -420,6 +534,7 @@ impl Backplane {
     pub(crate) fn card_expand(&mut self, key: &str, cx: &mut Context<Self>) { self.screens.term.card_toggle(key); self.card_remeasure(key); self.ui_epoch += 1; cx.notify(); }
     /// The card in the floating panel: the same session, at the panel's size, with the keyboard (put away, it goes back to the card's size).
     pub(crate) fn card_pop(&mut self, key: &str, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.screens.term.remote.is_some() { self.term_hide(cx); }
         let t = &mut self.screens.term; t.open = true; t.key = key.to_string(); t.sel = None; t.scroll = 0; t.ensure(key);
         let (c, r) = t.size; t.resize(c, r);
         self.term_rpc("term.resize", json!({"thread": key, "cols": c, "rows": r}));
@@ -440,12 +555,18 @@ impl Backplane {
         self.ui_epoch += 1; cx.notify();
     }
     /// A new connection to the hub (the first, or after a drop): what was printed meanwhile is lost, so the shell on show is asked for again.
-    pub(crate) fn term_rejoin(&mut self) {
+    pub(crate) fn remote_disconnected(&mut self) {
+        let t = &mut self.screens.term;
+        t.pending.clear();
+        if t.remote.is_some() { t.remote_ready = false; t.remote_status = trs("Disconnected"); }
+    }
+    pub(crate) fn term_rejoin(&mut self, cx: &mut Context<Self>) {
+        if self.screens.term.remote.is_some() && !self.screens.term.key.is_empty() { self.remote_request(cx); }
         // the cards' screens are drawn again from snapshots: what they printed meanwhile reached no screen here
         let cards: Vec<String> = self.screens.term.card_keys().map(|(k, _)| k.clone()).filter(|k| *k != self.screens.term.key || !self.screens.term.open).collect();
         for k in cards { self.term_rpc("term.snap", json!({"key": k})); }
         let t = &self.screens.term;
-        if !t.open || t.key.is_empty() { return }
+        if t.remote.is_some() || !t.open || t.key.is_empty() { return }
         let (key, (c, r)) = (t.key.clone(), t.size);
         self.term_rpc("term.open", json!({"thread": key, "cols": c, "rows": r}));
         self.term_rpc("term.snap", json!({"key": key}));
@@ -467,7 +588,7 @@ impl Backplane {
         // the panel follows the thread on screen: its own shell, or a card of it popped out
         let shown = self.screens.term.key.clone();
         let of_thread = shown == key || shown.strip_prefix("x:").and_then(|r| r.rsplit_once(':')).map_or(false, |(th, _)| th == key);
-        if !key.is_empty() && !of_thread {
+        if self.screens.term.remote.is_none() && !key.is_empty() && !of_thread {
             let focused = self.screens.term.focused(window);
             self.term_show(window, cx);
             if !focused { self.want_focus = true; }
@@ -476,14 +597,21 @@ impl Backplane {
         let cw = window.text_system().advance(font, px(FONT_PX), 'm').map(|s| f32::from(s.width)).unwrap_or(FONT_PX * 0.6).max(1.);
         let v = window.viewport_size();
         let left = if self.screens.side_shown { self.local.sidebar_px as f32 } else { super::viewer::STRIP_W };
-        let (_, _, w, h) = panel_in(f32::from(v.width), f32::from(v.height), left, super::viewer::RAIL_W); // the box `view` draws
+        let (_, _, w, h) = panel_bounds(self.screens.term.remote.is_some(), v, left); // the box `view` draws
         let (c, r) = grid_size(w - 2. * PAD, h - HEAD * crate::scale::s() - 2. * PAD, cw, LINE_PX);
         self.screens.term.cell = (cw, LINE_PX);
-        if self.screens.term.resize(c, r) { let key = self.screens.term.key.clone(); self.term_rpc("term.resize", json!({"thread": key, "cols": c, "rows": r})); }
+        if self.screens.term.resize(c, r) {
+            let panel = &self.screens.term;
+            if !panel.key.is_empty() && (panel.remote.is_none() || panel.remote_ready) {
+                let method = if panel.remote.is_some() { "machine.term.resize" } else { "term.resize" };
+                self.term_rpc(method, json!({"thread":panel.key,"cols":c,"rows":r}));
+            }
+        }
     }
     fn term_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         // Esc shuts the panel's right-click menu (the keyboard stays here while it is open) rather than reaching the shell
         if self.screens.ctx.is_some() && e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() { self.ctx_close(cx); cx.stop_propagation(); return }
+        if self.screens.term.remote.is_some() && !self.screens.term.remote_ready { cx.stop_propagation(); return }
         let Some(vt) = self.screens.term.vt() else { return };
         let bytes = bytes_for(&e.keystroke, vt);
         if bytes.is_empty() { return }
@@ -601,7 +729,7 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
     if !t.open { return None }
     let c = |n: &str| theme::color(light, n);
     let v = window.viewport_size();
-    let (x, y, w, h) = panel_in(f32::from(v.width), f32::from(v.height), left, super::viewer::RAIL_W);
+    let (x, y, w, h) = panel_bounds(t.remote.is_some(), v, left);
     let (cw, lh) = t.cell;
     let focused = t.focused(window);
     let focus = t.focus.clone()?; let grid = t.grid.clone();
@@ -635,7 +763,7 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
     let hint = tf("gpui.c.term.hint", &[("hide", crate::keys::hint(l, "term").into()), ("copy", crate::keys::show("secondary-shift-c", crate::keys::mac()).into()), ("paste", crate::keys::show("secondary-shift-v", crate::keys::mac()).into())]);
     // a card popped out says its own title, not its thread's
     let card = t.screens.get(&t.key).map(|s| s.title.clone()).filter(|x| !x.is_empty());
-    /* i18n-ok: names around a translated word */ let label = if !name.is_empty() { name } else if let Some(ct) = card { format!("{} · {ct}", trs("Terminal")) } else if title.is_empty() { trs("Terminal") } else { format!("{} · {title}", trs("Terminal")) };
+    /* i18n-ok: names around a translated word */ let label = if t.remote.is_some() { format!("{} · {} · {}", trs("Terminal"), t.remote_name, t.remote_status) } else if !name.is_empty() { name } else if let Some(ct) = card { format!("{} · {ct}", trs("Terminal")) } else if title.is_empty() { trs("Terminal") } else { format!("{} · {title}", trs("Terminal")) };
     /* i18n-ok: a translated count */ let label = if scroll > 0 { format!("{label} · {}", tf("gpui.c.term.back", &[("n", scroll.into())])) } else { label };
     Some(div().id("floating-terminal").absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().flex_col()
         .bg(rgb(vt::DEFAULT_BG)).border_1().border_color(if focused { c("accent") } else { c("line") }).shadow_lg()
@@ -665,7 +793,9 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
         .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); this.term_menu(e.position, cx); }))
         .child(div().h(crate::scale::tpx(HEAD)).flex_shrink_0().px_3().flex().items_center().gap_3().border_b_1().border_color(rgb(0x2a2f3a)).text_size(crate::scale::tpx(11.))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(vt::DEFAULT_FG)).child(label))
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(rgb(0x8a90a0)).whitespace_nowrap().child(hint))
+            .when(t.remote.is_none(), |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(rgb(0x8a90a0)).whitespace_nowrap().child(hint)))
+            .when(t.remote.is_some(), |d| d.child(div().id("remote-copy").cursor_pointer().child(trs("Copy")).on_click(cx.listener(|this, _, _, cx| this.term_copy(cx)))).child(div().id("remote-paste").cursor_pointer().child(trs("Paste")).on_click(cx.listener(|this, _, _, cx| this.term_paste(cx)))))
+            .when(t.remote.is_some() && !t.remote_ready && !t.pending.contains_key(&t.remote_tag), |d| d.child(div().id("term-reconnect").cursor_pointer().child(trs("Reconnect")).on_click(cx.listener(|this, _, _, cx| this.remote_request(cx)))))
             .child(div().id("term-close").cursor_pointer().px_1().text_color(rgb(0x8a90a0)).hover(|s| s.text_color(rgb(vt::DEFAULT_FG))).child("✕")
                 .on_click(cx.listener(|this, _, _, cx| { this.term_hide(cx); }))))
         .child(div().flex_1().min_h_0().p(px(PAD)).child(body))
@@ -675,6 +805,10 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn remote_identity_is_required() {
+        for r in [json!({"ok":false}),json!({"ok":true,"key":"local"}),json!({"ok":true,"on":"desk","key":"other~rterm:12"}),json!({"ok":true,"on":"other","key":"desk~rterm:12"})] { assert_eq!(remote_key("desk",&r), None); }
+        assert_eq!(remote_key("desk",&json!({"ok":true,"on":"desk","key":"desk~rterm:12"})),Some("desk~rterm:12"));
+    }
     use core::prelude::v1::test;
     #[test] fn a_cards_state_reads_in_japanese() {
         crate::i18n::with_lang("ja", || { assert_eq!(state_word("running"), "実行中"); assert_eq!(state_word("done 0"), "完了 · 終了コード 0"); assert_eq!(state_word("exited 3"), "終了 3"); assert_eq!(state_word("failed to start"), "起動に失敗"); });

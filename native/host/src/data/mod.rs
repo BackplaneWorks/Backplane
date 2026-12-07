@@ -24,7 +24,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "diff", "review", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -1402,7 +1402,7 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
 /// so a machine that is slow or away holds up nothing else on this phone; its reply comes when it comes.
 fn waits_far(v: &Value) -> bool {
     let (m, p) = (s(v, "m"), v.get("p").unwrap_or(&Value::Null));
-    if m.starts_with("term.") { return term::far_wait(m, p) }
+    if m == "machine.term.new" || m.starts_with("term.") { return term::far_wait(m, p) }
     if matches!(m, "subscribe" | "unsubscribe" | "thread.entries" | "thread.open" | "link.resolve") { return false }
     if m == "clone.repos" || m == "clone.signin" { return true } // gh may take seconds: answered later, the socket keeps answering meanwhile
     machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe" | "viewer.watch")
@@ -1518,6 +1518,9 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let favorite_models = crate::settings::models::parse_favorite_keys(&hub.setting(crate::settings::models::FAVORITES_KEY).await.unwrap_or_default());
     let notify_sound = crate::push::sound_on(hub.setting(crate::push::SOUND).await.as_deref());
     let mut hello = json!({"t":"hello","proto":PROTO,"hub":host,"name":name,"version":hub.cfg.version,"epoch":hub.epoch,"seq":seen,"now":now_ms(),"features":FEATURES,"theme":theme,"locale":locale,"favoriteModels":favorite_models,"hubOffer":hub_offer,"hubBack":hub.info_now()["hub.back"].as_str().unwrap_or(""),"commands":crate::session::composer::words(),"notice":notice,"migrating":migrating,"noProvider":no_provider,"notifySound":notify_sound,"enterprisePolicy":crate::enterprise::policy::state_for(&hub.cfg.home).summary_json()}); if let Some(c) = z { hello["z"] = json!(c) }
+    if browser.as_ref().is_some_and(|(id, reg)| reg.browser_machine_setup(id)) {
+        hello["features"].as_array_mut().unwrap().push(json!("machineSetupOwner"));
+    }
     // the home (feature "home", net/home.rs): where the uberbot lives, as this hub sees it; `k:"home"` pushes follow it on a lists subscription
     let mut home_sent = crate::net::home::now(&hub).await; hello["home"] = home_sent.clone();
     // the bot's presence (feature "presence", net/presence.rs): keys and fields a client says in its own language; `k:"presence"` pushes follow it
@@ -1560,6 +1563,19 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     match webpolicy::authorize_with_enterprise(true, method, params, &ent_pol) {
                         Err(denial) => {
                             tx.send(pack(&json!({"t":"reply","id":v["id"],"ok":false,"error":denial.message,"errorCode":denial.code}), json_mode)).await?;
+                            continue
+                        }
+                        Ok(webpolicy::Policy::MachineSetup) => {
+                            let allowed = || reg.browser_machine_setup(device_id);
+                            let result = if allowed() {
+                                crate::net::machinesetup::request(&hub, method, params, allowed).await
+                            } else { Err("Machines setup requires owner approval for this browser".into()) };
+                            let reply = match result {
+                                Ok(data) if allowed() => json!({"t":"reply","id":v["id"],"ok":true,"result":data}),
+                                Err(e) => err_reply(v["id"].clone(), json!(e)),
+                                _ => err_reply(v["id"].clone(), json!("Machines access was removed")),
+                            };
+                            if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&reply, json_mode)).await? { return Ok(()) }
                             continue
                         }
                         Ok(webpolicy::Policy::Devices) => {

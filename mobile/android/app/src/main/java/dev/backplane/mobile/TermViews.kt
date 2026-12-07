@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -176,6 +177,11 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
     var area by remember { mutableStateOf(IntSize.Zero) }
     var ctrl by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    var selection by remember(key) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val open = LocalTermOpen.current
+    val machine = Terms.machine(key)
+    var reconnecting by remember(key) { mutableStateOf(false) }
     val density = LocalDensity.current
     val tp = rememberTermPaint(with(density) { fontSp.sp.toPx() })
     val live = rememberTermPaint(with(density) { (fontSp * pinch).sp.toPx() })
@@ -199,15 +205,36 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
     fun press(sym: Int, text: Int = 0) { out(sc.vt.key(sym, text, if (ctrl) 4 else 0)); ctrl = false }
     fun paste() { clip.getText()?.text?.takeIf { it.isNotEmpty() }?.let { out(sc.vt.paste(it)) } }
 
-    Column(Modifier.fillMaxSize().background(dcs.background)) {
+    Column(Modifier.fillMaxSize().imePadding().background(dcs.background)) {
         // a landscape screen with the keyboard up gives its rows to the terminal: the bar returns with the keyboard down
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         val tight = LocalContext.current.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE && WindowInsets.isImeVisible
-        if (!tight) DBar(sc.vt.title().ifEmpty { sc.title.ifEmpty { title0 } }, back) {
-            val state = sc.stateLine
-            if (state.isNotEmpty()) DMono(termStateLabel(state), termStateColor(state), 11, Modifier.padding(end = 8.dp).testTag("term.state"))
+        if (!tight && machine != null) DBar(Terms.machineName(key) ?: machine, back) {}
+        if (!tight) {
+            @Composable fun controls() {
+            val state = when {
+                machine == null -> sc.stateLine
+                !online -> Tr.t("Disconnected")
+                sc.running -> Tr.t("Connected")
+                sc.stateLine.isEmpty() -> Tr.t("Connecting")
+                else -> Tr.t("Disconnected") + " · " + termStateLabel(sc.stateLine)
+            }
+            if (state.isNotEmpty()) DMono(termStateLabel(state), if (machine != null && online && sc.running) dok else termStateColor(state), 11, Modifier.padding(end = 8.dp).testTag("term.state"))
+            if (machine != null && online && !reconnecting && !sc.running && sc.state.isNotEmpty()) DBtn(Msg.ios_reconnect, false, small = true) {
+                reconnecting = true
+                scope.launch {
+                    try { open(Terms.openMachine(machine, Terms.machineName(key) ?: machine, replacing = key)) }
+                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { DataClient.say(e.message ?: Msg.android_failed_generic) }
+                    finally { reconnecting = false }
+                }
+            }
             if (sc.running) DBtn(Msg.composer_stop, false, modifier = Modifier.testTag("term.stop"), danger = true) { Terms.stop(key) }
             Spacer(Modifier.width(4.dp))
+            }
+            if (machine == null) DBar(sc.vt.title().ifEmpty { sc.title.ifEmpty { title0 } }, back) { controls() }
+            else Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) { controls() }
         }
         // the thread's 8 dp side inset: the grid sits inside it (its columns lose only the inset), the touch area and the dark field stay full width
         Box(Modifier.weight(1f).fillMaxWidth().background(Color(argb(VT_DEFAULT_BG)))) {
@@ -236,8 +263,18 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
                 drawTerm(lines, live, if (scroll == 0) sc.vt.cursor() else null)
             }
             DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text(Msg.native_text_select_action) }, {
+                    menu = false
+                    selection = sc.vt.lines(scroll).joinToString("\n") { line -> line.runs.joinToString("") { it.text }.trimEnd() }.trimEnd()
+                })
                 DropdownMenuItem({ Text(Msg.android_paste, fontFamily = BpUi) }, { menu = false; paste() }, Modifier.testTag("term.menu.paste"))
-                DropdownMenuItem({ Text(Msg.android_term_copy, fontFamily = BpUi) }, { menu = false; clip.setText(AnnotatedString(sc.vt.lines(0).joinToString("\n") { l -> l.runs.joinToString("") { it.text } }.trimEnd())) }, Modifier.testTag("term.menu.copy"))
+                DropdownMenuItem({ Text(Msg.android_term_copy, fontFamily = BpUi) }, { menu = false; clip.setText(AnnotatedString(sc.vt.lines(scroll).joinToString("\n") { l -> l.runs.joinToString("") { it.text } }.trimEnd())) }, Modifier.testTag("term.menu.copy"))
+            }
+            selection?.let { value ->
+                AlertDialog(onDismissRequest = { selection = null },
+                    text = { androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(value, Modifier.verticalScroll(rememberScrollState()), fontFamily = BpMono)
+                    } }, confirmButton = { TextButton(onClick = { selection = null }) { Text(Msg.common_close) } })
             }
             // the keyboard's door: a field nobody sees; what it receives is the program's input
             BasicTextField(
@@ -274,10 +311,17 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
                     Text(label, color = if (on) dcs.onPrimary else dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
+            if (machine != null) {
+                K(Tr.t("Copy"), tag = "Copy") {
+                    val visible = sc.vt.lines(scroll).joinToString("\n") { line -> line.runs.joinToString("") { it.text }.trimEnd() }
+                    clip.setText(AnnotatedString(visible.trimEnd()))
+                }
+                K(Msg.android_paste, tag = "Paste") { paste() }
+            }
             K(Msg.native_key_esc, tag = "Esc") { press(65307, 27) }; K(Msg.native_key_tab, tag = "Tab") { press(65289, 9) }; K("Ctrl", ctrl) { ctrl = !ctrl }
             K("←", tag = "left") { press(65361) }; K("↑", tag = "up") { press(65362) }; K("→", tag = "right") { press(65363) }; K("↓", tag = "down") { press(65364) }
             K("|", tag = "pipe") { typed('|'.code) }; K("~", tag = "tilde") { typed('~'.code) }; K("/", tag = "slash") { typed('/'.code) }; K("-", tag = "dash") { typed('-'.code) }
-            K(Msg.android_paste, tag = "Paste") { paste() }
+            if (machine == null) K(Msg.android_paste, tag = "Paste") { paste() }
         }
     }
 }

@@ -28,16 +28,38 @@ impl std::fmt::Debug for Secret { fn fmt(&self, f: &mut std::fmt::Formatter<'_>)
 pub const MAX_ROWS: usize = 300;
 
 pub fn parse(settings: &Value) -> Vec<Row> {
-    settings["rows"].as_array().into_iter().flatten().map(|r| Row {
+    let mut rows: Vec<Row> = settings["rows"].as_array().into_iter().flatten().map(|r| Row {
         label: string(r, "label"), note: string(r, "note"),
         buttons: r["buttons"].as_array().into_iter().flatten().map(|b| Btn { label: string(b, "label"), action: string(b, "action"), value: string(b, "value"), on: b["on"].as_bool().unwrap_or(false) }).collect(),
         fields: r["fields"].as_array().into_iter().flatten().map(|f| { let vault = f["vault"].as_bool().unwrap_or(false); Field { name: string(f, "name"), hint: string(f, "hint"), secret: f["secret"].as_bool().unwrap_or(false), value: if vault { String::new() } else { string(f, "value") }, vault } }).collect(),
         qr: r["qr"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
         qrnote: string(r, "qrnote"), local: r["local"].as_bool().unwrap_or(false), tone: string(r, "tone"),
         kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["head"] == true || r["sub"] == true
-            || r["select"].is_object()
+            || r["provider"].is_string() || r["vmId"].is_string() || r["readiness"].is_object() || r["select"].is_object()
             || r["fields"].as_array().map_or(false, |f| f.iter().any(|f| f["w"].is_u64())) { r.clone() } else { Value::Null },
-    }).collect()
+    }).collect();
+    // The hub places a machine's readiness below its sign-in step, after any provider subrows.
+    for i in 0..rows.len() {
+        if !rows[i].raw["step"].is_string() || !rows[i].buttons.iter().any(|b| matches!(b.action.as_str(), "machine-signin-open" | "machine-signin-close")) { continue }
+        let Some(next) = rows[i + 1..].iter().find(|r| r.raw["step"].is_string()) else { continue };
+        let readiness = &next.raw["readiness"];
+        let Some(ready) = readiness["providerSignedIn"].as_bool() else { continue };
+        let Some(provider) = readiness["provider"].as_str().filter(|s| !s.is_empty()) else { continue };
+        /* i18n-ok: provider product names inserted into the localized readiness message */ let title = match provider { "claude" => "Claude", "codex" => "Codex", "agy" => "Antigravity", s => s };
+        rows[i].note = tf(if ready { "gpui.machines.provider.ready" } else { "gpui.machines.provider.required" }, &[("provider", title.into())]);
+        rows[i].raw["step"] = Value::String(if ready { "done" } else { "todo" }.into());
+    }
+    if rows.iter().any(|r| r.raw["provider"].is_string()) {
+        let primary = rows.iter().enumerate().flat_map(|(i,r)| r.buttons.iter().enumerate()
+            .filter(move |(_,b)| b.on && !(r.raw["scope"] == "machine" && r.raw["provider"] == "claude"))
+            .map(move |(j,b)| (match b.action.as_str() { "open-url" => 0, "machine-signin-sync" => 1, _ => 2 },i,j))).min();
+        for (i,row) in rows.iter_mut().enumerate() {
+            for (j,b) in row.buttons.iter_mut().enumerate() {
+                b.on = b.on && primary.is_some_and(|(_,ri,bi)| (ri,bi) == (i,j));
+            }
+        }
+    }
+    rows
 }
 
 /// What a typed change sends: a form field's text as `bfield`; a vault field's text never (None).
@@ -987,6 +1009,24 @@ pub fn structure(settings: &Value) -> String {
     serde_json::json!({"keys": settings.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(), "rows": rows}).to_string()
 }
 
+/// Provider and VM phases are host state. An unfamiliar phase has no badge.
+fn setup_status(row: &Value) -> Option<(&'static str, &'static str)> {
+    let phase = row["phase"].as_str()?;
+    if row["vmId"].is_string() {
+        return Some(match phase {
+            "available" => ("machines.setup.ui.available","dim"), "connecting" => ("machines.setup.ui.connecting","warn"),
+            "failed" => ("machines.setup.ui.failed","bad"), "paired" => ("machines.setup.ui.paired","ok"), _ => return None,
+        })
+    }
+    if !row["provider"].is_string() { return None }
+    Some(match phase {
+        "absent" => ("machines.setup.ui.absent","dim"), "installing" => ("machines.setup.ui.installing","warn"),
+        "installed" => ("machines.setup.ui.installed","dim"), "signing-in" => ("machines.setup.ui.signing","warn"),
+        "oauth" | "device-code" => ("machines.setup.ui.waiting","warn"), "verifying" => ("machines.setup.ui.verifying","warn"),
+        "signed-in" => ("machines.setup.ui.signed","ok"), "failed" => ("machines.setup.ui.failed","bad"), _ => return None,
+    })
+}
+
 /// How far a `sub` row is set in from its rule.
 const SUB_IN: f32 = 15.;
 /// The most chips on one line of a row's controls.
@@ -1004,12 +1044,24 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
     if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, r, i, avail) { return e } }
+    let mut display = std::borrow::Cow::Borrowed(r);
+    if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty()) {
+        display.to_mut().buttons.retain(|b| !(b.action == "copy" && b.value == code));
+    }
+    if r.raw["scope"] == "synced" && r.raw["provider"] == "claude" && display.note.is_empty() {
+        display.to_mut().note = crate::i18n::t("machines.setup.ui.sync");
+    }
+    if display.buttons.iter().any(|b| b.action == "machine-home" && b.value == "back") && !display.note.contains("Move back") {
+        display.to_mut().note.push('\n');
+        display.to_mut().note.push_str(&crate::i18n::t("machines.setup.ui.moveback"));
+    }
+    let r = &display;
     let c = |n: &str| theme::color(light, n);
     let has_field = r.fields.iter().any(|f| fields.contains_key(&f.name));
     let select = select_ui.and_then(|_| super::dropdown::parse(&r.raw));
     let has_ctrl_box = has_field || select.is_some();
     let controls = !r.buttons.is_empty() || has_ctrl_box || !r.qr.is_empty();
-    if !controls && r.note.is_empty() && r.raw["step"].is_null() {
+    if !controls && r.note.is_empty() && r.raw["step"].is_null() && setup_status(&r.raw).is_none() && !r.raw["readiness"].is_object() {
         return words(cx, light, div().pt_4().pb_1().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), trs(&r.label)).into_any_element();
     }
     // a paragraph that opens a group: the heading, its words under it, no hairline (it is not a setting)
@@ -1050,7 +1102,8 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         // a step of a set-up list (the hub's `step`): a tick in a filled box when done, an empty box when still to do, before its label
         let label = match r.raw["step"].as_str() {
             Some(st) => { let done = st == "done";
-                let mark = div().flex_none().size(crate::scale::tpx(14.)).mt(px(2.)).flex().items_center().justify_center().border_1().border_color(c(if done { "ok" } else { "rule" })).when(done, |d| d.child(crate::art::icon("check", 10., c("ok"))));
+                let failed = matches!(r.raw["phase"].as_str(), Some("failed" | "refused"));
+                let mark = div().flex_none().size(crate::scale::tpx(14.)).mt(px(2.)).flex().items_center().justify_center().border_1().border_color(c(if done { "ok" } else if failed { "bad" } else { "rule" })).when(done, |d| d.child(crate::art::icon("check", 10., c("ok"))));
                 div().flex().items_start().gap_2().child(mark).child(label.min_w_0().when(done, |d| d.text_color(c("dim")))) }
             None => label,
         };
@@ -1066,8 +1119,36 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
             left.child(line)
         };
     }
-    if !r.note.is_empty() {
-        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", _ => "dim" })).when(r.raw["step"].is_string(), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&r.note));
+    if let Some((status,tone)) = setup_status(&r.raw) {
+        let badge = div().flex().items_center().gap_1().px_2().py(px(2.)).border_1().border_color(c("line")).text_color(c(tone)).text_size(crate::scale::tpx(11.)).child(crate::i18n::t(status));
+        left = left.child(div().flex().child(badge));
+    }
+    if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty() && r.raw["phase"] == "device-code") {
+        let id = SharedString::from(format!("device-code-{i}"));
+        let copy = super::copyable::chip(div().id(id.clone()).px_2().py_1().cursor_pointer(), light, trs("Copy"), id, code.to_owned(), cx);
+        left = left.child(div().flex().items_center().gap_2().child(div().flex_none().whitespace_nowrap().px_2().py_1()
+            .border_1().border_color(c("line")).bg(c("raise")).font(crate::art::mono_font()).text_size(crate::scale::tpx(20.)).child(code.to_owned())).child(copy));
+    }
+    let readiness = &r.raw["readiness"];
+    for (n,check) in readiness["checks"].as_array().into_iter().flatten().enumerate() {
+        let (mark,tone) = match check["done"].as_bool() { Some(true) => ("machines.setup.ui.ready","ok"), Some(false) => ("machines.setup.ui.attention","bad"), None => ("machines.setup.ui.unknown","dim") };
+        let mut line = div().flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).when(check["done"] == true, |d| d.child(crate::art::icon("check", 12., c("ok")))).child(trs(check["label"].as_str().unwrap_or(""))).when(check["done"] != true, |d| d.child(div().text_color(c(tone)).child(crate::i18n::t(mark))));
+        for (j,b) in check["buttons"].as_array().into_iter().flatten().enumerate() {
+            if b["action"] == "machine-signin-open" && b["destination"].as_str().is_some_and(|d| Some(d) != b["value"].as_str()) { continue }
+            let btn = Btn {label:string(b,"label"), action:string(b,"action"), value:string(b,"value"), on:false};
+            line = line.child(chip_el(cx,light,i,1000+n*32+j,&btn));
+        }
+        left = left.child(line);
+    }
+    for (key,label) in [("moves","machines.setup.ui.moves"),("stays","machines.setup.ui.stays")] {
+        if let Some(items) = readiness[key].as_array().filter(|v| !v.is_empty()) {
+            left = left.child(div().mt_1().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::BOLD).child(crate::i18n::t(label)))
+                .child(words(cx,light,div().text_size(crate::scale::tpx(12.)).text_color(c("dim")),items.iter().filter_map(Value::as_str).map(trs).collect::<Vec<_>>().join(" · ")));
+        }
+    }
+    let note_text = r.note.lines().filter(|line| !(readiness.is_object() && (line.starts_with("Moves to ") || line.starts_with("Stays on "))) && !r.raw["deviceCode"].as_str().is_some_and(|code| !code.is_empty() && line.contains(code))).collect::<Vec<_>>().join("\n");
+    if !note_text.is_empty() {
+        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", _ => "dim" })).when(r.raw["step"].is_string(), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&note_text));
         // a value to copy (the hub's `copy`: a path, an id, a link): its copy button shows while the pointer is on the row
         left = match r.raw["copy"].as_str().filter(|v| !v.is_empty()) { Some(v) => left.child(super::copyable::value(light, format!("set-note-{i}"), note, v.to_string(), false, cx)), None => left.child(note) };
     }
@@ -1191,6 +1272,9 @@ pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
     // a shortcut's button waits for the keys typed for it (`recorded`); any other press ends that wait
     if b2.action == "local:shortcut" { let ui = &mut this.screens.settings_ui; ui.rec_note = None; ui.rec = Some(b2.value.clone()); cx.notify(); return }
     end_recording(&mut this.screens.settings_ui);
+    if matches!(b2.action.as_str(), "machine-terminal-open" | "machine-signin-shell") {
+        this.machine_terminal(&b2.value,cx); return
+    }
     if super::onboard::press(this, b2, cx) { return; } if let Some(a) = super::hubpick::parse(&b2.action) { super::hubpick::act(this, a, cx); return; } if let Some(name) = b2.action.strip_prefix("local:") { this.local_press(name, &b2.value, cx); return; } if b2.action == "notify-sound-test" { super::sound::play_test(); return; } if b2.action == "setting" { if let Some(v) = b2.value.strip_prefix("notify.sound=") { super::sound::set_enabled(v != "off"); } } if b2.action == "update-check" { this.app_check(cx); } if b2.action == "open-url" { if openable(&b2.value) { cx.open_url(&b2.value); } return; } if b2.action == "open-licenses" { if let Some(d) = crate::hub::licenses_dir() { cx.open_with_system(&d); } return; } flush_fields(this); if is_vault_save(b2) { save_vault(this, b2, cx); } else { let _ = this.tx.try_send(press(b2)); } cx.notify();
 }
 
@@ -1505,6 +1589,24 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn machine_rows_keep_their_state_and_only_one_recommended_action() {
+        let rows = parse(&serde_json::json!({"rows":[
+            {"label":"West","vmId":"vm-west","phase":"failed"},
+            {"label":"Claude","provider":"claude","scope":"synced","phase":"installed","buttons":[{"action":"machine-signin-sync","on":true}]},
+            {"label":"Claude","provider":"claude","scope":"machine","phase":"signed-in","buttons":[{"action":"machine-signin","on":true}]},
+            {"label":"Codex","provider":"codex","phase":"device-code","deviceCode":"EXAM-2048","buttons":[{"action":"open-url","on":true}]},
+            {"label":"Google","provider":"google","phase":"verifying"},
+            {"label":"Readiness","readiness":{"checks":[{"label":"Installed","done":null},{"label":"Signed in","done":false}]}}
+        ]}));
+        assert_eq!(setup_status(&rows[0].raw),Some(("machines.setup.ui.failed","bad")));
+        assert_eq!(setup_status(&rows[4].raw),Some(("machines.setup.ui.verifying","warn")));
+        assert_eq!(rows[3].raw["deviceCode"],"EXAM-2048");
+        assert_eq!(rows.iter().flat_map(|r| &r.buttons).filter(|b| b.on).map(|b| b.action.as_str()).collect::<Vec<_>>(), ["open-url"]);
+        assert!(rows[5].raw["readiness"]["checks"][0]["done"].is_null());
+        assert_eq!(rows[5].raw["readiness"]["checks"][1]["done"],false);
+    }
+
     #[test]
     fn settings_nav_ids_differ_for_api_keys_and_keyboard() {
         use super::nav_el_id;

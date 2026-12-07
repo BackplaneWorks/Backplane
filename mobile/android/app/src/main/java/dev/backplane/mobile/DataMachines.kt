@@ -26,16 +26,30 @@ object DataMachines {
     var error by mutableStateOf(""); private set
     /** The hub says the page changes by itself now (a sign-in on another machine runs): read again every 2 s while it does. */
     var busy by mutableStateOf(false); private set
+    var openingTerminal by mutableStateOf(false); private set
     val available get() = DataClient.has("machines")
 
     suspend fun load() {
         try { val r = DataClient.call("machines.page"); rows = r.optJSONArray("rows").let { a -> if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) } }; busy = r.optBoolean("busy"); error = "" }
         catch (e: Exception) { error = e.message ?: "" }
     }
-    suspend fun act(action: String, value: String, fields: Map<String, String>, openUrl: ((String) -> Unit)? = null): Boolean {
+    suspend fun act(action: String, value: String, fields: Map<String, String>, openTerm: ((String) -> Unit)? = null, openUrl: ((String) -> Unit)? = null): Boolean {
         val sendFields = machinesActFields(action, fields)
         var actError = ""
         val ok = try {
+            if (action == "machine-terminal-open") {
+                if (openingTerminal) return false
+                val name = rows.asSequence().flatMap { row ->
+                    val buttons = row.optJSONArray("buttons")
+                    (0 until (buttons?.length() ?: 0)).asSequence().mapNotNull { buttons?.optJSONObject(it) }
+                }.firstOrNull { it.optString("action") == action && it.optString("value") == value && it.optString("machineName").isNotEmpty() }
+                    ?.optString("machineName") ?: value
+                openingTerminal = true
+                try { requireNotNull(openTerm)(Terms.openMachine(value, name)) }
+                finally { openingTerminal = false }
+                error = ""
+                return true
+            }
             val reply = DataClient.call("machines.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(sendFields as Map<*, *>)))
             machinesActOpenUrl(reply)?.let { openUrl?.invoke(it) }
             error = ""
@@ -54,6 +68,7 @@ object DataMachines {
 @Composable
 internal fun MachinesSettings(highlighted: Boolean = false) {
     val ctx = LocalContext.current
+    val open = LocalTermOpen.current
     // also when the bot's presence changes (its home moved): the page says where it runs, and said the old machine until a reconnect
     LaunchedEffect(DataClient.conn, DataClient.presence?.revision) { if (DataClient.conn == DataClient.Conn.ONLINE) DataMachines.load() }
     // while a sign-in there runs, its link, code and screen change without a press: the page is read again every 2 s, as the desktop redraws
@@ -65,12 +80,13 @@ internal fun MachinesSettings(highlighted: Boolean = false) {
             val low = r.optString("label").lowercase()
             val bs = r.optJSONArray("buttons")
             val isEntBtn = bs != null && (0 until bs.length()).any { bs.optJSONObject(it)?.optString("action") == "enterprise-login" }
-            !low.contains("enterprise") && !isEntBtn
+            r.optString("vmId").isNotEmpty() || (!low.contains("enterprise") && !isEntBtn)
         }
     }
     // a masked box's Send (the sign-in panel's): its text is emptied only once the hub accepted it
+    if (DataMachines.openingTerminal) DMono(Tr.t("Connecting"), dcs.primary, 13)
     PageRows(Msg.android_machines_head, "machines", filtered, DataMachines.error, highlighted = highlighted) { action, value, sent ->
-        val ok = DataMachines.act(action, value, sent) { url -> pageLocal(ctx, "open-url", url) }
+        val ok = DataMachines.act(action, value, sent, open) { url -> pageLocal(ctx, "open-url", url) }
         machinesClearField(action, value, ok)
     }
 }

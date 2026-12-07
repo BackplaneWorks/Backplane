@@ -49,3 +49,9 @@ enum TermStream {
         return out
     }
 }
+
+func validMachineTerminal(link: String, on: String, key: String, replacing previous: String? = nil) -> Bool {
+    let prefix = link + "~rterm:"
+    return key != previous && !link.isEmpty && !link.contains("~") && on == link && key.hasPrefix(prefix)
+        && UInt64(key.dropFirst(prefix.count)) != nil
+}

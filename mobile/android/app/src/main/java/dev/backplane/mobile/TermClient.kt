@@ -49,8 +49,16 @@ object Terms {
         try {
             val p = JSONObject().put("key", key)
             if (resume && sc.g != 0L && sc.held >= 0) p.put("g", sc.g).put("from", sc.held)
-            got = frame(DataClient.call(method, p))
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { /* offline or gone: the screen held stays */ }
+            val reply = DataClient.call(method, p)
+            val link = machines[key]
+            if (link != null) require(reply.optString("key") == key && validMachineTerminal(link, reply.optString("on"), key))
+            got = frame(reply)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (key in machines) {
+                sc.push(frame(JSONObject().put("state", "disconnected").put("running", false)))
+                bump(key)
+            }
+        }
         finally { reading.remove(key) }
         if (got != null) { sc.read(got); bump(key) }
         pending.remove(key)?.forEach { apply(key, sc, it) }
@@ -75,6 +83,7 @@ object Terms {
     // ---- input, in order: one writer per terminal, whatever has queued goes in one write
     fun send(key: String, bytes: ByteArray) {
         if (bytes.isEmpty()) return
+        if (key in machines && (DataClient.conn != DataClient.Conn.ONLINE || !screen(key).running)) return
         val ch = outq.getOrPut(key) {
             Channel<ByteArray>(Channel.UNLIMITED).also { c ->
                 scope.launch {
@@ -126,9 +135,47 @@ object Terms {
         }
     }
 
+    private val machines = HashMap<String, String>()
+    private val machineNames = HashMap<String, String>()
+    fun machineName(key: String) = machineNames[key]
+    fun machine(key: String) = machines[key]
+
+    fun closeMachine(key: String) {
+        if (machines.remove(key) == null) return
+        machineNames.remove(key)
+        outq.remove(key)?.close()
+        stop(key)
+        screens.remove(key)
+        revs.remove(key)
+    }
+
+    suspend fun openMachine(link: String, name: String = link, replacing: String? = null): String {
+        require(DataClient.has("machineTerminal") && link.isNotBlank() && '~' !in link) { Msg.android_failed_generic }
+        val reply = DataClient.call("machine.term.new", JSONObject().put("on", link).put("cols", 80).put("rows", 24))
+        val key = reply.optString("key")
+        require(validMachineTerminal(link, reply.optString("on"), key, replacing)) { Msg.android_failed_generic }
+        if (replacing != null) {
+            machines.remove(replacing)
+            machineNames.remove(replacing)
+            outq.remove(replacing)?.cancel()
+            pending.remove(replacing)
+            screens.remove(replacing)
+            revs.remove(replacing)
+        }
+        machines[key] = link
+        machineNames[key] = name
+        screen(key).read(frame(reply))
+        bump(key)
+        return key
+    }
+
     /** A shell of its own in the project's folder (the hub's home folder without one); its key. */
     suspend fun newShell(project: String?, cols: Int, rows: Int): String {
         val r = DataClient.call("term.new", JSONObject().apply { if (!project.isNullOrEmpty()) put("project", project) }.put("cols", cols).put("rows", rows))
         val key = r.optString("key"); val sc = screen(key); sc.read(frame(r)); bump(key); return key
     }
 }
+
+internal fun validMachineTerminal(link: String, on: String, key: String, replacing: String? = null): Boolean =
+    key != replacing && link.isNotBlank() && '~' !in link && on == link && key.startsWith("$link~rterm:") &&
+        key.removePrefix("$link~rterm:").toULongOrNull() != null

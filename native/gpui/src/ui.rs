@@ -1137,7 +1137,6 @@ impl Render for Backplane {
         // the 3D pages' pictures live in the atlas of the window that draws the viewer: this one, or the viewer's own (screens/detach.rs)
         if !self.screens.detach.out() { self.solid_upkeep(window, cx); }
         crate::screens::desk::tick(self, window, cx);
-        self.term_layout(window, cx);
         self.term_script(window, cx);
         self.find_seek(window);
         crate::screens::settings::land(self, window, cx);
@@ -1217,6 +1216,7 @@ impl Render for Backplane {
             if proposal_open { window.focus(&self.screens.proposal_focus); focused_backplane = true; } else { self.want_focus = true; }
         }
         if focused_backplane { self.solidcraft_reclaim_to(window, cx); }
+        self.term_layout(window, cx);
         self.frame_marks(window, cx);
         self.hints_frame(window, cx);
         let light = self.light();
@@ -1913,9 +1913,9 @@ impl Render for Backplane {
             .children(crate::screens::thread_context::view(&self.screens.thread_context, cx, light, window.viewport_size()))
             .children(crate::screens::improvements::view(cx, light, &self.screens.imp))
             .children(crate::screens::improvements::indicator(cx, light, &self.screens.imp))
-            .children({ let title = crate::screens::badge::from_machine(&self.data["thread"]["mark"], &string(&self.data["thread"], "title")); crate::screens::term::view(cx, window, light, &self.local, &title, &self.screens.term, if self.screens.side_shown { self.local.sidebar_px as f32 } else { crate::screens::viewer::STRIP_W }) })
             .children(crate::screens::padview::view(cx, window, light, &self.local, &mut self.screens.pad, &mut ctl))
             .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "setup", || crate::screens::onboard::view(cx, light, &self.screens.fields, &self.data["tour"], &self.screens.acct, &self.screens.setup_focus, &self.screens.setup.scroll, f32::from(window.viewport_size().width), &self.error)) })
+            .children({ let title = crate::screens::badge::from_machine(&self.data["thread"]["mark"], &string(&self.data["thread"], "title")); crate::screens::term::view(cx, window, light, &self.local, &title, &self.screens.term, if self.screens.side_shown { self.local.sidebar_px as f32 } else { crate::screens::viewer::STRIP_W }) })
             // a 0.14 home coming across: over setup and everything else of the window
             // the keys sheet, over setup too (? and F1 work there)
             .children(crate::screens::keysheet::view(cx, light, self.screens.keysheet, &self.local))

@@ -159,7 +159,7 @@ impl Parts {
             }
         }
         let starting_watch = viewer
-            && (m == "term.open"
+            && (matches!(m, "term.open" | "machine.term.new")
                 || ((m == "kicad.watch" || m == "kicad.watch.set")
                     && (p["sources"].as_array().map_or(false, |a| !a.is_empty())
                         || !p["kind"].as_str().unwrap_or("").is_empty())));
@@ -189,7 +189,7 @@ impl Parts {
         }
         // a new thread there whose request got no answer is asked once more (a link that dropped a request is not a machine that is away)
         if code == 0 && m == "thread.create" { tokio::time::sleep(std::time::Duration::from_millis(800)).await; (code, text) = post(&sync, hub, l, &body).await; }
-        if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || m == "term.open") {
+        if viewer && (m == "kicad.watch" || m == "kicad.watch.set" || matches!(m, "term.open" | "machine.term.new")) {
             let ok = code == 200 && serde_json::from_str::<Value>(&text).map_or(false, |v| v["ok"] == true);
             if ok && starting_watch {
                 if m == "kicad.watch" || m == "kicad.watch.set" {
@@ -210,10 +210,38 @@ impl Parts {
         }
         let frame = if code == 200 {
             let r = far::reply_on(serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({"t":"reply","ok":false,"error":"invalid reply from that machine","id":0})), id, l);
-            crate::settings::provider_notice::rewrite_remote_reply(r, &machine_name(&sync, l))
+            if matches!(m, "machine.term.new" | "machine.term.read") && r["ok"] == true {
+                qualify_terminal(r, id, l, (m == "machine.term.read").then(|| local["thread"].as_str().unwrap_or("")))
+            } else { crate::settings::provider_notice::rewrite_remote_reply(r, &machine_name(&sync, l)) }
         } else if code == 0 { err(id, "that machine is away").remove(0) } else { err(id, &format!("that machine did not take it: {}", text.chars().take(120).collect::<String>())).remove(0) };
         { let mut w = waiting.lock().unwrap(); if let Some(n) = w.get_mut(&client) { *n -= 1; if *n == 0 { w.remove(&client); } } }
         frame
+    }
+}
+/// The signed channel determines the destination. A read also has to name the exact
+/// terminal requested before the caller may consume any of its screen bytes.
+fn qualify_terminal(mut reply: Value, id: &Value, link: &str, expected: Option<&str>) -> Value {
+    let key = reply["result"]["key"].as_str().unwrap_or("");
+    if crate::term::machine_id(key).is_none() || expected.is_some_and(|want| want != key) {
+        return err(id, "The other machine returned an unexpected terminal").remove(0)
+    }
+    reply["result"]["key"] = json!(far::id(link, key));
+    reply["result"]["on"] = json!(link);
+    reply
+}
+
+#[test]
+fn machine_terminal_identity_rejects_mismatched_and_old_replies() {
+    let reply = json!({"ok":true,"result":{"key":"rterm:45","b":"YQ=="}});
+    assert_eq!(qualify_terminal(reply.clone(), &json!(1), "p1", Some("rterm:45"))["result"],
+               json!({"key":"p1~rterm:45","on":"p1","b":"YQ=="}));
+    for frame in [json!({"ok":true}), json!({"ok":false,"error":"closed"}), json!({"id":null,"ok":false})] {
+        assert_eq!(far::reply_on(frame, &json!(123), "p1")["id"], 123);
+    }
+    for bad in [reply, json!({"ok":true,"result":{"key":"s::1"}}), json!({"ok":true})] {
+        let out = qualify_terminal(bad, &json!(1), "p1", Some("rterm:42"));
+        assert_eq!(out["ok"], false);
+        assert!(out["result"].is_null());
     }
 }
 impl FarRouter for Router {

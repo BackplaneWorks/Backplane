@@ -126,6 +126,9 @@ struct TermFullView: View {
     let route: TermRoute
     @AppStorage("term.font") private var font = 12.0
     @State private var scroll = 0
+    @State private var selecting = false
+    @State private var selection = ""
+    @State private var reconnecting = false
     @State private var handle = TermHandle()
     @Environment(\.dismiss) private var dismiss
 
@@ -134,14 +137,29 @@ struct TermFullView: View {
         let screen = terms.screen(route.key)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 36, height: 36).foregroundStyle(BackplaneDesign.dim) }.accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close")
+                Button { terms.closeMachine(route.key); dismiss() } label: { Image(systemName: "xmark").frame(width: 36, height: 36).foregroundStyle(BackplaneDesign.dim) }.accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close")
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(screen.title.isEmpty ? (route.title.isEmpty ? Tr.t("Terminal") : route.title) : screen.title).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                    TermState(state: screen.missing ? "gone" : screen.state).accessibilityIdentifier("term.state")
+                    Text(terms.machineLinks[route.key] != nil ? route.title : screen.title.isEmpty ? (route.title.isEmpty ? Tr.t("Terminal") : route.title) : screen.title).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(2)
+                    TermState(state: terms.machineLinks[route.key] != nil
+                        ? (client.conn != .online || screen.missing ? "Disconnected" : screen.live ? "Connected" : screen.state.isEmpty ? "Connecting" : "Disconnected · " + Tr.t(screen.state))
+                        : (screen.missing ? "gone" : screen.state)).accessibilityIdentifier("term.state")
                 }
                 Spacer(minLength: 0)
                 if scroll > 0 { Button { handle.surface?.scrollToBottom() } label: { Image(systemName: "arrow.down.to.line").frame(width: 36, height: 36).foregroundStyle(BackplaneDesign.accent) }.accessibilityLabel(Tr.t("Jump to the end")).accessibilityIdentifier("term.bottom") }
                 Button { handle.surface?.pasteFromButton() } label: { Image(systemName: "doc.on.clipboard").frame(width: 36, height: 36).foregroundStyle(BackplaneDesign.dim) }.accessibilityLabel(Tr.t("Paste")).accessibilityIdentifier("term.paste")
+                if let link = terms.machineLinks[route.key], client.conn == .online, !reconnecting, screen.missing || (!screen.state.isEmpty && !screen.live) {
+                    Button {
+                        reconnecting = true
+                        Task {
+                            defer { reconnecting = false }
+                            do { try await terms.openMachine(link, name: route.title, replacing: route.key) } catch { terms.notice = error.localizedDescription }
+                        }
+                    } label: { Text(Tr.k("ios.reconnect")).dmono(12, bold: true) }.accessibilityLabel(Tr.k("ios.reconnect"))
+                }
+                Button {
+                    selection = screen.vt.lines(scroll).map { $0.runs.map(\.text).joined() }.joined(separator: "\n")
+                    selecting = true
+                } label: { Image(systemName: "selection.pin.in.out").frame(width: 32, height: 36) }.accessibilityLabel(Tr.k("native.text.select.action"))
                 if screen.live { Button { terms.stop(route.key) } label: { Text(Tr.t("Stop")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 10).frame(minHeight: 32).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)) }.accessibilityIdentifier("term.stop") }
             }.padding(.horizontal, 8).frame(minHeight: 44).background(BackplaneDesign.panel)
             // what Run in terminal could not do here
@@ -149,6 +167,15 @@ struct TermFullView: View {
             TermInputRepresentable(key: route.key, screen: screen, rev: screen.rev, scroll: scroll, fontSize: font, terms: terms, handle: handle, onFont: { font = $0 }, onScroll: { scroll = $0 })
         }
         .background(Color(red: 0x0d / 255, green: 0x0f / 255, blue: 0x12 / 255))
+        .sheet(isPresented: $selecting) {
+            NavigationStack {
+                ScrollView { Text(verbatim: selection).dmono(13).textSelection(.enabled).padding() }
+                    .navigationTitle(Tr.k("native.text.select.title"))
+                    .toolbar { Button(Tr.t("Close")) { selecting = false } }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .environment(\.colorScheme, .dark)
         .onAppear { terms.forgetSize(route.key); terms.want(route.key); handle.surface?.announceGrid() }
         .onDisappear { terms.unwant(route.key) }
     }

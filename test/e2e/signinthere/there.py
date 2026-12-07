@@ -7,13 +7,13 @@ said to reach B. No provider is contacted (standin.py). Exit 1 when a check fail
 
   there.py HUB_BIN WORK
 """
-import json, os, subprocess, sys, time
+import json, os, socket, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../pairing"))
 from proto import Hub, check, finish  # noqa: E402
 from settings_revoke import View  # noqa: E402
 
 BIN, WORK = sys.argv[1], sys.argv[2]
-PORTS = {"A": 3951, "B": 3952}
+PORTS = {}
 HERE = os.path.dirname(os.path.abspath(__file__))
 US = "\x1f"
 procs = {}
@@ -32,6 +32,10 @@ def agents(name):
 
 
 def start(name):
+    if name not in PORTS:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            PORTS[name] = sock.getsockname()[1]
     home = os.path.join(WORK, name); os.makedirs(home, exist_ok=True)
     ev = os.path.join(home, "events.jsonl")
     if not os.path.exists(ev):
@@ -125,10 +129,11 @@ def main():
     check("B sees A's request", bool(req), json.dumps(req)[:200])
     if not req: return finish()
     rpc(B, "machines.approve", {"request": req[0]["id"]})
-    b_row = wait(lambda: next((r for r in rows(A) if r.get("label") == "hub-b" and "Paired" in r.get("note", "")), None), 60)
-    check("A lists B as paired, with Sign in there", bool(b_row) and any(a == "machine-signin-open" for a, _ in buttons(b_row)), json.dumps(b_row)[:300])
-    if not b_row: return finish()
-    link = next(v for a, v in buttons(b_row) if a == "machine-signin-open")
+    b_row = wait(lambda: next((r for r in rows(A) if r.get("label") == "hub-b" and r.get("machine") and ("machine-terminal-open", r["machine"]) in buttons(r)), None), 60)
+    link = (b_row or {}).get("machine")
+    signin = next((button for r in rows(A) for button in buttons(r) if button == ("machine-signin-open", link)), None)
+    if not check("A lists B as paired, with Sign in there", bool(link and signin), json.dumps(b_row)[:300]):
+        return finish()
 
     # the panel: what B has, asked of B
     act(A, "machine-signin-open", link)
@@ -136,10 +141,10 @@ def main():
     check("B's panel opens on A", bool(row(A, "Agents on hub-b")) and bool(head), json.dumps(rows(A))[:600])
     check("Codex on B: installed, not signed in", "not signed in" in (row(A, "Codex") or {}).get("note", "") and "0.167.0" in row(A, "Codex")["note"], json.dumps(row(A, "Codex")))
     check("Claude on B: not signed in", "not signed in" in (row(A, "Claude") or {}).get("note", ""), json.dumps(row(A, "Claude")))
-    g = row(A, "Not installed on hub-b")
-    check("Grok is not on B, with Install Grok", "Grok" in (g or {}).get("note", "") and ("machine-signin-install", link + US + "grok") in buttons(g), json.dumps(g))
-    m = g
-    check("Oh My Pi has no installer: a terminal there", "Oh My Pi" in (m or {}).get("note", "") and any(a == "machine-signin-shell" for a, _ in buttons(m)), json.dumps(m))
+    g = row(A, "Grok")
+    check("Grok is not on B, with Install Grok", (g or {}).get("phase") == "absent" and ("machine-signin-install", link + US + "grok") in buttons(g), json.dumps(g))
+    m = row(A, "Oh My Pi")
+    check("Oh My Pi has no installer: a terminal there", (m or {}).get("phase") == "absent" and ("machine-terminal-open", link) in buttons(m), json.dumps(m))
 
     # Codex: device code, shown here; a phone's poll of the page all along (every 0.3 s), as the apps poll while busy
     import threading
@@ -153,7 +158,7 @@ def main():
             time.sleep(0.3)
     pt = threading.Thread(target=phone, daemon=True); pt.start()
     act(A, "machine-signin", link + US + "codex")
-    cx = wait(lambda: (lambda r: r if r and "QWER-TY123" in r.get("note", "") else None)(row(A, "Codex: signing in on hub-b")), 30)
+    cx = wait(lambda: (lambda r: r if r and r.get("deviceCode") == "QWER-TY123" else None)(row(A, "Codex: signing in on hub-b")), 30)
     check("Codex's link and code, from B, show on A", bool(cx) and ("open-url", "https://auth.openai.com/codex/device") in buttons(cx) and ("copy", "QWER-TY123") in buttons(cx), json.dumps(cx)[:500])
     open(os.path.join(B.user, ".standin-approve"), "w").write("1")  # the person approves in the browser
     done = wait(lambda: (lambda r: r if r and r.get("tone") == "ok" else None)(row(A, "Codex")), 40)
@@ -186,7 +191,7 @@ def main():
     check("Enter from A reaches it on B", bool(ag2))
     act(A, "machine-signin-stop", link + US + "agy")
     st = wait(lambda: row(A, "Antigravity"), 20)
-    check("Stop ends it there", bool(st) and "Sign in to be sure" in st.get("note", ""), json.dumps(st))
+    check("Stop ends it there", bool(st) and ("machine-signin", link + US + "agy") in buttons(st) and not any(a == "machine-signin-stop" for a, _ in buttons(st)), json.dumps(st))
 
     la, lb = Listen(A), Listen(B)  # every frame A's and B's clients get from here on
     # a key typed with "This is a key": through B's vault; the CLI echoes it and shows an old token unasked
@@ -241,11 +246,11 @@ def main():
     act(A, "machine-signin-close", link)
     check("Close takes the panel away", wait(lambda: row(A, "Agents on hub-b") is None, 10))
     stop("A")
-    finish()
+    return finish()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     finally:
         for n in list(procs): stop(n)

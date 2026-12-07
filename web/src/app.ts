@@ -875,7 +875,7 @@ function mountApp(): void {
     onBotTaskAction: async (row, actionId) => {
       try {
         const updated = await hub.rpc<import("./bot-tasks").TaskRowView>("bot.tasks.act", {
-          realm: row.realm || "personal",
+          realm: "realm" in row && typeof row.realm === "string" && row.realm ? row.realm : "personal",
           bot_id: row.bot_id,
           action_id: row.action_id,
           action: actionId,
@@ -1483,13 +1483,19 @@ function mountApp(): void {
   let fleetInfo: FleetInfo | null = null;
   let presenceInfo: PresenceInfo | null = null;
   let noProvider: NoProviderNotice | null = null;
+  async function openMachineTerminal(link: string,name: string) {
+    const url = new URL("/assets/terminal.js", window.location.origin).href;
+    const mod: typeof import("./viewers/terminal") = await import(url);
+    mod.openMachineTerminal(hub,link,name);
+  }
+
   const settings = new SettingsModal(root, {
     onGetApprovalGrants: async () => {
-      const res = await hub.rpc<{ grants?: import("./permissions-grants").ApprovalGrantRow[] }>("approval.grants.get", {});
+      const res = await hub.rpc<{ grants?: import("./permissions-grants").PersonalApprovalGrantView[] }>("approval.grants.get", {});
       return res.grants ?? [];
     },
     onRevokeApprovalGrant: async (id) => {
-      const res = await hub.rpc<{ grants?: import("./permissions-grants").ApprovalGrantRow[] }>("approval.grants.revoke", { id });
+      const res = await hub.rpc<{ grants?: import("./permissions-grants").PersonalApprovalGrantView[] }>("approval.grants.revoke", { id });
       return res.grants ?? [];
     },
     onLoadDevices: async () => {
@@ -1499,11 +1505,15 @@ function mountApp(): void {
     onDevicesAct: async (action, value) => {
       await hub.rpc("devices.page.act", { action, value });
     },
+    machineSetup: {
+      allowed: () => hub.getState() === "connected" && hub.hasFeature("machineSetupOwner"),
+      page: () => hub.rpc("machines.setup.page", {}),
+      act: request => hub.rpc("machines.setup.act", {...request}),
+      terminal: (link,name) => void openMachineTerminal(link,name),
+    },
+    onMachineTerminal: openMachineTerminal,
     onGetHome: () => homeInfo,
     onGetHubName: () => hostDisplayName,
-    onMoveHomeHere: async () => {
-      await hub.rpc("home.move", { to: "back" });
-    },
     onGetNoProvider: () => noProvider,
     onGetThemePref: () => themePref,
     onSetThemePref: (next) => {
@@ -3169,6 +3179,7 @@ function mountApp(): void {
   });
 
   hub.onState((state, hello: HelloFrame | null) => {
+    settings.resetMachineSetup();
     if (state === "connected" && hello) {
       if (hello.locale) {
         hubLocale = hello.locale;
@@ -3228,7 +3239,7 @@ function mountApp(): void {
       return;
     }
     if (frame.t === "notify") {
-      notifySound.onNotifyFrame(frame as { sound?: unknown });
+      notifySound.onNotifyFrame({ sound: frame.sound });
       return;
     }
     if (frame.t === "voice") {
@@ -3259,7 +3270,7 @@ function mountApp(): void {
       void onboard.refresh();
     }
     if (p.k === "notify") {
-      notifySound.onNotifyFrame(p as { sound?: unknown });
+      notifySound.onNotifyFrame({ sound: p.sound });
       return;
     }
     if (p.k === "clone" || p.k === "clone.repos" || p.k === "clone.signin") {

@@ -64,6 +64,7 @@ struct DVoiceRow: Identifiable {
     var step = ""
     /// the price of what this row's button makes (the hub's `costCard` on the Machines page's Cloud VM rows): stated, never pressed
     var costCard: DCostCard? = nil
+    var machine: MachineSetupDetails? = nil
     /// Whether any of these rows offers a press of `action` (the Machines rows' own Move back, so that the move is offered once).
     static func offers(_ rows: [DVoiceRow], action: String) -> Bool { rows.contains { $0.buttons.contains { $0.action == action } } }
     /// The mark before a checklist row's label: a check when done, an open ring when to do.
@@ -80,7 +81,7 @@ struct DVoiceRow: Identifiable {
                       buttons: (r["buttons"] as? [[String: Any]] ?? []).map { ($0["label"] as? String ?? "", $0["action"] as? String ?? "", $0["value"] as? String ?? "", $0["on"] as? Bool ?? false) },
                       fields: (r["fields"] as? [[String: Any]] ?? []).map(DVoiceField.init),
                       qr: r["qr"] as? [String] ?? [], qrnote: r["qrnote"] as? String ?? "", copy: r["copy"] as? String ?? "", adv: r["adv"] as? Bool ?? false, head: r["head"] as? Bool ?? false, intro: r["intro"] as? Bool ?? false, sub: r["sub"] as? Bool ?? false, step: r["step"] as? String ?? "",
-                      costCard: WireJSON.decode(r["costCard"], as: DCostCard.self))
+                      costCard: WireJSON.decode(r["costCard"], as: DCostCard.self), machine: MachineSetupDetails(r))
         }
     }
 }
@@ -636,7 +637,11 @@ struct DPageRowView: View {
 
     private var parsedNote: SettingsCopy.ConciseNote {
         guard !note.isEmpty else { return SettingsCopy.ConciseNote(summary: "", detail: nil) }
-        return SettingsCopy.concise(DVoiceRow.noteText(note))
+        let text = DVoiceRow.noteText(note)
+        if idPrefix == "machines" && (!row.step.isEmpty || row.sub || noteTone == "bad") {
+            return SettingsCopy.ConciseNote(summary: text, detail: nil)
+        }
+        return SettingsCopy.concise(text)
     }
 
     @ViewBuilder
@@ -739,6 +744,7 @@ struct DPageRowView: View {
                     Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(r.step == "done" ? BackplaneDesign.dim : BackplaneDesign.text)
                 }.accessibilityElement(children: .combine).accessibilityValue(Tr.t(r.step == "done" ? "Done" : "To do")).accessibilityIdentifier(idPrefix + ".step." + r.step)
             }
+            if idPrefix == "machines", let details = r.machine { MachineSetupDetailView(details: details, press: press) }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
             else if !note.isEmpty { conciseNoteView() }
@@ -766,8 +772,8 @@ struct DPageRowView: View {
                 FlowRow(spacing: 6) {
                     ForEach(Array(r.buttons.enumerated()), id: \.offset) { _, b in
                         // a copy press (Copy link, Copy code, Copy beside a command): the copy button, its icon and its Copied check
-                        if DPageLocal.copied(b.action) { DCopyButton(text: b.value, label: Tr.t(b.label)).dbox().accessibilityIdentifier(idPrefix + ".page." + b.action) } else {
-                        Button(Tr.t(b.label)) { press(b) }.buttonStyle(DButton(primary: b.on, compact: compact)).accessibilityAddTraits(b.on ? .isSelected : []).accessibilityIdentifier(idPrefix + ".page." + b.action)
+                        if idPrefix == "machines", let code = r.machine?.code, !code.isEmpty, b.value == code, DPageLocal.copied(b.action) { EmptyView() } else if DPageLocal.copied(b.action) { DCopyButton(text: b.value, label: Tr.t(b.label)).dbox().accessibilityIdentifier(idPrefix + ".page." + b.action) } else {
+                        Button(Tr.t(b.label)) { press(b) }.buttonStyle(DButton(primary: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine"), compact: compact)).accessibilityAddTraits(b.on ? .isSelected : []).accessibilityIdentifier(idPrefix + ".page." + b.action)
                         }
                     }
                 }

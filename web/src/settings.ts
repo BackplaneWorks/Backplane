@@ -27,13 +27,7 @@ import {
   type WebLocalePref,
   type WebThemePref,
 } from "./settings-model";
-import {
-  buildTzOptions,
-  createTzDropdown,
-  detectBrowserZone,
-  formatTzOption,
-  isValidIanaZone,
-} from "./tz-dropdown";
+import { detectBrowserZone } from "./tz-dropdown";
 import { CHANGE_EVENT as STREAMER_EVENT, isStreamerOn, setStreamer as setStreamerPref } from "./streamer";
 import {
   ringAudioPath,
@@ -44,10 +38,11 @@ import {
   type RingNote,
   type RingText,
 } from "./ring-model";
+import { MachineSetup, type MachineSetupApi } from "./machine-setup";
 import type { HomeInfo } from "./ws";
 import { AccountsPanel } from "./accounts";
 import type { ActParams } from "./accounts-model";
-import { renderPermissionsGrants, type ApprovalGrantRow } from "./permissions-grants";
+import { renderPermissionsGrants, type PersonalApprovalGrantView } from "./permissions-grants";
 import {
   areAllCategoriesOff,
   envKeyFor,
@@ -161,10 +156,11 @@ export interface SettingsCallbacks {
   onDevicesAct: (action: string, value: string) => Promise<void>;
   onOpenChange?: (open: boolean) => void;
   onLogout: () => Promise<void>;
+  onMachineTerminal?: (link: string, name: string) => void;
+  machineSetup?: MachineSetupApi;
   onGetHome?: () => HomeInfo | null;
   /** The name of the machine this browser talks to (the hub's own). */
   onGetHubName?: () => string;
-  onMoveHomeHere?: () => Promise<void>;
   onGetNoProvider?: () => NoProviderNotice | null;
   onGetThemePref?: () => WebThemePref;
   onSetThemePref?: (pref: WebThemePref) => void;
@@ -203,8 +199,8 @@ export interface SettingsCallbacks {
   /** Backplane Cloud / Enterprise connection status & settings sync (never returns raw tokens). */
   onLoadEnterprise?: () => Promise<EnterpriseStatus>;
   /** Live approval grants list (`approval.grants.get` / `approval.grants.revoke`) shown under Settings › Permissions. */
-  onGetApprovalGrants?: () => Promise<ApprovalGrantRow[]>;
-  onRevokeApprovalGrant?: (id: string) => Promise<ApprovalGrantRow[]>;
+  onGetApprovalGrants?: () => Promise<PersonalApprovalGrantView[]>;
+  onRevokeApprovalGrant?: (id: string) => Promise<PersonalApprovalGrantView[]>;
   /** Accounts on the connected hub (data/1 `accounts.page`, `account.view`, `account.act`): all three, or the page says they are managed in the apps. */
   onAccountsPage?: () => Promise<unknown>;
   onAccountView?: (profile: string) => Promise<unknown>;
@@ -355,7 +351,7 @@ function pageSubtitle(meta: SettingsPageMeta): string {
 export class SettingsModal {
   private enterpriseStatus: EnterpriseStatus | null = null;
   private accountsPanel: AccountsPanel | null = null;
-  private approvalGrants: ApprovalGrantRow[] = [];
+  private approvalGrants: PersonalApprovalGrantView[] = [];
   private enterpriseBusy = false;
   private enterpriseMsg: { text: string; bad: boolean } | null = null;
   private backdrop: HTMLElement;
@@ -368,6 +364,11 @@ export class SettingsModal {
   private paneEl: HTMLElement;
   private cb: SettingsCallbacks;
 
+  private ownerSetup?: MachineSetup;
+  public resetMachineSetup(): void {
+    this.ownerSetup?.dispose(); this.ownerSetup = undefined;
+    if (this.openState && this.activePage === "machines") this.renderPane();
+  }
   private openState = false;
   private activePage: SettingsPageId = "general";
   private advOpenPages = new Set<SettingsPageId>();
@@ -428,7 +429,6 @@ export class SettingsModal {
   private limitsGen = 0;
   private hubLimits: HubLimitsSnapshot = {};
 
-  private tzError = "";
   private budgetDraft: string | null = null;
   private budgetError = "";
   private q5hDraft: string | null = null;
@@ -625,6 +625,7 @@ export class SettingsModal {
 
   public close(): void {
     this.openState = false;
+    this.resetMachineSetup();
     this.cb.onOpenChange?.(false);
     this.accountsPanel?.dispose();
     this.forceProviders = false;
@@ -1128,7 +1129,12 @@ export class SettingsModal {
   private renderPane(): void {
     const frag = document.createDocumentFragment();
     const q = this.query.trim();
+    const active = document.activeElement;
+    const edit = active instanceof HTMLInputElement && this.ownerSetup?.root.contains(active) ? active : null;
 
+    if (this.activePage !== "machines" || q && this.searchBrowseAll || !this.cb.machineSetup?.allowed()) {
+      this.ownerSetup?.dispose(); this.ownerSetup = undefined;
+    }
     if (q && this.searchBrowseAll) {
       this.renderSearchResults(frag, q);
       this.paneEl.replaceChildren(frag);
@@ -1181,6 +1187,7 @@ export class SettingsModal {
     }
 
     this.paneEl.replaceChildren(frag);
+    if (edit?.isConnected) edit.focus({preventScroll:true});
     if (this.pendingScrollRow) {
       const targetId = this.pendingScrollRow;
       this.pendingScrollRow = null;
@@ -1854,16 +1861,11 @@ export class SettingsModal {
       return true;
     } catch (e) {
       const msg = e instanceof Error && e.message ? e.message : "Could not save setting.";
-      if (key === "person.tz") this.tzError = msg;
-      else if (key === "task.budget.default_usd") this.budgetError = msg;
+      if (key === "task.budget.default_usd") this.budgetError = msg;
       else if (key === "quota.stop.five_hour_pct") this.q5hError = msg;
       else if (key === "quota.stop.weekly_pct") this.qwkError = msg;
       return false;
     }
-  }
-
-  private hasTimezoneControl(): boolean {
-    return Boolean(this.cb.onSetLimit || this.cb.onSetTimezone);
   }
 
   private hasLimitsControl(): boolean {
@@ -1875,30 +1877,8 @@ export class SettingsModal {
     );
   }
 
-  private getTimezone(): string {
-    if (this.cb.onGetTimezone) return this.cb.onGetTimezone().trim();
-    return (this.hubLimits.timeZone ?? "").trim();
-  }
-
   private getAutoTimezone(): string {
     return (this.hubLimits.timeZoneAuto ?? "").trim() || detectBrowserZone();
-  }
-
-  private setTimezone(zone: string): void {
-    const clean = zone.trim();
-    if (clean && !isValidIanaZone(clean)) {
-      this.tzError = "That is not a time zone name (like Europe/Helsinki)";
-      this.renderPane();
-      return;
-    }
-    this.tzError = "";
-    if (this.cb.onSetTimezone) {
-      void Promise.resolve(this.cb.onSetTimezone(clean)).then(() => this.renderPane());
-      return;
-    }
-    if (this.cb.onSetLimit) {
-      void this.saveHubLimit("person.tz", clean || "auto").then(() => this.renderPane());
-    }
   }
 
   private getStreamer(): boolean {
@@ -1912,68 +1892,6 @@ export class SettingsModal {
       return;
     }
     setStreamerPref(on);
-  }
-
-  private makeTimezoneRow(titleText: string): HTMLElement {
-    const stored = this.getTimezone();
-    const autoZone = this.getAutoTimezone();
-    const activeZone = stored || autoZone;
-    const isManual = stored.length > 0;
-    const options = buildTzOptions();
-    const activeOpt = options.find((o) => o.value === activeZone) ?? formatTzOption(activeZone);
-    const editable = this.hasTimezoneControl();
-
-    const row = document.createElement("div");
-    row.className = "bp-settings-row";
-    this.applyRowHighlight(row, "appearance-timezone");
-
-    const info = document.createElement("div");
-    info.className = "bp-settings-row-info";
-    const title = document.createElement("div");
-    title.className = "bp-settings-row-title";
-    title.textContent = titleText;
-    const detail = document.createElement("div");
-    detail.className = "bp-settings-row-detail" + (this.tzError ? " bp-bad" : "");
-    if (this.tzError) {
-      detail.textContent = this.tzError;
-    } else if (!editable) {
-      detail.textContent = `${activeOpt.label} · Set the hub's time zone in Backplane desktop Settings.`;
-    } else {
-      detail.textContent = isManual
-        ? `${activeZone} · set on hub`
-        : `${activeZone} · automatic`;
-    }
-    info.append(title, detail);
-
-    if (!editable) {
-      row.appendChild(info);
-      return row;
-    }
-
-    const controls = document.createElement("div");
-    controls.className = "bp-settings-limit-controls";
-    const dropdown = createTzDropdown({
-      id: "tzname",
-      current: activeZone,
-      currentLabel: activeOpt.label,
-      placeholder: t("settings.tz.search", "Search time zones…"),
-      options,
-      onSelect: (zone) => this.setTimezone(zone),
-    });
-    controls.appendChild(dropdown);
-
-    if (isManual) {
-      const autoBtn = document.createElement("button");
-      autoBtn.type = "button";
-      autoBtn.className = "bp-chip";
-      autoBtn.textContent = t("settings.tz.auto", "Automatic");
-      autoBtn.setAttribute("data-testid", "settings-tz-auto");
-      autoBtn.addEventListener("click", () => this.setTimezone(""));
-      controls.appendChild(autoBtn);
-    }
-
-    row.append(info, controls);
-    return row;
   }
 
   private renderLimitsPage(frag: DocumentFragment): void {
@@ -2860,6 +2778,11 @@ export class SettingsModal {
   }
 
   private renderHomePage(frag: DocumentFragment): void {
+    if (this.cb.machineSetup?.allowed()) {
+      this.ownerSetup ??= new MachineSetup(this.cb.machineSetup);
+      frag.appendChild(this.ownerSetup.root);
+      return;
+    }
     const home = this.cb.onGetHome?.() ?? null;
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
@@ -2895,20 +2818,13 @@ export class SettingsModal {
     sub.setAttribute("data-testid", "machines-where-detail");
     info.append(titleWrap, sub);
     row.appendChild(info);
-    if (view.moveBack && this.cb.onMoveHomeHere) {
-      const moveBtn = document.createElement("button");
-      moveBtn.type = "button";
-      moveBtn.className = "primary";
-      moveBtn.textContent = view.moveBack;
-      moveBtn.setAttribute("data-testid", "home-move-here-btn");
-      moveBtn.addEventListener("click", () => {
-        moveBtn.disabled = true;
-        void this.cb.onMoveHomeHere?.().finally(() => { void this.refresh(); });
-      });
-      row.appendChild(moveBtn);
-    }
     sec.appendChild(row);
 
+    const permission = el("div","bp-settings-row bp-machines-permission");
+    permission.setAttribute("data-testid","machines-do");
+    permission.append(el("strong","",t("machines.setup.ui.readonly","Read-only access")),
+      el("div","bp-settings-row-detail",t("web.machines.do","Grant this browser Machines control in Settings → Devices on the desktop or phone.")));
+    sec.prepend(permission);
     const stepRow = (label: string, note: string, mark: string, tone: string): HTMLElement => {
       const r = el("div", "bp-settings-row bp-machines-step" + (mark ? ` ${mark}` : ""));
       const m = el("span", "bp-machines-mark", mark === "done" ? "\u2713" : mark === "todo" ? "\u25CB" : "");
@@ -2928,20 +2844,16 @@ export class SettingsModal {
       const lines = (note: string): string => note.split("\n").map((l) => trs(l)).join("\n");
       // the hub's own heading for a machine's list ("Set up cloud-vm") is the section's; without one, ours
       if (!view.steps[0].intro) sec.appendChild(subhead(t("web.machines.steps", "Finish setting up")));
-      // a step still to do has no button here: where it is done is said right under the heading, never only at the page's end
-      const whereTo = (): HTMLElement => {
-        const n = el("div", "bp-settings-row-detail bp-machines-lead bp-machines-do", t("web.machines.do", "Do these in the Backplane desktop or phone app: Settings → Machines."));
-        n.setAttribute("data-testid", "machines-do");
-        return n;
-      };
-      const todo = view.steps.some((s) => s.mark === "todo");
-      if (!view.steps[0].intro && todo) list.appendChild(whereTo());
       for (const s of view.steps) {
         if (s.intro) {
           list.appendChild(subhead(trs(s.label)));
           if (s.note) list.appendChild(el("div", "bp-settings-row-detail bp-machines-lead", lines(s.note)));
-          if (todo) list.appendChild(whereTo());
-        } else list.appendChild(stepRow(trs(s.label), lines(s.note), s.mark, s.tone));
+        } else {
+          const row = stepRow(trs(s.label), lines(s.note), s.mark, s.tone);
+          if (s.sub) row.classList.add("bp-machines-sub");
+          if (s.phase) row.dataset.phase = s.phase;
+          list.appendChild(row);
+        }
       }
       sec.appendChild(list);
     }
@@ -2970,14 +2882,18 @@ export class SettingsModal {
         if (m.note) i.appendChild(el("div", "bp-settings-row-detail bp-machines-note" + (m.tone === "bad" ? " bp-bad" : m.tone === "warn" ? " bp-warn" : ""), m.note.split("\n").map((l) => l.split(" · ").map((x) => trs(x)).join(" · ")).join("\n")));
         if (tools[at]) i.appendChild(machineToolsLine(tools[at]));
         r.appendChild(i);
+        if (m.terminalLink && this.cb.onMachineTerminal) {
+          const link = m.terminalLink;
+          const button = document.createElement("button");
+          button.className = "bp-btn-ghost";
+          button.textContent = trs("Open terminal");
+          button.onclick = () => this.cb.onMachineTerminal?.(link, m.name);
+          r.appendChild(button);
+        }
         sec.appendChild(r);
       }
     }
 
-    // (said once: when the line under a list's heading already says where, the page does not end on it again)
-    const foot = el("div", "bp-settings-footnote", sec.querySelector(".bp-machines-do") ? "" : view.footnote);
-    foot.setAttribute("data-testid", "machines-footnote");
-    sec.appendChild(foot);
     frag.appendChild(sec);
   }
 

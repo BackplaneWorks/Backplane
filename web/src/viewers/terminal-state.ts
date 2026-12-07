@@ -49,3 +49,20 @@ export class TerminalSwitchState {
     return this.inputReady && this.activeKey.length > 0;
   }
 }
+
+export function machineSession(link: string, result: { on?: unknown; key?: unknown }): string {
+  if (!link || link.includes("~") || result.on !== link || typeof result.key !== "string") return "";
+  const prefix = link + "~rterm:";
+  return result.key.startsWith(prefix) && /^[A-Za-z0-9_-]+$/.test(result.key.slice(prefix.length)) ? result.key : "";
+}
+
+/** Older hubs accept unknown fields on term.new. The separate remote method and destination
+ * check keep a refused, absent or misrouted remote transport from opening a thread shell. */
+export async function startMachineSession(link: string, supported: boolean, cols: number, rows: number,
+  rpc: (method: string, params: Record<string, unknown>) => Promise<{on?: unknown; key?: unknown}>) {
+  if (!supported || !link.trim() || link.includes("~")) throw Error("Remote terminal unavailable");
+  const result = await rpc("machine.term.new", {on: link, cols, rows});
+  const key = machineSession(link, result);
+  if (!key) throw Error("Terminal destination mismatch");
+  return key;
+}

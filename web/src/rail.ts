@@ -145,7 +145,7 @@ export function buildProjectRailParams(
 }
 
 /** Rail entries drawn as buttons on the right rail (drops legacy `commands`, `layout` actions like Split, and `fold: true` rows). */
-export function visibleRailEntries(items: ReadonlyArray<RailEntry>): RailEntry[] {
+export function visibleRailEntries(items: readonly RailEntry[]): RailEntry[] {
   return items.filter((it) => it.id !== "commands" && it.group !== "layout" && it.id !== "split" && it.fold !== true);
 }
 

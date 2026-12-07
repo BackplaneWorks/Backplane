@@ -17,7 +17,7 @@ use std::{
 
 /// The methods a window of another machine may run here for what it watches: only the viewers' reads.
 /// The thread's terminal is one too: a shell there, in the thread's folder, its output forwarded like the drawings' frames (`pull_loop`).
-pub const METHODS: &[&str] = &["kicad.watch", "kicad.watch.set", "kicad.info", "kicad.warm", "kicad.probe", "history.steps", "term.open", "term.input", "term.resize"];
+pub const METHODS: &[&str] = &["kicad.watch", "kicad.watch.set", "kicad.info", "kicad.warm", "kicad.probe", "history.steps", "term.open", "term.input", "term.resize", "machine.term.new", "machine.term.read", "machine.term.write", "machine.term.resize", "machine.term.stop"];
 pub fn is_viewer(m: &str) -> bool { METHODS.contains(&m) }
 /// The most a window may hold open here at once (a thread of its own per window), and how long one may sit unread when not actively pushed.
 const MAX_SUBS: usize = 64;
@@ -137,6 +137,7 @@ fn sub_of(
     for k in old {
         if let Some(s) = m.remove(&k) {
             hub.detach(s.client);
+            if let Some(t) = crate::term::get(hub) { tokio::spawn(async move { t.close_machine_shells(s.client).await; }); }
         }
     }
     let key = (home.clone(), link.to_string(), sub);
@@ -180,6 +181,16 @@ pub async fn call(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
         if !known { return json!({"t":"reply","ok":false,"error":"no such thread here"}) }
     }
     let Some((client, _, _)) = sub_of(hub, link, sub, true) else { return json!({"t":"reply","ok":false,"error":"too many windows of other machines are open here"}) };
+    if m.starts_with("machine.term.") {
+        if let Err(e) = crate::enterprise::policy::check_rpc(&hub.cfg.home, m, &p["p"]) {
+            return json!({"t":"reply","ok":false,"error":e.message,"errorCode":e.code})
+        }
+        let result = crate::data::term::machine_owner(hub, client, m, &p["p"]).await;
+        return match result {
+            Ok(result) => json!({"t":"reply","ok":true,"result":result}),
+            Err(error) => json!({"t":"reply","ok":false,"error":error}),
+        }
+    }
     let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "far".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
     let out = hub.request_here(&mut c, &json!({"id": 0, "m": m, "p": p.get("p").cloned().unwrap_or(Value::Null)})).await;
     out.into_iter().find(|v| v["t"] == "reply").unwrap_or_else(|| json!({"t":"reply","ok":false,"error":"no answer"}))
@@ -202,11 +213,29 @@ pub async fn pull(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     while bytes < PULL_BYTES { match out.try_recv() { Ok(o) => take(o, &mut frames, &mut bytes), Err(_) => break } }
     json!({"frames": frames, "gone": false})
 }
+/// Retire only viewer subscriptions owned by this signed link.
+pub async fn peer_lost(hub: &Arc<Hub>, link: &str) {
+    let clients = {
+        let mut table = subs().lock().unwrap();
+        let mut clients = Vec::new();
+        table.retain(|(home, owner, _), sub| {
+            if home != &hub.cfg.home || owner != link { return true; }
+            clients.push(sub.client);
+            false
+        });
+        clients
+    };
+    for client in clients {
+        hub.detach(client);
+        if let Some(t) = crate::term::get(hub) { t.close_machine_shells(client).await; }
+    }
+}
 /// `viewer.drop {sub}`: the window left: its watches stop and its outbox goes.
 pub async fn drop_sub(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
     let sub = p["sub"].as_u64().unwrap_or(0);
     let gone = subs().lock().unwrap().remove(&(hub.cfg.home.clone(), link.to_string(), sub));
     if let Some(s) = gone {
+        if let Some(t) = crate::term::get(hub) { t.close_machine_shells(s.client).await; }
         let mut c = Conn { local_view_socket: false, sent: vec![], client: s.client, gen: "far".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
         let _ = hub.request_here(&mut c, &json!({"id": 0, "m": "kicad.watch", "p": {"kind": ""}})).await;
         hub.detach(s.client);
@@ -461,7 +490,15 @@ mod tests {
             }
         });
 
-        let (hb, sb2, l2, u2) = (b.hub.clone(), sb.clone(), link.clone(), url_a.clone());
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_url = format!("http://{}",proxy.local_addr().unwrap());
+        let upstream = url_a.trim_start_matches("http://").to_owned();
+        let wire = tokio::spawn(async move {
+            let (mut downstream,_) = proxy.accept().await.unwrap();
+            let mut upstream = tokio::net::TcpStream::connect(upstream).await.unwrap();
+            tokio::io::copy_bidirectional(&mut upstream,&mut downstream).await
+        });
+        let (hb, sb2, l2, u2) = (b.hub.clone(), sb.clone(), link.clone(), proxy_url);
         let conn1 = tokio::spawn(async move { let _ = peerws::connect_outbound(hb, sb2, l2, u2).await; });
         for _ in 0..100 {
             if peerws::connected(&a.home, &link) && peerws::connected(&b.home, &link) { break }
@@ -489,9 +526,27 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(!fw_task.is_finished());
 
-        // Simulate a real `/far/ws` disconnect on both ends
-        peerws::disconnect(&b.home, &link);
-        peerws::disconnect(&a.home, &link);
+        #[cfg(unix)]
+        let shell_pid = {
+            crate::term::start(a.hub.clone());
+            let opened = b.hub.far_ask(client,"machine.term.new",&json!({"on":link,"cols":80,"rows":24})).await.unwrap();
+            assert_eq!(opened["result"]["on"],link,"{opened}");
+            let file = a.home.join("shell-pid");
+            let write = b.hub.far_ask(client,"machine.term.write",&json!({"thread":opened["result"]["key"],"text":format!("echo $$ > '{}'\n",file.display())})).await.unwrap();
+            assert_eq!(write["ok"],true,"{write}");
+            tokio::time::timeout(Duration::from_secs(5),async {
+                loop {
+                    if let Some(pid) = std::fs::read_to_string(&file).ok().and_then(|s|s.trim().parse::<u32>().ok()) { break pid }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            }).await.unwrap()
+        };
+        wire.abort();
+        let _ = wire.await;
+        #[cfg(unix)]
+        tokio::time::timeout(Duration::from_secs(5),async {
+            while crate::plat::proc::alive(shell_pid) { tokio::time::sleep(Duration::from_millis(20)).await; }
+        }).await.expect("remote PTY child reaped after abrupt transport loss");
         for _ in 0..100 {
             if !peerws::connected(&a.home, &link) && !peerws::connected(&b.home, &link) { break }
             tokio::time::sleep(Duration::from_millis(30)).await;

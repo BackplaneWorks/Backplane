@@ -47,6 +47,20 @@ pub(super) fn current(device: &Value, at: u64) -> bool {
 }
 
 impl Registry {
+    pub fn browser_machine_setup(&self, id: &str) -> bool {
+        let now = (self.now)();
+        self.inner.lock().unwrap().devices.iter().any(|d| d["id"] == id && current(d, now) && d["machineSetup"] == true)
+    }
+
+    pub fn set_browser_machine_setup(&self, id: &str, allow: bool) -> Result<(), &'static str> {
+        let mut g = self.inner.lock().unwrap();
+        let mut devices = g.devices.clone();
+        let d = devices.iter_mut().find(|d| d["id"] == id && current(d, (self.now)())).ok_or("Browser session expired")?;
+        d["machineSetup"] = json!(allow);
+        let invitations = g.invites.clone();
+        self.persist(&mut g, devices, invitations).map_err(|_| "Could not save browser permission")
+    }
+
     pub fn browser_request(&self, login: &str, name: &str) -> Result<(Value, String), &'static str> {
         if self.root.is_empty() || login.is_empty() || login.len() > 320 || login == "tagged-devices" { return Err("unverified_peer") }
         let mut g = self.inner.lock().unwrap();

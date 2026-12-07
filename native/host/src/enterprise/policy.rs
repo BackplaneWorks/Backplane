@@ -2351,7 +2351,7 @@ impl PolicyState {
             },
 
             // Terminals & shell execution
-            "term.open" | "term.new" | "term.input" | "term.write" | "term.restart" => {
+            "machine.term.new" | "machine.term.write" | "term.open" | "term.new" | "term.input" | "term.write" | "term.restart" => {
                 self.check_capability(Capability::ToolsShellExec)
             }
 
@@ -2391,7 +2391,7 @@ impl PolicyState {
             },
 
             // Machines & remote browser
-            "machines.page.act" | "devices.page.act" | "hub.offer.take" | "hub.offer.done" => {
+            "machines.setup.page" | "machines.setup.act" | "machines.page.act" | "devices.page.act" | "hub.offer.take" | "hub.offer.done" => {
                 self.check_capability(Capability::MachinesPair)
             }
             "browser" | "bots.browser" | "browser.page.act" => {

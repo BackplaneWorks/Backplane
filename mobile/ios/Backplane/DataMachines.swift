@@ -7,6 +7,7 @@ final class MachinesModel {
     private(set) var rows: [DVoiceRow] = []
     /// The hub says the page changes by itself now (a sign-in on another machine runs): read again every 2 s while it does.
     private(set) var busy = false
+    private(set) var openingTerminal = false
     /// The rows were read from this hub at least once (until then nothing is known of what they offer).
     private(set) var loaded = false
     /// The rows offer to move the bot's home back to this computer (`machine-home`): the presence's own Move here is then not drawn beside it.
@@ -33,6 +34,13 @@ final class MachinesModel {
         guard let client else { return "" }
         let sendFields = Self.actFields(action: action, fields: fields)
         do {
+            if action == "machine-terminal-open" {
+                guard !openingTerminal else { return "" }
+                openingTerminal = true
+                defer { openingTerminal = false }
+                try await client.terms.openMachine(value, name: rows.compactMap { $0.machine?.machineNames[value] }.first ?? value)
+                return ""
+            }
             let reply: DMachinesActReply = try await client.call("machines.page.act", ["action": action, "value": value, "fields": sendFields])
             if let u = reply.url, !u.isEmpty { _ = DPageLocal.run("open-url", u) }
             await load()
@@ -49,12 +57,14 @@ struct DataMachinesSection: View {
     static func movesHome(_ client: DataClient) -> Bool { client.has("machines") && (!client.machines.loaded || client.machines.offersMoveHome) }
     private var filteredRows: [DVoiceRow] {
         client.machines.rows.filter { r in
+            if let vm = r.machine?.vm, !vm.isEmpty { return true }
             let low = r.label.lowercased()
             let isEnt = low.contains("enterprise") || r.buttons.contains(where: { $0.action == "enterprise-login" })
             return !isEnt
         }
     }
     var body: some View {
+        if client.machines.openingTerminal { ProgressView(Tr.t("Connecting")).padding(.vertical, 6) }
         DPageRows(title: Tr.t("Machines"), idPrefix: "machines", rows: filteredRows, empty: Tr.t("Not connected"), highlighted: highlighted) { _, b, fields in
             await client.machines.act(action: b.action, value: b.value, fields: fields)
         }

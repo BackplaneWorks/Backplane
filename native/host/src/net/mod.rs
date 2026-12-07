@@ -34,6 +34,7 @@ pub mod farview;
 pub mod farstore;
 pub mod listener;
 pub mod machinespage;
+pub mod machinesetup;
 pub mod machines;
 pub mod lan;
 pub mod mesh;

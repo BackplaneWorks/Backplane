@@ -77,6 +77,32 @@ final class TermStore {
         }
     }
 
+    private(set) var machineLinks: [String: String] = [:]
+    func openMachine(_ link: String, name: String = "", replacing previous: String? = nil) async throws {
+        guard let client, client.has("machineTerminal"), !link.isEmpty, !link.contains("~") else {
+            throw DError(code: "UNAVAILABLE", message: "Remote terminal unavailable")
+        }
+        let reply: DTermRead = try await client.call("machine.term.new", ["on": link, "cols": 80, "rows": 24])
+        guard validMachineTerminal(link: link, on: reply.on, key: reply.key, replacing: previous) else {
+            throw DError(code: "DESTINATION", message: "Unexpected terminal destination")
+        }
+        if let previous {
+            machineLinks.removeValue(forKey: previous)
+            screens.removeValue(forKey: previous)
+            forgetSize(previous)
+        }
+        machineLinks[reply.key] = link
+        take(reply, screen(reply.key))
+        open(reply.key, title: name.isEmpty ? link : name)
+    }
+
+    func closeMachine(_ key: String) {
+        guard machineLinks.removeValue(forKey: key) != nil else { return }
+        stop(key)
+        screens.removeValue(forKey: key)
+        forgetSize(key)
+    }
+
     // MARK: watching
     /// A view shows this terminal: stream it.
     func want(_ key: String, cols: Int = 80, rows: Int = 24) {
@@ -156,6 +182,10 @@ final class TermStore {
     /// The answer of `term.read`/`term.watch`/`term.new`: the bytes after `from`, or a snapshot. A push may have moved the screen on meanwhile; only what is new is taken.
     func take(_ r: DTermRead, _ s: TermScreen) {
         defer { if prefill?.key == s.key { tryPrefill(s.key) } }
+        if let link = machineLinks[s.key], r.key != s.key || !validMachineTerminal(link: link, on: r.on, key: r.key) {
+            s.set(missing: true)
+            return
+        }
         s.set(missing: false); s.set(state: r.state); s.set(title: r.title)
         if let reset = r.reset, reset.count == 2 {
             if let h = s.held, h.g == r.g, h.o > r.o { return }
@@ -176,6 +206,9 @@ final class TermStore {
     // MARK: input
     func write(_ key: String, _ bytes: [UInt8]) {
         guard !bytes.isEmpty, let c = client else { return }
+        if machineLinks[key] != nil {
+            guard c.conn == .online, let s = screens[key], s.live, !s.missing else { return }
+        }
         let b = Data(bytes).base64EncodedString()
         Task { _ = try? await c.call("term.write", ["key": key, "b": b], as: DEmpty.self) }
     }

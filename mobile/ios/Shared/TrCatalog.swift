@@ -4675,8 +4675,8 @@ android.hub.setup.top.homeaway	Your projects, KiCad and hardware stay on this co
 android.hub.setup.top.alone	Everything runs on this computer, while it is on. Add a Cloud VM or another computer of yours below to keep Uberbot, bots, reminders and phone alerts running while this one sleeps.	すべてこのコンピューターで、電源が入っている間だけ動きます。下でクラウド VM か別のコンピューターを追加すると、スリープ中も Uberbot、ボット、リマインダー、スマホへの通知が動き続けます。	Todo se ejecuta en este ordenador, mientras está encendido. Añade abajo una VM en la nube u otro ordenador tuyo para que Uberbot, los bots, los recordatorios y las alertas del teléfono sigan funcionando mientras este duerme.
 android.hub.setup.top.here	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run here too, so they stop when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知もここで動くため、このコンピューターがスリープすると止まります。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono también se ejecutan aquí, así que se detienen cuando este ordenador duerme.
 android.hub.setup.setup	Set up {name}	{name} をセットアップ	Configura {name}
-android.hub.setup.setup.note	{name} is a computer of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.	{name} はあなたのコンピューターです。あと 2 つの手順で、このコンピューターのスリープ中もエージェントと Uberbot を動かせます。	{name} es tu ordenador. Dos pasos y ejecutará tus agentes y tu Uberbot mientras este ordenador duerme.
-android.hub.setup.setup.note.cloud	{name} is a Cloud VM of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.	{name} はあなたのクラウド VM です。あと 2 つの手順で、このコンピューターのスリープ中もエージェントと Uberbot を動かせます。	{name} es tu Cloud VM. Dos pasos y ejecutará tus agentes y tu Uberbot mientras este ordenador duerme.
+android.hub.setup.setup.note	{name} is a computer of yours. Pair it, sign in your agents, then choose where Uberbot runs.	{name} はあなたのコンピューターです。ペアリングし、エージェントにサインインしてから、Uberbot を実行する場所を選んでください。	{name} es tu ordenador. Emparéjalo, inicia sesión con tus agentes y elige dónde se ejecutará Uberbot.
+android.hub.setup.setup.note.cloud	{name} is a Cloud VM of yours. Pair it, sign in your agents, then choose where Uberbot runs.	{name} はあなたのクラウド VM です。ペアリングし、エージェントにサインインしてから、Uberbot を実行する場所を選んでください。	{name} es tu Cloud VM. Emparéjalo, inicia sesión con tus agentes y elige dónde se ejecutará Uberbot.
 android.hub.setup.what.computer	computer	コンピューター	ordenador
 android.hub.setup.kind.computer	Computer	コンピューター	Ordenador
 android.hub.setup.step.paired	1. Paired with {name}	1. {name} とペアリング済み	1. Vinculado con {name}
@@ -5729,12 +5729,32 @@ web.machines.failed.note	Uberbot did not move: {note}	Uberbot は移動しませ
 web.machines.away	{name} does not answer, so Uberbot is out of reach until it is back.	{name} が応答しないため、戻るまで Uberbot に連絡できません。	{name} no responde, así que Uberbot no está disponible hasta que vuelva.
 web.machines.away.queued	{name} does not answer, so Uberbot is out of reach. {n} of your messages wait for it and are sent when it is back.	{name} が応答しないため、Uberbot に連絡できません。メッセージ {n} 件が待機中で、戻ったときに送信されます。	{name} no responde, así que Uberbot no está disponible. {n} de tus mensajes esperan y se envían cuando vuelva.
 web.machines.move.back	Move Uberbot back to {here}	Uberbot を {here} に戻す	Devolver Uberbot a {here}
+machines.setup.ui.sync	Choose sync for all your machines, or sign in separately below.	すべてのマシンで同期するか、下で個別にサインインしてください。	Elige sincronizar todas tus máquinas o inicia sesión por separado abajo.
+machines.setup.ui.moveback	Move back returns Uberbot, bots, routines and alerts to this computer.	元に戻すと、Uberbot、ボット、ルーチン、通知はこのコンピューターで実行されます。	Al volver, Uberbot, los bots, las rutinas y las alertas regresan a este equipo.
+machines.setup.ui.disconnected	Disconnected · {reason}	切断 · {reason}	Desconectado · {reason}
+machines.setup.ui.moves	Moves	移動するもの	Se trasladan
+machines.setup.ui.stays	Stays	ここに残るもの	Se quedan aquí
+machines.setup.ui.available	Available	利用可能	Disponible
+machines.setup.ui.connecting	Connecting	接続中	Conectando
+machines.setup.ui.failed	Failed	失敗	Falló
+machines.setup.ui.paired	Paired	ペアリング済み	Emparejado
+machines.setup.ui.absent	Not installed	未インストール	Sin instalar
+machines.setup.ui.installing	Installing	インストール中	Instalando
+machines.setup.ui.installed	Installed	インストール済み	Instalado
+machines.setup.ui.signing	Signing in	サインイン中	Iniciando sesión
+machines.setup.ui.waiting	Waiting for browser	ブラウザーでの承認待ち	Esperando al navegador
+machines.setup.ui.verifying	Verifying	確認中	Verificando
+machines.setup.ui.signed	Signed in	サインイン済み	Sesión iniciada
+machines.setup.ui.ready	Ready	準備完了	Listo
+machines.setup.ui.attention	Needs attention	対応が必要	Requiere atención
+machines.setup.ui.unknown	Unknown	未確認	Sin confirmar
+machines.setup.ui.readonly	Read-only access	閲覧のみ	Acceso de solo lectura
 web.machines.steps	Finish setting up	セットアップを完了する	Termina la configuración
 web.machines.yours	Your machines	あなたのマシン	Tus máquinas
 web.machines.hint.title	Keep assistant running while {here} sleeps	{here} のスリープ中も Uberbot を動かし続ける	Mantén Uberbot en marcha mientras {here} duerme
-web.machines.hint	Set up an always-on Cloud VM in the desktop or phone app (Settings → Machines).	クラウド VM は常時稼働する小さなサーバーです。3 つの手順で Uberbot をそこで動かせます。	Una VM en la nube es un pequeño servidor que siempre está encendido. Tres pasos y Uberbot se ejecuta allí.
-web.machines.footnote	Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines.	ペアリング、エージェントのサインイン、Uberbot の移動は、Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	La vinculación, el inicio de sesión de agentes y el traslado de Uberbot se hacen en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
-web.machines.do	Do these in the Backplane desktop or phone app: Settings → Machines.	これらは Backplane のデスクトップアプリかスマホアプリの「設定」→「マシン」で行います。	Haz estos pasos en la app de escritorio o del teléfono de Backplane: Ajustes → Máquinas.
+web.machines.hint	Pair a computer or Cloud VM, sign in your agents, then choose where Uberbot runs.	コンピューターまたはクラウド VM をペアリングし、エージェントにサインインしてから、Uberbot を実行する場所を選んでください。	Vincula un ordenador o una VM en la nube, inicia sesión con tus agentes y elige dónde se ejecutará Uberbot.
+web.machines.footnote	This browser has read-only access to machine setup. Manage its access in Settings → Devices on the desktop or phone.	このブラウザーではマシンの設定を閲覧できます。アクセス権はデスクトップまたはスマホの「設定」→「デバイス」で管理できます。	Este navegador puede consultar la configuración de máquinas. Gestiona su acceso en Ajustes → Dispositivos desde el ordenador o el teléfono.
+web.machines.do	To manage these machines here, grant this browser Machines control in the desktop or phone app under Settings → Devices.	ここでマシンを管理するには、デスクトップまたはスマホアプリの「設定」→「デバイス」で、このブラウザーにマシン管理を許可してください。	Para gestionar estas máquinas aquí, concede a este navegador el control de máquinas en Ajustes → Dispositivos de la aplicación de escritorio o móvil.
 web.machines.kind.here	This computer	このコンピューター	Este ordenador
 web.machines.hint.pair	1. Pair a Cloud VM	1. クラウド VM をペアリング	1. Vincula una VM en la nube
 web.machines.hint.pair.note	Its threads and projects then show in your sidebar.	そのスレッドとプロジェクトがサイドバーに表示されます。	Sus hilos y proyectos aparecen entonces en tu barra lateral.
@@ -6041,6 +6061,8 @@ gpui.detach.cmd.popout	Viewer: Pop out into its own window	ビューア: 別ウ�
 gpui.detach.key	Pop the viewer out into its own window, or dock it back	ビューアを別ウィンドウで開く／メインに戻す	Sacar el visor a su propia ventana, o volver a acoplarlo
 gpui.detach.cef.stranded	This browser cannot move between windows here. Dock the viewer back to use it.	このブラウザはここではウィンドウ間を移動できません。使うにはビューアをメインに戻してください。	Este navegador no puede moverse entre ventanas aquí. Vuelve a acoplar el visor para usarlo.
 gpui.detach.focus	Focus viewer	ビューアを前面に	Enfocar visor
+gpui.machines.provider.ready	{provider} is signed in for Uberbot. Other agents are optional.	Uberbot 用の {provider} はサインイン済みです。他のエージェントは任意です。	{provider} tiene una sesión iniciada para Uberbot. Los demás agentes son opcionales.
+gpui.machines.provider.required	Sign in {provider} for Uberbot. Other agents are optional.	Uberbot 用に {provider} にサインインしてください。他のエージェントは任意です。	Inicia sesión en {provider} para Uberbot. Los demás agentes son opcionales.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -8893,10 +8915,10 @@ gpui.detach.focus	Focus viewer	ビューアを前面に	Enfocar visor
     /// android.hub.setup.setup = Set up {name}
     static func android_hub_setup_setup(name: String) -> String { f("android.hub.setup.setup", ["name": name]) }
 
-    /// android.hub.setup.setup.note = {name} is a computer of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.
+    /// android.hub.setup.setup.note = {name} is a computer of yours. Pair it, sign in your agents, then choose where Uberbot runs.
     static func android_hub_setup_setup_note(name: String) -> String { f("android.hub.setup.setup.note", ["name": name]) }
 
-    /// android.hub.setup.setup.note.cloud = {name} is a Cloud VM of yours. Two steps and it runs your agents and your Uberbot while this computer sleeps.
+    /// android.hub.setup.setup.note.cloud = {name} is a Cloud VM of yours. Pair it, sign in your agents, then choose where Uberbot runs.
     static func android_hub_setup_setup_note_cloud(name: String) -> String { f("android.hub.setup.setup.note.cloud", ["name": name]) }
 
     /// android.hub.setup.step.paired = 1. Paired with {name}
@@ -9682,6 +9704,9 @@ gpui.detach.focus	Focus viewer	ビューアを前面に	Enfocar visor
     /// web.machines.move.back = Move Uberbot back to {here}
     static func web_machines_move_back(here: String) -> String { f("web.machines.move.back", ["here": here]) }
 
+    /// machines.setup.ui.disconnected = Disconnected · {reason}
+    static func machines_setup_ui_disconnected(reason: String) -> String { f("machines.setup.ui.disconnected", ["reason": reason]) }
+
     /// web.machines.hint.title = Keep assistant running while {here} sleeps
     static func web_machines_hint_title(here: String) -> String { f("web.machines.hint.title", ["here": here]) }
 
@@ -9813,4 +9838,10 @@ gpui.detach.focus	Focus viewer	ビューアを前面に	Enfocar visor
 
     /// gpui.detach.window.title = {what} — Viewer · Backplane
     static func gpui_detach_window_title(what: String) -> String { f("gpui.detach.window.title", ["what": what]) }
+
+    /// gpui.machines.provider.ready = {provider} is signed in for Uberbot. Other agents are optional.
+    static func gpui_machines_provider_ready(provider: String) -> String { f("gpui.machines.provider.ready", ["provider": provider]) }
+
+    /// gpui.machines.provider.required = Sign in {provider} for Uberbot. Other agents are optional.
+    static func gpui_machines_provider_required(provider: String) -> String { f("gpui.machines.provider.required", ["provider": provider]) }
 }

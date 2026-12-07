@@ -25,7 +25,7 @@ enum In { Pending, Approved(String), Denied }
 struct Incoming { id: String, peer: String, name: String, url: String, check: String, at: u64, poll: String, state: In }
 #[derive(Clone, PartialEq, Debug)]
 /// `Failed`: the attempt never reached a waiting request (no answer, a wrong code, not an address): the reason, said under the form.
-enum Out { Waiting, Linked(String), Refused(String), Failed(String) }
+enum Out { Connecting, Waiting, Linked(String), Refused(String), Failed(String) }
 #[derive(Clone, Debug)]
 struct Outgoing { id: String, address: String, check: String, at: u64, state: Out }
 #[derive(Clone, Debug)]
@@ -172,7 +172,13 @@ impl Peering {
 
     /// Ask the hub at `address` to pair with `code`. Ok((attempt id, check code)): the check code is shown here and on the other
     /// machine's request; the link is made in the background if the person there approves (`attempt` tells how it went).
-    pub async fn pair_with(self: &Arc<Self>, hub: &Arc<Hub>, address: &str, code: &str) -> Result<(String, String), String> { self.pair_as(hub, address, code, false).await }
+    pub async fn pair_with(self: &Arc<Self>, hub: &Arc<Hub>, address: &str, code: &str) -> Result<(String, String), String> {
+        let id = hex::encode(urandom(6));
+        self.attempt_push(Outgoing { id: id.clone(), address: normalize(address).unwrap_or_default(), check: String::new(), at: self.now_s(), state: Out::Connecting });
+        let result = self.pair_as(hub, address, code, false).await;
+        self.flow.inner.lock().unwrap().outgoing.retain(|o| o.id != id);
+        result
+    }
     /// `pair_with` for a machine reached through a door that leads one way only (a relay bridge on this computer's loopback, say): this hub
     /// has no address that machine could call, whatever its own address is, so it announces the reverse link and everything that machine
     /// sends comes over this hub's own poll through the same door. Refused when that machine's build does not take the reverse link.
@@ -212,7 +218,7 @@ impl Peering {
     /// never reads as this one's.
     fn attempt_push(&self, o: Outgoing) {
         let mut g = self.flow.inner.lock().unwrap();
-        g.outgoing.retain(|x| match x.state { Out::Waiting => true, Out::Linked(_) => x.address != o.address, Out::Refused(_) | Out::Failed(_) => false });
+        g.outgoing.retain(|x| match x.state { Out::Connecting | Out::Waiting => true, Out::Linked(_) => x.address != o.address, Out::Refused(_) | Out::Failed(_) => false });
         g.outgoing.push(o);
     }
     /// A pairing from the page that could not start: kept as an attempt so the page says why (`address` as typed; normalized when it is one).
@@ -251,6 +257,7 @@ impl Peering {
     pub fn attempt(&self, id: &str) -> Value {
         let g = self.flow.inner.lock().unwrap();
         match g.outgoing.iter().find(|o| o.id == id).map(|o| &o.state) {
+            Some(Out::Connecting) => json!({"state":"connecting"}),
             Some(Out::Waiting) => json!({"state": "waiting"}),
             Some(Out::Linked(n)) => json!({"state": "linked", "name": n}),
             Some(Out::Refused(e)) => json!({"state": "refused", "error": e}),
@@ -319,7 +326,7 @@ impl Peering {
     }
 }
 fn self_state(s: &Out) -> Value {
-    match s { Out::Waiting => json!("waiting"), Out::Linked(n) => json!(format!("linked: {n}")), Out::Refused(e) => json!(format!("refused: {e}")), Out::Failed(e) => json!(format!("failed: {e}")) }
+    match s { Out::Connecting => json!("connecting"), Out::Waiting => json!("waiting"), Out::Linked(n) => json!(format!("linked: {n}")), Out::Refused(e) => json!(format!("refused: {e}")), Out::Failed(e) => json!(format!("failed: {e}")) }
 }
 
 #[cfg(test)]

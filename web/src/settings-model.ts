@@ -480,8 +480,8 @@ export function filterSettingsNav(
 // browsers (data/webpolicy.rs), so this page explains and points at the desktop and phone apps. `steps` and `machines` are the hub's own rows
 // (the Machines page's checklist and list, read-only), drawn as they come.
 
-export interface HomeStepRow { label: string; note?: string; step?: string; tone?: string; intro?: boolean }
-export interface HomeMachineRow { name: string; kind?: string; note?: string; tone?: string }
+export interface HomeStepRow { label: string; note?: string; step?: string; tone?: string; intro?: boolean; sub?: boolean; phase?: string }
+export interface HomeMachineRow { terminalLink?: string; name: string; kind?: string; note?: string; tone?: string }
 export interface MachinesHome {
   kind: "local" | "peer" | "boat";
   name: string;
@@ -505,8 +505,8 @@ export interface MachinesView {
   /** "Move it back" is offered (the hub decides: `canMoveHere`). */
   moveBack: string;
   /** `intro`: the list's own heading ("Set up cloud-vm") and what it is for. */
-  steps: Array<{ label: string; note: string; mark: "done" | "todo" | ""; tone: string; intro: boolean }>;
-  machines: Array<{ name: string; kind: string; note: string; tone: string }>;
+  steps: Array<{ label: string; note: string; mark: "done" | "todo" | ""; tone: string; intro: boolean; sub?: boolean; phase?: string }>;
+  machines: Array<{ terminalLink?: string; name: string; kind: string; note: string; tone: string }>;
   /** Shown when the uberbot runs on the hub's own machine and the hub lists nothing to finish: what a Cloud VM is for. */
   hint: { title: string; detail: string; steps: Array<{ label: string; note: string }> } | null;
   /** Where the pressing happens: this page only shows. */
@@ -568,11 +568,11 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
     if (!label) return null;
     const step = txt(o.step);
     const mark: "done" | "todo" | "" = step === "done" || step === "todo" ? step : "";
-    return { label, note: txt(o.note), mark, tone: txt(o.tone), intro: o.intro === true };
+    return { label, note: txt(o.note), mark, tone: txt(o.tone), intro: o.intro === true, ...(o.sub === true ? {sub:true} : {}), ...(txt(o.phase) ? {phase:txt(o.phase)} : {}) };
   });
   const machines = cleanRows(home.machines, (o) => {
     const n = txt(o.name);
-    return n ? { name: n, kind: txt(o.kind), note: txt(o.note), tone: txt(o.tone) } : null;
+    return n ? { ...(txt(o.terminalLink) ? {terminalLink: txt(o.terminalLink)} : {}), name: n, kind: txt(o.kind), note: txt(o.note), tone: txt(o.tone) } : null;
   });
   const quiet = !mv && home.online;
   return {
@@ -587,7 +587,7 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
     hint: local && quiet && steps.length === 0
       ? {
           title: tr("web.machines.hint.title", "Keep assistant running while {here} sleeps", args),
-          detail: tr("web.machines.hint", "Set up an always-on Cloud VM in the desktop or phone app (Settings → Machines)."),
+          detail: tr("web.machines.hint", "Pair a computer or Cloud VM, sign in your agents, then choose where Uberbot runs."),
           steps: [
             { label: tr("web.machines.hint.pair", "1. Pair a Cloud VM"), note: tr("web.machines.hint.pair.note", "Its threads and projects then show in your sidebar.") },
             { label: tr("web.machines.hint.sign", "2. Sign in your agents on it"), note: tr("web.machines.hint.sign.note", "Claude, Codex and the others sign in once on the Cloud VM.") },
@@ -595,6 +595,6 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
           ],
         }
       : null,
-    footnote: tr("web.machines.footnote", "Pairing, agent sign-in and moving Uberbot are done in the Backplane desktop or phone app: Settings → Machines."),
+    footnote: tr("web.machines.footnote", "This browser has read-only access to machine setup. Manage its access in Settings → Devices on the desktop or phone."),
   };
 }
