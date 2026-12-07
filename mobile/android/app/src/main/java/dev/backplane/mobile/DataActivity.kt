@@ -4,6 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 // The launcher: the data/1 app (docs/PHONE-DATA.md). No engine; the hub sends plain data and these screens draw it.
 class DataActivity : ComponentActivity() {
@@ -41,8 +45,32 @@ class DataActivity : ComponentActivity() {
         val preview = if (BuildConfig.DEBUG) intent?.getStringExtra("mdpreview") else null
         val stream = intent?.getBooleanExtra("stream", false) == true
         if (preview != null) { setContent { Theme(AppSettings.appearance) { MdPreview(java.io.File(preview).readText(), stream) } }; return }
+        // a check without a hub (debug builds): --es onboard_preview <preset> [--es theme light|dark] [--es lang en|es|ja]
+        val onboardPreview = if (BuildConfig.DEBUG) intent?.getStringExtra("onboard_preview") else null
+        if (onboardPreview != null) {
+            intent?.getStringExtra("lang")?.takeIf { it in setOf("en", "es", "ja") }?.let { AppSettings.putLang(it) }
+            val forcedTheme = intent?.getStringExtra("theme")?.takeIf { it in setOf("light", "dark") } ?: AppSettings.appearance
+            setContent { Theme(forcedTheme) { OnboardingScreen(previewPreset = onboardPreview) } }
+            return
+        }
         DataClient.pendingAsk = intent?.getStringExtra("ask") ?: ""
-        setContent { Theme(AppSettings.appearance) { DataRoot() } }
+        setContent {
+            Theme(AppSettings.appearance) {
+                var demoMode by remember { mutableStateOf(false) }
+                if (demoMode && (DataClient.link == null || DataClient.needsRepair)) {
+                    DemoWorkspaceScreen(onExit = { demoMode = false })
+                } else if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) {
+                    OnboardingScreen(
+                        repair = DataClient.needsRepair,
+                        adding = DataClient.adding,
+                        onDemo = if (!DataClient.adding) { { demoMode = true } } else null,
+                        onDone = { DataClient.adding = false },
+                    )
+                } else {
+                    DataRoot()
+                }
+            }
+        }
     }
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)

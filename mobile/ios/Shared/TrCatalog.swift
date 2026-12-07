@@ -563,11 +563,11 @@ ios.picker.title	Model & effort	モデルと推論レベル	Modelo y esfuerzo
 ios.thread.agent.stopped	Agent stopped unexpectedly	エージェントが予期せず停止しました	El agente se detuvo inesperadamente
 ios.effort.xhigh	Extra high	最高	Muy alto
 mobile.enterprise.title	Backplane Enterprise	Backplane Enterprise	Backplane Enterprise
-mobile.enterprise.blurb	Sign in to see your Cloud Hubs, wake them and connect from this phone.	サインインすると、Cloud Hub の一覧表示、起動、この電話からの接続ができます。	Inicia sesión para ver tus Cloud Hubs, activarlos y conectarte desde este teléfono.
+mobile.enterprise.blurb	Sign in to access your Cloud Hubs and alerts.	サインインしてCloud Hubと通知を利用します。	Inicia sesión para ver tus Cloud Hubs y alertas.
 mobile.enterprise.signin	Sign in with Backplane Enterprise	Backplane Enterprise でサインイン	Iniciar sesión con Backplane Enterprise
 mobile.enterprise.server	Server address	サーバーのアドレス	Dirección del servidor
 mobile.enterprise.org	Organization (optional)	組織(任意)	Organización (opcional)
-mobile.enterprise.org.hint	Leave the organization empty to sign in with Google or GitHub.	組織を空のままにすると、Google または GitHub でサインインします。	Deja la organización vacía para iniciar sesión con Google o GitHub.
+mobile.enterprise.org.hint	Leave empty for Google or GitHub.	GoogleやGitHubの場合は空欄のままにします。	Déjalo vacío para Google o GitHub.
 mobile.enterprise.sso	Continue with single sign-on	シングルサインオンで続ける	Continuar con inicio de sesión único
 mobile.enterprise.google	Continue with Google	Google で続ける	Continuar con Google
 mobile.enterprise.github	Continue with GitHub	GitHub で続ける	Continuar con GitHub
@@ -5634,8 +5634,8 @@ native.demo.model.wireframe	Wireframe	ワイヤーフレーム	Alambre
 native.demo.model.reset	Reset view	視点をリセット	Restablecer vista
 native.demo.zoom.in	Zoom in	拡大	Acercar
 native.demo.zoom.out	Zoom out	縮小	Alejar
-enterprise.title	Backplane Cloud / Enterprise	Backplane Cloud / Enterprise	Backplane Cloud / Enterprise
-enterprise.subtitle	Sign in with your browser to sync settings across machines and connect to your organization.	ブラウザーでサインインして、マシン間で設定を同期し、組織に接続します。	Inicia sesión con tu navegador para sincronizar ajustes entre equipos y conectar con tu organización.
+enterprise.title	Backplane Enterprise	Backplane Enterprise	Backplane Enterprise
+enterprise.subtitle	Sync settings and connect your organization.	設定を同期し、組織に接続します。	Sincroniza ajustes y conecta tu organización.
 enterprise.status.connected	Connected	接続済み	Conectado
 enterprise.status.disconnected	Not signed in	未サインイン	Sin sesión
 enterprise.status.expired	Sign-in expired	サインイン期限切れ	Sesión expirada
@@ -5649,7 +5649,7 @@ enterprise.signin.waiting	Waiting for browser sign-in to complete…	ブラウ�
 enterprise.paste.placeholder	Or paste the callback address from your browser	またはブラウザーのリダイレクト先アドレスを貼り付け	O pega la dirección de retorno de tu navegador
 enterprise.paste.finish	Complete sign-in	サインインを完了	Completar inicio de sesión
 enterprise.cancel	Cancel	キャンセル	Cancelar
-enterprise.token.advanced	Advanced / Use API token	詳細 / API トークンを使用	Avanzado / Usar token API
+enterprise.token.advanced	Use API token	APIトークンを使用	Usar token de API
 enterprise.token.hide	Hide API token	API トークンを隠す	Ocultar token API
 enterprise.token.placeholder	Personal API token (bpe_u_…)	個人用 API トークン (bpe_u_…)	Token API personal (bpe_u_…)
 enterprise.token.connect	Connect with token	トークンで接続	Conectar con token
@@ -5687,7 +5687,7 @@ enterprise.policy.label	Organization policy	組織ポリシー	Política de la o
 enterprise.policy.revoked	Sign-in expired or revoked — governed actions are blocked until you sign in again.	サインインの期限切れまたは取消済み — 再サインインまで管理対象の操作はブロックされます。	La sesión caducó o fue revocada: las acciones reguladas están bloqueadas hasta iniciar sesión de nuevo.
 enterprise.policy.invalid	Organization policy could not be verified — governed actions are blocked.	組織ポリシーを確認できませんでした — 管理対象の操作はブロックされます。	No se pudo verificar la política de la organización: las acciones reguladas están bloqueadas.
 enterprise.policy.unverified	Waiting to verify organization policy — governed actions are paused.	組織ポリシーの確認を待機中 — 管理対象の操作は一時停止中です。	Esperando verificación de la política de la organización: las acciones reguladas están en pausa.
-enterprise.policy.botonly.note	Persistent Bot-Only seat: scoped to persistent bots and read-only library/board context. Shell, file write, git, and admin tools require Enterprise Full.	ボット専用シート: ボット操作と閲覧のみ利用可能です。シェル・ファイル書き込み・git・管理操作には Enterprise Full が必要です。	Licencia de bot persistente: limitada a operar bots y lectura de biblioteca/placas. Shell, escritura de archivos, git y administración requieren Enterprise Full.
+enterprise.policy.botonly.note	Bot-Only seat: bots and read-only context. Full tools need Enterprise Full.	Bot専用シート: ボットと読み取り専用コンテキスト。全機能にはEnterprise Fullが必要です。	Puesto Solo-Bots: bots y contexto de solo lectura. Las herramientas completas requieren Enterprise Full.
 enterprise.policy.dropped	Organization permissions were updated; some capabilities were restricted.	組織の権限が更新され、一部の機能が制限されました。	Se actualizaron los permisos de la organización; algunas capacidades fueron restringidas.
 enterprise.policy.effortcap	Effort cap	推論上限	Límite de esfuerzo
 enterprise.policy.zdr	Zero-data-retention providers only	ZDR 対応プロバイダーのみ	Solo proveedores con retención cero (ZDR)
@@ -5815,6 +5815,52 @@ send.failed	Not sent	未送信	No enviado
 send.failed.why	Not sent: {why}	未送信: {why}	No enviado: {why}
 gpui.b.files.win.reserved	"{name}" uses the Windows reserved device name "{device}", which cannot be checked out on Windows (Git for Windows). Please choose another name.	「{name}」はWindowsの予約デバイス名「{device}」を使用しているため、Windows（Git for Windows）でチェックアウトできません。別の名前を選んでください。	"{name}" usa el nombre de dispositivo reservado de Windows "{device}", que no se puede extraer en Windows (Git for Windows). Elige otro nombre.
 gpui.b.files.win.trailing	"{name}" ends with a trailing dot or space, which is invalid on Windows (Git for Windows). Please choose another name.	「{name}」は末尾がピリオドまたは空白のため、Windows（Git for Windows）では無効です。別の名前を選んでください。	"{name}" termina con un punto o espacio, lo cual no es válido en Windows (Git for Windows). Elige otro nombre.
+onboard.welcome.title	Welcome to Backplane	Backplaneへようこそ	Te damos la bienvenida a Backplane
+onboard.welcome.subhead	Agents that design boards, schematics, and mechanical parts with you.	基板・回路図・機構部品を一緒に設計するエージェント。	Agentes que diseñan placas, esquemas y piezas mecánicas contigo.
+onboard.welcome.cta	Get started	はじめる	Comenzar
+onboard.choice.title	How will you sign in?	サインイン方法を選択	¿Cómo quieres iniciar sesión?
+onboard.choice.subhead	Change anytime in Settings → Accounts.	設定 → アカウントからいつでも変更できます。	Cámbialo cuando quieras en Ajustes → Cuentas.
+onboard.choice.enterprise.title	Backplane Enterprise	Backplane Enterprise	Backplane Enterprise
+onboard.choice.enterprise.desc	Your organization's providers, policy, and settings, already set up.	組織のプロバイダー・ポリシー・設定が最初から適用されます。	Los proveedores, políticas y ajustes de tu organización, listos.
+onboard.choice.enterprise.cta	Sign in	サインイン	Iniciar sesión
+onboard.choice.local.title	Local	ローカル	Local
+onboard.choice.local.desc	Use your own provider logins. No account needed.	自分のプロバイダーでログイン。アカウント登録は不要です。	Usa tus propios inicios de sesión. No necesitas cuenta.
+onboard.choice.local.cta	Continue	続ける	Continuar
+onboard.enterprise.title	Sign in to Enterprise	Enterpriseにサインイン	Inicia sesión en Enterprise
+onboard.enterprise.subhead	Opens your browser.	ブラウザーが開きます。	Se abre en tu navegador.
+onboard.enterprise.github	Continue with GitHub	GitHubで続ける	Continuar con GitHub
+onboard.enterprise.google	Continue with Google	Googleで続ける	Continuar con Google
+onboard.enterprise.browser	Sign in with browser	ブラウザーでサインイン	Iniciar sesión en el navegador
+onboard.enterprise.server.label	Server address	サーバーアドレス	Dirección del servidor
+onboard.enterprise.token.toggle	Use API token	APIトークンを使用	Usar token de API
+onboard.enterprise.token.hide	Hide API token	APIトークンを隠す	Ocultar token de API
+onboard.enterprise.token.cta	Connect with token	トークンで接続	Conectar con token
+onboard.enterprise.waiting.title	Finish in your browser	ブラウザーで完了してください	Termina en tu navegador
+onboard.enterprise.waiting.desc	Complete sign-in in your browser. This page updates automatically.	ブラウザーでサインインを完了すると自動で切り替わります。	Completa el inicio de sesión en tu navegador. Esta pantalla se actualiza sola.
+onboard.enterprise.waiting.open	Open sign-in page	サインインページを開く	Abrir página de acceso
+onboard.enterprise.waiting.cancel	Cancel	キャンセル	Cancelar
+onboard.enterprise.error.title	Sign-in failed	サインインに失敗しました	Error al iniciar sesión
+onboard.enterprise.error.expired	Sign-in expired. Try again.	サインインの期限が切れました。再試行してください。	La sesión expiró. Inténtalo de nuevo.
+onboard.enterprise.error.unreachable	Cannot reach server. Check the address and try again.	サーバーに接続できません。アドレスを確認してください。	No se puede conectar al servidor. Revisa la dirección.
+onboard.enterprise.retry	Try again	再試行	Intentar de nuevo
+onboard.enterprise.configured.both	Providers and policy set by {org}.	プロバイダーとポリシーは {org} により設定済みです。	Proveedores y política definidos por {org}.
+onboard.enterprise.configured.policy	Policy set by {org}.	ポリシーは {org} により設定済みです。	Política definida por {org}.
+onboard.enterprise.configured.providers	Providers set by {org}.	プロバイダーは {org} により設定済みです。	Proveedores definidos por {org}.
+onboard.enterprise.configured.org	Managed by {org}.	{org} により管理されています。	Administrado por {org}.
+onboard.enterprise.configured.cloud	Providers, policy and Cloud Hub set by {org}.	プロバイダー・ポリシー・Cloud Hubは {org} により設定済みです。	Proveedores, política y Cloud Hub definidos por {org}.
+onboard.enterprise.seat.full	Enterprise Full seat	Enterprise Fullシート	Puesto Enterprise Full
+onboard.enterprise.seat.botonly	Bot-Only seat	Bot専用シート	Puesto Solo-Bots
+onboard.enterprise.pricing.full	$49/mo Enterprise Full seat.	Enterprise Fullシート: 月額$49。	Puesto Enterprise Full: $49/mes.
+onboard.enterprise.pricing.botonly	$5/mo Bot-Only seat.	Bot専用シート: 月額$5。	Puesto Solo-Bots: $5/mes.
+onboard.ready.title	Ready to build	準備完了	Listo para empezar
+onboard.ready.subhead.local	Setup is complete. Open your workspace to start.	設定が完了しました。ワークスペースを開いて始めましょう。	Configuración completa. Abre tu espacio de trabajo.
+onboard.ready.subhead.enterprise	Connected to {org}. Open your workspace to start.	{org} に接続しました。ワークスペースを開いて始めましょう。	Conectado a {org}. Abre tu espacio de trabajo.
+onboard.ready.cta	Open workspace	ワークスペースを開く	Abrir espacio de trabajo
+mobile.onboard.local.title	Pair your computer	コンピューターとペアリング	Vincula tu equipo
+mobile.onboard.local.subhead	Open Settings → Devices → Add a device.	設定 → デバイス → デバイスを追加 を開きます。	Abre Ajustes → Dispositivos → Añadir dispositivo.
+mobile.onboard.server.custom	Custom server	カスタムサーバー	Servidor personalizado
+mobile.onboard.switch.local	Use local hub instead	ローカルハブを使う	Usar hub local en su lugar
+mobile.onboard.step	Step {n} of {total}	ステップ {n} / {total}	Paso {n} de {total}
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9521,4 +9567,25 @@ gpui.b.files.win.trailing	"{name}" ends with a trailing dot or space, which is i
 
     /// gpui.b.files.win.trailing = "{name}" ends with a trailing dot or space, which is invalid on Windows (Git for Windows). Please choose another name.
     static func gpui_b_files_win_trailing(name: String) -> String { f("gpui.b.files.win.trailing", ["name": name]) }
+
+    /// onboard.enterprise.configured.both = Providers and policy set by {org}.
+    static func onboard_enterprise_configured_both(org: String) -> String { f("onboard.enterprise.configured.both", ["org": org]) }
+
+    /// onboard.enterprise.configured.policy = Policy set by {org}.
+    static func onboard_enterprise_configured_policy(org: String) -> String { f("onboard.enterprise.configured.policy", ["org": org]) }
+
+    /// onboard.enterprise.configured.providers = Providers set by {org}.
+    static func onboard_enterprise_configured_providers(org: String) -> String { f("onboard.enterprise.configured.providers", ["org": org]) }
+
+    /// onboard.enterprise.configured.org = Managed by {org}.
+    static func onboard_enterprise_configured_org(org: String) -> String { f("onboard.enterprise.configured.org", ["org": org]) }
+
+    /// onboard.enterprise.configured.cloud = Providers, policy and Cloud Hub set by {org}.
+    static func onboard_enterprise_configured_cloud(org: String) -> String { f("onboard.enterprise.configured.cloud", ["org": org]) }
+
+    /// onboard.ready.subhead.enterprise = Connected to {org}. Open your workspace to start.
+    static func onboard_ready_subhead_enterprise(org: String) -> String { f("onboard.ready.subhead.enterprise", ["org": org]) }
+
+    /// mobile.onboard.step = Step {n} of {total}
+    static func mobile_onboard_step(n: String, total: String) -> String { f("mobile.onboard.step", ["n": n, "total": total]) }
 }

@@ -1,0 +1,142 @@
+{
+  "initial": [
+    {
+      "name": "fresh_first_run",
+      "repair": false,
+      "adding": false,
+      "enterpriseSignedIn": false,
+      "expectStep": "welcome",
+      "expectMode": "undecided",
+      "expectCanGoBack": false,
+      "expectVisibleSteps": ["choice", "localSetup", "ready"],
+      "expectSkippedSteps": []
+    },
+    {
+      "name": "repair_goes_straight_to_local_setup",
+      "repair": true,
+      "adding": false,
+      "enterpriseSignedIn": false,
+      "expectStep": "localSetup",
+      "expectMode": "local",
+      "expectCanGoBack": false,
+      "expectVisibleSteps": ["localSetup"],
+      "expectSkippedSteps": []
+    },
+    {
+      "name": "adding_hub_starts_at_choice",
+      "repair": false,
+      "adding": true,
+      "enterpriseSignedIn": false,
+      "expectStep": "choice",
+      "expectMode": "undecided",
+      "expectCanGoBack": false,
+      "expectVisibleSteps": ["choice", "localSetup", "ready"],
+      "expectSkippedSteps": []
+    },
+    {
+      "name": "already_signed_in_enterprise_skips_to_ready",
+      "repair": false,
+      "adding": false,
+      "enterpriseSignedIn": true,
+      "expectStep": "ready",
+      "expectMode": "enterprise",
+      "expectCanGoBack": true,
+      "expectVisibleSteps": ["choice", "enterpriseSignIn", "ready"],
+      "expectSkippedSteps": ["localSetup"]
+    }
+  ],
+  "transitions": [
+    {
+      "name": "welcome_to_choice_to_enterprise_to_ready_and_back_to_local",
+      "initial": { "repair": false, "adding": false, "enterpriseSignedIn": false },
+      "actions": [
+        { "op": "start" },
+        { "op": "chooseEnterprise" },
+        { "op": "enterpriseSignedIn", "orgName": "Acme Hardware", "email": "alex@acme.example", "policyState": "active", "seatTier": "enterprise_full", "pricingEnabled": true },
+        { "op": "switchToLocal" }
+      ],
+      "expectStep": "localSetup",
+      "expectMode": "local",
+      "expectCanGoBack": true,
+      "expectVisibleSteps": ["choice", "localSetup", "ready"],
+      "expectSkippedSteps": []
+    },
+    {
+      "name": "enterprise_sign_in_active_policy_skips_local",
+      "initial": { "repair": false, "adding": false, "enterpriseSignedIn": false },
+      "actions": [
+        { "op": "start" },
+        { "op": "chooseEnterprise" },
+        { "op": "enterpriseSignedIn", "orgName": "Acme", "email": "sam@acme.example", "policyState": "active", "seatTier": "enterprise_full", "pricingEnabled": false }
+      ],
+      "expectStep": "ready",
+      "expectMode": "enterprise",
+      "expectCanGoBack": true,
+      "expectVisibleSteps": ["choice", "enterpriseSignIn", "ready"],
+      "expectSkippedSteps": ["localSetup"]
+    },
+    {
+      "name": "enterprise_sign_in_revoked_policy_fails_closed_no_skip",
+      "initial": { "repair": false, "adding": false, "enterpriseSignedIn": false },
+      "actions": [
+        { "op": "start" },
+        { "op": "chooseEnterprise" },
+        { "op": "enterpriseSignedIn", "orgName": "Acme", "email": "sam@acme.example", "policyState": "revoked", "seatTier": "enterprise_full", "pricingEnabled": false }
+      ],
+      "expectStep": "enterpriseSignIn",
+      "expectMode": "enterprise",
+      "expectCanGoBack": true,
+      "expectVisibleSteps": ["choice", "enterpriseSignIn", "ready"],
+      "expectSkippedSteps": []
+    },
+    {
+      "name": "enterprise_sign_out_restores_steps",
+      "initial": { "repair": false, "adding": false, "enterpriseSignedIn": true },
+      "actions": [
+        { "op": "enterpriseSignedOut" }
+      ],
+      "expectStep": "enterpriseSignIn",
+      "expectMode": "enterprise",
+      "expectCanGoBack": true,
+      "expectVisibleSteps": ["choice", "enterpriseSignIn", "ready"],
+      "expectSkippedSteps": []
+    },
+    {
+      "name": "local_flow_and_back_navigation",
+      "initial": { "repair": false, "adding": false, "enterpriseSignedIn": false },
+      "actions": [
+        { "op": "start" },
+        { "op": "chooseLocal" },
+        { "op": "localPaired", "hubName": "bench-mac" },
+        { "op": "back" },
+        { "op": "back" },
+        { "op": "back" }
+      ],
+      "expectStep": "welcome",
+      "expectMode": "local",
+      "expectCanGoBack": false,
+      "expectVisibleSteps": ["choice", "localSetup", "ready"],
+      "expectSkippedSteps": []
+    }
+  ],
+  "orgSummary": [
+    { "orgName": "Acme Hardware", "hasCloudHub": true, "expectKey": "onboard.enterprise.configured.cloud", "expectOrg": "Acme Hardware" },
+    { "orgName": "Acme Hardware", "hasCloudHub": false, "expectKey": "onboard.enterprise.configured.both", "expectOrg": "Acme Hardware" },
+    { "orgName": "   ", "hasCloudHub": false, "expectKey": "onboard.enterprise.configured.org", "expectOrg": "" }
+  ],
+  "pricing": [
+    { "seatTier": "enterprise_full", "pricingEnabled": true, "expectKey": "onboard.enterprise.pricing.full" },
+    { "seatTier": "full", "pricingEnabled": true, "expectKey": "onboard.enterprise.pricing.full" },
+    { "seatTier": "bot_only", "pricingEnabled": true, "expectKey": "onboard.enterprise.pricing.botonly" },
+    { "seatTier": "enterprise_full", "pricingEnabled": false, "expectKey": "" },
+    { "seatTier": "bot_only", "pricingEnabled": false, "expectKey": "" },
+    { "seatTier": "unknown", "pricingEnabled": true, "expectKey": "" }
+  ],
+  "policyBlocking": [
+    { "policyState": "active", "expectBlocked": false },
+    { "policyState": "", "expectBlocked": false },
+    { "policyState": "revoked", "expectBlocked": true },
+    { "policyState": "invalid", "expectBlocked": true },
+    { "policyState": "unverified", "expectBlocked": true }
+  ]
+}
