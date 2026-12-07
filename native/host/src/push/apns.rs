@@ -75,22 +75,22 @@ pub fn diagnose(raw: &str) -> (String, String) {
         return ("Device token does not match app bundle ID".into(), "Re-open the app on this phone to re-register.".into())
     }
     if r.contains("InvalidProviderToken") || r.contains("ExpiredProviderToken") {
-        return ("APNs signing token was rejected by Apple".into(), "Hub admin: verify push.apns.key, push.apns.keyid, and push.apns.team.".into())
+        return ("Apple rejected the hub's push signing key".into(), "The hub administrator needs to check the APNs signing key configuration.".into())
     }
     if r.contains("TopicDisallowed") || r.contains("BadTopic") {
-        return ("APNs key is not authorized for this app bundle ID".into(), "Hub admin: check the APNs key topic permissions in Apple Developer Portal.".into())
+        return ("The hub's push key is not authorized for this app".into(), "The hub administrator needs to check the APNs key permissions in Apple Developer Portal.".into())
     }
-    if r.contains("APNs is not configured") || r.contains("push is not set up") {
-        return ("APNs is not configured on this hub".into(), "Hub admin: set push.apns.key, push.apns.keyid, and push.apns.team (or ~/.config/backplane/apns.env), or sign in to Enterprise.".into())
+    if r.contains("APNs is not configured") || r.contains("push is not set up") || r.contains("ApnsUnconfigured") {
+        return ("Push notifications are not configured on this hub".into(), "The hub administrator needs to configure APNs credentials or sign in to Enterprise.".into())
     }
-    if r.contains("TooManyRequests") || r.contains("rate limited") {
+    if r.contains("TooManyRequests") || r.contains("rate limited") || r.contains("EnterpriseRateLimited") {
         return ("Push delivery was rate-limited".into(), "Delivery will resume automatically in a moment.".into())
     }
-    if r.contains("sign-in expired") || r.contains("revoked") {
-        return ("Enterprise push sign-in expired or revoked".into(), "Sign in to Enterprise again in Settings.".into())
+    if r.contains("sign-in expired") || r.contains("revoked") || r.contains("EnterpriseAuthExpired") {
+        return ("Enterprise sign-in expired or was revoked".into(), "Sign in to Enterprise again in Settings.".into())
     }
     if r.contains("BadCollapseId") {
-        return ("Collapse ID was rejected by APNs".into(), "Collapse IDs must be at most 64 ASCII bytes.".into())
+        return ("Notification identifier was rejected by Apple".into(), "Update the hub to the latest version.".into())
     }
     (format!("Push delivery failed ({r})"), "Check hub network connectivity and push configuration.".into())
 }

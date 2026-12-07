@@ -28,6 +28,7 @@ use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex}, time::Duration};
 use tokio::sync::mpsc;
 
 pub const BOOK: &str = "push.book";
+pub const DIAG: &str = "push.diag";
 pub const QUIET: &str = "notify.quiet";
 pub const QUIET_URGENT: &str = "notify.quiet.urgent";
 pub const SOUND: &str = "notify.sound";
@@ -164,7 +165,7 @@ pub fn alert_may(w: &World, thread: &str, kind: &str) -> bool {
 static HUB_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 pub fn hub_url() -> String { HUB_URL.get().cloned().unwrap_or_default() }
 pub fn set_hub_url(u: &str) { let _ = HUB_URL.set(crate::net::homemove::public_url(u)); }
-pub fn reserved(key: &str) -> bool { key == BOOK || key.starts_with(SIGNIN) }
+pub fn reserved(key: &str) -> bool { key == BOOK || key == DIAG || key.starts_with(SIGNIN) }
 /// The hub's record that a provider's sign-in expired with no account to take over (settings/accounts_hub.rs `signin_alert`): written, the uberbot's one needs_you alert goes
 /// (the uberbot cannot say it itself: it runs on an account too, and on Nov 7 it was the one that had expired); emptied, the alert is dealt with.
 pub const SIGNIN: &str = "account.signin.alert.";
@@ -435,16 +436,46 @@ pub struct LastDelivery {
     pub reason: String,
     pub hint: String,
     pub raw_code: String,
+    #[serde(default)]
+    pub reason_code: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub fires_at: u64,
+    #[serde(default)]
+    pub fires_in_s: u64,
     pub suppressed: bool,
     pub deferred: bool,
 }
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Diagnostics {
+    #[serde(default)]
     pub devices: HashMap<String, DeviceDiag>,
+    #[serde(default)]
     pub last: Option<LastDelivery>,
 }
+const DIAG_DEVICES_MAX: usize = 32;
+impl Diagnostics {
+    fn trim(&mut self) {
+        while self.devices.len() > DIAG_DEVICES_MAX {
+            if let Some(oldest) = self.devices.iter().min_by_key(|(_, v)| v.last_at).map(|(k, _)| k.clone()) {
+                self.devices.remove(&oldest);
+            } else { break }
+        }
+    }
+}
+async fn persist_diag(hub: &Arc<Hub>, diag: &Arc<Mutex<Diagnostics>>, now: u64) {
+    let payload = {
+        let mut g = diag.lock().unwrap();
+        g.trim();
+        serde_json::to_string(&*g).ok()
+    };
+    if let Some(v) = payload {
+        let _ = hub.commit(&json!({"$":"SettingSet","key":DIAG,"value":v,"at":now})).await;
+    }
+}
 
-enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, Prefs, SignIn(String, String), Secret(String, String), #[cfg(test)] RemindNow, #[cfg(test)] FlushNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
+enum Msg { Devices, Order(Value), Asked(String), Spoke(String), Seen(String), Clear, Prefs, TimeoutChanged, SignIn(String, String), Secret(String, String), #[cfg(test)] RemindNow, #[cfg(test)] FlushNow, #[cfg(test)] Drained(tokio::sync::oneshot::Sender<()>) }
 pub struct Push { tx: mpsc::UnboundedSender<Msg>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>, diag: Arc<Mutex<Diagnostics>> }
 impl Push {
     /// `push.seen`: a device opened the thread.
@@ -467,18 +498,17 @@ impl Push {
             ("unconfigured", "")
         };
         let raw_devices: Vec<Device> = { let w = self.bots.world().await; w.devices.values().cloned().collect() };
-        let (dev_diags, last) = {
+        let (dev_diags, mut last) = {
             let g = self.diag.lock().unwrap();
             (g.devices.clone(), g.last.clone())
         };
         let mut devices: Vec<(String, Value)> = raw_devices.iter().filter(|d| d.kind == "alert").map(|d| {
             let h = page::handle(&d.token);
-            let name = if !d.name.is_empty() { d.name.clone() } else if d.platform == "android" { format!("Android {}", &h[..4]) } else { format!("iPhone{} {}", if d.env == "sandbox" { " (test build)" } else { "" }, &h[..4]) };
             let dd = dev_diags.get(&h);
             let env = if d.platform == "android" && d.env.is_empty() { "fcm" } else { d.env.as_str() };
             (h.clone(), json!({
                 "handle": h,
-                "name": name,
+                "name": d.name,
                 "platform": d.platform,
                 "env": env,
                 "bundle": d.bundle,
@@ -494,6 +524,8 @@ impl Push {
         devices.sort_by(|a, b| a.0.cmp(&b.0));
         let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let deferred_count = book.held.iter().filter(|i| i.deferred).count() as u64;
+        let next_deferred_at = book.held.iter().filter(|i| i.deferred).map(|i| i.due).min();
+        let next_deferred_in_s = next_deferred_at.map(|due| due.saturating_sub(now));
         let quiet = hub.setting(QUIET).await.unwrap_or_default();
         let onoff = |b: bool| if b { "on" } else { "off" };
         let c_needs = category_on(hub.setting(CAT_NEEDS).await.as_deref(), CAT_NEEDS);
@@ -516,18 +548,29 @@ impl Push {
             QUIET_URGENT: onoff(hub.setting(QUIET_URGENT).await.as_deref() == Some("on")),
         });
         let undelivered = hub.setting(UNDELIVERED).await.unwrap_or_default();
+        if last.is_none() && !undelivered.is_empty() {
+            let code = apns::canonical_code(&undelivered);
+            let (summary, hint) = apns::diagnose(&undelivered);
+            last = Some(LastDelivery { at: now, status: "error".into(), sent: 0, failed: 1, reason: summary, hint, raw_code: code.into(), ..Default::default() });
+        }
+        if let Some(ref mut l) = last {
+            l.raw_code = apns::canonical_code(&l.raw_code).into();
+            if l.deferred && l.fires_at > 0 { l.fires_in_s = l.fires_at.saturating_sub(now); }
+        }
         json!({
             "transport": transport,
             "transport_source": transport_source,
             "timeout_s": timeout_s,
             "all_off": all_off,
             "deferred_count": deferred_count,
+            "next_deferred_at": next_deferred_at,
+            "next_deferred_in_s": next_deferred_in_s,
             "active_sessions": sessions,
             "any_active": any_active,
             "undelivered": undelivered,
             "settings": settings,
             "devices": devices.into_iter().map(|x| x.1).collect::<Vec<_>>(),
-            "last_delivery": last.map(|mut l| { l.raw_code = apns::canonical_code(&l.raw_code).into(); serde_json::to_value(l).unwrap_or(Value::Null) }).unwrap_or(Value::Null),
+            "last_delivery": last.map(|l| serde_json::to_value(l).unwrap_or(Value::Null)).unwrap_or(Value::Null),
         })
     }
     /// `push.test`: send a test notification through the real carrier (ignores category toggles and quiet/burst).
@@ -540,29 +583,42 @@ impl Push {
         if !force && any_active {
             {
                 let mut g = self.diag.lock().unwrap();
-                g.last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: "Active desktop or web session within timeout".into(), hint: "Pass force: true (or click Send anyway) to bypass active-session suppression.".into(), raw_code: String::new(), suppressed: true, deferred: false });
+                g.last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: "Held because you are active on desktop or web".into(), hint: "Use Send anyway to test delivery while active.".into(), raw_code: String::new(), reason_code: "suppressed_active_session".into(), category: String::new(), fires_at: 0, fires_in_s: 0, suppressed: true, deferred: false });
             }
+            persist_diag(hub, &self.diag, now).await;
             return json!({
                 "ok": true,
                 "status": "suppressed",
+                "reason_code": "suppressed_active_session",
                 "suppressed": true,
                 "timeout_s": timeout_s,
                 "active_sessions": sessions,
                 "sent": 0,
                 "failed": 0,
                 "results": [],
-                "message": "Suppressed because you're active on desktop or web"
+                "message": "Held because you are active on desktop or web"
             });
         }
         let devices: Vec<Device> = { let w = self.bots.world().await; w.devices.values().filter(|d| d.kind == "alert").cloned().collect() };
         let gate = if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(hub).await.is_none() { enterprise::credentials(hub).await } else { None };
         let ios_devices: Vec<Device> = devices.iter().filter(|d| d.platform == "ios").cloned().collect();
-        if gate.is_none() && ios_devices.is_empty() {
+        let android_devices: Vec<Device> = devices.iter().filter(|d| d.platform == "android").cloned().collect();
+        let transport_name = if std::env::var_os("BACKPLANE_PUSH_SINK").is_some() {
+            "sink"
+        } else if apns::credentials(hub).await.is_some() {
+            "apns"
+        } else if gate.is_some() {
+            "enterprise"
+        } else {
+            "unconfigured"
+        };
+        if gate.is_none() && ios_devices.is_empty() && android_devices.is_empty() {
             return json!({
                 "ok": true,
                 "status": "no_devices",
+                "reason_code": "",
                 "suppressed": false,
-                "transport": if apns::credentials(hub).await.is_some() { "apns" } else { "unconfigured" },
+                "transport": transport_name,
                 "sent": 0,
                 "failed": 0,
                 "results": [],
@@ -578,44 +634,60 @@ impl Push {
             reason: "test".into(),
             link: String::new(),
         };
-        let badge = crate::data::open_ask_total(hub);
+        let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let badge = book.badge(crate::data::open_ask_total(hub));
         let sound = sound_on(hub.setting(SOUND).await.as_deref());
         let frame = apns::Frame::alert_with_sound(&say, badge, sound);
         if let Some((url, token)) = gate {
-            let (sent, failed, why, gw_res) = enterprise::send_detailed(hub, &url, &token, &frame, true).await;
-            let results: Vec<Value> = gw_res.iter().map(|r| {
+            let (mut sent, failed, why, gw_res) = enterprise::send_detailed(hub, &url, &token, &frame, true).await;
+            let known_by_handle: HashMap<String, &Device> = devices.iter().map(|d| (page::handle(&d.token), d)).collect();
+            let mut results: Vec<Value> = gw_res.iter().map(|r| {
                 let (summary, hint) = apns::diagnose(&r.reason);
                 let code = apns::canonical_code(&r.reason);
+                let known = known_by_handle.get(&r.handle);
                 json!({
                     "handle": r.handle,
-                    "name": format!("iPhone {}", r.handle.chars().take(4).collect::<String>()),
-                    "platform": "ios",
-                    "env": "production",
+                    "name": known.map(|d| d.name.as_str()).unwrap_or(""),
+                    "platform": known.map(|d| d.platform.as_str()).unwrap_or("ios"),
+                    "env": known.map(|d| d.env.as_str()).filter(|e| !e.is_empty()).unwrap_or("production"),
                     "status": if r.status == 200 { "ok" } else { "error" },
                     "reason": summary,
                     "hint": hint,
                     "raw_code": code,
                 })
             }).collect();
+            if !android_devices.is_empty() {
+                let _ = hub.commit(&json!({"$":"PushSent","key":say.key,"thread":"","ask":"","kind":"test","title":say.title,"body":say.body,"badge":badge,"through":true,"sound":sound,"sent":android_devices.len(),"why":"","link":"","at":now})).await;
+                for d in &android_devices {
+                    let h = page::handle(&d.token);
+                    let env = if d.env.is_empty() { "fcm" } else { d.env.as_str() };
+                    sent += 1;
+                    self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "ok".into(), last_error: String::new(), last_error_hint: String::new(), last_raw_code: String::new(), last_at: now });
+                    results.push(json!({"handle": h, "name": d.name, "platform": "android", "env": env, "status": "ok", "reason": "", "hint": "", "raw_code": ""}));
+                }
+            }
             let (summary, hint) = why.as_deref().map(apns::diagnose).unwrap_or_default();
+            let raw_code = why.as_deref().map(apns::canonical_code).unwrap_or("");
             {
                 let mut g = self.diag.lock().unwrap();
                 for r in &gw_res {
                     let (s, h) = apns::diagnose(&r.reason);
-                    g.devices.insert(r.handle.clone(), DeviceDiag { last_status: if r.status == 200 { "ok".into() } else { "error".into() }, last_error: s, last_error_hint: h, last_raw_code: r.reason.clone(), last_at: now });
+                    g.devices.insert(r.handle.clone(), DeviceDiag { last_status: if r.status == 200 { "ok".into() } else { "error".into() }, last_error: s, last_error_hint: h, last_raw_code: apns::canonical_code(&r.reason).into(), last_at: now });
                 }
-                g.last = Some(LastDelivery { at: now, status: if sent > 0 && failed == 0 { "ok".into() } else if failed > 0 { "error".into() } else { "no_devices".into() }, sent, failed, reason: summary.clone(), hint: hint.clone(), raw_code: why.clone().unwrap_or_default(), suppressed: false, deferred: false });
+                g.last = Some(LastDelivery { at: now, status: if sent > 0 && failed == 0 { "ok".into() } else if failed > 0 { "error".into() } else { "no_devices".into() }, sent, failed, reason: summary.clone(), hint: hint.clone(), raw_code: raw_code.into(), ..Default::default() });
             }
+            persist_diag(hub, &self.diag, now).await;
             return json!({
                 "ok": true,
                 "status": if sent > 0 && failed == 0 { "ok" } else if failed > 0 { "error" } else { "no_devices" },
+                "reason_code": "",
                 "suppressed": false,
                 "transport": "enterprise",
                 "sent": sent,
                 "failed": failed,
                 "reason": summary,
                 "hint": hint,
-                "raw_code": why.as_deref().map(apns::canonical_code).unwrap_or(""),
+                "raw_code": raw_code,
                 "results": results,
             });
         }
@@ -623,12 +695,11 @@ impl Push {
         let mut results = Vec::new();
         for d in &ios_devices {
             let h = page::handle(&d.token);
-            let name = if !d.name.is_empty() { d.name.clone() } else { format!("iPhone{} {}", if d.env == "sandbox" { " (test build)" } else { "" }, &h[..4]) };
             match self.carrier.clone().send(hub.clone(), d.clone(), frame.clone()).await {
                 Sent::Ok => {
                     sent += 1;
                     self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "ok".into(), last_error: String::new(), last_error_hint: String::new(), last_raw_code: String::new(), last_at: now });
-                    results.push(json!({"handle": h, "name": name, "platform": d.platform, "env": d.env, "status": "ok", "reason": "", "hint": "", "raw_code": ""}));
+                    results.push(json!({"handle": h, "name": d.name, "platform": d.platform, "env": d.env, "status": "ok", "reason": "", "hint": "", "raw_code": ""}));
                 }
                 Sent::Dead(raw) => {
                     failed += 1;
@@ -637,7 +708,7 @@ impl Push {
                     let code = apns::canonical_code(&raw);
                     let _ = hub.commit(&crate::net::devices::dropped(&json!({"token": d.token}), now)).await;
                     self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "dead".into(), last_error: summary.clone(), last_error_hint: hint.clone(), last_raw_code: code.into(), last_at: now });
-                    results.push(json!({"handle": h, "name": name, "platform": d.platform, "env": d.env, "status": "dead", "reason": summary, "hint": hint, "raw_code": code}));
+                    results.push(json!({"handle": h, "name": d.name, "platform": d.platform, "env": d.env, "status": "dead", "reason": summary, "hint": hint, "raw_code": code}));
                 }
                 Sent::Later(raw) => {
                     failed += 1;
@@ -645,18 +716,31 @@ impl Push {
                     let (summary, hint) = apns::diagnose(&raw);
                     let code = apns::canonical_code(&raw);
                     self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "error".into(), last_error: summary.clone(), last_error_hint: hint.clone(), last_raw_code: code.into(), last_at: now });
-                    results.push(json!({"handle": h, "name": name, "platform": d.platform, "env": d.env, "status": "error", "reason": summary, "hint": hint, "raw_code": code}));
+                    results.push(json!({"handle": h, "name": d.name, "platform": d.platform, "env": d.env, "status": "error", "reason": summary, "hint": hint, "raw_code": code}));
                 }
+            }
+        }
+        // Android devices receive live notifications over their data/1 socket via PushSent.
+        if !android_devices.is_empty() {
+            let _ = hub.commit(&json!({"$":"PushSent","key":say.key,"thread":"","ask":"","kind":"test","title":say.title,"body":say.body,"badge":badge,"through":true,"sound":sound,"sent":android_devices.len(),"why":"","link":"","at":now})).await;
+            for d in &android_devices {
+                let h = page::handle(&d.token);
+                let env = if d.env.is_empty() { "fcm" } else { d.env.as_str() };
+                sent += 1;
+                self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "ok".into(), last_error: String::new(), last_error_hint: String::new(), last_raw_code: String::new(), last_at: now });
+                results.push(json!({"handle": h, "name": d.name, "platform": "android", "env": env, "status": "ok", "reason": "", "hint": "", "raw_code": ""}));
             }
         }
         let (summary, hint) = apns::diagnose(&first_raw);
         let first_code = apns::canonical_code(&first_raw);
-        self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: if sent > 0 && failed == 0 { "ok".into() } else { "error".into() }, sent, failed, reason: summary.clone(), hint: hint.clone(), raw_code: first_code.into(), suppressed: false, deferred: false });
+        self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: if sent > 0 && failed == 0 { "ok".into() } else { "error".into() }, sent, failed, reason: summary.clone(), hint: hint.clone(), raw_code: first_code.into(), ..Default::default() });
+        persist_diag(hub, &self.diag, now).await;
         json!({
             "ok": true,
             "status": if sent > 0 && failed == 0 { "ok" } else { "error" },
+            "reason_code": "",
             "suppressed": false,
-            "transport": if std::env::var_os("BACKPLANE_PUSH_SINK").is_some() { "sink" } else if apns::credentials(hub).await.is_some() { "apns" } else { "unconfigured" },
+            "transport": transport_name,
             "sent": sent,
             "failed": failed,
             "reason": summary,
@@ -685,6 +769,7 @@ impl crate::api::Observer for Watch {
             Some("AskClosed") => tx.send(Msg::Asked(e["id"].as_str().unwrap_or("").into())),
             Some("MessagePosted") if e["role"] == "user" && crate::state::fam::turnend::policy_direct(e["msg"].as_str().unwrap_or(""), e["text"].as_str().unwrap_or("")) => tx.send(Msg::Spoke(e["thread"].as_str().unwrap_or("").into())),
             Some("SettingSet") if matches!(e["key"].as_str(), Some(QUIET | QUIET_URGENT)) => tx.send(Msg::Prefs),
+            Some("SettingSet") if e["key"].as_str() == Some(DESK_TIMEOUT) => tx.send(Msg::TimeoutChanged),
             // the person saw the import's summary: its notice leaves the book (it has no thread to be seen in)
             Some("SettingSet") if e["key"].as_str() == Some(crate::import014::ACK) => tx.send(Msg::Seen(String::new())),
             Some("SettingSet") if e["key"].as_str().map_or(false, |k| k.starts_with(SIGNIN)) => tx.send(Msg::SignIn(e["key"].as_str().unwrap_or("").into(), e["value"].as_str().unwrap_or("").into())),
@@ -733,6 +818,13 @@ fn now_s() -> u64 { now_ms() / 1000 }
 impl Worker {
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Msg>) {
         self.book = self.hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        if let Some(d) = self.hub.setting(DIAG).await.and_then(|v| serde_json::from_str::<Diagnostics>(&v).ok()) {
+            *self.diag.lock().unwrap() = d;
+        } else if let Some(undeliv) = self.hub.setting(UNDELIVERED).await.filter(|s| !s.is_empty()) {
+            let code = apns::canonical_code(&undeliv);
+            let (summary, hint) = apns::diagnose(&undeliv);
+            self.diag.lock().unwrap().last = Some(LastDelivery { at: now_s(), status: "error".into(), sent: 0, failed: 1, reason: summary, hint, raw_code: code.into(), ..Default::default() });
+        }
         self.publish_devices().await;
         loop {
             // a timer only while something is held; nothing runs otherwise
@@ -767,7 +859,34 @@ impl Worker {
                 let e = { let w = self.bots.world().await; signin_order(&w, &key, &rec, now_s()) };
                 match e { Some(e) => { let _ = self.hub.commit(&e).await; } None => eprintln!("push: a sign-in expired and there is no uberbot to say so") }
             }
-            Msg::Prefs => { let now = now_s(); let (q, _) = self.quiet(now).await; for i in &mut self.book.held { i.due = q.unwrap_or(now).max(now); } self.save().await }
+            Msg::Prefs => {
+                let now = now_s();
+                let (q, _) = self.quiet(now).await;
+                // Only adjust quiet-held items; preserve active-session deferred timers and 1-hour secret reminders.
+                for i in &mut self.book.held {
+                    if !i.deferred && !i.id.ends_with("-again") {
+                        i.due = q.unwrap_or(now).max(now);
+                    }
+                }
+                self.save().await;
+            }
+            Msg::TimeoutChanged => {
+                let now = now_s();
+                let timeout_s = desk_timeout_s(self.hub.setting(DESK_TIMEOUT).await.as_deref());
+                let mut any_due = false;
+                for i in &mut self.book.held {
+                    if i.deferred {
+                        if timeout_s == 0 {
+                            i.due = 0;
+                            any_due = true;
+                        } else {
+                            i.due = i.due.min(i.at.saturating_add(timeout_s));
+                            if i.due <= now { any_due = true; }
+                        }
+                    }
+                }
+                if any_due { self.flush().await; } else { self.save().await; }
+            }
         }
     }
     /// A secret request: its alert, its line in the uberbot's conversation and its one reminder, once a request (asking again while it waits adds nothing); its end clears them.
@@ -820,7 +939,8 @@ impl Worker {
             category_on(self.hub.setting(cat).await.as_deref(), cat)
         };
         if !cat_allowed {
-            self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: format!("Category {cat} is off"), hint: String::new(), raw_code: String::new(), suppressed: true, deferred: false });
+            self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: "Notification category is turned off".into(), hint: String::new(), raw_code: String::new(), reason_code: "suppressed_category_off".into(), category: cat.into(), fires_at: 0, fires_in_s: 0, suppressed: true, deferred: false });
+            persist_diag(&self.hub, &self.diag, now).await;
             return;
         }
         // Closed-ask guard: never push for an ask that is already answered/closed.
@@ -837,16 +957,19 @@ impl Worker {
         match decide_presence(presence, is_urgent, now, timeout_s) {
             PresenceAction::Suppress => {
                 self.book.remember(&item.id, now);
-                self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: "Active desktop or web session viewing this thread".into(), hint: String::new(), raw_code: String::new(), suppressed: true, deferred: false });
+                self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "suppressed".into(), sent: 0, failed: 0, reason: "Active desktop or web session viewing this thread".into(), hint: String::new(), raw_code: String::new(), reason_code: "suppressed_viewing_thread".into(), category: String::new(), fires_at: 0, fires_in_s: 0, suppressed: true, deferred: false });
                 self.save().await;
+                persist_diag(&self.hub, &self.diag, now).await;
             }
             PresenceAction::DeferUntil(defer_due) => {
-                item.due = base_due.map_or(defer_due, |r| r.max(defer_due));
+                let due = base_due.map_or(defer_due, |r| r.max(defer_due));
+                item.due = due;
                 item.deferred = true;
                 item.once_deferred = true;
                 self.book.held.push(item);
-                self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "deferred".into(), sent: 0, failed: 0, reason: "Deferred while desktop or web session is active".into(), hint: String::new(), raw_code: String::new(), suppressed: false, deferred: true });
+                self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: "deferred".into(), sent: 0, failed: 0, reason: "Held while desktop or web session is active".into(), hint: String::new(), raw_code: String::new(), reason_code: "deferred_active_session".into(), category: String::new(), fires_at: due, fires_in_s: due.saturating_sub(now), suppressed: false, deferred: true });
                 self.save().await;
+                persist_diag(&self.hub, &self.diag, now).await;
             }
             PresenceAction::DeliverNow => match base_due {
                 Some(t) => { item.due = t; self.book.held.push(item); self.save().await }
@@ -916,12 +1039,13 @@ impl Worker {
             let raw = why.clone().unwrap_or_default();
             let (summary, hint) = apns::diagnose(&raw);
             let status = if sent > 0 && failed == 0 { "ok" } else if failed > 0 || why.is_some() { "error" } else { "no_devices" };
-            self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: status.into(), sent, failed, reason: summary, hint, raw_code: raw, suppressed: false, deferred: false });
+            self.diag.lock().unwrap().last = Some(LastDelivery { at: now, status: status.into(), sent, failed, reason: summary, hint, raw_code: apns::canonical_code(&raw).into(), ..Default::default() });
         }
         let ev = json!({"$":"PushSent","key":say.key,"thread":say.thread,"ask":say.ask,"kind":say.reason,"title":say.title,"body":say.body,"badge":badge,"through":through,"sound":sound,"sent":sent,"why":if sent > 0 { "" } else { why.as_deref().unwrap_or("") },"link":say.link,"at":now});
         let _ = self.hub.commit(&ev).await;
         if !hearing.is_empty() || sent > 0 || (gate.is_some() && why.is_some()) { self.undelivered(if sent > 0 { None } else { why }, &home, now).await }
         self.save().await;
+        persist_diag(&self.hub, &self.diag, now).await;
     }
     /// Push.undelivered: phones are registered and an alert reached none of them (Nov 18: the wipe took the APNs key file, and for hours every push went to no phone while
     /// the hub only said so in its log). The person hears it once a cause, in the uberbot's conversation, and notify_person stops answering "sent"; the first alert that gets through clears it.

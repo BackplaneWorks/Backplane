@@ -372,8 +372,10 @@ fn item(id: &str, th: &str, ask: &str, reason: &str) -> Item { Item { id: id.int
     assert_eq!((a[0]["aps"]["alert"]["title"].as_str(), a[0]["aps"]["alert"]["body"].as_str(), a[0]["thread"].as_str()), (Some("Worker"), Some("Done: the board is routed."), Some("tw")), "the last reply's line: {a:?}");
     until(&hub, |l| l.iter().any(|e| e["$"] == "PushSent" && e["kind"] == "done")).await;
     let ordered = log(&hub).into_iter().find(|e| e["$"] == "PushOrdered").unwrap(); assert_eq!((ordered["how"].as_str(), ordered["bot"].as_str()), (Some("alert"), Some("")));
-    // the focused desk shows tv: its end is the desk's, not the phone's
+    // the focused desk shows tv with active-session timeout enabled: its end is suppressed on the phone
+    set(&hub, push::DESK_TIMEOUT, "60").await;
     set(&hub, "alert.tv", "done\tturn-tv\tm\t1.2\t").await; settle().await; assert_eq!(fake.alerts().len(), 1, "{:?}", fake.alerts());
+    set(&hub, push::DESK_TIMEOUT, "0").await;
     // an ask: needs_you, with its ask so its answer clears it; a failure; a merge; a note
     hub.commit(&json!({"$":"AskOpened","id":"a7","thread":"tw","tool":"Bash","detail":"rm x","at":2})).await.unwrap();
     set(&hub, "alert.tw", "ask\task-tw\tm\t1.3\tBash rm x").await;
@@ -444,7 +446,7 @@ async fn work(hub: &Arc<Hub>, th: &str, n: u64, end: &str, said: &str) {
 
 /// What a turn's end and an opened ask write, from the policy's own pure rules (`state/turnend.rs`, the ones the hub runs over its state), committed on this hub so its push worker sees them.
 /// (The hub's policy state is one per process, so a test of one hub mirrors the settings and the person's messages in a state of its own.)
-async fn ends(hub: &Arc<Hub>, st: &mut crate::state::State, th: &str, state: &str) { for e in crate::state::fam::turnend::policy_end(st, 1, now_s(), th, state) { st.apply_line(&e.to_string()); hub.commit(&e).await.unwrap(); } }
+async fn ends(hub: &Arc<Hub>, st: &mut crate::state::State, th: &str, state: &str) { for e in crate::state::fam::turnend::policy_end(st, hub.store.len() as u64, now_s(), th, state) { st.apply_line(&e.to_string()); hub.commit(&e).await.unwrap(); } }
 async fn asks(hub: &Arc<Hub>, st: &mut crate::state::State, ev: Value) { for e in crate::state::fam::turnend::alert_asks(st, 1, &[ev]) { st.apply_line(&e.to_string()); hub.commit(&e).await.unwrap(); } }
 async fn flip(s: &S, st: &mut crate::state::State, k: &str, v: &str) { press(s, "setting", &format!("{k}={v}"), json!({})).await.unwrap(); st.apply_line(&json!({"$":"SettingSet","key":k,"value":v,"at":1}).to_string()); }
 
@@ -894,4 +896,118 @@ async fn dead_token_is_retired_and_surfaces_diagnostics_never_swallowed() {
     assert_eq!(st["result"]["last_delivery"]["status"], "error");
     assert_eq!(st["result"]["last_delivery"]["raw_code"], "BadDeviceToken");
     assert!(!st["result"]["last_delivery"]["hint"].as_str().unwrap_or("").is_empty());
+    // Diagnostics persisted to push.diag survive hub restarts
+    settle(&s).await;
+    let persisted = s.hub.setting(push::DIAG).await.expect("push.diag persisted");
+    assert!(persisted.contains("BadDeviceToken"), "persisted diagnostics keep last error: {persisted}");
+}
+
+#[tokio::test]
+async fn timeout_zero_pushes_immediately_even_when_focused_on_same_thread() {
+    let s = setup("bug-a-timeout-zero").await;
+    let desks = s.desks();
+    set(&s.hub, push::DESK_TIMEOUT, "0").await;
+    set(&s.hub, push::CAT_TURNS, "on").await;
+    worker(&s.hub, "tv").await;
+    let _o = s.hub.attach(21);
+    let now = now_s();
+    // Focused desk on tv, but notify.desk.timeout.s == 0 ("Off") -> must push immediately!
+    desks.say_full(21, "tv", true, now, now, "desktop");
+    set(&s.hub, "alert.tv", "done\tturn-tv\tm\t1.1\tDone while timeout off").await;
+    let a = s.fake.wait(1).await;
+    assert_eq!(a.len(), 1, "timeout=0 must push immediately even on viewed thread: {a:?}");
+    // Also verify idle > timeout_s on focused same thread pushes immediately (Bug A part 2)
+    set(&s.hub, push::DESK_TIMEOUT, "30").await;
+    desks.say_full(21, "tv", true, now, now.saturating_sub(45), "desktop");
+    set(&s.hub, "alert.tv", "done\tturn-tv\tm\t2.1\tDone while idle 45s").await;
+    let a = s.fake.wait(2).await;
+    assert_eq!(a.len(), 2, "idle 45s > timeout 30s on focused same thread must push immediately: {a:?}");
+}
+
+#[tokio::test]
+async fn idle_focused_heartbeat_does_not_cancel_deferred_push() {
+    let s = setup("bug-b-idle-hb").await;
+    let desks = s.desks();
+    set(&s.hub, push::DESK_TIMEOUT, "60").await;
+    set(&s.hub, push::CAT_TURNS, "on").await;
+    worker(&s.hub, "tv").await;
+    worker(&s.hub, "tw").await;
+    let _o = s.hub.attach(22);
+    let now = now_s();
+    // Active desktop on tv -> alert on tw is deferred
+    desks.say_full(22, "tv", true, now, now, "desktop");
+    set(&s.hub, "alert.tw", "done\tturn-tw\tm\t1.1\tDeferred alert").await;
+    settle(&s).await;
+    assert!(s.fake.alerts().is_empty(), "deferred while active on tv");
+    // Unattended focused heartbeat on tw with idle_s=90 (> 60s timeout) must NOT mark tw seen or cancel deferred push!
+    let rpc = s.hub.rpc_for("desk.look").unwrap();
+    let _ = rpc.call(&s.hub, &crate::api::Caller { gen: "1".into(), client: 22 }, &json!(1), "desk.look", &json!({"thread":"tw","focused":true,"idle_s":90,"kind":"desktop"})).await;
+    settle(&s).await;
+    // Flush deferred -> must STILL fire once because idle heartbeat did not cancel it!
+    s.push.flush_now();
+    let a = s.fake.wait(1).await;
+    assert_eq!(a.len(), 1, "idle focused heartbeat must NOT cancel deferred push: {a:?}");
+}
+
+#[tokio::test]
+async fn switching_desk_timeout_to_zero_flushes_deferred_and_quiet_prefs_preserves_timers() {
+    let s = setup("bug-c-timeout-flush").await;
+    let desks = s.desks();
+    set(&s.hub, push::DESK_TIMEOUT, "120").await;
+    set(&s.hub, push::CAT_TURNS, "on").await;
+    worker(&s.hub, "tv").await;
+    worker(&s.hub, "tw").await;
+    let _o = s.hub.attach(23);
+    let now = now_s();
+    desks.say_full(23, "tv", true, now, now, "desktop");
+    set(&s.hub, "alert.tw", "done\tturn-tw\tm\t1.1\tHeld for 120s").await;
+    settle(&s).await;
+    assert!(s.fake.alerts().is_empty(), "deferred for 120s");
+    // Verify push.status exposes next_deferred_at / next_deferred_in_s and reason_code
+    let hs = s.hub.rpc_for("push.status").unwrap();
+    let st = hs.call(&s.hub, &caller(), &json!(1), "push.status", &json!({})).await.remove(0);
+    assert_eq!(st["result"]["deferred_count"], 1);
+    assert!(st["result"]["next_deferred_at"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(st["result"]["last_delivery"]["reason_code"], "deferred_active_session");
+    // Toggling quiet hours off/on must NOT clobber deferred timer
+    set(&s.hub, push::QUIET, "off").await;
+    settle(&s).await;
+    assert!(s.fake.alerts().is_empty(), "quiet prefs change must not clobber deferred grace timer");
+    // Switching notify.desk.timeout.s to 0 immediately flushes deferred items!
+    set(&s.hub, push::DESK_TIMEOUT, "0").await;
+    let a = s.fake.wait(1).await;
+    assert_eq!(a.len(), 1, "setting DESK_TIMEOUT=0 must immediately flush deferred items: {a:?}");
+}
+
+#[tokio::test]
+async fn android_only_test_push_delivers_and_preserves_badge() {
+    let (hub, bots, _rec, _bub, chat) = uber("push-android-test").await;
+    set(&hub, push::QUIET, "off").await;
+    set(&hub, push::BURST, "0").await;
+    set(&hub, push::DESK_TIMEOUT, "0").await;
+    // Register ONLY an Android device with a custom display name
+    let dev_rpc = crate::net::devices::Devices;
+    let r = crate::api::RpcHandler::call(&dev_rpc, &hub, &caller(), &json!(1), "device.register", &json!({
+        "token": "fcm:android-tok-1",
+        "platform": "android",
+        "kind": "alert",
+        "bundle": "dev.backplane.mobile",
+        "name": "Pixel 9 Pro"
+    })).await.remove(0);
+    assert_eq!(r["ok"], true, "{r:?}");
+    let fake = Arc::new(Fake::default());
+    let p = push::start_with(&hub, bots.clone(), fake.clone());
+    // Seed 1 unread non-ask item so badge == 1
+    let r = bots.tool_call_at(&chat, "notify_person", &json!({"reason":"needs_you","text":"Unread item"}), now_s()).await;
+    assert!(r.0, "{r:?}");
+    quiesce(&hub, &bots, &p, None).await;
+    // Now run push.test: must deliver to Android (not "no_devices") AND preserve badge == 1!
+    let h = hub.rpc_for("push.test").unwrap();
+    let res = h.call(&hub, &caller(), &json!(2), "push.test", &json!({"force": true})).await.remove(0);
+    assert_eq!(res["result"]["status"], "ok", "{res:?}");
+    assert_eq!(res["result"]["sent"], 1);
+    assert_eq!(res["result"]["results"][0]["platform"], "android");
+    assert_eq!(res["result"]["results"][0]["name"], "Pixel 9 Pro");
+    let test_sent = log(&hub).into_iter().rev().find(|e| e["$"] == "PushSent" && e["kind"] == "test").expect("PushSent for Android test");
+    assert_eq!(test_sent["badge"], 1, "test_push must preserve existing unread badge count");
 }
