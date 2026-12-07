@@ -2827,6 +2827,54 @@ body.bp-resizing iframe {
   color: var(--faint);
   line-height: 1.45;
 }
+.bp-settings-switch-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.bp-switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  padding: 3px;
+  background: var(--raise);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bp-switch:hover { border-color: var(--dim); }
+.bp-switch.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  justify-content: flex-end;
+}
+.bp-switch-thumb {
+  width: 12px;
+  height: 12px;
+  background: var(--dim);
+  display: block;
+}
+.bp-switch.on .bp-switch-thumb {
+  background: #ffffff;
+}
+.bp-settings-pane .bp-skill-card {
+  position: static;
+  z-index: auto;
+  max-width: none;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
 .bp-skill-in {
   padding-left: 12px;
   border-left: 2px solid var(--accent);
@@ -2885,13 +2933,16 @@ body.bp-resizing iframe {
   }
   .bp-settings-nav-list {
     flex-direction: row;
-    gap: 0;
+    gap: 2px;
     overflow-x: auto;
-    scrollbar-width: none;
+    scrollbar-width: thin;
     margin: 0 -10px;
-    padding: 0 6px;
+    padding: 0 22px 2px 6px;
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 22px), transparent 100%);
   }
-  .bp-settings-nav-list::-webkit-scrollbar { display: none; }
+  .bp-settings-nav-list::-webkit-scrollbar { height: 3px; }
+  .bp-settings-nav-list::-webkit-scrollbar-thumb { background: var(--line); }
   .bp-settings-nav-list .bp-settings-group { display: none; }
   .bp-settings-nav-list .bp-settings-nav-item {
     width: auto;
@@ -2900,7 +2951,12 @@ body.bp-resizing iframe {
     border-left: 0;
     border-bottom: 2px solid transparent;
   }
-  .bp-settings-nav-list .bp-settings-nav-item.active { background: transparent; border-bottom-color: var(--accent); }
+  .bp-settings-nav-list .bp-settings-nav-item.active {
+    background: var(--raise);
+    color: var(--text);
+    font-weight: 600;
+    border-bottom-color: var(--accent);
+  }
   .bp-settings-nav-list .bp-settings-nav-label { overflow: visible; }
   .bp-settings-nav-list .bp-settings-hit { display: none; }
   .bp-settings-pane { padding: 14px; }

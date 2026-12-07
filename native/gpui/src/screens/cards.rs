@@ -120,7 +120,7 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
             if let Some(p) = pill(light, &raw["pill"]) { head = head.child(p) }
             let (sub, meta) = (string(raw, "sub"), string(raw, "meta"));
             let body = div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).child(head)
-                .when(!sub.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(11.5)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(sub.clone())))
+                .when(!sub.is_empty(), |d| d.child(div().min_w_0().text_size(crate::scale::tpx(11.5)).text_color(c("dim")).child(sub.clone())))
                 .when(!meta.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&meta))));
             let extra = card_buttons(r);
             let mut right = div().flex_none().flex().items_center().gap_2();

@@ -55,7 +55,7 @@ pub fn rows(stored: &str, typed: Option<&str>, err: &str) -> Vec<Value> {
     let btn = |label: &str, value: &str, on: bool| json!({"label": label, "action": ACTION, "value": value, "on": on});
     let now = match stored { "" => format!("New tabs open {DEFAULT}, the default."), BLANK => "New tabs open blank.".to_string(), u => format!("New tabs open {u}.") };
     vec![
-        json!({"label": "Start page", "note": if err.is_empty() { "What a new Browser tab opens, yours and an agent's. An http or https address; a bare name like example.com gets https://." } else { err },
+        json!({"label": "Start page", "note": if err.is_empty() { "Default URL for new Browser tabs." } else { err },
             "fields": [{"name": FIELD, "hint": DEFAULT, "secret": false, "value": value}], "buttons": [btn("Save", "save", false), btn("Reset to default", "reset", stored.is_empty()), btn("Blank", BLANK, stored == BLANK)], "tone": if err.is_empty() { "" } else { "bad" }}),
         json!({"label": "Opens", "note": now, "buttons": []}),
     ]

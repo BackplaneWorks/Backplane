@@ -318,11 +318,11 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 }
 
 function pageHeaderTitle(meta: SettingsPageMeta): string {
-  return meta.headerTitle || pageTitle(meta.id, meta.title);
+  return t(`web.settings.${meta.id}.header`, meta.headerTitle || pageTitle(meta.id, meta.title));
 }
 
 function pageSubtitle(meta: SettingsPageMeta): string {
-  return meta.subtitle;
+  return t(`web.settings.${meta.id}.sub`, meta.subtitle);
 }
 
 export class SettingsModal {
@@ -535,7 +535,7 @@ export class SettingsModal {
 
     root.appendChild(this.backdrop);
     window.addEventListener(STREAMER_EVENT, () => {
-      if (this.openState && this.activePage === "notifications" && !(this.query.trim() && this.searchBrowseAll)) {
+      if (this.openState && this.activePage === "general" && !(this.query.trim() && this.searchBrowseAll)) {
         this.renderPane();
       }
     });
@@ -1016,9 +1016,10 @@ export class SettingsModal {
         dot.className = "bp-settings-nav-dot warn";
         dot.title = "Action needed";
         rowTop.appendChild(dot);
-      } else if (p.id === "machines" && home) {
+      } else if (p.id === "machines" && home && (home.moving?.state === "failed" || !home.online)) {
         const dot = document.createElement("span");
-        dot.className = "bp-settings-nav-dot " + (home.moving?.state === "failed" ? "bad" : home.online ? "ok" : "warn");
+        dot.className = "bp-settings-nav-dot " + (home.moving?.state === "failed" ? "bad" : "warn");
+        dot.title = home.moving?.state === "failed" ? "Move failed" : "Offline";
         rowTop.appendChild(dot);
       }
 
@@ -1058,6 +1059,7 @@ export class SettingsModal {
   private openSearchHit(item: SettingsSearchItem): void {
     this.activePage = item.pageId;
     this.searchBrowseAll = false;
+    if (item.rowId) this.advOpenPages.add(item.pageId);
     this.pendingScrollRow = item.rowId ?? null;
     this.litRowId = item.rowId ?? null;
     if (this.litTimer !== null) {
@@ -1297,18 +1299,14 @@ export class SettingsModal {
     const streamerTitle = t("settings.streamer", "Streamer mode");
     if (!onlyRows || onlyRows.has(streamerTitle)) {
       const streamerOn = this.getStreamer();
-      frag.appendChild(this.makeSegmentedRow(
+      frag.appendChild(this.makeSwitchRow(
         streamerTitle,
         "Mask emails, paths, and project names while screen sharing.",
-        [
-          { value: "off", label: "Off" },
-          { value: "on", label: "On" },
-        ],
-        streamerOn ? "on" : "off",
+        streamerOn,
         "settings-streamer",
         "general-streamer",
         (next) => {
-          this.setStreamer(next === "on");
+          this.setStreamer(next);
           this.render();
         },
       ));
@@ -1318,21 +1316,6 @@ export class SettingsModal {
   private renderNotificationsPage(frag: DocumentFragment): void {
     const soundTitle = t("settings.notify.sound", "Notification sounds");
     const soundOn = this.cb.onGetNotifySound?.() ?? true;
-    const row = this.makeSegmentedRow(
-      soundTitle,
-      "Chime when an item needs attention.",
-      [
-        { value: "on", label: "On" },
-        { value: "off", label: "Off" },
-      ],
-      soundOn ? "on" : "off",
-      "settings-notify-sound",
-      "notifications-sound",
-      (next) => {
-        void this.cb.onSetNotifySound?.(next === "on");
-        this.render();
-      },
-    );
     const testBtn = document.createElement("button");
     testBtn.type = "button";
     testBtn.className = "bp-btn";
@@ -1341,14 +1324,29 @@ export class SettingsModal {
     testBtn.addEventListener("click", () => {
       this.cb.onTestNotifySound?.();
     });
-    const ctrl = row.querySelector(".bp-settings-row-ctrl") ?? row;
-    ctrl.appendChild(testBtn);
+    const row = this.makeSwitchRow(
+      soundTitle,
+      "Chime when an item needs attention.",
+      soundOn,
+      "settings-notify-sound",
+      "notifications-sound",
+      (next) => {
+        void this.cb.onSetNotifySound?.(next);
+        this.render();
+      },
+      testBtn,
+    );
     frag.appendChild(row);
 
     const tzTitle = t("settings.timezone", "Time zone");
     const tzRow = this.makeTimezoneRow(tzTitle);
     this.applyRowHighlight(tzRow, "notifications-timezone");
     frag.appendChild(tzRow);
+
+    const foot = document.createElement("div");
+    foot.className = "bp-settings-footnote";
+    foot.textContent = "Quiet hours and webhook alerts are managed in the desktop app.";
+    frag.appendChild(foot);
   }
 
   private renderEnterprisePage(frag: DocumentFragment): void {
@@ -1800,6 +1798,50 @@ export class SettingsModal {
     return row;
   }
 
+  private makeSwitchRow(
+    titleText: string,
+    detailText: string,
+    checked: boolean,
+    testIdPrefix: string,
+    rowId: string,
+    onToggle: (next: boolean) => void,
+    extraEl?: HTMLElement,
+  ): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "bp-settings-row";
+    this.applyRowHighlight(row, rowId);
+
+    const info = document.createElement("div");
+    info.className = "bp-settings-row-info";
+    const title = document.createElement("div");
+    title.className = "bp-settings-row-title";
+    title.textContent = titleText;
+    const detail = document.createElement("div");
+    detail.className = "bp-settings-row-detail";
+    detail.textContent = detailText;
+    info.append(title, detail);
+
+    const ctrl = document.createElement("div");
+    ctrl.className = "bp-settings-switch-wrap";
+    if (extraEl) ctrl.appendChild(extraEl);
+
+    const sw = document.createElement("button");
+    sw.type = "button";
+    sw.className = "bp-switch" + (checked ? " on" : "");
+    sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", checked ? "true" : "false");
+    sw.setAttribute("aria-label", titleText);
+    sw.setAttribute("data-testid", `${testIdPrefix}-switch`);
+    const thumb = document.createElement("span");
+    thumb.className = "bp-switch-thumb";
+    sw.appendChild(thumb);
+    sw.addEventListener("click", () => onToggle(!checked));
+    ctrl.appendChild(sw);
+
+    row.append(info, ctrl);
+    return row;
+  }
+
   private makeSegmentedRow(
     titleText: string,
     detailText: string,
@@ -1925,7 +1967,7 @@ export class SettingsModal {
     } else {
       detail.textContent = t(
         "enterprise.web.manage.desktop",
-        "Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Accounts.",
+        "Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Enterprise.",
       );
     }
     info.appendChild(detail);
@@ -2029,9 +2071,9 @@ export class SettingsModal {
     } else {
       const link = document.createElement("a");
       link.className = "bp-link-btn";
-      link.href = "backplane://settings/accounts";
+      link.href = "backplane://settings/enterprise";
       link.setAttribute("data-testid", "enterprise-open-accounts");
-      link.textContent = t("provider.notice.button", "Open Settings → Accounts");
+      link.textContent = "Open in desktop app";
       btns.appendChild(link);
     }
 
@@ -2291,7 +2333,7 @@ export class SettingsModal {
     if (!this.cb.onRingList || !(this.cb.hasRing?.() ?? false)) {
       const empty = document.createElement("div");
       empty.className = "bp-settings-empty";
-      empty.textContent = t("web.ring.unavailable", "This hub does not show ring notes to a browser yet. Update it, or open Settings › Ring in the desktop app.");
+      empty.textContent = "No voice recordings yet. Microphone and speech-to-text settings are managed in the desktop app.";
       sec.appendChild(empty);
       frag.appendChild(sec);
       return;
@@ -2439,7 +2481,7 @@ export class SettingsModal {
     const subhead = (text: string): HTMLElement => el("div", "bp-settings-subhead", text);
 
     // where the uberbot runs: the one thing this page is for
-    sec.appendChild(subhead(t("web.machines.where", "Where Uberbot runs")));
+    sec.appendChild(subhead("Assistant home"));
     const row = el("div", "bp-settings-row");
     row.setAttribute("data-testid", "machines-where");
     this.applyRowHighlight(row, "machines-linked");

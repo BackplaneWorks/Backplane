@@ -31,6 +31,7 @@ export function canonSettingsPage(raw: string | null | undefined): SettingsPageI
     case "threads":
     case "mouse":
     case "browser":
+    case "git":
       return "general";
     case "accounts":
     case "limits":
@@ -50,6 +51,7 @@ export function canonSettingsPage(raw: string | null | undefined): SettingsPageI
     case "skills":
     case "mcp":
     case "rules":
+    case "writing":
       return "agents";
     case "voice":
     case "ring":
@@ -63,6 +65,10 @@ export function canonSettingsPage(raw: string | null | undefined): SettingsPageI
     case "privacy":
     case "setup":
     case "network":
+    case "import":
+    case "developer":
+    case "improve":
+    case "improvements":
       return "about";
     default:
       return "general";

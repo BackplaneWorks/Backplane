@@ -329,15 +329,15 @@ pub fn nav_icon(page: &str) -> &'static str {
 /// Full page header title and crisp 1-line subtitle for the 9 canonical sections.
 pub fn page_header(page: &str) -> Option<(&'static str, &'static str)> {
     Some(match page {
-        "general" => ("General", "Appearance, language, threads, and input."),
-        "accounts" | "@accounts" => ("Accounts & Providers", "AI providers, usage, budgets, API keys, and ordering."),
-        "enterprise" | "@hubs" => ("Enterprise & Cloud", "SSO sign-in, connected hubs, and remote sync."),
-        "notifications" => ("Notifications", "Alerts, sounds, quiet hours, and webhooks."),
-        "agents" | "@permissions" => ("Agents & Permissions", "Default model, permissions, skills, MCP servers, and rules."),
-        "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
-        "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
-        "editors" => ("Hardware & Editors", "KiCad, SolidCraft, FreeCAD, and routing."),
-        "about" => ("About & System", "Updates, privacy, licences, and setup."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "general" => ("General", "Appearance, language, threads, and input."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "accounts" | "@accounts" => ("Accounts & Providers", "AI providers, usage, budgets, API keys, and ordering."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "enterprise" | "@hubs" => ("Enterprise & Cloud", "SSO sign-in, connected hubs, and remote sync."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "notifications" => ("Notifications", "Alerts, sounds, quiet hours, and webhooks."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "agents" | "@permissions" => ("Agents & Permissions", "Default model, permissions, skills, MCP servers, and rules."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "editors" => ("Hardware & Editors", "KiCad, SolidCraft, FreeCAD, and routing."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "about" => ("About & System", "Updates, privacy, licences, and setup."),
         _ => return None,
     })
 }
@@ -506,7 +506,7 @@ pub fn nav_lines(nav: &[(String, String)], groups: &HashMap<String, String>, fin
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("agents") { put(HERE, "@accounts", "Accounts", &[]); put(HERE, "@permissions", "Permissions", &[]); }
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("mouse") { put(HERE, "@keys", "Keyboard", &pairs("@keys")); }
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ if !has("machines") { put(HERE, "@hubs", "Hubs", &[]); }
-        for (_, id, title) in [("General", "appearance", "Appearance"), ("General", "notifications", "Notifications"), ("System", "privacy", "Privacy")] {
+        /* i18n-ok: drawn through trs by nav_title */ for (_, id, title) in [("General", "appearance", "Appearance"), ("General", "notifications", "Notifications"), ("System", "privacy", "Privacy")] {
             if !has(id) { put(HERE, id, title, &pairs(id)); }
         }
     }
@@ -548,7 +548,7 @@ pub fn device_section(page: &str, rows: &[Row]) -> Vec<Row> {
         let matches = match page {
             "general" => at == "general",
             "notifications" => at == "notifications",
-            "appearance" => matches!(sec, "Appearance" | "Layout"),
+            /* i18n-ok: section heading matched, not drawn */ "appearance" => matches!(sec, "Appearance" | "Layout"),
             "privacy" => sec == "Streaming",
             "@keys" => sec == "Keyboard shortcuts",
             _ => false,
@@ -981,8 +981,11 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     let line_w = if short.is_empty() { 0. } else { short_line_w(&short, &btn_ws) };
     // the last box and the buttons on one line, the box less the buttons' width (KiCad's path and Set); too narrow, the buttons go under it
     let beside = if slider.is_none() && short.is_empty() && r.fields.last().map_or(false, |f| fields.contains_key(&f.name)) { field_beside(field_w, &btn_ws) } else { None };
-    // a slider and its buttons are one line: the slider then the chips
-    let widths: Vec<f32> = if slider.is_some() || beside.is_some() || !short.is_empty() { vec![] } else { btn_ws };
+    let toggle = if slider.is_none() && beside.is_none() && short.is_empty() { on_off_switch(&r.buttons) } else { None };
+    // a slider and its buttons are one line: the slider then the chips; a toggle switch is compact (34px) + any trailing button
+    let widths: Vec<f32> = if slider.is_some() || beside.is_some() || !short.is_empty() { vec![] }
+        else if let Some((_, _, extra)) = &toggle { extra.iter().map(btn_w).chain(std::iter::once(34.0)).collect() }
+        else { btn_ws };
     // the room the boxes take: a long box's, or the short line's alone
     let field_room = if short.is_empty() { field_w } else if tail_at == 0 { line_w } else { field_w.max(line_w) };
     let slider_w = slider.as_ref().map_or(0., |_| SLIDER_W + r.buttons.iter().map(|b| 8. + chip_w(&trs(&b.label))).sum::<f32>());
@@ -1064,6 +1067,10 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
             let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
             d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
         })));
+    } else if let Some((is_on, target, extra)) = toggle {
+        right = right.child(div().flex().items_center().when(!stack, |d| d.justify_end()).gap_2()
+            .children(extra.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, k + 2, b)).collect::<Vec<_>>())
+            .child(toggle_switch_el(cx, light, i, is_on, target)));
     } else if !r.buttons.is_empty() {
         // (not a wrapping flex row: it does not grow its parent's height in gpui, and the next row would be drawn over it)
         // chips in lines packed to the room they have (row_fit), at most CHIPS_PER_LINE each (none when they are on the box's line)
@@ -1086,9 +1093,39 @@ pub fn tr_lines(note: &str) -> String {
     let lines = note.split('\n').map(line).collect::<Vec<_>>().join("\n");
     if lines != note { lines } else { trs(note) }
 }
+/// Detects a pure On/Off button pair (optionally followed by an action chip like "Test sound") so it renders as a crisp toggle switch.
+pub fn on_off_switch(buttons: &[Btn]) -> Option<(bool, Btn, &[Btn])> {
+    if buttons.len() >= 2 && buttons[0].label.eq_ignore_ascii_case("on") && buttons[1].label.eq_ignore_ascii_case("off") {
+        let is_on = buttons[0].on;
+        let target = if is_on { buttons[1].clone() } else { buttons[0].clone() };
+        return Some((is_on, target, &buttons[2..]));
+    }
+    None
+}
+/// Square-corner toggle switch matching cards.rs: accent fill when on, muted surface when off.
+fn toggle_switch_el(cx: &mut Context<Backplane>, light: bool, i: usize, is_on: bool, target: Btn) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let knob = div().size(px(12.)).bg(if is_on { gpui::rgb(0xffffff) } else { c("dim") });
+    let track = div().id(SharedString::from(format!("set-sw-{i}"))).w(px(34.)).h(px(20.)).p(px(3.)).flex().items_center()
+        .when(is_on, |d| d.justify_end()).cursor_pointer()
+        .bg(if is_on { c("accent") } else { c("raise") })
+        .border_1().border_color(if is_on { c("accent") } else { c("line") })
+        .hover(|s| s.border_color(c("dim"))).child(knob);
+    let track = if crate::art::rects_on() {
+        let n = format!("btn:{}:{}", target.action, target.value);
+        track.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full())
+    } else { track };
+    track.on_click(cx.listener(move |this, _, _, cx| on_press(this, &target, cx))).into_any_element()
+}
 /// A row's button `j` of row `i`: lit or not, its press the row's action (a copy press is the copy button).
 fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
+    // Read-only active status badge (e.g. "In use" on Hubs): render as a subtle status pill, not a primary CTA button.
+    if b.action.is_empty() && b.on {
+        return div().id(SharedString::from(format!("set-{i}-{j}"))).px_2().py(px(3.)).flex().items_center().gap(px(5.))
+            .bg(c("raise")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("ok"))
+            .child(div().size(px(6.)).bg(c("ok"))).child(trs(&b.label)).into_any_element();
+    }
     let b2 = b.clone();
     let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer();
     let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
@@ -1202,7 +1239,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     } else {
         let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect();
         if page == "agents" {
-            out.push(div().pt_4().pb_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("PERMISSIONS")).into_any_element());
+            out.push(div().pt_4().pb_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Permissions").to_uppercase()).into_any_element());
             out.extend(crate::approval_cards_view::render_permissions_page(cx, light));
         }
         out
@@ -1255,8 +1292,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     if !hub_on && ui.q.trim().is_empty() { nav = nav.child(div().px_3().pt_2().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("The hub's other settings open here when it serves them."))); }
     let active_key = if on_hubs { "@hubs" } else if on_acct { "@accounts" } else if on_perms { "@permissions" } else if on_keys { "@keys" } else { page.as_str() };
     let (hdr_title, hdr_sub) = page_header(active_key).map(|(h, s)| (h.to_string(), Some(s))).unwrap_or_else(|| {
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */
-        let t = if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
+        let t = /* i18n-ok: drawn through trs */ if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
             else { ui.nav.iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone()).or_else(|| LOCAL_PAGES.iter().find(|(_, p, _)| *p == page).map(|(_, _, t)| t.to_string())).unwrap_or_default() };
         (t, None)
     });
@@ -1381,11 +1417,11 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Sidebar", "Whether it is folded when the app opens.", vec![b("Open", "sidebar-open", "on", l.sidebar_open), b("Folded", "sidebar-open", "off", !l.sidebar_open)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Opens on", "What this device shows first.", lo::VIEWS.iter().map(|(k, lab)| b(lab, "default-view", k, l.default_view == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Notifications", "", vec![]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Desktop notifications", "Kept for this device. Alerts for what needs you and for settled work show as desktop notifications.", vec![b("On", "notifications", "on", l.notifications), b("Off", "notifications", "off", !l.notifications)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Desktop notifications", "Show desktop alerts on this device when work needs you or finishes.", vec![b("On", "notifications", "on", l.notifications), b("Off", "notifications", "off", !l.notifications)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streaming", "", vec![]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streamer mode", "Hides emails, account names, home folders, machine names, addresses, codes and keys wherever they are drawn, for screen recordings and streams. Pictures in threads are not hidden.", vec![b("On", "streamer", "on", l.streamer), b("Off", "streamer", "off", !l.streamer)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streamer mode", "Mask emails, paths, and machine names while screen sharing.", vec![b("On", "streamer", "on", l.streamer), b("Off", "streamer", "off", !l.streamer)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while the screen is shared", crate::streamer::detect::what_auto_sees(), vec![b("On", "streamer-share", "on", l.streamer_share), b("Off", "streamer-share", "off", !l.streamer_share)]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while a recording app runs", "A guess: OBS, SimpleScreenRecorder, Kazam, vokoscreen, Peek, Kooha, GPU Screen Recorder, wf-recorder, ffmpeg grabbing the screen (and Loom, ScreenFlow, Streamlabs ... on macOS and Windows). It turns on while one runs, recording or not.", vec![b("On", "streamer-apps", "on", l.streamer_apps), b("Off", "streamer-apps", "off", !l.streamer_apps)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while a recording app runs", "Auto-enable when screen capture apps (OBS, Loom, etc.) are detected.", vec![b("On", "streamer-apps", "on", l.streamer_apps), b("Off", "streamer-apps", "off", !l.streamer_apps)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Keyboard shortcuts", "", vec![]),
     ];
     for x in crate::keys::TABLE {

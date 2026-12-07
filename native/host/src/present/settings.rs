@@ -146,7 +146,7 @@ fn browser(st: &State, session: &Value) -> Vec<Value> {
 
 fn appearance(st: &State) -> Vec<Value> {
     vec![
-        row("Theme", "Window and web theme.", { let cur = set(st, "ui.theme", ""); vec![btn("Dark", "setting", "ui.theme=dark", cur == "dark"), btn("Light", "setting", "ui.theme=light", cur == "light")] }),
+        row("Hub default theme", "Default theme for web and unset devices.", { let cur = set(st, "ui.theme", ""); vec![btn("Dark", "setting", "ui.theme=dark", cur == "dark"), btn("Light", "setting", "ui.theme=light", cur == "light")] }),
         row("Thread list", "Group by project or sort by activity.", chips(&["projects", "active"], if set(st, "sidebar.view", "") == "active" { "active" } else { "projects" }, "sidebar.view")),
         row("Only threads that need attention", "Show pinned, running, or waiting threads only.", chips(&["on", "off"], onoff(crate::present::sections::attention_only(st)), crate::present::sections::ATTENTION)),
         row("Group projects", "Group quiet projects by git owner or folder.", chips(&["on", "off"], onoff(crate::present::sections::groups_on(st)), crate::present::sections::GROUPS)),
@@ -339,8 +339,8 @@ fn about(info: &Value) -> Vec<Value> {
     let mut r = vec![];
     // what this window's Browser tab is (a desktop client says; a phone says nothing)
     match info["client"]["browser"].as_str() {
-        Some("frames") => r.push(row("Browser", "Frame mode: the hub's browser draws each page and this window shows it.", vec![])),
-        Some("cef") => r.push(row("Browser", "Embedded Chromium in this window.", vec![])),
+        Some("frames") => r.push(adv(row("Browser", "Frame mode: hub browser renders pages.", vec![]))),
+        Some("cef") => r.push(adv(row("Browser", "Embedded Chromium in this window.", vec![]))),
         _ => {}
     }
     // where the third-party notices are (licenses/ beside the programs, in every release archive): a desktop client names its own and opens it;
@@ -373,7 +373,7 @@ fn agents(st: &State, info: &Value) -> Vec<Value> {
     let label = models["about"][prov]["labels"][if model.is_empty() { "default" } else { model }].as_str().unwrap_or("");
     vec![
         intro("Provider and model for new threads", "Each thread keeps its own; change it from the composer."),
-        row("Provider", &if !super::keys::is_installed(&models, prov) { format!("{prov} is not installed") } else { cli.to_string() }, chips(PROVIDERS, prov, "agent.provider")),
+        row("Provider", &if !super::keys::is_installed(&models, prov) { format!("{prov} is not installed") } else if cli.contains("--version failed") || cli.starts_with('/') { "Default CLI provider.".to_string() } else { cli.to_string() }, chips(PROVIDERS, prov, "agent.provider")),
         row("Model", &format!("{}: {}", if model.is_empty() { "default" } else { model }, label), chips(&ids, model, "agent.model")),
     ].into_iter().chain(updates).chain([
         row("Bots: infinite context (beta)", "Summarize older turns in background for long bot histories.", chips(&["on", "off"], onoff(set(st, "recall.bots", "off") == "on"), "recall.bots")),
@@ -749,11 +749,17 @@ fn tm_token(st: &State) -> String {
 fn privacy(st: &State, info: &Value) -> Vec<Value> {
     let on = !crate::settings::telemetry::off(set(st, "telemetry.share", ""), set(st, "telemetry.usage.asked", ""), set(st, "onboard.usage", ""));
     let id = if on { info["telemetry.id"].as_str().unwrap_or("") } else { "" };
-    let mut note = "Anonymous install and usage counts only; never code, designs, or secrets.".to_string();
+    let mut note = "Anonymous install and usage counts only; never code or secrets.".to_string();
     if !id.is_empty() { note.push_str(&format!(" ID: {id}")); }
     let n = set(st, "telemetry.reset", "").parse::<u64>().unwrap_or(0) + 1;
-    vec![row("Share anonymous usage", &note, vec![btn("On", "telemetry-on", &tm_token(st), on), btn("Off", "setting", "telemetry.share=off", !on), btn("Reset id", "setting", &format!("telemetry.reset={n}"), false),
-        btn("Privacy", "open-url", "https://backplane.works/privacy", false), btn("Report an issue", "open-url", &bug_url(info), false)])]
+    vec![
+        row("Share anonymous usage", &note, vec![btn("On", "telemetry-on", &tm_token(st), on), btn("Off", "setting", "telemetry.share=off", !on)]),
+        row("Privacy & support", "Reset anonymous ID, view policy, or report a bug.", vec![
+            btn("Reset id", "setting", &format!("telemetry.reset={n}"), false),
+            btn("Privacy", "open-url", "https://backplane.works/privacy", false),
+            btn("Report an issue", "open-url", &bug_url(info), false),
+        ]),
+    ]
 }
 
 /// Settings > Mouse and trackpad: the bindings of the built-in viewers (mouse.rs), a section for the flat views and one for the 3D views.
@@ -932,12 +938,11 @@ fn cad(st: &State, session: &Value, info: &Value) -> Vec<Value> { cad_with(st, s
 fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files::kicad::install::Package>, fc_here: Option<crate::settings::tools_install::Plan>) -> Vec<Value> {
     let i = |k: &str| info[k].as_str().unwrap_or("");
     let kicad = match (i("kicad.status"), i("kicad.version"), i("kicad.cli")) {
-        // a stock KiCad is named as one: "version 10.0.7" read as if nothing were amiss (the row under it says what Backplane KiCad adds)
-        ("stock", v, c) if !c.is_empty() => format!("stock KiCad{}{}", if v.is_empty() { String::new() } else { format!(" {v}") }, format!(" · {c}")),
-        (_, v, c) if !c.is_empty() => format!("{}{}{}", if v.is_empty() { "found".to_string() } else { format!("version {v}") },
-            if i("kicad.library").is_empty() { String::new() } else { format!(" · Backplane library {}", i("kicad.library")) }, format!(" · {c}")),
-        ("checking", _, _) => "checking".to_string(),
-        _ => "KiCad was not found. Install it below, or set the folder of one you have.".to_string(),
+        ("stock", v, c) if !c.is_empty() => if v.is_empty() { "Stock KiCad".to_string() } else { format!("Stock KiCad {v}") },
+        (_, v, c) if !c.is_empty() => format!("{}{}", if v.is_empty() { "Found".to_string() } else { format!("Version {v}") },
+            if i("kicad.library").is_empty() { String::new() } else { format!(" · library {}", i("kicad.library")) }),
+        ("checking", _, _) => "Checking…".to_string(),
+        _ => "Not found. Install below or set a custom path.".to_string(),
     };
     let done: Value = serde_json::from_str(i("kicad.install")).unwrap_or_default();
     let kicad = if done["state"] == "done" && !i("kicad.cli").is_empty() { format!("{kicad}. Installed by Backplane just now.") } else { kicad };
@@ -961,7 +966,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let key = super::design_mode::SETTING;
     let preference = super::design_mode::Preference::read(set(st, key, "auto"));
     let options = [("auto", "Auto"), ("viewer", "Always viewer"), ("kicad", "Always KiCad")];
-    v.push(row("Open designs in", "Auto opens KiCad by itself only where that is enabled for this platform.",
+    v.push(row("Open designs in", "Choose whether designs open in the built-in viewer or KiCad.",
         options.iter().map(|(value, label)| btn(label, "setting", &format!("{key}={value}"),
             super::design_mode::Preference::read(value) == preference)).collect()));
     v
@@ -1284,7 +1289,7 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
 /// that every label here is a row of some page, so none goes stale.
 const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silence mute sleep schedule"), ("Needs me", "approvals questions blocked"), ("Settled", "finished done failed merged"),
     ("Everything", "all turns"), ("Urgent asks come through", "urgent night"), ("Time zone", "timezone clock utc"), ("Webhook", "http post hook slack"),
-    ("Theme", "dark mode light mode colours colors palette appearance"), ("Thread list", "sidebar projects active"), ("Group projects", "sidebar folders owner"),
+    ("Hub default theme", "theme dark mode light mode colours colors palette appearance"), ("Thread list", "sidebar projects active"), ("Group projects", "sidebar folders owner"),
     ("Worker grace (minutes)", "settle idle archive"), ("Personal grace (minutes)", "settle archive"), ("Continue after a restart", "resume restart"),
     ("New threads work in", "worktree branch git local"), ("Default per-task budget (USD)", "budget spend limit cost cap max cost task budget money dollars tokens unlimited"), ("Unattended 5-hour usage stop (%)", "quota usage limit 5-hour five hour reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Unattended weekly usage stop (%)", "quota usage limit weekly 7-day seven day reserve unattended autonomous routine swarm pause stop percent threshold allowance"), ("Largest attachment (MB)", "upload file size limit"), ("Push commits to the remote automatically", "git push auto"),
     ("Keep Backplane's commits off my branch", "git commits refs"), ("Provider", "default agent claude codex"), ("Model", "default model opus fable sonnet effort"),
@@ -1295,7 +1300,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
     ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Ordering", "buy it order boards parts purchase"),
     ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale proxy network remote"),
-    ("Pair another computer", "link machine code cloud vm uberbot move agents sign in"), ("Backplane Enterprise", "enterprise sso login remote vm hub credentials vault bridge"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
+    ("Pair another computer", "link machine code cloud vm uberbot move agents sign in"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
     ("Share anonymous usage", "telemetry analytics privacy data"), ("Replay first run", "setup onboarding again"), ("Standing rules", "instructions always")];
 fn also(label: &str) -> &'static str {
     if let Some((_, a)) = ALSO.iter().find(|(l, _)| *l == label) { return a; }
@@ -2004,7 +2009,7 @@ mod tests {
     }
     #[test] fn the_privacy_page_has_its_two_link_buttons_and_the_issue_form_names_the_version_os_and_arch() {
         let r = pg_rows("privacy", &[], json!({}), json!({"os": "linux", "arch": "x64"}));
-        let b = by(&r, "Share anonymous usage")["buttons"].as_array().unwrap();
+        let b = by(&r, "Privacy & support")["buttons"].as_array().unwrap();
         let open: Vec<&Value> = b.iter().filter(|x| x["action"] == "open-url").collect();
         assert_eq!(open.len(), 2); assert_eq!(open[0]["value"], "https://backplane.works/privacy");
         let u = open[1]["value"].as_str().unwrap(); assert!(u.starts_with("https://github.com/BackplaneWorks/Backplane/issues/new?body=Version%3A") && u.contains("OS%3A%20linux%20x64"), "{u}");
@@ -2111,7 +2116,7 @@ mod tests {
         assert!(!found.iter().any(|r| r["label"].as_str().unwrap().contains("Install")), "{found:?}");
         assert!(!cad_rows(json!({"kicad.status": "checking"}), json!({}), Some(&LINUX)).iter().any(|r| r["label"].as_str().unwrap().contains("Install")));
         let r = cad_rows(json!({"kicad.status": "missing", "home": "/h"}), json!({}), Some(&LINUX));
-        assert_eq!(r[0]["note"], "KiCad was not found. Install it below, or set the folder of one you have.");
+        assert_eq!(r[0]["note"], "Not found. Install below or set a custom path.");
         assert_eq!(r[1]["label"], "Install KiCad"); assert_eq!(btns(&r[1]), [("Install KiCad".to_string(), "kicad-install-ask".to_string())]);
         assert!(r[1]["note"].as_str().unwrap().contains(LINUX.version));
         // no package for this computer: said, nothing to press
@@ -2124,14 +2129,14 @@ mod tests {
         use crate::files::kicad::install::LINUX;
         let stock = json!({"kicad.cli": "/usr/bin/kicad-cli", "kicad.version": "10.0.7", "kicad.status": "stock", "home": "/h"});
         let r = cad_rows(stock.clone(), json!({}), Some(&LINUX));
-        assert_eq!(r[0]["note"], "stock KiCad 10.0.7 · /usr/bin/kicad-cli");
+        assert_eq!(r[0]["note"], "Stock KiCad 10.0.7");
         assert_eq!(r[1]["label"], "Install Backplane KiCad"); assert_eq!(btns(&r[1]), [("Install Backplane KiCad".to_string(), "kicad-install-ask".to_string())]);
         let n = r[1]["note"].as_str().unwrap(); assert!(n.starts_with("This computer's KiCad is stock KiCad 10.0.7. It can open in windows of its own") && n.contains(LINUX.version) && n.ends_with("opens inside Backplane."), "{n}");
         let ask = cad_rows(stock.clone(), json!({"@kinstall": "ask"}), Some(&LINUX));
         assert_eq!(ask[1]["label"], "Install Backplane KiCad?"); assert_eq!(btns(&ask[1])[0], ("Install".to_string(), "kicad-install".to_string())); assert!(ask[1]["note"].as_str().unwrap().contains("/h/kicad"));
         let mut run = stock.clone(); run["kicad.install"] = json!(json!({"state": "running", "version": LINUX.version, "note": "Unpacking"}).to_string());
         assert_eq!(cad_rows(run, json!({}), Some(&LINUX))[1]["label"], format!("Installing Backplane KiCad {}", LINUX.version));
-        for st in ["old", "broken"] { let mut o = stock.clone(); o["kicad.status"] = json!(st); let r = cad_rows(o, json!({}), Some(&LINUX)); assert_eq!(r[1]["label"], "Install KiCad", "{st}"); assert!(r[0]["note"].as_str().unwrap().starts_with("version 10.0.7")); }
+        for st in ["old", "broken"] { let mut o = stock.clone(); o["kicad.status"] = json!(st); let r = cad_rows(o, json!({}), Some(&LINUX)); assert_eq!(r[1]["label"], "Install KiCad", "{st}"); assert!(r[0]["note"].as_str().unwrap().starts_with("Version 10.0.7")); }
         assert_eq!(cad_rows(stock, json!({}), None)[1]["label"], "FreeCAD", "nothing published for this computer: no row");
     }
     #[test] fn install_kicad_asks_first_then_shows_progress_failure_and_the_result() {
@@ -2145,7 +2150,7 @@ mod tests {
         let bad = cad_rows(json!({"kicad.status": "missing", "kicad.install": r#"{"state":"failed","note":"KiCad install failed: KiCad archive checksum mismatch"}"#}), json!({}), Some(&LINUX));
         assert_eq!(bad[1]["note"], "KiCad install failed: KiCad archive checksum mismatch."); assert_eq!(btns(&bad[1])[0].1, "kicad-install-ask");
         let done = cad_rows(json!({"kicad.cli": format!("/h/kicad/{}/bin/kicad-cli", LINUX.version), "kicad.version": LINUX.version, "kicad.install": json!({"state": "done", "note": format!("Installed Backplane KiCad {0} in /h/kicad/{0}", LINUX.version)}).to_string()}), json!({}), Some(&LINUX));
-        assert_eq!(done[0]["note"], format!("version {0} · /h/kicad/{0}/bin/kicad-cli. Installed by Backplane just now.", LINUX.version));
+        assert_eq!(done[0]["note"], format!("Version {0}. Installed by Backplane just now.", LINUX.version));
         assert_eq!(done[1]["label"], "FreeCAD");
     }
     /// An older Backplane KiCad (bp.4 when bp.8 is published) gets the Update row, through the same ask; the current one gets none.
@@ -2158,7 +2163,7 @@ mod tests {
         let cur = cad_rows(json!({"kicad.cli": format!("/h/kicad/{}/bin/kicad-cli", LINUX.version), "kicad.version": LINUX.version, "kicad.status": "ok"}), json!({}), Some(&LINUX));
         assert_eq!(cur[1]["label"], "FreeCAD", "no update row for the current one");
         let lib = cad_rows(json!({"kicad.cli": "/h/kicad/10.99.0-bp.13/bin/kicad-cli", "kicad.version": "10.99.0-bp.13", "kicad.status": "ok", "kicad.library": "2026.11.13 (314532f)"}), json!({}), Some(&LINUX));
-        assert!(lib[0].to_string().contains("version 10.99.0-bp.13 · Backplane library 2026.11.13 (314532f) · /h/kicad/10.99.0-bp.13/bin/kicad-cli"), "{}", lib[0]);
+        assert!(lib[0].to_string().contains("Version 10.99.0-bp.13 · library 2026.11.13 (314532f)"), "{}", lib[0]);
     }
     #[test] fn install_is_sent_only_after_the_ask_and_cancel_sends_nothing() {
         let o = act("h", &json!({"rid": 4, "drafts": {}}), "kicad-install-ask", "").unwrap(); assert!(o.cmds.is_empty()); assert_eq!(o.patch["drafts"]["@kinstall"], "ask");
@@ -2174,10 +2179,10 @@ mod tests {
     #[test] fn a_kicad_path_that_holds_no_kicad_is_said_to_be_passed_over() {
         let used = json!({"kicad.cli": "/usr/bin/kicad-cli", "kicad.version": "10.0.6"});
         let bad = cad_with(&st(&[("kicad.path", "/nonexistent/kicad-cli")]), &json!({"drafts": {}}), &used, None, None);
-        assert_eq!(bad[0]["note"], "version 10.0.6 · /usr/bin/kicad-cli. Nothing runs at /nonexistent/kicad-cli, so this one is used.");
+        assert_eq!(bad[0]["note"], "Version 10.0.6. Nothing runs at /nonexistent/kicad-cli, so this one is used.");
         let folder = cad_with(&st(&[("kicad.path", "/opt/kicad/")]), &json!({"drafts": {}}), &json!({"kicad.cli": "/opt/kicad/bin/kicad-cli", "kicad.version": "9.0.1"}), None, None);
-        assert_eq!(folder[0]["note"], "version 9.0.1 · /opt/kicad/bin/kicad-cli", "a folder that holds the one used is fine");
-        assert_eq!(cad_with(&st(&[]), &json!({"drafts": {}}), &used, None, None)[0]["note"], "version 10.0.6 · /usr/bin/kicad-cli");
+        assert_eq!(folder[0]["note"], "Version 9.0.1", "a folder that holds the one used is fine");
+        assert_eq!(cad_with(&st(&[]), &json!({"drafts": {}}), &used, None, None)[0]["note"], "Version 10.0.6");
     }
     #[test] fn cad_sets_the_freecad_path_on_a_press() {
         let r = pg_rows("cad", &[], json!({}), json!({"kicad.cli": "/usr/bin/kicad-cli"}));
@@ -2266,7 +2271,7 @@ mod tests {
     #[test] fn the_menu_rows_carry_what_each_page_holds_for_the_search() {
         let v = view(&st(&[]), &json!({}), &json!({}));
         let words = |page: &str| v["rows"].as_array().unwrap().iter().find(|r| r["buttons"][0]["value"] == page).unwrap()["words"].as_str().unwrap().to_string();
-        assert!(words("general").lines().any(|l| l == "Theme") && words("general").lines().any(|l| l == "Thread list"), "{}", words("general"));
+        assert!(words("general").lines().any(|l| l == "Hub default theme") && words("general").lines().any(|l| l == "Thread list"), "{}", words("general"));
         assert!(!words("accounts").contains("Thread list") && !words("accounts").is_empty());
         assert!(v["rows"].as_array().unwrap().iter().all(|r| r["words"].is_string() && r["note"] == ""), "words are not a note: nothing more is drawn");
         let notes = |page: &str| v["rows"].as_array().unwrap().iter().find(|r| r["buttons"][0]["value"] == page).unwrap()["notes"].as_str().unwrap().to_string();
@@ -2341,7 +2346,8 @@ mod tests {
         assert_eq!(b[0]["action"], "telemetry-on");
         let o = act("h", &json!({"rid": 7}), "telemetry-on", b[0]["value"].as_str().unwrap()).unwrap();
         let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!((sent["m"].as_str(), sent["p"]["value"].as_str(), sent["p"]["expected"].as_str()), (Some("telemetry.choice"), Some("on"), b[0]["value"].as_str())); assert_eq!(b[2]["value"], "telemetry.reset=4");
+        let sup = by(&r, "Privacy & support")["buttons"].as_array().unwrap();
+        assert_eq!((sent["m"].as_str(), sent["p"]["value"].as_str(), sent["p"]["expected"].as_str()), (Some("telemetry.choice"), Some("on"), b[0]["value"].as_str())); assert_eq!(sup[0]["value"], "telemetry.reset=4");
         assert!(!row["note"].as_str().unwrap().contains("ID:"), "no id while off");
     }
     #[test] fn the_update_line_says_what_the_hub_is_doing() {
@@ -2455,7 +2461,7 @@ mod tests {
         let g = rows_of(&st, &none, &none, "general");
         assert!(g.iter().any(|x| x["label"] == "Zoom direction" && x["adv"] == true));
         assert!(g.iter().any(|x| x["label"] == "Push commits to the remote automatically" && x["adv"] == true));
-        assert!(g.iter().any(|x| x["label"] == "Theme" && x["adv"].is_null()));
+        assert!(g.iter().any(|x| x["label"] == "Hub default theme" && x["adv"].is_null()));
         let a = labels(&rows_of(&st, &none, &none, "about"));
         assert!(a[0].starts_with("Hub: Backplane ") && a[1] == "Update channel" && a.iter().position(|l| l == "Network").map(|i| a[i + 1].starts_with("Tailscale: ")) == Some(true), "{a:?}");
     }
@@ -2484,8 +2490,8 @@ mod tests {
         let r = crate::net::machinespage::page(&crate::net::machinespage::Facts { d: &json!({"linked": linked}), info: &json!({"home.move": r#"{"state":"failed","note":"no room"}"#}), uber: true, home_at: "", stays_on: false, hidden: vec!["m1".into()], bot: "", tools: vec![] }, &|_| String::new());
         let m = mark_adv("machines", r.clone());
         let adv: Vec<&Value> = m.iter().filter(|x| x["adv"] == true).collect();
-        assert_eq!(adv.iter().map(|x| s(x, "label")).collect::<Vec<_>>(), ["Backplane Enterprise: organization sign-in", "Rename a machine", "Remove Rename a machine", "This machine stays on"], "{m:?}");
-        assert_eq!(adv[1]["buttons"][0]["action"], "machine-rename", "the rename, not the machine");
+        assert_eq!(adv.iter().map(|x| s(x, "label")).collect::<Vec<_>>(), ["Rename a machine", "Remove Rename a machine", "This machine stays on"], "{m:?}");
+        assert_eq!(adv[0]["buttons"][0]["action"], "machine-rename", "the rename, not the machine");
         assert!(m.iter().any(|x| x["label"] == "Rename a machine" && x["adv"].is_null() && x["machine"] == "m1") && m.iter().any(|x| x["label"] == "Uberbot" && x["adv"].is_null()) && m.iter().any(|x| x["label"] == "Uberbot move" && x["adv"].is_null()));
         assert_eq!(m.len(), r.len());
         // the other phone pages are as they were
@@ -2568,7 +2574,7 @@ mod tests {
         assert_eq!(words(by(&t, "Continue after a restart")), ["On", "Off"]);
         let acc = page_rows(&st(&[]), "accounts", json!({})); assert_eq!(words(by(&acc, "Failover order")), ["On", "Off"]);
         let a = page_rows(&st(&[]), "agents", json!({}));
-        let th = by(&page_rows(&st(&[("ui.theme", "light")]), "appearance", json!({})), "Theme").clone();
+        let th = by(&page_rows(&st(&[("ui.theme", "light")]), "appearance", json!({})), "Hub default theme").clone();
         assert_eq!(words(&th), ["Dark", "Light"]); assert_eq!((th["buttons"][1]["value"].as_str(), th["buttons"][1]["on"].as_bool()), (Some("ui.theme=light"), Some(true)));
         // the paragraphs that open a group are said to be so, and stay rows
         assert_eq!(n[1]["intro"], true); assert_eq!(by(&a, "Provider and model for new threads")["intro"], true); assert!(by(&n, "Phones")["intro"].is_null());

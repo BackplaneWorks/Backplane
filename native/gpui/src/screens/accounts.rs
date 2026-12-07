@@ -190,7 +190,7 @@ pub fn arrange(snap: &Value, people: &[Value]) -> (Vec<Value>, Vec<Value>) {
         let default = serde_json::from_str::<Value>(snap["defaults"][dp].as_str().unwrap_or("")).map_or(true, |d| d["id"].as_str().map_or(true, str::is_empty));
         /* i18n-ok: joins catalog words */ let title = format!("{name} {}", trs("CLI login"));
         up.insert(0, json!({"key": format!("cli:{dp}"), "title": title, "logins": [{"provider": dp, "title": name, "kind": "cli", "profile": "", "epoch": 0, "plan": "", "state": "unchecked",
-            "line": trs("usage not read"), "tone": "dim", "hold": hold, "out": !hold.is_empty(), "default": default, "bars": [], "note": "", "also": [], "label": ""}]}));
+            "line": trs("Usage unavailable"), "tone": "dim", "hold": hold, "out": !hold.is_empty(), "default": default, "bars": [], "note": "", "also": [], "label": ""}]}));
     } else if let Some(i) = up.iter().position(|e| holds_default(e, snap)) { let e = up.remove(i); up.insert(0, e); }
     (up, quiet)
 }
@@ -300,7 +300,7 @@ fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
 pub fn open_page(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.acct.label.is_none() {
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
-        input.update(cx, |i, _| i.set_placeholder(&trs("Account name (optional: its email once signed in)")));
+        input.update(cx, |i, _| i.set_placeholder(&trs("Account label (optional)")));
         cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { let p = if this.screens.acct.add_provider == "codex" { "codex" } else { "claude" }; add(this, cx, p) }).detach();
         this.screens.acct.label = Some(input);
     }
@@ -516,13 +516,14 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     out.push(super::settings::words(cx, light, div().pb_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs("Sign in Claude, Codex, or Google accounts for this machine.")).into_any_element());
     // adding an account first, under the page's words: no scrolling past every provider's card to it
     if let Some(input) = &st.label {
-        let row = if avail < ADD_ROW_MIN { div().flex().flex_col().items_start().gap_2().mb_3().child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) }
-            else { div().flex().flex_wrap().items_center().gap_2().mb_3().child(div().flex_1().min_w(crate::scale::tpx(160.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(input.clone())) };
-        out.push(row
+        let btns = div().flex().flex_wrap().items_center().gap_2()
             .child(button(cx, light, "acct-add-claude".into(), &trs(add_word("claude")), st.add_provider != "codex", false, |this, cx| add(this, cx, "claude")))
             .child(button(cx, light, "acct-add-codex".into(), &trs(add_word("codex")), st.add_provider == "codex", false, |this, cx| add(this, cx, "codex")))
             .child(button(cx, light, "acct-add-sync".into(), &trs("Add Claude (sync)"), false, false, |this, cx| add_sync(this, cx)))
-            .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, _| { this.screens.acct.gw_open = !this.screens.acct.gw_open; this.screens.acct.notice.clear(); })).into_any_element());
+            .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, _| { this.screens.acct.gw_open = !this.screens.acct.gw_open; this.screens.acct.notice.clear(); }));
+        out.push(div().flex().flex_col().gap_2().mb_4()
+            .child(div().w_full().max_w(px(360.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(input.clone()))
+            .child(btns).into_any_element());
     }
     // the gateway form: its address (OpenRouter when left empty) and its API key, named by the add box above
     if let (true, Some(url), Some(key)) = (st.gw_open, &st.gw_url, &st.gw_key) {
@@ -839,7 +840,7 @@ mod tests {
         let people = vec![others("agy", "Agy /quota failed: exit 1"), others("pi", "Usage not reported by Pi")];
         let (up, quiet) = arrange(&s, &people);
         assert_eq!(up.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["cli:claude"], "the default login has a card though the hub left it out");
-        assert_eq!((up[0]["title"].as_str().unwrap(), up[0]["logins"][0]["line"].as_str().unwrap(), up[0]["logins"][0]["default"].as_bool().unwrap()), ("Claude CLI login", "usage not read", true));
+        assert_eq!((up[0]["title"].as_str().unwrap(), up[0]["logins"][0]["line"].as_str().unwrap(), up[0]["logins"][0]["default"].as_bool().unwrap()), ("Claude CLI login", "Usage unavailable", true));
         assert_eq!(quiet.len(), 2);
         let mut read = others("muse", ""); read["logins"][0]["state"] = json!("connected"); read["logins"][0]["bars"] = json!([{"name":"Daily"}]);
         let cli = json!({"key":"person@example.com","title":"person@example.com","logins":[{"provider":"claude","kind":"cli","state":"connected","bars":[]}]});

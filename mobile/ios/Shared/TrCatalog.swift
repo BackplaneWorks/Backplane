@@ -5702,7 +5702,7 @@ inbox.reminder.due	Due now	期限です	Vence ahora
 web.accounts.title	Accounts on this hub	このハブのアカウント	Cuentas en este hub
 web.accounts.note	Each hub signs in for itself. The sign-in runs on the hub and opens here; nothing is copied from your other machines.	各ハブは自分でサインインします。サインインはハブ上で実行され、ここで開きます。ほかのマシンからは何もコピーされません。	Cada hub inicia sesión por sí mismo. El inicio de sesión se ejecuta en el hub y se abre aquí; no se copia nada de tus otros equipos.
 web.accounts.title.on	Agents on {name}	{name} のエージェント	Agentes en {name}
-web.accounts.note.on	Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.	ここで {name} のエージェントにサインインします。サインインはマシンごとです。ほかのマシンはサインインされず、そこから何もコピーされません。	Inicia aquí la sesión de tus agentes en {name}. Cada máquina inicia sesión por sí misma: esto no inicia sesión en tus otras máquinas y no se copia nada de ellas.
+web.accounts.note.on	Sign in AI providers for {name}.	ここで {name} のエージェントにサインインします。サインインはマシンごとです。ほかのマシンはサインインされず、そこから何もコピーされません。	Inicia aquí la sesión de tus agentes en {name}. Cada máquina inicia sesión por sí misma: esto no inicia sesión en tus otras máquinas y no se copia nada de ellas.
 web.machines.sub	Where Uberbot runs, and what stays on this computer.	Uberbot が動く場所と、このコンピューターに残るもの。	Dónde se ejecuta Uberbot y qué se queda en este ordenador.
 web.machines.where	Where Uberbot runs	Uberbot が動く場所	Dónde se ejecuta Uberbot
 web.machines.none	This hub did not say where Uberbot runs. Update Backplane on the computer it runs on.	このハブは Uberbot が動く場所を伝えていません。ハブが動いているコンピューターの Backplane を更新してください。	Este hub no indicó dónde se ejecuta Uberbot. Actualiza Backplane en el ordenador donde se ejecuta.
@@ -5869,6 +5869,24 @@ onboard.enterprise.policy.unverified.body	Could not verify your organization's p
 onboard.enterprise.policy.invalid.title	Policy invalid	ポリシーが無効です	Política no válida
 onboard.enterprise.policy.invalid.body	Your organization's policy could not be read. Sign in again.	組織のポリシーを読み込めませんでした。再度サインインしてください。	No se pudo leer la política de tu organización. Vuelve a iniciar sesión.
 onboard.enterprise.token.label	API token	APIトークン	Token de API
+settings.accounts.lead	Sign in Claude, Codex, or Google accounts for this machine.	このコンピュータで使用する Claude、Codex、または Google アカウントにサインインします。	Inicia sesión en cuentas de Claude, Codex o Google en este equipo.
+settings.google.unconfigured	Google OAuth not configured.	Google OAuth は設定されていません。	Google OAuth no está configurado.
+settings.header.accounts	Accounts & Providers	アカウントとプロバイダー	Cuentas y proveedores
+settings.header.enterprise	Enterprise & Cloud	エンタープライズとクラウド	Empresa y nube
+settings.header.agents	Agents & Permissions	エージェントと権限	Agentes y permisos
+settings.header.voice	Voice & Audio	音声とオーディオ	Voz y audio
+settings.header.machines	Machines & Pairing	マシンとペアリング	Equipos y vinculación
+settings.header.editors	Hardware & Editors	ハードウェアとエディタ	Hardware y editores
+settings.header.about	About & System	バージョンとシステム	Acerca de y sistema
+settings.sub.general	Appearance, language, threads, and input.	外観、言語、スレッド、入力設定。	Apariencia, idioma, hilos y entrada.
+settings.sub.accounts	AI providers, usage, budgets, API keys, and ordering.	AI プロバイダー、使用量、予算、API キー、発注。	Proveedores de IA, uso, presupuestos, claves API y pedidos.
+settings.sub.enterprise	SSO sign-in, connected hubs, and remote sync.	SSO サインイン、接続済みハブ、リモート同期。	Inicio SSO, hubs conectados y sincronización remota.
+settings.sub.notifications	Alerts, sounds, quiet hours, and webhooks.	通知、サウンド、おやすみ時間、Webhook。	Alertas, sonidos, horas de silencio y webhooks.
+settings.sub.agents	Default model, permissions, skills, MCP servers, and rules.	既定モデル、権限、スキル、MCP サーバー、ルール。	Modelo predeterminado, permisos, habilidades, servidores MCP y reglas.
+settings.sub.voice	Dictation, microphone, and ring recordings.	音声入力、マイク、リング録音。	Dictado, micrófono y grabaciones del anillo.
+settings.sub.machines	Paired phones, browsers, and linked computers.	ペアリング済みのスマートフォン、ブラウザ、接続マシン。	Teléfonos vinculados, navegadores y equipos enlazados.
+settings.sub.editors	KiCad, SolidCraft, FreeCAD, and routing.	KiCad、SolidCraft、FreeCAD、配線設定。	KiCad, SolidCraft, FreeCAD y enrutado.
+settings.sub.about	Updates, privacy, licences, and setup.	更新、プライバシー、ライセンス、初期設定。	Actualizaciones, privacidad, licencias y configuración.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9480,7 +9498,7 @@ onboard.enterprise.token.label	API token	APIトークン	Token de API
     /// web.accounts.title.on = Agents on {name}
     static func web_accounts_title_on(name: String) -> String { f("web.accounts.title.on", ["name": name]) }
 
-    /// web.accounts.note.on = Sign your agents in on {name} here. Each machine signs in for itself: this does not sign in your other machines, and nothing is copied from them.
+    /// web.accounts.note.on = Sign in AI providers for {name}.
     static func web_accounts_note_on(name: String) -> String { f("web.accounts.note.on", ["name": name]) }
 
     /// web.machines.local = Uberbot, your bots, routines, reminders and phone alerts run on {here}, and only while it is on. Projects, KiCad, repos and hardware stay on {here}.

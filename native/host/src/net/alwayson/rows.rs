@@ -46,7 +46,7 @@ pub fn account_rows(v: &Value) -> Vec<Value> {
         r.push(row("Finish signing in to the hosting provider", &format!("Open the page and sign in{}. This page carries on by itself.", if s(l, "code").is_empty() { String::new() } else { format!("; the page shows the code {}", s(l, "code")) }),
             vec![btn("Open the sign-in page", "open-url", s(l, "url"), true), btn("Cancel", "alwayson-login-cancel", "", false)]));
     } else {
-        r.push(row("Connect a hosting account", "Your own hosting account runs the always-on machine and the hosting provider bills it, not Backplane. Sign in, or paste an API key below.",
+        r.push(row("Connect a hosting account", "Sign in to your hosting provider or paste an API key below.",
             vec![btn("Sign in with GitHub", "alwayson-login", "github", true), btn("Sign in with Google", "alwayson-login", "google", false)]));
     }
     if let Some(e) = v["login_err"].as_str().filter(|e| !e.is_empty()) { r.push(tone(row("Hosting sign-in", e, vec![]), "warn")) }
@@ -198,8 +198,8 @@ pub fn other_rows(picked: &Value, linked: &Value, fname: &dyn Fn(&str) -> String
 
 /// This machine's own switch: it stays on (other machines then call it always-on).
 pub fn stays_on_row(on: bool, systemd: bool) -> Value {
-    if systemd { return row("This machine stays on", "Its hub runs as a system service, so other machines can use it as the always-on one.", vec![]) }
-    row("This machine stays on", "Say so when this computer never sleeps (a home server): other machines can then use it as the always-on one.", vec![btn("On", "alwayson-other-stayson", "on", on), btn("Off", "alwayson-other-stayson", "off", !on)])
+    if systemd { return row("This machine stays on", "Hub runs as a system service; other machines can use it as always-on.", vec![]) }
+    row("This machine stays on", "Mark this computer as always-on so other machines can use it.", vec![btn("On", "alwayson-other-stayson", "on", on), btn("Off", "alwayson-other-stayson", "off", !on)])
 }
 
 /// Settings, Machines, "Your machines": the always-on Cloud VM this computer made (or is making): its progress, then how it is and what it
@@ -213,7 +213,7 @@ pub fn cloud_rows(v: &Value) -> Vec<Value> {
 /// Settings, Machines, "Add a machine": a new always-on Cloud VM: what it is for, the hosting account, then its size and Make it.
 pub fn new_cloud_rows(v: &Value) -> Vec<Value> {
     if !v.is_object() { return vec![] }
-    let mut r = vec![row("New always-on Cloud VM", "A small cloud server that stays on, set up and managed by Backplane on your own hosting account. It keeps your Uberbot, bots, reminders and phone alerts running while this computer sleeps.", vec![])];
+    let mut r = vec![row("New always-on Cloud VM", "Always-on cloud machine managed by Backplane on your hosting account.", vec![])];
     r.extend(account_rows(v));
     if v["account"]["email"].as_str().map_or(false, |e| !e.is_empty()) { r.extend(make_rows(v)) }
     r
