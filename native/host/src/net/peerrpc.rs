@@ -20,6 +20,7 @@ impl RpcHandler for PeerRpc {
                 "bots.invite" => match self.0.invite_for(&s("url")).await { Ok((inv, peer)) => ok(id, json!({"invite": inv, "peer": peer})), Err(e) => err(id, &e) },
                 "machines.page" => {
                     crate::settings::accounts_there::summarize_soon(hub, false);
+                    super::enterprise_hub::refresh_soon(hub);
                     let r = super::machinespage::page_now(hub, &self.0).await;
                     // `busy`: a sign-in panel there changes by itself now; the phones read the page again every 2 s while it says so
                     let info = hub.info_now();

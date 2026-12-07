@@ -244,6 +244,11 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         r.push(row(if s(v, "name").is_empty() { s(v, "url") } else { s(v, "name") }, &format!("{} · linked to {}, not to this computer yet. Pairing asks you to approve on that machine.", s(v, "url"), s(v, "via_name")),
             vec![btn("Pair", "machine-introduce", &format!("{}\u{1f}{}", s(v, "via"), s(v, "url")), true)]));
     }
+    let ent = parsed(f.info, "enterprise");
+    if ent["signedIn"] == true {
+        r.push(head("Cloud Hubs"));
+        r.extend(super::enterprise_hub::rows(f.info, draft));
+    }
     r.push(head("Add a machine"));
     let add_at = r.len();
     if !made {
@@ -355,7 +360,11 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
             let v = if action == "machine-tools-allow" { "allow" } else { "skip" };
             hub.commit(&json!({"$":"SettingSet","key":format!("bot.tools.{value}"),"value":v,"at":crate::hub::now_ms() / 1000})).await.map_err(|e| format!("{e:#}"))?; Ok(json!({}))
         }
-        "machine-steps-refresh" => { crate::settings::accounts_there::summarize_soon(hub, false); Ok(json!({})) }
+        "machine-steps-refresh" => {
+            crate::settings::accounts_there::summarize_soon(hub, false);
+            super::enterprise_hub::refresh_soon(hub);
+            Ok(json!({}))
+        }
         "machine-steps-check" => { crate::settings::accounts_there::summarize_soon(hub, true); Ok(json!({})) }
         "machine-approve" => p.approve(hub, value).await.map(|_| json!({})),
         "machine-deny" => p.deny(hub, value).await.map(|_| json!({})),
@@ -614,5 +623,66 @@ mod tests {
         let (_, machines) = mirror(&rs, &d, &info);
         assert_eq!(machines, json!([{"name": "cloud-vm", "kind": "Cloud VM", "note": "Cloud VM · Connected", "tools": "Bub cannot run builds and tools on cloud-vm"}]));
         assert!(!machines.to_string().contains("p1"), "{machines}");
+    }
+    #[test]
+    fn signed_in_enterprise_emits_cloud_hubs_refresh_and_connect_without_duplicating_signed_out_form() {
+        let d = json!({"me": "desk", "linked": []});
+        let vm_id = "11111111-2222-3333-4444-555555555555";
+        let info = json!({
+            "enterprise": json!({
+                "signedIn": true,
+                "url": "https://enterprise.example.com",
+                "email": "person@example.com",
+                "tenantName": "Acme",
+                "role": "org_admin",
+                "vms": [{
+                    "id": vm_id,
+                    "name": "Bot Home",
+                    "state": "running",
+                    "tunnelState": "connected_mtls",
+                    "region": "us-east"
+                }]
+            }).to_string()
+        });
+        let rs = page(&facts(&d, &info, ""), &|_| String::new());
+        assert!(rs.iter().any(|r| s(r, "label") == "Cloud Hubs" && r["head"] == true), "Cloud Hubs heading missing: {rs:?}");
+        let ent_row = rs.iter().find(|r| s(r, "label") == "Backplane Enterprise").expect("Enterprise account row");
+        assert!(ent_row["buttons"].as_array().unwrap().iter().any(|b| s(b, "label") == "Refresh" && s(b, "action") == "enterprise-refresh"), "{ent_row}");
+        let vm_row = rs.iter().find(|r| s(r, "label") == "Cloud VM: Bot Home").expect("Cloud VM row");
+        assert!(vm_row["buttons"].as_array().unwrap().iter().any(|b| s(b, "label") == "Connect" && s(b, "action") == "enterprise-vm-connect" && s(b, "value") == vm_id), "{vm_row}");
+        assert!(!serde_json::to_string(&rs).unwrap().to_ascii_lowercase().contains("boat"));
+
+        // Connected/bridged VM shows Disconnect instead of Connect, and policy warnings still appear.
+        let bridged = json!({
+            "enterprise": json!({
+                "signedIn": true,
+                "url": "https://enterprise.example.com",
+                "email": "person@example.com",
+                "policy": {"status": "revoked", "error": "Session revoked"},
+                "vms": [{
+                    "id": vm_id,
+                    "name": "Bot Home",
+                    "state": "running",
+                    "tunnelState": "connected_mtls"
+                }],
+                "bridge": {
+                    "vmId": vm_id,
+                    "vmName": "Bot Home",
+                    "peerListen": "http://127.0.0.1:41001",
+                    "status": "paired",
+                    "lastError": ""
+                }
+            }).to_string()
+        });
+        let rs_bridged = page(&facts(&d, &bridged, ""), &|_| String::new());
+        assert!(rs_bridged.iter().any(|r| s(r, "label") == "Organization policy" && r["tone"] == "bad"));
+        let vm_conn = rs_bridged.iter().find(|r| s(r, "label") == "Cloud VM: Bot Home").unwrap();
+        assert!(vm_conn["buttons"].as_array().unwrap().iter().any(|b| s(b, "label") == "Disconnect" && s(b, "action") == "enterprise-vm-disconnect" && s(b, "value") == vm_id), "{vm_conn}");
+
+        // Signed out: never duplicates the Enterprise sign-in form on Machines.
+        let signed_out = json!({"enterprise": json!({"signedIn": false}).to_string()});
+        let rs_out = page(&facts(&d, &signed_out, ""), &|_| String::new());
+        assert!(!labels(&rs_out).contains(&"Cloud Hubs"));
+        assert!(!labels(&rs_out).contains(&"Backplane Enterprise"));
     }
 }
