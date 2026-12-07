@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -74,16 +75,25 @@ private fun stagedPreviewText(staged: JSONObject?): String {
                 staged.optString("to")
             }
             val subj = staged.optString("subject")
-            when {
+            val body = staged.optString("body").trim()
+            val head = when {
                 to.isNotEmpty() && subj.isNotEmpty() -> "$to · $subj"
                 subj.isNotEmpty() -> subj
                 else -> ""
             }
+            if (head.isNotEmpty() && body.isNotEmpty()) "$head\n${body.take(160)}" else head
         }
         "calendar_invite", "calendar_create" -> {
             val sum = staged.optString("summary")
-            val n = staged.optJSONArray("attendees")?.length() ?: 0
-            if (sum.isNotEmpty()) "$sum ($n)" else ""
+            val whenStr = staged.optString("when").ifEmpty { staged.optString("start") }
+            val attArr = staged.optJSONArray("attendees")
+            val att = if (attArr != null && attArr.length() > 0) {
+                (0 until attArr.length()).mapNotNull { attArr.optString(it).takeIf(String::isNotEmpty) }
+            } else emptyList()
+            if (sum.isEmpty()) "" else {
+                val head = if (whenStr.isNotEmpty()) "$sum · $whenStr" else "$sum (${att.size})"
+                if (att.isNotEmpty()) "$head\n${att.joinToString(", ")}" else head
+            }
         }
         "fab_release" -> {
             val oid = staged.optString("order_id")
@@ -123,6 +133,12 @@ internal fun FocusScreen(back: () -> Unit) {
 
     val cardShape = RoundedCornerShape(14.dp)
     val innerShape = RoundedCornerShape(10.dp)
+    val warnAmber = Color(0xFFD99A2E)
+    fun urgencyColor(u: String): Color = when (u) {
+        "overdue", "urgent" -> dcs.error
+        "soon" -> warnAmber
+        else -> dcs.onSurfaceVariant
+    }
     val soloOn = snap?.optBoolean("soloCalendar", false) == true
     val pillars = snap?.optJSONArray("pillars") ?: JSONArray()
     val decisions = snap?.optJSONArray("decisions") ?: JSONArray()
@@ -152,25 +168,13 @@ internal fun FocusScreen(back: () -> Unit) {
                 Text(errorText!!, color = dcs.error, style = MaterialTheme.typography.bodySmall)
             }
 
-            // Guardrail strip + quick brief triggers
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    if (soloOn) Tr.t("Chief of Staff · Guardrails: emails & external invites staged · solo blocks on")
-                    else Tr.t("Chief of Staff · Guardrails: emails & external invites staged"),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = dcs.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
-                        briefTab = "morning"
-                        callFocus("focus.brief.generate", JSONObject().put("kind", "morning"))
-                    }) { Text(Tr.t("Morning Brief")) }
-                    OutlinedButton(onClick = {
-                        briefTab = "eod"
-                        callFocus("focus.brief.generate", JSONObject().put("kind", "eod"))
-                    }) { Text(Tr.t("EOD Sweep")) }
-                }
-            }
+            // Guardrail strip (single brief selector lives inside the brief card below)
+            Text(
+                if (soloOn) Tr.t("Chief of Staff · Guardrails: emails & external invites staged · solo blocks on")
+                else Tr.t("Chief of Staff · Guardrails: emails & external invites staged"),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi),
+                color = dcs.onSurfaceVariant,
+            )
 
             // Morning Brief / End-of-Day Sweep & Overnight Handoff card
             Column(
@@ -183,35 +187,42 @@ internal fun FocusScreen(back: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = briefTab == "morning", onClick = { briefTab = "morning" }, label = { Text(Tr.t("Morning Brief")) })
-                    FilterChip(selected = briefTab == "eod", onClick = { briefTab = "eod" }, label = { Text(Tr.t("EOD Sweep")) })
+                    FilterChip(selected = briefTab == "morning", onClick = { briefTab = "morning" }, label = { Text(Tr.t("Morning Brief"), fontFamily = BpUi) })
+                    FilterChip(selected = briefTab == "eod", onClick = { briefTab = "eod" }, label = { Text(Tr.t("EOD Sweep"), fontFamily = BpUi) })
                 }
                 if (briefTab == "morning") {
                     if (morning == null) {
-                        Text(Tr.t("No Morning Brief yet today. Tap Morning Brief to synthesize one."), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        Text(Tr.t("No Morning Brief yet today. Tap Morning Brief to synthesize one."), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                     } else {
-                        Text(morning.optString("summary"), style = MaterialTheme.typography.bodyMedium)
+                        Text(morning.optString("summary"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi))
                         val movers = morning.optJSONArray("topMovers") ?: JSONArray()
                         for (i in 0 until movers.length()) {
                             val m = movers.optJSONObject(i) ?: continue
+                            val det = m.optString("detail")
+                            val pt = m.optString("pillarTitle")
                             Column(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(innerShape)
                                     .background(dcs.background)
                                     .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text("0${i + 1} · ${m.optString("kind")}", style = MaterialTheme.typography.labelSmall, color = dcs.primary)
-                                Text(m.optString("title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("0${i + 1} · ${m.optString("kind")}", style = MaterialTheme.typography.labelSmall, color = dcs.primary)
+                                    if (det.isNotEmpty()) Text(det, style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
+                                }
+                                Text(m.optString("title"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium)
+                                if (pt.isNotEmpty()) Text(pt, style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                             }
                         }
                     }
                 } else {
                     if (eod == null) {
-                        Text(Tr.t("No End-of-Day Sweep yet today. Tap EOD Sweep to summarize shipped work."), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        Text(Tr.t("No End-of-Day Sweep yet today. Tap EOD Sweep to summarize shipped work."), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                     } else {
                         val briefId = eod.optString("id")
-                        Text(eod.optString("summary"), style = MaterialTheme.typography.bodyMedium)
+                        Text(eod.optString("summary"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi))
                         val props = eod.optJSONArray("overnightProposals") ?: JSONArray()
                         for (i in 0 until props.length()) {
                             val pr = props.optJSONObject(i) ?: continue
@@ -227,15 +238,15 @@ internal fun FocusScreen(back: () -> Unit) {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(pr.optString("title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    Text(pr.optString("prompt"), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant, maxLines = 2)
+                                    Text(pr.optString("title"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium)
+                                    Text(pr.optString("prompt"), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant, maxLines = 2)
                                 }
                                 if (launched.isNotEmpty()) {
                                     Text(Tr.t("Running overnight"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
                                 } else {
                                     Button(onClick = {
                                         callFocus("focus.overnight.launch", JSONObject().put("briefId", briefId).put("proposalId", pid))
-                                    }) { Text(Tr.t("Run overnight")) }
+                                    }) { Text(Tr.t("Run overnight"), fontFamily = BpUi) }
                                 }
                             }
                         }
@@ -263,8 +274,8 @@ internal fun FocusScreen(back: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text("0${i + 1}", style = MaterialTheme.typography.labelSmall, color = dcs.primary)
-                        Text(p.optString("title"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(p.optString("detail"), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        Text(p.optString("title"), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
+                        Text(p.optString("detail"), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                     }
                 }
             }
@@ -291,10 +302,10 @@ internal fun FocusScreen(back: () -> Unit) {
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(d.optString("kindLabel"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
-                            Text(d.optString("dueLabel"), style = MaterialTheme.typography.labelSmall, color = dcs.error)
+                            Text(d.optString("dueLabel"), style = MaterialTheme.typography.labelSmall, color = urgencyColor(d.optString("urgency", "normal")))
                         }
-                        Text(d.optString("title"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(parseInlineMarkdown(d.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        Text(d.optString("title"), style = MaterialTheme.typography.titleSmall.copy(fontFamily = BpUi), fontWeight = FontWeight.SemiBold)
+                        Text(parseInlineMarkdown(d.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                         val preview = stagedPreviewText(d.optJSONObject("stagedAction"))
                         if (preview.isNotEmpty()) {
                             Box(
@@ -307,13 +318,13 @@ internal fun FocusScreen(back: () -> Unit) {
                                 Text(parseInlineMarkdown(preview, dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.labelSmall, color = dcs.onSurface)
                             }
                         }
-                        Text(d.optString("guardrailNote"), style = MaterialTheme.typography.labelSmall, color = dcs.onSurfaceVariant)
+                        Text(d.optString("guardrailNote"), style = MaterialTheme.typography.labelSmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val cp = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            Button(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "approve")) }, contentPadding = cp) { Text(Tr.t("Approve")) }
-                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "delegate")) }, contentPadding = cp) { Text(Tr.t("Delegate")) }
-                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "snooze")) }, contentPadding = cp) { Text(Tr.t("Snooze")) }
-                            TextButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "drop")) }, contentPadding = cp) { Text(Tr.t("Drop")) }
+                            Button(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "approve")) }, contentPadding = cp) { Text(Tr.t("Approve"), fontFamily = BpUi) }
+                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "delegate")) }, contentPadding = cp) { Text(Tr.t("Delegate"), fontFamily = BpUi) }
+                            OutlinedButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "snooze")) }, contentPadding = cp) { Text(Tr.t("Snooze"), fontFamily = BpUi) }
+                            TextButton(onClick = { callFocus("focus.decision.act", JSONObject().put("id", did).put("action", "drop")) }, contentPadding = cp) { Text(Tr.t("Drop"), fontFamily = BpUi) }
                         }
                     }
                 }
@@ -340,17 +351,24 @@ internal fun FocusScreen(back: () -> Unit) {
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        val reasonStr = r.optString("reason")
+                        val isIdle = reasonStr.startsWith("Idle")
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(r.optString("title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 8.dp))
-                            Text(r.optString("reason"), style = MaterialTheme.typography.labelSmall, color = dcs.primary)
+                            Text(r.optString("title"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                            Text(reasonStr, style = MaterialTheme.typography.labelSmall, color = urgencyColor(r.optString("urgency", "soon")))
                         }
-                        Text(parseInlineMarkdown(r.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall, color = dcs.onSurfaceVariant)
+                        Text(parseInlineMarkdown(r.optString("context"), dcs.primary, dcs.surfaceVariant), style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi), color = dcs.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val cp = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "resume")) }, contentPadding = cp) { Text(Tr.t("Resume")) }
-                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "delegate")) }, contentPadding = cp) { Text(Tr.t("Delegate")) }
-                            OutlinedButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "park")) }, contentPadding = cp) { Text(Tr.t("Park")) }
-                            TextButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "archive")) }, contentPadding = cp) { Text(Tr.t("Archive")) }
+                            if (isIdle) {
+                                Button(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "delegate")) }, contentPadding = cp) { Text(Tr.t("Delegate"), fontFamily = BpUi) }
+                                TextButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "resume")) }, contentPadding = cp) { Text(Tr.t("Resume"), fontFamily = BpUi) }
+                            } else {
+                                Button(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "resume")) }, contentPadding = cp) { Text(Tr.t("Resume"), fontFamily = BpUi) }
+                                TextButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "delegate")) }, contentPadding = cp) { Text(Tr.t("Delegate"), fontFamily = BpUi) }
+                            }
+                            TextButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "park")) }, contentPadding = cp) { Text(Tr.t("Park"), fontFamily = BpUi) }
+                            TextButton(onClick = { callFocus("focus.radar.act", JSONObject().put("id", rid).put("source", src).put("action", "archive")) }, contentPadding = cp) { Text(Tr.t("Archive"), fontFamily = BpUi) }
                         }
                     }
                 }

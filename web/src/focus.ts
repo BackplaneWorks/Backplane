@@ -131,20 +131,24 @@ function stagedPreview(staged: Record<string, unknown> | null | undefined): stri
   if (!staged || typeof staged !== "object") return "";
   const ty = String(staged.type ?? "");
   if (ty === "email_draft" || ty === "email_send") {
-    const to = String(staged.to ?? "");
+    const to = Array.isArray(staged.to) ? staged.to.map(String).join(", ") : String(staged.to ?? "");
     const subj = String(staged.subject ?? "");
-    if (to && subj) return `Draft to ${to} · ${subj}`;
-    return subj ? `Email draft · ${subj}` : "";
+    const body = String(staged.body ?? "").trim();
+    const head = to && subj ? `Draft to ${to} · ${subj}` : subj ? `Email draft · ${subj}` : "";
+    return head && body ? `${head}\n${body.slice(0, 180)}` : head;
   }
   if (ty === "calendar_invite" || ty === "calendar_create") {
     const sum = String(staged.summary ?? "");
-    const n = Array.isArray(staged.attendees) ? staged.attendees.length : 0;
-    return sum ? `Invite: ${sum} (${n} attendee(s))` : "";
+    const when = String(staged.when ?? staged.start ?? "");
+    const att = Array.isArray(staged.attendees) ? staged.attendees.map(String) : [];
+    if (!sum) return "";
+    const head = when ? `Invite: ${sum} · ${when}` : `Invite: ${sum} (${att.length} attendee(s))`;
+    return att.length > 0 ? `${head}\nGuests: ${att.join(", ")}` : head;
   }
   if (ty === "fab_release") {
     const oid = String(staged.order_id ?? "");
-    const note = String(staged.note ?? "");
-    return `${oid ? `Release ${oid} ` : ""}${note}`.trim();
+    const note = String(staged.summary ?? staged.note ?? "");
+    return `${oid ? `Release ${oid} · ` : ""}${note}`.trim();
   }
   if (ty === "approve_pr") {
     return String(staged.note ?? staged.url ?? "");
@@ -380,6 +384,13 @@ export class FocusView {
             ttl.className = "bp-focus-mover-title";
             ttl.textContent = m.title ?? "";
             tile.append(top, ttl);
+            const pt = String((m as Record<string, unknown>).pillarTitle ?? "");
+            if (pt) {
+              const pEl = document.createElement("div");
+              pEl.className = "bp-focus-muted";
+              pEl.textContent = pt;
+              tile.appendChild(pEl);
+            }
             grid.appendChild(tile);
           });
           sec.appendChild(grid);
@@ -659,6 +670,7 @@ export class FocusView {
 
       const acts = document.createElement("div");
       acts.className = "bp-focus-actions";
+      const primaryAct = r.reason.startsWith("Idle") ? "delegate" : "resume";
       for (const [lbl, act] of [
         [trs("Resume"), "resume"],
         [trs("Delegate"), "delegate"],
@@ -667,7 +679,7 @@ export class FocusView {
       ] as const) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "bp-focus-btn";
+        b.className = act === primaryAct ? "bp-focus-btn bp-focus-btn-primary" : "bp-focus-btn bp-focus-btn-quiet";
         b.textContent = lbl;
         b.addEventListener("click", () => {
           void this.runRpc("focus.radar.act", { id: r.id, source: r.source, action: act });

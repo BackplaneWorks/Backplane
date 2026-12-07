@@ -1122,13 +1122,71 @@ pub fn build_view_payload(
         .collect();
 
     let morning_brief = focus.latest_brief("morning").map(|b| {
+        // Reconcile topMovers deadlines & pillar titles against live decisions/commitments so the brief never disagrees with the cards below.
+        let dec_titles: std::collections::HashSet<&str> =
+            open_decs.iter().map(|d| d.title.as_str()).collect();
+        let top_movers: Vec<Value> = b
+            .top_movers
+            .iter()
+            .map(|m| {
+                let mut obj = m.clone();
+                let mid = m["decisionId"]
+                    .as_str()
+                    .or_else(|| m["id"].as_str())
+                    .unwrap_or("");
+                let mtitle = m["title"].as_str().unwrap_or("");
+                if let Some(d) = focus
+                    .decisions
+                    .get(mid)
+                    .or_else(|| open_decs.iter().copied().find(|d| !mtitle.is_empty() && d.title == mtitle))
+                {
+                    let (_, live_due) = deadline_badge(d.deadline_at, now);
+                    if !live_due.is_empty() {
+                        obj["detail"] = Value::String(live_due);
+                    }
+                    if let Some(&pt) = pillar_titles.get(d.pillar_id.as_str()) {
+                        obj["pillarTitle"] = Value::String(pt.to_string());
+                    }
+                } else if let Some(c) = focus
+                    .commitments
+                    .get(mid)
+                    .or_else(|| focus.commitments.values().find(|c| !mtitle.is_empty() && c.title == mtitle))
+                {
+                    let idle_h = if c.last_activity_at > 0 { now.saturating_sub(c.last_activity_at) / 3600 } else { 0 };
+                    let live_due = if c.due_at > 0 {
+                        deadline_badge(c.due_at, now).1
+                    } else if idle_h >= 48 {
+                        format!("Idle {}d", idle_h / 24)
+                    } else {
+                        String::new()
+                    };
+                    if !live_due.is_empty() {
+                        obj["detail"] = Value::String(live_due);
+                    }
+                    if let Some(&pt) = pillar_titles.get(c.pillar_id.as_str()) {
+                        obj["pillarTitle"] = Value::String(pt.to_string());
+                    }
+                }
+                obj
+            })
+            .collect();
+        // Omit meetingPrep rows that duplicate open decision titles.
+        let meeting_prep: Vec<Value> = b
+            .meeting_prep
+            .iter()
+            .filter(|p| {
+                let pt = p["title"].as_str().unwrap_or("");
+                pt.is_empty() || !dec_titles.contains(pt)
+            })
+            .cloned()
+            .collect();
         json!({
             "id": b.id,
             "kind": b.kind,
             "dayKey": b.day_key,
             "summary": b.summary,
-            "topMovers": b.top_movers,
-            "meetingPrep": b.meeting_prep,
+            "topMovers": top_movers,
+            "meetingPrep": meeting_prep,
             "at": b.at,
         })
     });

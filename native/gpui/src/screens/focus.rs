@@ -252,30 +252,54 @@ fn md_line(raw: &str, light: bool, size: Pixels, color: Rgba) -> AnyElement {
 fn staged_preview_text(staged: &Value) -> String {
     match staged["type"].as_str().unwrap_or("") {
         "email_draft" | "email_send" => {
-            let to = staged["to"].as_str().unwrap_or("");
+            let to = staged["to"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| staged["to"].as_str().unwrap_or("").to_string());
             let subj = staged["subject"].as_str().unwrap_or("");
-            if !to.is_empty() && !subj.is_empty() {
+            let body = staged["body"].as_str().unwrap_or("").trim();
+            let head = if !to.is_empty() && !subj.is_empty() {
                 /* i18n-ok: structured email draft preview from hub payload */ format!("Draft to {to} · {subj}")
             } else if !subj.is_empty() {
                 /* i18n-ok: structured email draft preview from hub payload */ format!("Email draft · {subj}")
             } else {
                 String::new()
+            };
+            if !head.is_empty() && !body.is_empty() {
+                let snippet: String = body.chars().take(180).collect();
+                /* i18n-ok: structured email draft preview with body snippet */ format!("{head}\n{snippet}")
+            } else {
+                head
             }
         }
         "calendar_invite" | "calendar_create" => {
             let sum = staged["summary"].as_str().unwrap_or("");
-            let n = staged["attendees"].as_array().map_or(0, |a| a.len());
-            if !sum.is_empty() {
-                /* i18n-ok: structured calendar invite preview from hub payload */ format!("Invite: {sum} ({n} attendee(s))")
-            } else {
+            let when = staged["when"].as_str().or_else(|| staged["start"].as_str()).unwrap_or("");
+            let att: Vec<&str> = staged["attendees"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if sum.is_empty() {
                 String::new()
+            } else {
+                let head = if when.is_empty() {
+                    /* i18n-ok: structured calendar invite preview */ format!("Invite: {sum} ({} attendee(s))", att.len())
+                } else {
+                    /* i18n-ok: structured calendar invite preview with time */ format!("Invite: {sum} · {when}")
+                };
+                if att.is_empty() {
+                    head
+                } else {
+                    /* i18n-ok: calendar invite attendee list */ format!("{head}\nGuests: {}", att.join(", "))
+                }
             }
         }
         "fab_release" => {
             let oid = staged["order_id"].as_str().unwrap_or("");
-            let note = staged["note"].as_str().unwrap_or("");
+            let note = staged["summary"].as_str().or_else(|| staged["note"].as_str()).unwrap_or("");
             if !oid.is_empty() {
-                /* i18n-ok: structured fab release preview from hub payload */ format!("Release {oid} {note}").trim().to_string()
+                /* i18n-ok: structured fab release preview from hub payload */ format!("Release {oid} · {note}").trim().to_string()
             } else {
                 note.to_string()
             }
@@ -568,6 +592,14 @@ pub fn view(
                                                 .text_color(c("text"))
                                                 .child(string(m, "title")),
                                         )
+                                        .when(!string(m, "pillarTitle").is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(tpx(10.))
+                                                    .text_color(c("dim"))
+                                                    .child(string(m, "pillarTitle")),
+                                            )
+                                        })
                                 })),
                         )
                     })
@@ -1059,20 +1091,23 @@ pub fn view(
                         .collect::<Vec<_>>()
                         .join(" · ");
 
+                    let primary_act = if reason.starts_with("Idle") { "delegate" } else { "resume" };
                     let rbtn = |cx: &mut Context<Backplane>, id_tag: &'static str, label: String, act: &'static str| {
                         let rid2 = rid.clone();
                         let src2 = src.clone();
+                        let is_primary = act == primary_act;
                         div()
                             .id((id_tag, idx))
                             .cursor_pointer()
                             .px_2()
                             .py(px(3.))
-                            .bg(c("raise"))
+                            .bg(if is_primary { c("accent") } else { c("panel") })
                             .border_1()
-                            .border_color(c("line"))
+                            .border_color(if is_primary { c("accent") } else { c("line") })
                             .hover(|s| s.border_color(c("accent")))
                             .text_size(tpx(11.))
-                            .text_color(c("text"))
+                            .font_weight(if is_primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                            .text_color(if is_primary { c("on_accent") } else { c("dim") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.tx.try_send(Command::Rpc(
                                     "focus.radar.act".into(),

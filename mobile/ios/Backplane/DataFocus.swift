@@ -71,6 +71,7 @@ struct DataFocusView: View {
     @State private var eodSweep: [String: Any]?
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let err = errorMessage, !err.isEmpty {
@@ -82,60 +83,65 @@ struct DataFocusView: View {
                         .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: 12))
                 }
 
-                // Header & Guardrail summary
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text(Tr.t("Chief of Staff"))
-                            .dmono(11, bold: true)
-                            .foregroundStyle(BackplaneDesign.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 6))
-                        Text(Tr.t(soloCalendar
-                                  ? "Guardrails: emails & external invites staged · solo blocks on"
-                                  : "Guardrails: emails & external invites staged"))
-                            .dui(12)
-                            .foregroundStyle(BackplaneDesign.dim)
-                            .lineLimit(2)
+                // Header & Guardrail summary (single brief selector lives inside briefCard — no duplicate pills)
+                HStack(spacing: 8) {
+                    Text(Tr.t("Chief of Staff"))
+                        .dmono(11, bold: true)
+                        .foregroundStyle(BackplaneDesign.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 6))
+                    Text(Tr.t(soloCalendar
+                              ? "Guardrails: emails & external invites staged · solo blocks on"
+                              : "Guardrails: emails & external invites staged"))
+                        .dui(12)
+                        .foregroundStyle(BackplaneDesign.dim)
+                        .lineLimit(2)
+                    Spacer()
+                    Button {
+                        Task { await reload() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
                     }
-                    HStack(spacing: 8) {
-                        Button(Tr.t("Morning Brief")) {
-                            briefTab = "morning"
-                            Task { await callAndApply("focus.brief.generate", ["kind": "morning"]) }
-                        }
-                        .buttonStyle(.bordered)
-                        Button(Tr.t("EOD Sweep")) {
-                            briefTab = "eod"
-                            Task { await callAndApply("focus.brief.generate", ["kind": "eod"]) }
-                        }
-                        .buttonStyle(.bordered)
-                        Spacer()
-                        Button {
-                            Task { await reload() }
-                        } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.bordered)
-                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
 
                 // Brief & Overnight Handoff strip
                 briefCard
+                    .id("brief")
 
                 // Zone 1: North Star / Focus Pillars
                 pillarsSection
+                    .id("pillars")
 
                 // Zone 2: Decisions Waiting on You (1-tap Decision Cards)
                 decisionsSection
+                    .id("decisions")
 
                 // Zone 3: Drifting & Pending Radar
                 radarSection
+                    .id("radar")
             }
             .padding(16)
         }
         .background(BackplaneDesign.background.ignoresSafeArea())
         .navigationTitle(Tr.t("Executive Focus"))
-        .task { await reload() }
+        .task {
+            #if DEBUG
+            let mode = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS_SCROLL"] ?? ""
+            if mode == "eod" { briefTab = "eod" }
+            #endif
+            await reload()
+            #if DEBUG
+            let scrollTarget = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS_SCROLL"] ?? ""
+            if scrollTarget == "decisions" || scrollTarget == "radar" {
+                try? await Task.sleep(for: .milliseconds(350))
+                proxy.scrollTo(scrollTarget, anchor: .top)
+            }
+            #endif
+        }
+        }
     }
 
     @ViewBuilder private var briefCard: some View {
@@ -165,14 +171,29 @@ struct DataFocusView: View {
                 .foregroundStyle(BackplaneDesign.text)
             ForEach(Array(movers.enumerated()), id: \.offset) { idx, m in
                 let kindStr = m["kind"] as? String ?? ""
+                let detailStr = m["detail"] as? String ?? ""
                 let titleStr = m["title"] as? String ?? ""
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("0\(idx + 1) · \(kindStr)")
-                        .dmono(10, bold: true)
-                        .foregroundStyle(BackplaneDesign.accent)
+                let pillarStr = m["pillarTitle"] as? String ?? ""
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text("0\(idx + 1) · \(kindStr)")
+                            .dmono(10, bold: true)
+                            .foregroundStyle(BackplaneDesign.accent)
+                        Spacer()
+                        if !detailStr.isEmpty {
+                            Text(detailStr)
+                                .dmono(10)
+                                .foregroundStyle(BackplaneDesign.dim)
+                        }
+                    }
                     Text(titleStr)
                         .dui(14, weight: .medium)
                         .foregroundStyle(BackplaneDesign.text)
+                    if !pillarStr.isEmpty {
+                        Text(pillarStr)
+                            .dui(11)
+                            .foregroundStyle(BackplaneDesign.dim)
+                    }
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -263,7 +284,7 @@ struct DataFocusView: View {
                             Spacer()
                             let openD = p["openDecisions"] as? Int ?? 0
                             if openD > 0 {
-                                Text("\(openD)")
+                                Text("\(openD) \(Tr.t("Waiting").lowercased())")
                                     .dmono(11)
                                     .foregroundStyle(BackplaneDesign.warn)
                             }
@@ -295,18 +316,26 @@ struct DataFocusView: View {
         let ty = staged["type"] as? String ?? ""
         switch ty {
         case "email_draft", "email_send":
-            let to = staged["to"] as? String ?? ""
+            let toArr = (staged["to"] as? [String])?.joined(separator: ", ") ?? ""
+            let to = toArr.isEmpty ? (staged["to"] as? String ?? "") : toArr
             let subj = staged["subject"] as? String ?? ""
-            if !to.isEmpty && !subj.isEmpty { return "Draft to \(to) · \(subj)" }
-            return subj.isEmpty ? "" : "Email draft · \(subj)"
+            let body = (staged["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let head = (!to.isEmpty && !subj.isEmpty) ? "Draft to \(to) · \(subj)" : (subj.isEmpty ? "" : "Email draft · \(subj)")
+            if !head.isEmpty && !body.isEmpty {
+                return "\(head)\n\(String(body.prefix(160)))"
+            }
+            return head
         case "calendar_invite", "calendar_create":
             let sum = staged["summary"] as? String ?? ""
-            let n = (staged["attendees"] as? [Any])?.count ?? 0
-            return sum.isEmpty ? "" : "Invite: \(sum) (\(n) attendee(s))"
+            let when = (staged["when"] as? String) ?? (staged["start"] as? String ?? "")
+            let att = (staged["attendees"] as? [String]) ?? []
+            if sum.isEmpty { return "" }
+            let head = when.isEmpty ? "Invite: \(sum) (\(att.count))" : "Invite: \(sum) · \(when)"
+            return att.isEmpty ? head : "\(head)\nGuests: \(att.joined(separator: ", "))"
         case "fab_release":
             let oid = staged["order_id"] as? String ?? ""
-            let note = staged["note"] as? String ?? ""
-            return [oid.isEmpty ? "" : "Release \(oid)", note].filter { !$0.isEmpty }.joined(separator: " ")
+            let note = (staged["summary"] as? String) ?? (staged["note"] as? String ?? "")
+            return [oid.isEmpty ? "" : "Release \(oid)", note].filter { !$0.isEmpty }.joined(separator: " · ")
         case "approve_pr":
             return (staged["note"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (staged["url"] as? String ?? "")
         default:
@@ -438,19 +467,30 @@ struct DataFocusView: View {
                             .foregroundStyle(BackplaneDesign.dim)
                             .tint(BackplaneDesign.accent)
                             .fixedSize(horizontal: false, vertical: true)
+                        let reasonStr = r["reason"] as? String ?? ""
+                        let isIdle = reasonStr.hasPrefix("Idle")
                         HStack(spacing: 8) {
-                            Button(Tr.t("Resume")) {
-                                Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
-                            }.buttonStyle(.bordered).controlSize(.small)
-                            Button(Tr.t("Delegate")) {
-                                Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "delegate"]) }
-                            }.buttonStyle(.bordered).controlSize(.small)
+                            if isIdle {
+                                Button(Tr.t("Delegate")) {
+                                    Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "delegate"]) }
+                                }.buttonStyle(.borderedProminent).controlSize(.small)
+                                Button(Tr.t("Resume")) {
+                                    Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
+                                }.buttonStyle(.borderless).controlSize(.small)
+                            } else {
+                                Button(Tr.t("Resume")) {
+                                    Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
+                                }.buttonStyle(.borderedProminent).controlSize(.small)
+                                Button(Tr.t("Delegate")) {
+                                    Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "delegate"]) }
+                                }.buttonStyle(.borderless).controlSize(.small)
+                            }
                             Button(Tr.t("Park")) {
                                 Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "park"]) }
-                            }.buttonStyle(.bordered).controlSize(.small)
+                            }.buttonStyle(.borderless).controlSize(.small)
                             Button(Tr.t("Archive")) {
                                 Task { await callAndApply("focus.radar.act", ["id": rid, "source": src, "action": "archive"]) }
-                            }.buttonStyle(.bordered).controlSize(.small)
+                            }.buttonStyle(.borderless).controlSize(.small)
                         }
                     }
                     .padding(12)

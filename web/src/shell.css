@@ -5332,6 +5332,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   border: 1px solid var(--line);
   font-size: 11px;
   color: var(--text);
+  white-space: pre-line;
 }
 .bp-focus-guardrail, .bp-focus-muted {
   font-size: 11px;
