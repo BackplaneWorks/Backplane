@@ -1,10 +1,56 @@
+import Foundation
+#if !TESTING
 import SwiftUI
 import UIKit
 import UserNotifications
+#endif
 
 // The app's side of phone push (native/host/src/push). The hub decides everything: what is sent, when, the badge and what clears. This takes a token, opens what is tapped,
 // and takes away what the hub says was dealt with.
-#if DATA_APP
+// Accurate APNs environment detection: reads `aps-environment` from `embedded.mobileprovision`
+// when present (catching dev-signed Release builds or prod-signed Debug builds), and falls back
+// to `#if DEBUG` for App Store / TestFlight / Simulator builds that carry no provisioning profile.
+enum APNsEnv {
+    static func detect(provisionData: Data?, isDebugBuild: Bool) -> String {
+        if let data = provisionData, let env = parseApsEnvironment(from: data) {
+            return env
+        }
+        return isDebugBuild ? "sandbox" : "production"
+    }
+
+    static func parseApsEnvironment(from data: Data) -> String? {
+        guard let startTag = "<plist".data(using: .utf8),
+              let endTag = "</plist>".data(using: .utf8),
+              let start = data.range(of: startTag),
+              let end = data.range(of: endTag, in: start.lowerBound..<data.endIndex) else {
+            return nil
+        }
+        let plistData = data[start.lowerBound..<end.upperBound]
+        guard let obj = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil),
+              let dict = obj as? [String: Any],
+              let entitlements = dict["Entitlements"] as? [String: Any],
+              let apsEnv = entitlements["aps-environment"] as? String else {
+            return nil
+        }
+        switch apsEnv.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "development", "sandbox": return "sandbox"
+        case "production": return "production"
+        default: return nil
+        }
+    }
+
+    static func current() -> String {
+        let data = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+            .flatMap { try? Data(contentsOf: $0) }
+        #if DEBUG
+        return detect(provisionData: data, isDebugBuild: true)
+        #else
+        return detect(provisionData: data, isDebugBuild: false)
+        #endif
+    }
+}
+
+#if !TESTING
 final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ app: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
@@ -15,10 +61,11 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         MainActor.assumeIsolated { DataClient.shared.tokenGot(hex) }
     }
     func application(_ app: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) { NSLog("push: %@", error.localizedDescription) }
-    // the silent clear. The completion-handler form, finished on the main actor like the alert tap: the async form ran off it (UIKit asserts its completion runs there)
+    // the silent clear or badge-only sync. The completion-handler form, finished on the main actor like the alert tap: the async form ran off it (UIKit asserts its completion runs there)
     nonisolated func application(_ app: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any], fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
-        guard let keys = info["clear"] as? [String] else { done(.noData); return }
+        let keys = info["clear"] as? [String] ?? []
         let badge = (info["aps"] as? [String: Any])?["badge"] as? Int
+        guard !keys.isEmpty || badge != nil else { done(.noData); return }
         nonisolated(unsafe) let finish = done   // UIKit's closure, called once, on the main actor below
         Task { @MainActor in await DataClient.shared.cleared(keys, badge: badge); finish(.newData) }
     }

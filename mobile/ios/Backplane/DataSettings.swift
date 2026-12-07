@@ -212,6 +212,7 @@ struct DataSettingsPageView: View {
         }
     }
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 switch page {
@@ -252,6 +253,28 @@ struct DataSettingsPageView: View {
                 case .browser: DataBrowserStartSection(client: client)
                 }
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        #if DEBUG
+        .onChange(of: client.notify.status != nil) { _, ready in
+            guard ready, page == .notifications else { return }
+            let env = ProcessInfo.processInfo.environment
+            if let target = env["BACKPLANE_SCROLL"], !target.isEmpty {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
+            if env["BACKPLANE_TEST_PUSH"] == "1" {
+                Task { @MainActor in
+                    await client.notify.sendTest(force: false)
+                    if let target = env["BACKPLANE_SCROLL"], !target.isEmpty {
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
+            }
+        }
+        #endif
         }
         .background(BackplaneDesign.background)
         .dataBar(title)
@@ -295,14 +318,36 @@ struct DataSettingsPageView: View {
         DataViewerBackgroundSection(settings: settings)
     }
     @ViewBuilder private var notifications: some View {
-        onOff(Tr.t("Alerts on this phone"), $settings.alerts, id: "settings.alerts")
-            .onChange(of: settings.alerts) { _, on in Task { if on { await client.enablePush(ask: true) }; await client.pushMute(); if client.has("notifysettings") { await client.notify.load() } } }
-        if settings.alerts { onOff(Tr.t("Alert sound"), $settings.alertSound, id: "settings.sound") }
-        onOff(Tr.t("Haptics"), $settings.haptics, id: "settings.haptics")
-        Text(Tr.t("Off: only what you let through reaches this phone. Alerts come from your uberbot.")).dui(13).foregroundStyle(BackplaneDesign.dim)
+        DHeading(text: Tr.k("push.ui.scope.phone"))
+        Toggle(isOn: $settings.alerts) {
+            Text(Tr.t("Alerts on this phone")).dui(15).foregroundStyle(BackplaneDesign.text)
+        }
+        .toggleStyle(.switch)
+        .tint(BackplaneDesign.accent)
+        .accessibilityIdentifier("settings.alerts")
+        .onChange(of: settings.alerts) { _, on in Task { if on { await client.enablePush(ask: true) }; await client.pushMute(); if client.has("notifysettings") { await client.notify.load() } } }
+        if settings.alerts {
+            Toggle(isOn: $settings.alertSound) {
+                Text(Tr.t("Alert sound")).dui(15).foregroundStyle(BackplaneDesign.text)
+            }
+            .toggleStyle(.switch)
+            .tint(BackplaneDesign.accent)
+            .accessibilityIdentifier("settings.sound")
+        }
+        Toggle(isOn: $settings.haptics) {
+            Text(Tr.t("Haptics")).dui(15).foregroundStyle(BackplaneDesign.text)
+        }
+        .toggleStyle(.switch)
+        .tint(BackplaneDesign.accent)
+        .accessibilityIdentifier("settings.haptics")
+        Text(Tr.k("push.ui.scope.phone.note")).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
         // an older hub has no Notifications page: its quiet hours and urgent switch are drawn here
         if client.has("push") && !client.has("notifysettings") { DLine(); DataQuietSection(client: client) }
-        if client.has("notifysettings") { DLine(); DataNotifySection(client: client) }
+        if client.has("notifysettings") {
+            DLine()
+            DHeading(text: Tr.k("push.ui.scope.all"))
+            DataNotifySection(client: client)
+        }
     }
     @ViewBuilder private var hubs: some View {
         let keys = client.links.compactMap { Pairing.key($0) }

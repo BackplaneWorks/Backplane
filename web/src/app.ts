@@ -8,6 +8,7 @@ import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from 
 import type { MessageRef } from "./user-refs";
 import { ComposerView, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
+import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
 import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
 import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
@@ -1452,6 +1453,11 @@ function mountApp(): void {
       await hub.rpc("limits.set", { key, value });
     },
     onOpenThread: (id) => { void openThread(id); },
+    onLoadPushStatus: async () => hub.rpc("push.status", {}),
+    onNotifyAct: async (action, value, fields) => {
+      await hub.rpc("notify.page.act", { action, value, fields: fields ?? {} });
+    },
+    onPushTest: async (force) => hub.rpc("push.test", { force }),
     onOpenChange: () => { sendDeskLook(); },
     onLogout: () => signOut(() => {
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
@@ -1465,9 +1471,7 @@ function mountApp(): void {
     onOpenAccounts: () => { void settings.open("accounts"); },
   });
   (window as unknown as Record<string, unknown>).__bpRenderOnboard = renderOnboardTour;
-  const DESK_LOOK_BEAT_MS = 60_000;
-  let lastDeskLookKey = "";
-  let lastDeskLookAt = 0;
+  const deskPresence = new DeskPresenceTracker();
 
   function activeViewedThread(): string {
     if (homeProjectId || selectedSwarmId || settings.isOpen()) return "";
@@ -1478,17 +1482,27 @@ function mountApp(): void {
     if (hub.getState() !== "connected" || !hub.hasFeature("look")) return;
     const thread = activeViewedThread();
     const focused = document.visibilityState === "visible" && document.hasFocus();
-    const key = `${focused ? "1" : "0"} ${thread}`;
-    const now = Date.now();
-    if (!force && lastDeskLookKey === key && (!focused || now < lastDeskLookAt + DESK_LOOK_BEAT_MS)) return;
-    lastDeskLookKey = key;
-    lastDeskLookAt = now;
-    void hub.rpc("desk.look", { thread, focused }).catch(() => {});
+    const payload = deskPresence.poll(thread, focused, Date.now(), force);
+    if (!payload) return;
+    void hub.rpc("desk.look", payload).catch(() => {});
+  }
+
+  function noteDeskInteraction(): void {
+    if (hub.getState() !== "connected" || !hub.hasFeature("look")) return;
+    const thread = activeViewedThread();
+    const focused = document.visibilityState === "visible" && document.hasFocus();
+    const payload = deskPresence.noteInteraction(thread, focused, Date.now());
+    if (!payload) return;
+    void hub.rpc("desk.look", payload).catch(() => {});
   }
 
   document.addEventListener("visibilitychange", () => sendDeskLook());
   window.addEventListener("focus", () => sendDeskLook());
   window.addEventListener("blur", () => sendDeskLook());
+  window.addEventListener("keydown", () => noteDeskInteraction(), { passive: true });
+  window.addEventListener("pointerdown", () => noteDeskInteraction(), { passive: true });
+  window.addEventListener("wheel", () => noteDeskInteraction(), { passive: true });
+  window.addEventListener("touchstart", () => noteDeskInteraction(), { passive: true });
   window.setInterval(() => sendDeskLook(), DESK_LOOK_BEAT_MS);
   function applyNoProvider(next: NoProviderNotice | null): void {
     noProvider = next;

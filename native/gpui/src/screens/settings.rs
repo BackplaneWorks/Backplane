@@ -699,7 +699,8 @@ fn nav_el_id(id: &str) -> String { format!("set-nav-{id}") }
 /// A hub page of the nav, chosen (a click, or the e2e `click` on `set-nav:<page>`): what is typed goes first, then the hub is asked for the page.
 pub fn go_page(this: &mut Backplane, p: &str) { flush_fields(this); this.screens.focus_settings = true; let ui = &mut this.screens.settings_ui; ui.refused = None; ui.keys = false; ui.hubs = false; ui.accounts = false; ui.permissions = false; ui.page = p.to_string(); ui.landed = true; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui); to_top(ui); let _ = this.tx.try_send(Command::Action("settings-page".into(), p.to_string()));
     if p == "usage" || p == "accounts" { super::accounts::list(this); super::accounts::refresh_usage(this); }
-    if p == "agents" { let _ = this.tx.try_send(crate::approval_cards_view::fetch_grants_cmd()); } }
+    if p == "agents" { let _ = this.tx.try_send(crate::approval_cards_view::fetch_grants_cmd()); }
+    if p == "notifications" { super::notify_diag::request_status(&this.tx); } }
 /// Where the gear opens Settings: the page it was on when it shut (`left`, this run of the app), else General.
 pub fn reopen(left: &str) -> (String, bool, bool, bool) {
     match left { "" => ("general".into(), false, false, false), "@keys" => ("general".into(), true, false, false), "@hubs" => ("enterprise".into(), false, false, false),
@@ -791,6 +792,13 @@ pub fn focus_search(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// meanwhile) and, after this frame has laid the page out, scrolled to (only when it is not wholly in view: then with the row above it at the
 /// top). Until then it waits: the hub's rows arrive after the page is pressed. A row the page does not have once its rows are there is let go.
 pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) {
+    if is_open(this) {
+        let on_notify_page = this.screens.settings_ui.page == "notifications"
+            || this.data["settings"]["page"].as_str() == Some("notifications");
+        if on_notify_page && !this.screens.settings_ui.keys && !this.screens.settings_ui.hubs && !this.screens.settings_ui.accounts && !this.screens.settings_ui.permissions {
+            super::notify_diag::ensure_loaded(&this.tx);
+        }
+    }
     if std::mem::take(&mut this.screens.settings_ui.focus_search) && is_open(this) {
         if let Some(input) = this.screens.settings_ui.search.clone() {
             window.focus(&input.focus_handle(cx));
@@ -1236,6 +1244,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
+    let on_notify = !on_hubs && !on_acct && !on_perms && !on_keys && page == "notifications";
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
         let mut head_items = super::enterprise::section(cx, light, &acct.enterprise);
         head_items.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)));
@@ -1250,6 +1259,13 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         out
     } else if on_perms {
         crate::approval_cards_view::render_permissions_page(cx, light)
+    } else if on_notify {
+        let mut v = super::notify_diag::render_page(cx, light);
+        let local_notify = device_section("notifications", &dev_rows);
+        for (k, r) in local_notify.iter().enumerate() {
+            v.push(row_el(cx, light, fields, Some(&ui.select), r, 100 + k, fit.rows));
+        }
+        v
     } else {
         let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect();
         if page == "agents" {
@@ -1258,7 +1274,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         }
         out
     };
-    if !on_hubs && !on_acct && !on_perms && !folded.is_empty() {
+    if !on_hubs && !on_acct && !on_perms && !on_notify && !folded.is_empty() {
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
         if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
