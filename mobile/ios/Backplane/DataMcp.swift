@@ -319,7 +319,7 @@ struct McpCard: View {
                         if !r.pillText.isEmpty { McpPill(text: r.pillText, tone: r.pillTone) }
                     }
                 }
-                if !r.sub.isEmpty { Text(r.sub).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
+                if !r.sub.isEmpty { Text(r.sub).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
                 if !r.meta.isEmpty { Text(Tr.t(r.meta)).dmono(10.5).foregroundStyle(BackplaneDesign.faint).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

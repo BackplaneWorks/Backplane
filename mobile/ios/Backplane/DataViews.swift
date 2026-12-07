@@ -3334,7 +3334,7 @@ struct DataViewerBackgroundSection: View {
                 ColorPicker(Tr.k("ios.viewerbg.color"), selection: colour, supportsOpacity: false)
                     .dui(14).accessibilityIdentifier("settings.viewerbg.color")
             }
-            Text(Tr.k("ios.viewerbg.note")).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
+            Text(Tr.k("gpui.viewerbg.note")).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

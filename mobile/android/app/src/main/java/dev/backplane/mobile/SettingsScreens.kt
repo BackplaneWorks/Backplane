@@ -602,7 +602,7 @@ internal fun SettingsSubScreen(
                     var alerts by remember { mutableStateOf(AppSettings.alertsOn()) }
                     var haptics by remember { mutableStateOf(AppSettings.haptics) }
 
-                    SettingsCard(Msg.gpui_this_device) {
+                    SettingsCard(Msg.push_ui_scope_phone) {
                         SettingsRow(
                             title = Msg.ios_settings_alerts,
                             highlighted = isLit("alerts"),
@@ -653,6 +653,7 @@ internal fun SettingsSubScreen(
                         }
                     }
                     if (DataNotify.available) {
+                        DMono(Msg.push_ui_scope_all.uppercase(), dfaint, 11, modifier = Modifier.padding(horizontal = 4.dp))
                         Box(anchorMod("rules").then(anchorMod("quiet"))) {
                             NotifySettings(highlighted = isLit("rules") || isLit("quiet"))
                         }
@@ -704,6 +705,14 @@ internal fun SettingsSubScreen(
                             }
                         }
                     }
+                    Text(
+                        Msg.settings_skills_managed_title,
+                        color = dcs.onSurfaceVariant,
+                        fontFamily = BpUi,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
                 }
 
                 SettingsSectionId.VOICE -> {
@@ -896,7 +905,7 @@ internal fun ViewerBgSettingsContent() {
             )
         }
     }
-    Text(Msg.android_viewerbg_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+    Text(Msg.gpui_viewerbg_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
 }
 
 @Composable

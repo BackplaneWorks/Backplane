@@ -208,7 +208,7 @@ private fun Card(r: JSONObject, press: (JSONObject) -> Unit, type: (String, Stri
         Row(verticalAlignment = Alignment.CenterVertically) {
             Tile(r.optJSONObject("icon"), tile)
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(Tr.t(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (badge.isNotEmpty() || r.optJSONObject("pill") != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -216,7 +216,7 @@ private fun Card(r: JSONObject, press: (JSONObject) -> Unit, type: (String, Stri
                         Pill(r.optJSONObject("pill"))
                     }
                 }
-                if (sub.isNotEmpty()) Text(sub, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (sub.isNotEmpty()) Text(sub, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (meta.isNotEmpty()) Text(Tr.t(meta), color = dfaint, fontFamily = BpMono, fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             r.optJSONObject("toggle")?.let { Spacer(Modifier.width(10.dp)); Switch(it, "mcp.toggle.${it.optString("value")}", press) }
