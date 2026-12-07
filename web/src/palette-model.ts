@@ -106,7 +106,7 @@ export function rankLabel(label: string, q: string): number {
  * threads waiting on the person surface first when the query is empty.
  */
 export function urgencyOf(th: ThreadItem): { urgency: number; want: string } {
-  if ((th.waiting ?? 0) > 0 || th.status === "waiting") return { urgency: 3, want: "waiting" };
+  if (th.status === "waiting" || th.status === "needs") return { urgency: 3, want: "waiting" };
   if (th.status === "asking") return { urgency: 2, want: "question" };
   if (th.status === "failed" || th.state === "failed") return { urgency: 1, want: "failed" };
   return { urgency: 0, want: "" };
@@ -114,9 +114,9 @@ export function urgencyOf(th: ThreadItem): { urgency: number; want: string } {
 
 function dotClassFor(th: ThreadItem): string {
   const s = th.status || th.state;
-  if (s === "active" || s === "working") return "bp-dot-work";
+  if (s === "active" || s === "working" || s === "running" || s === "monitoring") return "bp-dot-work";
   if (s === "finished") return "bp-dot-done";
-  if (s === "waiting" || s === "asking" || s === "blocked" || s === "failed" || (th.waiting ?? 0) > 0) return "bp-dot-need";
+  if (s === "waiting" || s === "needs" || s === "asking" || s === "blocked" || s === "failed") return "bp-dot-need";
   return "bp-dot-idle";
 }
 

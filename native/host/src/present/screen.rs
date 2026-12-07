@@ -1035,9 +1035,11 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
       let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
       shown["sideTabs"]=super::sections::tabs_for(st,&shown["sections"],crew_asks);
       if !query.is_empty() {
+          let n_crew = shown["bots"].as_array().map_or(0, |a| a.len()) + shown["rooms"].as_array().map_or(0, |a| a.len());
+          let crew_weight = (16 + n_crew * 4).clamp(18, 34);
           if let Some(tabs) = shown["sideTabs"].as_array_mut() {
               for t in tabs {
-                  if t["id"] == "crew" { t["size"] = json!(210); }
+                  if t["id"] == "crew" { t["size"] = json!(crew_weight); }
               }
           }
       }

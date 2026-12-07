@@ -1109,6 +1109,7 @@ export class SidebarView {
   private addShown = false;
 
   private sections: SidebarSection[] | null = null;
+  private sectionsQuery = "";
   private projects: ProjectItem[] = [];
   private selectedProjectId = "";
   private threads: ThreadItem[] = [];
@@ -1297,8 +1298,9 @@ export class SidebarView {
     this.render();
   }
 
-  public setSections(sections: SidebarSection[] | null, bots: BotItem[], rooms: RoomItem[], tabs?: SideTab[] | null): void {
+  public setSections(sections: SidebarSection[] | null, bots: BotItem[], rooms: RoomItem[], tabs?: SideTab[] | null, query = ""): void {
     this.sections = sections;
+    this.sectionsQuery = query.trim().toLowerCase();
     this.bots = bots;
     this.rooms = rooms;
     if (tabs !== undefined) {
@@ -2857,8 +2859,9 @@ export class SidebarView {
 
       if (sec.kind === "threads") {
         const isFoldable = Boolean(sec.fold && sec.toggle);
+        const hubFiltered = Boolean(q) && this.sectionsQuery === q;
         const rows = (sec.rows as SectionThreadRow[]).filter((r) => {
-          if (!q) return true;
+          if (!q || hubFiltered) return true;
           return `${r.title} ${r.project ?? ""} ${r.detail ?? ""} ${r.next ?? ""}`.toLowerCase().includes(q);
         });
         if (!isFoldable && rows.length === 0) continue;
