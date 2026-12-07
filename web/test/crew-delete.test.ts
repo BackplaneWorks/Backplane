@@ -68,6 +68,22 @@ class StubEl {
     for (const fn of this.listeners[type] ?? []) fn({ preventDefault() {}, stopPropagation() {}, target: this });
   }
   click(): void { this.dispatch("click"); }
+  /** `.class` selectors only (what sidebar.ts render asks for: saving and restoring pane scroll positions). */
+  querySelectorAll(sel: string): StubEl[] {
+    const cls = sel.startsWith(".") ? sel.slice(1) : "";
+    const out: StubEl[] = [];
+    const walk = (n: StubEl): void => {
+      for (const c of n.children) {
+        if (cls && c.className.split(/\s+/).includes(cls)) out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(sel: string): StubEl | null {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
   find(testId: string): StubEl | null {
     if (this.attrs["data-testid"] === testId) return this;
     for (const c of this.children) {

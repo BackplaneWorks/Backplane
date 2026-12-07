@@ -328,7 +328,24 @@ function mountApp(): void {
 
   // the crew: Bub and the switcher (SidebarView draws it), first in the group so the command box gives up room before it does
   const crewHost = document.createElement("div");
+  // while a viewer is popped out: where it is, and one click to bring it up or back (viewer-popout.ts)
+  const popoutChip = document.createElement("div");
+  popoutChip.className = "bp-popout-chip";
+  popoutChip.setAttribute("data-testid", "popout-chip");
+  popoutChip.hidden = true;
+  const popoutChipLbl = document.createElement("span");
+  popoutChipLbl.className = "bp-popout-chip-lbl";
+  const popoutFocusBtn = document.createElement("button");
+  popoutFocusBtn.type = "button";
+  popoutFocusBtn.className = "bp-popout-chip-btn";
+  popoutFocusBtn.setAttribute("data-testid", "popout-focus-btn");
+  const popoutDockBtn = document.createElement("button");
+  popoutDockBtn.type = "button";
+  popoutDockBtn.className = "bp-popout-chip-btn is-primary";
+  popoutDockBtn.setAttribute("data-testid", "popout-dock-btn");
+  popoutChip.append(popoutChipLbl, popoutFocusBtn, popoutDockBtn);
   topRight.append(crewHost, impBtn, cmdBox, settingsBtn);
+  topRight.prepend(popoutChip);
   topbar.append(sideToggle, brand, stateBox, topActs, topRight);
 
   const body = document.createElement("div");
@@ -408,6 +425,7 @@ function mountApp(): void {
   const popout = new ViewerPopoutHost({
     onChange: (st) => {
       rail.setPopped(st?.kind ?? "");
+      renderPopoutChip();
       viewerController?.refreshHeader?.();
       secondaryViewerController?.refreshHeader?.();
     },
@@ -417,6 +435,21 @@ function mountApp(): void {
       openViewer(kind, thread, target);
     },
   });
+
+  function renderPopoutChip(): void {
+    const st = popout.state();
+    popoutChip.hidden = !st;
+    if (!st) return;
+    const page = railItems.find((it) => it.id === st.kind)?.label;
+    const name = page ? trs(page) : st.kind.charAt(0).toUpperCase() + st.kind.slice(1);
+    popoutChipLbl.textContent = `${name} ${t("web.popout.where", "in its own window")}`;
+    popoutFocusBtn.textContent = t("web.popout.focus", "Focus");
+    popoutFocusBtn.title = t("web.popout.focus.tip", "Bring the viewer window to the front");
+    popoutDockBtn.textContent = t("web.popout.dock.back", "Dock back");
+    popoutDockBtn.title = t("web.popout.dock.back.tip", "Put the viewer back in this window and close its own");
+  }
+  popoutFocusBtn.addEventListener("click", () => popout.focus());
+  popoutDockBtn.addEventListener("click", () => popout.dockBack());
 
   function popOutViewer(kind: string, target: { path?: string } | undefined, secondary: boolean): void {
     const thread = activeViewerThread();

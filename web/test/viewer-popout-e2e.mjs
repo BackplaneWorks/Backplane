@@ -43,6 +43,20 @@ await fs.writeFile(path.join(agents, 'claude'), '#!/bin/sh\nexec bun "$BP_WEB_ST
 const probe = createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
 const nativePort = probe.address().port; await new Promise(r => probe.close(r));
 
+// what the main window's docked viewer visibly shows: pane open, its page and file, the rail's active page
+async function dockedView(page) {
+  return page.evaluate(() => {
+    const pane = document.querySelector('[data-testid="viewer-pane"]');
+    return {
+      open: !!pane && !pane.classList.contains('bp-hidden') && pane.getBoundingClientRect().width > 100,
+      page: pane?.querySelector('.bp-vh-page')?.textContent || '',
+      file: pane?.querySelector('.bp-vh-file:not([hidden])')?.textContent || '',
+      active: document.querySelector('.bp-rail-btn.active')?.getAttribute('data-rail-id') || '',
+      popped: !!document.querySelector('[data-popped="true"]'),
+      chip: !document.querySelector('[data-testid="popout-chip"]')?.hidden,
+    };
+  });
+}
 const results = [];
 const step = (name, extra = {}) => { results.push({ step: name, ok: true, ...extra }); console.log(JSON.stringify(results.at(-1))); };
 const shot = (page, name) => page.screenshot({ path: path.join(output, name + '.png') });
@@ -137,6 +151,9 @@ try {
           await tid(popup, 'viewer-dock-btn').waitFor();
           await popup.waitForFunction(() => document.title.startsWith('Board · ecc83-pp.kicad_pcb'), null, { timeout: 5000 });
           const size = popup.viewportSize() || await popup.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+          await page.locator('[data-testid="popout-chip"]:visible').waitFor({ timeout: 3000 });
+          assert.match(await tid(page, 'popout-chip').innerText(), /Board in its own window/);
+          assert.ok(await tid(page, 'popout-focus-btn').isVisible() && await tid(page, 'popout-dock-btn').isVisible(), 'main lacks Focus / Dock back');
           await shot(page, '02-main-while-popped');
           await shot(popup, '03-popout-board');
           step('popped out: own window + own /ws, board drawn, main collapsed, rail marked popped', { popoutColors: popColors, popoutSize: size, title: await popup.title() });
@@ -174,7 +191,11 @@ try {
           await popup.waitForFunction(() => window.__focusAsks > 0, null, { timeout: 3000 });
           assert.ok(await page.locator('[data-testid="viewer-pane"]').evaluate(el => el.classList.contains('bp-hidden')), 'rail press docked the popped page');
           assert.ok(!popup.isClosed());
-          step('focus: rail press on the popped page focused the window, main stayed collapsed');
+          const asks = await popup.evaluate(() => window.__focusAsks);
+          await tid(page, 'popout-focus-btn').click();
+          await popup.waitForFunction(n => window.__focusAsks > n, asks, { timeout: 3000 });
+          assert.ok(!popup.isClosed() && !(await dockedView(page)).open, 'Focus docked the page');
+          step('focus: the rail button and the main window\'s one-click Focus both bring the window up; main stays collapsed');
 
           // 6. another page inline beside the pop-out
           await tid(page, 'rail-schematic').click();
@@ -206,12 +227,40 @@ try {
           assert.ok(await page.locator('[data-testid="viewer-pane"]').evaluate(el => el.classList.contains('bp-hidden')));
           step('close (✕ in pop-out): window closed, main rail mark cleared, nothing re-docked');
 
-          // 9. the window closed from outside (OS close / killed tab): pagehide or the closed poll
+          // 9. the window closed from outside (OS close, Ctrl+W, a killed tab): the page comes back inline by itself
           [p2] = await Promise.all([page.waitForEvent('popup'), (async () => { await tid(page, 'rail-board').click(); await tid(page, 'viewer-popout-btn').click(); })()]);
-          await page.locator('[data-popped="true"]').waitFor();
+          watchErrors(p2, 'popout-os');
+          await canvasDrawn(p2, '[data-testid="viewer-pane-popout"]', 'pop-out before OS close');
+          // a reload of the pop-out is not a close: it stays popped out
+          await p2.reload();
+          await canvasDrawn(p2, '[data-testid="viewer-pane-popout"]', 'pop-out after its own reload');
+          await page.waitForTimeout(2000);
+          let v = await dockedView(page);
+          assert.ok(!v.open && v.popped && v.chip, 'pop-out reload docked it: ' + JSON.stringify(v));
+          await shot(page, '11-main-before-os-close');
           await p2.close({ runBeforeUnload: false });
-          await page.waitForFunction(() => !document.querySelector('[data-popped="true"]'), null, { timeout: 3000 });
-          step('close (window closed from outside): main noticed within 3 s');
+          const closedAt = Date.now();
+          await page.waitForFunction(() => { const p = document.querySelector('[data-testid="viewer-pane"]'); return p && !p.classList.contains('bp-hidden'); }, null, { timeout: 5000 });
+          const redockMs = Date.now() - closedAt;
+          await canvasDrawn(page, '[data-testid="viewer-pane"]', 're-docked board after OS close');
+          v = await dockedView(page);
+          assert.deepEqual(v, { open: true, page: 'Board', file: 'ecc83-pp.kicad_pcb', active: 'board', popped: false, chip: false }, 'OS close did not restore the board inline');
+          await shot(page, '12-main-redocked-after-os-close');
+          step('OS close: the board re-docked inline by itself (pane open, Board · ecc83-pp.kicad_pcb drawn, rail Board active, chip gone); a pop-out reload did not', { redockMs, view: v });
+
+          // 9b. one-click Dock back from the main window
+          [p2] = await Promise.all([page.waitForEvent('popup'), tid(page, 'viewer-popout-btn').click()]);
+          watchErrors(p2, 'popout-dockback');
+          await canvasDrawn(p2, '[data-testid="viewer-pane-popout"]', 'pop-out before Dock back');
+          assert.equal((await dockedView(page)).open, false);
+          const c4 = p2.waitForEvent('close');
+          await tid(page, 'popout-dock-btn').click();
+          await c4;
+          await canvasDrawn(page, '[data-testid="viewer-pane"]', 'docked back from main');
+          v = await dockedView(page);
+          assert.deepEqual(v, { open: true, page: 'Board', file: 'ecc83-pp.kicad_pcb', active: 'board', popped: false, chip: false });
+          await shot(page, '13-main-after-dock-back-click');
+          step('main Dock back (one click): pop-out window closed, board inline and drawn', { view: v });
 
           // 10. the main window reloads: it adopts its pop-out again (same tab owner), Dock still works
           [p2] = await Promise.all([page.waitForEvent('popup'), (async () => { await tid(page, 'rail-schematic').click(); await tid(page, 'viewer-popout-btn').click(); })()]);
