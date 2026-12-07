@@ -71,6 +71,8 @@ import { VoiceController } from "./voice";
 import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromHub, isStreamerOn, mergeIds, setStreamer, type Ids } from "./streamer";
 import { HubClient, HubRpcError, type DataPush, type HelloFrame, type FleetInfo, type HomeInfo, type PresenceInfo } from "./ws";
 import { swarmOfRoomLink } from "./linkroom";
+import { ViewerPopoutHost, canPopOut, runPopoutWindow } from "./viewer-popout";
+import { parsePopoutHash, type PopoutSpec } from "./viewer-popout-model";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore resolved by web/build.ts to ./viewers/viewer-pane.ts when present
 import { mountViewerPane } from "virtual:viewer-pane";
@@ -93,6 +95,14 @@ export interface ViewerHostApi {
   toggleSplit?: () => void;
   getHostThread?: () => { id: string; title: string } | null;
   onOpenThread?: (threadId: string) => void;
+  /** Main window: move this page into a window of its own (viewer-popout.ts). */
+  popOut?: (kind: string, target?: { path?: string }) => void;
+  /** Popped-out window: go back into the main window. */
+  dock?: (kind: string, target?: { path?: string }) => void;
+  /** Popped-out window: false while no main window owns it (Dock is then disabled). */
+  canDock?: () => boolean;
+  /** The pane's page or file changed (the popped-out window reports it to the main one and titles itself). */
+  onPageChange?: (kind: string, label: string, file: string, path: string) => void;
 }
 
 type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
@@ -394,6 +404,42 @@ function mountApp(): void {
   let viewerWidthPx: number | null = null;
   let viewerController: ReturnType<ViewerMountFn> | null = null;
   let secondaryViewerController: ReturnType<ViewerMountFn> | null = null;
+  // a viewer popped out into a window of its own (viewer-popout.ts): one at a time, kept in step with this window
+  const popout = new ViewerPopoutHost({
+    onChange: (st) => {
+      rail.setPopped(st?.kind ?? "");
+      viewerController?.refreshHeader?.();
+      secondaryViewerController?.refreshHeader?.();
+    },
+    onDock: (kind, thread, target) => {
+      try { window.focus(); } catch { /* ignore */ }
+      if (thread !== activeViewerThread()) return;
+      openViewer(kind, thread, target);
+    },
+  });
+
+  function popOutViewer(kind: string, target: { path?: string } | undefined, secondary: boolean): void {
+    const thread = activeViewerThread();
+    if (!thread || !canPopOut(kind)) return;
+    const rect = (secondary ? secondaryViewerEl : viewerEl).getBoundingClientRect();
+    if (!popout.popOut(kind, thread, target, rect)) {
+      composer.showError(t("web.popout.blocked", "The browser blocked the new window: allow pop-ups for this page to pop the viewer out."));
+      return;
+    }
+    if (secondary) closeSecondaryViewer(true);
+    else closeViewer(true, true);
+  }
+
+  /** `kind` is popped out, or is the rail page that owns the popped-out one (Board for Gerbers). */
+  function poppedCovers(kind: string): boolean {
+    const st = popout.state();
+    if (!st) return false;
+    return st.kind === kind || railItems.some((it) => it.id === st.kind && it.under === kind);
+  }
+
+  function threadTitleOf(id: string): string {
+    return threads.find((x) => x.id === id)?.title?.trim() || "";
+  }
   const projectHostThread = new Map<string, string>();
   const hostPaneState = new Map<string, { primary: string; secondary: string }>();
   const draftStore = new DraftStore<PendingAttachment>();
@@ -561,6 +607,7 @@ function mountApp(): void {
   }
 
   function restoreHostPaneState(hostId: string): void {
+    if (hostId) popout.followThread(hostId, threadTitleOf(hostId));
     const saved = hostId ? hostPaneState.get(hostId) : undefined;
     if (!saved || !saved.primary) {
       if (activeRailKind || secondaryRailKind) {
@@ -2017,6 +2064,13 @@ function mountApp(): void {
   ): void {
     const targetThread = overrideThreadId || activeViewerThread();
     if (!targetThread) return;
+    if (poppedCovers(kind)) {
+      // this page lives in its own window: show it there (a rail press, a file link) and bring that window up;
+      // its owner page's button (Board while Gerbers is out) only brings the window up
+      if (popout.isPopped(kind)) popout.retarget(kind, targetThread, target, threadTitleOf(targetThread) || undefined);
+      popout.focus();
+      return;
+    }
     railGen++;
     if (kind === "board" || kind === "schematic" || kind === "3d") {
       lastDesignKind = kind;
@@ -2048,6 +2102,7 @@ function mountApp(): void {
         },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },
+        ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, false) } : {}),
       });
     }
     if (viewerController) {
@@ -2079,6 +2134,10 @@ function mountApp(): void {
   function openSecondaryViewer(kind: string, overrideThreadId?: string, persist = true): void {
     const targetThread = overrideThreadId || activeViewerThread();
     if (!targetThread || !activeRailKind || kind === activeRailKind) return;
+    if (poppedCovers(kind)) {
+      popout.focus();
+      return;
+    }
     secondaryRailKind = kind;
     rail.setActive(activeRailKind, secondaryRailKind);
     secondaryViewerEl.classList.remove("bp-hidden");
@@ -2093,6 +2152,7 @@ function mountApp(): void {
         openLink: (href, project) => { void handleMessageLink(href, project); },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },
+        ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, true) } : {}),
       });
     }
     if (secondaryViewerController) {
@@ -2180,6 +2240,7 @@ function mountApp(): void {
       if (res.has) {
         viewerController?.reconcileHas?.(res.has);
         secondaryViewerController?.reconcileHas?.(res.has);
+        if (popout.state()?.thread === activeViewerThread()) popout.reconcileHas(res.has);
         if (secondaryRailKind && !hasForKind(res.has, secondaryRailKind)) {
           closeSecondaryViewer(true);
         }
@@ -2618,6 +2679,7 @@ function mountApp(): void {
               : [];
           if (res.rail?.has) {
             viewerController?.reconcileHas?.(res.rail.has);
+            if (popout.state()?.thread === threadId) popout.reconcileHas(res.rail.has);
             if (activeRailKind && !hasForKind(res.rail.has, activeRailKind)) {
               closeViewer(true);
             }
@@ -3395,8 +3457,82 @@ function mountApp(): void {
   hub.connect();
 }
 
+/** The popped-out viewer window (`/#bp-popout=…`, viewer-popout.ts): one viewer pane on its own hub connection, no chat. */
+function mountPopoutApp(spec: PopoutSpec): void {
+  const root = document.getElementById("root");
+  if (!root) return;
+  try {
+    if (localStorage.getItem("bp.theme") === "light") hubTheme = "light";
+    if (resolveTheme(themePref, hubTheme) === "light") document.documentElement.classList.add("light");
+    if (localePref !== "auto") setLocale(localePref);
+  } catch { /* ignore */ }
+  root.classList.add("bp-popout-root");
+  document.body.classList.add("bp-popout-body");
+  const paneEl = document.createElement("section");
+  paneEl.className = "bp-viewer-pane bp-popout-pane";
+  paneEl.setAttribute("data-testid", "viewer-pane-popout");
+  const statusEl = document.createElement("div");
+  statusEl.className = "bp-popout-status";
+  statusEl.setAttribute("data-testid", "popout-status");
+  statusEl.hidden = true;
+  root.replaceChildren(paneEl, statusEl);
+
+  const hub = new HubClient();
+  hub.onState((state, hello) => {
+    statusEl.hidden = state === "connected";
+    statusEl.textContent = state === "connected" ? "" : t("web.popout.reconnecting", "Reconnecting to the hub…");
+    if (state === "connected" && hello) {
+      if (hello.locale) {
+        hubLocale = hello.locale;
+        applyEffectiveLocale();
+      }
+      if (hello.theme) applyHubTheme(hello.theme);
+    }
+  });
+  hub.onFrame((frame) => {
+    const p = frame as DataPush;
+    if (p.k === "theme" && typeof p.theme === "string") applyHubTheme(p.theme);
+  });
+  // the main window changed the theme (Settings): follow it
+  window.addEventListener("storage", (e) => {
+    if (e.key === "bp.theme.pref") {
+      themePref = parseThemePref(e.newValue);
+      applyEffectiveTheme();
+    } else if (e.key === "bp.theme" && themePref === "auto" && (e.newValue === "light" || e.newValue === "dark")) {
+      hubTheme = e.newValue;
+      applyEffectiveTheme();
+    }
+  });
+
+  runPopoutWindow(spec, hub, (papi) => {
+    const ctl = (mountViewerPane as ViewerMountFn)(paneEl, {
+      hub,
+      getThreadId: papi.getThreadId,
+      closeViewer: papi.closeViewer,
+      dock: papi.dock,
+      canDock: papi.canDock,
+      onPageChange: papi.onPageChange,
+    });
+    return {
+      open: (kind, thread, target) => {
+        ctl.open(kind, thread, target);
+        ctl.refreshHeader?.();
+      },
+      reconcileHas: (has) => ctl.reconcileHas?.(has),
+      refreshHeader: () => ctl.refreshHeader?.(),
+    };
+  });
+  hub.connect();
+}
+
+function boot(): void {
+  const popout = parsePopoutHash(window.location.hash);
+  if (popout) mountPopoutApp(popout);
+  else mountApp();
+}
+
 if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", mountApp);
+  document.addEventListener("DOMContentLoaded", boot);
 } else {
-  mountApp();
+  boot();
 }

@@ -200,6 +200,7 @@ export class RailView {
   private items: RailEntry[] = [];
   private activeId = "";
   private secondaryActiveId = "";
+  private poppedId = "";
   private onPress: (id: string) => void;
   private onSplit?: (id: string) => void;
   private pagesRo: ResizeObserver | null = null;
@@ -226,6 +227,13 @@ export class RailView {
       this.rawItems = this.rawItems.map((it) => (it.state === "on" ? { ...it, state: "off" } : it));
       this.items = visibleRailEntries(this.rawItems);
     }
+    this.render();
+  }
+
+  /** The page shown in a popped-out window (viewer-popout.ts): its button is marked, and pressing it brings that window up. */
+  public setPopped(id: string): void {
+    if (id === this.poppedId) return;
+    this.poppedId = id;
     this.render();
   }
 
@@ -272,6 +280,16 @@ export class RailView {
         }
       }
       btn.title = lines.join("\n");
+    }
+    const isPopped =
+      !isDisabled &&
+      this.poppedId !== "" &&
+      (item.id === this.poppedId || this.rawItems.some((it) => it.under === item.id && it.id === this.poppedId));
+    if (isPopped) {
+      btn.classList.add("popped");
+      btn.setAttribute("data-popped", "true");
+      btn.setAttribute("data-popped-kind", this.poppedId);
+      btn.title = `${btn.title}\n${trs("In its own window")}`;
     }
     btn.setAttribute("data-rail-id", item.id);
     btn.setAttribute("data-testid", `rail-${item.id}`);
