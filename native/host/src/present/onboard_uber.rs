@@ -58,9 +58,9 @@ pub fn step(f: &Facts, session: &Value) -> Step {
     let err = draft(session, "@ob.uber.err");
     if !err.is_empty() { r["note"] = json!(err); r["tone"] = json!("warn"); }
     else if u.is_some() && spawn.is_empty() { r["note"] = json!("Your uberbot is here. A new name or colour is saved with Save."); }
-    Step { id: "uber", group: "", title: "Your uberbot".into(),
-        body: format!("{} Give it a name to pick its cat, or shuffle for another.", super::onboard::UBERBOT),
-        rows: vec![r], choices: vec![], panel: String::new(), done: u.is_some(), task: true, accept: true }
+    Step { id: "uber", rail_title: "Assistant", group: "", title: "Your assistant".into(),
+        body: "Name your main assistant and pick its cat.".into(),
+        rows: vec![r], choice_cards: vec![], enterprise_form: Value::Null, choices: vec![], panel: String::new(), done: u.is_some(), task: true, accept: true }
 }
 
 /// The footer's Next on this step: Say hello until the uberbot is made.

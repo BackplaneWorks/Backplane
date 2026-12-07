@@ -1931,7 +1931,7 @@ export class SettingsModal {
     titleRow.className = "bp-settings-row-title-wrap";
     const title = document.createElement("span");
     title.className = "bp-settings-row-title";
-    title.textContent = t("enterprise.title", "Backplane Cloud / Enterprise");
+    title.textContent = t("enterprise.title", "Backplane Enterprise");
 
     const pill = document.createElement("span");
     if (st?.connected) {

@@ -21,6 +21,7 @@ import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { MgmtStrip } from "./mgmt";
 import { NotifySoundPlayer } from "./notify-sound";
+import { OnboardOverlay, renderOnboardTour } from "./onboard";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
 import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-home-model";
@@ -722,6 +723,7 @@ function mountApp(): void {
             if (presenceInfo) void hub.rpc<{ presence?: PresenceInfo | null }>("presence.get", {}).then((r) => { presenceInfo = r?.presence ?? null; sidebar.setHome(homeInfo, presenceInfo); }).catch(() => {});
             sidebar.setHome(homeInfo, presenceInfo);
             if (settings.isOpen()) void settings.refresh();
+      if (hub.hasFeature("onboard")) void onboard.refresh();
           }
         })
         .catch(() => {});
@@ -1457,6 +1459,12 @@ function mountApp(): void {
       window.location.replace("/");
     }),
   });
+  const onboard = new OnboardOverlay({
+    rpc: (method, params) => hub.rpc(method, params),
+    onClose: () => { sendDeskLook(); },
+    onOpenAccounts: () => { void settings.open("accounts"); },
+  });
+  (window as unknown as Record<string, unknown>).__bpRenderOnboard = renderOnboardTour;
   const DESK_LOOK_BEAT_MS = 60_000;
   let lastDeskLookKey = "";
   let lastDeskLookAt = 0;
@@ -3052,6 +3060,7 @@ function mountApp(): void {
       void refreshM7Live();
       applyNoProvider(parseNoProvider(hello.noProvider));
       if (settings.isOpen()) void settings.refresh();
+      if (hub.hasFeature("onboard")) void onboard.refresh();
       renderConnStatus(state);
       sendDeskLook(true);
       // back after a crash (hello.hubBack): said once, for a few seconds
@@ -3108,8 +3117,15 @@ function mountApp(): void {
     if ((homeProjectId || selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
       scheduleRailRefresh();
     }
+    if (frame.t === "enterprise") {
+      if (onboard.isOpen()) void onboard.refresh();
+      return;
+    }
     if (frame.t !== "d") return;
     const p = frame as DataPush;
+    if (onboard.isOpen() && (p.k === "enterprise" || p.k === "enterprise.status" || p.k === "info" || p.k === "setting" || p.k === "onboard")) {
+      void onboard.refresh();
+    }
     if (p.k === "notify") {
       notifySound.onNotifyFrame(p);
       return;
@@ -3222,6 +3238,7 @@ function mountApp(): void {
         homeInfo = (p.home as HomeInfo | null | undefined) ?? null;
         sidebar.setHome(homeInfo, presenceInfo);
         if (settings.isOpen()) void settings.refresh();
+      if (hub.hasFeature("onboard")) void onboard.refresh();
         break;
       }
       case "fleet": {
