@@ -332,9 +332,9 @@ impl Mcp {
                     if ar_setting != "off" && crate::files::kicad::tscircuit_router::is_available().await {
                         if let Some(ke) = tools.iter_mut().find(|t| sv(t, "name") == "kicad_edit") {
                             let note = if ar_setting == "tscircuit" {
-                                " External tscircuit autorouter is active (default for multi-net `route` ops; pass `\"engine\": \"builtin\"` to override)."
+                                " External tscircuit autorouter is active (default for multi-net `route` ops; pass `\"engine\": \"builtin\"` to override). Customize rules via `rules: {clearance, net_rules, power_rails, priority_nets, keepouts, solver_options, hook}` or `.backplane/tscircuit-rules.json` instead of writing a router from scratch; detected power rails auto-thicken with PowerTraceExpansionSolver by default."
                             } else {
-                                " External tscircuit autorouter is installed: pass `\"engine\": \"tscircuit\"` on a `route` op for dense multi-net boards."
+                                " External tscircuit autorouter is installed: pass `\"engine\": \"tscircuit\"` on a `route` op for dense multi-net boards, and customize rules via `rules: {clearance, net_rules, power_rails, priority_nets, keepouts, solver_options, hook}` or `.backplane/tscircuit-rules.json` instead of writing a router from scratch."
                             };
                             if let Some(d) = ke.get("description").and_then(Value::as_str).map(|s| format!("{s}{note}")) {
                                 ke["description"] = json!(d);
@@ -676,7 +676,7 @@ mod tests {
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");
         assert!(!desc.contains("do not read or render the sheet to find room or to check the result"), "{desc}");
-        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close"] {
+        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close", "comb", "pour"] {
             assert!(desc.contains(op), "kicad_edit description should document `{op}`");
         }
     }

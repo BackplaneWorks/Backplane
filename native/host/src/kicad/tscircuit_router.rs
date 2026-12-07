@@ -227,6 +227,18 @@ pub fn to_simple_route_json_with_layers(
     min_via_diameter: f64,
     allowed_layers: &[usize],
 ) -> (Value, Vec<usize>) {
+    to_simple_route_json_with_opts(board, nets, wof, min_via_diameter, allowed_layers, false, 8.0)
+}
+
+fn to_simple_route_json_with_opts(
+    board: &Board,
+    nets: &[String],
+    wof: &HashMap<String, f64>,
+    min_via_diameter: f64,
+    allowed_layers: &[usize],
+    full_board: bool,
+    corridor_margin: f64,
+) -> (Value, Vec<usize>) {
     let active_layers = compute_active_layers(board, allowed_layers);
     let compacted = active_layers.len() < board.layers.len();
     let layer_count = active_layers.len().max(2);
@@ -286,8 +298,8 @@ pub fn to_simple_route_json_with_layers(
             ry1 = ry1.max(iy1);
         }
     }
-    let use_corridor = board.items.len() > 400 && rx0 <= rx1 && ry0 <= ry1;
-    let corridor_margin = 8.0;
+    let use_corridor = !full_board && board.items.len() > 400 && rx0 <= rx1 && ry0 <= ry1;
+    let corridor_margin = corridor_margin.clamp(1.0, 200.0);
     let (min_x, min_y, max_x, max_y) = if use_corridor {
         (
             board_min_x.max(rx0 - corridor_margin),
@@ -537,7 +549,7 @@ pub fn parse_traces_mapped(
         let net_name = net.clone();
         let entry = by_net.entry(net).or_default();
         let Some(route) = tr["route"].as_array() else { continue };
-        let mut prev_wire: Option<(P, usize)> = None;
+        let mut prev_wire: Option<(P, usize, f64)> = None;
         for step in route {
             let rty = step["route_type"].as_str().unwrap_or("");
             let (Some(x), Some(y)) = (step["x"].as_f64(), step["y"].as_f64()) else { continue };
@@ -547,11 +559,14 @@ pub fn parse_traces_mapped(
                     prev_wire = None;
                     continue;
                 };
-                if let Some((a, prev_l)) = prev_wire {
+                let step_w = step["width"].as_f64().filter(|w| w.is_finite() && *w > 0.0).unwrap_or(0.0);
+                if let Some((a, prev_l, prev_w)) = prev_wire {
+                    let seg_w = if step_w > 0.0 { step_w } else { prev_w };
                     if prev_l == lidx {
                         let d = a.dist(p);
                         if d > 1e-4 {
                             entry.tracks.push((a, p, lidx));
+                            entry.track_widths.push(seg_w);
                             entry.length += d;
                         }
                     } else {
@@ -573,11 +588,12 @@ pub fn parse_traces_mapped(
                         let d = a.dist(p);
                         if d > 1e-4 {
                             entry.tracks.push((a, p, lidx));
+                            entry.track_widths.push(seg_w);
                             entry.length += d;
                         }
                     }
                 }
-                prev_wire = Some((p, lidx));
+                prev_wire = Some((p, lidx, step_w));
             } else if rty == "via" {
                 let from_l = step["from_layer"].as_str().and_then(|l| tsci_to_kicad_layer_mapped(l, &board.layers, active_layers)).unwrap_or(0);
                 let to_l = step["to_layer"].as_str().and_then(|l| tsci_to_kicad_layer_mapped(l, &board.layers, active_layers))
@@ -596,7 +612,7 @@ pub fn parse_traces_mapped(
                         entry.vias.push((p, span));
                     }
                 }
-                prev_wire = Some((p, to_l));
+                prev_wire = Some((p, to_l, 0.0));
             }
         }
     }
@@ -920,12 +936,531 @@ pub struct RouteOutcome {
     pub version: String,
     pub solver: String,
     pub outliers: Vec<Value>,
+    pub relaxed_nets: Vec<Value>,
+    pub power_rails_thickened: Vec<Value>,
+    pub rules_applied: bool,
+    pub hook_applied: bool,
+}
+
+/// Summary of custom `tscircuit` rules applied to a `SimpleRouteJson` before solving.
+#[derive(Clone, Debug, Default)]
+pub struct RuleReport {
+    pub applied: bool,
+    /// Effective clearance override per net (or `"*"` for a global clearance override).
+    pub clearance_overrides: HashMap<String, f64>,
+    /// Nets whose clearance was explicitly relaxed below their netclass clearance (always disclosed).
+    pub relaxed_nets: Vec<Value>,
+    /// Power/ground rails whose target routing width was automatically thickened above thin signal defaults.
+    pub power_rails_thickened: Vec<Value>,
+    pub hook_path: Option<String>,
+    pub project_rules_path: Option<String>,
+}
+
+/// Classify whether a KiCad net name is a power or ground delivery rail that should default to
+/// thicker copper (and trigger `PowerTraceExpansionSolver`) rather than thin signal trace widths.
+/// Strips hierarchical `/` sheet prefixes and excludes control/status/sense signals (`_EN`, `_PG`, etc.).
+pub fn is_power_rail_net(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name).trim();
+    if base.is_empty() { return false; }
+    let up = base.to_ascii_uppercase();
+    // Reject control, enable, power-good, fault, sense, and clock/bus lines whose names contain a rail token.
+    const EXCLUDE_SUFFIXES: &[&str] = &[
+        "_EN", "_ENABLE", "_PG", "_PGOOD", "_GOOD", "_OK", "_FLT", "_FAULT",
+        "_SENSE", "_SENS", "_MON", "_DET", "_STAT", "_STATUS", "_RST", "_RESET",
+        "_SHDN", "_CTRL", "_FLAG", "_INT", "_ALERT", "_CLK", "_SCL", "_SDA", "_SW_EN",
+    ];
+    if EXCLUDE_SUFFIXES.iter().any(|s| up.ends_with(s)) {
+        return false;
+    }
+    // Check voltage-encoded rail names: +3V3, 3V3, +3.3V, +5V, 5V0, +5V_RAW, -12V, P3V3, V3V3, V1V8, etc.
+    let stripped = up.trim_start_matches(['+', '-']);
+    let has_sign = up.starts_with('+') || up.starts_with('-');
+    let first_tok = stripped.split(['_', ' ']).next().unwrap_or(stripped);
+    let is_voltage_tok = |tok: &str| -> bool {
+        let b = tok.as_bytes();
+        if b.len() < 2 { return false; }
+        // Forms like 3V3, 5V, 12V, 3.3V, 1V8, 24V, 5V0
+        if b[0].is_ascii_digit() {
+            let has_v = tok.contains('V');
+            let valid = tok.bytes().all(|c| c.is_ascii_digit() || c == b'V' || c == b'.');
+            return has_v && valid;
+        }
+        // Forms like P3V3, P5V, P12V, V3V3, V5V, V1V8, V12
+        if (b[0] == b'P' || b[0] == b'V') && b.len() >= 3 && b[1].is_ascii_digit() {
+            let rest = &tok[1..];
+            return rest.contains('V') && rest.bytes().all(|c| c.is_ascii_digit() || c == b'V' || c == b'.');
+        }
+        false
+    };
+    if is_voltage_tok(first_tok) || (has_sign && first_tok.bytes().any(|c| c.is_ascii_digit())) {
+        return true;
+    }
+    // Exact or stem-prefix matches for standard power & ground rails.
+    const EXACT_OR_PREFIX: &[&str] = &[
+        "GND", "AGND", "DGND", "PGND", "GNDA", "GNDD", "GNDPWR", "VSS", "AVSS", "DVSS",
+        "VDD", "VDDA", "VDDD", "VDDIO", "VDDCORE", "VCC", "AVCC", "DVCC", "VCCIO",
+        "VBUS", "VBAT", "VBATT", "VIN", "VOUT", "VSYS", "VREG", "VMAIN", "VRAW",
+        "VSW", "VPWR", "PWR", "POWER", "COM", "NEG",
+    ];
+    EXACT_OR_PREFIX.iter().any(|stem| {
+        first_tok == *stem
+            || (first_tok.starts_with(stem) && first_tok[stem.len()..].chars().all(|c| c.is_ascii_digit() || c == 'V'))
+    })
+}
+
+/// Locate a project-local `.backplane/<rel>` file starting from `board_path`'s folder
+/// (and checking one parent folder when `.backplane.json` or `.backplane/` lives at the project root).
+fn find_project_backplane_file(board_path: Option<&str>, rel: &str) -> Option<std::path::PathBuf> {
+    let dir = board_path.and_then(|p| std::path::Path::new(p).parent())?;
+    let direct = dir.join(".backplane").join(rel);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    if let Some(parent) = dir.parent() {
+        let up = parent.join(".backplane").join(rel);
+        if up.is_file() {
+            return Some(up);
+        }
+    }
+    None
+}
+
+/// Load persisted per-project autorouter rules from `.backplane/tscircuit-rules.json` so board-specific
+/// rules can be reused across revisions (Rev B -> Rev C) without re-specifying them on every turn.
+pub fn load_project_rules(board_path: Option<&str>) -> Option<(std::path::PathBuf, Value)> {
+    let p = find_project_backplane_file(board_path, "tscircuit-rules.json")?;
+    let text = std::fs::read_to_string(&p).ok()?;
+    let val: Value = serde_json::from_str(&text).ok()?;
+    if val.is_object() {
+        Some((p, val))
+    } else {
+        None
+    }
+}
+
+/// Merge persisted project rules with inline `op["rules"]` overrides (inline takes precedence).
+/// `net_rules` and `solver_options` are deep-merged; `keepouts` and `priority_nets` concatenate
+/// with inline priority nets placed ahead of project defaults.
+pub fn merge_rules(project: Option<&Value>, inline: Option<&Value>) -> Value {
+    let mut out = match project.and_then(Value::as_object) {
+        Some(m) => m.clone(),
+        None => serde_json::Map::new(),
+    };
+    let Some(inl) = inline.and_then(Value::as_object) else {
+        return Value::Object(out);
+    };
+    for (k, v) in inl {
+        match k.as_str() {
+            "net_rules" | "solver_options" | "power_rails" => {
+                if let Some(im) = v.as_object() {
+                    let entry = out.entry(k.clone()).or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    if let Some(om) = entry.as_object_mut() {
+                        for (nk, nv) in im {
+                            om.insert(nk.clone(), nv.clone());
+                        }
+                    } else {
+                        *entry = v.clone();
+                    }
+                } else {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+            "keepouts" => {
+                let mut combined = out.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+                if let Some(ia) = v.as_array() {
+                    combined.extend(ia.iter().cloned());
+                }
+                out.insert(k.clone(), Value::Array(combined));
+            }
+            "priority_nets" => {
+                let mut combined: Vec<Value> = v.as_array().cloned().unwrap_or_default();
+                if let Some(pa) = out.get(k).and_then(Value::as_array) {
+                    for item in pa {
+                        if !combined.contains(item) {
+                            combined.push(item.clone());
+                        }
+                    }
+                }
+                out.insert(k.clone(), Value::Array(combined));
+            }
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// Resolve and validate an optional project-local rules/stage hook (`.mjs` / `.js` / `.ts`)
+/// ensuring it remains strictly inside the board/project directory (no path traversal).
+pub fn resolve_rules_hook(board_path: Option<&str>, rules: &Value) -> Result<Option<String>, String> {
+    let explicit = rules.get("hook")
+        .or_else(|| rules.get("rules_hook"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let Some(board_dir) = board_path.and_then(|p| std::path::Path::new(p).parent()) else {
+        if explicit.is_some() {
+            return Err("tscircuit rules.hook requires a board path on disk".into());
+        }
+        return Ok(None);
+    };
+    let project_root = board_dir
+        .parent()
+        .filter(|p| p.join(".backplane.json").is_file() || p.join(".backplane").is_dir())
+        .unwrap_or(board_dir);
+    let root_canon = std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+
+    if let Some(raw) = explicit {
+        let cand = {
+            let p = std::path::Path::new(raw);
+            if p.is_absolute() { p.to_path_buf() } else { board_dir.join(p) }
+        };
+        if !cand.is_file() {
+            return Err(format!("tscircuit rules hook not found: `{raw}`"));
+        }
+        let canon = std::fs::canonicalize(&cand)
+            .map_err(|e| format!("failed to resolve tscircuit rules hook `{raw}`: {e}"))?;
+        if !canon.starts_with(&root_canon) {
+            return Err(format!("tscircuit rules hook `{raw}` must stay inside the project folder"));
+        }
+        return Ok(Some(canon.to_string_lossy().into_owned()));
+    }
+
+    if rules.get("use_project_hook").and_then(Value::as_bool) == Some(false) {
+        return Ok(None);
+    }
+    if let Some(auto) = find_project_backplane_file(board_path, "routers/tscircuit-hook.mjs") {
+        let canon = std::fs::canonicalize(&auto).unwrap_or(auto);
+        if canon.starts_with(&root_canon) {
+            return Ok(Some(canon.to_string_lossy().into_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// Apply customizable `tscircuit` rules (clearances, keepouts, per-net overrides, priority ordering,
+/// solver tuning knobs, and optional project rules hook) onto `srj` without requiring the agent to
+/// write an autorouter from scratch.
+pub fn apply_custom_rules_mapped(
+    srj: &mut Value,
+    board: &Board,
+    rules: &Value,
+    active_layers: &[usize],
+    wof: &mut HashMap<String, f64>,
+    board_path: Option<&str>,
+) -> Result<RuleReport, String> {
+    let mut report = RuleReport::default();
+    let empty_map = serde_json::Map::new();
+    let obj = rules.as_object().unwrap_or(&empty_map);
+
+    let allow_below_min = obj.get("allow_below_board_min").and_then(Value::as_bool).unwrap_or(false);
+    let clamp_clr = |c: f64| -> f64 {
+        if !allow_below_min && board.min_clearance > 0.0 {
+            c.max(board.min_clearance)
+        } else {
+            c.max(0.05)
+        }
+    };
+
+    // 1. Global clearance & geometry overrides on SimpleRouteJson.
+    if let Some(c) = obj.get("clearance").or_else(|| obj.get("default_obstacle_margin")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        let eff = clamp_clr(c);
+        srj["defaultObstacleMargin"] = json!(eff);
+        srj["minTraceToPadEdgeClearance"] = json!(eff);
+        report.clearance_overrides.insert("*".into(), eff);
+        report.applied = true;
+    }
+    if let Some(c) = obj.get("trace_to_pad_clearance").or_else(|| obj.get("minTraceToPadEdgeClearance")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        srj["minTraceToPadEdgeClearance"] = json!(clamp_clr(c));
+        report.applied = true;
+    }
+    if let Some(c) = obj.get("trace_to_hole_clearance").or_else(|| obj.get("minTraceToHoleEdgeClearance")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        srj["minTraceToHoleEdgeClearance"] = json!(c.max(0.05));
+        report.applied = true;
+    }
+    if let Some(c) = obj.get("board_edge_clearance").or_else(|| obj.get("minBoardEdgeClearance")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        srj["minBoardEdgeClearance"] = json!(c.max(0.05));
+        report.applied = true;
+    }
+    if let Some(c) = obj.get("via_to_pad_clearance").or_else(|| obj.get("minViaEdgeToPadEdgeClearance")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        srj["minViaEdgeToPadEdgeClearance"] = json!(clamp_clr(c));
+        report.applied = true;
+    }
+    if let Some(c) = obj.get("via_to_via_clearance").or_else(|| obj.get("minViaHoleEdgeToViaHoleEdgeClearance")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        srj["minViaHoleEdgeToViaHoleEdgeClearance"] = json!(c.max(0.05));
+        report.applied = true;
+    }
+    if let Some(d) = obj.get("min_via_hole").or_else(|| obj.get("minViaHoleDiameter")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        srj["minViaHoleDiameter"] = json!(d);
+        srj["min_via_hole_diameter"] = json!(d);
+        report.applied = true;
+    }
+    if let Some(d) = obj.get("min_via_pad").or_else(|| obj.get("minViaPadDiameter")).and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        srj["minViaPadDiameter"] = json!(d);
+        srj["min_via_pad_diameter"] = json!(d);
+        srj["minViaDiameter"] = json!(d);
+        report.applied = true;
+    }
+    if let Some(v) = obj.get("allow_via_in_pad").or_else(|| obj.get("allowViaInPad")).and_then(Value::as_bool) {
+        srj["allowViaInPad"] = json!(v);
+        report.applied = true;
+    }
+    if let Some(v) = obj.get("allow_blind_vias").or_else(|| obj.get("allowBlindAndBuriedVias")).and_then(Value::as_bool) {
+        srj["allowBlindAndBuriedVias"] = json!(v);
+        report.applied = true;
+    }
+
+    // 2. Extra guard / keepout areas injected as obstacles on requested (or all active) layers.
+    if let Some(keepouts) = obj.get("keepouts").and_then(Value::as_array) {
+        let all_active_names: Vec<String> = active_layers.iter().enumerate().map(|(pos, _)| {
+            if pos == 0 { "top".into() }
+            else if pos + 1 == active_layers.len() && active_layers.len() >= 2 { "bottom".into() }
+            else { format!("inner{pos}") }
+        }).collect();
+        if let Some(obs) = srj.get_mut("obstacles").and_then(Value::as_array_mut) {
+            for ko in keepouts {
+                let geom = if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+                    ko.get("x0").and_then(Value::as_f64),
+                    ko.get("y0").and_then(Value::as_f64),
+                    ko.get("x1").and_then(Value::as_f64),
+                    ko.get("y1").and_then(Value::as_f64),
+                ) {
+                    Some(((x0 + x1) * 0.5, (y0 + y1) * 0.5, (x1 - x0).abs(), (y1 - y0).abs()))
+                } else if let (Some(c), Some(w), Some(h)) = (
+                    ko.get("center").and_then(Value::as_array).filter(|a| a.len() == 2),
+                    ko.get("width").and_then(Value::as_f64),
+                    ko.get("height").and_then(Value::as_f64),
+                ) {
+                    c[0].as_f64().zip(c[1].as_f64()).map(|(cx, cy)| (cx, cy, w.abs(), h.abs()))
+                } else {
+                    None
+                };
+                let Some((cx, cy, w, h)) = geom else { continue };
+                if w < 0.05 || h < 0.05 { continue; }
+                let ls: Vec<String> = match ko.get("layers").and_then(Value::as_array) {
+                    Some(arr) if !arr.is_empty() => arr.iter().filter_map(Value::as_str)
+                        .map(|l| active_kicad_name_to_tsci(l, &board.layers, active_layers))
+                        .collect(),
+                    _ => all_active_names.clone(),
+                };
+                if ls.is_empty() { continue; }
+                obs.push(json!({
+                    "type": "rect",
+                    "layers": ls,
+                    "center": { "x": cx, "y": cy },
+                    "width": w,
+                    "height": h,
+                    "connectedTo": [],
+                }));
+                report.applied = true;
+            }
+        }
+    }
+
+    // 3. Per-net rule overrides (`net_rules: { "<glob>": { width?, clearance?, priority? } }`).
+    let mut explicit_priority: HashMap<String, i64> = HashMap::new();
+    let mut explicit_net_widths: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let conn_names: Vec<String> = srj.get("connections").and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_string)).collect())
+        .unwrap_or_default();
+
+    if let Some(nr) = obj.get("net_rules").and_then(Value::as_object) {
+        for (pat, spec) in nr {
+            let Some(so) = spec.as_object() else { continue };
+            for net in &conn_names {
+                if !super::kedit::net_match(pat, net) { continue; }
+                if let Some(w) = so.get("width").and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+                    wof.insert(net.clone(), w);
+                    explicit_net_widths.insert(net.clone());
+                    if let Some(conns) = srj.get_mut("connections").and_then(Value::as_array_mut) {
+                        for c in conns.iter_mut() {
+                            if c.get("name").and_then(Value::as_str) == Some(net.as_str()) {
+                                c["nominalTraceWidth"] = json!(w);
+                            }
+                        }
+                    }
+                    report.applied = true;
+                }
+                if let Some(clr) = so.get("clearance").and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+                    let eff = clamp_clr(clr);
+                    let orig = board.clearance.get(net).copied().unwrap_or(board.min_clearance);
+                    report.clearance_overrides.insert(net.clone(), eff);
+                    if orig > 0.0 && eff + 1e-6 < orig {
+                        report.relaxed_nets.push(json!({
+                            "net": net,
+                            "from_mm": (orig * 1000.0).round() / 1000.0,
+                            "to_mm": (eff * 1000.0).round() / 1000.0,
+                        }));
+                    }
+                    report.applied = true;
+                }
+                if let Some(pr) = so.get("priority").and_then(Value::as_i64) {
+                    explicit_priority.insert(net.clone(), pr);
+                    report.applied = true;
+                }
+            }
+        }
+    }
+
+    // Track global clearance relaxation disclosure too (when `rules.clearance` is below netclass clearances).
+    if let Some(&global_clr) = report.clearance_overrides.get("*") {
+        for net in &conn_names {
+            if report.clearance_overrides.contains_key(net) { continue; }
+            let orig = board.clearance.get(net).copied().unwrap_or(board.min_clearance);
+            if orig > 0.0 && global_clr + 1e-6 < orig {
+                report.relaxed_nets.push(json!({
+                    "net": net,
+                    "from_mm": (orig * 1000.0).round() / 1000.0,
+                    "to_mm": (global_clr * 1000.0).round() / 1000.0,
+                }));
+            }
+        }
+    }
+
+    // Keep `srj["minTraceWidth"]` <= smallest overridden width so tscircuit honors narrower per-net rules
+    // (and so PowerTraceExpansionSolver can neck down into tight pads while widening open power runs).
+    if let Some(min_w) = wof.values().copied().filter(|w| w.is_finite() && *w > 0.0).reduce(f64::min) {
+        let cur = srj.get("minTraceWidth").and_then(Value::as_f64).unwrap_or(min_w);
+        if min_w < cur {
+            srj["minTraceWidth"] = json!(min_w);
+        }
+    }
+
+    // 3b. Power rail default thickening & `PowerTraceExpansionSolver` wiring:
+    // Automatically ensures power/ground rails default to wider copper (>= 0.40 mm or 2x signal width)
+    // and activates Pipeline 9's PowerTraceExpansionSolver (neck-down at pads, wide in open corridors)
+    // unless disabled via `rules.power_rails.auto_thicken: false`.
+    let pr_obj = obj.get("power_rails").and_then(Value::as_object);
+    let auto_thicken = pr_obj.and_then(|m| m.get("auto_thicken")).and_then(Value::as_bool).unwrap_or(true);
+    let min_sig_w = srj.get("minTraceWidth").and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()).unwrap_or(0.15);
+    let default_pwr_w = pr_obj
+        .and_then(|m| m.get("default_width"))
+        .and_then(Value::as_f64)
+        .filter(|v| *v > 0.0 && v.is_finite())
+        .unwrap_or_else(|| (min_sig_w * 2.0).max(0.40));
+    let extra_pwr_pats: Vec<String> = pr_obj
+        .and_then(|m| m.get("nets"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let explicit_pwr_widths = pr_obj.and_then(|m| m.get("widths")).and_then(Value::as_object);
+
+    let mut expanded_power_nets: Vec<String> = Vec::new();
+    for net in &conn_names {
+        let matched_width = explicit_pwr_widths.and_then(|wm| {
+            wm.iter().find_map(|(pat, v)| {
+                if super::kedit::net_match(pat, net) {
+                    v.as_f64().filter(|x| x.is_finite() && *x > 0.0)
+                } else {
+                    None
+                }
+            })
+        });
+        let matched_extra = extra_pwr_pats.iter().any(|p| super::kedit::net_match(p, net));
+        let is_pwr = matched_width.is_some() || matched_extra || (auto_thicken && is_power_rail_net(net));
+        if !is_pwr { continue; }
+        let target_w = matched_width.unwrap_or(default_pwr_w);
+        let cur_w = wof.get(net).copied().unwrap_or(min_sig_w);
+        // Respect explicit `net_rules` width overrides; otherwise thicken rails that are below target_w.
+        if !explicit_net_widths.contains(net) && cur_w + 1e-6 < target_w {
+            wof.insert(net.clone(), target_w);
+            if let Some(conns) = srj.get_mut("connections").and_then(Value::as_array_mut) {
+                for c in conns.iter_mut() {
+                    if c.get("name").and_then(Value::as_str) == Some(net.as_str()) {
+                        c["nominalTraceWidth"] = json!(target_w);
+                    }
+                }
+            }
+            report.power_rails_thickened.push(json!({
+                "net": net,
+                "from_mm": (cur_w * 1000.0).round() / 1000.0,
+                "to_mm": (target_w * 1000.0).round() / 1000.0,
+            }));
+            report.applied = true;
+        }
+        expanded_power_nets.push(net.clone());
+    }
+
+    // 4. Priority ordering (`priority_nets` globs + `net_rules.*.priority`): critical/failed nets first.
+    let priority_pats: Vec<String> = obj.get("priority_nets").and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    if !priority_pats.is_empty() || !explicit_priority.is_empty() {
+        if let Some(conns) = srj.get_mut("connections").and_then(Value::as_array_mut) {
+            let mut indexed: Vec<(usize, i64, usize, Value)> = conns.drain(..).enumerate().map(|(orig_i, c)| {
+                let name = c.get("name").and_then(Value::as_str).unwrap_or("");
+                let list_rank = priority_pats.iter().position(|p| super::kedit::net_match(p, name))
+                    .map(|idx| idx as i64)
+                    .unwrap_or(i64::MAX / 2);
+                let num_rank = explicit_priority.get(name).copied().unwrap_or(i64::MAX / 2);
+                let bucket = if list_rank < i64::MAX / 2 || num_rank < i64::MAX / 2 { 0usize } else { 1usize };
+                let rank = num_rank.min(list_rank);
+                (bucket, rank, orig_i, c)
+            }).collect();
+            indexed.sort_by_key(|(bucket, rank, orig_i, _)| (*bucket, *rank, *orig_i));
+            for (_, _, _, c) in indexed {
+                conns.push(c);
+            }
+            report.applied = true;
+        }
+    }
+
+    // 5. Solver tuning options (`solver_options` + top-level `effort`) forwarded to `new SolverClass(srj, opts)`.
+    let mut s_opts = serde_json::Map::new();
+    fn take_f64(dst: &mut serde_json::Map<String, Value>, src: &serde_json::Map<String, Value>, snake: &str, camel: &str) {
+        if let Some(v) = src.get(snake).or_else(|| src.get(camel)).and_then(Value::as_f64).filter(|x| x.is_finite() && *x > 0.0) {
+            dst.insert(camel.into(), json!(v));
+        }
+    }
+    if let Some(so) = obj.get("solver_options").and_then(Value::as_object) {
+        take_f64(&mut s_opts, so, "effort", "effort");
+        take_f64(&mut s_opts, so, "capacity_depth", "capacityDepth");
+        take_f64(&mut s_opts, so, "target_min_capacity", "targetMinCapacity");
+        take_f64(&mut s_opts, so, "max_node_dimension", "maxNodeDimension");
+        take_f64(&mut s_opts, so, "max_node_ratio", "maxNodeRatio");
+        take_f64(&mut s_opts, so, "min_node_area", "minNodeArea");
+    }
+    if !s_opts.contains_key("effort") {
+        take_f64(&mut s_opts, obj, "effort", "effort");
+    }
+    let expand_val = pr_obj.and_then(|m| m.get("expand"));
+    let expand_enabled = expand_val.and_then(Value::as_bool).unwrap_or(true);
+    if expand_enabled && !expanded_power_nets.is_empty() {
+        let mut pte = serde_json::Map::new();
+        pte.insert("onlyConnectionNames".into(), json!(expanded_power_nets));
+        pte.insert("widenInPlaceAtSearchLimit".into(), json!(true));
+        pte.insert("allowNewVias".into(), json!(false));
+        if let Some(eo) = expand_val.and_then(Value::as_object) {
+            if let Some(v) = eo.get("allow_new_vias").or_else(|| eo.get("allowNewVias")).and_then(Value::as_bool) {
+                pte.insert("allowNewVias".into(), json!(v));
+            }
+            if let Some(v) = eo.get("widen_in_place_at_search_limit").or_else(|| eo.get("widenInPlaceAtSearchLimit")).and_then(Value::as_bool) {
+                pte.insert("widenInPlaceAtSearchLimit".into(), json!(v));
+            }
+        }
+        s_opts.insert("powerTraceExpansion".into(), Value::Object(pte));
+    }
+    if !s_opts.is_empty() {
+        srj["_solver_options"] = Value::Object(s_opts);
+        report.applied = true;
+    }
+
+    // 6. Optional project-local rules/stage hook (`.backplane/routers/tscircuit-hook.mjs` or `rules.hook`).
+    if let Some(hp) = resolve_rules_hook(board_path, rules)? {
+        srj["_rules_hook"] = json!(hp);
+        report.hook_path = Some(hp);
+        report.applied = true;
+    }
+
+    Ok(report)
 }
 
 /// Check that a routed net's tracks and vias don't short or violate copper clearance against
 /// pads/tracks/vias/holes belonging to other nets on `board`.
 fn check_routed_clearance(board: &Board, net: &str, r: &Routed, width: f64) -> Result<(), String> {
-    check_routed_clearance_opts(board, net, r, width, None)
+    check_routed_clearance_with_override(board, net, r, width, None, None)
 }
 
 /// Same as `check_routed_clearance`, with tune-mode awareness:
@@ -940,9 +1475,20 @@ fn check_routed_clearance_opts(
     width: f64,
     replaced_batch: Option<&std::collections::HashSet<&str>>,
 ) -> Result<(), String> {
-    let min_clr = board.clearance.get(net).copied().unwrap_or(board.min_clearance).max(0.0);
-    // Allow a tiny 0.02 mm tolerance for solver grid rounding; reject real shorts/clearance violations.
-    let req_track = (width * 0.5 + min_clr - 0.02).max(0.0);
+    check_routed_clearance_with_override(board, net, r, width, replaced_batch, None)
+}
+
+fn check_routed_clearance_with_override(
+    board: &Board,
+    net: &str,
+    r: &Routed,
+    width: f64,
+    replaced_batch: Option<&std::collections::HashSet<&str>>,
+    clearance_override: Option<f64>,
+) -> Result<(), String> {
+    let min_clr = clearance_override
+        .unwrap_or_else(|| board.clearance.get(net).copied().unwrap_or(board.min_clearance))
+        .max(0.0);
     let orig_own_tracks: Vec<(P, P, u64)> = if replaced_batch.is_some() {
         board.items.iter().filter_map(|it| {
             if it.kind == Kind::Track && it.net == net {
@@ -962,13 +1508,16 @@ fn check_routed_clearance_opts(
                 && super::kroute::seg_dist(b, oa, ob) <= 0.01
         })
     };
-    for (a, b, layer) in &r.tracks {
+    for (idx, (a, b, layer)) in r.tracks.iter().enumerate() {
+        let seg_w = r.track_widths.get(idx).copied().filter(|w| w.is_finite() && *w > 0.0).unwrap_or(width);
+        // Allow a tiny 0.02 mm tolerance for solver grid rounding; reject real shorts/clearance violations.
+        let req_track = (seg_w * 0.5 + min_clr - 0.02).max(0.0);
         let mask = 1u64 << (*layer).min(63);
         if !orig_own_tracks.is_empty() && on_orig_track(*a, *b, mask) {
             continue;
         }
         let len = a.dist(*b);
-        let steps = ((len / (width.max(0.15) * 0.5)).ceil() as usize).clamp(1, 128);
+        let steps = ((len / (seg_w.max(0.15) * 0.5)).ceil() as usize).clamp(1, 128);
         for it in &board.items {
             if it.kind == Kind::Edge || it.net == net || (it.layers & mask) == 0 { continue }
             if matches!(it.kind, Kind::KeepVias) { continue }
@@ -1624,24 +2173,53 @@ pub async fn tune_board(
         }
     }
 
-    Ok(RouteOutcome { results, elapsed_ms, version, solver, outliers })
+    Ok(RouteOutcome {
+        results,
+        elapsed_ms,
+        version,
+        solver,
+        outliers,
+        relaxed_nets: Vec::new(),
+        power_rails_thickened: Vec::new(),
+        rules_applied: false,
+        hook_applied: false,
+    })
 }
 
 /// Full end-to-end helper called by `kicad_edit` `"route"` when `"engine": "tscircuit"`.
 pub async fn route_board(
     board: &Board,
     nets: &[String],
-    wof: &HashMap<String, f64>,
+    wof: &mut HashMap<String, f64>,
     via_override: Option<(f64, f64)>,
     allowed_layers: &[usize],
     op: &Value,
     timeout_secs: u64,
+    board_path: Option<&str>,
 ) -> Result<RouteOutcome, String> {
+    let project_rules = load_project_rules(board_path);
+    let mut inline_rules = op.get("rules").cloned().unwrap_or(Value::Null);
+    if let Some(eff) = op.get("effort").and_then(Value::as_f64).filter(|v| *v > 0.0 && v.is_finite()) {
+        if !inline_rules.is_object() {
+            inline_rules = json!({});
+        }
+        if inline_rules.get("effort").is_none() {
+            inline_rules["effort"] = json!(eff);
+        }
+    }
+    let merged_rules = merge_rules(project_rules.as_ref().map(|(_, v)| v), if inline_rules.is_null() { None } else { Some(&inline_rules) });
+    let full_board = merged_rules.get("full_board").and_then(Value::as_bool).unwrap_or(false);
+    let corridor_margin = merged_rules.get("corridor_margin").and_then(Value::as_f64).unwrap_or(8.0);
+
     let min_via = via_override.map(|(s, _)| s)
         .or_else(|| board.spans.first().map(|s| s.size))
         .unwrap_or(0.6);
-    let (mut srj, active_layers) = to_simple_route_json_with_layers(board, nets, wof, min_via, allowed_layers);
+    let (mut srj, active_layers) = to_simple_route_json_with_opts(board, nets, wof, min_via, allowed_layers, full_board, corridor_margin);
     apply_high_speed_constraints_mapped(&mut srj, board, op, &active_layers);
+    let mut rule_report = apply_custom_rules_mapped(&mut srj, board, &merged_rules, &active_layers, wof, board_path)?;
+    if let Some((pp, _)) = project_rules {
+        rule_report.project_rules_path = Some(pp.to_string_lossy().into_owned());
+    }
     if let Some(sh) = op["solver"].as_str().filter(|s| !s.trim().is_empty()) {
         srj["_solver"] = json!(sh.trim());
     }
@@ -1652,6 +2230,10 @@ pub async fn route_board(
             version: String::new(),
             solver: String::new(),
             outliers: Vec::new(),
+            relaxed_nets: rule_report.relaxed_nets,
+            power_rails_thickened: rule_report.power_rails_thickened,
+            rules_applied: rule_report.applied,
+            hook_applied: false,
         });
     }
     let out = run_external(&srj, timeout_secs).await?;
@@ -1659,12 +2241,16 @@ pub async fn route_board(
     let version = out["version"].as_str().unwrap_or("").to_string();
     let solver = out["solver"].as_str().unwrap_or("").to_string();
     let outliers = out["length_matching"]["outliers"].as_array().cloned().unwrap_or_default();
+    let hook_applied = out["hook_applied"].as_bool().unwrap_or(false);
     let parsed = parse_traces_mapped(&out, board, nets, via_override, &active_layers, true);
     let results = parsed.into_iter().map(|(net, res)| {
         match res {
             Ok(r) => {
                 let w = wof.get(&net).copied().unwrap_or(0.15);
-                match check_routed_clearance(board, &net, &r, w) {
+                let clr_ov = rule_report.clearance_overrides.get(&net)
+                    .or_else(|| rule_report.clearance_overrides.get("*"))
+                    .copied();
+                match check_routed_clearance_with_override(board, &net, &r, w, None, clr_ov) {
                     Ok(()) => (net, Ok(r)),
                     Err(why) => (net, Err((Routed::default(), why))),
                 }
@@ -1672,7 +2258,17 @@ pub async fn route_board(
             Err(e) => (net, Err(e)),
         }
     }).collect();
-    Ok(RouteOutcome { results, elapsed_ms, version, solver, outliers })
+    Ok(RouteOutcome {
+        results,
+        elapsed_ms,
+        version,
+        solver,
+        outliers,
+        relaxed_nets: rule_report.relaxed_nets,
+        power_rails_thickened: rule_report.power_rails_thickened,
+        rules_applied: rule_report.applied,
+        hook_applied,
+    })
 }
 
 #[cfg(test)]
@@ -2068,5 +2664,178 @@ mod tests {
         });
         let parsed = parse_traces_mapped(&out, &b, &["DQ17".into()], None, &active, false);
         assert_eq!(parsed[0].1.as_ref().unwrap().vias.len(), 0, "tune mode must never emit new vias");
+    }
+
+    #[test]
+    fn apply_custom_rules_overrides_clearances_keepouts_priority_and_solver_options() {
+        let mut b = sample_board();
+        b.clearance.insert("SDA".into(), 0.25);
+        b.clearance.insert("CLK".into(), 0.20);
+        b.items.push(Item { shape: Shape::Rect(P(5.0, 15.0), 0.5, 0.5, 0.0, 0.0), layers: 0b0001, net: "CLK".into(), kind: Kind::Pad, of: ("U1".into(), "2".into()), smd: true });
+        b.items.push(Item { shape: Shape::Rect(P(25.0, 15.0), 0.5, 0.5, 0.0, 0.0), layers: 0b0001, net: "CLK".into(), kind: Kind::Pad, of: ("R2".into(), "1".into()), smd: true });
+        let mut wof = HashMap::new();
+        wof.insert("SDA".into(), 0.20);
+        wof.insert("CLK".into(), 0.20);
+        let nets = vec!["SDA".into(), "CLK".into()];
+        let (mut srj, active) = to_simple_route_json_with_layers(&b, &nets, &wof, 0.5, &[]);
+        let obs_before = srj["obstacles"].as_array().unwrap().len();
+
+        let rules = json!({
+            "clearance": 0.18,
+            "board_edge_clearance": 0.4,
+            "allow_via_in_pad": true,
+            "priority_nets": ["CLK"],
+            "keepouts": [{ "x0": 10.0, "y0": 2.0, "x1": 14.0, "y1": 6.0, "layers": ["F.Cu"] }],
+            "net_rules": {
+                "SDA": { "width": 0.12, "clearance": 0.15 }
+            },
+            "solver_options": { "effort": 2.5, "capacity_depth": 6 }
+        });
+        let rep = apply_custom_rules_mapped(&mut srj, &b, &rules, &active, &mut wof, None).unwrap();
+        assert!(rep.applied);
+        assert_eq!(srj["defaultObstacleMargin"], 0.18);
+        assert_eq!(srj["minBoardEdgeClearance"], 0.4);
+        assert_eq!(srj["allowViaInPad"], true);
+        assert_eq!(srj["obstacles"].as_array().unwrap().len(), obs_before + 1);
+        // CLK promoted ahead of SDA via priority_nets
+        let conns = srj["connections"].as_array().unwrap();
+        assert_eq!(conns[0]["name"], "CLK");
+        assert_eq!(conns[1]["name"], "SDA");
+        // Per-net width override updated both wof and SRJ nominalTraceWidth + minTraceWidth
+        assert!((wof["SDA"] - 0.12).abs() < 1e-9);
+        assert_eq!(conns[1]["nominalTraceWidth"], 0.12);
+        assert_eq!(srj["minTraceWidth"], 0.12);
+        // Both SDA (0.25 -> 0.15) and CLK (0.20 -> 0.18 global) disclosed in relaxed_nets
+        assert_eq!(rep.relaxed_nets.len(), 2);
+        assert_eq!(rep.clearance_overrides["SDA"], 0.15);
+        assert_eq!(srj["_solver_options"]["effort"], 2.5);
+        assert_eq!(srj["_solver_options"]["capacityDepth"], 6.0);
+    }
+
+    #[test]
+    fn custom_clearance_override_is_honored_by_post_route_validator() {
+        let mut b = sample_board();
+        b.min_clearance = 0.15;
+        b.clearance.insert("SDA".into(), 0.25);
+        // Place an unrelated pad well away from sample_board's KeepTracks box at (15, 10),
+        // with pad bottom edge at y=4.28 and track centerline at y=4.0 (0.18 mm copper gap).
+        b.items.push(Item { shape: Shape::Rect(P(7.0, 4.78), 0.5, 0.5, 0.0, 0.0), layers: 0b0001, net: "OTHER".into(), kind: Kind::Pad, of: ("U2".into(), "1".into()), smd: true });
+        let r = Routed { tracks: vec![(P(4.0, 4.0), P(10.0, 4.0), 0)], track_widths: vec![], vias: vec![], length: 6.0 };
+        assert!(check_routed_clearance(&b, "SDA", &r, 0.20).is_err(), "strict 0.25 mm netclass must reject 0.18 mm gap");
+        assert!(check_routed_clearance_with_override(&b, "SDA", &r, 0.20, None, Some(0.15)).is_ok(), "explicit 0.15 mm rule override must accept 0.18 mm gap");
+    }
+
+    #[test]
+    fn load_project_rules_and_hook_resolution_enforce_project_boundary() {
+        let root = crate::plat::tmp::dir("tsci-rules");
+        let _ = std::fs::remove_dir_all(&root);
+        let bp = root.join(".backplane");
+        let routers = bp.join("routers");
+        std::fs::create_dir_all(&routers).unwrap();
+        let board_file = root.join("main.kicad_pcb");
+        std::fs::write(&board_file, "(kicad_pcb)").unwrap();
+        std::fs::write(
+            bp.join("tscircuit-rules.json"),
+            r#"{"clearance": 0.18, "priority_nets": ["CLK"], "net_rules": {"A": {"width": 0.25}}, "solver_options": {"effort": 1.5}}"#,
+        ).unwrap();
+        let hook_file = routers.join("tscircuit-hook.mjs");
+        std::fs::write(&hook_file, "export function transformSrj(srj) { return srj; }\n").unwrap();
+
+        let board_s = board_file.to_string_lossy().into_owned();
+        let (_, proj) = load_project_rules(Some(&board_s)).expect("project rules loaded");
+        let inline = json!({
+            "priority_nets": ["USB_DP"],
+            "net_rules": { "B": { "width": 0.12 } },
+            "solver_options": { "capacity_depth": 7 }
+        });
+        let merged = merge_rules(Some(&proj), Some(&inline));
+        assert_eq!(merged["clearance"], 0.18);
+        assert_eq!(merged["priority_nets"], json!(["USB_DP", "CLK"]));
+        assert_eq!(merged["net_rules"]["A"]["width"], 0.25);
+        assert_eq!(merged["net_rules"]["B"]["width"], 0.12);
+        assert_eq!(merged["solver_options"]["effort"], 1.5);
+        assert_eq!(merged["solver_options"]["capacity_depth"], 7);
+
+        // Auto-discovers `.backplane/routers/tscircuit-hook.mjs`
+        let auto_hook = resolve_rules_hook(Some(&board_s), &merged).unwrap();
+        assert!(auto_hook.is_some());
+        // Opting out disables auto-discovery
+        let disabled = resolve_rules_hook(Some(&board_s), &json!({"use_project_hook": false})).unwrap();
+        assert!(disabled.is_none());
+        // Path traversal outside project folder is rejected
+        let outside = root.parent().unwrap().join(format!("bp-outside-hook-{}.mjs", std::process::id()));
+        std::fs::write(&outside, "export default {};").unwrap();
+        let bad = resolve_rules_hook(Some(&board_s), &json!({"hook": outside.to_string_lossy()}));
+        assert!(bad.is_err(), "hook outside project directory must be refused");
+
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_power_rail_net_classifies_rails_and_excludes_control_signals() {
+        for pwr in ["GND", "AGND", "VDD", "/Power/+3V3", "+5V_RAW", "VBUS", "VBAT", "+12V", "-5V", "3V3", "P1V8", "VSYS", "COM", "NEG", "PWR_D10"] {
+            assert!(is_power_rail_net(pwr), "expected `{pwr}` to be classified as power rail");
+        }
+        for sig in ["SDA", "SCL", "SPI_CLK", "USB_DP", "VDD_EN", "PWR_GOOD", "VBUS_SENSE", "VCC_PG", "+3V3_FLT", "BAT_MON", "GPIO_12"] {
+            assert!(!is_power_rail_net(sig), "expected `{sig}` NOT to be classified as power rail");
+        }
+    }
+
+    #[test]
+    fn power_rails_auto_thicken_bumps_power_width_and_enables_power_trace_expansion() {
+        let mut b = sample_board();
+        b.items.push(Item { shape: Shape::Rect(P(5.0, 15.0), 0.5, 0.5, 0.0, 0.0), layers: 0b0001, net: "VBUS".into(), kind: Kind::Pad, of: ("J1".into(), "1".into()), smd: true });
+        b.items.push(Item { shape: Shape::Rect(P(25.0, 15.0), 0.5, 0.5, 0.0, 0.0), layers: 0b0001, net: "VBUS".into(), kind: Kind::Pad, of: ("U2".into(), "1".into()), smd: true });
+        b.items.push(Item { shape: Shape::Rect(P(5.0, 5.0), 0.5, 0.5, 0.0, 0.0), layers: 0b0001, net: "+3V3".into(), kind: Kind::Pad, of: ("U2".into(), "2".into()), smd: true });
+        b.items.push(Item { shape: Shape::Rect(P(25.0, 5.0), 0.5, 0.5, 0.0, 0.0), layers: 0b0001, net: "+3V3".into(), kind: Kind::Pad, of: ("U1".into(), "2".into()), smd: true });
+        let mut wof = HashMap::new();
+        wof.insert("SDA".into(), 0.20);
+        wof.insert("VBUS".into(), 0.20);
+        wof.insert("+3V3".into(), 0.20);
+        let nets = vec!["SDA".into(), "VBUS".into(), "+3V3".into()];
+        let (mut srj, active) = to_simple_route_json_with_layers(&b, &nets, &wof, 0.5, &[]);
+
+        // Even with only a per-rail custom width for VBUS, +3V3 auto-thickens to 0.40 mm while SDA stays 0.20 mm.
+        let rules = json!({
+            "power_rails": {
+                "widths": { "VBUS": 0.65 }
+            }
+        });
+        let rep = apply_custom_rules_mapped(&mut srj, &b, &rules, &active, &mut wof, None).unwrap();
+        assert!((wof["SDA"] - 0.20).abs() < 1e-9, "signal net stays at 0.20 mm");
+        assert!((wof["+3V3"] - 0.40).abs() < 1e-9, "+3V3 auto-thickens to 0.40 mm default");
+        assert!((wof["VBUS"] - 0.65).abs() < 1e-9, "VBUS honors explicit 0.65 mm power width");
+        // minTraceWidth stays at 0.20 mm so PowerTraceExpansionSolver can neck down into tight pads
+        assert_eq!(srj["minTraceWidth"], 0.20);
+        assert_eq!(rep.power_rails_thickened.len(), 2);
+        let pte = &srj["_solver_options"]["powerTraceExpansion"];
+        assert_eq!(pte["widenInPlaceAtSearchLimit"], true);
+        let only = pte["onlyConnectionNames"].as_array().unwrap();
+        assert_eq!(only.len(), 2);
+        assert!(only.contains(&json!("VBUS")) && only.contains(&json!("+3V3")));
+    }
+
+    #[test]
+    fn parse_traces_preserves_per_segment_expanded_widths() {
+        let b = sample_board();
+        let active = vec![0, 1, 2, 3];
+        let out = json!({
+            "ok": true,
+            "traces": [{
+                "type": "pcb_trace",
+                "connection_name": "VBUS",
+                "route": [
+                    { "route_type": "wire", "x": 5.0, "y": 10.0, "width": 0.20, "layer": "top" },
+                    { "route_type": "wire", "x": 7.0, "y": 10.0, "width": 0.20, "layer": "top" },
+                    { "route_type": "wire", "x": 23.0, "y": 10.0, "width": 0.60, "layer": "top" },
+                    { "route_type": "wire", "x": 25.0, "y": 10.0, "width": 0.20, "layer": "top" }
+                ]
+            }]
+        });
+        let parsed = parse_traces_mapped(&out, &b, &["VBUS".into()], None, &active, true);
+        let r = parsed[0].1.as_ref().unwrap();
+        assert_eq!(r.tracks.len(), 3);
+        assert_eq!(r.track_widths, vec![0.20, 0.60, 0.20]);
     }
 }

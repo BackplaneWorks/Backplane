@@ -1424,8 +1424,8 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-const ALL_OPS: &str = "find, move, set, add, delete, route, place, place_footprint, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+const ALL_OPS: &str = "find, move, set, add, delete, route, comb, pour, place, place_footprint, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
+fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "comb", "pour", "place", "place_footprint", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -1986,7 +1986,7 @@ impl Run<'_> {
                 let span = |n: &String| { let bb = board.items.iter().filter(|i| i.net == *n).map(|i| i.shape.bbox()).fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, x| (m.0.min(x.0), m.1.min(x.1), m.2.max(x.2), m.3.max(x.3))); (bb.2 - bb.0).hypot(bb.3 - bb.1) };
                 nets.sort_by(|a, z| span(a).partial_cmp(&span(z)).unwrap_or(std::cmp::Ordering::Equal));
                 let ws: Vec<f64> = nets.iter().map(|n| width(n)).collect(); if let Some(k) = ws.iter().position(|w| *w <= 0.0) { return Err(format!("{} has no track width: give width", nets[k])) }
-                let wof: std::collections::HashMap<String, f64> = nets.iter().cloned().zip(ws).collect(); let copper = board.layers.clone();
+                let mut wof: std::collections::HashMap<String, f64> = nets.iter().cloned().zip(ws).collect(); let copper = board.layers.clone();
                 let stands: Vec<kr::Item> = board.items.iter().filter(|i| matches!(i.kind, kr::Kind::Pad | kr::Kind::Via) && self.vacated.iter().any(|v| v.0 == i.net)).cloned().collect();
                 let engine = super::tscircuit_router::resolve_engine(op["engine"].as_str(), self.c.autorouter(), nets.len())?;
                 let tune_mode = engine == "tscircuit" && (op["mode"].as_str() == Some("tune") || op["length_match"].as_bool() == Some(true));
@@ -1994,10 +1994,10 @@ impl Run<'_> {
                 type Res = Vec<(String, Result<kr::Routed, (kr::Routed, String)>)>;
                 let (res, wof, budgeted, unrouted, tsci_meta) = if tune_mode {
                     let o = super::tscircuit_router::tune_board(&board, &nets, &wof, via, &layers, op, timeout_secs, Some(&self.path)).await?;
-                    (o.results, wof, false, vec![], Some((o.elapsed_ms, o.solver, o.outliers)))
+                    (o.results, wof, false, vec![], Some((o.elapsed_ms, o.solver, o.outliers, o.relaxed_nets, o.power_rails_thickened, o.rules_applied, o.hook_applied)))
                 } else if engine == "tscircuit" {
-                    let o = super::tscircuit_router::route_board(&board, &nets, &wof, via, &layers, op, timeout_secs).await?;
-                    (o.results, wof, false, vec![], Some((o.elapsed_ms, o.solver, o.outliers)))
+                    let o = super::tscircuit_router::route_board(&board, &nets, &mut wof, via, &layers, op, timeout_secs, Some(&self.path)).await?;
+                    (o.results, wof, false, vec![], Some((o.elapsed_ms, o.solver, o.outliers, o.relaxed_nets, o.power_rails_thickened, o.rules_applied, o.hook_applied)))
                 } else {
                     let route_limit = self.timeouts.route.min(self.deadline.saturating_duration_since(std::time::Instant::now()));
                     if route_limit.is_zero() { return Err(format!("kicad_edit timed out after {} before board routing", fmt_dur(self.timeouts.total))) }
@@ -2038,7 +2038,10 @@ impl Run<'_> {
                 };
                 let (mut items, mut routed, mut failed) = (vec![], vec![], vec![]); self.touched.extend(wof.keys().cloned());
                 for (net, r) in res { let (r, why) = match r { Ok(r) => (r, None), Err((r, e)) => (r, Some(e)) };
-                    for (a, z, l) in &r.tracks { items.push(json!({"@type": format!("{BT}Track"), "start": to_xy(a.0, a.1), "end": to_xy(z.0, z.1), "width": {"value_nm": nm(wof[&net])}, "layer": layer_enum(&copper[*l]), "net": {"name": net}})) }
+                    for (idx, (a, z, l)) in r.tracks.iter().enumerate() {
+                        let tw = r.track_widths.get(idx).copied().filter(|w| w.is_finite() && *w > 0.0).unwrap_or(wof[&net]);
+                        items.push(json!({"@type": format!("{BT}Track"), "start": to_xy(a.0, a.1), "end": to_xy(z.0, z.1), "width": {"value_nm": nm(tw)}, "layer": layer_enum(&copper[*l]), "net": {"name": net}}));
+                    }
                     for (p, s) in &r.vias { let (a, z) = (layer_enum(&copper[s.from]), layer_enum(&copper[s.to]));
                         // like one of the board's own vias of that kind where it has one (its filling, capping and tenting), else a plain one
                         let mut v = if s.like.is_object() && via.is_none() { let mut v = s.like.clone(); if let Some(o) = v.as_object_mut() { o.remove("id"); o.remove("parent"); } v }
@@ -2246,7 +2249,15 @@ impl Run<'_> {
                 let whole = routed.iter().filter(|r| r["length"] == 0.0).count(); routed.retain(|r| r["length"] != 0.0);
                 let routed_total = routed.len();
                 let mut out = if routed_total > CAP_ITEMS { routed.truncate(CAP_ITEMS); json!({"routed": routed, "routed_total": routed_total, "routed_truncated": routed_total - CAP_ITEMS, "engine": engine}) } else { json!({"routed": routed, "engine": engine}) };
-                if let Some((ms, sv, outliers)) = tsci_meta { out["elapsed_ms"] = json!(ms); if !sv.is_empty() { out["solver"] = json!(sv); } if !outliers.is_empty() { out["bus_outliers"] = json!(outliers); } }
+                if let Some((ms, sv, outliers, relaxed_nets, power_rails_thickened, rules_applied, hook_applied)) = tsci_meta {
+                    out["elapsed_ms"] = json!(ms);
+                    if !sv.is_empty() { out["solver"] = json!(sv); }
+                    if !outliers.is_empty() { out["bus_outliers"] = json!(outliers); }
+                    if rules_applied { out["rules_applied"] = json!(true); }
+                    if hook_applied { out["hook_applied"] = json!(true); }
+                    if !relaxed_nets.is_empty() { out["relaxed_nets"] = json!(relaxed_nets); }
+                    if !power_rails_thickened.is_empty() { out["power_rails_thickened"] = json!(power_rails_thickened); }
+                }
                 if ripped > 0 { out["ripped_up"] = json!(ripped) }
                 if !crossing.is_empty() {
                     let ct = crossing.len();
@@ -2260,6 +2271,227 @@ impl Run<'_> {
                 }
                 if budgeted { out["budgeted"] = json!(true); if !unrouted.is_empty() { out["unrouted"] = json!(unrouted); out["note"] = json!("the time budget ran out: the nets in `unrouted` were not routed; the copper routed is kept and saved. Send the same op again for those nets (ripup: false keeps what is there).") } }
                 Ok(out)
+            }
+            "comb" => {
+                use super::kroute as kr;
+                if !self.board { return Err("comb optimizes routed copper on a board: give a .kicad_pcb".into()) }
+                let pats: Vec<String> = match &op["comb"] {
+                    Value::Bool(true) => vec!["*".into()],
+                    Value::String(s) if !s.trim().is_empty() => vec![s.clone()],
+                    Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                    _ => vec![],
+                };
+                if pats.is_empty() { return Err("comb takes true, \"*\", a net glob, or a list of net names: {comb: \"*\", lock: [\"GND\", \"USB_*\"]}".into()) }
+                let lock_pats: Vec<String> = match &op["lock"] {
+                    Value::String(s) if !s.trim().is_empty() => vec![s.clone()],
+                    Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+                    _ => vec![],
+                };
+                self.settle(i).await?;
+                let (mut board, classes) = self.model().await?;
+                let copper = board.layers.clone();
+                let layers = op["layers"].as_array().into_iter().flatten()
+                    .map(|l| { let l = l.as_str().unwrap_or(""); board.layer(l).ok_or(format!("no copper layer `{l}`: {}", board.layers.join(", "))) })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let via = op["via"]["size"].as_f64().zip(op["via"]["drill"].as_f64());
+                let vias = op["vias"].as_bool().unwrap_or(true);
+                let via_weight = op["via_weight"].as_f64().unwrap_or(10.0).clamp(0.0, 200.0);
+                let passes = op["passes"].as_u64().unwrap_or(2).clamp(1, 3) as usize;
+                let mut nets: Vec<String> = classes.as_object().into_iter().flatten()
+                    .map(|(n, _)| n.clone())
+                    .filter(|n| !n.is_empty() && pats.iter().any(|p| net_match(p, n)) && !lock_pats.iter().any(|p| net_match(p, n)))
+                    .collect();
+                nets.sort();
+                nets.dedup();
+                let width_for = |n: &str| -> f64 {
+                    op["width"].as_f64().unwrap_or_else(|| {
+                        let cw = mm(&classes[n]["board"]["track_width"]["value_nm"]);
+                        if cw > 0.0 {
+                            cw
+                        } else {
+                            board.items.iter().find_map(|it| {
+                                if it.kind == kr::Kind::Track && it.net == n {
+                                    if let kr::Shape::Capsule(_, _, r) = it.shape { return Some(r * 2.0) }
+                                }
+                                None
+                            }).unwrap_or(0.0)
+                        }
+                    })
+                };
+                let wof: std::collections::HashMap<String, f64> = nets.iter().map(|n| (n.clone(), width_for(n))).collect();
+                let route_limit = self.timeouts.route.min(self.deadline.saturating_duration_since(std::time::Instant::now()));
+                if route_limit.is_zero() { return Err(format!("kicad_edit timed out after {} before comb cleanup", fmt_dur(self.timeouts.total))) }
+                let budget = op["budget"].as_f64().unwrap_or(120.0).clamp(0.0, 300.0);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(budget).min(route_limit);
+                let wof_bg = wof.clone();
+                let sum = tokio::time::timeout(route_limit + std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || {
+                    kr::comb_nets(&mut board, &nets, &wof_bg, &layers, vias, via, via_weight, passes, Some(deadline))
+                })).await
+                    .map_err(|_| format!("comb cleanup timed out after {}", fmt_dur(route_limit)))?
+                    .map_err(|e| format!("comb cleanup stopped: {e}"))?;
+
+                let improved_nets: Vec<String> = sum.improved.iter().map(|e| e.net.clone()).collect();
+                let mut rows: Vec<Value> = Vec::new();
+                let mut total_saved_mm = 0.0f64;
+                let mut total_saved_vias: i64 = 0;
+                if !improved_nets.is_empty() {
+                    self.touched.extend(improved_nets.iter().cloned());
+                    let mut old_ids: Vec<Value> = Vec::new();
+                    for k in ["track", "arc", "via"] {
+                        for (raw, _) in self.items(k).await? {
+                            if raw["net"]["name"].as_str().is_some_and(|n| improved_nets.iter().any(|x| x == n)) {
+                                old_ids.push(raw["id"].clone());
+                            }
+                        }
+                    }
+                    let mut new_items: Vec<Value> = Vec::new();
+                    for e in &sum.improved {
+                        let w = wof.get(&e.net).copied().unwrap_or(0.2);
+                        for (a, z, l) in &e.routed.tracks {
+                            new_items.push(json!({"@type": format!("{BT}Track"), "start": to_xy(a.0, a.1), "end": to_xy(z.0, z.1), "width": {"value_nm": nm(w)}, "layer": layer_enum(&copper[*l]), "net": {"name": e.net}}));
+                        }
+                        for (p, s) in &e.routed.vias {
+                            let (a, z) = (layer_enum(&copper[s.from]), layer_enum(&copper[s.to]));
+                            let mut v = if s.like.is_object() && via.is_none() {
+                                let mut v = s.like.clone();
+                                if let Some(o) = v.as_object_mut() { o.remove("id"); o.remove("parent"); }
+                                v
+                            } else {
+                                json!({"@type": format!("{BT}Via"), "type": s.ty, "pad_stack": {"type": "PST_NORMAL", "layers": [a, z], "drill": {"start_layer": a, "end_layer": z, "diameter": to_xy(s.drill, s.drill), "shape": "DS_CIRCLE"}, "copper_layers": [{"layer": "BL_F_Cu", "shape": "PSS_CIRCLE", "size": to_xy(s.size, s.size)}]}})
+                            };
+                            v["position"] = to_xy(p.0, p.1);
+                            v["net"] = json!({"name": e.net});
+                            new_items.push(v);
+                        }
+                        let saved_mm = e.length_before - e.length_after;
+                        let saved_vias = e.vias_before as i64 - e.vias_after as i64;
+                        total_saved_mm += saved_mm;
+                        total_saved_vias += saved_vias;
+                        let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+                        rows.push(json!({
+                            "net": e.net,
+                            "length_before": r3(e.length_before),
+                            "length_after": r3(e.length_after),
+                            "saved_mm": r3(saved_mm),
+                            "vias_before": e.vias_before,
+                            "vias_after": e.vias_after,
+                            "saved_vias": saved_vias,
+                        }));
+                    }
+                    self.begin().await?;
+                    self.refill_all = true;
+                    if !old_ids.is_empty() {
+                        let r = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": old_ids})).await?;
+                        if let Some(bad) = r["deleted_items"].as_array().into_iter().flatten().find(|d| !matches!(d["status"].as_str().unwrap_or("IDS_OK"), "IDS_OK" | "IDS_DEFERRED")) {
+                            return Err(format!("{} {}", bad["status"].as_str().unwrap_or(""), bad["id"]["value"].as_str().unwrap_or("")));
+                        }
+                    }
+                    if !new_items.is_empty() {
+                        let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": new_items})).await?;
+                        if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+                    }
+                }
+                let improved_count = rows.len();
+                let mut out = if improved_count > CAP_ITEMS {
+                    rows.truncate(CAP_ITEMS);
+                    json!({"combed": rows, "improved_count": improved_count, "combed_truncated": improved_count - CAP_ITEMS})
+                } else {
+                    json!({"combed": rows, "improved_count": improved_count})
+                };
+                out["unchanged"] = json!(sum.unchanged);
+                out["skipped"] = json!(sum.skipped);
+                out["total_saved_mm"] = json!((total_saved_mm * 1000.0).round() / 1000.0);
+                out["total_saved_vias"] = json!(total_saved_vias);
+                if sum.budgeted { out["budgeted"] = json!(true); }
+                Ok(out)
+            }
+            "pour" => {
+                use super::kroute as kr;
+                if !self.board { return Err("pour creates copper pours/planes on a board: give a .kicad_pcb".into()) }
+                let specs: Vec<Value> = match &op["pour"] {
+                    Value::Object(_) => vec![op["pour"].clone()],
+                    Value::Array(a) if !a.is_empty() => a.clone(),
+                    _ => return Err("pour takes a pour spec or list: {pour: {net: \"+3V3\", layer: \"In2.Cu\", parts: [\"U1\", \"C1\"], margin: 1.5, priority: 1}}".into()),
+                };
+                self.settle(i).await?;
+                let (board, classes) = self.model().await?;
+                let mut zone_items: Vec<Value> = Vec::new();
+                let mut rows: Vec<Value> = Vec::new();
+                for (idx, sp) in specs.iter().enumerate() {
+                    let Some(so) = sp.as_object() else { return Err(format!("pour item {} must be an object", idx + 1)) };
+                    let raw_net = so.get("net").and_then(Value::as_str).map(str::trim).unwrap_or("");
+                    if raw_net.is_empty() { return Err(format!("pour item {} requires `net` (e.g. \"GND\", \"+3V3\", \"VBUS\")", idx + 1)) }
+                    let net = classes.as_object().into_iter().flatten()
+                        .map(|(n, _)| n.as_str())
+                        .find(|n| *n == raw_net || net_match(raw_net, n))
+                        .unwrap_or(raw_net)
+                        .to_string();
+                    let ls: Vec<String> = match so.get("layers").and_then(Value::as_array) {
+                        Some(a) if !a.is_empty() => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                        _ => vec![so.get("layer").and_then(Value::as_str).unwrap_or("In1.Cu").to_string()],
+                    };
+                    for l in &ls {
+                        if board.layer(l).is_none() {
+                            return Err(format!("pour item {}: no copper layer `{l}` (board has {})", idx + 1, board.layers.join(", ")));
+                        }
+                    }
+                    let pts: Vec<[f64; 2]> = if let Some(ol) = so.get("outline").and_then(Value::as_array) {
+                        if ol.len() < 3 { return Err(format!("pour item {}: outline needs at least 3 points", idx + 1)) }
+                        ol.iter().map(|p| pair(p).map(|(x, y)| [x, y]).ok_or(format!("pour item {}: outline point is [x, y] mm", idx + 1))).collect::<Result<_, _>>()?
+                    } else if let Some(bx) = so.get("box").and_then(Value::as_array).filter(|a| a.len() == 4) {
+                        let vals: Vec<f64> = bx.iter().filter_map(Value::as_f64).collect();
+                        if vals.len() != 4 { return Err(format!("pour item {}: box is [x0, y0, x1, y1] mm", idx + 1)) }
+                        let (x0, y0, x1, y1) = (vals[0].min(vals[2]), vals[1].min(vals[3]), vals[0].max(vals[2]), vals[1].max(vals[3]));
+                        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+                    } else {
+                        let full_board = so.get("board").and_then(Value::as_bool).unwrap_or(false);
+                        let parts: Vec<String> = so.get("parts").and_then(Value::as_array)
+                            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                            .unwrap_or_default();
+                        let margin = so.get("margin").and_then(Value::as_f64).unwrap_or(1.5);
+                        let edge_inset = so.get("edge_inset").and_then(Value::as_f64).unwrap_or(board.edge_clearance.max(0.3));
+                        kr::compute_pour_outline(&board, &net, &parts, full_board, margin, edge_inset)?
+                            .into_iter().map(|p| [p.0, p.1]).collect()
+                    };
+                    let clearance = so.get("clearance").and_then(Value::as_f64)
+                        .unwrap_or_else(|| board.clearance.get(&net).copied().unwrap_or(board.min_clearance).max(0.2));
+                    let min_width = so.get("min_width").and_then(Value::as_f64).unwrap_or(0.2);
+                    let priority = so.get("priority").and_then(Value::as_u64).unwrap_or(0);
+                    let name = so.get("name").and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("POUR_{}", net.trim_start_matches('/').replace(' ', "_")));
+                    let z = build(&json!({
+                        "zone": {
+                            "name": name,
+                            "net": net,
+                            "layers": ls,
+                            "priority": priority,
+                            "clearance": clearance,
+                            "min_width": min_width,
+                            "outline": pts,
+                        }
+                    }))?;
+                    let bb = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |m, p| [m[0].min(p[0]), m[1].min(p[1]), m[2].max(p[0]), m[3].max(p[1])]);
+                    zone_items.extend(z);
+                    self.touched.push(net.clone());
+                    rows.push(json!({
+                        "net": net,
+                        "name": name,
+                        "layers": ls,
+                        "priority": priority,
+                        "clearance": (clearance * 1000.0).round() / 1000.0,
+                        "corners": pts.len(),
+                        "box": bb,
+                    }));
+                }
+                if !zone_items.is_empty() {
+                    self.begin().await?;
+                    self.refill_all = true;
+                    let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": zone_items})).await?;
+                    if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+                }
+                Ok(json!({"pours": rows}))
             }
             "place" => {
                 use super::kroute as kr;

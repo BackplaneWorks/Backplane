@@ -505,6 +505,14 @@ async function main() {
 
   const wantSolver = typeof srj._solver === 'string' ? srj._solver.toLowerCase() : 'default';
   delete srj._solver;
+  let solverOptions =
+    srj._solver_options && typeof srj._solver_options === 'object' && !Array.isArray(srj._solver_options)
+      ? { ...srj._solver_options }
+      : {};
+  delete srj._solver_options;
+  const rulesHookPath = typeof srj._rules_hook === 'string' && srj._rules_hook.trim() ? srj._rules_hook.trim() : null;
+  delete srj._rules_hook;
+
   const pkg = await resolvePackage();
   const mod = pkg.mod || (await import(pkg.entryHref));
   // Prefer modern AutoroutingPipelineSolver (or AutoroutingPipelineSolver10_BgaFanout when solver="bga")
@@ -517,6 +525,36 @@ async function main() {
   } else if (wantSolver === 'legacy' && mod.CapacityMeshSolver) {
     SolverClass = mod.CapacityMeshSolver;
     solverName = 'CapacityMeshSolver';
+  }
+
+  // Optional project-local rules/stage hook (e.g. `.backplane/routers/tscircuit-hook.mjs`):
+  // lets agents customize SimpleRouteJson rules, solver options, or override individual
+  // BaseSolver stages in `pipelineDef` without writing an autorouter from scratch.
+  let hookMod = null;
+  let hookApplied = false;
+  if (rulesHookPath) {
+    if (!fs.existsSync(rulesHookPath)) {
+      throw new Error(`tscircuit rules hook not found: ${rulesHookPath}`);
+    }
+    hookMod = await import(pathToFileURL(rulesHookPath).href);
+    if (typeof hookMod.transformSrj === 'function') {
+      const ctx = { solverName, solverOptions, mod };
+      const maybe = await hookMod.transformSrj(srj, ctx);
+      if (maybe && typeof maybe === 'object') {
+        if (maybe.srj && typeof maybe.srj === 'object') {
+          Object.assign(srj, maybe.srj);
+        } else if (Array.isArray(maybe.connections) || Array.isArray(maybe.obstacles)) {
+          Object.assign(srj, maybe);
+        }
+        if (maybe.solverOptions && typeof maybe.solverOptions === 'object') {
+          solverOptions = { ...solverOptions, ...maybe.solverOptions };
+        }
+      }
+      if (ctx.solverOptions && typeof ctx.solverOptions === 'object') {
+        solverOptions = { ...solverOptions, ...ctx.solverOptions };
+      }
+      hookApplied = true;
+    }
   }
 
   // When @tscircuit/length-matching-solver is installed externally, defer length-matching
@@ -544,9 +582,10 @@ async function main() {
       }
     : srj;
 
-  const runSolver = (Cls, name) => {
+  const hasSolverOptions = Object.keys(solverOptions).length > 0;
+  const runSolver = (Cls, name, customInst) => {
     const t0 = Date.now();
-    const solver = new Cls(routeSrj);
+    const solver = customInst || (hasSolverOptions ? new Cls(routeSrj, solverOptions) : new Cls(routeSrj));
     let lastReport = t0;
     let iterations = 0;
     if (typeof solver.step === 'function') {
@@ -567,15 +606,25 @@ async function main() {
   };
 
   let run;
-  try {
-    run = runSolver(SolverClass, solverName);
-  } catch (err) {
-    if (wantSolver === 'bga' && mod.AutoroutingPipelineSolver && SolverClass !== mod.AutoroutingPipelineSolver) {
-      const why = err?.message || String(err);
-      solverName = `AutoroutingPipelineSolver (fallback from BgaFanout: ${why})`;
-      run = runSolver(mod.AutoroutingPipelineSolver, solverName);
-    } else {
-      throw err;
+  if (hookMod && typeof hookMod.createSolver === 'function') {
+    const customSolver = await hookMod.createSolver(routeSrj, solverOptions, mod);
+    if (!customSolver) {
+      throw new Error('tscircuit rules hook `createSolver` returned null/undefined');
+    }
+    hookApplied = true;
+    solverName = typeof customSolver.getSolverName === 'function' ? `${customSolver.getSolverName()} (hook)` : `${solverName} (hook)`;
+    run = runSolver(SolverClass, solverName, customSolver);
+  } else {
+    try {
+      run = runSolver(SolverClass, solverName);
+    } catch (err) {
+      if (wantSolver === 'bga' && mod.AutoroutingPipelineSolver && SolverClass !== mod.AutoroutingPipelineSolver) {
+        const why = err?.message || String(err);
+        solverName = `AutoroutingPipelineSolver (fallback from BgaFanout: ${why})`;
+        run = runSolver(mod.AutoroutingPipelineSolver, solverName);
+      } else {
+        throw err;
+      }
     }
   }
   const { solver, iterations, elapsed_ms } = run;
@@ -640,6 +689,8 @@ async function main() {
     error: ok ? undefined : String(solver.error || `${solverName} did not complete`),
     traces: finalTraces,
     ...(lengthMatchingInfo ? { length_matching: lengthMatchingInfo } : {}),
+    ...(hookApplied ? { hook_applied: true } : {}),
+    ...(hasSolverOptions ? { solver_options: solverOptions } : {}),
     elapsed_ms: totalElapsedMs,
     iterations,
     version: pkg.version,
