@@ -145,7 +145,7 @@ impl Agents {
         Ok(())
     }
     /// Whether this thread's turn is a review (read-only).
-    pub async fn in_review(&self, th: &str) -> bool { self.turn_guard(th).map_or_else(|| false, |g| g.review) || super::review_mode::is_on(self.world().await.setting(&review_key(th))) }
+    pub async fn in_review(&self, th: &str) -> bool { self.turn_guard(th).map_or_else(|| false, |g| g.review) || super::review_mode::is_on(&self.world().await.setting(&review_key(th))) }
 
     /// Before a turn's input reaches the agent: the folder made a repository if it is in none, the review mode decided from the request
     /// (`text`, None to keep the last one), and the work tree snapshotted.
