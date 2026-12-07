@@ -634,27 +634,33 @@ struct DPageRowView: View {
         return (onB, offB, extras)
     }
 
+    private var parsedNote: SettingsCopy.ConciseNote {
+        guard !note.isEmpty else { return SettingsCopy.ConciseNote(summary: "", detail: nil) }
+        return SettingsCopy.concise(DVoiceRow.noteText(note))
+    }
+
     @ViewBuilder
-    private func conciseNoteView(_ rawNote: String) -> some View {
-        let translated = DVoiceRow.noteText(rawNote)
-        let parsed = SettingsCopy.concise(translated)
-        let toneColor = noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(showFullNote ? (parsed.detail ?? parsed.summary) : parsed.summary)
-                    .dui(12)
-                    .foregroundStyle(toneColor)
-                    .fixedSize(horizontal: false, vertical: true)
-                if parsed.detail != nil {
-                    Button { showFullNote.toggle() } label: {
-                        Image(systemName: showFullNote ? "chevron.up.circle" : "info.circle")
-                            .font(.system(size: 13))
-                            .foregroundStyle(BackplaneDesign.faint)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Tr.k("mobile.plan.details"))
-                }
+    private var infoButton: some View {
+        if parsedNote.detail != nil {
+            Button { showFullNote.toggle() } label: {
+                Image(systemName: showFullNote ? "chevron.up.circle" : "info.circle")
+                    .font(.system(size: 14))
+                    .foregroundStyle(BackplaneDesign.faint)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Tr.k("mobile.plan.details"))
+        }
+    }
+
+    @ViewBuilder
+    private func conciseNoteView() -> some View {
+        let parsed = parsedNote
+        let toneColor = noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim
+        if !parsed.summary.isEmpty {
+            Text(showFullNote ? (parsed.detail ?? parsed.summary) : parsed.summary)
+                .dui(12)
+                .foregroundStyle(toneColor)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -662,14 +668,27 @@ struct DPageRowView: View {
         let r = row
         // a section header (the hub's `head`): its label alone, as the page's own heading
         if r.head { DHeading(text: Tr.t(r.label)).padding(.top, 4).accessibilityIdentifier(idPrefix + ".head") }
+        else if r.intro && r.buttons.isEmpty && r.fields.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(Tr.t(r.label).uppercased()).dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
+                    Spacer(minLength: 4)
+                    infoButton
+                }
+                if !note.isEmpty { conciseNoteView() }
+            }
+        }
         else if let spec = toggleSpec {
             let binding = Binding<Bool>(
                 get: { spec.onBtn.on },
                 set: { newVal in press(newVal ? spec.onBtn : spec.offBtn) }
             )
             let labelCol = VStack(alignment: .leading, spacing: 3) {
-                Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
-                if !note.isEmpty { conciseNoteView(note) }
+                HStack(alignment: .center, spacing: 6) {
+                    Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
+                    infoButton
+                }
+                if !note.isEmpty { conciseNoteView() }
             }
             VStack(alignment: .leading, spacing: 8) {
                 if typeSize.isAccessibilitySize {
@@ -702,7 +721,13 @@ struct DPageRowView: View {
             // a checklist row (the hub's `step`): a check when done, an open ring when still to do, before the label
             let mark = DVoiceRow.stepMark(r.step)
             // an intro row (the hub's `intro`): what this part of the page is, a size up
-            if mark.isEmpty { Text(Tr.t(r.label)).dui(r.intro ? 17 : 15, weight: r.intro ? .semibold : .medium) } else {
+            if mark.isEmpty {
+                HStack(alignment: .center, spacing: 6) {
+                    Text(Tr.t(r.label)).dui(r.intro ? 17 : 15, weight: r.intro ? .semibold : .medium)
+                    Spacer(minLength: 4)
+                    if r.copy.isEmpty { infoButton }
+                }
+            } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(verbatim: mark).dmono(15).foregroundStyle(r.step == "done" ? BackplaneDesign.ok : BackplaneDesign.faint).accessibilityHidden(true)
                     Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(r.step == "done" ? BackplaneDesign.dim : BackplaneDesign.text)
@@ -710,7 +735,7 @@ struct DPageRowView: View {
             }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
-            else if !note.isEmpty { conciseNoteView(note) }
+            else if !note.isEmpty { conciseNoteView() }
             if let t = told { Text(t).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier(idPrefix + ".told") }
             // the price of what the row's button makes, before the button: the specs and prices, then who bills (nothing for a line this build cannot say whole)
             if let cost = r.costCard?.lines {

@@ -646,7 +646,7 @@ struct DataSettingsPageView: View {
                 .id("textsize")
         }
 
-        DSettingsCard(Tr.k("ios.viewerbg")) {
+        DSettingsCard(Tr.k("android.viewerbg")) {
             DSettingsBlockRow(title: nil, highlighted: isLit("viewerbg")) {
                 DataViewerBackgroundSection(settings: settings)
             }
@@ -740,10 +740,6 @@ struct DataSettingsPageView: View {
                 Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }
                     .buttonStyle(DButton(primary: true, compact: true))
                     .accessibilityIdentifier("settings.hub.add")
-                if client.conn == .online {
-                    Button(Tr.t("Reconnect")) { client.connect() }
-                        .buttonStyle(DButton(compact: true))
-                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -1043,8 +1039,7 @@ struct DataSettingsPageView: View {
             let key = client.usingKey
             DSettingsCard(Tr.k("delivery.action.remove"), danger: true) {
                 DSettingsRow(
-                    title: Tr.k("gpui.this.device"),
-                    subtitle: client.hubDisplayName,
+                    title: Tr.k("android.unpair"),
                     highlighted: isLit("unpair")
                 ) {
                     Button(Tr.k("native.pair.unpair"), role: .destructive) { forgetKey = key }

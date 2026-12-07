@@ -226,27 +226,43 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     val costCard = parseCostCard(r.optJSONObject("costCard"))
     var showFullNote by remember(label, r.optString("note")) { mutableStateOf(false) }
 
-    @Composable fun ConciseNote(rawNote: String, noteTone: String) {
-        val parsed = remember(rawNote) { SettingsCopy.concise(Tr.lines(rawNote)) }
-        val color = when (noteTone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }
-        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    val rawNote = r.optString("note")
+    val parsedNote = remember(rawNote) { if (rawNote.isEmpty()) SettingsCopy.ConciseNote("", null) else SettingsCopy.concise(Tr.lines(rawNote)) }
+    val noteColor = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }
+
+    @Composable fun InfoBtn() {
+        if (parsedNote.detail != null) {
+            Icon(
+                if (showFullNote) androidx.compose.material.icons.Icons.Default.ExpandLess else androidx.compose.material.icons.Icons.Default.Info,
+                Msg.mobile_plan_details,
+                tint = dfaint,
+                modifier = Modifier.size(16.dp).clickable { showFullNote = !showFullNote },
+            )
+        }
+    }
+
+    @Composable fun ConciseNoteText() {
+        if (parsedNote.summary.isNotEmpty()) {
             Text(
-                if (showFullNote) (parsed.detail ?: parsed.summary) else parsed.summary,
-                color = color,
+                if (showFullNote) (parsedNote.detail ?: parsedNote.summary) else parsedNote.summary,
+                color = noteColor,
                 fontFamily = BpUi,
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
-                modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"),
+                modifier = Modifier.testTag("$tag.note.$label"),
             )
-            if (parsed.detail != null) {
-                Icon(
-                    if (showFullNote) androidx.compose.material.icons.Icons.Default.ExpandLess else androidx.compose.material.icons.Icons.Default.Info,
-                    Msg.mobile_plan_details,
-                    tint = dfaint,
-                    modifier = Modifier.size(16.dp).clickable { showFullNote = !showFullNote },
-                )
-            }
         }
+    }
+
+    if (r.optBoolean("intro") && bs.isEmpty() && fieldsArr.isEmpty()) {
+        Column(Modifier.fillMaxWidth().testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(Tr.t(label).uppercase(), Modifier.weight(1f), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                InfoBtn()
+            }
+            ConciseNoteText()
+        }
+        return
     }
 
     if (!compact && fieldsArr.isEmpty() && qr.isEmpty() && costCard == null && bs.size >= 2) {
@@ -257,7 +273,6 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                 val l = it.optString("label").trim().lowercase()
                 l != "on" && l != "off"
             }
-            val noteText = r.optString("note")
             val largeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
             val mod = Modifier.fillMaxWidth().padding(start = if (r.optBoolean("sub")) 22.dp else 0.dp).testTag("$tag.row.$label")
             val switchControl: @Composable () -> Unit = {
@@ -269,14 +284,20 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
             }
             Column(mod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (largeFont) {
-                    Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    if (noteText.isNotEmpty()) ConciseNote(noteText, tone)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        InfoBtn()
+                    }
+                    ConciseNoteText()
                     switchControl()
                 } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            if (noteText.isNotEmpty()) ConciseNote(noteText, tone)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                InfoBtn()
+                            }
+                            ConciseNoteText()
                         }
                         switchControl()
                     }
@@ -303,7 +324,10 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
             Text(Tr.t(label), color = if (r.optString("step") == "done") dcs.onSurfaceVariant else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
         // an intro row (the hub's `intro`): what this part of the page is, a size up
-        else if (label.isNotEmpty() || !compact) Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
+        else if (label.isNotEmpty() || !compact) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(Tr.t(label), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
+            if (r.optString("copy").isEmpty()) InfoBtn()
+        }
         // a note that is a value (a path, an id, a link: the row's `copy`) has its copy button beside it
         val noteCopy = r.optString("copy")
         if (r.optString("note").isNotEmpty()) {
@@ -312,7 +336,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                     lineHeight = 15.sp, modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"))
                 Spacer(Modifier.width(4.dp)); CopyButton(noteCopy, tag = "$tag.copy.$label", size = 14)
             } else {
-                ConciseNote(r.optString("note"), tone)
+                ConciseNoteText()
             }
         }
         // the price before the press (the row's `costCard`: the Cloud VM's): two quiet lines, what it is and costs, then who bills; no button of its own

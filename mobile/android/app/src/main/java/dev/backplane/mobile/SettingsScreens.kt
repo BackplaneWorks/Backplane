@@ -554,9 +554,6 @@ internal fun SettingsSubScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             DBtn(Msg.android_hub_add, true, small = true, modifier = Modifier.testTag("settings.hub.add")) { DataClient.pairingError = ""; DataClient.adding = true }
-                            if (DataClient.conn == DataClient.Conn.ONLINE) {
-                                DBtn(Msg.ios_reconnect, false, small = true) { DataClient.connect() }
-                            }
                         }
                     }
 
@@ -899,7 +896,7 @@ internal fun ViewerBgSettingsContent() {
             )
         }
     }
-    Text(Msg.android_viewerbg_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
+    Text(Msg.android_viewerbg_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
 }
 
 @Composable

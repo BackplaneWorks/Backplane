@@ -57,7 +57,12 @@ enum class SettingsSectionId(
 object SettingsCopy {
     data class ConciseNote(val summary: String, val detail: String?)
 
-    fun concise(raw: String, maxChars: Int = 72): ConciseNote {
+    /**
+     * Splits a multi-sentence hub note into the complete first sentence (`summary`)
+     * plus an optional expandable full detail string when additional sentences exist.
+     * Never cuts mid-sentence or emits an ellipsis.
+     */
+    fun concise(raw: String): ConciseNote {
         val cleaned = raw
             .replace("\r\n", "\n")
             .split('\n')
@@ -67,24 +72,12 @@ object SettingsCopy {
         if (cleaned.isEmpty()) return ConciseNote("", null)
 
         val sentenceSplit = Regex("(?<=[.!?])\\s+").find(cleaned)
-        val firstSentence: String
-        val hasMoreSentences: Boolean
         if (sentenceSplit != null) {
-            firstSentence = cleaned.substring(0, sentenceSplit.range.first).trim()
-            hasMoreSentences = cleaned.substring(sentenceSplit.range.last + 1).trim().isNotEmpty()
-        } else {
-            firstSentence = cleaned
-            hasMoreSentences = false
+            val firstSentence = cleaned.substring(0, sentenceSplit.range.first).trim()
+            val rest = cleaned.substring(sentenceSplit.range.last + 1).trim()
+            return ConciseNote(firstSentence, if (rest.isNotEmpty()) cleaned else null)
         }
-
-        if (firstSentence.length <= maxChars) {
-            return ConciseNote(firstSentence, if (hasMoreSentences) cleaned else null)
-        }
-
-        val prefix = firstSentence.substring(0, (maxChars - 1).coerceAtLeast(1))
-        val lastSpace = prefix.lastIndexOf(' ')
-        val cut = if (lastSpace > 0) prefix.substring(0, lastSpace).trimEnd(' ', ',', ';', ':', '—', '-') else prefix
-        return ConciseNote("$cut…", cleaned)
+        return ConciseNote(cleaned, null)
     }
 
     fun cleanOfflineError(raw: String): String {

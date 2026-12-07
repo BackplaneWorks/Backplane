@@ -52,8 +52,12 @@ do {
 
     let verbose = SettingsCopy.concise("The microphone stays open on this machine. A message starts when you say real words, goes into the open thread, and sends itself when you are done.")
     expect(verbose.summary == "The microphone stays open on this machine.", "first sentence extracted")
-    expect(verbose.summary.count <= 72, "summary <= 72 chars")
+    expect(!verbose.summary.contains("…"), "never cuts mid-sentence with ellipsis")
     expect(verbose.detail != nil && verbose.detail!.contains("sends itself"), "full detail preserved")
+
+    let longSingle = SettingsCopy.concise("A small cloud server that stays on, set up and managed by Backplane on your hosting account.")
+    expect(longSingle.summary == "A small cloud server that stays on, set up and managed by Backplane on your hosting account.", "single sentence kept intact without ellipsis")
+    expect(longSingle.detail == nil, "single sentence has no extra detail")
 
     expect(SettingsCopy.cleanOfflineError("offline Can't reach 10.0.2.2:3898: check network") == "Can't reach 10.0.2.2:3898: check network", "strip offline prefix")
     expect(SettingsCopy.cleanOfflineError("offline: timed out") == "Timed out", "capitalize after offline:")

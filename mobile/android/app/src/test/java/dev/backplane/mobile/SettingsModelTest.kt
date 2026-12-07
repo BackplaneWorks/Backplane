@@ -56,9 +56,20 @@ class SettingsModelTest {
 
         val verbose = SettingsCopy.concise("The microphone stays open on this machine. A message starts when you say real words, goes into the open thread, and sends itself when you are done.")
         assertEquals("The microphone stays open on this machine.", verbose.summary)
-        assertTrue(verbose.summary.length <= 72)
+        assertFalse(verbose.summary.contains("…"))
         assertNotNull(verbose.detail)
         assertTrue(verbose.detail!!.contains("sends itself"))
+
+        val longSingle = SettingsCopy.concise("A small cloud server that stays on, set up and managed by Backplane on your hosting account.")
+        assertEquals("A small cloud server that stays on, set up and managed by Backplane on your hosting account.", longSingle.summary)
+        assertNull(longSingle.detail)
+
+        assertEquals(1.0f, AppSettings.textScaleFactor("system", 1.0f), 0.001f)
+        assertEquals(1.5f, AppSettings.textScaleFactor("system", 1.5f), 0.001f)
+        assertEquals(0.88f, AppSettings.textScaleFactor("s", 1.0f), 0.001f)
+        assertEquals(1.0f, AppSettings.textScaleFactor("m", 1.5f), 0.001f)
+        assertEquals(1.15f, AppSettings.textScaleFactor("l", 1.0f), 0.001f)
+        assertEquals(1.32f, AppSettings.textScaleFactor("xl", 1.0f), 0.001f)
 
         assertEquals("Can't reach 10.0.2.2:3898: check network", SettingsCopy.cleanOfflineError("offline Can't reach 10.0.2.2:3898: check network"))
         assertEquals("Timed out", SettingsCopy.cleanOfflineError("offline: timed out"))
