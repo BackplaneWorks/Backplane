@@ -252,7 +252,16 @@ struct DataMentionBar: View {
     var thread = ""   // the thread the draft is for: its `$skill` words are its project's and its agent's
     /// The draft with the picked word in it, the caret's place after that word (UTF-16), and the row picked.
     let pick: (String, Int, DMention) -> Void
+    private struct Anchor: Hashable {
+        let thread: String
+        let offset: Int
+        let sigil: String
+    }
     @State private var items: [DMention] = []
+    @State private var resultAnchor: Anchor?
+    private var anchor: Anchor? {
+        tail.map { Anchor(thread: thread, offset: $0.range.lowerBound.utf16Offset(in: text), sigil: $0.sigil) }
+    }
     private var tail: MentionToken? {
         MentionToken.at(text, selection ?? NSRange(location: text.utf16.count, length: 0))
     }
@@ -269,9 +278,9 @@ struct DataMentionBar: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            if client.has("mentions"), let t = tail, !items.isEmpty {
+            if client.has("mentions"), let t = tail, resultAnchor == anchor, !items.isEmpty {
                 DLine()
-                ForEach(items.prefix(5)) { m in
+                ScrollView { VStack(spacing: 0) { ForEach(items.prefix(5)) { m in
                     Button {
                         let suffix = text[t.range.upperBound...]
                         let space = suffix.first?.isWhitespace == true ? "" : " "
@@ -286,8 +295,9 @@ struct DataMentionBar: View {
                         }.padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("data.mention." + m.written)
                     DLine()
-                }
+                } } }.frame(height: CGFloat(min(items.count, 2)) * 45)
             } else {
                 Color.clear.frame(height: 0)
             }
@@ -295,10 +305,9 @@ struct DataMentionBar: View {
         .background(BackplaneDesign.panel)
         .accessibilityIdentifier("data.mentions")
         .task(id: "\(thread)|\(selection?.location ?? -1)|\(client.has("mentions"))|\(text)|\(tail?.sigil ?? "")|\(tail?.query ?? "")") {
-            guard client.has("mentions"), let t = tail else { items = []; return }
-            items = []
+            guard client.has("mentions"), let t = tail, let anchor else { items = []; resultAnchor = nil; return }
             let matches = await client.mentions(t.query, kind: t.sigil, thread: thread)
-            if !Task.isCancelled { items = matches }
+            if !Task.isCancelled { items = matches; resultAnchor = anchor }
         }
     }
 }

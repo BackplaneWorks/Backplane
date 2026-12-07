@@ -11,6 +11,32 @@ final class SkillPillRows: XCTestCase {
     var d: Driver!
     override func setUp() { continueAfterFailure = true }
 
+    func test_sigil_hints() {
+        d = Driver("skill-hints"); defer { d.finish() }
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "t5"]
+        d.app.launch()
+        let field = d.el("thread.composer")
+        XCTAssertTrue(field.waitForExistence(timeout: 40))
+        field.tap()
+        field.typeText("$")
+        let skill = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "data.mention.$")).firstMatch
+        XCTAssertTrue(skill.waitForExistence(timeout: 15))
+        d.shot("bare")
+        let word = String(skill.identifier.dropFirst("data.mention.".count))
+        skill.tap()
+        XCTAssertEqual(field.value as? String, word + " ")
+        field.typeText("and $")
+        XCTAssertTrue(skill.waitForExistence(timeout: 10))
+        d.shot("subsequent")
+        field.typeText(XCUIKeyboardKey.escape.rawValue)
+        XCTAssertTrue(skill.waitForNonExistence(timeout: 5))
+        d.shot("dismiss")
+        field.typeText(" %")
+        let project = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "data.mention.%")).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        d.shot("reopen")
+    }
+
     func test_skill_pills() {
         d = Driver("skill-pills"); defer { d.finish() }
         d.app.terminate()

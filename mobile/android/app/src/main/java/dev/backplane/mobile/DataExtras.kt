@@ -315,10 +315,10 @@ fun MentionPopup(field: TextFieldValue, thread: String, pick: (TextFieldValue) -
     val sigil = token.sigil.toString()
     val q = token.query
     if (sigil == "$" && !DataClient.has("skillrefs")) return
-    var items by remember(thread, token) { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
+    var items by remember(thread, token.start, token.sigil) { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
     LaunchedEffect(thread, token) { items = runCatching { DataClient.mentions(q, sigil, if (sigil == "$") thread else "") }.getOrDefault(emptyList()) }
     if (items.isEmpty()) return
-    Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions")) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 100.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions").verticalScroll(rememberScrollState())) {
         items.take(6).forEach { it ->
             Row(Modifier.fillMaxWidth().clickable {
                 // a picked word is a pill at once: the hub offered it, so it names something (a skill: one the agent has)
