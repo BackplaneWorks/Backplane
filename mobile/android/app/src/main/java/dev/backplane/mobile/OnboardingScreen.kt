@@ -240,6 +240,7 @@ internal fun OnboardingScreen(
                         OnboardingLogic.Step.READY -> ReadyStep(
                             state = state,
                             hubs = displayedHubs,
+                            isLandscape = isLandscape,
                             isPreview = previewCfg != null,
                             onConnectHub = { hub ->
                                 if (EnterpriseAuth.connectHub(hub)) onDone()
@@ -460,13 +461,17 @@ private fun ChoiceCard(
     }
 }
 
-private fun resolveEnterpriseError(raw: String): String = when (raw) {
-    "enterprise.policy.revoked" -> Msg.enterprise_policy_revoked
-    "enterprise.policy.invalid" -> Msg.enterprise_policy_invalid
-    "enterprise.policy.unverified" -> Msg.enterprise_policy_unverified
-    "onboard.enterprise.error.unreachable" -> Msg.onboard_enterprise_error_unreachable
-    "onboard.enterprise.error.expired" -> Msg.onboard_enterprise_error_expired
-    else -> Tr.t(raw)
+private fun resolveEnterpriseBanner(raw: String): Pair<String, String> = when (raw) {
+    "enterprise.policy.revoked" -> Msg.onboard_enterprise_policy_revoked_title to Msg.onboard_enterprise_policy_revoked_body
+    "enterprise.policy.unverified" -> Msg.onboard_enterprise_policy_unverified_title to Msg.onboard_enterprise_policy_unverified_body
+    "enterprise.policy.invalid" -> Msg.onboard_enterprise_policy_invalid_title to Msg.onboard_enterprise_policy_invalid_body
+    "onboard.enterprise.error.unreachable" -> Msg.onboard_enterprise_error_unreachable_title to Msg.onboard_enterprise_error_unreachable
+    "onboard.enterprise.error.expired" -> Msg.onboard_enterprise_error_expired to ""
+    else -> if (OnboardingLogic.isUnreachableError(raw)) {
+        Msg.onboard_enterprise_error_unreachable_title to Msg.onboard_enterprise_error_unreachable
+    } else {
+        Msg.onboard_enterprise_error_title to Tr.t(raw)
+    }
 }
 
 @Composable
@@ -487,7 +492,7 @@ private fun EnterpriseSignInStep(
 
     LaunchedEffect(state.signInStatus) {
         val err = (state.signInStatus as? OnboardingLogic.SignInStatus.Error)?.message ?: return@LaunchedEffect
-        if (OnboardingLogic.isUnreachableError(resolveEnterpriseError(err))) {
+        if (err == "onboard.enterprise.error.unreachable" || OnboardingLogic.isUnreachableError(err)) {
             serverShown = true
         }
     }
@@ -540,15 +545,13 @@ private fun EnterpriseSignInStep(
     }
 
     when (val s = state.signInStatus) {
-        is OnboardingLogic.SignInStatus.Error -> UnifiedErrorBanner(
-            title = Msg.onboard_enterprise_error_title,
-            detail = resolveEnterpriseError(s.message),
-            onRetry = { onStartBrowser(urlText, orgText, if (orgText.isBlank()) "google" else "") },
-        )
+        is OnboardingLogic.SignInStatus.Error -> {
+            val (title, detail) = resolveEnterpriseBanner(s.message)
+            UnifiedErrorBanner(title = title, detail = detail)
+        }
         OnboardingLogic.SignInStatus.Expired -> UnifiedErrorBanner(
-            title = Msg.onboard_enterprise_error_title,
-            detail = Msg.onboard_enterprise_error_expired,
-            onRetry = { onStartBrowser(urlText, orgText, if (orgText.isBlank()) "google" else "") },
+            title = Msg.onboard_enterprise_error_expired,
+            detail = "",
         )
         else -> {}
     }
@@ -600,52 +603,58 @@ private fun EnterpriseSignInStep(
         }
 
         if (serverShown) {
-            DField(
-                urlText,
-                { urlText = it; EnterpriseAuth.clearError() },
-                Msg.onboard_enterprise_server_label,
-                Modifier.testTag("enterprise.url"),
-                single = true,
-                keyboard = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
-                mono = true,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                DText(Msg.onboard_enterprise_server_label, dcs.onSurfaceVariant, 12, lines = 1)
+                DField(
+                    urlText,
+                    { urlText = it; EnterpriseAuth.clearError() },
+                    Msg.onboard_enterprise_server_label,
+                    Modifier.testTag("enterprise.url"),
+                    single = true,
+                    keyboard = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    mono = true,
+                )
+            }
         }
 
         if (tokenShown) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(dShape)
-                    .background(dview)
-                    .border(BorderStroke(if (tokenFocused) 1.5.dp else 1.dp, if (tokenFocused) dcs.primary else dcs.outlineVariant), dShape)
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                if (tokenText.isEmpty()) {
-                    Text(Msg.enterprise_token_placeholder, color = dfaint, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DText(Msg.onboard_enterprise_token_label, dcs.onSurfaceVariant, 12, lines = 1)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(dShape)
+                        .background(dview)
+                        .border(BorderStroke(if (tokenFocused) 1.5.dp else 1.dp, if (tokenFocused) dcs.primary else dcs.outlineVariant), dShape)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                ) {
+                    if (tokenText.isEmpty()) {
+                        Text(Msg.enterprise_token_placeholder, color = dfaint, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = tokenText,
+                        onValueChange = { tokenText = it; EnterpriseAuth.clearError() },
+                        textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp),
+                        cursorBrush = SolidColor(dcs.primary),
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (tokenText.isNotBlank() && urlReady) onStartToken(urlText, tokenText)
+                        }),
+                        modifier = Modifier.fillMaxWidth().onFocusChanged { tokenFocused = it.isFocused }.testTag("enterprise.token.field"),
+                    )
                 }
-                BasicTextField(
-                    value = tokenText,
-                    onValueChange = { tokenText = it; EnterpriseAuth.clearError() },
-                    textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp),
-                    cursorBrush = SolidColor(dcs.primary),
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        if (tokenText.isNotBlank() && urlReady) onStartToken(urlText, tokenText)
-                    }),
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { tokenFocused = it.isFocused }.testTag("enterprise.token.field"),
-                )
-            }
-            DBtn(Msg.onboard_enterprise_token_cta, false, tokenText.isNotBlank() && urlReady, Modifier.fillMaxWidth().testTag("enterprise.token.go")) {
-                onStartToken(urlText, tokenText)
+                DBtn(Msg.onboard_enterprise_token_cta, false, tokenText.isNotBlank() && urlReady, Modifier.fillMaxWidth().height(44.dp).testTag("enterprise.token.go")) {
+                    onStartToken(urlText, tokenText)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun UnifiedErrorBanner(title: String, detail: String, onRetry: () -> Unit) {
+private fun UnifiedErrorBanner(title: String, detail: String) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -654,7 +663,7 @@ private fun UnifiedErrorBanner(title: String, detail: String, onRetry: () -> Uni
             .border(BorderStroke(1.dp, dcs.error.copy(alpha = 0.6f)), dShape)
             .padding(12.dp)
             .testTag("onboard.enterprise.error"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = dcs.error, modifier = Modifier.size(16.dp))
@@ -663,7 +672,6 @@ private fun UnifiedErrorBanner(title: String, detail: String, onRetry: () -> Uni
         if (detail.isNotEmpty()) {
             Text(detail, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
         }
-        DBtn(Msg.onboard_enterprise_retry, false, true, Modifier.testTag("onboard.enterprise.retry"), small = true, onClick = onRetry)
     }
 }
 
@@ -709,25 +717,45 @@ private fun LocalSetupStep(
 
     DBtn(Msg.native_pair_scan, true, !DataClient.pairingBusy, Modifier.fillMaxWidth().height(48.dp).testTag("pair.scan"), onClick = scan.start)
 
-    // Link field + inline Paste button (1:1 parity with iOS)
+    // Link field + inline Paste inside the bordered box (1:1 parity with iOS)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 46.dp)
+                .clip(dShape)
+                .background(dcs.surfaceVariant)
+                .border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
+                .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            DField(
-                text,
-                { text = it },
-                "http://host:3787/pair#invite=…",
-                Modifier.weight(1f).testTag("pair.field"),
-                single = true,
-                keyboard = KeyboardOptions(imeAction = ImeAction.Done),
-                actions = KeyboardActions(onDone = { pairGo() }),
-                mono = true,
-            )
-            DBtn(Msg.android_paste, false, true, Modifier.testTag("pair.paste"), small = true) {
-                clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { text = it }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (text.isEmpty()) {
+                    Text("http://host:3787/pair#invite=…", color = dfaint, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                BasicTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp),
+                    cursorBrush = SolidColor(dcs.primary),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    keyboardActions = KeyboardActions(onDone = { pairGo() }),
+                    modifier = Modifier.fillMaxWidth().testTag("pair.field"),
+                )
+            }
+            Box(
+                Modifier
+                    .clip(dShape)
+                    .background(dcs.surfaceContainerHigh)
+                    .clickable {
+                        clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { text = it }
+                    }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("pair.paste"),
+            ) {
+                DText(Msg.android_paste, dcs.primary, 13, bold = true, lines = 1)
             }
         }
         if (DataClient.pairingError.isNotEmpty()) {
@@ -744,13 +772,6 @@ private fun LocalSetupStep(
             dcs.onSurfaceVariant,
             14,
             Modifier.clickable { showShortCode = !showShortCode }.padding(vertical = 4.dp).testTag("pair.shortcode.toggle"),
-            lines = 1,
-        )
-        DText(
-            Msg.android_pair_photo,
-            dcs.onSurfaceVariant,
-            14,
-            Modifier.clickable(onClick = onPickPhoto).padding(vertical = 4.dp).testTag("pair.photo"),
             lines = 1,
         )
         if (adding && DataClient.link != null) {
@@ -774,6 +795,7 @@ private fun LocalSetupStep(
 private fun ReadyStep(
     state: OnboardingLogic.State,
     hubs: List<EnterpriseLogic.CloudHub>,
+    isLandscape: Boolean,
     isPreview: Boolean,
     onConnectHub: (EnterpriseLogic.CloudHub) -> Unit,
     onWakeHub: (String) -> Unit,
@@ -814,9 +836,9 @@ private fun ReadyStep(
                 .clip(dShapeCard)
                 .background(dcs.surfaceVariant)
                 .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
-                .padding(14.dp)
+                .padding(if (isLandscape) 11.dp else 14.dp)
                 .testTag("onboard.ready.orgcard"),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = dok, modifier = Modifier.padding(top = 2.dp).size(18.dp))
@@ -855,8 +877,8 @@ private fun ReadyStep(
             primaryHub?.let(onConnectHub)
         }
 
-        // Cloud Hubs (secondary per-row actions)
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // Cloud Hubs (primary hub marked with accent border + checkmark, no duplicate Connect button)
+        Column(verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 DMono(Msg.mobile_enterprise_hubs.uppercase(), dfaint, 11, bold = true)
                 Spacer(Modifier.weight(1f))
@@ -868,7 +890,7 @@ private fun ReadyStep(
                 DText(Msg.mobile_enterprise_hubs_none, dcs.onSurfaceVariant, 13, Modifier.testTag("enterprise.hubs.empty"))
             } else {
                 hubs.forEach { hub ->
-                    ReadyCloudHubRow(hub, onConnectHub, onWakeHub)
+                    ReadyCloudHubRow(hub, isPrimaryTarget = hub.id == primaryHub?.id, isLandscape = isLandscape, onConnect = onConnectHub, onWake = onWakeHub)
                 }
             }
         }
@@ -925,6 +947,8 @@ private fun ReadyStep(
 @Composable
 private fun ReadyCloudHubRow(
     hub: EnterpriseLogic.CloudHub,
+    isPrimaryTarget: Boolean,
+    isLandscape: Boolean,
     onConnect: (EnterpriseLogic.CloudHub) -> Unit,
     onWake: (String) -> Unit,
 ) {
@@ -940,8 +964,8 @@ private fun ReadyCloudHubRow(
             .fillMaxWidth()
             .clip(dShape)
             .background(dcs.surfaceVariant)
-            .border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
-            .padding(12.dp)
+            .border(BorderStroke(1.dp, if (isPrimaryTarget) dcs.primary.copy(alpha = 0.6f) else dcs.outlineVariant), dShape)
+            .padding(if (isLandscape) 10.dp else 12.dp)
             .testTag("enterprise.hub.${hub.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -954,7 +978,9 @@ private fun ReadyCloudHubRow(
                 if (hub.region.isNotEmpty()) DMono(hub.region, dfaint, 11)
             }
         }
-        if (hub.canConnect) {
+        if (isPrimaryTarget) {
+            Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = dcs.primary, modifier = Modifier.size(18.dp))
+        } else if (hub.canConnect) {
             DBtn(Msg.mobile_enterprise_hub_connect, false, true, Modifier.testTag("enterprise.hub.connect.${hub.id}"), small = true) { onConnect(hub) }
         } else if (hub.canWake) {
             DBtn(Msg.mobile_enterprise_hub_wake, false, hub.id !in EnterpriseAuth.wakingIds, Modifier.testTag("enterprise.hub.wake.${hub.id}"), small = true) { onWake(hub.id) }
@@ -1014,6 +1040,21 @@ private fun buildPreviewPreset(name: String): PreviewConfig {
                     orgName = "Acme Hardware",
                     email = "alex@acme.example",
                     policyState = "revoked",
+                    seatTier = "enterprise_full",
+                    pricingEnabled = false,
+                ),
+            )
+            PreviewConfig(st)
+        }
+        "enterprise_policy_unverified" -> {
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
+            st = OnboardingLogic.reduce(
+                st,
+                OnboardingLogic.Action.EnterpriseSignedIn(
+                    orgName = "Acme Hardware",
+                    email = "alex@acme.example",
+                    policyState = "unverified",
                     seatTier = "enterprise_full",
                     pricingEnabled = false,
                 ),
