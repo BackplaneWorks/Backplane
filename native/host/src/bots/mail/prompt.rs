@@ -9,7 +9,12 @@ fn identity(w: &World, b: &Bot, home: &str) -> String {
     let z = Zones { settings: &w.settings }; let h = T::HEAD; let k = T::WORK;
     let persona = if b.persona.is_empty() { String::new() } else { format!("{}{}{}", T::PERSONA[0], b.persona, T::PERSONA[1]) };
     let uber = if w.uber_is(&b.id) { T::UBER } else { "" };
-    format!("{}{}{}{}{home}/{}{}{persona}{}{}{}{}{}{}{}{uber}", h[0], b.name, h[1], h[2], b.id, h[3], k[0], crate::bots::gate::LIMITS.chatter, k[1], z.person(), k[2], zone_source(&z), k[3])
+    let focus_charter = if w.uber_is(&b.id) && w.setting(crate::bots::focus::SETTING_ENABLED, "off") == "on" {
+        "\n\n## Executive Focus (Chief of Staff)\nExecutive Focus is enabled. Keep at most 3–5 active Focus Pillars (`focus_set_pillar`), stage high-leverage decisions (`focus_stage_decision`) with clear context and 1-click actions, track open commitments (`focus_track_commitment`), and publish concise Morning Briefs and End-of-Day Sweeps (`focus_publish_brief`) using live state (`focus_snapshot`). Stay silent during active creative bursts. Hard guardrails: NEVER auto-send emails or external calendar invites — always stage them for explicit 1-click human approval; personal solo calendar blocks (`focus_calendar_block`, zero external attendees) are autonomous only when `focus.solo_calendar=on`."
+    } else {
+        ""
+    };
+    format!("{}{}{}{}{home}/{}{}{persona}{}{}{}{}{}{}{}{uber}{focus_charter}", h[0], b.name, h[1], h[2], b.id, h[3], k[0], crate::bots::gate::LIMITS.chatter, k[1], z.person(), k[2], zone_source(&z), k[3])
 }
 impl<'a> Ctx<'a> {
     /// Bots.prompt.for

@@ -35,7 +35,7 @@ pub const EOD_MIN_WORK_SPAN_S: u64 = 2 * 3600;
 pub const EOD_FULL_DAY_SPAN_S: u64 = 7 * 3600;
 
 /// Event types owned by the Focus engine (all append-only).
-pub const FOCUS_EVENTS: [&str; 7] = [
+pub const FOCUS_EVENTS: [&str; 8] = [
     "FocusPillarSet",
     "FocusDecisionSet",
     "FocusDecisionActed",
@@ -43,6 +43,7 @@ pub const FOCUS_EVENTS: [&str; 7] = [
     "FocusCommitmentActed",
     "FocusBriefLogged",
     "FocusOvernightLaunched",
+    "FocusCalendarBlockLogged",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,6 +246,8 @@ pub struct FocusDecision {
     #[serde(default)]
     pub note: String,
     #[serde(default)]
+    pub rev: u64,
+    #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
     pub updated_at: u64,
@@ -317,12 +320,25 @@ pub struct FocusBrief {
     pub at: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FocusCalendarBlock {
+    pub id: String,
+    pub summary: String,
+    pub start: String,
+    pub end: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub at: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FocusState {
     pub pillars: BTreeMap<String, FocusPillar>,
     pub decisions: BTreeMap<String, FocusDecision>,
     pub commitments: BTreeMap<String, FocusCommitment>,
     pub briefs: Vec<FocusBrief>,
+    pub calendar_blocks: Vec<FocusCalendarBlock>,
     /// Rolling recent user message timestamps (capped at 512) for activity-driven rhythm.
     pub activity_ts: Vec<u64>,
     pub last_morning_day: String,
@@ -352,7 +368,27 @@ impl FocusState {
         let at = gn(e, "at");
         match kind {
             "MessagePosted" => {
-                if gs(e, "role") == "user" && at > 0 {
+                // Only count real human turns — ignore system/synthetic/bot-originated deliveries.
+                let is_synthetic = e.get("system").and_then(Value::as_bool).unwrap_or(false)
+                    || e.get("synthetic").and_then(Value::as_bool).unwrap_or(false)
+                    || {
+                        let from = gs(e, "from");
+                        !from.is_empty()
+                            && (from.starts_with("bot:")
+                                || from.starts_with("system")
+                                || from.starts_with("hub"))
+                    }
+                    || {
+                        let txt = gs(e, "text").trim_start();
+                        txt.starts_with("[focus:")
+                            || txt.starts_with("[system")
+                            || txt.starts_with("[routine")
+                            || txt.starts_with("[wake")
+                            || txt.starts_with("[mailroom")
+                            || txt.starts_with("[hook")
+                            || txt.starts_with("[bot:")
+                    };
+                if gs(e, "role") == "user" && !is_synthetic && at > 0 {
                     // Normalize ms timestamps to seconds if needed
                     let ts = if at > 10_000_000_000 { at / 1000 } else { at };
                     if self.activity_ts.last().copied().unwrap_or(0) <= ts {
@@ -399,6 +435,7 @@ impl FocusState {
                     let s = gs(e, "status");
                     if s.is_empty() { "pending" } else { s }.to_string()
                 };
+                let prev_rev = self.decisions.get(&id).map(|d| d.rev).unwrap_or(0);
                 let dec = FocusDecision {
                     id: id.clone(),
                     title: gs(e, "title").to_string(),
@@ -416,6 +453,7 @@ impl FocusState {
                     snooze_until: gn(e, "snooze_until"),
                     delegated_thread: gs(e, "delegated_thread").to_string(),
                     note: gs(e, "note").to_string(),
+                    rev: prev_rev + 1,
                     created_at: created,
                     updated_at: at,
                 };
@@ -449,6 +487,7 @@ impl FocusState {
                     if !note.is_empty() {
                         d.note = note.to_string();
                     }
+                    d.rev = d.rev.saturating_add(1);
                     d.updated_at = at;
                 }
             }
@@ -555,6 +594,31 @@ impl FocusState {
                             p["launchedThreadId"] = Value::String(thread_id.to_string());
                             p["launchedAt"] = json!(at);
                         }
+                    }
+                }
+            }
+            "FocusCalendarBlockLogged" => {
+                let id = gs(e, "id").to_string();
+                let summary = gs(e, "summary").to_string();
+                if id.is_empty() || summary.is_empty() { return; }
+                let blk = FocusCalendarBlock {
+                    id: id.clone(),
+                    summary,
+                    start: gs(e, "start").to_string(),
+                    end: gs(e, "end").to_string(),
+                    status: {
+                        let s = gs(e, "status");
+                        if s.is_empty() { "scheduled" } else { s }.to_string()
+                    },
+                    at,
+                };
+                if let Some(slot) = self.calendar_blocks.iter_mut().find(|b| b.id == id) {
+                    *slot = blk;
+                } else {
+                    self.calendar_blocks.push(blk);
+                    if self.calendar_blocks.len() > 64 {
+                        let drop_n = self.calendar_blocks.len() - 64;
+                        self.calendar_blocks.drain(0..drop_n);
                     }
                 }
             }
@@ -876,6 +940,7 @@ pub fn build_view_payload(
                 "stagedAction": d.staged_action,
                 "guardrailNote": guardrail_note_for_kind(&d.kind, &d.staged_action),
                 "status": d.status,
+                "rev": d.rev,
                 "snoozeUntil": d.snooze_until,
             })
         })
@@ -1400,5 +1465,63 @@ mod tests {
         }));
         fs.apply_event(&json!({"$":"FocusOvernightLaunched","brief_id":"eod-1","proposal_id":"ov-1","thread_id":"t-99","at":now + 5}));
         assert_eq!(fs.latest_brief("eod").unwrap().overnight_proposals[0]["launchedThreadId"], "t-99");
+    }
+
+    #[test]
+    fn restart_and_midnight_duplicate_brief_suppression() {
+        let tz = -5 * 3600;
+        let cfg = settings(true, false, "adaptive");
+        // Day 1: 2026-12-07 09:00 local (UTC 14:00)
+        let d1_start = 1_796_652_000u64;
+        let events = vec![
+            json!({"$":"MessagePosted","role":"user","text":"Morning check-in","at":d1_start}),
+            json!({"$":"FocusBriefLogged","id":"fb-1","kind":"morning","day_key":day_key_for(d1_start, tz),"summary":"Morning brief","at":d1_start + 30}),
+        ];
+        // Simulate hub restart by folding events into a brand-new FocusState.
+        let mut restarted = FocusState::default();
+        for ev in &events {
+            restarted.apply_event(ev);
+        }
+        // Same day after restart -> must NOT emit duplicate morning brief.
+        let r_same = analyze_rhythm(&restarted, &cfg, d1_start + 120, tz, false);
+        assert!(!r_same.morning_brief_due, "duplicate morning brief after restart on same day");
+
+        // Next day after midnight + overnight gap (2026-12-08 08:30 local) -> morning brief due!
+        let d2_start = d1_start + 23 * 3600 + 1800;
+        restarted.apply_event(&json!({"$":"MessagePosted","role":"user","text":"Starting day 2","at":d2_start}));
+        let r_next = analyze_rhythm(&restarted, &cfg, d2_start + 60, tz, false);
+        assert!(r_next.morning_brief_due, "morning brief should fire on new local day after overnight gap");
+    }
+
+    #[test]
+    fn activity_ignores_synthetic_and_bot_messages_and_tracks_calendar_blocks() {
+        let mut fs = FocusState::default();
+        let now = 1_796_670_000u64;
+        // Synthetic / system / bot messages must NOT pollute activity_ts
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","text":"[focus:morning] synth","at":now}));
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","system":true,"text":"wake","at":now + 10}));
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","from":"bot:uber","text":"ping","at":now + 20}));
+        assert!(fs.activity_ts.is_empty());
+
+        // Real human message is recorded
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","text":"Review Rev C gerbers","at":now + 30}));
+        assert_eq!(fs.activity_ts, vec![now + 30]);
+
+        // Calendar block event persists cleanly
+        fs.apply_event(&json!({"$":"FocusCalendarBlockLogged","id":"cb-1","summary":"Deep PCB routing","start":"2026-12-07T14:00:00Z","end":"2026-12-07T15:30:00Z","status":"recorded","at":now + 40}));
+        assert_eq!(fs.calendar_blocks.len(), 1);
+        assert_eq!(fs.calendar_blocks[0].summary, "Deep PCB routing");
+
+        // CalendarUpdate with external attendees is ALWAYS blocked from autonomous execution
+        let solo_on = settings(true, true, "adaptive");
+        let upd = evaluate_autonomy(
+            &ActionKind::CalendarUpdate {
+                id: "ev-1".into(),
+                attendees: vec!["partner@external.example.com".into()],
+                owner_email: Some("founder@acme.example.com".into()),
+            },
+            &solo_on,
+        );
+        assert!(matches!(upd, AutonomyDecision::RequireExplicitApproval { guardrail_code: "external_calendar_never_auto", .. }));
     }
 }

@@ -305,9 +305,9 @@ impl World {
     pub fn apply_numbered(&mut self, line: usize, text: &str) { self.line = line; self.apply_line(text); self.seen = self.seen.max(line); self.steps.clear(); }
     pub fn apply_line(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: [&str; 57] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
+        const READ: [&str; 58] = ["RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
             "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted",
-            "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched"];
+            "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched", "FocusCalendarBlockLogged"];
         if !READ.contains(&t) { return }
         // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
         if t == "SettingSet" && !["room.", "agent.", "mail.on", "uber.", "person.tz", "tz.", "machine.id", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus."].iter().any(|k| line.contains(k)) { return }
@@ -477,11 +477,14 @@ impl World {
                 }
             }
             "MessagePosted" => {
-                self.focus.apply_event(e);
-                let th = s(e, "thread"); if self.bot_threads.contains(th) { self.msgs.insert((th.into(), s(e, "msg").into()), self.line);
+                let th = s(e, "thread");
+                if self.mail.run_of(th).is_none() && !self.triage_is(th) && !self.private_is(th) {
+                    self.focus.apply_event(e);
+                }
+                if self.bot_threads.contains(th) { self.msgs.insert((th.into(), s(e, "msg").into()), self.line);
                 // Room.answer: a new message is from no room until its MessageFrom says so; a reply is the running turn's newest
                 match s(e, "role") { "user" => { if let Some(rt) = self.room_turns.get_mut(th) { rt.0.clear() } } "assistant" => { if let Some(rt) = self.room_turns.get_mut(th) { if !rt.1.is_empty() && !s(e, "text").trim().is_empty() { rt.2 = self.line } } } _ => {} } } }
-            "FocusPillarSet" | "FocusDecisionSet" | "FocusDecisionActed" | "FocusCommitmentSet" | "FocusCommitmentActed" | "FocusBriefLogged" | "FocusOvernightLaunched" => {
+            "FocusPillarSet" | "FocusDecisionSet" | "FocusDecisionActed" | "FocusCommitmentSet" | "FocusCommitmentActed" | "FocusBriefLogged" | "FocusOvernightLaunched" | "FocusCalendarBlockLogged" => {
                 self.focus.apply_event(e);
             }
             "MessageFrom" => { if s(e, "kind") == "room" && s(e, "from") == "person" && !s(e, "ref").is_empty() { self.room_turns.entry(s(e, "thread").into()).or_default().0 = s(e, "ref").into() } }

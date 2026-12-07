@@ -1727,7 +1727,7 @@ impl Render for Backplane {
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Accounts".into(), label: "Accounts".into(), ctl: Ctl::AccountsPage });
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Dictate".into(), label: "Dictate".into(), ctl: Ctl::Dictate });
         crate::screens::improvements::controls(self, &mut ctl);
-        /* i18n-ok: registered controls the e2e drivers press */ if crate::screens::focus::is_enabled(&self.data) { ctl.push(CtlEntry { id: "ui:Focus".into(), label: "Focus".into(), ctl: Ctl::FocusAct("toggle".into()) }); ctl.push(CtlEntry { id: "ui:Focus EOD".into(), label: "Focus EOD".into(), ctl: Ctl::FocusAct("eod".into()) }); }
+        /* i18n-ok: registered controls the e2e drivers press */ if crate::screens::focus::is_enabled(&self.data) { ctl.push(CtlEntry { id: "ui:Focus".into(), label: "Focus".into(), ctl: Ctl::FocusAct("toggle".into()) }); ctl.push(CtlEntry { id: "ui:Focus EOD".into(), label: "Focus EOD".into(), ctl: Ctl::FocusAct("eod".into()) }); ctl.push(CtlEntry { id: "ui:Focus Radar".into(), label: "Focus Radar".into(), ctl: Ctl::FocusAct("radar".into()) }); }
         /* i18n-ok: registered controls the e2e drivers press */ for (id, label, c) in crate::screens::projects::controls(&self.data) { ctl.push(CtlEntry { id, label, ctl: c }); }
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Search".into(), label: "Search".into(), ctl: Ctl::FocusSearch });
         /* i18n-ok: registered controls the e2e drivers press */ ctl.push(CtlEntry { id: "ui:Fold sidebar".into(), label: "Fold sidebar".into(), ctl: Ctl::ToggleSidebar });

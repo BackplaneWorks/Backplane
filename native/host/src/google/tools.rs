@@ -238,7 +238,27 @@ impl Google {
         if !r.ok() { return Err(r.fail()) }
         let old = r.json();
         let (res, detail) = if update { let res = cal::resolve(&old, args); let d = cal::change_detail(&old, &res); (res, d) } else { (json!({"_notify": old["attendees"].as_array().map_or(false, |x| !x.is_empty())}), cal::delete_detail(&old)) };
-        if let Asked::No = self.ask(thread, tool, &format!("{}{detail}", Self::acct_line(args)), run).await? { return Ok("The person declined this.".into()) }
+        let fs = self.focus_settings().await;
+        let skip_ask = if update && fs.enabled {
+            let mut attendees = cal::emails(res.get("attendees"));
+            attendees.extend(cal::emails(old.get("attendees")));
+            matches!(
+                crate::bots::focus::evaluate_autonomy(
+                    &crate::bots::focus::ActionKind::CalendarUpdate {
+                        id: id.clone(),
+                        attendees,
+                        owner_email: Some(a.email.clone()),
+                    },
+                    &fs,
+                ),
+                crate::bots::focus::AutonomyDecision::AllowedAutonomous
+            )
+        } else {
+            false
+        };
+        if !skip_ask {
+            if let Asked::No = self.ask_with_policy(thread, tool, &format!("{}{detail}", Self::acct_line(args)), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
+        }
         let url = self.ends.api(&cal::patch_path(&id, cal::told(&res)));
         let r = if update { let body = cal::patch_body(&res); self.api(a, |t| net::Req::json("PATCH", url.clone(), t, &body)).await? }
             else { self.api(a, |t| { let mut q = net::Req::get(url.clone(), t); q.method = "DELETE"; q }).await? };
