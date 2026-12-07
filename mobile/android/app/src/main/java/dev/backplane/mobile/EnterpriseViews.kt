@@ -36,21 +36,19 @@ internal fun EnterpriseCard(inSettings: Boolean, onConnected: () -> Unit) {
         if (EnterpriseAuth.signedIn || EnterpriseAuth.signingIn || EnterpriseAuth.error.isNotEmpty()) expanded = true
     }
 
-    if (inSettings) {
-        SettingsSection("enterprise", Msg.mobile_enterprise_title, upper = true)
-    }
-
     Column(
         Modifier
             .fillMaxWidth()
             .clip(dShapeCard)
-            .background(dcs.surfaceContainerHigh)
+            .background(if (inSettings) dcs.surface else dcs.surfaceContainerHigh)
             .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
-            .padding(12.dp)
+            .padding(if (inSettings) 14.dp else 12.dp)
             .testTag("enterprise.card"),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (!inSettings) {
+        if (inSettings) {
+            DMono(Msg.mobile_enterprise_title.uppercase(), dfaint, 11)
+        } else {
             DText(Msg.mobile_enterprise_title, dcs.onSurface, 16, bold = true, lines = 1)
         }
         if (EnterpriseAuth.signedIn) {
@@ -75,17 +73,17 @@ private fun SignedOutBody(ctx: android.content.Context, inSettings: Boolean) {
     var tokenFocused by remember { mutableStateOf(false) }
 
     DText(Msg.mobile_enterprise_blurb, dcs.onSurfaceVariant, 13, lines = 3)
-    DMono(Msg.mobile_enterprise_server, dcs.onSurfaceVariant, 11)
+    if (!inSettings) DMono(Msg.mobile_enterprise_server, dcs.onSurfaceVariant, 11)
     DField(
         urlText,
         { urlText = it; EnterpriseAuth.clearError() },
         Msg.mobile_enterprise_server,
         Modifier.testTag("enterprise.url"),
-        single = true,
+        single = false,
         keyboard = KeyboardOptions(imeAction = ImeAction.Next, keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
         mono = true,
     )
-    DMono(Msg.mobile_enterprise_org, dcs.onSurfaceVariant, 11)
+    if (!inSettings) DMono(Msg.mobile_enterprise_org, dcs.onSurfaceVariant, 11)
     DField(
         orgText,
         { orgText = it; EnterpriseAuth.resetProviders(); EnterpriseAuth.clearError() },
@@ -184,9 +182,6 @@ private fun SignedOutBody(ctx: android.content.Context, inSettings: Boolean) {
 
     if (EnterpriseAuth.error.isNotEmpty()) {
         DText(Tr.t(EnterpriseAuth.error), dcs.error, 13, Modifier.testTag("enterprise.error"))
-    }
-    if (inSettings) {
-        DText(Msg.mobile_enterprise_push_note, dcs.onSurfaceVariant, 12, lines = 2)
     }
 }
 

@@ -255,9 +255,15 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     }
 
     if (r.optBoolean("intro") && bs.isEmpty() && fieldsArr.isEmpty()) {
+        val txt = Tr.t(label)
+        val isMachine = txt.contains(":")
         Column(Modifier.fillMaxWidth().testTag("$tag.row.$label"), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(Tr.t(label).uppercase(), Modifier.weight(1f), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                if (isMachine) {
+                    Text(txt.replace(": ", " · "), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                } else {
+                    Text(txt.uppercase(), Modifier.weight(1f), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
                 InfoBtn()
             }
             ConciseNoteText()

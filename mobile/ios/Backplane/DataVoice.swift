@@ -669,9 +669,15 @@ struct DPageRowView: View {
         // a section header (the hub's `head`): its label alone, as the page's own heading
         if r.head { DHeading(text: Tr.t(r.label)).padding(.top, 4).accessibilityIdentifier(idPrefix + ".head") }
         else if r.intro && r.buttons.isEmpty && r.fields.isEmpty {
+            let txt = Tr.t(r.label)
+            let isMachine = txt.contains(":")
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 6) {
-                    Text(Tr.t(r.label).uppercased()).dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
+                    if isMachine {
+                        Text(txt.replacingOccurrences(of: ": ", with: " · ")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                    } else {
+                        Text(txt.uppercased()).dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
+                    }
                     Spacer(minLength: 4)
                     infoButton
                 }

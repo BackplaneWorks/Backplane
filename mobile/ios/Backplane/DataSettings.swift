@@ -593,6 +593,27 @@ struct DataSettingsPageView: View {
                     }
                 }
             }
+            #if DEBUG
+            .onChange(of: client.notify.status != nil) { _, ready in
+                guard ready, section == .notifications else { return }
+                let env = ProcessInfo.processInfo.environment
+                if let target = env["BACKPLANE_SCROLL"], !target.isEmpty {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 250_000_000)
+                        proxy.scrollTo(target, anchor: .top)
+                    }
+                }
+                if env["BACKPLANE_TEST_PUSH"] == "1" {
+                    Task { @MainActor in
+                        await client.notify.sendTest(force: false)
+                        if let target = env["BACKPLANE_SCROLL"], !target.isEmpty {
+                            try? await Task.sleep(nanoseconds: 150_000_000)
+                            proxy.scrollTo(target, anchor: .top)
+                        }
+                    }
+                }
+            }
+            #endif
         }
         .confirmationDialog(
             Tr.ios_hub_forget_ask(hub: forgetKey ?? Tr.t("this hub")),
@@ -788,7 +809,7 @@ struct DataSettingsPageView: View {
     // MARK: 4. Notifications (cleanly extensible for sibling notifications swarm)
 
     @ViewBuilder private var notificationsPage: some View {
-        DSettingsCard(Tr.k("gpui.this.device")) {
+        DSettingsCard(Tr.k("push.ui.scope.phone")) {
             DSettingsRow(
                 title: Tr.t("Alerts on this phone"),
                 highlighted: isLit("alerts")
@@ -845,6 +866,7 @@ struct DataSettingsPageView: View {
             }
         }
         if client.has("notifysettings") {
+            DHeading(text: Tr.k("push.ui.scope.all"))
             DataNotifySection(client: client, highlighted: isLit("rules") || isLit("quiet") || isLit("sound"))
                 .id("rules")
         }
@@ -905,6 +927,10 @@ struct DataSettingsPageView: View {
                 .id("permissions")
             }
         }
+        Text(Tr.k("settings.skills.managed.title"))
+            .dui(12)
+            .foregroundStyle(BackplaneDesign.dim)
+            .padding(.horizontal, 4)
     }
 
     // MARK: 6. Voice & Audio
