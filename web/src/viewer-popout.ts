@@ -53,6 +53,16 @@ export interface PopoutHostEvents {
   onChange: (state: PoppedState | null) => void;
   /** the pop-out asked to come back: show this inline */
   onDock: (kind: string, thread: string, target?: PopoutTarget) => void;
+  /** the pop-out's strip panels sent a message / added to the draft on `thread` */
+  onSend?: (thread: string, text: string) => void;
+  onDraft?: (thread: string, text: string) => void;
+}
+
+export interface PopoutContext {
+  thread: string;
+  title: string;
+  project: string;
+  root: string;
 }
 
 export class ViewerPopoutHost {
@@ -64,6 +74,7 @@ export class ViewerPopoutHost {
   private lostTimer = 0;
   /** bumped by every `ready`: a window that said it was going and then came back (a reload) is not lost */
   private readyGen = 0;
+  private ctx: PopoutContext | null = null;
 
   constructor(private readonly ev: PopoutHostEvents) {
     this.owner = popoutOwnerId();
@@ -139,6 +150,12 @@ export class ViewerPopoutHost {
     this.retarget(cur.kind, thread, undefined, title);
   }
 
+  /** What the pop-out's header says (thread, project) and which project its BOM / Checks / Plan strip watches. */
+  setContext(ctx: PopoutContext): void {
+    this.ctx = ctx;
+    if (this.cur) this.post({ t: "ctx", id: this.cur.id, owner: this.owner, ...ctx });
+  }
+
   reconcileHas(has: PopoutHas): void {
     if (this.cur) this.post({ t: "has", id: this.cur.id, owner: this.owner, has });
   }
@@ -177,6 +194,11 @@ export class ViewerPopoutHost {
   }
 
   private onMsg(msg: PopoutMsg): void {
+    if (msg.t === "send" || msg.t === "draft") {
+      if (!this.cur || this.cur.id !== msg.id) return;
+      (msg.t === "send" ? this.ev.onSend : this.ev.onDraft)?.(msg.thread, msg.text);
+      return;
+    }
     if (msg.t === "ready") this.readyGen++;
     const { next, effect } = applyPopoutMsg(this.cur, msg);
     this.cur = next;
@@ -185,6 +207,8 @@ export class ViewerPopoutHost {
         return;
       case "changed":
         this.ev.onChange(this.cur);
+        // a pop-out that (re)booted needs its header and strip context again
+        if (msg.t === "ready" && this.cur && this.ctx) this.post({ t: "ctx", id: this.cur.id, owner: this.owner, ...this.ctx });
         return;
       case "dock":
         this.stopPoll();
@@ -267,12 +291,17 @@ export interface PopoutViewerApi {
   onPageChange: (kind: string, label: string, file: string, path: string) => void;
   closeViewer: () => void;
   getThreadId: () => string;
+  /** the strip's panels: the main window sends / drafts (it has the composer) */
+  sendText: (text: string) => void;
+  insertDraft: (text: string) => void;
 }
 
 export interface PopoutController {
   open: (kind: string, threadId: string, target?: PopoutTarget) => void;
   reconcileHas?: (has: PopoutHas) => void;
   refreshHeader?: () => void;
+  /** the owner said which thread / project this is (header, title, the strip's project) */
+  setContext?: (ctx: PopoutContext) => void;
 }
 
 /** Wire a mounted pop-out pane to its owner. `mount` builds the pane with the api it is handed. */
@@ -288,6 +317,8 @@ export function runPopoutWindow(
   let thread = spec.thread;
   let target = spec.target;
   let threadTitle = "";
+  let projectTitle = "";
+  let lastPage = { label: "", file: "" };
   let lastSent = "";
   let ending = false;
 
@@ -314,7 +345,8 @@ export function runPopoutWindow(
     },
     canDock: () => ownerAlive && chan !== null,
     onPageChange: (page, label, file, path) => {
-      document.title = popoutTitle(label, file, threadTitle);
+      lastPage = { label, file };
+      document.title = popoutTitle(label, file, threadTitle, projectTitle);
       if (!canPopOut(page)) return;
       const key = `${page}\u0000${thread}\u0000${path}`;
       if (key === lastSent) return;
@@ -326,6 +358,8 @@ export function runPopoutWindow(
     },
     closeViewer: end,
     getThreadId: () => thread,
+    sendText: (text) => { if (ownerAlive) post({ t: "send", id: spec.id, owner, thread, text }); },
+    insertDraft: (text) => { if (ownerAlive) post({ t: "draft", id: spec.id, owner, thread, text }); },
   });
 
   chan?.addEventListener("message", (e) => {
@@ -358,6 +392,13 @@ export function runPopoutWindow(
         return;
       case "has":
         ctl.reconcileHas?.(msg.has);
+        return;
+      case "ctx":
+        if (msg.thread !== thread) return;
+        threadTitle = msg.title;
+        projectTitle = msg.project;
+        document.title = popoutTitle(lastPage.label, lastPage.file, threadTitle, projectTitle);
+        ctl.setContext?.({ thread: msg.thread, title: msg.title, project: msg.project, root: msg.root });
         return;
       case "focus":
         try { window.focus(); } catch { /* ignore */ }

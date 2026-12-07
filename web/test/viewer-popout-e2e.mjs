@@ -149,7 +149,15 @@ try {
           await page.locator('[data-testid="rail-board"][data-popped="true"]').waitFor({ timeout: 3000 });
           assert.equal(await tid(popup, 'viewer-popout-btn').count(), 0, 'pop-out offers Pop out again');
           await tid(popup, 'viewer-dock-btn').waitFor();
-          await popup.waitForFunction(() => document.title.startsWith('Board · ecc83-pp.kicad_pcb'), null, { timeout: 5000 });
+          await popup.waitForFunction(() => document.title === 'Board · ecc83-pp.kicad_pcb — Browser test — Browser fixture — Backplane', null, { timeout: 8000 });
+          assert.equal(await tid(popup, 'popout-project').innerText(), 'Browser fixture');
+          assert.equal(await tid(popup, 'popout-thread').innerText(), 'Browser test');
+          await popup.locator('[data-testid="popout-tab-board"].is-on').waitFor({ timeout: 5000 });
+          for (const tab of ['schematic', '3d', 'files', 'diff', 'browser']) assert.equal(await tid(popup, 'popout-tab-' + tab).count(), 1, 'pop-out lacks tab ' + tab);
+          // the BOM / Checks / Lifecycle / Plan / Fab strip came along
+          await popup.locator('[data-testid="mgmt-strip"]:not(.bp-hidden)').waitFor({ timeout: 8000 });
+          const stripTabs = await popup.locator('[data-testid^="mgmt-tab-"]').evaluateAll(n => n.map(x => x.dataset.testid.slice(9)));
+          for (const want of ['bom', 'checks']) assert.ok(stripTabs.includes(want), 'pop-out strip lacks ' + want + ': ' + stripTabs);
           const size = popup.viewportSize() || await popup.evaluate(() => ({ width: innerWidth, height: innerHeight }));
           await page.locator('[data-testid="popout-chip"]:visible').waitFor({ timeout: 3000 });
           assert.match(await tid(page, 'popout-chip').innerText(), /Board in its own window/);
@@ -197,20 +205,73 @@ try {
           assert.ok(!popup.isClosed() && !(await dockedView(page)).open, 'Focus docked the page');
           step('focus: the rail button and the main window\'s one-click Focus both bring the window up; main stays collapsed');
 
-          // 6. another page inline beside the pop-out
-          await tid(page, 'rail-schematic').click();
-          await canvasDrawn(page, '[data-testid="viewer-pane"]', 'inline schematic beside pop-out');
-          await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'pop-out still live beside inline');
-          await shot(page, '06-main-inline-schematic-with-popout');
-          await shot(popup, '07-popout-still-live');
-          step('inline schematic in main while the pop-out keeps drawing');
+          // 6. whole pane: every main rail press goes to the pop-out; nothing opens inline beside it
+          for (const kind of ['schematic', '3d', 'files']) {
+            await tid(page, 'rail-' + kind).click();
+            await popup.waitForFunction(k => location.hash.includes('kind=' + k), kind, { timeout: 5000 });
+            await popup.locator(`[data-testid="popout-tab-${kind}"].is-on`).waitFor({ timeout: 5000 });
+            assert.equal((await dockedView(page)).open, false, 'rail ' + kind + ' opened an inline pane while detached');
+            assert.equal(await page.locator('[data-testid="viewer-pane-secondary"]:not(.bp-hidden)').count(), 0);
+          }
+          step('whole pane: main rail Schematic / 3D / Files all went to the pop-out; no inline pane');
+
+          // 6b. tabs in the pop-out switch locally; the main rail mark follows
+          await tid(popup, 'popout-tab-schematic').click();
+          await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'pop-out schematic tab');
+          await page.waitForFunction(() => document.querySelector('[data-testid="rail-schematic"]')?.getAttribute('data-popped') === 'true', null, { timeout: 5000 });
+          await popup.waitForFunction(() => document.title.startsWith('Schematic · ecc83-pp.kicad_sch — Browser test — Browser fixture'), null, { timeout: 5000 });
+          await tid(popup, 'popout-tab-diff').click();
+          await page.waitForFunction(() => document.querySelector('[data-testid="rail-diff"]')?.getAttribute('data-popped') === 'true', null, { timeout: 5000 });
+          await tid(popup, 'popout-tab-board').click();
+          await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'pop-out board tab');
+          await page.waitForFunction(() => document.querySelector('[data-testid="rail-board"]')?.getAttribute('data-popped') === 'true', null, { timeout: 5000 });
+          step('pop-out tabs switch pages locally (Schematic, Diff, Board) and the main rail mark follows');
+
+          // 6c. the strip's panels open in the pop-out
+          await tid(popup, 'mgmt-tab-checks').click();
+          await popup.locator('[data-testid="mgmt-panel-checks"]').waitFor({ timeout: 5000 });
+          await shot(popup, '20-popout-dark-checks-panel');
+          await tid(popup, 'mgmt-tab-bom').click();
+          await popup.locator('[data-testid="mgmt-panel-bom"]').waitFor({ timeout: 5000 });
+          await shot(popup, '21-popout-dark-bom-panel');
+          await tid(popup, 'mgmt-tab-bom').click();
+          step('pop-out strip: Checks and BOM panels open in the pop-out');
+
+          // 6d. fresh screenshots of both windows: dark, light, narrow
+          await popup.setViewportSize({ width: 1100, height: 760 });
+          await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'pop-out wide');
+          await shot(page, '22-main-dark-detached');
+          await shot(popup, '23-popout-dark-board');
+          await page.evaluate(() => { localStorage.setItem('bp.theme.pref', 'light'); document.documentElement.classList.add('light'); });
+          await popup.waitForFunction(() => document.documentElement.classList.contains('light'), null, { timeout: 5000 });
+          await page.waitForTimeout(600);
+          await shot(page, '24-main-light-detached');
+          await shot(popup, '25-popout-light-board');
+          await page.setViewportSize({ width: 820, height: 900 });
+          await popup.setViewportSize({ width: 480, height: 820 });
+          await page.waitForTimeout(400);
+          await shot(page, '26-main-light-820');
+          await shot(popup, '27-popout-light-480');
+          await page.setViewportSize({ width: 390, height: 844 });
+          await shot(page, '28-main-light-390');
+          await page.evaluate(() => { localStorage.setItem('bp.theme.pref', 'dark'); document.documentElement.classList.remove('light'); });
+          await popup.waitForFunction(() => !document.documentElement.classList.contains('light'), null, { timeout: 5000 });
+          await page.waitForTimeout(400);
+          await shot(page, '29-main-dark-390');
+          await shot(popup, '30-popout-dark-480');
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await popup.setViewportSize({ width: 1100, height: 760 });
+          for (const [a, b, out] of [['22-main-dark-detached', '23-popout-dark-board', '40-both-dark'], ['24-main-light-detached', '25-popout-light-board', '41-both-light'], ['26-main-light-820', '27-popout-light-480', '42-both-light-narrow'], ['29-main-dark-390', '30-popout-dark-480', '43-both-dark-narrow']]) {
+            execFileSync('convert', [path.join(output, a + '.png'), '-resize', 'x760', path.join(output, b + '.png'), '-resize', 'x760', '-background', '#000', '-splice', '12x0', '+append', path.join(output, out + '.png')]);
+          }
+          step('screenshots: both windows dark / light, main 820 and 390 with a 480 px pop-out');
 
           // 7. Dock: back into the main window, window gone, mark cleared
           const closed = popup.waitForEvent('close');
           await tid(popup, 'viewer-dock-btn').click();
           await closed;
           await page.locator('[data-testid="viewer-pane"]:not(.bp-hidden)').waitFor();
-          await page.locator(`[data-testid="rail-${poppedKind}"].active`).waitFor({ timeout: 5000 });
+          await page.locator('[data-testid="rail-board"].active').waitFor({ timeout: 5000 });
           assert.equal(await page.locator('[data-popped="true"]').count(), 0);
           await canvasDrawn(page, '[data-testid="viewer-pane"]', 'docked back');
           await shot(page, '08-main-after-dock');
@@ -278,7 +339,6 @@ try {
           step('reload: main re-adopted the pop-out and Dock brought it back');
 
           // composite for the report: main and pop-out side by side
-          execFileSync('convert', [path.join(output, '06-main-inline-schematic-with-popout.png'), '-resize', 'x700', path.join(output, '07-popout-still-live.png'), '-resize', 'x700', '+append', path.join(output, '10-side-by-side.png')]);
           assert.deepEqual(errors, [], 'page errors: ' + errors.join('\n'));
           step('no page errors in either window');
         });
