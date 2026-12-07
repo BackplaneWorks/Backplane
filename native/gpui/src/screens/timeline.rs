@@ -38,8 +38,8 @@ pub struct Registry {
     pub app: Option<WeakEntity<Backplane>>,
     /// While a table row's cells are made: that row's number (`More::cell`), so a copy joins its cells by a tab; `cells` counts the rows made.
     cell_row: Option<u64>, cells: u64,
-    /// Entry ids entered in the current frame (so `enter()` skips O(B) `retain` on the common single-draw path).
-    seen: std::collections::HashSet<String>,
+    /// Entry ids entered in the current frame mapped to their row ordinal (so `enter()` skips O(B) `retain` on the common single-draw path and disambiguates duplicate hub ids across different rows).
+    seen: std::collections::HashMap<String, usize>,
     /// First block index in `blocks` for each entry id (for O(1) `at(id, idx)` lookups).
     by_id: std::collections::HashMap<String, usize>,
 }
@@ -85,7 +85,7 @@ impl Registry {
         for (i, b) in self.blocks.iter().enumerate() {
             if !b.id.is_empty() {
                 self.by_id.entry(b.id.clone()).or_insert(i);
-                self.seen.insert(b.id.clone());
+                self.seen.entry(b.id.clone()).or_insert(b.entry);
             }
         }
     }
@@ -104,13 +104,23 @@ impl Registry {
     /// The rows' part draws (or is gone): forget the rows' blocks and Copy places, keep the viewer's (and the asks' and Settings', drawn by the window).
     pub fn begin_rows(&mut self) { self.blocks.retain(|b| b.id.is_empty() || b.id.starts_with(ASK_ID) || b.id.starts_with(SET_ID)); self.rebuild_index(); self.copies.retain(|c| c.0 >= VIEWER_COPIES); self.copy_seen = 0; self.idx = 0; self.entry = 0; self.entry_id.clear(); }
     /// The list draws only the rows on screen, in its own order, and may draw one twice in a frame: the last drawing's blocks stand.
+    /// If two different rows ever carry the same hub `id` (e.g. legacy Codex turns reusing `item_0-1`), disambiguate the second row's key so their blocks and selection never collide.
     pub fn enter(&mut self, row: usize, id: &str) {
-        if !id.is_empty() && !self.seen.insert(id.to_string()) {
-            self.blocks.retain(|b| b.id != id);
-            self.rebuild_index();
-            self.seen.insert(id.to_string());
+        let key = if id.is_empty() {
+            String::new()
+        } else if self.seen.get(id).is_some_and(|&prev| prev != row) {
+            format!("{id}\x1f{row}")
+        } else {
+            id.to_string()
+        };
+        if !key.is_empty() {
+            if self.seen.get(&key) == Some(&row) {
+                self.blocks.retain(|b| b.id != key);
+                self.rebuild_index();
+            }
+            self.seen.insert(key.clone(), row);
         }
-        self.entry = row; self.entry_id = id.to_string(); self.idx = 0;
+        self.entry = row; self.entry_id = key; self.idx = 0;
     }
     fn next_idx(&mut self) -> usize { let i = self.idx; self.idx += 1; i }
     /// The asks' cards draw again (the window's own frame): what they drew last is gone.
@@ -2714,5 +2724,34 @@ mod tests {
             reg_ms / 100.0,
             img_before_ms / img_after_ms.max(0.001),
         );
+    }
+
+    #[test] fn duplicate_hub_ids_across_different_rows_never_share_selection() {
+        let reg: Reg = Default::default();
+        let mk = |t: &str| vec![Span { text: t.into(), style: md::Style::default() }];
+        reg.borrow_mut().begin_rows();
+        reg.borrow_mut().enter(0, "item_0-1");
+        let s0 = SelText::new(&reg, mk("First assistant message"), Kind::Body, true);
+        reg.borrow_mut().enter(2, "item_0-1");
+        let s2 = SelText::new(&reg, mk("Second assistant message"), Kind::Body, true);
+        reg.borrow_mut().enter(4, "item_0-1");
+        let s4 = SelText::new(&reg, mk("Third assistant message"), Kind::Body, true);
+        reg.borrow_mut().resolve();
+
+        assert_ne!(s0.id, s2.id, "different rows with colliding hub id must get distinct registry keys");
+        assert_ne!(s2.id, s4.id);
+        assert_ne!(s0.id, s4.id);
+        assert_eq!(reg.borrow().blocks.len(), 3, "later rows must not delete earlier rows' blocks");
+
+        // Select text in row 0 only
+        let o0 = reg.borrow().at(&s0.id, s0.idx).unwrap();
+        let o2 = reg.borrow().at(&s2.id, s2.idx).unwrap();
+        let o4 = reg.borrow().at(&s4.id, s4.idx).unwrap();
+        reg.borrow_mut().select(Selection { anchor: Pos { block: o0, off: 0 }, head: Pos { block: o0, off: 10 } });
+
+        let r = reg.borrow();
+        assert_eq!(r.sel.within(o0, r.blocks[o0].text.len()), Some(0..10));
+        assert_eq!(r.sel.within(o2, r.blocks[o2].text.len()), None, "row 2 must NOT be highlighted");
+        assert_eq!(r.sel.within(o4, r.blocks[o4].text.len()), None, "row 4 must NOT be highlighted");
     }
 }

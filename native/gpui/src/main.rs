@@ -139,9 +139,11 @@ impl Backplane {
             cx.notify()}).detach();
         // streamer mode as this device left it (on, or watching for a capture), before anything identifying is drawn twice
         cx.spawn(async move |weak,cx|{let _=weak.update(cx,|this,cx|this.streamer_apply(cx));}).detach();
+        cx.on_focus(&input.focus_handle(cx), window, |this, _, cx| { this.selection_escape(cx); }).detach();
         cx.observe(&input,|this,_,cx|{
             let (text, caret) = { let r = this.input.read(cx); (r.content.to_string(), r.editor().head()) };
             let changed = this.draft_changed(&text);
+            if changed { this.selection_escape(cx); }
             let caret_moved = caret != this.screens.last_caret;
             this.screens.last_caret = caret;
             // no notify: the composer is a child of this view, so its own repaints (a key typed, the caret's blink) re-render this view's shell

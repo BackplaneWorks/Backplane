@@ -541,6 +541,11 @@ fn row_entry_hid(r: &crate::model::Row, bot: bool, backend: &HashSet<String>) ->
 fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String>, catalog: &std::cell::OnceCell<Value>) -> Option<Value> {
     let at = ms(r.at);
     if r.kind == "msg" {
+        if let Some(inc) = crate::present::thread::incoming_info(&r.id, &r.role, &r.text) {
+            let mut en = json!({"id":r.id,"kind":"note","label":inc.mobile_label(),"tone":inc.tone,"text":crate::settings::order::pay_shown(&inc.body),"at":at});
+            if crate::present::thread::hidden(bot, &r.id, &r.role, &r.text) || (bot && backend.contains(&r.id)) { en["agentOnly"] = json!(true) }
+            return Some(en);
+        }
         let kind = match r.role.as_str() { "user" => "user", "assistant" => "assistant", _ => "note" };
         if kind == "assistant" && r.text.trim().is_empty() { return None }
         let mut en = json!({"id":r.id,"kind":kind,"text":if kind == "user" { shown_text(&r.text) } else { crate::settings::order::pay_shown(&r.text) },"at":at});
@@ -717,9 +722,12 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let quiet: HashSet<&str> = all.iter().filter(|r| !noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text)).map(|r| r.id.as_str()).collect();
     let points = crate::present::thread::restore_points(all.iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.akind.as_str(), r.text.as_str())));
     let models_cat = std::cell::OnceCell::new();
+    let mut id_counts: HashMap<&str, usize> = HashMap::new();
+    for r in &rows { if !r.id.is_empty() { *id_counts.entry(r.id.as_str()).or_insert(0) += 1; } }
     let mut out: Vec<Value> = rows.iter().filter(|r| !quiet.contains(r.id.as_str())).filter_map(|r| { let mut e = row_entry_hid_with(r, bot, &backend, &models_cat)?;
+        if !r.id.is_empty() && id_counts.get(r.id.as_str()).copied().unwrap_or(0) > 1 { e["id"] = json!(format!("{}@{}", r.id, r.seq)); }
         // a user message's images are on its log line
-        if r.kind == "msg" && r.role == "user" { if let Some(a) = attachments_of(hub, r.seq as usize - 1, &r.id) { e["attachments"] = a } if let Some(p) = points.get(&r.id) { e["restore"] = p.clone() } }
+        if r.kind == "msg" && e["kind"] == "user" { if let Some(a) = attachments_of(hub, r.seq as usize - 1, &r.id) { e["attachments"] = a } if let Some(p) = points.get(&r.id) { e["restore"] = p.clone() } }
         Some(e) }).collect();
     // older entries exist when the page read more ordinals than it returns (its lookahead) or has rows below it
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
@@ -1201,10 +1209,15 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
             "ProjectRemoved" => projects.push((s(&e, "id").to_string(), false)),
             "MessagePosted" => {
                 let (id, role) = (s(&e, "msg"), s(&e, "role"));
-                let kind = match role { "user" => "user", "assistant" => "assistant", _ => "note" };
                 // as a page has it: a quote's Buy now link ready to open, and the hub's note to the agent marked so no phone shows it
                 let (said, voice) = crate::voice::mark::split(s(&e, "text"));
-                let mut en = json!({"id":id,"kind":kind,"text":if kind == "user" { shown_text(&said) } else { crate::settings::order::pay_shown(&said) },"at":ms(e["at"].as_u64().unwrap_or(0))});
+                let incoming = crate::present::thread::incoming_info(id, role, &said);
+                let kind = if incoming.is_some() { "note" } else { match role { "user" => "user", "assistant" => "assistant", _ => "note" } };
+                let mut en = if let Some(inc) = incoming {
+                    json!({"id":id,"kind":"note","label":inc.mobile_label(),"tone":inc.tone,"text":crate::settings::order::pay_shown(&inc.body),"at":ms(e["at"].as_u64().unwrap_or(0))})
+                } else {
+                    json!({"id":id,"kind":kind,"text":if kind == "user" { shown_text(&said) } else { crate::settings::order::pay_shown(&said) },"at":ms(e["at"].as_u64().unwrap_or(0))})
+                };
                 if let Some(v) = voice { en["voice"] = v.json() }
                 if kind == "user" { with_attached(&mut en, &said) }
                 let bot = bot_chat(&th);

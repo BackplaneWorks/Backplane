@@ -137,11 +137,11 @@ impl Cx {
             "item.completed" => {
                 let it = o.get("item").unwrap_or(&Value::Null); self.seq += 1; let seq = self.seq; let id = s(it, "id");
                 match s(it, "type") {
-                    "agent_message" => { out.push(json!({"$":"MessagePosted","thread":th,"msg":format!("{}-{seq}", if id.is_empty() { hub_id("c", at, seq) } else { id.to_string() }),"role":"assistant","text":s(it, "text"),"at":at})); fx.delta_end = true }
-                    "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":format!("{}-{seq}", if id.is_empty() { hub_id("x", at, seq) } else { id.to_string() }),"tone":"tool","kind":"shell","summary":s(it, "command"),"at":at})),
+                    "agent_message" => { out.push(json!({"$":"MessagePosted","thread":th,"msg":if id.is_empty() { hub_id("c", at, seq) } else { format!("{id}-{at}-{seq}") },"role":"assistant","text":s(it, "text"),"at":at})); fx.delta_end = true }
+                    "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":s(it, "command"),"at":at})),
                     "file_change" => out.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("f", at, seq),"tone":"tool","kind":"edit","summary":it.get("changes").map(|c| c.to_string()).unwrap_or_else(|| "null".into()),"at":at})),
                     "todo_list" => out.push(json!({"$":"TodosChanged","thread":th,"who":"agent","data":todo_data(it),"at":at})),
-                    "reasoning" if self.think && !s(it, "text").trim().is_empty() => out.push(json!({"$":"ActivityLogged","thread":th,"act":format!("think:{}-{seq}", if id.is_empty() { hub_id("r", at, seq) } else { id.to_string() }),"tone":"thinking","kind":"thinking","summary":s(it, "text"),"at":at})),
+                    "reasoning" if self.think && !s(it, "text").trim().is_empty() => out.push(json!({"$":"ActivityLogged","thread":th,"act":format!("think:{}", if id.is_empty() { hub_id("r", at, seq) } else { format!("{id}-{at}-{seq}") }),"tone":"thinking","kind":"thinking","summary":s(it, "text"),"at":at})),
                     _ => {}
                 }
             }
@@ -267,9 +267,13 @@ mod tests {
         let a = c.codex_line(&ev(r#"{"type":"thread.started","thread_id":"S1"}"#), "codex", "m", 10);
         assert_eq!(a.events[0]["$"], "SessionSet"); assert!(a.events.iter().any(|e| e["key"] == "tok.basis.t1" && e["value"] == "x:S1:0/0/0/0/0"));
         let b = c.codex_line(&ev(r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"hello"}}"#), "codex", "m", 11);
-        assert_eq!(b.events[0]["msg"], "i1-1"); assert!(b.delta_end);
+        assert_eq!(b.events[0]["msg"], "i1-11-1"); assert!(b.delta_end);
         let sh = c.codex_line(&ev(r#"{"type":"item.completed","item":{"id":"i2","type":"command_execution","command":"ls"}}"#), "codex", "m", 12);
-        assert_eq!(sh.events[0]["kind"], "shell"); assert_eq!(sh.events[0]["act"], "i2-2");
+        assert_eq!(sh.events[0]["kind"], "shell"); assert_eq!(sh.events[0]["act"], "i2-12-2");
+        // Separate turns that reuse Codex's per-turn `item_0` get distinct message ids
+        let mut c2 = Cx::new("t1");
+        let b2 = c2.codex_line(&ev(r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"next turn"}}"#), "codex", "m", 25);
+        assert_ne!(b.events[0]["msg"], b2.events[0]["msg"]);
         let d = c.codex_line(&ev(r#"{"type":"item.delta","text":"he"}"#), "codex", "m", 12); assert_eq!(d.deltas, vec!["he"]);
         let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}"#), "codex", "m", 13);
         assert_eq!(t.events[0]["state"], "completed"); let u = t.events.iter().find(|e| e["$"] == "TurnUsage").unwrap();
