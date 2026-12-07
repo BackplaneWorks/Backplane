@@ -698,16 +698,42 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             items.push(json!({"sigil":sigil,"id":id,"label":label,"detail":detail,"word":word}))
         }
     };
-    if want("@") { let d = crate::bots::api::directory(hub).await; for b in d["bots"].as_array().into_iter().flatten() { push("@", s(b, "id"), s(b, "name"), if b["uber"] == true { "uberbot" } else { "bot" }, format!("@{}", slug(s(b, "name")))) } }
-    if want("#") { let d = crate::bots::api::directory(hub).await; for r in d["rooms"].as_array().into_iter().flatten() { push("#", s(r, "id"), s(r, "name"), "room", format!("#{}", slug(s(r, "name")))) } }
     let mut pebble_out: Vec<Value> = Vec::new();
-    if want(">") || want("%") {
+    let used_pebble_dir = if want("@") || want("#") || want(">") || want("%") {
         let th_here = s(p, "thread");
-        let pebble_items = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
+        crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
             let mut out: Vec<Value> = Vec::new();
             let here_project = st.threads.get(th_here).map(|t| t.project.as_str()).unwrap_or("");
+            if want("@") {
+                let uber = st.settings.get("uber.bot").map(String::as_str).unwrap_or("");
+                let mut bs: Vec<_> = st.pebble.bots_iter()
+                    .filter(|b| !b.slug.is_empty())
+                    .filter_map(|b| {
+                        let sc = crate::state::pebble::sigil_score(&b.slug, &b.name_lower, &q);
+                        (sc > 0).then_some((sc, b))
+                    }).collect();
+                bs.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.talked.max(b.1.created).cmp(&a.1.talked.max(a.1.created))).then(a.1.slug.cmp(&b.1.slug)));
+                for (_, b) in bs.into_iter().take(lim) {
+                    let plain = if !uber.is_empty() && b.id == uber { "uberbot" } else { "bot" };
+                    let detail = st.pebble.summary(&b.thread).map(str::to_string).unwrap_or_else(|| plain.to_string());
+                    out.push(json!({"sigil":"@","id":b.id,"label":b.name,"detail":detail,"word":format!("@{}", b.slug)}));
+                }
+            }
+            if want("#") {
+                let mut rs: Vec<_> = st.pebble.rooms_iter()
+                    .filter(|r| !r.slug.is_empty())
+                    .filter_map(|r| {
+                        let sc = crate::state::pebble::sigil_score(&r.slug, &r.name_lower, &q);
+                        (sc > 0).then_some((sc, r))
+                    }).collect();
+                rs.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.members.cmp(&a.1.members)).then(a.1.slug.cmp(&b.1.slug)));
+                for (_, r) in rs.into_iter().take(lim) {
+                    let detail = if r.members == 1 { "1 member".to_string() } else { format!("{} members", r.members) };
+                    out.push(json!({"sigil":"#","id":r.id,"label":r.name,"detail":detail,"word":format!("#{}", r.slug)}));
+                }
+            }
             if want(">") {
-                for h in st.pebble.query_thread_sigil(&q, "", here_project, false, lim) {
+                for h in st.pebble.query_thread_sigil(&q, th_here, here_project, false, lim) {
                     let w = if h.duplicate_slug { format!("{}-{}", h.slot.slug, h.slot.id.rsplit('-').next().unwrap_or("")) } else { h.slot.slug.clone() };
                     let detail = st.pebble.summary(&h.slot.id).map(str::to_string).unwrap_or_else(|| {
                         if crate::sidebar::is_chats(&h.slot.project) { crate::sidebar::CHATS_TITLE.to_string() }
@@ -719,23 +745,25 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             if want("%") {
                 let mut pr: Vec<_> = st.pebble.projects_iter()
                     .filter(|x| x.id != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&x.id))
-                    .filter(|x| q.is_empty() || x.title_lower.contains(&q) || x.slug.contains(&q))
-                    .collect();
-                pr.sort_by(|a, b| crate::state::pebble::sigil_score(&b.slug, &b.title_lower, &q)
-                    .cmp(&crate::state::pebble::sigil_score(&a.slug, &a.title_lower, &q))
-                    .then(b.created.cmp(&a.created))
-                    .then(a.title_lower.cmp(&b.title_lower))
-                    .then(a.id.cmp(&b.id)));
-                for x in pr.into_iter().take(lim) {
+                    .filter_map(|x| {
+                        let sc = crate::state::pebble::sigil_score(&x.slug, &x.title_lower, &q);
+                        (sc > 0 && !x.slug.is_empty()).then_some((sc, x))
+                    }).collect();
+                pr.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.created.cmp(&a.1.created)).then(a.1.title_lower.cmp(&b.1.title_lower)).then(a.1.id.cmp(&b.1.id)));
+                for (_, x) in pr.into_iter().take(lim) {
                     let detail = st.pebble.summary(&x.id).map(str::to_string).unwrap_or_else(|| x.root.clone());
                     out.push(json!({"sigil":"%","id":x.id,"label":x.title,"detail":detail,"word":format!("%{}", x.slug)}));
                 }
             }
             out
-        }));
-        if let Some(pebble_items) = pebble_items {
-            pebble_out = pebble_items;
-        } else {
+        }))
+    } else { None };
+    if let Some(pebble_items) = used_pebble_dir {
+        pebble_out = pebble_items;
+    } else {
+        if want("@") { let d = crate::bots::api::directory(hub).await; for b in d["bots"].as_array().into_iter().flatten() { push("@", s(b, "id"), s(b, "name"), if b["uber"] == true { "uberbot" } else { "bot" }, format!("@{}", slug(s(b, "name")))) } }
+        if want("#") { let d = crate::bots::api::directory(hub).await; for r in d["rooms"].as_array().into_iter().flatten() { push("#", s(r, "id"), s(r, "name"), "room", format!("#{}", slug(s(r, "name")))) } }
+        if want(">") || want("%") {
             let g = hub.model().await;
             if want(">") {
                 let mut seen: HashMap<String, usize> = HashMap::new(); for (i, t) in g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i)) { *seen.entry(slug(&t.title)).or_default() += 1 }

@@ -39,6 +39,7 @@ function stats(arr) {
     p95_ms: pct(arr, 0.95),
     p99_ms: pct(arr, 0.99),
     mean_ms: Number(mean.toFixed(2)),
+    samples_ms: arr.map((x) => Number(x.toFixed(2))),
   };
 }
 
@@ -444,10 +445,8 @@ async function main() {
           { shot: "gpui-empty" },
           { escape: true },
           { wait: 200 },
-          { keys: "ctrl-shift-f" },
-          { wait: 400 },
-          { keys: "l i d a r" },
-          { wait: 500 },
+          { action: ["proj-find-q", "lidar"] },
+          { wait: 700 },
           { shot: "gpui-sidebar-search" },
         ];
         await fs.writeFile(path.join(gwork, "script.json"), JSON.stringify(safeSteps));

@@ -175,6 +175,49 @@ pub struct Index {
     by_thread: Vec<Vec<u32>>,
 }
 
+/// Lightweight candidate doc collected under `idx.read()` so `store.get()` disk I/O runs lock-free after dropping the lock.
+#[derive(Debug, Clone)]
+pub struct CandidateDoc {
+    pub thread: String,
+    pub line: u32,
+    pub at: u32,
+    pub user: bool,
+}
+
+/// Verify pre-collected candidates against the log (`store.get`) completely lock-free (no `Index` or `Policy` lock held during disk I/O).
+pub fn verify_candidates(
+    store: &Store,
+    candidates: &[CandidateDoc],
+    words: &[String],
+    per: Option<usize>,
+    limit: usize,
+) -> (Vec<Found>, bool) {
+    let mut out = Vec::new();
+    if words.is_empty() || limit == 0 {
+        return (out, false);
+    }
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for c in candidates {
+        if per.map_or(false, |cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap) {
+            continue;
+        }
+        let Ok(line) = store.get(c.line as usize) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+        let text = v["text"].as_str().unwrap_or("");
+        if !has_all(&text.to_lowercase(), words) { continue }
+        if out.len() >= limit { return (out, true) }
+        *count.entry(c.thread.as_str()).or_default() += 1;
+        out.push(Found {
+            thread: c.thread.clone(),
+            msg: v["msg"].as_str().unwrap_or("").to_string(),
+            role: if c.user { "user" } else { "assistant" }.into(),
+            text: text.to_string(),
+            at: c.at as u64,
+        });
+    }
+    (out, false)
+}
+
 /// A message found: its thread, the message, who said it, when (unix s), and its whole text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found { pub thread: String, pub msg: String, pub role: String, pub text: String, pub at: u64 }
@@ -754,6 +797,65 @@ impl Index {
         set
     }
 
+    /// Collect live candidate docs matching `words` without touching `store` or external locks.
+    /// Callers release `idx.read()`, filter by thread visibility in one batch, then call `verify_candidates` lock-free.
+    pub fn candidate_docs(&self, words: &[String], thread: Option<&str>, newest: bool) -> Vec<CandidateDoc> {
+        let mut out = Vec::new();
+        if words.is_empty() { return out }
+        let set = self.candidates(words);
+        let mut push_doc = |d: u32| {
+            let doc = self.docs[d as usize];
+            if !doc.live { return }
+            out.push(CandidateDoc {
+                thread: self.threads[doc.thread as usize].to_string(),
+                line: doc.line,
+                at: doc.at,
+                user: doc.user,
+            });
+        };
+        match (thread, &set) {
+            (Some(t), _) => {
+                let Some(ix) = self.thread_ix.get(t) else { return out };
+                let v = &self.by_thread[*ix as usize];
+                let is = |d: u32| set.as_ref().map_or(true, |s| s[d as usize >> 6] & (1 << (d & 63)) != 0);
+                if newest {
+                    for &d in v.iter().rev() { if is(d) { push_doc(d); } }
+                } else {
+                    for &d in v { if is(d) { push_doc(d); } }
+                }
+            }
+            (None, Some(bits)) => {
+                let max_d = self.docs.len() as u32;
+                if newest {
+                    for wi in (0..bits.len()).rev() {
+                        let mut w = bits[wi];
+                        while w != 0 {
+                            let bit = 63 - w.leading_zeros();
+                            w &= !(1u64 << bit);
+                            let d = ((wi as u32) << 6) | bit;
+                            if d < max_d { push_doc(d); }
+                        }
+                    }
+                } else {
+                    for (wi, &word) in bits.iter().enumerate() {
+                        let mut w = word;
+                        while w != 0 {
+                            let bit = w.trailing_zeros();
+                            w &= w - 1;
+                            let d = ((wi as u32) << 6) | bit;
+                            if d < max_d { push_doc(d); }
+                        }
+                    }
+                }
+            }
+            (None, None) => {
+                if newest { for d in (0..self.docs.len() as u32).rev() { push_doc(d); } }
+                else { for d in 0..self.docs.len() as u32 { push_doc(d); } }
+            }
+        }
+        out
+    }
+
     /// The messages with every word, read back from the log: in one thread (`thread`) or every thread `keep` allows, newest first (`newest`)
     /// or oldest first, at most `per` of a thread and `limit` in all. Answers the hits and whether more were left.
     pub fn query(&self, store: &Store, words: &[String], thread: Option<&str>, keep: &dyn Fn(&str) -> bool, per: Option<usize>, limit: usize, newest: bool) -> (Vec<Found>, bool) {
@@ -1020,5 +1122,32 @@ mod tests {
         let t = std::time::Instant::now(); let mut i = Index::default(); i.sync(&s);
         eprintln!("built: {} messages, disk={}, delta_terms={}, {} lines in {} ms", i.messages(), i.has_disk_base(), i.delta_term_count(), i.lines(), t.elapsed().as_millis());
         for q in ["the", "pinecone", "gpui branch", "e", "kicad footprint"] { let t = std::time::Instant::now(); let (h, _) = i.query(&s, &w(q), None, &|_| true, Some(3), 40, true); eprintln!("{q:?}: {} hits in {} us", h.len(), t.elapsed().as_micros()); }
+    }
+    #[test]
+    fn corrupt_or_truncated_search_bin_recovers_cleanly() {
+        let mut lines = Vec::new();
+        for i in 0..30 {
+            lines.push(line("t1", &format!("m{i}"), "user", &format!("thermal impedance probe number {i}"), 100 + i));
+        }
+        let (d, s) = rig("corrupt-recover", &lines);
+        let mut idx = Index::default();
+        idx.sync(&s);
+        assert!(idx.flush_to_disk(&s));
+        let path = search_path(&s);
+        assert!(path.exists());
+
+        // 1. Truncated file -> try_load_base rejects, sync rebuilds from Store cleanly
+        let raw = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &raw[..raw.len() / 2]).unwrap();
+        let mut idx2 = Index::default();
+        idx2.sync(&s);
+        assert_eq!(idx2.query(&s, &w("impedance"), None, &|_| true, None, 50, true).0.len(), 30);
+
+        // 2. Corrupt header/garbage bytes -> try_load_base rejects, sync rebuilds from Store cleanly
+        std::fs::write(&path, b"CORRUPT_GARBAGE_BYTES_0123456789").unwrap();
+        let mut idx3 = Index::default();
+        idx3.sync(&s);
+        assert_eq!(idx3.query(&s, &w("probe"), None, &|_| true, None, 50, true).0.len(), 30);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
