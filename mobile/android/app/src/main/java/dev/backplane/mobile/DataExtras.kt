@@ -104,14 +104,27 @@ fun threadActions(t: DThread, rename: () -> Unit, confirmDelete: () -> Unit, sea
     add("Delete…" to confirmDelete)
 }
 
+/** Extra inspect sheets shown at the top of a thread's action menu, matching iOS. */
+fun threadInspectActions(
+    onUsage: (() -> Unit)? = null,
+    hasThreadContext: Boolean = false,
+    onContext: () -> Unit = {},
+): List<Pair<String, () -> Unit>> = buildList {
+    onUsage?.let { add(Msg.gpui_usage_sheet_title to it) }
+    if (hasThreadContext) add("Context & Prompt" to onContext)
+}
+
 @Composable
-fun ThreadMenus(t: DThread, shown: Boolean, close: () -> Unit, deleted: () -> Unit = {}, search: (() -> Unit)? = null, buy: Pair<String, () -> Unit>? = null, opened: ((String) -> Unit)? = null) {
+fun ThreadMenus(t: DThread, shown: Boolean, close: () -> Unit, deleted: () -> Unit = {}, search: (() -> Unit)? = null, buy: Pair<String, () -> Unit>? = null, opened: ((String) -> Unit)? = null, onUsage: (() -> Unit)? = null) {
     var renaming by remember(t.id) { mutableStateOf(false) }
     var deleting by remember(t.id) { mutableStateOf(false) }
     var contextOpen by remember(t.id) { mutableStateOf(false) }
-    val contextAction: List<Pair<String, () -> Unit>> =
-        if (DataClient.has("threadContext")) listOf("Context & Prompt" to { contextOpen = true }) else emptyList()
-    if (shown) ActionSheet(t.title, contextAction + threadActions(t, { renaming = true }, { deleting = true }, search, buy, opened?.let { o -> { DataClient.forkThread(t.id, o); Unit } },
+    val inspectActions = threadInspectActions(
+        onUsage = onUsage,
+        hasThreadContext = DataClient.has("threadContext"),
+        onContext = { contextOpen = true },
+    )
+    if (shown) ActionSheet(t.title, inspectActions + threadActions(t, { renaming = true }, { deleting = true }, search, buy, opened?.let { o -> { DataClient.forkThread(t.id, o); Unit } },
         opened?.let { o -> { DataClient.backToOriginal(t.id) { o(t.forkOf) }; Unit } }), close)
     if (contextOpen) ThreadContextSheet(t.id) { contextOpen = false }
     if (renaming) TextPrompt(Msg.android_thread_rename, t.title, Msg.menu_rename, { renaming = false }) { DataClient.threadAct(t.id, "rename", it) }
