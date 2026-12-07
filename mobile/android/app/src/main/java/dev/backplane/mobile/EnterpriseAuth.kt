@@ -443,6 +443,9 @@ object EnterpriseAuth {
         orgName = ""
         email = ""
         displayName = ""
+        policyState = ""
+        seatTier = ""
+        pricingEnabled = false
         providers = emptyList()
         hubs = emptyList()
         wakingIds = emptySet()

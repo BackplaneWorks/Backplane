@@ -5840,8 +5840,8 @@ onboard.enterprise.waiting.desc	This screen updates when you're done.	完了す�
 onboard.enterprise.waiting.open	Open sign-in page	サインインページを開く	Abrir página de acceso
 onboard.enterprise.waiting.cancel	Cancel	キャンセル	Cancelar
 onboard.enterprise.error.title	Sign-in failed	サインインに失敗しました	Error al iniciar sesión
-onboard.enterprise.error.expired	Sign-in expired. Try again.	サインインの期限が切れました。再試行してください。	La sesión expiró. Inténtalo de nuevo.
-onboard.enterprise.error.unreachable	Cannot reach server. Check the address and try again.	サーバーに接続できません。アドレスを確認してください。	No se puede conectar al servidor. Revisa la dirección.
+onboard.enterprise.error.expired	Sign-in expired.	サインインの期限が切れました。	La sesión expiró.
+onboard.enterprise.error.unreachable	Check the address below.	下のサーバーアドレスを確認してください。	Revisa la dirección de abajo.
 onboard.enterprise.retry	Try again	再試行	Intentar de nuevo
 onboard.enterprise.configured.both	Providers and policy set by {org}.	プロバイダーとポリシーは {org} により設定済みです。	Proveedores y política definidos por {org}.
 onboard.enterprise.configured.policy	Policy set by {org}.	ポリシーは {org} により設定済みです。	Política definida por {org}.
@@ -5861,6 +5861,14 @@ mobile.onboard.local.subhead	On your computer: Settings → Devices → Add a de
 mobile.onboard.server.custom	Custom server	カスタムサーバー	Servidor personalizado
 mobile.onboard.switch.local	Use local hub instead	ローカルハブを使う	Usar hub local en su lugar
 mobile.onboard.step	Step {n} of {total}	ステップ {n} / {total}	Paso {n} de {total}
+onboard.enterprise.error.unreachable.title	Can't reach the server.	サーバーに接続できません。	No se puede conectar al servidor.
+onboard.enterprise.policy.revoked.title	Access revoked	アクセスが取り消されました	Acceso revocado
+onboard.enterprise.policy.revoked.body	Your organization ended this session. Sign in again.	組織によりセッションが終了されました。再度サインインしてください。	Tu organización cerró esta sesión. Vuelve a iniciar sesión.
+onboard.enterprise.policy.unverified.title	Policy not verified	ポリシー未確認	Política no verificada
+onboard.enterprise.policy.unverified.body	Could not verify your organization's policy. Sign in again.	組織のポリシーを確認できませんでした。再度サインインしてください。	No se pudo verificar la política de tu organización. Vuelve a iniciar sesión.
+onboard.enterprise.policy.invalid.title	Policy invalid	ポリシーが無効です	Política no válida
+onboard.enterprise.policy.invalid.body	Your organization's policy could not be read. Sign in again.	組織のポリシーを読み込めませんでした。再度サインインしてください。	No se pudo leer la política de tu organización. Vuelve a iniciar sesión.
+onboard.enterprise.token.label	API token	APIトークン	Token de API
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
