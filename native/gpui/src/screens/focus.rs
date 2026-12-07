@@ -1107,7 +1107,7 @@ pub fn view(
                             .hover(|s| s.border_color(c("accent")))
                             .text_size(tpx(11.))
                             .font_weight(if is_primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(if is_primary { c("on_accent") } else { c("dim") })
+                            .text_color(if is_primary { c("bg") } else { c("dim") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.tx.try_send(Command::Rpc(
                                     "focus.radar.act".into(),

@@ -419,10 +419,10 @@ internal fun FocusSettingsCard() {
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(Tr.t("Executive Focus (Chief of Staff)"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(Tr.t("Executive Focus (Chief of Staff)"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                     Text(
                         Tr.t("Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep."),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -436,16 +436,16 @@ internal fun FocusSettingsCard() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(Tr.t("Brief & sweep rhythm"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(Tr.t("Brief & sweep rhythm"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                         Text(
                             Tr.t("Adaptive follows your real message activity and stays silent during creative bursts."),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = rhythm != "manual", onClick = { rhythm = "adaptive"; setKey("focus.rhythm", "adaptive") }, label = { Text(Tr.t("Adaptive")) })
-                        FilterChip(selected = rhythm == "manual", onClick = { rhythm = "manual"; setKey("focus.rhythm", "manual") }, label = { Text(Tr.t("Manual")) })
+                        FilterChip(selected = rhythm != "manual", onClick = { rhythm = "adaptive"; setKey("focus.rhythm", "adaptive") }, label = { Text(Tr.t("Adaptive"), fontFamily = BpUi) })
+                        FilterChip(selected = rhythm == "manual", onClick = { rhythm = "manual"; setKey("focus.rhythm", "manual") }, label = { Text(Tr.t("Manual"), fontFamily = BpUi) })
                     }
                 }
                 HorizontalDivider()
@@ -455,10 +455,10 @@ internal fun FocusSettingsCard() {
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(Tr.t("Solo personal calendar blocks"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(Tr.t("Solo personal calendar blocks"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                         Text(
                             Tr.t("Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval."),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
