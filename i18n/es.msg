@@ -6194,3 +6194,4 @@ gpui.detach.cmd.show = Visor: mostrar su ventana
 gpui.detach.cmd.popout = Visor: sacar a su propia ventana
 gpui.detach.key = Sacar el visor a su propia ventana, o volver a acoplarlo
 gpui.detach.cef.stranded = Este navegador no puede moverse entre ventanas aquí. Vuelve a acoplar el visor para usarlo.
+gpui.detach.focus = Enfocar visor

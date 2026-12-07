@@ -41,8 +41,25 @@ pub struct Detach {
     pub restored: bool,
     /// the window is being opened (the main window already draws no pane)
     pub opening: bool,
+    /// when its place was last written to disk, and whether a write is waiting
+    saved_at: Option<std::time::Instant>, save_due: bool,
+    /// where it was asked to open, and when: a window manager puts the frame there, while the window reports its inside (X11: the
+    /// title bar and border away), so the gap seen in its first moments is taken off again when its place is kept (else it creeps
+    /// down and right by a title bar on every start)
+    asked: Option<(Point<Pixels>, std::time::Instant)>, frame: Point<Pixels>,
 }
 impl Detach {
+    /// Where the window is, as kept in settings: its frame's place, so it opens there again (`frame` as found in its first moments).
+    fn place(&mut self, wb: WindowBounds) -> Vec<f32> {
+        let maximized = matches!(wb, WindowBounds::Maximized(_));
+        let mut b = wb.get_bounds();
+        if let (Some((at, when)), false) = (self.asked, maximized) {
+            let d = b.origin - at;
+            if when.elapsed().as_secs_f32() < 2. && d.x.abs() <= px(64.) && d.y.abs() <= px(64.) { self.frame = d; }
+        }
+        if !maximized { b.origin = b.origin - self.frame; }
+        kept(b, maximized)
+    }
     /// Whether the viewer is out of the main window (its window open, or opening).
     pub fn out(&self) -> bool { self.window.is_some() || self.opening }
 }
@@ -104,12 +121,16 @@ pub fn first_bounds(main: Option<Bounds<Pixels>>, displays: &[Bounds<Pixels>]) -
 pub fn kept(b: Bounds<Pixels>, maximized: bool) -> Vec<f32> {
     vec![f32::from(b.origin.x).round(), f32::from(b.origin.y).round(), f32::from(b.size.width).round(), f32::from(b.size.height).round(), if maximized { 1. } else { 0. }]
 }
-/// The viewer window's title: the thread (and its project) it shows.
-pub fn title_for(data: &Value) -> String {
+/// The project and thread the viewer shows ("Amp › Fix the LDO"), as streamer mode shows names; "" with no thread.
+pub fn where_for(data: &Value) -> String {
     let thread = crate::string(&data["thread"], "title");
     let project = crate::string(&data["thread"]["project"], "title");
     let what = match (project.is_empty(), thread.is_empty()) { (false, false) => format!("{project} › {thread}"), (true, false) => thread, (false, true) => project, _ => String::new() }; // i18n-ok: names joined, no words
-    let what = crate::streamer::shown(&what);
+    crate::streamer::shown(&what)
+}
+/// The viewer window's title: the thread (and its project) it shows.
+pub fn title_for(data: &Value) -> String {
+    let what = where_for(data);
     if what.is_empty() { crate::i18n::tf("gpui.detach.window.title.none", &[]) } else { crate::i18n::tf("gpui.detach.window.title", &[("what", what.into())]) }
 }
 /// The tabs the viewer's own window offers (the rail's pages, the tools left out): id, label, icon, key, lit, enabled.
@@ -142,6 +163,8 @@ fn button(light: bool, id: &'static str, icon: &'static str, label: String, prim
 pub fn header_button(cx: &mut Context<Backplane>, light: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let out = is_detached();
+    // in its own window the viewer has one Dock back, in the window's bar: the pane's header offers none
+    if out { return Empty.into_any_element() }
     let (id, icon, tip) = if out { ("viewer-dock", "panel-right", trs("Dock the viewer back into the main window")) } else { ("viewer-popout", "external-link", trs("Pop the viewer out into its own window")) };
     let key = HINT.lock().map(|k| k.clone()).unwrap_or_default();
     crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).size(crate::scale::tpx(super::head::BTN_H)).flex().flex_shrink_0().items_center().justify_center()
@@ -176,6 +199,7 @@ impl Backplane {
         opts.display_id = cx.displays().iter().find(|d| d.bounds().contains(&bounds.center())).map(|d| d.id());
         // out from now on: the main window stops drawing the pane, so the page (and a native pane in it) is drawn in one window only
         self.screens.detach.opening = true; DETACHED.store(true, Ordering::Relaxed);
+        self.screens.detach.asked = (!maximized).then(|| (bounds.origin, std::time::Instant::now())); self.screens.detach.frame = Point::default();
         self.screens.kicad_full = false; self.screens.kicad_screen = false; self.screens.solidcraft_full = false;
         self.ui_epoch += 1;
         // opened outside this update: the new window draws its first frame at once, from this very state
@@ -260,9 +284,13 @@ impl Backplane {
         let title = title_for(&self.data);
         if title != self.screens.detach.title { window.set_window_title(&title); self.screens.detach.title = title; }
         // where it is, kept for the next pop-out and the next start
-        let wb = window.window_bounds();
-        let place = kept(wb.get_bounds(), matches!(wb, WindowBounds::Maximized(_)));
-        if !window.is_fullscreen() && place != self.local.viewer_window { self.local.viewer_window = place; }
+        let place = self.screens.detach.place(window.window_bounds());
+        if !window.is_fullscreen() && place != self.local.viewer_window {
+            self.local.viewer_window = place;
+            // kept on disk too (a move or resize asks for frames: at most one write a second, and on dock and exit), so a crash keeps it
+            if self.screens.detach.saved_at.is_none_or(|t| t.elapsed().as_secs_f32() >= 1.) { self.screens.detach.saved_at = Some(std::time::Instant::now()); self.local.save(); }
+            else if !self.screens.detach.save_due { self.screens.detach.save_due = true; cx.spawn(async move |this, cx| { cx.background_executor().timer(std::time::Duration::from_millis(1100)).await; let _ = this.update(cx, |b, _| { b.screens.detach.save_due = false; b.screens.detach.saved_at = Some(std::time::Instant::now()); b.local.save(); }); }).detach(); }
+        }
         self.solid_upkeep(window, cx);
         let thread = &self.data["thread"];
         let pane_up = super::viewer::is_open(thread) && !super::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected);
@@ -287,9 +315,13 @@ impl Backplane {
                     .when(enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| if id == "diff" { this.rail_press("diff", "", cx) } else if id == "simulation" { this.open_simulation(cx) } else { this.rail_press("view-kind", &id, cx) })))
             }));
         let key = crate::keys::hint(&self.local, "viewer-window");
+        let place_label = where_for(&self.data);
         let bar = div().h(crate::scale::tpx(40.)).flex_shrink_0().px_2().flex().items_center().gap_2().bg(c("bg")).border_b_1().border_color(c("rule"))
             .child(div().flex_shrink_0().flex().items_center().gap(px(6.)).pr_1().child(crate::art::icon("external-link", 14., c("accent")))
                 .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs("Viewer"))))
+            // whose viewer it is: the project and the thread, as the OS title says (both follow a thread switched in the main window)
+            .children((!place_label.is_empty()).then(|| crate::ui::with_rect(div().id("viewer-window-where"), || "viewer-window-where".to_string()).flex_shrink().min_w(px(60.)).max_w(px(360.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .text_size(crate::scale::tpx(12.)).text_color(c("text")).child(place_label.clone())))
             .child(div().w(px(1.)).h(crate::scale::tpx(18.)).bg(c("rule")))
             .child(tab_row)
             .child(button(light, "viewer-window-chat", "message-square", trs("Show chat"), false).tooltip(crate::keys::tip("Bring the main window with the thread to the front", "", light))
@@ -326,9 +358,9 @@ impl Backplane {
         self.screens.detach.window?;
         let c = |n: &str| theme::color(light, n);
         let key = crate::keys::hint(&self.local, "viewer-window");
-        Some(crate::ui::with_rect(div().id("viewer-out-pill"), || "viewer-out".to_string()).flex_shrink_0().h(crate::scale::tpx(26.)).flex().items_center().border_1().border_color(c("accent"))
+        Some(crate::ui::with_rect(div().id("viewer-out-pill"), || "viewer-out".to_string()).flex_shrink_0().h(crate::scale::tpx(26.)).flex().items_center().border_1().border_color(c("accent")).bg(c("raise")).shadow_md()
             .text_size(crate::scale::tpx(12.))
-            .child(button(light, "viewer-out-show", "external-link", trs("Viewer"), false).border_0().tooltip(crate::keys::tip("Bring the viewer's window to the front", "", light))
+            .child(button(light, "viewer-out-show", "external-link", trs("Focus viewer"), false).border_0().tooltip(crate::keys::tip("Bring the viewer's window to the front", "", light))
                 .on_click(cx.listener(|this, _, _, cx| this.viewer_show_window(cx))))
             .child(div().w(px(1.)).h_full().bg(c("accent")))
             .child(button(light, "viewer-out-dock", "panel-right", trs("Dock back"), false).border_0().tooltip(crate::keys::tip_raw(&trs("Put the viewer back beside the thread in the main window"), &key, light))
@@ -353,8 +385,7 @@ fn dock_steps(app: &Entity<Backplane>, viewer: &mut Window, cx: &mut App) {
     if let Some(page) = browser { let _ = main.update(cx, |_, w, cx| page.update(cx, |p, cx| p.move_native(w, cx))); }
     app.update(cx, |b, cx| {
         b.solids_leave(viewer, cx);
-        let wb = viewer.window_bounds();
-        if !viewer.is_fullscreen() { b.local.viewer_window = kept(wb.get_bounds(), matches!(wb, WindowBounds::Maximized(_))); }
+        if !viewer.is_fullscreen() { b.local.viewer_window = b.screens.detach.place(viewer.window_bounds()); }
         b.screens.detach.window = None; b.screens.detach.palette_here = false; DETACHED.store(false, Ordering::Relaxed);
         b.local.viewer_detached = false; b.local.save();
         eprintln!("GPUI_LOG {}", serde_json::json!({"viewer_window": "docked", "bounds": b.local.viewer_window}));

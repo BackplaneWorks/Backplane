@@ -6194,3 +6194,4 @@ gpui.detach.cmd.show = Viewer: Show its window
 gpui.detach.cmd.popout = Viewer: Pop out into its own window
 gpui.detach.key = Pop the viewer out into its own window, or dock it back
 gpui.detach.cef.stranded = This browser cannot move between windows here. Dock the viewer back to use it.
+gpui.detach.focus = Focus viewer
