@@ -144,6 +144,40 @@ fn snapshot_dir(home: &Path) -> Result<PathBuf, &'static str> {
     if !st.is_dir() || st.file_type().is_symlink() || (st.mode() & 0o077) != 0 || st.uid() != crate::plat::fs::uid() { return Err("Private image directory unavailable") }
     Ok(dir)
 }
+#[cfg(any(target_os = "macos", test))]
+fn normalize_macos_system_alias_with<F>(file: PathBuf, read_link: F) -> PathBuf
+where
+    F: Fn(&Path) -> std::io::Result<PathBuf>,
+{
+    for (alias, rel_target, abs_target) in [
+        ("/tmp", "private/tmp", "/private/tmp"),
+        ("/var", "private/var", "/private/var"),
+    ] {
+        if let Ok(rest) = file.strip_prefix(alias) {
+            if !rest.as_os_str().is_empty() {
+                if let Ok(target) = read_link(Path::new(alias)) {
+                    if target == Path::new(rel_target) || target == Path::new(abs_target) {
+                        return Path::new(abs_target).join(rest);
+                    }
+                }
+            }
+            break;
+        }
+    }
+    file
+}
+
+fn normalize_macos_system_alias(file: PathBuf) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        normalize_macos_system_alias_with(file, |p| std::fs::read_link(p))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        file
+    }
+}
+
 /// mi_source: the source path to read: absolute or ~/, an image extension, no "." or ".." part, no NUL CR LF or backslash, and no symlink anywhere on it.
 pub fn source(src: &str) -> Result<PathBuf, &'static str> {
     // (Windows: a backslash is a separator there, not refused)
@@ -151,6 +185,7 @@ pub fn source(src: &str) -> Result<PathBuf, &'static str> {
     let file = match src.strip_prefix("~/") { Some(rest) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(rest), None => PathBuf::from(src) };
     let l = file.to_string_lossy().to_lowercase();
     if !file.is_absolute() || !(l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg") || l.ends_with(".gif") || l.ends_with(".webp") || l.ends_with(".bmp")) { return Err("Invalid image path") }
+    let file = normalize_macos_system_alias(file);
     if !crate::plat::fs::no_link_on(&file).map_err(|_| "Invalid image path")? { return Err("Image symlink") }
     Ok(file)
 }
@@ -287,5 +322,41 @@ Wide chip — {dir}/h.png;\n\nFolder: `{dir}`\n- i.png — the last\n- missing.p
         let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
         assert!(paths(&format!("![x](/s/{tok}/foo.png) and ![b](/blob/abc.png)")).is_empty());
         assert_eq!(paths("/home/user/foo.png"), vec!["/home/user/foo.png".to_string()]);
+    }
+    #[test] fn macos_system_alias_normalizes_only_stock_tmp_and_var() {
+        let stock = |p: &Path| match p.to_str() {
+            Some("/tmp") => Ok(PathBuf::from("private/tmp")),
+            Some("/var") => Ok(PathBuf::from("private/var")),
+            _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        };
+        assert_eq!(normalize_macos_system_alias_with(PathBuf::from("/tmp/shot/a.png"), stock), PathBuf::from("/private/tmp/shot/a.png"));
+        assert_eq!(normalize_macos_system_alias_with(PathBuf::from("/var/folders/x/a.png"), stock), PathBuf::from("/private/var/folders/x/a.png"));
+        // Lookalike prefixes and non-stock symlink targets are never rewritten
+        assert_eq!(normalize_macos_system_alias_with(PathBuf::from("/tmp2/a.png"), stock), PathBuf::from("/tmp2/a.png"));
+        assert_eq!(normalize_macos_system_alias_with(PathBuf::from("/varfoo/a.png"), stock), PathBuf::from("/varfoo/a.png"));
+        let non_stock = |_: &Path| Ok(PathBuf::from("/elsewhere/tmp"));
+        assert_eq!(normalize_macos_system_alias_with(PathBuf::from("/tmp/shot/a.png"), non_stock), PathBuf::from("/tmp/shot/a.png"));
+    }
+    #[cfg(target_os = "macos")]
+    #[test] fn macos_system_alias_serves_stock_var_image_and_refuses_inner_symlinks() {
+        let home = tmp("mac-alias-home");
+        let dir = tmp("mac-alias-src");
+        let ok_file = dir.join("ok.png");
+        std::fs::write(&ok_file, png(8, 8)).unwrap();
+        let inner_link = dir.join("inner.png");
+        crate::plat::fs::symlink(&ok_file, &inner_link).unwrap();
+
+        // plat::tmp::canonical resolves under /private/var/... (or /private/tmp/...) on macOS; strip /private to exercise the stock alias.
+        let canon = ok_file.to_string_lossy().into_owned();
+        if let Some(rest) = canon.strip_prefix("/private") {
+            let alias_ok = rest.to_string();
+            assert!(alias_ok.starts_with("/var/") || alias_ok.starts_with("/tmp/"), "expected /var or /tmp alias, got {alias_ok}");
+            let snap = snapshot(&home, "m-alias", &alias_ok, "t1").expect("stock macOS /var or /tmp alias should be served");
+            assert_eq!(std::fs::read(&snap.path).unwrap(), png(8, 8));
+            assert!(lookup(&home, "m-alias", &alias_ok).is_ok(), "ref stays keyed by the exact posted path");
+
+            let alias_link = inner_link.to_string_lossy().strip_prefix("/private").unwrap().to_string();
+            assert_eq!(source(&alias_link), Err("Image symlink"), "symlinks beneath stock alias must still be rejected");
+        }
     }
 }
