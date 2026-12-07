@@ -12,6 +12,7 @@ import { mountDiffPane, mountFilesPane, mountReviewPane, type PaneHandle } from 
 import { Plot2DViewer, type LayerMasks } from "./plot2d";
 import { aeLayerSwatchRgb } from "./ae-theme";
 import { Solid3DViewer } from "./solid3d";
+import { canPopOut } from "../viewer-popout-model";
 import { isSolidCraftCad, SolidCraftWebEmbed, type SolidCraftWebStatus } from "./solidcraft-web";
 import {
   HistoryStripState,
@@ -136,6 +137,30 @@ function makeSplitIcon(): SVGSVGElement {
   svg.setAttribute("stroke-linejoin", "miter");
   svg.setAttribute("aria-hidden", "true");
   for (const d of ["M3 3h18v18H3z", "M10 3v18"]) {
+    const p = document.createElementNS(ns, "path");
+    p.setAttribute("d", d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
+/** Pop out (a box with an arrow leaving it) or, `back`, Dock (the arrow coming into it). */
+function makePopIcon(back: boolean): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.8");
+  svg.setAttribute("stroke-linecap", "square");
+  svg.setAttribute("stroke-linejoin", "miter");
+  svg.setAttribute("aria-hidden", "true");
+  const paths = back
+    ? ["M14 4h6v16H4v-6", "M4 4l9 9", "M13 7v6H7"]
+    : ["M10 4H4v16h16v-6", "M20 4l-9 9", "M14 4h6v6"];
+  for (const d of paths) {
     const p = document.createElementNS(ns, "path");
     p.setAttribute("d", d);
     svg.appendChild(p);
@@ -784,6 +809,12 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     return "";
   }
 
+  /** The file this page shows, when it shows a chosen one (a mech part, a linked file): what a pop-out or dock carries over. */
+  function currentTargetPath(): string {
+    if (page === "mech") return selectedMech || selectedPath;
+    return selectedPath;
+  }
+
   function renderHeader(): void {
     pageNameEl.textContent = pageLabel(page);
     const fname = currentFileName();
@@ -958,6 +989,37 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       }
       controlsEl.append(splitBtn);
     }
+
+    if (api.popOut && canPopOut(page)) {
+      const popBtn = document.createElement("button");
+      popBtn.type = "button";
+      popBtn.className = "bp-v-btn bp-v-icon";
+      const popLabel = t("gpui.c.term.pop", "Pop out");
+      popBtn.title = `${popLabel} (${t("web.popout.tip", "a window of its own")})`;
+      popBtn.setAttribute("aria-label", popLabel);
+      popBtn.setAttribute("data-testid", "viewer-popout-btn");
+      popBtn.appendChild(makePopIcon(false));
+      popBtn.addEventListener("click", () => api.popOut?.(page, currentTargetPath() ? { path: currentTargetPath() } : undefined));
+      controlsEl.append(popBtn);
+    }
+
+    if (api.dock) {
+      const can = api.canDock ? api.canDock() : true;
+      const dockBtn = document.createElement("button");
+      dockBtn.type = "button";
+      dockBtn.className = "bp-v-btn bp-v-dock";
+      dockBtn.disabled = !can;
+      dockBtn.textContent = t("web.popout.dock", "Dock");
+      dockBtn.title = can
+        ? t("web.popout.dock.tip", "Put this back in the main window (Ctrl+Shift+D)")
+        : t("web.popout.dock.none", "The main window is closed: open Backplane to dock this");
+      dockBtn.setAttribute("data-testid", "viewer-dock-btn");
+      dockBtn.prepend(makePopIcon(true));
+      dockBtn.addEventListener("click", () => api.dock?.(page, currentTargetPath() ? { path: currentTargetPath() } : undefined));
+      controlsEl.append(dockBtn);
+    }
+
+    api.onPageChange?.(page, pageLabel(page), fname, currentTargetPath());
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";

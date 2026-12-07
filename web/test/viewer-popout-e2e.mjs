@@ -1,0 +1,250 @@
+// Viewer pop-out, end to end, on the disposable temp-home hub of test/web/rig.mjs (synthetic project, stand-in agents).
+//   cd native/host && ../../scripts/cargo-q test --offline --bin backplane-hub --no-run
+//   BP_TMP=… BACKPLANE_KICAD_CLI=… bun web/test/viewer-popout-e2e.mjs <hub test executable> <screenshot dir>
+// The browser is served the freshly built web/dist (route interception), so a web-only change needs no hub rebuild.
+// Covers: Pop out opens a real window that renders on its own connection; the main window collapses and marks the rail;
+// state flows both ways (Gerbers toggled in the pop-out moves the main rail; a thread switch in the main window moves the
+// pop-out); pressing the popped page's rail button focuses the window instead of docking; another page opens inline next to
+// it; Dock brings it back; ✕ in the pop-out, closing the window, and reloading the main window are all handled.
+import assert from 'node:assert/strict';
+import { withBrowser, withTestTls } from '../../test/web/rig.mjs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import { createServer } from 'node:net';
+import path from 'node:path';
+
+const [binary, output] = process.argv.slice(2);
+assert.ok(binary && output && process.env.BP_TMP, 'usage: bun viewer-popout-e2e.mjs <hub test binary> <shots dir> (BP_TMP set)');
+const DIST = new URL('../dist/', import.meta.url);
+const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, 'web-popout-'));
+const home = path.join(temp, 'hub');
+const agents = path.join(temp, 'agents');
+const project = path.join(temp, 'project');
+const models = new URL('../../test/files/fixtures/', import.meta.url);
+await fs.mkdir(path.join(project, 'mech'), { recursive: true });
+for (const ext of ['kicad_pcb', 'kicad_sch', 'kicad_prl']) await fs.copyFile(new URL('plot/ecc83-pp.' + ext, models), path.join(project, 'ecc83-pp.' + ext));
+await fs.writeFile(path.join(project, 'ecc83-pp.kicad_pro'), '{}');
+await fs.copyFile(new URL('mesh/bracket.step', models), path.join(project, 'mech', 'bracket.step'));
+if (process.env.BACKPLANE_KICAD_CLI) {
+  const gerbers = path.join(project, 'mfg', 'gerbers');
+  await fs.mkdir(gerbers, { recursive: true });
+  const env = { ...process.env, HOME: temp, XDG_CONFIG_HOME: path.join(temp, 'config'), XDG_CACHE_HOME: path.join(temp, 'cache'), XDG_DATA_HOME: path.join(temp, 'data') };
+  delete env.DISPLAY; delete env.WAYLAND_DISPLAY;
+  for (const args of [['gerbers', '--layers', 'F.Cu,B.Cu,F.Mask,B.Mask,F.Silkscreen,B.Silkscreen,Edge.Cuts', '--no-protel-ext'], ['drill', '--format', 'excellon', '--excellon-units', 'mm']]) {
+    execFileSync(process.env.BACKPLANE_KICAD_CLI, ['pcb', 'export', ...args, '--output', gerbers, path.join(project, 'ecc83-pp.kicad_pcb')], { env, stdio: 'ignore' });
+  }
+}
+await fs.mkdir(agents);
+// the fixture hub's pairing registry reads its clock from here (net/pairing.rs Registry::open under BP_WEB_FIXTURE)
+await fs.writeFile(path.join(temp, 'registry-clock'), String(Date.now()));
+await fs.mkdir(output, { recursive: true });
+await fs.writeFile(path.join(agents, 'claude'), '#!/bin/sh\nexec bun "$BP_WEB_STANDIN" "$@"\n', { mode: 0o700 });
+const probe = createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
+const nativePort = probe.address().port; await new Promise(r => probe.close(r));
+
+const results = [];
+const step = (name, extra = {}) => { results.push({ step: name, ok: true, ...extra }); console.log(JSON.stringify(results.at(-1))); };
+const shot = (page, name) => page.screenshot({ path: path.join(output, name + '.png') });
+const colorsOf = png => Number(execFileSync('convert', ['png:-', '-resize', '240x160', '-format', '%k', 'info:'], { input: png }));
+async function canvasDrawn(page, scope, label) {
+  const canvas = page.locator(scope + ' canvas:visible').first();
+  await canvas.waitFor({ timeout: 10000 });
+  const start = Date.now();
+  let colors = 0;
+  while (Date.now() - start < 20000) {
+    const clip = await canvas.boundingBox();
+    if (clip && clip.width > 10) { colors = colorsOf(await page.screenshot({ clip })); if (colors > 8) break; }
+    await page.waitForTimeout(150);
+  }
+  assert.ok(colors > 8, label + ' canvas stayed blank');
+  return colors;
+}
+
+try {
+  await withTestTls(path.join(home, 'browser.sock'), async tls => {
+    const env = { PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp, BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'popout-mask-fixture',
+      BP_WEB_STANDIN: new URL('../../test/tools/claude_standin.ts', import.meta.url).pathname, BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents,
+      BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port), BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9' };
+    const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const logs = []; child.stdout.on('data', c => logs.push(c)); child.stderr.on('data', c => logs.push(c));
+    const exited = once(child, 'exit');
+    try {
+      for (let i = 0; !(await fs.stat(path.join(home, 'browser.sock')).then(s => s.isSocket(), () => false)); ++i) {
+        assert.ok(child.exitCode === null && i < 400, 'fixture hub failed to start: ' + Buffer.concat(logs).toString().slice(-2000));
+        await Bun.sleep(50);
+      }
+      const credential = (await fs.readFile(path.join(home, 'token'), 'utf8')).trim();
+      const ws = new WebSocket('ws://127.0.0.1:' + nativePort + '/ws?data=1&enc=json', { headers: { Authorization: 'Bearer ' + credential } });
+      const replies = new Map(); let next = 0;
+      const seen = [];
+      ws.onmessage = e => { if (typeof e.data !== 'string') seen.push('bin:' + (e.data?.byteLength ?? e.data?.size ?? typeof e.data)); if (typeof e.data === 'string') { const f = JSON.parse(e.data); seen.push(e.data.slice(0, 200)); if (f.t === 'reply') replies.get(f.id)?.(f); } };
+      await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(Error('native connection failed')); });
+      await Bun.sleep(1500);
+      const rpc = async (m, p) => {
+        const id = ++next;
+        const f = await new Promise((res, rej) => { const tm = setTimeout(() => rej(Error(m + ' timed out; frames: ' + seen.slice(-5).join(' | '))), 8000); replies.set(id, f => { clearTimeout(tm); res(f); }); ws.send(JSON.stringify({ id, m, p })); });
+        replies.delete(id);
+        assert.equal(f.ok, true, m + ' failed: ' + JSON.stringify(f));
+        return f.result;
+      };
+      try {
+        await withBrowser(tls, async (context, origin) => {
+          // serve the web build under test
+          for (const [route, file, type] of [['/assets/app.js', 'assets/app.js', 'application/javascript'], ['/assets/style.css', 'assets/style.css', 'text/css'], ['/assets/mesh-worker.js', 'assets/mesh-worker.js', 'application/javascript']]) {
+            const body = await fs.readFile(new URL(file, DIST));
+            await context.route(u => new URL(u).pathname === route, r => r.fulfill({ status: 200, contentType: type, body }));
+          }
+          await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
+          const page = await context.newPage();
+          const errors = [];
+          const watchErrors = (p, who) => { p.on('pageerror', e => errors.push(who + ': ' + e.message)); };
+          watchErrors(page, 'main');
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await page.goto(origin);
+          const tid = (p, id) => p.getByTestId(id);
+          await tid(page, 'pair-card').waitFor();
+          await tid(page, 'pair-name').fill('Pop-out check');
+          await tid(page, 'pair-request-btn').click();
+          await tid(page, 'pair-code').waitFor();
+          const { rows } = await rpc('devices.page', {});
+          const row = rows.find(r => r.label === 'Pop-out check' && r.buttons?.some(b => b.action === 'device-web-approve'));
+          await rpc('devices.page.act', row.buttons.find(b => b.action === 'device-web-approve'));
+          await tid(page, 'sidebar-list').waitFor();
+          await tid(page, 'thread-row-t1').click();
+          await tid(page, 'timeline').waitFor();
+          step('paired and opened thread t1');
+
+          // 1. docked board
+          await tid(page, 'rail-board').click();
+          await canvasDrawn(page, '[data-testid="viewer-pane"]', 'docked board');
+          await tid(page, 'viewer-popout-btn').waitFor();
+          await shot(page, '01-main-docked-board');
+          step('board docked; Pop out button shown');
+
+          // 2. pop out: a real second window on its own connection
+          const sockets = [];
+          context.on('page', p => p.on('websocket', s => sockets.push(new URL(s.url()).pathname)));
+          const [popup] = await Promise.all([page.waitForEvent('popup'), tid(page, 'viewer-popout-btn').click()]);
+          watchErrors(popup, 'popout');
+          await popup.waitForLoadState('domcontentloaded');
+          assert.match(new URL(popup.url()).hash, /^#bp-popout=[A-Za-z0-9_-]+&owner=[A-Za-z0-9_-]+&kind=board&thread=t1/);
+          const popColors = await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'popped-out board');
+          assert.ok(sockets.includes('/ws'), 'pop-out opened no hub connection of its own');
+          assert.ok(await page.locator('[data-testid="viewer-pane"]').evaluate(el => el.classList.contains('bp-hidden')), 'main viewer still docked');
+          await page.locator('[data-testid="rail-board"][data-popped="true"]').waitFor({ timeout: 3000 });
+          assert.equal(await tid(popup, 'viewer-popout-btn').count(), 0, 'pop-out offers Pop out again');
+          await tid(popup, 'viewer-dock-btn').waitFor();
+          await popup.waitForFunction(() => document.title.startsWith('Board · ecc83-pp.kicad_pcb'), null, { timeout: 5000 });
+          const size = popup.viewportSize() || await popup.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+          await shot(page, '02-main-while-popped');
+          await shot(popup, '03-popout-board');
+          step('popped out: own window + own /ws, board drawn, main collapsed, rail marked popped', { popoutColors: popColors, popoutSize: size, title: await popup.title() });
+
+          // 3. live sync, pop-out → main: Gerbers toggled inside the pop-out moves the main rail mark
+          if (await tid(popup, 'viewer-gerbers-btn').count()) {
+            await tid(popup, 'viewer-gerbers-btn').click();
+            // Gerbers folds under Board on the rail: the mark stays on Board, the main window's record says gerbers
+            await page.waitForFunction(() => document.querySelector('[data-testid="rail-board"]')?.getAttribute('data-popped-kind') === 'gerbers', null, { timeout: 5000 });
+            await popup.waitForFunction(() => location.hash.includes('kind=gerbers'), null, { timeout: 5000 });
+            await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'popped-out gerbers');
+            assert.match(new URL(popup.url()).hash, /kind=gerbers/);
+            await shot(popup, '04-popout-gerbers');
+            await shot(page, '05-main-rail-follows-popout');
+            step('sync pop-out → main: Gerbers in the pop-out moved the main rail mark');
+          } else step('sync pop-out → main: skipped (no Gerbers: BACKPLANE_KICAD_CLI unset)');
+          const poppedKind = (await page.locator('[data-popped="true"]').getAttribute('data-rail-id'));
+
+          // 4. live sync, main → pop-out: a thread switch in the main window moves the pop-out with it
+          await tid(page, 'new-thread-p1').first().click();
+          const t2 = await popup.waitForFunction(() => { const m = /thread=([^&]+)/.exec(location.hash); return m && m[1] !== 't1' ? decodeURIComponent(m[1]) : null; }, null, { timeout: 8000 }).then(h => h.jsonValue());
+          await popup.waitForFunction(t => location.hash.includes('thread=' + encodeURIComponent(t)), t2, { timeout: 5000 });
+          await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'pop-out after thread switch');
+          // the fixture thread is years old (off the recent list): back to it through the command palette
+          await page.keyboard.press('Control+k');
+          await tid(page, 'palette-input').fill('Browser test');
+          await page.waitForTimeout(300);
+          await page.keyboard.press('Enter');
+          await popup.waitForFunction(() => location.hash.includes('thread=t1'), null, { timeout: 5000 });
+          step('sync main → pop-out: thread switch followed both ways', { thread2: t2 });
+
+          // 5. focus: pressing the popped page's rail button brings the window up, never docks it
+          await popup.evaluate(() => { window.__focusAsks = 0; new BroadcastChannel('bp-viewer-popout-v1').onmessage = e => { if (e.data?.t === 'focus') window.__focusAsks++; }; });
+          await tid(page, 'rail-' + poppedKind).click();
+          await popup.waitForFunction(() => window.__focusAsks > 0, null, { timeout: 3000 });
+          assert.ok(await page.locator('[data-testid="viewer-pane"]').evaluate(el => el.classList.contains('bp-hidden')), 'rail press docked the popped page');
+          assert.ok(!popup.isClosed());
+          step('focus: rail press on the popped page focused the window, main stayed collapsed');
+
+          // 6. another page inline beside the pop-out
+          await tid(page, 'rail-schematic').click();
+          await canvasDrawn(page, '[data-testid="viewer-pane"]', 'inline schematic beside pop-out');
+          await canvasDrawn(popup, '[data-testid="viewer-pane-popout"]', 'pop-out still live beside inline');
+          await shot(page, '06-main-inline-schematic-with-popout');
+          await shot(popup, '07-popout-still-live');
+          step('inline schematic in main while the pop-out keeps drawing');
+
+          // 7. Dock: back into the main window, window gone, mark cleared
+          const closed = popup.waitForEvent('close');
+          await tid(popup, 'viewer-dock-btn').click();
+          await closed;
+          await page.locator('[data-testid="viewer-pane"]:not(.bp-hidden)').waitFor();
+          await page.locator(`[data-testid="rail-${poppedKind}"].active`).waitFor({ timeout: 5000 });
+          assert.equal(await page.locator('[data-popped="true"]').count(), 0);
+          await canvasDrawn(page, '[data-testid="viewer-pane"]', 'docked back');
+          await shot(page, '08-main-after-dock');
+          step('dock: window closed, page back inline, rail mark cleared', { docked: poppedKind });
+
+          // 8. ✕ in the pop-out closes it; the main window forgets it
+          let [p2] = await Promise.all([page.waitForEvent('popup'), tid(page, 'viewer-popout-btn').click()]);
+          watchErrors(p2, 'popout2');
+          await canvasDrawn(p2, '[data-testid="viewer-pane-popout"]', 'second pop-out');
+          const c2 = p2.waitForEvent('close');
+          await tid(p2, 'viewer-close-btn').click();
+          await c2;
+          await page.waitForFunction(() => !document.querySelector('[data-popped="true"]'), null, { timeout: 3000 });
+          assert.ok(await page.locator('[data-testid="viewer-pane"]').evaluate(el => el.classList.contains('bp-hidden')));
+          step('close (✕ in pop-out): window closed, main rail mark cleared, nothing re-docked');
+
+          // 9. the window closed from outside (OS close / killed tab): pagehide or the closed poll
+          [p2] = await Promise.all([page.waitForEvent('popup'), (async () => { await tid(page, 'rail-board').click(); await tid(page, 'viewer-popout-btn').click(); })()]);
+          await page.locator('[data-popped="true"]').waitFor();
+          await p2.close({ runBeforeUnload: false });
+          await page.waitForFunction(() => !document.querySelector('[data-popped="true"]'), null, { timeout: 3000 });
+          step('close (window closed from outside): main noticed within 3 s');
+
+          // 10. the main window reloads: it adopts its pop-out again (same tab owner), Dock still works
+          [p2] = await Promise.all([page.waitForEvent('popup'), (async () => { await tid(page, 'rail-schematic').click(); await tid(page, 'viewer-popout-btn').click(); })()]);
+          watchErrors(p2, 'popout3');
+          await canvasDrawn(p2, '[data-testid="viewer-pane-popout"]', 'third pop-out');
+          await page.reload();
+          await tid(page, 'sidebar-list').waitFor();
+          await page.locator('[data-testid="rail-schematic"][data-popped="true"]').waitFor({ timeout: 8000 });
+          assert.equal(await tid(p2, 'viewer-dock-btn').isEnabled(), true);
+          await shot(page, '09-main-reloaded-adopts-popout');
+          const c3 = p2.waitForEvent('close');
+          await tid(p2, 'viewer-dock-btn').click();
+          await c3;
+          await page.locator('[data-testid="rail-schematic"].active').waitFor({ timeout: 5000 });
+          step('reload: main re-adopted the pop-out and Dock brought it back');
+
+          // composite for the report: main and pop-out side by side
+          execFileSync('convert', [path.join(output, '06-main-inline-schematic-with-popout.png'), '-resize', 'x700', path.join(output, '07-popout-still-live.png'), '-resize', 'x700', '+append', path.join(output, '10-side-by-side.png')]);
+          assert.deepEqual(errors, [], 'page errors: ' + errors.join('\n'));
+          step('no page errors in either window');
+        });
+      } finally { ws.close(); }
+    } catch (e) {
+      console.error('HUB LOG TAIL:\n' + Buffer.concat(logs).toString().slice(-3000));
+      throw e;
+    } finally {
+      if (child.pid && child.exitCode === null) process.kill(-child.pid, 'SIGTERM');
+      await exited;
+    }
+  }, 'popout-mask-fixture');
+  await fs.writeFile(path.join(output, 'results.json'), JSON.stringify(results, null, 2));
+  console.log('PASS', results.length, 'steps');
+} finally {
+  // the hub may still be letting go of its home for a moment after SIGTERM
+  for (let i = 0; i < 10; ++i) { try { await fs.rm(temp, { recursive: true, force: true }); break; } catch { await Bun.sleep(300); } }
+}
