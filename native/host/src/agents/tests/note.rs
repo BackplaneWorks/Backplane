@@ -111,17 +111,24 @@ async fn agy_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Temp
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"wait-bg login flow"})).await["ok"], true);
     wait_file(&sd.join("pid")).await;
     wait_file(&sd.join("bg_pid")).await;
-    let pid: u32 = std::fs::read_to_string(sd.join("pid")).unwrap().trim().parse().unwrap();
-    let bg_pid: u32 = std::fs::read_to_string(sd.join("bg_pid")).unwrap().trim().parse().unwrap();
-    assert!(proc::alive(pid) && proc::alive(bg_pid), "agy process and its background command are running");
+    #[cfg(unix)]
+    let (pid, bg_pid) = {
+        let pid: u32 = std::fs::read_to_string(sd.join("pid")).unwrap().trim().parse().unwrap();
+        let bg_pid: u32 = std::fs::read_to_string(sd.join("bg_pid")).unwrap().trim().parse().unwrap();
+        assert!(proc::alive(pid) && proc::alive(bg_pid), "agy process and its background command are running");
+        (pid, bg_pid)
+    };
 
     // Quiet mailroom instant:done notifications arrive mid-turn: must NOT steer, kill, or cycle the agy process!
     assert!(ag.ride_note(T1, "told:tell:1", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-1).\n\nFinished: worker A").await.is_ok());
     assert!(ag.ride_note(T1, "told:tell:2", "[Backplane] Your private mailroom just told the person this in your conversation (key instant:done-2).\n\nFinished: worker B").await.is_ok());
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    assert!(proc::alive(pid), "quiet told note must not kill the running agy process");
-    assert!(proc::alive(bg_pid), "quiet told note must not kill agy's background command");
+    #[cfg(unix)]
+    {
+        assert!(proc::alive(pid), "quiet told note must not kill the running agy process");
+        assert!(proc::alive(bg_pid), "quiet told note must not kill agy's background command");
+    }
     assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "no second agy process spawned mid-turn");
     let mid_ev = log_from(&hub, from).await;
     assert!(!mid_ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"), "quiet told note must never steer: {mid_ev:?}");
@@ -158,12 +165,17 @@ async fn agy_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Temp
     let from = len(&hub).await;
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"wait-bg peer test"})).await["ok"], true);
     wait_file(&sd.join("pid")).await;
-    let pid: u32 = std::fs::read_to_string(sd.join("pid")).unwrap().trim().parse().unwrap();
-    assert!(proc::alive(pid));
+    #[cfg(unix)]
+    let pid: u32 = {
+        let pid: u32 = std::fs::read_to_string(sd.join("pid")).unwrap().trim().parse().unwrap();
+        assert!(proc::alive(pid));
+        pid
+    };
 
     // Deferred wake (swarm peer post): does not restart the running turn, but wakes at turn end.
     assert!(ag.ride_defer(T1, "room:r1:p1", "[#room] peer posted an update").await.is_ok());
     tokio::time::sleep(Duration::from_millis(400)).await;
+    #[cfg(unix)]
     assert!(proc::alive(pid), "ride_defer must not kill the running turn");
     assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1, "no mid-turn restart");
     assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"));
