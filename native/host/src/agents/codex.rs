@@ -113,7 +113,9 @@ impl Cx {
             let up = ci >= w(0) && cc >= w(1) && cw >= w(2) && co >= w(3) && ct >= w(4);
             let d = |i: usize, v: u64| if up { v - w(i) } else { v };
             let hascost = u.get("cost_usd").is_some();
-            let (input, cread, cwrite, output) = (d(0, ci).saturating_sub(d(1, cc)), d(1, cc), d(2, cw), d(3, co));
+            let (di, dc) = (d(0, ci), d(1, cc));
+            // input counts its cached part (Codex's shape); more cached than input means an agent that counted them apart
+            let (input, cread, cwrite, output) = (if dc > di { di } else { di - dc }, dc, d(2, cw), d(3, co));
             // no cost said: the model's API rate from the price table (agents/prices.rs), marked an estimate; else unpriced
             let est = if hascost { None } else { super::prices::estimate(model, input, cread, cwrite, output) };
             out.push(json!({"$":"TurnUsage","thread":self.thread,"provider":provider,"model":model,"key":key,
@@ -300,6 +302,33 @@ mod tests {
         y.codex_line(&ev(r#"{"type":"thread.started","thread_id":"S2"}"#), "codex", "gpt-5.6-codex", 1);
         let e = u(&y.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":1000}}"#), "codex", "gpt-5.6-codex", 2));
         assert_eq!((e["cost"].as_u64(), e["known"].as_str()), (Some(0), Some("irwo")));
+    }
+    #[test] fn antigravity_cli_cumulative_usage_emits_true_per_turn_deltas_and_handles_resets() {
+        let mut c = Cx::new("t-agy"); c.running = true;
+        let u = |o: &Fx| o.events.iter().find(|e| e["$"] == "TurnUsage").cloned().unwrap();
+        // Turn 1: fresh agy conversation starts at 0 basis
+        c.codex_line(&ev(r#"{"type":"thread.started","thread_id":"agy-conv-1"}"#), "antigravity", "gemini-4-neon", 10);
+        let t1 = u(&c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":100000,"cached_input_tokens":80000,"output_tokens":1000,"reasoning_output_tokens":200,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 11));
+        assert_eq!((t1["input"].as_u64(), t1["cread"].as_u64(), t1["output"].as_u64(), t1["reasoning"].as_u64()), (Some(20_000), Some(80_000), Some(1_000), Some(200)));
+        // Turn 2: cumulative conversation totals grow -> only the delta is emitted (not 250k!)
+        let t2 = u(&c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":250000,"cached_input_tokens":210000,"output_tokens":2500,"reasoning_output_tokens":500,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 12));
+        assert_eq!((t2["input"].as_u64(), t2["cread"].as_u64(), t2["output"].as_u64(), t2["reasoning"].as_u64()), (Some(20_000), Some(130_000), Some(1_500), Some(300)));
+        // Turn 3: compaction / reset drops counters -> takes new reading directly without negative deltas
+        let t3 = u(&c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":40000,"cached_input_tokens":30000,"output_tokens":600,"reasoning_output_tokens":100,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 13));
+        assert_eq!((t3["input"].as_u64(), t3["cread"].as_u64(), t3["output"].as_u64(), t3["reasoning"].as_u64()), (Some(10_000), Some(30_000), Some(600), Some(100)));
+        // Pre-fix resumed conversation with no x:<sid>: basis yet -> records baseline with 0 tokens (never adds 920M!), then Turn N+1 gets exact delta
+        let mut r = Cx::new("t-resumed"); r.running = true; r.session = "legacy-conv".into();
+        let b0 = u(&r.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":917598479,"cached_input_tokens":855562078,"output_tokens":2004635,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 20));
+        assert_eq!((b0["input"].as_u64(), b0["cread"].as_u64(), b0["output"].as_u64(), b0["known"].as_str()), (Some(0), Some(0), Some(0), Some("")));
+        let b1 = u(&r.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":919075863,"cached_input_tokens":857019777,"output_tokens":2012495,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 21));
+        assert_eq!((b1["input"].as_u64(), b1["cread"].as_u64(), b1["output"].as_u64()), (Some(19_685), Some(1_457_699), Some(7_860)));
+        // Separate (non-inclusive) cumulative input < cached_input never zeroes out input via saturating_sub
+        let mut sep = Cx::new("t-sep"); sep.running = true;
+        sep.codex_line(&ev(r#"{"type":"thread.started","thread_id":"sep-1"}"#), "antigravity", "gemini-4-neon", 30);
+        let s1 = u(&sep.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":5000,"cached_input_tokens":80000,"output_tokens":200,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 31));
+        assert_eq!((s1["input"].as_u64(), s1["cread"].as_u64()), (Some(5_000), Some(80_000)));
+        let s2 = u(&sep.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":7500,"cached_input_tokens":150000,"output_tokens":500,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 32));
+        assert_eq!((s2["input"].as_u64(), s2["cread"].as_u64()), (Some(2_500), Some(70_000)));
     }
     #[test] fn failures_todos_notices() {
         let mut c = Cx::new("t1");

@@ -4909,6 +4909,13 @@ gpui.usage.session	Session	セッション	Sesión
 gpui.usage.last.handover	Last handover	前回の引き継ぎ	Último relevo
 gpui.usage.triage	Mailroom triage	メールルームの仕分け	Triaje del mailroom
 gpui.usage.office	Back office	バックオフィス	Trastienda
+gpui.usage.sheet.title	Usage & Models	使用量とモデル	Uso y modelos
+gpui.usage.models.roles	Models & roles	モデルと役割	Modelos y roles
+gpui.usage.tokens.cost	TOKENS · COST	トークン · コスト	TOKENS · COSTE
+gpui.usage.empty	No usage data yet.	使用量データはまだありません。	Aún no hay datos de uso.
+gpui.usage.loading	Loading usage…	使用量を読み込み中…	Cargando uso…
+gpui.usage.main.chat	Main chat	メインチャット	Chat principal
+gpui.usage.main.thread	Main thread	メインスレッド	Hilo principal
 gpui.usage.office.lower	back office	バックオフィス	trastienda
 gpui.usage.compact	Compact	圧縮	Compactar
 gpui.usage.compact.tip	Summarize the conversation to free context (/compact)	会話を要約してコンテキストを空けます（/compact）	Resume la conversación para liberar contexto (/compact)

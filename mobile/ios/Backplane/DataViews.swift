@@ -1481,6 +1481,7 @@ struct DataThreadView: View {
     @State private var buy: DBuy?          // Buy it, when the hub offers it for this thread
     @State private var buying = false
     @State private var contextOpen = false
+    @State private var usageOpen = false
     @State private var finding = false     // Search in thread
     @State private var findGo: String?     // the message to go to (Search in thread, the find bar, a search hit), read older pages until it is held
     @State private var mark: String?       // the message marked there, until the find bar closes
@@ -1749,6 +1750,14 @@ struct DataThreadView: View {
         .task(id: "r|\(list.count)|\(thread?.state ?? "")|\(client.conn == .online)") { if client.has("reviewmode") { if let r = try? await client.review(id) { review = r } } else { review = nil } }
         .task(id: "\(thread?.state ?? "")|\(client.conn == .online)") { if client.conn == .online, thread?.state != "working" { buy = await client.buyOf(id) } }
         .sheet(isPresented: $contextOpen) { DThreadContext(client: client, thread: id) }
+        .sheet(isPresented: $usageOpen) {
+            DUsageSheet(
+                client: client,
+                thread: id,
+                onSwitchModel: { usageOpen = false; modelSheet = true },
+                onCompact: { usageOpen = false; client.send(id, "/compact") }
+            )
+        }
         .background(BackplaneDesign.background)
         .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -1811,6 +1820,7 @@ struct DataThreadView: View {
                     // the find bar when the hub has `find`; else the older sheet of hits
                     if client.has("find") { Button(Tr.k("ios.find.bar"), systemImage: "magnifyingglass") { findOpen = true; findFocus = true } }
                     else if client.has("search") { Button(Tr.t("Search in thread"), systemImage: "magnifyingglass") { finding = true } }
+                    Button(Tr.t("Usage & Models"), systemImage: "chart.bar") { usageOpen = true }.accessibilityIdentifier("data.thread.usage.menu")
                     if client.has("threadContext") { Button(Tr.t("Context & Prompt"), systemImage: "doc.text.magnifyingglass") { contextOpen = true } }
                     if let t = thread, client.has("actions") {
                         DataThreadActions(client: client, thread: t, renaming: $renaming, deleting: $deleting)
@@ -2062,17 +2072,18 @@ struct DataThreadView: View {
                     .dbox(borderColor)
                     .accessibilityLabel(Tr.t("Message"))
                 if let m = thread?.memory { MemoryBar(m: m) }
-                // the context meter, as the desktop composer's "ctx N%", once it is worth a look (from half full; amber from 80%), in the memory bar's form so
-                // the tool row keeps its room: a tap shows Context & Prompt
-                if let pct = thread?.ctxPct, pct >= 50 {
-                    Button { if client.has("threadContext") { contextOpen = true } } label: {
+                // the context & usage meter over the composer: tapping opens the Usage & Models sheet
+                if let pct = thread?.ctxPct {
+                    Button { usageOpen = true } label: {
                         HStack(spacing: 8) {
                             ZStack(alignment: .leading) {
-                                Rectangle().fill(BackplaneDesign.line).frame(width: 48, height: 4)
-                                Rectangle().fill(pct >= 80 ? BackplaneDesign.warn : BackplaneDesign.accent).frame(width: 48 * CGFloat(min(pct, 100)) / 100, height: 4)
+                                RoundedRectangle(cornerRadius: 2).fill(BackplaneDesign.line).frame(width: 48, height: 4)
+                                RoundedRectangle(cornerRadius: 2).fill(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.accent).frame(width: 48 * CGFloat(min(max(pct, 0), 100)) / 100, height: 4)
                             }
-                            Text(Tr.android_ctx_pct(pct: String(pct))).dmono(11).foregroundStyle(pct >= 80 ? BackplaneDesign.warn : BackplaneDesign.dim)
+                            Text(Tr.android_ctx_pct(pct: String(pct))).dmono(11).monospacedDigit().foregroundStyle(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.dim)
                             Spacer(minLength: 0)
+                            Text(Tr.t("Usage")).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.dim)
+                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("data.thread.ctx")
                 }

@@ -28,6 +28,29 @@ pub fn short(n: u64) -> String {
     else { ((n.saturating_add(500_000_000_000)) / 1_000_000_000_000).to_string() + "T" }
 }
 
+/// Computes `(added_cost_nano, any_estimated, any_repriced)` for historical unpriced turns in `mix` when `price_fn` knows their model's rate.
+fn repriced_mix_delta(mix: &str, price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> (u64, bool, bool) {
+    let Some(est_fn) = price_fn else { return (0, false, false) };
+    let (mut added, mut est, mut any) = (0u64, false, false);
+    for (pv, mo, tv, est_t, unp_tok) in mix_lines(mix) {
+        if unp_tok == 0 { continue }
+        let raw = if mo.is_empty() || mo == "default" { pv } else { format!("{pv}|{mo}") };
+        let (t_in, t_cr, t_cw, t_out, t_cost, t_ct) = (part(&tv, 1), part(&tv, 2), part(&tv, 3), part(&tv, 4), part(&tv, 6), part(&tv, 7));
+        if let Some(full_est) = est_fn(&raw, t_in, t_cr, t_cw, t_out) {
+            let tok = t_in + t_cr + t_cw + t_out;
+            let add = if t_ct == 0 || est_t > 0 {
+                full_est.saturating_sub(t_cost)
+            } else if tok > 0 {
+                ((full_est as u128) * (unp_tok as u128) / (tok as u128)) as u64
+            } else { 0 };
+            added = added.saturating_add(add);
+            est = true;
+            any = true;
+        }
+    }
+    (added, est, any)
+}
+
 /// The composer's token button (0.14's Ts.chip): the thread's tokens, its cost and the context held, each only once known ("18k tok · $0.0123 · ctx 9%"), "" for none.
 /// `tv` and `usage` as in `sections`; `live` the running turn's "in/cread/cwrite/out/cost" so far (agents/lines.rs, "" when none), counted in at once:
 /// its cost is an estimate ("~$0.0150"), or "+" after the counted cost while no result has priced the turn's model yet.
@@ -42,6 +65,25 @@ pub fn chip(usage: &str, tv: &str, live: &str, mix: &str) -> String {
     if part(tv, 7) > 0 || lc.is_some() {
         let (live_est, live_open) = (lt > 0 && lc.is_some(), lt > 0 && lc.is_none());
         v.push(format!("{}{}{}", if est || live_est { "~" } else { "" }, money(part(tv, 6) + if lt > 0 { lc.unwrap_or(0) } else { 0 }), if unpriced || live_open { "+" } else { "" }))
+    }
+    if used > 0 { v.push(if window == 0 { format!("{} ctx", short(used)) } else { format!("ctx {}", pct(used, window)) }) }
+    v.join(" · ")
+}
+
+/// Composer chip aligned with the Context popover (`usage()`): applies the same `price_fn` historical re-pricing and omits the noisy trailing `+`
+/// for historical unpriced tokens (keeping `+` only while an in-flight running turn has no rate yet).
+pub fn chip_with_prices(usage: &str, tv: &str, live: &str, mix: &str, price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> String {
+    let (used, window) = (part(usage, 0), part(usage, 1));
+    let lt = part(live, 0) + part(live, 1) + part(live, 2) + part(live, 3);
+    let lc = live.split('/').nth(4).filter(|c| !c.is_empty()).map(|_| part(live, 4));
+    let (est_mix, _) = mix_flags(mix);
+    let (repriced_add, repriced_est, any_repriced) = repriced_mix_delta(mix, price_fn);
+    let mut v = vec![];
+    if part(tv, 0) > 0 || lt > 0 { v.push(format!("{} tok", short(part(tv, 1) + part(tv, 2) + part(tv, 3) + part(tv, 4) + lt))) }
+    if part(tv, 7) > 0 || any_repriced || lc.is_some() {
+        let (live_est, live_open) = (lt > 0 && lc.is_some(), lt > 0 && lc.is_none());
+        let total_cost = part(tv, 6).saturating_add(repriced_add).saturating_add(if lt > 0 { lc.unwrap_or(0) } else { 0 });
+        v.push(format!("{}{}{}", if est_mix || repriced_est || live_est { "~" } else { "" }, money(total_cost), if live_open { "+" } else { "" }))
     }
     if used > 0 { v.push(if window == 0 { format!("{} ctx", short(used)) } else { format!("ctx {}", pct(used, window)) }) }
     v.join(" · ")
@@ -88,6 +130,8 @@ pub struct Bot {
     pub waiting: Vec<(String, String)>,
     /// its lanes' day ("<day>|<totals>|<provider>|<account id>" as the fold keeps it, `tok.bl.`) with the account's name: (lane, value, account)
     pub lanes: Vec<(String, String, String)>,
+    /// its lanes' all-time per-model mix (`tok.bm.<bot>|<lane>`): (lane, mix) where lane is "runs" | "routines" | "office"
+    pub role_mix: Vec<(String, String)>,
 }
 /// What the panel reads for one thread (each a setting's text as the agents lane or the fold wrote it).
 #[derive(Default)]
@@ -97,7 +141,7 @@ pub struct In<'a> {
     pub tier: &'a str,
     /// the running turn's numbers so far ("" when no turn runs)
     pub live: &'a str,
-    /// the thread's last turns ("tok/cost/ctx ..." `tok.tr.`) and its day ("<day>|<totals>|" `tok.td.`), and today's day
+    /// the thread's last turns ("tok/cost/ctx[/at/model] ..." `tok.tr.`) and its day ("<day>|<totals>|" `tok.td.`), and today's day
     pub ring: &'a str, pub today: &'a str, pub day: &'a str,
     /// when its session last began afresh, and when it was last handed the conversation and why (0: never)
     pub began: u64, pub handed: (u64, &'a str), pub now: u64, pub running: bool,
@@ -107,6 +151,10 @@ pub struct In<'a> {
     pub tasks: (String, usize, String),
     /// the thread's turns by agent and model (`tok.tm.<t>`, state/fam.rs `mix_add`)
     pub mix: &'a str,
+    /// real wall-time duration (ms) of the last completed turn (`state/ext.rs`), 0 when unknown
+    pub last_dur_ms: u64,
+    /// optional price estimator `(model, input, cread, cwrite, output) -> Option<nano_usd>` for re-pricing historical unpriced turns
+    pub price_fn: Option<&'a dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>,
 }
 /// Totals ("turns/in/cread/cwrite/out/reasoning/cost/costs known/tokens known", state/fam.rs `tok_add`) of several threads, added field by field.
 pub fn tv_sum(vs: &[&str]) -> String {
@@ -121,12 +169,10 @@ pub fn mix_lines(mix: &str) -> Vec<(String, String, String, u64, u64)> {
 }
 /// Whether any of a thread's costs is Backplane's estimate, and whether it has tokens no one priced.
 pub fn mix_flags(mix: &str) -> (bool, bool) { let ls = mix_lines(mix); (ls.iter().any(|l| l.3 > 0), ls.iter().any(|l| l.4 > 0)) }
-/// A total's cost as the panel says it: "~" when Backplane estimated some of it, "+ unpriced" when tokens went unpriced; "" when nothing was priced.
-fn cost_words(tv: &str, mix: &str) -> String {
-    if part(tv, 7) == 0 { return String::new() }
-    let (est, unpriced) = mix_flags(mix);
-    let c = format!("{}{}", if est { "~" } else { "" }, money(part(tv, 6)));
-    if unpriced { format!("{c} + unpriced") } else { c }
+/// A total's cost as the panel says it: "~" when Backplane estimated some of it; "—" when nothing was priced. Never appends "+ unpriced" inline.
+fn cost_words_clean(cost: u64, priced: bool, est: bool) -> String {
+    if !priced { return "—".into() }
+    format!("{}{}", if est { "~" } else { "" }, money(cost))
 }
 /// An agent's name for a person ("antigravity" is "Antigravity"); settings/fallback.rs `provider_name` says the same.
 pub fn agent_name(p: &str) -> String { match p { "claude" => "Claude".into(), "codex" => "Codex".into(), "antigravity" => "Antigravity".into(), "grok" => "Grok".into(), "muse" => "Muse".into(), "opencode" => "OpenCode".into(), "pi" => "Pi".into(), "omp" => "Oh My Pi".into(), x => x.into() } }
@@ -179,57 +225,324 @@ pub fn usage(x: &In) -> Value {
         let kn = x.last.split('/').nth(7).unwrap_or("");
         let (i, r, w, o) = (part(x.last, 0), part(x.last, 1), part(x.last, 2), part(x.last, 3));
         let mut meta = vec![model_nice(&last_model).0];
-        if last_model.starts_with("claude|") && part(x.speed, 2) > 0 { meta.push(rate(part(x.speed, 3), part(x.speed, 2))); }
-        if part(x.speed, 4) > 0 { meta.push(secs(part(x.speed, 4))) }
+        let last_ins = i + r + w;
+        let last_cache_pct = if last_ins > 0 && r > 0 { r * 100 / last_ins } else { 0 };
+        if last_ins > 0 && r > 0 { meta.push(format!("{last_cache_pct}% cache")); }
+        let is_claude = last_model.starts_with("claude|");
+        if is_claude && part(x.speed, 2) > 0 { meta.push(rate(part(x.speed, 3), part(x.speed, 2))); }
+        // Only use Claude's `turn.speed` duration for Claude turns; non-Claude turns use real wall-time `last_dur_ms`.
+        if is_claude && part(x.speed, 4) > 0 { meta.push(secs(part(x.speed, 4))) }
+        else if x.last_dur_ms > 0 { meta.push(secs(x.last_dur_ms)) }
         // a turn run past Normal says so where its cost is, with what that mode costs: "Fast ×2 cost"
         if !x.tier.is_empty() { let c = crate::agents::speed::cost(x.provider, x.tier); meta.push(format!("{}{}", crate::agents::speed::label(x.tier), if c.is_empty() { String::new() } else { format!(" {c}") })) }
         meta.push(ago(x.now, part(x.last, 6)));
-        let cost = if kn.contains('e') { format!("~{}", money(part(x.last, 5))) } else if kn.contains('c') { money(part(x.last, 5)) } else { String::new() };
-        let cost_tip = if kn.contains('e') { format!("{}: an estimate at the model's API rates; the agent reports no cost", usd(part(x.last, 5))) } else { format!("{}: what the agent reported, at the model's API rates", usd(part(x.last, 5))) };
+        let (cost, cost_tip) = if kn.contains('e') {
+            (format!("~{}", money(part(x.last, 5))), format!("{}: an estimate at the model's API rates; the agent reports no cost", usd(part(x.last, 5))))
+        } else if kn.contains('c') {
+            (money(part(x.last, 5)), format!("{}: what the agent reported, at the model's API rates", usd(part(x.last, 5))))
+        } else if !kn.is_empty() {
+            if let Some(est) = x.price_fn.and_then(|f| f(&last_model, i, r, w, o)) {
+                (format!("~{}", money(est)), format!("{}: an estimate at the model's API rates", usd(est)))
+            } else {
+                ("—".into(), "No published rate for this model".into())
+            }
+        } else {
+            (String::new(), String::new())
+        };
         if kn.is_empty() { turns.push(json!({"title": "Last turn", "live": false, "parts": [], "total": "", "cost": "", "meta": "Not counted: the session ran before Backplane counted turns"})) }
         else { turns.push(json!({"title": "Last turn", "live": false, "parts": parts_of(i, r, w, o, kn), "total": human(i + r + w + o), "totalTip": format!("{} tokens{}", num(i + r + w + o), if part(x.last, 4) > 0 { format!(" ({} reasoning)", num(part(x.last, 4))) } else { String::new() }),
+            "cacheHitPct": last_cache_pct, "cacheHitLabel": if last_ins > 0 && r > 0 { format!("{last_cache_pct}% cache") } else { String::new() },
             "cost": cost, "costTip": cost_tip, "meta": meta.join(" · ")})) }
     }
-    // the thread's totals, with its day and its last turns
+    // Build unified per-model & per-role table first so its re-priced costs and color indices feed both totals and sparkline.
+    struct ModelAgg {
+        provider: String,
+        model: String,
+        raw_model: String,
+        unrecorded: bool,
+        roles: Vec<&'static str>,
+        role_tokens: Vec<(&'static str, u64)>,
+        turns: u64,
+        input: u64,
+        cread: u64,
+        cwrite: u64,
+        output: u64,
+        cost: u64,
+        cost_turns: u64,
+        est_turns: u64,
+        unpriced_tokens: u64,
+    }
+    let mut agg_order: Vec<(String, String)> = vec![];
+    let mut agg_map: std::collections::HashMap<(String, String), ModelAgg> = std::collections::HashMap::new();
+    let main_role: &'static str = if x.bot.is_some() { "Main chat" } else { "Main thread" };
+    let (main_repriced_add, main_repriced_est, main_any_repriced) = repriced_mix_delta(x.mix, x.price_fn);
+    let main_has_priced = part(x.tv, 7) > 0 || main_any_repriced;
+    let mut add_mix = |mix_str: &str, role: &'static str| {
+        for (pv, mo, tv, est_t, unp_tok) in mix_lines(mix_str) {
+            let unrecorded = mo.is_empty() || mo == "default";
+            let disp = if unrecorded {
+                "Model not recorded".to_string()
+            } else {
+                let d = model_nice(&mo).0;
+                // Label bare unversioned family aliases honestly so they never look like a duplicate of a versioned row (e.g. "Opus" next to "Opus 5.5")
+                if matches!(d.as_str(), "Opus" | "Sonnet" | "Haiku" | "Fable") { format!("{d} (earlier)") } else { d }
+            };
+            let key = (pv.to_ascii_lowercase(), disp.to_ascii_lowercase());
+            if !agg_map.contains_key(&key) {
+                agg_order.push(key.clone());
+                agg_map.insert(key.clone(), ModelAgg {
+                    provider: agent_name(&pv),
+                    model: disp.clone(),
+                    raw_model: if unrecorded { pv.clone() } else { format!("{pv}|{mo}") },
+                    unrecorded,
+                    roles: vec![],
+                    role_tokens: vec![],
+                    turns: 0, input: 0, cread: 0, cwrite: 0, output: 0,
+                    cost: 0, cost_turns: 0, est_turns: 0, unpriced_tokens: 0,
+                });
+            }
+            let e = agg_map.get_mut(&key).unwrap();
+            if !e.roles.contains(&role) { e.roles.push(role); }
+            let (t_in, t_cr, t_cw, t_out, t_cost, t_ct) = (part(&tv, 1), part(&tv, 2), part(&tv, 3), part(&tv, 4), part(&tv, 6), part(&tv, 7));
+            let t_tok = t_in + t_cr + t_cw + t_out;
+            if let Some(rt) = e.role_tokens.iter_mut().find(|(r, _)| *r == role) {
+                rt.1 = rt.1.saturating_add(t_tok);
+            } else {
+                e.role_tokens.push((role, t_tok));
+            }
+            e.turns += part(&tv, 0);
+            e.input += t_in; e.cread += t_cr; e.cwrite += t_cw; e.output += t_out;
+            e.cost += t_cost; e.cost_turns += t_ct; e.est_turns += est_t; e.unpriced_tokens += unp_tok;
+        }
+    };
+    add_mix(x.mix, main_role);
+    if let Some(b) = &x.bot {
+        for (lane, m) in &b.role_mix {
+            let role = match lane.as_str() { "routines" => "Routines", "office" => "Back office", _ => "Mailroom triage" };
+            add_mix(m, role);
+        }
+    }
+    if !x.tasks.2.is_empty() { add_mix(&x.tasks.2, "Subthreads"); }
+
+    struct ScoredRow {
+        agg: ModelAgg,
+        tok: u64,
+        cost: u64,
+        priced: bool,
+        estimated: bool,
+    }
+    let mut rows: Vec<ScoredRow> = agg_order.into_iter().filter_map(|k| agg_map.remove(&k)).filter_map(|agg| {
+        let tok = agg.input + agg.cread + agg.cwrite + agg.output;
+        if tok == 0 && agg.cost == 0 { return None; }
+        let mut cost = agg.cost;
+        let mut estimated = agg.est_turns > 0;
+        let mut unpriced = agg.unpriced_tokens;
+        if unpriced > 0 {
+            if let Some(est_fn) = x.price_fn {
+                if let Some(full_est) = est_fn(&agg.raw_model, agg.input, agg.cread, agg.cwrite, agg.output) {
+                    if agg.cost_turns == 0 || agg.est_turns > 0 {
+                        cost = full_est;
+                    } else if tok > 0 {
+                        let add = ((full_est as u128) * (unpriced as u128) / (tok as u128)) as u64;
+                        cost = cost.saturating_add(add);
+                    }
+                    estimated = true;
+                    unpriced = 0;
+                }
+            }
+        }
+        let priced = cost > 0 || (agg.cost_turns > 0 && unpriced == 0);
+        Some(ScoredRow { agg, tok, cost, priced, estimated })
+    }).collect();
+    rows.sort_by(|a, b| {
+        b.cost.cmp(&a.cost)
+            .then_with(|| b.tok.cmp(&a.tok))
+            .then_with(|| b.agg.turns.cmp(&a.agg.turns))
+            .then_with(|| a.agg.model.cmp(&b.agg.model))
+    });
+    let total_role_tokens_u64: u64 = rows.iter().map(|r| r.tok).sum();
+    let total_role_tokens = total_role_tokens_u64.max(1) as f64;
+    let total_role_cost: u64 = rows.iter().map(|r| r.cost).sum();
+    let any_role_priced = rows.iter().any(|r| r.priced);
+    let any_role_est = rows.iter().any(|r| r.estimated);
+    let mut model_color: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    let mut prev_color: Option<u64> = None;
+    let mut unpriced_names: Vec<String> = vec![];
+    let mut unrecorded_tokens: u64 = 0;
+    let mut model_roles: Vec<Value> = vec![];
+    for (idx, r) in rows.iter().enumerate() {
+        let mut color_idx = (idx % 6) as u64;
+        let mkey = r.agg.model.to_ascii_lowercase();
+        // Guarantee same model across two providers never shares a swatch, and adjacent rows never repeat a swatch
+        if model_color.get(&mkey) == Some(&color_idx) { color_idx = (color_idx + 1) % 6; }
+        if prev_color == Some(color_idx) { color_idx = (color_idx + 1) % 6; }
+        prev_color = Some(color_idx);
+        model_color.entry(mkey).or_insert(color_idx);
+        if !r.priced {
+            if r.agg.unrecorded {
+                unrecorded_tokens = unrecorded_tokens.saturating_add(r.tok);
+            } else if !unpriced_names.contains(&r.agg.model) {
+                unpriced_names.push(r.agg.model.clone());
+            }
+        }
+        let ins = r.agg.input + r.agg.cread + r.agg.cwrite;
+        let cache_hit_pct = if ins > 0 && r.agg.cread > 0 { r.agg.cread * 100 / ins } else { 0 };
+        let cache_hit_label = if ins > 0 && r.agg.cread > 0 { format!("{cache_hit_pct}% cache") } else { String::new() };
+        let cost_str = cost_words_clean(r.cost, r.priced, r.estimated);
+        let turns_label = format!("{} turn{}", num(r.agg.turns), if r.agg.turns == 1 { "" } else { "s" });
+        let role_breakdown: Vec<Value> = if r.agg.role_tokens.len() > 1 {
+            r.agg.role_tokens.iter().map(|(role, tok)| json!({"role": role, "tokens": human(*tok)})).collect()
+        } else { vec![] };
+        let role_breakdown_line = if r.agg.role_tokens.len() > 1 {
+            r.agg.role_tokens.iter().map(|(role, tok)| format!("{role} {}", human(*tok))).collect::<Vec<_>>().join(" · ")
+        } else { String::new() };
+        let tip = format!(
+            "{turns_label} · {} tokens ({} in · {} cache · {} out){}",
+            num(r.tok), num(r.agg.input), num(r.agg.cread), num(r.agg.output),
+            if r.priced { format!(" · {cost_str}") } else if r.agg.unrecorded { " · model not recorded".into() } else { " · no published rate".into() }
+        );
+        model_roles.push(json!({
+            "model": r.agg.model,
+            "provider": r.agg.provider,
+            "unrecorded": r.agg.unrecorded,
+            "roles": r.agg.roles,
+            "roleBreakdown": role_breakdown,
+            "roleBreakdownLine": role_breakdown_line,
+            "turns": r.agg.turns,
+            "turnsLabel": turns_label,
+            "tokens": human(r.tok),
+            "input": human(r.agg.input),
+            "cacheRead": human(r.agg.cread),
+            "output": human(r.agg.output),
+            "cacheHitPct": cache_hit_pct,
+            "cacheHitLabel": cache_hit_label,
+            "cost": cost_str,
+            "costUsd": if r.priced { json!((r.cost as f64) / 1_000_000_000.0) } else { Value::Null },
+            "priced": r.priced,
+            "share": r.tok as f64 / total_role_tokens,
+            "colorIdx": color_idx,
+            "tip": tip,
+        }));
+    }
+    let chat_tok_for_scope = totals(x.tv).0;
+    let model_roles_title = if let Some(b) = &x.bot {
+        let has_extra = total_role_tokens_u64 > chat_tok_for_scope || !b.role_mix.is_empty() || !x.tasks.2.is_empty();
+        if has_extra && !b.name.is_empty() {
+            format!("All of {}'s work", b.name)
+        } else if has_extra {
+            "All bot work".into()
+        } else {
+            "Models & roles".into()
+        }
+    } else {
+        "Models & roles".into()
+    };
+    let model_roles_total = if model_roles.is_empty() {
+        String::new()
+    } else {
+        format!("{} · {}", human(total_role_tokens_u64), cost_words_clean(total_role_cost, any_role_priced, any_role_est))
+    };
+    let model_roles_more = if rows.len() > 5 {
+        let rest = &rows[5..];
+        let rest_tok: u64 = rest.iter().map(|r| r.tok).sum();
+        let rest_cost: u64 = rest.iter().map(|r| r.cost).sum();
+        let rest_priced = rest.iter().any(|r| r.priced);
+        let rest_est = rest.iter().any(|r| r.estimated);
+        let rest_cost_str = cost_words_clean(rest_cost, rest_priced, rest_est);
+        json!({
+            "count": rest.len(),
+            "tokens": human(rest_tok),
+            "cost": rest_cost_str,
+            "label": format!("{} more model{} · {} · {rest_cost_str}", rest.len(), if rest.len() == 1 { "" } else { "s" }, human(rest_tok)),
+        })
+    } else {
+        Value::Null
+    };
+    let named_list = match unpriced_names.len() {
+        0 => String::new(),
+        n if n <= 3 => unpriced_names.join(", "),
+        n => format!("{}, +{} more", unpriced_names[..2].join(", "), n - 2),
+    };
+    let unpriced_note = match (unpriced_names.len(), unrecorded_tokens) {
+        (0, 0) => String::new(),
+        (0, u) => format!("{} tokens from earlier turns had no model recorded (not included in cost totals).", human(u)),
+        (1, 0) => format!("1 model has no published rate: {named_list} (not included in cost totals)."),
+        (n, 0) => format!("{n} models have no published rate: {named_list} (not included in cost totals)."),
+        (1, u) => format!("1 model has no published rate ({named_list}) and {} tokens had no model recorded (not included in cost totals).", human(u)),
+        (n, u) => format!("{n} models have no published rate ({named_list}) and {} tokens had no model recorded (not included in cost totals).", human(u)),
+    };
+
+    // the thread's totals (max 2 columns: This chat/thread + optional Today; delegated tasks shown as a compact delta on column 0)
     let mut tots = vec![];
     if part(x.tv, 0) > 0 {
-        let (tok, _) = totals(x.tv); let ins = part(x.tv, 1) + part(x.tv, 2) + part(x.tv, 3);
+        let (tok, raw_cost) = totals(x.tv); let ins = part(x.tv, 1) + part(x.tv, 2) + part(x.tv, 3);
         let mut sub = vec![format!("{} turn{}", num(part(x.tv, 0)), if part(x.tv, 0) == 1 { "" } else { "s" })];
         if ins > 0 && part(x.tv, 2) > 0 { sub.push(format!("{} cache hits", pct(part(x.tv, 2), ins))) }
-        let ring: Vec<u64> = x.ring.split(' ').filter(|s| !s.is_empty()).map(|s| part(s, 0)).collect();
-        let top = ring.iter().copied().max().unwrap_or(0).max(1) as f64;
-        let spark: Vec<f64> = if ring.len() >= 3 { ring.iter().map(|v| *v as f64 / top).collect() } else { vec![] };
-        tots.push(json!({"title": if x.bot.is_some() { "This chat" } else { "This thread" }, "tokens": human(tok), "cost": cost_words(x.tv, x.mix), "sub": sub.join(" · "),
+        let ring_entries: Vec<&str> = x.ring.split(' ').filter(|s| !s.is_empty()).collect();
+        let ring_vals: Vec<u64> = ring_entries.iter().map(|s| part(s, 0)).collect();
+        let top = ring_vals.iter().copied().max().unwrap_or(0).max(1) as f64;
+        let spark: Vec<f64> = if ring_vals.len() >= 2 { ring_vals.iter().map(|v| *v as f64 / top).collect() } else { vec![] };
+        let mut spark_colors = model_color.clone();
+        let mut next_color = spark_colors.len() as u64;
+        let spark_bars: Vec<Value> = if ring_entries.len() >= 2 {
+            ring_entries.iter().map(|entry| {
+                let v = part(entry, 0);
+                let at = part(entry, 3);
+                let raw_mo = entry.split('/').nth(4).unwrap_or("");
+                let mo_label = if raw_mo.is_empty() || raw_mo == "default" { name.clone() } else { model_nice(raw_mo).0 };
+                let color_idx = *spark_colors.entry(mo_label.to_ascii_lowercase()).or_insert_with(|| { let c = next_color % 6; next_color += 1; c });
+                let age_str = if at > 0 && x.now > 0 { ago(x.now, at) } else { String::new() };
+                let tip = if age_str.is_empty() { format!("{} tok · {}", num(v), mo_label) } else { format!("{} tok · {} · {}", num(v), mo_label, age_str) };
+                json!({"frac": v as f64 / top, "tokens": human(v), "exact": num(v), "model": mo_label, "age": age_str, "colorIdx": color_idx, "tip": tip})
+            }).collect()
+        } else { vec![] };
+        let (est_mix, _) = mix_flags(x.mix);
+        let main_cost = raw_cost.saturating_add(main_repriced_add);
+        let main_est = est_mix || main_repriced_est;
+        let task_delta = if x.tasks.1 > 0 && part(&x.tasks.0, 0) > 0 {
+            let (ttok, tcost) = totals(&x.tasks.0);
+            let (test_est, _) = mix_flags(&x.tasks.2);
+            let tc = if part(&x.tasks.0, 7) > 0 { format!(" · {}", cost_words_clean(tcost, true, test_est)) } else { String::new() };
+            format!("+{} in {} task{}{tc}", human(ttok), x.tasks.1, if x.tasks.1 == 1 { "" } else { "s" })
+        } else { String::new() };
+        tots.push(json!({"title": if x.bot.is_some() { "This chat" } else { "This thread" }, "tokens": human(tok), "cost": cost_words_clean(main_cost, main_has_priced, main_est), "sub": sub.join(" · "),
+            "taskDelta": task_delta,
             "tip": format!("{} tokens: {} input, {} cache read, {} cache write, {} output{}", num(tok), num(part(x.tv, 1)), num(part(x.tv, 2)), num(part(x.tv, 3)), num(part(x.tv, 4)), if part(x.tv, 8) < part(x.tv, 0) { format!("; tokens unknown for {} turns", part(x.tv, 0) - part(x.tv, 8)) } else { String::new() }),
-            "spark": spark, "sparkTip": format!("Tokens of the last {} turns", ring.len())}));
-    }
-    // the tasks it delegated, each its own thread: counted here too, so what the thread's work cost is whole (the chip shows this sum)
-    if x.tasks.1 > 0 && part(&x.tasks.0, 0) > 0 {
-        let all = tv_sum(&[x.tv, &x.tasks.0]); let (tok, _) = totals(&all); let (ttok, _) = totals(&x.tasks.0);
-        let all_mix = [x.mix, x.tasks.2.as_str()].iter().filter(|m| !m.is_empty()).copied().collect::<Vec<_>>().join("\n");
-        tots.push(json!({"title": format!("With its {} task{}", x.tasks.1, if x.tasks.1 == 1 { "" } else { "s" }), "tokens": human(tok), "cost": cost_words(&all, &all_mix),
-            "sub": format!("tasks: {} tok{}", human(ttok), if part(&x.tasks.0, 7) == 0 { String::new() } else { format!(" · {}", cost_words(&x.tasks.0, &x.tasks.2)) }),
-            "tip": format!("{} tokens with the threads it delegated tasks to", num(tok)), "spark": [], "sparkTip": ""}));
+            "spark": spark, "sparkBars": spark_bars, "sparkTip": format!("Tokens of the last {} turns", ring_vals.len())}));
     }
     let day_of = |v: &str| -> Option<String> { let mut it = v.splitn(3, '|'); (it.next() == Some(x.day)).then(|| it.next().unwrap_or("").to_string()) };
     let today_main = day_of(x.today).unwrap_or_default();
     // a bot: its session, what each turn starts with, and its lanes
     let (mut session, mut feeds, mut lanes, mut lanes_note) = (vec![], vec![], vec![], String::new());
-    let mut today_all = (totals(&today_main), part(&today_main, 0));
+    let mut today_all = (totals(&today_main), part(&today_main, 0), part(&today_main, 7));
     if let Some(b) = &x.bot {
         if x.began > 0 { session.push(json!({"label": "Session", "value": format!("since {}", ago(x.now, x.began)), "tip": "When this chat's agent session last changed: a new one, or another account's or agent's taken up"})) }
         if x.handed.0 > 0 { session.push(json!({"label": "Last handover", "value": format!("{} · {}", x.handed.1, ago(x.now, x.handed.0)), "tip": "The conversation was handed to the session with the next message (at most 128 items)"})) }
+        let users = b.mems.iter().filter(|m| m.0 == "user").count();
+        let prefs: Vec<&(String, u64)> = b.mems.iter().filter(|m| m.0 == "pref").collect();
         let always: Vec<&(String, u64)> = b.mems.iter().filter(|m| m.0 == "user" || m.0 == "pref").collect();
+        let other = b.mems.len().saturating_sub(always.len());
+        let matched = other.min(6);
         let ach: u64 = always.iter().map(|m| m.1 + 1).sum::<u64>().min(2400);
         if !b.mems.is_empty() {
-            feeds.push(json!({"label": "Memory", "value": format!("{} always + 6 matched", always.len()), "frac": ach as f64 / 2400.0, "meter": format!("{} / 2.4k", human(ach)), "sub": "",
-                "tip": format!("Each turn starts with a <memory> block: every user and pref memory ({} characters here), then the six of the other {} saved that best match the message, as many as fit 2,400 characters", num(ach), b.mems.len() - always.len())}));
+            let mem_val = if users == 0 && !prefs.is_empty() {
+                if matched > 0 { format!("{} rule{} + {} matched", prefs.len(), if prefs.len() == 1 { "" } else { "s" }, matched) }
+                else { format!("{} rule{}", prefs.len(), if prefs.len() == 1 { "" } else { "s" }) }
+            } else if users > 0 && !prefs.is_empty() {
+                if matched > 0 { format!("{users} user, {} rule{} + {} matched", prefs.len(), if prefs.len() == 1 { "" } else { "s" }, matched) }
+                else { format!("{users} user, {} rule{}", prefs.len(), if prefs.len() == 1 { "" } else { "s" }) }
+            } else if matched > 0 {
+                format!("{} always + {} matched", always.len(), matched)
+            } else {
+                format!("{} always", always.len())
+            };
+            feeds.push(json!({"label": "Memory", "value": mem_val, "frac": ach as f64 / 2400.0, "meter": format!("{} / 2.4k", human(ach)), "sub": "",
+                "tip": format!("Each turn starts with a <memory> block: {} user and {} pref memories ({} characters here), plus up to {} of the other {} saved that best match the message, as many as fit 2,400 characters", users, prefs.len(), num(ach), matched, other)}));
         }
-        let prefs: Vec<&(String, u64)> = b.mems.iter().filter(|m| m.0 == "pref").collect();
         if b.uber && !prefs.is_empty() {
             let pc: u64 = prefs.iter().map(|m| m.1 + 1).sum::<u64>().min(6000);
-            feeds.push(json!({"label": "Preferences", "value": format!("{} rule{}", prefs.len(), if prefs.len() == 1 { "" } else { "s" }), "frac": pc as f64 / 6000.0, "meter": format!("{} / 6k", human(pc)), "sub": "back office",
-                "tip": format!("The person's standing rules (pref memories, {} characters) go to each back-office turn as <owner_preferences>, up to 6,000 characters", num(pc))}));
+            feeds.push(json!({"label": "Preferences", "value": format!("{} rule{}", prefs.len(), if prefs.len() == 1 { "" } else { "s" }), "frac": pc as f64 / 6000.0, "meter": format!("{} / 6k", human(pc)), "sub": "same rules · back office",
+                "tip": format!("The same {} standing rules (pref memories, {} characters) also go to each back-office turn as <owner_preferences>, up to 6,000 characters", prefs.len(), num(pc))}));
         }
         if b.waiting.is_empty() { feeds.push(json!({"label": "Handover", "value": "none waiting", "frac": null, "meter": "", "sub": "", "tip": "A switch of account or agent hands the conversation the session has not seen to its next turn"})) }
         else {
@@ -240,18 +553,38 @@ pub fn usage(x: &In) -> Value {
             let Some(t) = day_of(v) else { continue };
             let (tok, cost) = totals(&t);
             if part(&t, 0) == 0 { continue }
-            let label = if lane == "office" { "Back office" } else if b.uber { "Mailroom triage" } else { "Mail runs" };
-            let tip = if lane == "office" { "Private coordination turns: they settle mail and reports and tell you what matters" } else { "A run of its own for each piece of mail, routine or report, triaged in its own session" };
-            lanes.push(json!({"name": label, "tokens": human(tok), "cost": if part(&t, 7) == 0 { String::new() } else { money(cost) }, "sub": format!("{} turn{}", num(part(&t, 0)), if part(&t, 0) == 1 { "" } else { "s" }), "account": acct, "tip": format!("{tip}. {} tokens, {}", num(tok), usd(cost))}));
-            today_all = ((today_all.0 .0 + tok, today_all.0 .1 + cost), today_all.1 + part(&t, 0));
+            let label = match lane.as_str() { "office" => "Back office", "routines" => "Routines", _ if b.uber => "Mailroom triage", _ => "Mail runs" };
+            let tip = match lane.as_str() {
+                "office" => "Private coordination turns: they settle mail and reports and tell you what matters",
+                "routines" => "Scheduled routine runs, each in its own session",
+                _ => "A run of its own for each piece of mail, routine or report, triaged in its own session",
+            };
+            lanes.push(json!({"name": label, "tokens": human(tok), "cost": if part(&t, 7) == 0 { "—".into() } else { money(cost) }, "sub": format!("{} turn{}", num(part(&t, 0)), if part(&t, 0) == 1 { "" } else { "s" }), "account": acct, "tip": format!("{tip}. {} tokens, {}", num(tok), usd(cost))}));
+            today_all = ((today_all.0 .0 + tok, today_all.0 .1 + cost), today_all.1 + part(&t, 0), today_all.2 + part(&t, 7));
         }
         lanes_note = if b.routines_filed { "Mail, routines and reports run in sessions of their own: they never fill this chat's context.".into() } else { "Routines run as turns of this chat.".into() };
     }
     // a thread's day says something only when the thread is older than it
     if today_all.1 > 0 && (x.bot.is_some() || today_all.1 < part(x.tv, 0)) {
-        let ((tok, cost), n) = today_all;
-        tots.push(json!({"title": "Today", "tokens": human(tok), "cost": money(cost), "sub": format!("{} turn{}{}", num(n), if n == 1 { "" } else { "s" }, if x.bot.is_some() && !lanes.is_empty() { " · chat and lanes" } else { "" }),
-            "tip": format!("{} tokens since 00:00 UTC", num(tok)), "spark": [], "sparkTip": ""}));
+        let ((tok, cost), n, priced_n) = today_all;
+        let today_est = (part(&today_main, 0) > 0 && (mix_flags(x.mix).0 || main_repriced_est))
+            || x.bot.as_ref().map_or(false, |b| b.role_mix.iter().any(|(_, m)| mix_flags(m).0));
+        let scope = if x.bot.is_some() && !lanes.is_empty() {
+            let mut extras: Vec<&str> = vec![];
+            for l in &lanes {
+                let s = match l["name"].as_str().unwrap_or("") {
+                    "Routines" => "routines",
+                    "Back office" => "back office",
+                    _ => "mail",
+                };
+                if !extras.contains(&s) { extras.push(s); }
+            }
+            format!(" · chat + {}", extras.join(", "))
+        } else {
+            String::new()
+        };
+        tots.push(json!({"title": "Today", "tokens": human(tok), "cost": cost_words_clean(cost, priced_n > 0, today_est), "sub": format!("{} turn{}{scope}", num(n), if n == 1 { "" } else { "s" }),
+            "taskDelta": "", "tip": format!("{} tokens since 00:00 UTC", num(tok)), "spark": [], "sparkBars": [], "sparkTip": ""}));
     }
     // more than one model this session: each one's share
     let mut models = vec![];
@@ -261,26 +594,16 @@ pub fn usage(x: &In) -> Value {
             "tip": format!("{} in · {} out · {} cache read · {} cache write{}", num(p(1)), num(p(2)), num(p(3)), num(p(4)), if p(6) == 0 { String::new() } else { format!(" · {} web searches", p(6)) })}));
     }
     if models.len() < 2 { models.clear() }
-    // more than one agent on this thread (a switch, Claude → Antigravity → Codex): each one's share of the totals above
-    let ml = mix_lines(x.mix);
-    let mut pvs: Vec<&str> = vec![]; for l in &ml { if !pvs.contains(&l.0.as_str()) { pvs.push(&l.0) } }
-    let agents: Vec<Value> = if pvs.len() < 2 { vec![] } else { pvs.iter().map(|pv| {
-        let mine: Vec<_> = ml.iter().filter(|l| l.0 == *pv).collect();
-        let tv = tv_sum(&mine.iter().map(|l| l.2.as_str()).collect::<Vec<_>>()); let (tok, _) = totals(&tv);
-        let m = mine.iter().map(|l| format!("{}|{}\t{}/{}/{}", l.0, l.1, l.2, l.3, l.4)).collect::<Vec<_>>().join("\n");
-        json!({"name": agent_name(pv), "tokens": human(tok), "cost": cost_words(&tv, &m),
-            "tip": format!("{} turn{} · {} tokens", num(part(&tv, 0)), if part(&tv, 0) == 1 { "" } else { "s" }, num(tok))}) }).collect() };
-    // the models it ran that nobody priced: their tokens count above, their cost is left out
-    let mut unpriced: Vec<String> = vec![];
-    for (pv, mo, _, _, u) in &ml { if *u == 0 { continue }
-        let name = if mo.is_empty() || mo == "default" { agent_name(pv) } else { model_nice(mo).0 };
-        let line = format!("No cost data for {name}"); if !unpriced.contains(&line) { unpriced.push(line) } }
+    // Legacy agents list kept empty when modelRoles covers it; unpriced spam wall replaced by single unpricedNote
+    let agents: Vec<Value> = vec![];
+    let unpriced: Vec<String> = vec![];
     let mut actions = vec![];
     if x.provider == "claude" && used > 0 && !x.running { actions.push(json!({"id": "compact", "label": "Compact", "tip": "Summarize the conversation to free context (/compact)"})) }
     actions.push(json!({"id": "model", "label": "Switch model", "tip": "Pick another model or agent for this thread"}));
-    json!({"kind": if x.bot.is_some() { "bot" } else { "thread" }, "model": name, "window": win_words, "provider": x.provider, "ctx": ctx, "ctxNote": ctx_note,
+    json!({"kind": if x.bot.is_some() { "bot" } else { "thread" }, "botName": x.bot.as_ref().map(|b| b.name.as_str()).unwrap_or(""), "model": name, "window": win_words, "provider": x.provider, "ctx": ctx, "ctxNote": ctx_note,
         "session": session, "feeds": feeds, "turns": turns, "totals": tots, "lanes": lanes, "lanesNote": lanes_note,
-        "models": models, "agents": agents, "unpriced": unpriced, "note": "Costs are estimates at the model's API rates.", "actions": actions})
+        "models": models, "modelRoles": model_roles, "modelRolesTitle": model_roles_title, "modelRolesTotal": model_roles_total, "modelRolesMore": model_roles_more,
+        "agents": agents, "unpriced": unpriced, "unpricedNote": unpriced_note, "note": "Costs are estimates at the model's API rates.", "actions": actions})
 }
 
 #[cfg(test)] mod tests { use super::*;
@@ -327,41 +650,105 @@ pub fn usage(x: &In) -> Value {
         let v = usage(&In { provider: "codex", ..Default::default() }); assert!(v["ctx"].is_null()); assert_eq!(v["ctxNote"], "codex does not report its context."); assert!(v["turns"].as_array().unwrap().is_empty());
     }
     // a thread run by Claude (its own cost), Antigravity on a model in the price table (an estimate) and Codex on one that is not (no cost)
-    #[test] fn a_thread_of_priced_and_unpriced_models_says_what_its_cost_leaves_out() {
+    #[test] fn a_thread_of_priced_and_unpriced_models_uses_model_roles_and_single_footnote() {
         let mix = "claude|claude-opus-5-5\t1/100/0/0/10/0/1000000000/1/1/0/0\nantigravity|gemini-4-neon\t1/200/100/0/20/5/200000000/1/1/1/0\ncodex|gpt-5.6-codex\t1/50/0/0/5/0/0/0/1/0/55";
         let tv = "3/350/100/0/35/5/1200000000/2/3";
         let x = In { provider: "codex", model: "gpt-5.6-codex", tv, mix, last: "50/0/0/5/0/0/1793900000/irwo/codex|gpt-5.6-codex", now: 1_793_900_100, ..Default::default() };
         let v = usage(&x);
-        assert_eq!((v["totals"][0]["tokens"].as_str(), v["totals"][0]["cost"].as_str()), (Some("485"), Some("~$1.20 + unpriced")), "every agent's tokens; the priced cost, with what it leaves out");
-        assert_eq!(v["unpriced"], json!(["No cost data for gpt-5.6-codex"]));
-        let a: Vec<String> = v["agents"].as_array().unwrap().iter().map(|a| format!("{}={}/{}", a["name"].as_str().unwrap(), a["tokens"].as_str().unwrap(), a["cost"].as_str().unwrap())).collect();
-        assert_eq!(a, ["Claude=110/$1.00", "Antigravity=320/~$0.20", "Codex=55/"], "one line an agent, in the order it ran");
-        assert_eq!(v["turns"][0]["cost"], "", "the unpriced last turn shows no cost");
+        assert_eq!((v["totals"][0]["tokens"].as_str(), v["totals"][0]["cost"].as_str()), (Some("485"), Some("~$1.20")), "clean cost without '+ unpriced' inline");
+        assert!(v["unpriced"].as_array().unwrap().is_empty(), "legacy multi-line unpriced spam wall is empty");
+        assert_eq!(v["unpricedNote"], "1 model has no published rate: gpt-5.6-codex (not included in cost totals).");
+        let mr = v["modelRoles"].as_array().unwrap();
+        let summary: Vec<String> = mr.iter().map(|r| format!("{}={}/{}", r["model"].as_str().unwrap(), r["tokens"].as_str().unwrap(), r["cost"].as_str().unwrap())).collect();
+        assert_eq!(summary, ["Opus 5.5=110/$1.00", "gemini-4-neon=320/~$0.20", "gpt-5.6-codex=55/—"], "sorted by cost desc, unpriced shows em-dash");
+        assert_eq!(mr[2]["priced"], false);
+        assert_eq!(v["turns"][0]["cost"], "—", "the unpriced last turn shows em-dash");
         assert_eq!(chip("", tv, "", mix), "485 tok · ~$1.20+", "the chip: an estimate in it, and more left out");
-        // one agent, every turn priced: no breakdown, no note
+        // one agent, every turn priced: no unpricedNote
         let one = In { tv: "1/100/0/0/10/0/1000000000/1/1", mix: "claude|claude-opus-5-5\t1/100/0/0/10/0/1000000000/1/1/0/0", ..Default::default() };
-        let v = usage(&one); assert!(v["agents"].as_array().unwrap().is_empty() && v["unpriced"].as_array().unwrap().is_empty()); assert_eq!(v["totals"][0]["cost"], "$1.00");
+        let v = usage(&one); assert!(v["unpriced"].as_array().unwrap().is_empty() && v["unpricedNote"] == ""); assert_eq!(v["totals"][0]["cost"], "$1.00");
         // an Antigravity turn priced from the table says it is an estimate
         let est = In { last: "200/100/0/20/5/2000000/1793900000/irwotce/antigravity|gemini-4-neon", now: 1_793_900_100, ..Default::default() };
         let t = &usage(&est)["turns"][0]; assert_eq!(t["cost"], "~$0.0020"); assert!(t["costTip"].as_str().unwrap().contains("an estimate"));
+    }
+    #[test] fn historical_unpriced_models_reprice_cleanly_and_non_claude_ignores_stale_claude_speed() {
+        // Historical mix where gemini-4-neon and gpt-6.2-sol were logged with 0 cost before pricing existed
+        let mix = "antigravity|gemini-4-neon\t10/100000/900000/0/10000/0/0/0/10/0/1010000\ncodex|gpt-6.2-sol\t5/50000/200000/0/5000/0/0/0/5/0/255000";
+        let tv = "15/150000/1100000/0/15000/0/0/0/15";
+        let est = |m: &str, i: u64, r: u64, _w: u64, o: u64| match m {
+            "antigravity|gemini-4-neon" => Some(i * 3_000 + r * 150 + o * 15_000),
+            "codex|gpt-6.2-sol" => Some(i * 2_000 + r * 100 + o * 10_000),
+            _ => None,
+        };
+        let x = In {
+            provider: "antigravity",
+            model: "gemini-4-neon",
+            tv,
+            mix,
+            // Stale Claude speed ("0/0/100/50/600/...") must NOT leak 0.6 s onto an Antigravity turn!
+            speed: "0/0/100/50/600/0/0/0",
+            last: "10000/90000/0/1000/0/0/1793900000/irwo/antigravity|gemini-4-neon",
+            last_dur_ms: 14_000,
+            ring: "50000/0/10000/1793899000/gpt-6.2-sol 101000/0/20000/1793900000/gemini-4-neon",
+            now: 1_793_900_100,
+            price_fn: Some(&est),
+            ..Default::default()
+        };
+        let v = usage(&x);
+        assert_eq!(v["unpricedNote"], "", "both models are now priced via TABLE fallback");
+        assert!(v["turns"][0]["meta"].as_str().unwrap().contains("90% cache"), "last turn includes cache hit %: {}", v["turns"][0]["meta"]);
+        assert_eq!(v["turns"][0]["cacheHitPct"], 90);
+        assert!(v["turns"][0]["meta"].as_str().unwrap().contains("14.0 s"), "uses real wall time, not stale 0.6 s: {}", v["turns"][0]["meta"]);
+        assert!(!v["turns"][0]["meta"].as_str().unwrap().contains("0.6 s"));
+        assert!(v["turns"][0]["cost"].as_str().unwrap().starts_with("~$"), "last turn repriced: {}", v["turns"][0]["cost"]);
+        assert_eq!(v["totals"][0]["cost"].as_str().unwrap(), "~$0.76", "total repriced");
+        assert_eq!(chip_with_prices("", tv, "", mix, Some(&est)), "1.3M tok · ~$0.76", "composer chip matches popover cost with no trailing +");
+        let bars = v["totals"][0]["sparkBars"].as_array().unwrap();
+        assert_eq!(bars.len(), 2);
+        assert_eq!(bars[0]["model"], "gpt-6.2-sol");
+        assert_eq!(bars[1]["model"], "gemini-4-neon");
+        assert_ne!(bars[0]["colorIdx"], bars[1]["colorIdx"], "distinct models get distinct sparkline colors");
     }
     #[test] fn a_running_turn_is_an_estimate() {
         let mut x = thread("100157/1000000", ""); x.running = true; x.live = "10/20000/3000/2000/2700000";
         let v = usage(&x); assert_eq!(v["turns"][0]["title"], "This turn so far"); assert_eq!(v["turns"][0]["cost"], "~$0.0027"); assert_eq!(v["turns"][1]["title"], "Last turn");
         assert!(v["actions"].as_array().unwrap().iter().all(|a| a["id"] != "compact"), "no compacting while a turn runs");
     }
-    #[test] fn a_bots_panel_says_what_feeds_its_turns_and_its_lanes() {
+    #[test] fn a_bots_panel_says_what_feeds_its_turns_and_its_lanes_and_model_roles() {
         let mut x = thread("100157/1000000", ""); x.began = 1_793_890_000; x.handed = (1_793_800_000, "account switch");
+        x.mix = "antigravity|gemini-4-neon\t10/50000/450000/0/5000/0/292500000/10/10/10/0";
+        x.tasks = ("2/10000/90000/0/1000/0/50000000/2/2".into(), 1, "claude|claude-fable-5-2[1m]\t2/10000/90000/0/1000/0/50000000/2/2/0/0".into());
         x.bot = Some(Bot { name: "Bub".into(), uber: true, routines_filed: true, mems: vec![("user".into(), 100), ("pref".into(), 300), ("fact".into(), 900)], waiting: vec![],
-            lanes: vec![("runs".into(), "2026-11-05|12/100000/200000/0/5000/0/840000000/12/12|claude|".into(), "default login".into()), ("office".into(), "2026-11-04|1/1/1/1/1/0/1/1/1|claude|a1".into(), "kelly".into())] });
+            lanes: vec![("runs".into(), "2026-11-05|12/100000/200000/0/5000/0/840000000/12/12|claude|".into(), "".into()), ("office".into(), "2026-11-04|1/1/1/1/1/0/1/1/1|claude|a1".into(), "kelly".into())],
+            role_mix: vec![
+                ("runs".into(), "antigravity|gemini-4-neon\t12/100000/200000/0/5000/0/405000000/12/12/12/0".into()),
+                ("routines".into(), "claude|claude-haiku-4-5\t3/30000/60000/0/2000/0/46000000/3/3/0/0".into()),
+            ] });
         let v = usage(&x);
-        assert_eq!(v["kind"], "bot"); assert_eq!(v["totals"][0]["title"], "This chat");
+        assert_eq!(v["kind"], "bot"); assert_eq!(v["botName"], "Bub"); assert_eq!(v["totals"][0]["title"], "This chat");
+        assert_eq!(v["totals"].as_array().unwrap().len(), 2, "max 2 totals columns (This chat + Today), no duplicate With its 1 task column");
+        assert!(v["totals"][0]["taskDelta"].as_str().unwrap().contains("+101k in 1 task"));
         assert_eq!(v["session"][0]["value"], "since 3 h ago"); assert_eq!(v["session"][1]["value"], "account switch · 28 h ago");
         let f: Vec<String> = v["feeds"].as_array().unwrap().iter().map(|f| format!("{}={}", f["label"].as_str().unwrap(), f["value"].as_str().unwrap())).collect();
-        assert_eq!(f, ["Memory=2 always + 6 matched", "Preferences=1 rule", "Handover=none waiting"]);
+        assert_eq!(f, ["Memory=1 user, 1 rule + 1 matched", "Preferences=1 rule", "Handover=none waiting"]);
         assert_eq!(v["feeds"][0]["meter"], "402 / 2.4k"); assert!(v["feeds"][0]["tip"].as_str().unwrap().contains("the other 1 saved"));
-        let l = v["lanes"].as_array().unwrap(); assert_eq!(l.len(), 1, "yesterday's back office is not today's: {l:?}"); assert_eq!((l[0]["name"].as_str(), l[0]["tokens"].as_str(), l[0]["account"].as_str()), (Some("Mailroom triage"), Some("305k"), Some("default login")));
-        assert_eq!(v["totals"][1]["sub"], "15 turns · chat and lanes"); assert!(v["lanesNote"].as_str().unwrap().contains("never fill this chat's context"));
+        assert_eq!(v["feeds"][1]["sub"], "same rules · back office");
+        let l = v["lanes"].as_array().unwrap(); assert_eq!(l.len(), 1, "yesterday's back office is not today's: {l:?}"); assert_eq!((l[0]["name"].as_str(), l[0]["tokens"].as_str(), l[0]["account"].as_str()), (Some("Mailroom triage"), Some("305k"), Some("")));
+        assert_eq!(v["totals"][1]["sub"], "15 turns · chat + mail");
+        assert!(v["totals"][1]["cost"].as_str().unwrap().starts_with("~$"), "today cost carries ~ when estimated: {}", v["totals"][1]["cost"]);
+        assert!(v["lanesNote"].as_str().unwrap().contains("never fill this chat's context"));
+        let mr = v["modelRoles"].as_array().unwrap();
+        assert_eq!(mr.len(), 3);
+        assert_eq!(mr[0]["model"], "gemini-4-neon");
+        assert_eq!(mr[0]["roles"], json!(["Main chat", "Mailroom triage"]));
+        assert_eq!(mr[0]["roleBreakdownLine"], "Main chat 505k · Mailroom triage 305k");
+        assert_eq!(v["modelRolesTitle"], "All of Bub's work");
+        assert!(v["modelRolesTotal"].as_str().unwrap().contains("1M"), "{}", v["modelRolesTotal"]);
+        assert!(v["modelRolesMore"].is_null());
+        assert_eq!(mr[1]["model"], "Fable 5.2");
+        assert_eq!(mr[1]["roles"], json!(["Subthreads"]));
+        assert_eq!(mr[2]["model"], "Haiku 4.5");
+        assert_eq!(mr[2]["roles"], json!(["Routines"]));
     }
     #[test] fn huge_token_and_cost_totals_format_compactly() {
         assert_eq!(
@@ -391,17 +778,40 @@ pub fn usage(x: &In) -> Value {
         x.today = "2026-11-05|6/100000/17600000/0/0/0/760000000/6/6|";
         x.bot = Some(Bot {
             name: "Bub".into(),
-            lanes: vec![("runs".into(), "2026-11-05|1200/100000/1330000/0/0/0/23500000/1200/1200|claude|".into(), "default login".into())],
+            lanes: vec![("runs".into(), "2026-11-05|1200/100000/1330000/0/0/0/23500000/1200/1200|claude|".into(), "".into())],
             ..Default::default()
         });
         let v = usage(&x);
         let tots = v["totals"].as_array().unwrap();
-        assert_eq!(tots.len(), 3);
+        assert_eq!(tots.len(), 2);
         assert_eq!((tots[0]["title"].as_str(), tots[0]["tokens"].as_str(), tots[0]["cost"].as_str()), (Some("This chat"), Some("4.63B"), Some("$1,957.12")));
         assert!(tots[0]["tip"].as_str().unwrap().contains("4,634,100,000 tokens"));
-        assert_eq!((tots[1]["title"].as_str(), tots[1]["tokens"].as_str(), tots[1]["cost"].as_str()), (Some("With its 1 task"), Some("4.63B"), Some("$1,957.60")));
-        assert_eq!((tots[2]["title"].as_str(), tots[2]["tokens"].as_str(), tots[2]["cost"].as_str()), (Some("Today"), Some("19.1M"), Some("$0.78")));
-        assert_eq!(tots[2]["sub"], "1,206 turns · chat and lanes");
+        assert_eq!(tots[0]["taskDelta"], "+209k in 1 task · $0.48");
+        assert_eq!((tots[1]["title"].as_str(), tots[1]["tokens"].as_str(), tots[1]["cost"].as_str()), (Some("Today"), Some("19.1M"), Some("$0.78")));
+        assert_eq!(tots[1]["sub"], "1,206 turns · chat + mail");
         assert_eq!(v["lanes"][0]["sub"], "1,200 turns");
+    }
+    #[test] fn unrecorded_models_and_more_than_five_models_summarize_cleanly() {
+        let mix = [
+            "claude|claude-opus-5-5\t10/1000/0/0/100/0/5000000000/10/10/0/0",
+            "antigravity|gemini-4-neon\t10/1000/0/0/100/0/4000000000/10/10/10/0",
+            "codex|gpt-6.1-sol\t10/1000/0/0/100/0/3000000000/10/10/10/0",
+            "claude|claude-fable-5-2[1m]\t5/1000/0/0/100/0/2000000000/5/5/0/0",
+            "codex|gpt-6.2-sol\t5/1000/0/0/100/0/1000000000/5/5/5/0",
+            "antigravity|default\t100/300000000/0/0/1000000/0/0/0/100/0/301000000",
+            "codex|default\t9/3700000/0/0/50000/0/0/0/9/0/3750000",
+        ].join("\n");
+        let x = In { tv: "149/303705000/0/0/1050500/0/15000000000/40/149", mix: &mix, ..Default::default() };
+        let v = usage(&x);
+        let mr = v["modelRoles"].as_array().unwrap();
+        assert_eq!(mr.len(), 7);
+        assert_eq!(mr[5]["model"], "Model not recorded");
+        assert_eq!(mr[5]["provider"], "Antigravity");
+        assert_eq!(mr[5]["unrecorded"], true);
+        assert_eq!(mr[6]["model"], "Model not recorded");
+        assert_eq!(mr[6]["provider"], "Codex");
+        assert_eq!(v["modelRolesMore"]["count"], 2);
+        assert_eq!(v["modelRolesMore"]["label"], "2 more models · 305M · —");
+        assert_eq!(v["unpricedNote"], "305M tokens from earlier turns had no model recorded (not included in cost totals).");
     }
 }

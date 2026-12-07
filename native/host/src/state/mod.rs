@@ -240,6 +240,7 @@ impl State {
                 let th = s(e, "thread")?; let st = Turn::parse(s(e, "state")?).unwrap_or(Turn::Idle); let at = n(e, "at")?;
                 self.todos_turn(st, th, at);
                 self.settings.remove(&format!("turn.live.{th}")); // a turn's running numbers are its own: one that began or ended has none yet
+                if st == Turn::Running && at > 0 { self.ext.turn_start.insert(th.into(), at); }
                 if st != Turn::Running { self.settings.remove(&format!("plan.executing.{th}")); }
                 let t = self.thread_mut(th); t.activity = t.activity.max(at); t.turn = st;
             }
@@ -288,7 +289,13 @@ impl State {
                 let k = self.order_keys.entry(id.into()).or_default(); if section == "pinned" { k.0 = key.into(); } else { k.1 = key.into(); }
             }
             "ProjectOrdered" => { let (id, key) = (s(e, "id")?, s(e, "key")?); n(e, "at")?; self.order_keys.entry(format!("project:{id}")).or_default().1 = key.into(); }
-            "RunSet" => { let (th, bot) = (s(e, "thread")?, s(e, "bot")?); s(e, "conv")?; s(e, "mail")?; n(e, "at")?; self.runs.insert(th.into(), bot.into()); }
+            "RunSet" => {
+                let (th, bot) = (s(e, "thread")?, s(e, "bot")?);
+                let conv = s(e, "conv")?; s(e, "mail")?; n(e, "at")?;
+                self.runs.insert(th.into(), bot.into());
+                if conv.starts_with("routine:") { self.ext.routine_runs.insert(th.into()); }
+                else { self.ext.routine_runs.remove(th); }
+            }
             "UberSet" => { let (bot, uid) = (s(e, "bot")?, s(e, "uid")?); self.set("uber.bot", bot); self.set("uber.uid", uid); }
             "BotSet" => { let (id, th) = (s(e, "id")?, s(e, "thread")?); // Bot.keep.k: an edit with an empty thread keeps the one the bot has
                 if !th.is_empty() || !self.bot_threads.contains_key(id) { self.bot_threads.insert(id.into(), th.into()); }

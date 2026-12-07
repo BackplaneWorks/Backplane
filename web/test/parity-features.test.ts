@@ -11,11 +11,14 @@ import {
 } from "../src/chat";
 import { botTagLabel, botTagTip } from "../src/sidebar";
 import {
+  compactUnpricedNote,
+  sparkBarHeight,
   sparkHeights,
   USAGE_W,
   USAGE_W_THREE,
   usageActOf,
   usageMeterTone,
+  usageModelColor,
   usagePanelWidth,
   usagePartTone,
   usageTotalsGap,
@@ -33,7 +36,7 @@ describe("usage-popover pure helpers (GPUI usage.rs parity)", () => {
     expect(usageTotalsGap(3)).toBe(10);
   });
 
-  test("part tones, meter tones, spark heights, and act ids", () => {
+  test("part tones, meter tones, model colors, spark heights, unpriced note, and act ids", () => {
     expect(usagePartTone("input")).toBe("input");
     expect(usagePartTone("cread")).toBe("accent");
     expect(usagePartTone("cwrite")).toBe("queued");
@@ -43,7 +46,21 @@ describe("usage-popover pure helpers (GPUI usage.rs parity)", () => {
     expect(usageMeterTone("warn")).toBe("warn");
     expect(usageMeterTone("bad")).toBe("bad");
 
-    expect(sparkHeights([0, 0.5, 1, 2], 10)).toEqual([1, 5, 10, 10]);
+    expect(usageModelColor(0)).toBe("accent");
+    expect(usageModelColor(1)).toBe("input");
+    expect(usageModelColor(6)).toBe("accent");
+
+    expect(sparkBarHeight(0, 26)).toBe(1);
+    expect(sparkBarHeight(0.01, 26)).toBe(2);
+    expect(sparkHeights([0, 0.05, 0.5, 1, 2], 10)).toEqual([1, 2, 5, 10, 10]);
+
+    expect(compactUnpricedNote({ unpricedNote: "2 models have no published rate: a, b" })).toBe(
+      "2 models have no published rate: a, b",
+    );
+    expect(compactUnpricedNote({ unpriced: ["No cost data for x", "No cost data for y"] })).toBe(
+      "2 models have no published rate: x, y",
+    );
+    expect(compactUnpricedNote({})).toBe("");
 
     expect(usageActOf("compact")).toBe("compact");
     expect(usageActOf("model")).toBe("model");

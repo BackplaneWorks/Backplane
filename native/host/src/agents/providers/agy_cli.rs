@@ -312,9 +312,10 @@ pub fn line(s: &mut St, o: &Value) -> Vec<Value> {
             if gs(r, "status") == "SUCCESS" {
                 if !s.emitted_text { let resp = gs(r, "response"); if !resp.trim().is_empty() { out.push(ev("item.completed", json!({"item":{"type":"agent_message","text":resp}}))) } }
                 let u = r.get("usage").unwrap_or(&Value::Null);
-                // the result's usage is this run's own (the sum of its steps), not the conversation's: `turn`, counted as it is. agy counts cached
-                // reads apart from input (a step of 2,214 input read 6,166 from the cache), so input takes them in, as Codex's does.
-                out.push(ev("turn.completed", json!({"usage":{"input_tokens":n(u, "input_tokens") + n(u, "cache_read_tokens"),"cached_input_tokens":n(u, "cache_read_tokens"),"output_tokens":n(u, "output_tokens"),"reasoning_output_tokens":n(u, "thinking_tokens"),"turn":true,"model":s.model}})));
+                // agy --print= ... --conversation ID reports cumulative conversation usage (all turns in the conversation so far),
+                // not per-turn deltas. Omit `"turn": true` so `codex_usage()` subtracts the session's running `tok_basis` and handles
+                // compactions/resets without double-counting. agy counts cached reads apart from input, so input takes them in, as Codex does.
+                out.push(ev("turn.completed", json!({"usage":{"input_tokens":n(u, "input_tokens") + n(u, "cache_read_tokens"),"cached_input_tokens":n(u, "cache_read_tokens"),"output_tokens":n(u, "output_tokens"),"reasoning_output_tokens":n(u, "thinking_tokens"),"model":s.model}})));
             } else {
                 let e = { let e = gs(r, "error"); if !e.is_empty() { e.to_string() } else if !s.last_err.is_empty() { s.last_err.clone() } else { format!("Antigravity ended the turn: {}", { let st = gs(r, "status"); if st.is_empty() { "no result" } else { st } }) } };
                 if invalid_thinking_signature(&e) {
@@ -375,7 +376,7 @@ mod tests {
         assert!(got.contains(&r#"{"type":"tool.done","id":"agy-e6a565ab-b096-4285-a77b-0e43cf2c73ed-2"}"#.to_string()));
         assert!(got.iter().filter(|l| l.contains("item.delta")).count() >= 3, "the reply streams");
         let msg: Vec<&String> = got.iter().filter(|l| l.contains("agent_message")).collect(); assert_eq!(msg.len(), 1); assert!(msg[0].contains("The files in the current directory"));
-        assert_eq!(got.last().unwrap(), r#"{"type":"turn.completed","usage":{"input_tokens":16600,"cached_input_tokens":6166,"output_tokens":168,"reasoning_output_tokens":52,"turn":true,"model":""}}"#);
+        assert_eq!(got.last().unwrap(), r#"{"type":"turn.completed","usage":{"input_tokens":16600,"cached_input_tokens":6166,"output_tokens":168,"reasoning_output_tokens":52,"model":""}}"#);
         assert!(s.done);
     }
     // test/fixtures/antigravity/cli-turn-1.5.5.jsonl: agy 1.5.5 (Nov 10), same flags and events as 1.4: a command, then the reply
