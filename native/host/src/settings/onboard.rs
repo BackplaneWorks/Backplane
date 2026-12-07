@@ -75,11 +75,15 @@ pub fn agy_signed(code: i32, out: &str, err: &str) -> &'static str {
 }
 /// Run `agy usage` with auto-update disabled and the same keyring/file storage env adjustment turns use.
 pub async fn probe_agy_signed(cmd: &Path, path: Option<&std::ffi::OsStr>, limit: Duration) -> &'static str {
+    let home = PathBuf::from(crate::plat::dirs::home_or_empty());
     let mut c = proc::tokio_cmd(Kind::Agent, cmd);
     if let Some(p) = path { c.env("PATH", p); }
     c.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
-    for k in crate::agents::providers::agy_cli::storage_unset_here(&PathBuf::from(crate::plat::dirs::home_or_empty())) {
+    for k in crate::agents::providers::agy_cli::storage_unset_here(&home) {
         c.env_remove(k);
+    }
+    if crate::agents::providers::agy_cli::storage_need_ssh_here(&home) {
+        c.env("SSH_CONNECTION", "backplane");
     }
     c.args(["usage"]);
     output_of(c, limit).await.map_or("unknown", |r| agy_signed(r.0, &r.1, &r.2))

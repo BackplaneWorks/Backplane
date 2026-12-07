@@ -17,7 +17,7 @@ pub struct Provider { pub id: &'static str, pub title: &'static str, pub login: 
 pub const PROVIDERS: &[Provider] = &[
     Provider { id: "claude", title: "Claude", login: &["auth", "login", "--claudeai"], hint: "Open the link, sign in, then paste the code the page shows." },
     Provider { id: "codex", title: "Codex", login: &["login", "--device-auth"], hint: "Open the link, sign in with ChatGPT and enter the code." },
-    Provider { id: "agy", title: "Antigravity", login: &[], hint: "Press Enter for Google OAuth, open the link, paste the code, then press Stop once signed in." },
+    Provider { id: "agy", title: "Antigravity", login: &[], hint: "Open the link, sign in with Google, then paste the code the page shows." },
     Provider { id: "grok", title: "Grok", login: &["login"], hint: "" },
     Provider { id: "muse", title: "Muse", login: &["login"], hint: "" },
     Provider { id: "opencode", title: "OpenCode", login: &["auth", "login"], hint: "" },
@@ -249,6 +249,31 @@ fn google_of(hub: &Arc<Hub>) -> Option<Arc<crate::google::Google>> { crate::goog
 /// A provider the panel may act on: a CLI of PROVIDERS, or Google.
 pub fn known(id: &str) -> bool { id == GOOGLE || provider(id).is_some() }
 
+/// Whether `agy`'s startup screen is waiting on its login-method menu (`> 1. Google OAuth`), before the OAuth URL is shown.
+pub fn agy_login_menu(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    !lower.contains("https://") && lower.contains("google oauth") && (lower.contains("select login method") || lower.contains("navigate"))
+}
+type TokenStamp = (bool, Option<std::time::SystemTime>);
+static AGY_START: Mutex<Vec<(PathBuf, TokenStamp)>> = Mutex::new(Vec::new());
+fn agy_token_stamp(home: &std::path::Path) -> TokenStamp {
+    let p = crate::agents::providers::agy_cli::token_file(home);
+    let mtime = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
+    let has = std::fs::read_to_string(&p).ok().map_or(false, |t| crate::agents::providers::agy_cli::file_has_token(&t));
+    (has, mtime)
+}
+pub fn agy_token_updated(before: TokenStamp, now: TokenStamp) -> bool {
+    now.0 && (!before.0 || now.1 != before.1)
+}
+fn agy_start_set(hub: &Hub, stamp: TokenStamp) {
+    let mut g = AGY_START.lock().unwrap();
+    g.retain(|(h, _)| *h != hub.cfg.home);
+    g.push((hub.cfg.home.clone(), stamp));
+}
+fn agy_start_get(hub: &Hub) -> TokenStamp {
+    AGY_START.lock().unwrap().iter().find(|(h, _)| *h == hub.cfg.home).map(|x| x.1).unwrap_or((false, None))
+}
+
 /// A press made on another machine, carried out here.
 async fn act_here(hub: &Arc<Hub>, prov: &str, action: &str, text: &str) -> Result<(), String> {
     if crate::copy::on() { return Err(crate::copy::refusal("a sign-in")) }
@@ -267,8 +292,35 @@ async fn act_here(hub: &Arc<Hub>, prov: &str, action: &str, text: &str) -> Resul
                 // its link is shown on the machine that asked: no browser opens on this one (signin_remote.rs)
                 super::signin_remote::quiet_login_for(p.id, &path.to_string_lossy(), &p.login.iter().map(|a| a.to_string()).collect::<Vec<_>>(), cfg!(unix))
             };
+            if action == "start" && p.id == "agy" {
+                let user_home = PathBuf::from(crate::plat::dirs::home_or_empty());
+                agy_start_set(hub, agy_token_stamp(&user_home));
+            }
             let cwd = hub.cfg.home.to_string_lossy().into_owned();
-            t.run_alone(&key, &format!("Sign in to {}", p.title), &cwd, &prog, &args, COLS, ROWS).await.map(|_| ())
+            t.run_alone(&key, &format!("Sign in to {}", p.title), &cwd, &prog, &args, COLS, ROWS).await?;
+            // agy starts on a "Select login method: > 1. Google OAuth" menu after ~1.4s of terminal capability probes;
+            // automatically press Enter once the menu appears and wait briefly for the OAuth URL so the client gets the link directly.
+            if action == "start" && p.id == "agy" {
+                let mut sent_enter = false;
+                for _ in 0..50 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let Some((screen_text, _, running, cols)) = t.screen(&key).await else { break };
+                    if !running || !link_in(&screen_text, cols).is_empty() { break }
+                    if !sent_enter && agy_login_menu(&screen_text) {
+                        let _ = t.input(&key, b"\r".to_vec()).await;
+                        sent_enter = true;
+                        break;
+                    }
+                }
+                if sent_enter {
+                    for _ in 0..40 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        let Some((screen_text, _, running, cols)) = t.screen(&key).await else { break };
+                        if !running || !link_in(&screen_text, cols).is_empty() { break }
+                    }
+                }
+            }
+            Ok(())
         }
         // a line typed, or a key: the key is kept in this machine's vault first (so every mask here covers it) and typed from there
         "keys" | "secret" => {
@@ -287,6 +339,24 @@ async fn act_here(hub: &Arc<Hub>, prov: &str, action: &str, text: &str) -> Resul
             for (i, w) in writes.into_iter().enumerate() {
                 if i > 0 { tokio::time::sleep(ENTER_AFTER).await; }
                 if !t.input(&key, w).await { return Err("that sign-in is not running".into()) }
+            }
+            // agy enters its interactive chat TUI after saving the token instead of exiting; stop the sign-in PTY once the token file updates.
+            if p.id == "agy" && action == "keys" {
+                let before = agy_start_get(hub);
+                let user_home = PathBuf::from(crate::plat::dirs::home_or_empty());
+                let (h, t2, k2) = (hub.clone(), t.clone(), key.clone());
+                tokio::spawn(async move {
+                    for _ in 0..75 {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        let Some((_, _, running, _)) = t2.screen(&k2).await else { break };
+                        if !running { break }
+                        if agy_token_updated(before, agy_token_stamp(&user_home)) {
+                            t2.kill(&k2).await;
+                            forget_checks(&h);
+                            break;
+                        }
+                    }
+                });
             }
             Ok(())
         }
@@ -309,8 +379,8 @@ pub async fn serve(hub: &Arc<Hub>, _link: &str, m: &str, p: &Value) -> Value {
     match m {
         "signin.state" => json!({"t":"reply","ok":true,"result": state(hub, p["fresh"] == true).await}),
         "signin.act" => match act_here(hub, s(p, "provider"), s(p, "action"), s(p, "text")).await {
-            // a sign-in just started prints its link within a moment: the answer waits for it a little
-            Ok(()) => { if s(p, "action") == "start" && s(p, "provider") != GOOGLE { tokio::time::sleep(Duration::from_millis(1200)).await } json!({"t":"reply","ok":true,"result": state(hub, s(p, "action") == "check").await}) }
+            // a sign-in just started prints its link within a moment: the answer waits for it a little (agy already waited for its menu + URL)
+            Ok(()) => { if s(p, "action") == "start" && !matches!(s(p, "provider"), GOOGLE | "agy") { tokio::time::sleep(Duration::from_millis(1200)).await } json!({"t":"reply","ok":true,"result": state(hub, s(p, "action") == "check").await}) }
             Err(e) => json!({"t":"reply","ok":false,"error": e}),
         },
         _ => json!({"t":"reply","ok":false,"error":"not a sign-in request"}),
@@ -328,6 +398,39 @@ fn put(hub: &Hub, f: impl FnOnce(&mut Panel)) -> Panel {
     let mut g = PANELS.lock().unwrap();
     if !g.iter().any(|(h, _)| *h == hub.cfg.home) { g.push((hub.cfg.home.clone(), Panel::default())) }
     let p = &mut g.iter_mut().find(|(h, _)| *h == hub.cfg.home).unwrap().1; f(p); p.clone()
+}
+/// Restore an open panel from persisted `signin.there` info (e.g. after a hub restart where `PANELS` is empty).
+fn panel_from_info(info: &Value) -> Option<Panel> {
+    let raw = info.get("signin.there").and_then(Value::as_str)?;
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let link = s(&v, "link").to_string();
+    if link.is_empty() { return None }
+    Some(Panel {
+        link,
+        name: s(&v, "name").to_string(),
+        data: v.get("data").cloned().unwrap_or(Value::Null),
+        error: s(&v, "error").to_string(),
+        at: v.get("at").and_then(Value::as_u64).unwrap_or(0),
+        sync: s(&v["local"], "making").to_string(),
+        polling: false,
+        keymode: v["keymode"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+    })
+}
+fn hydrate(hub: &Hub) -> Panel {
+    let cur = panel(hub);
+    if !cur.link.is_empty() { return cur }
+    let Some(restored) = panel_from_info(&hub.info_now()) else { return cur };
+    put(hub, |x| if x.link.is_empty() {
+        let polling = x.polling;
+        *x = Panel { polling, ..restored };
+    })
+}
+/// Refresh an already-open sign-in panel in the background (including one restored from persisted `signin.there` after a hub restart).
+pub fn refresh_open_soon(hub: &Arc<Hub>) {
+    let p = hydrate(hub);
+    if p.link.is_empty() { return }
+    let hub = hub.clone();
+    tokio::spawn(async move { refresh(&hub, true).await; poll(&hub); });
 }
 
 /// What a far answer from machine `name` means: the result, or the words for why there is none. Only a hub from before sign-in there means
@@ -487,6 +590,7 @@ pub async fn act(hub: &Arc<Hub>, action: &str, value: &str, fields: &Value) -> R
         "machine-signin-close" => { put(hub, |x| { let polling = x.polling; *x = Panel { polling, ..Panel::default() } }); publish(hub).await; Ok(json!({})) }
         // the Claude sync token, made here: one approval in the browser, then it reaches every linked machine (accounts_sync.rs)
         "machine-signin-sync" => {
+            hydrate(hub);
             let m = hub.accounts.get().cloned().ok_or("accounts are not running here")?;
             let before = m.request(&json!({"op": "list"})).await;
             let label = super::accounts_phone::new_sync_label(&before, "");
@@ -495,8 +599,9 @@ pub async fn act(hub: &Arc<Hub>, action: &str, value: &str, fields: &Value) -> R
             put(hub, |x| x.sync = made); publish(hub).await; poll(hub); Ok(json!({}))
         }
         // "This is a key": the box's next Send keeps the line in that machine's vault and types it from there
-        "machine-signin-keymode" => { put(hub, |x| if x.keymode.contains(&prov) { x.keymode.retain(|k| *k != prov) } else { x.keymode.push(prov.clone()) }); publish(hub).await; Ok(json!({})) }
+        "machine-signin-keymode" => { hydrate(hub); put(hub, |x| if x.keymode.contains(&prov) { x.keymode.retain(|k| *k != prov) } else { x.keymode.push(prov.clone()) }); publish(hub).await; Ok(json!({})) }
         "machine-signin-sync-code" | "machine-signin-sync-cancel" => {
+            hydrate(hub);
             let m = hub.accounts.get().cloned().ok_or("accounts are not running here")?;
             let id = panel(hub).sync; if id.is_empty() { return Err("no sync token is being made".into()) }
             let snap = m.request(&json!({"op": "list"})).await;
@@ -515,12 +620,17 @@ pub async fn act(hub: &Arc<Hub>, action: &str, value: &str, fields: &Value) -> R
                 "machine-signin-install" => ("install", String::new()), "machine-signin-check" => ("check", String::new()),
                 "machine-signin-key" => ("key", extra), "machine-signin-secret" => ("secret", s(fields, "sikeys").trim().to_string()), _ => ("keys", s(fields, "sikeys").trim().to_string()),
             };
-            let before = panel(hub).data;
+            let before = hydrate(hub).data;
             let r = ask(hub, &link, "signin.act", &json!({"provider": prov, "action": a, "text": text})).await;
             let r = settled(hub, &link, &before, r).await;
             if prov == GOOGLE && a == "start" { if let Ok(d) = &r { relay_note(hub, &link, d) } }
             if let Ok(d) = &r { keep_summary(hub, &link, summary_of(d, "", now_ms() / 1000)); publish_summaries(hub).await; }
-            put(hub, |x| if x.link == link { match &r { Ok(d) => { x.data = d.clone(); x.error.clear(); x.at = now_ms() / 1000 } Err(e) => x.error = e.clone() } });
+            let name = hub.far_machines().into_iter().find(|(id, _, _)| *id == link).map(|x| x.1);
+            put(hub, |x| if x.link.is_empty() || x.link == link {
+                if x.link.is_empty() { x.link = link.clone(); }
+                if x.name.is_empty() { if let Some(n) = &name { x.name = n.clone(); } }
+                match &r { Ok(d) => { x.data = d.clone(); x.error.clear(); x.at = now_ms() / 1000 } Err(e) => x.error = e.clone() }
+            });
             publish(hub).await; poll(hub);
             r.map(|_| json!({}))
         }
@@ -703,5 +813,50 @@ mod tests {
 
         assert_eq!(submit_writes("", true), vec![b"\r".to_vec()]);
         assert_eq!(submit_writes("", false), vec![b"\r".to_vec()]);
+    }
+    #[test] fn agy_real_pty_menu_and_oauth_url_parse_through_vt() {
+        // Real agy 1.5.25 startup login-method menu in a 500x30 PTY (alternate screen + bracketed paste + kitty kbd)
+        let mut vt = crate::term::vt::Vt::new(COLS as usize, ROWS as usize);
+        vt.feed(b"\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[H\x1b[2J\r\n Welcome to the Antigravity CLI. You are currently not signed in.\r\n\r\n Select login method:\r\n > 1. Google OAuth\r\n   2. Use a Google Cloud project\r\n\r\n   \x1b[1m\xe2\x86\x91/\xe2\x86\x93\x1b[m Navigate \xc2\xb7 \x1b[1menter\x1b[m Select");
+        let menu = crate::term::emb::text(&vt);
+        assert!(agy_login_menu(&menu), "startup menu must be detected: {menu}");
+        assert!(vt.bpaste(), "agy enables bracketed paste");
+
+        // Real agy 1.5.25 OAuth screen after pressing Enter: 1-col indent, OSC 8 hyperlink, 498-char wrap at 500 cols
+        let url_part1 = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com&code_challenge=KsOWVNdTxXk0ABfuciPW4eawD0HSNaEm37Ezaxh5bVY&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinf";
+        let url_part2 = "o.profile+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcclog+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fexperimentsandconfigs+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Faicode+openid&state=6FNSnIZvFBEfFVE5o4IBfg";
+        let full_url = format!("{url_part1}{url_part2}");
+        let rule = "─".repeat(498);
+        let oauth_raw = format!(
+            "\x1b[H\x1b[2J Open the URL below in your browser:\r\n {rule}\r\n \x1b]8;;{full_url}\x07\x1b[4m{url_part1}\x1b[m\r\n \x1b[4m{url_part2}\x1b[m\x1b]8;;\x07\r\n {rule}\r\n After authenticating, copy the code displayed in the browser and paste it below:\r\n\r\n \x1b[7ma\x1b[muthorization code..."
+        );
+        vt.feed(oauth_raw.as_bytes());
+        let screen = crate::term::emb::text(&vt);
+        assert!(!agy_login_menu(&screen), "OAuth URL screen is not the login menu");
+        let s = session(&screen, "running", true, COLS as usize, &[]);
+        assert_eq!(s["url"], full_url, "wrapped agy OAuth URL must be joined whole");
+        assert_eq!(s["code"], "", "agy uses code-paste OAuth, not a device code");
+
+        let row = crate::present::signin_there::provider_row("p1", "bot-home", &json!({"id":"agy","title":"Antigravity","installed":true,"signed":"no","session":s}), false);
+        let actions: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter_map(|b| b["action"].as_str()).collect();
+        assert_eq!(actions, ["open-url", "copy", "secret-save", "machine-signin-stop"]);
+        assert_eq!(row["fields"][0]["name"], "sikeys");
+    }
+    #[test] fn agy_token_update_detects_new_or_refreshed_file_token() {
+        let t1 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t2 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(200);
+        assert!(agy_token_updated((false, None), (true, Some(t1))));
+        assert!(agy_token_updated((true, Some(t1)), (true, Some(t2))));
+        assert!(!agy_token_updated((true, Some(t1)), (true, Some(t1))));
+        assert!(!agy_token_updated((false, None), (false, Some(t1))));
+    }
+    #[test] fn persisted_signin_panel_hydrates_after_hub_restart() {
+        assert!(panel_from_info(&json!({})).is_none());
+        assert!(panel_from_info(&json!({"signin.there": "null"})).is_none());
+        let info = json!({"signin.there": json!({"link":"p9","name":"bot-home","data":{"providers":[]},"error":"","at":42,"local":{"making":"s1"},"keymode":["grok"]}).to_string()});
+        let p = panel_from_info(&info).expect("hydrated panel");
+        assert_eq!((p.link.as_str(), p.name.as_str(), p.at, p.sync.as_str()), ("p9", "bot-home", 42, "s1"));
+        assert_eq!(p.keymode, vec!["grok"]);
+        assert!(!p.polling);
     }
 }

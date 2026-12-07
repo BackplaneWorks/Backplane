@@ -362,10 +362,15 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
         }
         "machine-steps-refresh" => {
             crate::settings::accounts_there::summarize_soon(hub, false);
+            crate::settings::accounts_there::refresh_open_soon(hub);
             super::enterprise_hub::refresh_soon(hub);
             Ok(json!({}))
         }
-        "machine-steps-check" => { crate::settings::accounts_there::summarize_soon(hub, true); Ok(json!({})) }
+        "machine-steps-check" => {
+            crate::settings::accounts_there::summarize_soon(hub, true);
+            crate::settings::accounts_there::refresh_open_soon(hub);
+            Ok(json!({}))
+        }
         "machine-approve" => p.approve(hub, value).await.map(|_| json!({})),
         "machine-deny" => p.deny(hub, value).await.map(|_| json!({})),
         "machine-remove" | "machine-mine" => {
