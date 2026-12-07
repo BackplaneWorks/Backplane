@@ -1516,6 +1516,7 @@ function mountApp(): void {
     const n = snap.pendingCount ?? 0;
     focusBadge.hidden = !snap.enabled || n <= 0;
     focusBadge.textContent = n > 0 ? String(n) : "";
+    sidebar.setExecutiveFocus(Boolean(snap.enabled), n, () => { void focusView.open(); });
   });
 
   const settings = new SettingsModal(root, {
