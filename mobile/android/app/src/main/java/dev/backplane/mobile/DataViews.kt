@@ -171,6 +171,11 @@ fun DataRoot() {
         }
     }
     var demoMode by remember { mutableStateOf(false) }
+    val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+    val scaledDensity = remember(baseDensity, AppSettings.textSize) {
+        androidx.compose.ui.unit.Density(baseDensity.density, AppSettings.textScaleFactor(AppSettings.textSize, baseDensity.fontScale))
+    }
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaledDensity) {
     Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (demoMode && (DataClient.link == null || DataClient.needsRepair) && !DataClient.adding) {
             DemoWorkspaceScreen { demoMode = false }
@@ -205,6 +210,7 @@ fun DataRoot() {
         DataClient.askLink?.let { AskPair(it) }
         DownloadStrip()
         LinkNote()
+    }
     }
 }
 

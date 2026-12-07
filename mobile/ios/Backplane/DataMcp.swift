@@ -304,14 +304,20 @@ struct McpCard: View {
         let r = row
         return HStack(alignment: .center, spacing: 12) {
             McpTile(text: r.iconText, bg: r.iconBg, size: tile)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .center, spacing: 6) {
-                    Text(Tr.t(r.shownTitle)).dmono(r.compact ? 13 : 14, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
-                    if !r.badge.isEmpty {
-                        Text(Tr.t(r.badge)).dmono(9.5).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize()
-                            .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(Tr.t(r.shownTitle))
+                    .dui(r.compact ? 14 : 15, weight: .medium)
+                    .foregroundStyle(BackplaneDesign.text)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !r.badge.isEmpty || !r.pillText.isEmpty {
+                    HStack(alignment: .center, spacing: 6) {
+                        if !r.badge.isEmpty {
+                            Text(Tr.t(r.badge)).dmono(9.5).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize()
+                                .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                        }
+                        if !r.pillText.isEmpty { McpPill(text: r.pillText, tone: r.pillTone) }
                     }
-                    if !r.pillText.isEmpty { McpPill(text: r.pillText, tone: r.pillTone) }
                 }
                 if !r.sub.isEmpty { Text(r.sub).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
                 if !r.meta.isEmpty { Text(Tr.t(r.meta)).dmono(10.5).foregroundStyle(BackplaneDesign.faint).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
@@ -363,32 +369,26 @@ struct McpSwitch: View {
     let action: () -> Void
     var body: some View {
         let on = toggle.on
-        Button(action: action) {
-            Group {
-                if toggle.check {
-                    ZStack {
-                        Rectangle().fill(on ? BackplaneDesign.accent : BackplaneDesign.view)
-                        Rectangle().strokeBorder(on ? BackplaneDesign.accent : BackplaneDesign.dim, lineWidth: 1)
-                        if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .heavy)).foregroundStyle(BackplaneDesign.onAccent) }
-                    }
-                    .frame(width: 20, height: 20)
-                } else {
-                    HStack(spacing: 0) {
-                        if on { Spacer(minLength: 0) }
-                        Rectangle().fill(on ? Color.white : BackplaneDesign.dim).frame(width: 14, height: 14)
-                        if !on { Spacer(minLength: 0) }
-                    }
-                    .padding(3).frame(width: 40, height: 22)
-                    .background(on ? BackplaneDesign.accent : BackplaneDesign.raised)
-                    .overlay(Rectangle().strokeBorder(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+        if toggle.check {
+            Button(action: action) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5).fill(on ? BackplaneDesign.accent : BackplaneDesign.view)
+                    RoundedRectangle(cornerRadius: 5).strokeBorder(on ? BackplaneDesign.accent : BackplaneDesign.dim, lineWidth: 1)
+                    if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .heavy)).foregroundStyle(BackplaneDesign.onAccent) }
                 }
+                .frame(width: 20, height: 20)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
-            .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityValue(Tr.t(on ? "on" : "off"))
+            .accessibilityAddTraits(.isToggle)
+            .accessibilityIdentifier("mcp.toggle." + toggle.press.value)
+        } else {
+            Toggle("", isOn: Binding(get: { on }, set: { _ in action() }))
+                .labelsHidden()
+                .tint(BackplaneDesign.accent)
+                .accessibilityIdentifier("mcp.toggle." + toggle.press.value)
         }
-        .buttonStyle(.plain)
-        .accessibilityValue(Tr.t(on ? "on" : "off"))
-        .accessibilityAddTraits(.isToggle)
-        .accessibilityIdentifier("mcp.toggle." + toggle.press.value)
     }
 }
 

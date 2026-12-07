@@ -13,7 +13,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
@@ -58,18 +61,58 @@ internal fun AccountsScreen(back: () -> Unit, open: (String) -> Unit) {
                 // the accounts by person (host settings/accounts_people.rs): one card per email, each login with a bar a limit window
                 p.optJSONArray("people").objects().forEach { e -> PersonCard(e, open) }
                 val providers = p.optJSONArray("providers").objects()
-                providers.filter { it.optString("provider") != "google" }.forEach { pv ->
-                    DBtn(Tr.t(pv.optString("add")), false, modifier = Modifier.testTag("accounts.add.${pv.optString("provider")}")) { name = ""; adding = pv }
+                val addable = providers.filter { it.optString("provider") != "google" && it.optString("add").isNotEmpty() }
+                if (addable.isNotEmpty()) {
+                    SettingsCard {
+                        addable.forEachIndexed { idx, pv ->
+                            val pid = pv.optString("provider")
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { name = ""; adding = pv }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    .testTag("accounts.add.$pid"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (ProviderMarks.spec(pid) != null) ProviderMark(pid, 18.dp)
+                                Text(Tr.t(pv.optString("add")), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                            }
+                            if (idx < addable.lastIndex) DLine()
+                        }
+                    }
                 }
                 providers.filter { it.optString("provider") == "google" }.forEach { pv ->
-                    DLine(); DMono(Tr.t(pv.optString("title")).uppercase(), dfaint)
-                    pv.optJSONArray("accounts").objects().forEach { a -> AccountRow(a) { open(a.optString("id")) } }
-                    DBtn(Tr.t(pv.optString("add")), false, modifier = Modifier.testTag("accounts.add.google")) { scope.launch { addAccount(pv, "", open) { failure = it } } }
+                    val gAccounts = pv.optJSONArray("accounts").objects()
+                    val gAdd = pv.optString("add")
+                    if (gAccounts.isNotEmpty() || gAdd.isNotEmpty()) {
+                        SettingsCard(Tr.t(pv.optString("title"))) {
+                            gAccounts.forEachIndexed { idx, a ->
+                                Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) { AccountRow(a) { open(a.optString("id")) } }
+                                if (idx < gAccounts.lastIndex || gAdd.isNotEmpty()) DLine()
+                            }
+                            if (gAdd.isNotEmpty()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clickable { scope.launch { addAccount(pv, "", open) { failure = it } } }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                        .testTag("accounts.add.google"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Text(Tr.t(gAdd), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
                 }
-                DLine()
                 if (p.optString("error").isNotEmpty()) DMono(Tr.t(p.optString("error")), dcs.error, 11, lines = 4)
                 if (failure.isNotEmpty()) DMono(Tr.t(failure), dcs.error, 11, lines = 4)
-                DText(Tr.t(p.optString("note")), dcs.onSurfaceVariant, 13, lines = 3)
+                val noteStr = p.optString("note")
+                if (noteStr.isNotEmpty()) DText(Tr.t(noteStr), dcs.onSurfaceVariant, 13, lines = 3)
             } else {
                 p.optJSONArray("providers").objects().forEach { pv ->
                     val pid = pv.optString("provider")

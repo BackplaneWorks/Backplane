@@ -59,6 +59,15 @@ object AppSettings {
     fun putDefaultTab(v: String) { defaultTab = v; prefs.edit().putString("app.defaultTab", v).apply() }
     fun putHaptics(v: Boolean) { haptics = v; prefs.edit().putBoolean("app.haptics", v).apply() }
     fun putTextSize(v: String) { textSize = v; prefs.edit().putString("app.textSize", v).apply() }
+
+    /** Pure scale factor for Android text size presets ("system" follows the OS fontScale). */
+    fun textScaleFactor(tag: String, systemFontScale: Float): Float = when (tag) {
+        "s" -> 0.88f
+        "m" -> 1.0f
+        "l" -> 1.15f
+        "xl" -> 1.32f
+        else -> systemFontScale
+    }
     fun putViewerBg(v: String) { if (v !in ViewerBg.MODES) return; viewerBg = v; prefs.edit().putString("app.viewer_bg", v).apply() }
     /** A custom colour ("#rrggbb"): kept, and the background becomes custom; anything else is ignored. */
     fun putViewerBgCustom(v: String) {

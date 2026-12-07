@@ -208,11 +208,13 @@ private fun Card(r: JSONObject, press: (JSONObject) -> Unit, type: (String, Stri
         Row(verticalAlignment = Alignment.CenterVertically) {
             Tile(r.optJSONObject("icon"), tile)
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(Tr.t(title), Modifier.weight(1f, fill = false), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (badge.isNotEmpty()) Box(Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp)) { Text(Tr.t(badge), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 9.5.sp, maxLines = 1) }
-                    Pill(r.optJSONObject("pill"))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(Tr.t(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else 15.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (badge.isNotEmpty() || r.optJSONObject("pill") != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (badge.isNotEmpty()) Box(Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 6.dp)) { Text(Tr.t(badge), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 9.5.sp, maxLines = 1) }
+                        Pill(r.optJSONObject("pill"))
+                    }
                 }
                 if (sub.isNotEmpty()) Text(sub, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (meta.isNotEmpty()) Text(Tr.t(meta), color = dfaint, fontFamily = BpMono, fontSize = 10.5.sp, lineHeight = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)

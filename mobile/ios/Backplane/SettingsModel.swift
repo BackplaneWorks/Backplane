@@ -128,9 +128,10 @@ enum SettingsCopy {
         let detail: String?
     }
 
-    /// Splits a verbose/multi-sentence hub note into a crisp 1-line summary (<= maxChars)
-    /// plus an optional expandable full detail string when truncated or multi-sentence.
-    static func concise(_ raw: String, maxChars: Int = 72) -> ConciseNote {
+    /// Splits a multi-sentence hub note into the complete first sentence (`summary`)
+    /// plus an optional expandable full detail string when additional sentences exist.
+    /// Never cuts mid-sentence or emits an ellipsis.
+    static func concise(_ raw: String) -> ConciseNote {
         let cleaned = raw
             .replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: true)
@@ -139,30 +140,12 @@ enum SettingsCopy {
             .joined(separator: " ")
         guard !cleaned.isEmpty else { return ConciseNote(summary: "", detail: nil) }
 
-        // Extract first sentence (ending in ". ", "! ", "? ") if present
-        let firstSentence: String
-        var hasMoreSentences = false
         if let range = cleaned.range(of: #"(?<=[.!?])\s+"#, options: .regularExpression) {
-            firstSentence = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
-            hasMoreSentences = !cleaned[range.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty
-        } else {
-            firstSentence = cleaned
+            let firstSentence = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let rest = cleaned[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            return ConciseNote(summary: firstSentence, detail: rest.isEmpty ? nil : cleaned)
         }
-
-        if firstSentence.count <= maxChars {
-            return ConciseNote(summary: firstSentence, detail: hasMoreSentences ? cleaned : nil)
-        }
-
-        // Trim at word boundary cleanly <= maxChars
-        let limitIdx = firstSentence.index(firstSentence.startIndex, offsetBy: max(1, maxChars - 1))
-        let prefix = firstSentence[..<limitIdx]
-        let cut: String
-        if let lastSpace = prefix.lastIndex(of: " "), lastSpace > prefix.startIndex {
-            cut = String(prefix[..<lastSpace]).trimmingCharacters(in: CharacterSet(charactersIn: " ,;:—-"))
-        } else {
-            cut = String(prefix)
-        }
-        return ConciseNote(summary: cut + "…", detail: cleaned)
+        return ConciseNote(summary: cleaned, detail: nil)
     }
 
     /// Cleans redundant "offline " prefix from hub failure strings so offline state reads as one plain sentence.
