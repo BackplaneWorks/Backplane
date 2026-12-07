@@ -1,0 +1,77 @@
+// Standalone Swift unit tests for APNsEnv + PushNotifyHelpers (DataPush.swift + DataNotify.swift + Tr.swift + TrCatalog.swift).
+import Foundation
+
+@main
+enum PushNotifyTestsMain {
+    static func main() {
+        var passed = 0
+        var failed = 0
+
+        func check(_ ok: Bool, _ name: String, _ got: Any = "") {
+            if ok {
+                passed += 1
+            } else {
+                failed += 1
+                print("FAIL \(name): got \(got)")
+            }
+        }
+
+        // 1. APNs environment detection
+        let devProfile = """
+        junk-cms-header
+        <plist version="1.0"><dict><key>Entitlements</key><dict><key>aps-environment</key><string>development</string></dict></dict></plist>
+        junk-cms-footer
+        """.data(using: .utf8)!
+        let prodProfile = """
+        <plist version="1.0"><dict><key>Entitlements</key><dict><key>aps-environment</key><string>production</string></dict></dict></plist>
+        """.data(using: .utf8)!
+
+        check(APNsEnv.detect(provisionData: devProfile, isDebugBuild: false) == "sandbox", "dev profile in release -> sandbox", APNsEnv.detect(provisionData: devProfile, isDebugBuild: false))
+        check(APNsEnv.detect(provisionData: prodProfile, isDebugBuild: true) == "production", "prod profile in debug -> production", APNsEnv.detect(provisionData: prodProfile, isDebugBuild: true))
+        check(APNsEnv.detect(provisionData: nil, isDebugBuild: true) == "sandbox", "nil profile debug -> sandbox")
+        check(APNsEnv.detect(provisionData: nil, isDebugBuild: false) == "production", "nil profile release -> production")
+        check(APNsEnv.detect(provisionData: Data("corrupt".utf8), isDebugBuild: false) == "production", "corrupt profile release -> production")
+
+        // 2. Category defaults & all-off detection
+        let empty: [String: String] = [:]
+        for cat in PushNotifyHelpers.categories {
+            let expected = (cat.key != "notify.turns")
+            check(PushNotifyHelpers.isCategoryOn(empty, cat) == expected, "default \(cat.key)", PushNotifyHelpers.isCategoryOn(empty, cat))
+        }
+        check(!PushNotifyHelpers.areAllOff(empty), "empty is not all-off")
+        var allOff: [String: String] = [:]
+        for cat in PushNotifyHelpers.categories { allOff[cat.key] = "off" }
+        check(PushNotifyHelpers.areAllOff(allOff), "all-off detected")
+
+        // 3. Closed raw_code i18n mapping
+        let codes = [
+            "BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic",
+            "InvalidProviderToken", "ExpiredProviderToken", "TopicDisallowed",
+            "BadTopic", "ApnsUnconfigured", "TooManyRequests", "BadCollapseId",
+            "EnterpriseAuthExpired", "EnterpriseRateLimited", "EnterpriseDeliveryFailed",
+            "NetworkError",
+        ]
+        for code in codes {
+            let key = PushNotifyHelpers.errorKey(forRawCode: code)
+            check(key != "push.ui.err.unknown", "raw_code mapped \(code)", key)
+            check(Tr.k(key) != key, "catalog has \(key)", Tr.k(key))
+        }
+        check(PushNotifyHelpers.errorKey(forRawCode: "Other") == "push.ui.err.unknown", "unknown code fallback")
+
+        // 4. Timeout normalization, reason_code, countdown & unnamed device fallback
+        check(PushNotifyHelpers.normalizeTimeout(0) == "0", "timeout 0")
+        check(PushNotifyHelpers.normalizeTimeout(30) == "30", "timeout 30")
+        check(PushNotifyHelpers.normalizeTimeout(60) == "60", "timeout 60")
+        check(PushNotifyHelpers.normalizeTimeout(120) == "120", "timeout 120")
+        check(PushNotifyHelpers.normalizeTimeout(300) == "300", "timeout 300")
+        check(PushNotifyHelpers.reasonKey(for: "suppressed_active_session") == "push.ui.reason.active", "reason active")
+        check(PushNotifyHelpers.reasonKey(for: "suppressed_viewing_thread") == "push.ui.reason.viewing", "reason viewing")
+        check(PushNotifyHelpers.reasonKey(for: "suppressed_category_off") == "push.ui.reason.catoff", "reason catoff")
+        check(PushNotifyHelpers.reasonKey(for: "deferred_active_session") == "push.ui.reason.deferred", "reason deferred")
+        check(PushNotifyHelpers.displayDeviceName("Alex's iPhone") == "Alex's iPhone", "named device preserved")
+        check(PushNotifyHelpers.displayDeviceName("   ") != "", "unnamed device has fallback")
+
+        print("PushNotifyTests: \(passed) passed, \(failed) failed")
+        exit(failed == 0 ? 0 : 1)
+    }
+}

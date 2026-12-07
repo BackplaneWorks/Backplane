@@ -48,6 +48,24 @@ import type { HomeInfo } from "./ws";
 import { AccountsPanel } from "./accounts";
 import type { ActParams } from "./accounts-model";
 import { renderPermissionsGrants, type ApprovalGrantRow } from "./permissions-grants";
+import {
+  areAllCategoriesOff,
+  envKeyFor,
+  errorKeyForRawCode,
+  formatCountdown,
+  displayDeviceName,
+  formatRelativeTime,
+  isCategoryOn,
+  normalizeTimeoutValue,
+  parsePushStatus,
+  parsePushTest,
+  PUSH_CATEGORIES,
+  statusKeyFor,
+  TIMEOUT_PRESETS,
+  transportKeyFor,
+  type PushStatusSnapshot,
+  type PushTestResponse,
+} from "./notify-model";
 
 export interface SettingsRowButton {
   label: string;
@@ -196,6 +214,10 @@ export interface SettingsCallbacks {
   onEnterpriseLink?: (link: boolean) => Promise<EnterpriseStatus>;
   /** Where a note went: its thread. */
   onOpenThread?: (threadId: string) => void;
+  /** Settings › Notifications: hub push status, actions, and test notification. */
+  onLoadPushStatus?: () => Promise<unknown>;
+  onNotifyAct?: (action: string, value: string, fields?: Record<string, string>) => Promise<void>;
+  onPushTest?: (force: boolean) => Promise<unknown>;
 }
 
 /** A model text in the page's language. */
@@ -226,6 +248,10 @@ function makeNavIcon(kind: SettingsPageMeta["icon"]): SVGSVGElement {
     case "sun":
       add("circle", { cx: "12", cy: "12", r: "4" });
       add("path", { d: "M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" });
+      break;
+    case "bell":
+      add("path", { d: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" });
+      add("path", { d: "M13.73 21a2 2 0 0 1-3.46 0" });
       break;
     case "sliders":
       add("path", { d: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" });
@@ -322,6 +348,7 @@ function pageHeaderTitle(meta: SettingsPageMeta): string {
 }
 
 function pageSubtitle(meta: SettingsPageMeta): string {
+  if (meta.id === "notifications") return t("push.ui.page.subtitle", meta.subtitle);
   return t(`web.settings.${meta.id}.sub`, meta.subtitle);
 }
 
@@ -364,6 +391,14 @@ export class SettingsModal {
   /** The page's own parts while it is on show, so a new answer changes their words in place (a recording that plays keeps playing). */
   private ringCountEl: HTMLElement | null = null;
   private ringErrorEl: HTMLElement | null = null;
+
+  private pushStatus: PushStatusSnapshot | null = null;
+  private pushLoading = false;
+  private pushError = "";
+  private pushGen = 0;
+  private pushTestBusy = false;
+  private pushTestResult: PushTestResponse | null = null;
+  private pushTestError = "";
   private ringRows = new Map<string, { state: HTMLElement; words: HTMLElement; meta: HTMLElement; hear: HTMLButtonElement[] }>();
   /** The search the rows on show were drawn for. */
   private ringShownQuery = "";
@@ -566,7 +601,7 @@ export class SettingsModal {
     if (this.activePage === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (this.activePage === "enterprise") { void this.loadEnterprise(); }
-    if (this.activePage === "notifications") void this.loadLimits();
+    if (this.activePage === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
     }, 0);
@@ -623,6 +658,7 @@ export class SettingsModal {
     if (!this.openState) return;
     this.render();
     await this.loadDevices();
+    if (this.activePage === "notifications") void this.loadPushStatus();
   }
 
   private clearSearch(): void {
@@ -1043,7 +1079,7 @@ export class SettingsModal {
         if (p.id === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
         if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
         if (p.id === "enterprise") void this.loadEnterprise();
-        if (p.id === "notifications") void this.loadLimits();
+        if (p.id === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
       });
       frag.appendChild(btn);
     }
@@ -1071,7 +1107,7 @@ export class SettingsModal {
     if (item.pageId === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); }
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (item.pageId === "enterprise") void this.loadEnterprise();
-    if (item.pageId === "notifications") void this.loadLimits();
+    if (item.pageId === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
     if (this.litRowId) {
       const litId = this.litRowId;
       this.litTimer = window.setTimeout(() => {
@@ -1313,42 +1349,6 @@ export class SettingsModal {
     }
   }
 
-  private renderNotificationsPage(frag: DocumentFragment): void {
-    const soundTitle = t("settings.notify.sound", "Notification sounds");
-    const soundOn = this.cb.onGetNotifySound?.() ?? true;
-    const testBtn = document.createElement("button");
-    testBtn.type = "button";
-    testBtn.className = "bp-btn";
-    testBtn.textContent = "Test sound";
-    testBtn.setAttribute("data-testid", "settings-notify-sound-test");
-    testBtn.addEventListener("click", () => {
-      this.cb.onTestNotifySound?.();
-    });
-    const row = this.makeSwitchRow(
-      soundTitle,
-      "Chime when an item needs attention.",
-      soundOn,
-      "settings-notify-sound",
-      "notifications-sound",
-      (next) => {
-        void this.cb.onSetNotifySound?.(next);
-        this.render();
-      },
-      testBtn,
-    );
-    frag.appendChild(row);
-
-    const tzTitle = t("settings.timezone", "Time zone");
-    const tzRow = this.makeTimezoneRow(tzTitle);
-    this.applyRowHighlight(tzRow, "notifications-timezone");
-    frag.appendChild(tzRow);
-
-    const foot = document.createElement("div");
-    foot.className = "bp-settings-footnote";
-    foot.textContent = "Quiet hours and webhook alerts are managed in the desktop app.";
-    frag.appendChild(foot);
-  }
-
   private renderEnterprisePage(frag: DocumentFragment): void {
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
@@ -1410,6 +1410,400 @@ export class SettingsModal {
       uaRow.innerHTML = `<div class="bp-settings-row-info"><div class="bp-settings-row-title">Locale preference</div><div class="bp-settings-row-detail">${this.cb.onGetLocalePref?.() ?? "auto"} · theme ${this.cb.onGetThemePref?.() ?? "auto"}</div></div>`;
       body.append(diagRow, uaRow);
     });
+  }
+
+  private async loadPushStatus(): Promise<void> {
+    if (!this.cb.onLoadPushStatus) return;
+    const gen = ++this.pushGen;
+    this.pushLoading = !this.pushStatus;
+    if (this.pushLoading && this.openState && this.activePage === "notifications") {
+      this.renderPane();
+    }
+    try {
+      const raw = await this.cb.onLoadPushStatus();
+      if (gen !== this.pushGen) return;
+      this.pushStatus = parsePushStatus(raw);
+      this.pushError = "";
+    } catch (e) {
+      if (gen !== this.pushGen) return;
+      this.pushError = e instanceof Error && e.message ? e.message : t("push.ui.load.failed", "Could not load notification status.");
+    } finally {
+      if (gen === this.pushGen) {
+        this.pushLoading = false;
+        if (this.openState && this.activePage === "notifications") this.renderPane();
+      }
+    }
+  }
+
+  private async actNotify(action: string, value: string, fields: Record<string, string> = {}): Promise<void> {
+    if (!this.cb.onNotifyAct) return;
+    try {
+      await this.cb.onNotifyAct(action, value, fields);
+      this.pushError = "";
+    } catch (e) {
+      this.pushError = e instanceof Error && e.message ? e.message : t("push.ui.load.failed", "Could not load notification status.");
+    }
+    await this.loadPushStatus();
+  }
+
+  private async runPushTest(force: boolean): Promise<void> {
+    if (!this.cb.onPushTest || this.pushTestBusy) return;
+    this.pushTestBusy = true;
+    this.pushTestError = "";
+    if (this.openState && this.activePage === "notifications") this.renderPane();
+    try {
+      const raw = await this.cb.onPushTest(force);
+      this.pushTestResult = parsePushTest(raw);
+    } catch (e) {
+      this.pushTestResult = null;
+      this.pushTestError = e instanceof Error && e.message ? e.message : t("push.ui.err.unknown", "Push delivery failed.");
+    } finally {
+      this.pushTestBusy = false;
+      await this.loadPushStatus();
+      if (this.openState && this.activePage === "notifications") this.renderPane();
+    }
+  }
+
+  private renderNotificationsPage(frag: DocumentFragment): void {
+    const snap = this.pushStatus;
+    const settings = snap?.settings ?? {};
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    if (this.pushError) {
+      const errBanner = document.createElement("div");
+      errBanner.className = "bp-notify-banner bad";
+      errBanner.setAttribute("data-testid", "notify-load-error");
+      const msg = document.createElement("span");
+      msg.textContent = this.pushError;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "bp-btn";
+      retry.textContent = t("push.ui.retry", "Retry");
+      retry.addEventListener("click", () => { void this.loadPushStatus(); });
+      errBanner.append(msg, retry);
+      frag.appendChild(errBanner);
+    }
+
+    // Section 1: What to notify me about
+    const sec1 = document.createElement("div");
+    sec1.className = "bp-notify-sec-head";
+    sec1.textContent = t("push.ui.sec.categories", "What to notify me about");
+    frag.appendChild(sec1);
+
+    const allOff = snap ? snap.all_off : areAllCategoriesOff(settings);
+    if (allOff) {
+      const banner = document.createElement("div");
+      banner.className = "bp-notify-banner warn";
+      banner.setAttribute("data-testid", "notify-all-off-banner");
+      const title = document.createElement("strong");
+      title.textContent = t("push.ui.all.off.title", "Phone notifications are off");
+      const note = document.createElement("div");
+      note.className = "bp-notify-banner-note";
+      note.textContent = t(
+        "push.ui.all.off.note",
+        "Every alert category is turned off. Turn on at least one category below to receive mobile pushes.",
+      );
+      banner.append(title, note);
+      frag.appendChild(banner);
+    }
+
+    for (const cat of PUSH_CATEGORIES) {
+      const on = isCategoryOn(settings, cat);
+      frag.appendChild(
+        this.makeSegmentedRow(
+          t(cat.titleKey, cat.titleFallback),
+          t(cat.noteKey, cat.noteFallback),
+          [
+            { value: "on", label: t("push.ui.on", "On") },
+            { value: "off", label: t("push.ui.off", "Off") },
+          ],
+          on ? "on" : "off",
+          `notify-cat-${cat.key.replace(/\./g, "-")}`,
+          `notifications-${cat.key.replace(/\./g, "-")}`,
+          (next) => {
+            if (this.pushStatus) {
+              this.pushStatus.settings[cat.key] = next;
+              this.pushStatus.all_off = areAllCategoriesOff(this.pushStatus.settings);
+              this.renderPane();
+            }
+            void this.actNotify("setting", `${cat.key}=${next}`);
+          },
+        ),
+      );
+    }
+
+    // Section 2: While I'm active on desktop or web
+    const sec2 = document.createElement("div");
+    sec2.className = "bp-notify-sec-head";
+    sec2.textContent = t("push.ui.sec.active", "While I'm active on desktop or web");
+    frag.appendChild(sec2);
+
+    const timeoutVal = normalizeTimeoutValue(snap?.timeout_s ?? settings["notify.desk.timeout.s"] ?? "60");
+    const timeoutDetail = timeoutVal === "0"
+      ? t("push.ui.timeout.off.note", "Off pushes immediately to your phone even while desktop or web is focused.")
+      : t(
+          "push.ui.timeout.note",
+          "After this timeout, unread alerts fire once to your phone. Reading or answering on desktop or web cancels the pending push.",
+        );
+    frag.appendChild(
+      this.makeSegmentedRow(
+        t("push.ui.timeout.label", "Hold phone notifications while I'm active on desktop or web for"),
+        timeoutDetail,
+        TIMEOUT_PRESETS.map((p) => ({ value: p.value, label: t(p.labelKey, p.labelFallback) })),
+        timeoutVal,
+        "notify-desk-timeout",
+        "notifications-timeout",
+        (next) => {
+          if (this.pushStatus) {
+            this.pushStatus.timeout_s = Number.parseInt(next, 10) || 0;
+            this.pushStatus.settings["notify.desk.timeout.s"] = next;
+            this.renderPane();
+          }
+          void this.actNotify("setting", `notify.desk.timeout.s=${next}`);
+        },
+      ),
+    );
+
+    if (snap) {
+      const live = document.createElement("div");
+      live.className = "bp-notify-live";
+      live.setAttribute("data-testid", "notify-active-summary");
+      const activeKind = snap.active_sessions.find((s) => s.active)?.kind ?? snap.active_sessions[0]?.kind ?? "desktop";
+      const kindWord = activeKind === "web" ? t("push.ui.kind.web", "web") : t("push.ui.kind.desktop", "desktop");
+      const preset = TIMEOUT_PRESETS.find((p) => p.value === timeoutVal);
+      const timeoutLabel = preset ? t(preset.labelKey, preset.labelFallback) : `${timeoutVal}s`;
+      const parts: string[] = [];
+      if (snap.any_active && timeoutVal !== "0") {
+        parts.push(t("push.ui.active.now", "Active on {kind} now — holding phone alerts for {timeout}.", { kind: kindWord, timeout: timeoutLabel }));
+      } else {
+        parts.push(t("push.ui.active.none", "No active desktop or web session — phone alerts deliver immediately."));
+      }
+      if (snap.deferred_count > 0) {
+        if (snap.next_deferred_in_s != null && snap.next_deferred_in_s > 0) {
+          const inStr = formatCountdown(snap.next_deferred_in_s, t);
+          parts.push(
+            t(
+              "push.ui.active.deferred.in",
+              "{count, plural, one {# notification will reach your phone in {in} unless you read it.} other {# notifications will reach your phone in {in} unless you read them.}}",
+              { count: snap.deferred_count, in: inStr },
+            ),
+          );
+        } else {
+          parts.push(
+            t(
+              "push.ui.active.deferred",
+              "{count, plural, one {# notification waiting on your desktop or web activity.} other {# notifications waiting on your desktop or web activity.}}",
+              { count: snap.deferred_count },
+            ),
+          );
+        }
+      }
+      live.textContent = parts.join(" ");
+      frag.appendChild(live);
+    }
+
+    // Section 3: Devices & delivery
+    const sec3 = document.createElement("div");
+    sec3.className = "bp-notify-sec-head bp-notify-sec-row";
+    const sec3Title = document.createElement("span");
+    sec3Title.textContent = t("push.ui.sec.devices", "Devices & delivery");
+    sec3.appendChild(sec3Title);
+    if (snap) {
+      const [tKey, tFb] = transportKeyFor(snap.transport);
+      const pill = document.createElement("span");
+      pill.className = "bp-status-pill " + (snap.transport === "unconfigured" ? "warn" : "ok");
+      pill.setAttribute("data-testid", "notify-transport-pill");
+      pill.textContent = t(tKey, tFb);
+      sec3.appendChild(pill);
+    }
+    frag.appendChild(sec3);
+
+    if (snap && snap.transport === "unconfigured") {
+      const warn = document.createElement("div");
+      warn.className = "bp-notify-banner warn";
+      warn.setAttribute("data-testid", "notify-unconfigured-note");
+      warn.textContent = t(
+        "push.ui.err.apnsunconfigured",
+        "Push delivery is not configured on this hub. Sign in to Backplane Enterprise or configure an APNs key on the hub.",
+      );
+      frag.appendChild(warn);
+    }
+
+    const devices = snap?.devices ?? [];
+    if (devices.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "bp-notify-empty";
+      empty.setAttribute("data-testid", "notify-devices-empty");
+      const et = document.createElement("div");
+      et.className = "bp-notify-empty-title";
+      et.textContent = t("push.ui.devices.empty.title", "No mobile devices registered");
+      const en = document.createElement("div");
+      en.className = "bp-notify-empty-note";
+      en.textContent = t(
+        "push.ui.devices.empty.note",
+        "Open the Backplane iOS or Android app and allow notifications to register a device with this hub.",
+      );
+      empty.append(et, en);
+      frag.appendChild(empty);
+    } else {
+      const list = document.createElement("div");
+      list.className = "bp-notify-device-list";
+      list.setAttribute("data-testid", "notify-device-list");
+      for (const dev of devices) {
+        const card = document.createElement("div");
+        card.className = "bp-notify-device-card" + (dev.last_status === "error" || dev.last_status === "dead" ? " has-error" : "");
+        card.setAttribute("data-testid", `notify-device-${dev.handle}`);
+
+        const top = document.createElement("div");
+        top.className = "bp-notify-device-top";
+
+        const nameWrap = document.createElement("div");
+        nameWrap.className = "bp-notify-device-name-wrap";
+        const nameEl = document.createElement("span");
+        nameEl.className = "bp-notify-device-name";
+        const displayName = displayDeviceName(dev.name, t);
+        nameEl.textContent = displayName;
+        nameEl.title = displayName;
+
+        const badges = document.createElement("div");
+        badges.className = "bp-notify-badges";
+        const platBadge = document.createElement("span");
+        platBadge.className = "bp-notify-badge";
+        platBadge.textContent = dev.platform === "android"
+          ? t("push.ui.platform.android", "Android")
+          : t("push.ui.platform.ios", "iOS");
+        const [eKey, eFb] = envKeyFor(dev.env);
+        const envBadge = document.createElement("span");
+        envBadge.className = "bp-notify-badge" + (dev.env === "sandbox" ? " warn" : "");
+        envBadge.textContent = t(eKey, eFb);
+        badges.append(platBadge, envBadge);
+        nameWrap.append(nameEl, badges);
+
+        const muteBtn = document.createElement("button");
+        muteBtn.type = "button";
+        muteBtn.className = "bp-btn bp-notify-mute-btn";
+        muteBtn.textContent = dev.mute
+          ? t("push.ui.device.unmute.btn", "Unmute")
+          : t("push.ui.device.mute.btn", "Mute");
+        muteBtn.addEventListener("click", () => {
+          void this.actNotify("notify-mute", `${dev.handle}=${dev.mute ? "off" : "on"}`);
+        });
+        top.append(nameWrap, muteBtn);
+        card.appendChild(top);
+
+        const meta = document.createElement("div");
+        meta.className = "bp-notify-device-meta";
+        const regStr = formatRelativeTime(dev.registered_at, nowSec, t);
+        const [sKey, sFb] = statusKeyFor(dev.last_status);
+        const lastStr = dev.last_at > 0
+          ? t("push.ui.device.last.push", "Last push: {status} ({time})", {
+              status: t(sKey, sFb),
+              time: formatRelativeTime(dev.last_at, nowSec, t),
+            })
+          : t("push.ui.device.last.none", "No pushes sent yet");
+        const muteTag = dev.mute ? ` · ${t("push.ui.device.muted", "Muted")}` : "";
+        meta.textContent = `${t("push.ui.device.registered", "Registered {time}", { time: regStr })} · ${lastStr}${muteTag}`;
+        card.appendChild(meta);
+
+        if (dev.last_status === "error" || dev.last_status === "dead" || dev.last_raw_code) {
+          const errBox = document.createElement("div");
+          errBox.className = "bp-notify-device-err";
+          const [ek, efb] = errorKeyForRawCode(dev.last_raw_code, dev.last_error_hint || dev.last_error);
+          const human = document.createElement("div");
+          human.className = "bp-notify-device-err-human";
+          human.textContent = t(ek, efb);
+          errBox.appendChild(human);
+          if (dev.last_raw_code) {
+            const raw = document.createElement("div");
+            raw.className = "bp-notify-device-err-raw";
+            raw.textContent = t("push.ui.err.code", "Code: {code}", { code: dev.last_raw_code });
+            errBox.appendChild(raw);
+          }
+          card.appendChild(errBox);
+        }
+
+        list.appendChild(card);
+      }
+      frag.appendChild(list);
+    }
+
+    // Test push controls
+    const testWrap = document.createElement("div");
+    testWrap.className = "bp-notify-test-wrap";
+
+    const testBar = document.createElement("div");
+    testBar.className = "bp-notify-test-bar";
+
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "bp-btn bp-btn-primary";
+    testBtn.setAttribute("data-testid", "notify-test-push-btn");
+    testBtn.disabled = this.pushTestBusy || devices.length === 0;
+    testBtn.textContent = this.pushTestBusy
+      ? t("push.ui.test.sending", "Sending test…")
+      : t("push.ui.test.btn", "Send test notification");
+    testBtn.addEventListener("click", () => {
+      void this.runPushTest(true);
+    });
+    testBar.appendChild(testBtn);
+
+    if (devices.length === 0) {
+      const why = document.createElement("span");
+      why.className = "bp-notify-test-reason";
+      why.setAttribute("data-testid", "notify-test-disabled-reason");
+      why.textContent = t("push.ui.test.disabled.nodevices", "Register a phone first to send a test notification.");
+      testBar.appendChild(why);
+    }
+    testWrap.appendChild(testBar);
+
+    if (this.pushTestError) {
+      const box = document.createElement("div");
+      box.className = "bp-notify-test-result bad";
+      box.textContent = this.pushTestError;
+      testWrap.appendChild(box);
+    } else if (this.pushTestResult) {
+      const res = this.pushTestResult;
+      const box = document.createElement("div");
+      box.className = "bp-notify-test-result " + (res.suppressed ? "warn" : res.failed > 0 ? "bad" : "ok");
+      box.setAttribute("data-testid", "notify-test-result");
+      if (res.suppressed) {
+        const line = document.createElement("div");
+        line.textContent = t(
+          "push.ui.test.suppressed",
+          "Suppressed because you are active on desktop or web. Use Send anyway to bypass the hold.",
+        );
+        const anyway = document.createElement("button");
+        anyway.type = "button";
+        anyway.className = "bp-btn";
+        anyway.textContent = t("push.ui.test.anyway", "Send anyway");
+        anyway.addEventListener("click", () => { void this.runPushTest(true); });
+        box.append(line, anyway);
+      } else {
+        const summary = document.createElement("div");
+        if (res.sent > 0 && res.failed > 0) {
+          summary.textContent = t("push.ui.test.mixed", "Test notification: {sent} delivered, {failed} failed.", { sent: res.sent, failed: res.failed });
+        } else if (res.failed > 0) {
+          summary.textContent = t("push.ui.test.failed", "{count, plural, one {Test notification failed on # device.} other {Test notification failed on # devices.}}", { count: res.failed });
+        } else {
+          summary.textContent = t("push.ui.test.sent", "{count, plural, one {Test notification sent to # device.} other {Test notification sent to # devices.}}", { count: res.sent });
+        }
+        box.appendChild(summary);
+        for (const r of res.results) {
+          const item = document.createElement("div");
+          item.className = "bp-notify-test-device";
+          const [sk, sfb] = statusKeyFor(r.status);
+          let line = `${displayDeviceName(r.name, t)}: ${t(sk, sfb)}`;
+          if (r.raw_code) {
+            const [ek, efb] = errorKeyForRawCode(r.raw_code, r.hint || r.reason);
+            line += ` — ${t(ek, efb)} (${t("push.ui.err.code", "Code: {code}", { code: r.raw_code })})`;
+          }
+          item.textContent = line;
+          box.appendChild(item);
+        }
+      }
+      testWrap.appendChild(box);
+    }
+    frag.appendChild(testWrap);
   }
 
   private async loadLimits(): Promise<void> {

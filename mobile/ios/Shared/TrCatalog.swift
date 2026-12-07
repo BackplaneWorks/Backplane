@@ -5917,6 +5917,109 @@ onboard.welcome.usage.off	Anonymous usage: Off	匿名利用データ: オフ	Uso
 onboard.welcome.usage.on	Anonymous usage: On	匿名利用データ: オン	Uso anónimo: Activado
 gpui.tray.show	Show tray icon	トレイアイコンを表示	Mostrar icono en la bandeja
 gpui.tray.show.note	Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.	ウィンドウを閉じている間も実行中の作業や確認が必要な項目がわかるよう、システムトレイまたはメニューバーに Backplane アイコンを表示します。	Mantén un icono de Backplane en la bandeja del sistema o en la barra de menús para ver qué se está ejecutando y qué te necesita mientras la ventana está cerrada.
+push.ui.page.title	Notifications	通知	Notificaciones
+push.ui.page.subtitle	Choose which alerts reach your phones, set an active-session hold, and check push delivery.	スマートフォンに届く通知の種類、アクティブセッション待機時間、配信状態を設定します。	Elige qué alertas llegan a tus teléfonos, configura la espera por sesión activa y revisa la entrega push.
+push.ui.sec.categories	What to notify me about	通知する内容	Sobre qué notificarme
+push.ui.all.off.title	Phone notifications are off	スマートフォン通知はオフです	Las notificaciones móviles están desactivadas
+push.ui.all.off.note	Every alert category is turned off. Turn on at least one category below to receive mobile pushes.	すべての通知カテゴリがオフになっています。モバイル通知を受け取るには、下から少なくとも1つオンにしてください。	Todas las categorías de alerta están desactivadas. Activa al menos una abajo para recibir notificaciones móviles.
+push.ui.cat.needs.title	Approvals & questions	承認と質問	Aprobaciones y preguntas
+push.ui.cat.needs.note	An agent asks a question or needs approval before continuing.	エージェントが質問しているか、続行前に承認を必要としています。	Un agente hace una pregunta o necesita aprobación para continuar.
+push.ui.cat.mailroom.title	Bot & mailroom alerts	ボットとメールルームの通知	Alertas de bots y correo
+push.ui.cat.mailroom.note	A bot or mailroom agent sends you a direct alert.	ボットまたはメールルームのエージェントから直接通知が届いたとき。	Un bot o agente de correo te envía una alerta directa.
+push.ui.cat.turns.title	Thread & agent turns finished	スレッド・エージェントのターン完了	Turnos de hilo y agente finalizados
+push.ui.cat.turns.note	A thread finishes a turn, fails, or completes a run.	スレッドのターンが完了、失敗、または実行が終了したとき。	Un hilo termina un turno, falla o completa una ejecución.
+push.ui.cat.swarm.title	Swarms finished or paused	スウォームの完了・一時停止	Enjambres finalizados o pausados
+push.ui.cat.swarm.note	A swarm completes its goal, stalls, or asks for your input.	スウォームが目標を完了したか、一時停止または入力待ちになったとき。	Un enjambre completa su objetivo, se detiene o pide tu respuesta.
+push.ui.cat.system.title	System & connection errors	システムと接続のエラー	Errores de sistema y conexión
+push.ui.cat.system.note	Sign-in expired, always-on disconnected, or hub errors.	サインイン期限切れ、常時接続の切断、またはハブのエラーが発生したとき。	Inicio de sesión vencido, desconexión o errores del hub.
+push.ui.cat.reminders.title	Reminders & digests	リマインダーとダイジェスト	Recordatorios y resúmenes
+push.ui.cat.reminders.note	Scheduled reminders and periodic summaries.	スケジュールされたリマインダーや定期的なサマリー。	Recordatorios programados y resúmenes periódicos.
+push.ui.on	On	オン	Activado
+push.ui.off	Off	オフ	Desactivado
+push.ui.sec.active	While I'm active on desktop or web	デスクトップまたはWebで操作中のとき	Mientras estoy activo en escritorio o web
+push.ui.timeout.label	Hold phone notifications while I'm active on desktop or web for	デスクトップ・Webで操作中にスマホ通知を保留する時間	Retener notificaciones móviles mientras estoy activo en escritorio o web durante
+push.ui.timeout.note	After this timeout, unread alerts fire once to your phone. Reading or answering on desktop or web cancels the pending push.	この時間を過ぎると未読の通知がスマホに1回だけ送信されます。デスクトップやWebで閲覧・応答すると保留中の通知はキャンセルされます。	Tras este tiempo, las alertas sin leer se envían una vez al teléfono. Leer o responder en escritorio o web cancela el envío pendiente.
+push.ui.timeout.off.note	Off pushes immediately to your phone even while desktop or web is focused.	オフにすると、デスクトップやWebがアクティブでも即座にスマホへ通知します。	Desactivado envía al teléfono de inmediato incluso con escritorio o web en primer plano.
+push.ui.timeout.s30	30s	30秒	30 s
+push.ui.timeout.s60	1m	1分	1 min
+push.ui.timeout.s120	2m	2分	2 min
+push.ui.timeout.s300	5m	5分	5 min
+push.ui.timeout.s0	Off	オフ	No
+push.ui.active.now	Active on {kind} now — holding phone alerts for {timeout}.	{kind}で操作中 — スマホ通知を{timeout}保留します。	Activo en {kind} ahora — reteniendo alertas móviles durante {timeout}.
+push.ui.active.deferred	{count, plural, one {# notification waiting on your desktop or web activity.} other {# notifications waiting on your desktop or web activity.}}	{count}件の通知がデスクトップ・Webの操作待ちです。	{count, plural, one {# notificación esperando tu actividad en escritorio o web.} other {# notificaciones esperando tu actividad en escritorio o web.}}
+push.ui.active.deferred.in	{count, plural, one {# notification will reach your phone in {in} unless you read it.} other {# notifications will reach your phone in {in} unless you read them.}}	読まれない場合、{count}件の通知が{in}後にスマートフォンに届きます。	{count, plural, one {# notificación llegará a tu teléfono en {in} si no la lees.} other {# notificaciones llegarán a tu teléfono en {in} si no las lees.}}
+push.ui.active.none	No active desktop or web session — phone alerts deliver immediately.	アクティブなデスクトップ・Webセッションなし — スマホ通知は即座に配信されます。	Sin sesión activa en escritorio o web — las alertas móviles se entregan al instante.
+push.ui.kind.desktop	desktop app	デスクトップ	escritorio
+push.ui.kind.web	web app	Web	web
+push.ui.sec.devices	Devices & delivery	デバイスと配信状態	Dispositivos y entrega
+push.ui.devices.empty.title	No mobile devices registered	登録済みのモバイルデバイスはありません	No hay dispositivos móviles registrados
+push.ui.devices.empty.note	Open the Backplane iOS or Android app and allow notifications to register a device with this hub.	iOSまたはAndroidのBackplaneアプリを開き、通知を許可してこのハブにデバイスを登録してください。	Abre la app de Backplane en iOS o Android y permite las notificaciones para registrar un dispositivo en este hub.
+push.ui.devices.empty.mobile.title	This phone isn't registered	この端末は未登録です	Este teléfono no está registrado
+push.ui.devices.empty.mobile.note	Allow notifications on this phone to register it with this hub.	この端末で通知を許可すると、このハブに登録されます。	Permite las notificaciones en este teléfono para registrarlo en este hub.
+push.ui.device.registered	Registered {time}	登録: {time}	Registrado {time}
+push.ui.device.last.push	Last push: {status} ({time})	最終通知: {status} ({time})	Último push: {status} ({time})
+push.ui.device.last.none	No pushes sent yet	まだ通知は送信されていません	Aún no se han enviado notificaciones
+push.ui.device.muted	Muted	ミュート中	Silenciado
+push.ui.device.active	Active	有効	Activo
+push.ui.device.mute.btn	Mute	ミュート	Silenciar
+push.ui.device.unmute.btn	Unmute	ミュート解除	Activar
+push.ui.env.production	APNs Production	APNs 本番	APNs Producción
+push.ui.env.sandbox	APNs Sandbox	APNs サンドボックス	APNs Sandbox
+push.ui.env.fcm	FCM	FCM	FCM
+push.ui.platform.ios	iOS	iOS	iOS
+push.ui.platform.android	Android	Android	Android
+push.ui.transport.apns	Direct APNs	APNs 直接配信	APNs directo
+push.ui.transport.enterprise	Enterprise Gateway	Enterprise ゲートウェイ	Pasarela Enterprise
+push.ui.transport.sink	Test Sink	テストシンク	Destino de prueba
+push.ui.transport.unconfigured	Not configured	未設定	Sin configurar
+push.ui.test.btn	Send test notification	テスト通知を送信	Enviar notificación de prueba
+push.ui.test.sending	Sending test…	テスト送信中…	Enviando prueba…
+push.ui.test.anyway	Send anyway	このまま送信	Enviar de todos modos
+push.ui.test.disabled.nodevices	Register a phone first to send a test notification.	テスト通知を送るには、先にスマートフォンを登録してください。	Registra un teléfono primero para enviar una notificación de prueba.
+push.ui.test.suppressed	Suppressed because you are active on desktop or web. Use Send anyway to bypass the hold.	デスクトップまたはWebで操作中のため保留されました。「このまま送信」で待機を無視して送信できます。	Retenida porque estás activo en escritorio o web. Usa Enviar de todos modos para omitir la espera.
+push.ui.test.sent	{count, plural, one {Test notification sent to # device.} other {Test notification sent to # devices.}}	{count}台のデバイスにテスト通知を送信しました。	{count, plural, one {Notificación de prueba enviada a # dispositivo.} other {Notificación de prueba enviada a # dispositivos.}}
+push.ui.test.failed	{count, plural, one {Test notification failed on # device.} other {Test notification failed on # devices.}}	{count}台のデバイスでテスト通知の送信に失敗しました。	{count, plural, one {La notificación de prueba falló en # dispositivo.} other {La notificación de prueba falló en # dispositivos.}}
+push.ui.test.mixed	Test notification: {sent} delivered, {failed} failed.	テスト通知: {sent}件成功、{failed}件失敗。	Notificación de prueba: {sent} entregadas, {failed} fallidas.
+push.ui.status.ok	Delivered	配信済み	Entregada
+push.ui.status.error	Failed	失敗	Error
+push.ui.status.dead	Token expired	トークン失効	Token vencido
+push.ui.status.none	None	なし	Ninguno
+push.ui.status.suppressed	Suppressed (active session)	保留（操作中）	Retenida (sesión activa)
+push.ui.status.deferred	Deferred	遅延中	Diferida
+push.ui.status.no.devices	No devices	デバイスなし	Sin dispositivos
+push.ui.err.baddevicetoken	This phone's push token is invalid or from another build. Re-open the Backplane app on this phone to re-register.	この端末のプッシュトークンが無効か別ビルドのものです。この端末でBackplaneアプリを開き直して再登録してください。	El token push de este teléfono no es válido o pertenece a otra compilación. Vuelve a abrir la app de Backplane en este teléfono para registrarlo de nuevo.
+push.ui.err.unregistered	Notifications were turned off or the app was reinstalled on this phone. Re-open the app and allow notifications.	この端末で通知がオフになったかアプリが再インストールされました。アプリを開き直して通知を許可してください。	Las notificaciones se desactivaron o la app se reinstaló en este teléfono. Vuelve a abrir la app y permite las notificaciones.
+push.ui.err.devicetokennotfortopic	Push token does not match the app bundle ID. Re-open the app to re-register or check the hub APNs bundle setting.	プッシュトークンがアプリのバンドルIDと一致しません。アプリを開き直すか、ハブのAPNsバンドル設定を確認してください。	El token push no coincide con el identificador de la app. Vuelve a abrir la app o revisa el bundle APNs del hub.
+push.ui.err.invalidprovidertoken	The hub's APNs signing key was rejected by Apple. Ask the hub administrator to check the APNs key and team ID.	ハブのAPNs署名キーがAppleに拒否されました。ハブ管理者にAPNsキーとTeam IDの確認を依頼してください。	Apple rechazó la clave APNs del hub. Pide al administrador del hub que revise la clave APNs y el Team ID.
+push.ui.err.expiredprovidertoken	The hub's APNs authentication token expired. Check the hub machine's clock or restart the hub.	ハブのAPNs認証トークンが期限切れです。ハブの時計を確認するかハブを再起動してください。	El token de autenticación APNs del hub venció. Revisa el reloj del equipo del hub o reinicia el hub.
+push.ui.err.topicdisallowed	The APNs key is not permitted to push to this app bundle. Check the APNs key permissions on the hub.	このAPNsキーはこのアプリバンドルへの送信権限がありません。ハブのAPNsキー権限を確認してください。	La clave APNs no tiene permiso para enviar a este bundle. Revisa los permisos de la clave APNs en el hub.
+push.ui.err.badtopic	The hub sent an invalid APNs topic. Check the configured app bundle identifier.	ハブが無効なAPNsトピックを送信しました。設定されたバンドルIDを確認してください。	El hub envió un tema APNs no válido. Revisa el identificador de bundle configurado.
+push.ui.err.apnsunconfigured	Push delivery is not configured on this hub. Sign in to Backplane Enterprise or configure an APNs key on the hub.	このハブにプッシュ配信が設定されていません。Backplane Enterpriseにサインインするか、ハブにAPNsキーを設定してください。	La entrega push no está configurada en este hub. Inicia sesión en Backplane Enterprise o configura una clave APNs en el hub.
+push.ui.err.toomanyrequests	Apple rate-limited push requests for this device. Wait a minute and try again.	Appleによってこの端末へのプッシュ送信が制限されました。1分ほど待ってから再試行してください。	Apple limitó las solicitudes push para este dispositivo. Espera un minuto e inténtalo de nuevo.
+push.ui.err.badcollapseid	Push collapse ID was rejected by APNs. Update the hub and try again.	プッシュのcollapse IDがAPNsに拒否されました。ハブを更新して再試行してください。	APNs rechazó el ID de colapso del push. Actualiza el hub e inténtalo de nuevo.
+push.ui.err.enterpriseauthexpired	Enterprise push sign-in expired. Re-link this hub in Settings.	Enterpriseプッシュのサインイン期限が切れました。設定からこのハブを再リンクしてください。	La sesión push de Enterprise venció. Vuelve a vincular este hub en Configuración.
+push.ui.err.enterpriseratelimited	The Enterprise push gateway rate-limited this hub. Wait a moment and try again.	Enterpriseプッシュゲートウェイによりレート制限されました。少し待ってから再試行してください。	La puerta push de Enterprise limitó este hub. Espera un momento e inténtalo de nuevo.
+push.ui.err.enterprisedeliveryfailed	The Enterprise push gateway could not deliver to this device. Re-open the app on the phone or retry.	Enterpriseプッシュゲートウェイがこの端末へ配信できませんでした。端末でアプリを開き直すか再試行してください。	La puerta push de Enterprise no pudo entregar a este dispositivo. Vuelve a abrir la app en el teléfono o reintenta.
+push.ui.err.networkerror	Could not reach the push gateway. Check this hub's internet connection and try again.	プッシュゲートウェイに接続できませんでした。ハブのインターネット接続を確認して再試行してください。	No se pudo contactar con la puerta push. Revisa la conexión a internet del hub e inténtalo de nuevo.
+push.ui.err.unknown	Push delivery failed. Check the error code below and retry.	プッシュ配信に失敗しました。下のエラーコードを確認して再試行してください。	Falló la entrega push. Revisa el código de error abajo e inténtalo de nuevo.
+push.ui.err.code	Code: {code}	コード: {code}	Código: {code}
+push.ui.time.justnow	just now	たった今	ahora mismo
+push.ui.time.mins	{n}m ago	{n}分前	hace {n} min
+push.ui.time.hours	{n}h ago	{n}時間前	hace {n} h
+push.ui.time.days	{n}d ago	{n}日前	hace {n} d
+push.ui.time.never	never	なし	nunca
+push.ui.load.failed	Could not load notification status.	通知ステータスを読み込めませんでした。	No se pudo cargar el estado de las notificaciones.
+push.ui.retry	Retry	再試行	Reintentar
+push.ui.device.unnamed	Mobile device	モバイルデバイス	Dispositivo móvil
+push.ui.in.secs	{n}s	{n}秒	{n} s
+push.ui.in.mins	{n}m	{n}分	{n} min
+push.ui.reason.active	Suppressed while you are active on desktop or web.	デスクトップまたはWebで操作中のため抑制されました。	Suprimida mientras estás activo en escritorio o web.
+push.ui.reason.viewing	Suppressed because you are viewing this thread.	このスレッドを表示中のため抑制されました。	Suprimida porque estás viendo este hilo.
+push.ui.reason.catoff	Suppressed because this alert category is turned off.	この通知カテゴリがオフのため抑制されました。	Suprimida porque esta categoría de alertas está desactivada.
+push.ui.reason.deferred	Holding while you are active on desktop or web.	デスクトップまたはWebで操作中のため保留中です。	Retenida mientras estás activo en escritorio o web.
+push.ui.scope.phone	This phone	このスマートフォン	Este teléfono
+push.ui.scope.phone.note	These switches apply only to this phone. Categories below apply to all of your phones.	これらの設定はこのスマートフォンのみに適用されます。下のカテゴリはすべてのスマートフォンに適用されます。	Estos interruptores se aplican solo a este teléfono. Las categorías de abajo se aplican a todos tus teléfonos.
+push.ui.scope.all	All my phones	すべてのスマートフォン	Todos mis teléfonos
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9644,4 +9747,46 @@ gpui.tray.show.note	Keep a Backplane icon in the system tray or menu bar, so you
 
     /// mobile.onboard.step = Step {n} of {total}
     static func mobile_onboard_step(n: String, total: String) -> String { f("mobile.onboard.step", ["n": n, "total": total]) }
+
+    /// push.ui.active.now = Active on {kind} now — holding phone alerts for {timeout}.
+    static func push_ui_active_now(kind: String, timeout: String) -> String { f("push.ui.active.now", ["kind": kind, "timeout": timeout]) }
+
+    /// push.ui.active.deferred = {count, plural, one {# notification waiting on your desktop or web activity.} other {# notifications waiting on your desktop or web activity.}}
+    static func push_ui_active_deferred(count: Int) -> String { f("push.ui.active.deferred", ["count": String(count)]) }
+
+    /// push.ui.active.deferred.in = {count, plural, one {# notification will reach your phone in {in} unless you read it.} other {# notifications will reach your phone in {in} unless you read them.}}
+    static func push_ui_active_deferred_in(count: Int, `in`: String) -> String { f("push.ui.active.deferred.in", ["count": String(count), "in": `in`]) }
+
+    /// push.ui.device.registered = Registered {time}
+    static func push_ui_device_registered(time: String) -> String { f("push.ui.device.registered", ["time": time]) }
+
+    /// push.ui.device.last.push = Last push: {status} ({time})
+    static func push_ui_device_last_push(status: String, time: String) -> String { f("push.ui.device.last.push", ["status": status, "time": time]) }
+
+    /// push.ui.test.sent = {count, plural, one {Test notification sent to # device.} other {Test notification sent to # devices.}}
+    static func push_ui_test_sent(count: Int) -> String { f("push.ui.test.sent", ["count": String(count)]) }
+
+    /// push.ui.test.failed = {count, plural, one {Test notification failed on # device.} other {Test notification failed on # devices.}}
+    static func push_ui_test_failed(count: Int) -> String { f("push.ui.test.failed", ["count": String(count)]) }
+
+    /// push.ui.test.mixed = Test notification: {sent} delivered, {failed} failed.
+    static func push_ui_test_mixed(sent: String, failed: String) -> String { f("push.ui.test.mixed", ["sent": sent, "failed": failed]) }
+
+    /// push.ui.err.code = Code: {code}
+    static func push_ui_err_code(code: String) -> String { f("push.ui.err.code", ["code": code]) }
+
+    /// push.ui.time.mins = {n}m ago
+    static func push_ui_time_mins(n: String) -> String { f("push.ui.time.mins", ["n": n]) }
+
+    /// push.ui.time.hours = {n}h ago
+    static func push_ui_time_hours(n: String) -> String { f("push.ui.time.hours", ["n": n]) }
+
+    /// push.ui.time.days = {n}d ago
+    static func push_ui_time_days(n: String) -> String { f("push.ui.time.days", ["n": n]) }
+
+    /// push.ui.in.secs = {n}s
+    static func push_ui_in_secs(n: String) -> String { f("push.ui.in.secs", ["n": n]) }
+
+    /// push.ui.in.mins = {n}m
+    static func push_ui_in_mins(n: String) -> String { f("push.ui.in.mins", ["n": n]) }
 }

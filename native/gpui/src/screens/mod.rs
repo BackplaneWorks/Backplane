@@ -21,6 +21,7 @@ pub mod voice;
 pub mod voice_mic;
 pub mod attach;
 pub mod desk;
+pub mod notify_diag;
 pub mod sound;
 pub mod devbar;
 pub mod hubbar;

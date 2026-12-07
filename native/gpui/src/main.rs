@@ -229,6 +229,9 @@ impl Backplane {
             Event::Data(tag,v) if tag=="xsel-tap" => { eprintln!("GPUI_LOG {}",serde_json::json!({"event":"xprobe_tap","ok":v["ok"],"kicad":v["kicad"],"found":v["found"],"error":v["error"]})); }
             Event::Data("thread-context", v) => screens::thread_context::got(self, v, cx),
             Event::Data("approval-grants" | "approval-grant-revoke", v) => { approval_cards_view::set_grants_data(&v); cx.notify(); }
+            Event::Data("push-status", v) => { screens::notify_diag::on_status(&v); cx.notify(); }
+            Event::Data("push-act", _) => { screens::notify_diag::request_status(&self.tx); cx.notify(); }
+            Event::Data("push-test", v) => { screens::notify_diag::on_test(&v); screens::notify_diag::request_status(&self.tx); cx.notify(); }
             Event::Data("bot-tasks", v) => { bot_tasks_view::set_tasks_data(&v); cx.notify(); }
             Event::Data("bot-task-act", v) => { bot_tasks_view::apply_task_act_reply(&v); cx.notify(); }
             Event::Data("browser-clip", v) => { if let Some(t) = v["text"].as_str().filter(|s| !s.is_empty()) { cx.write_to_clipboard(ClipboardItem::new_string(t.to_string())); } }

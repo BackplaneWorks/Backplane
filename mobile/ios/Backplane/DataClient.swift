@@ -2106,27 +2106,40 @@ final class DataClient {
         }
         if status == .authorized || status == .provisional || status == .ephemeral { UIApplication.shared.registerForRemoteNotifications() }
     }
-    func tokenGot(_ token: String) { pushToken = token; Task { await registerPush() } }
+    func tokenGot(_ token: String) {
+        let previous = pushToken
+        pushToken = token
+        Task {
+            if let old = previous, old != token, has("push") {
+                _ = try? await call("device.drop", ["token": old], as: DEmpty.self)
+            }
+            await registerPush()
+        }
+    }
     /// The name the hub's Notifications page gives this phone (native/host/src/push/page.rs `handle`: twelve hex digits of the token's SHA-256); empty with no token.
     var pushHandle: String { pushToken.map { SHA256.hash(data: Data($0.utf8)).prefix(6).map { String(format: "%02x", $0) }.joined() } ?? "" }
     private func registerPush() async {
-        guard has("push"), let t = pushToken else { return }
-        #if DEBUG
-        let env = "sandbox"
-        #else
-        let env = "production"
-        #endif
-        _ = try? await call("device.register", ["token": t, "platform": "ios", "kind": "alert", "env": env, "bundle": Bundle.main.bundleIdentifier ?? ""], as: DEmpty.self)
-        await pushMute() // which also tells the Enterprise gateway
+        guard let t = pushToken else { return }
+        let env = APNsEnv.current()
+        let bundle = Bundle.main.bundleIdentifier ?? ""
+        if has("push") {
+            _ = try? await call("device.register", [
+                "token": t,
+                "platform": "ios",
+                "kind": "alert",
+                "env": env,
+                "bundle": bundle,
+                "name": UIDevice.current.name,
+            ], as: DEmpty.self)
+            await pushMute() // which also tells the Enterprise gateway
+        } else {
+            await registerEnterprise()
+        }
     }
     /// The same token and switch, for the person's Enterprise push gateway (when signed in there).
     func registerEnterprise() async {
         guard let t = pushToken else { return }
-        #if DEBUG
-        let env = "sandbox"
-        #else
-        let env = "production"
-        #endif
+        let env = APNsEnv.current()
         await EnterprisePush.shared.registerDevice(token: t, env: env, bundle: Bundle.main.bundleIdentifier ?? "", muted: !AppSettings.shared.alerts)
     }
     var apnsToken: String? { pushToken }
