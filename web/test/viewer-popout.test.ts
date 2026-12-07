@@ -6,6 +6,7 @@ import {
   parsePopoutHash,
   parsePopoutMsg,
   popoutFeatures,
+  popoutTabs,
   popoutTitle,
   popoutUrl,
   type PoppedState,
@@ -101,5 +102,38 @@ describe("window", () => {
   test("title", () => {
     expect(popoutTitle("Board", "ecc83-pp.kicad_pcb", "Amp")).toBe("Board · ecc83-pp.kicad_pcb — Amp — Backplane");
     expect(popoutTitle("Diff", "", "")).toBe("Diff — Backplane");
+  });
+});
+
+describe("whole-pane pop-out: tabs, context, the strip's actions", () => {
+  const rail = [
+    { id: "board", label: "Board" },
+    { id: "gerbers", label: "Gerbers", under: "board", fold: true },
+    { id: "schematic", label: "Schematic", state: "disabled", why: "No schematic" },
+    { id: "split", label: "Split", group: "layout" },
+    { id: "files", label: "Files" },
+    { id: "commands", label: "Commands" },
+    { id: "terminal", label: "Terminal", group: "tools" },
+  ];
+  test("tabs: the rail's pages, sub-pages under their owner, layout rows out; disabled kept with why", () => {
+    const tabs = popoutTabs(rail, "gerbers");
+    expect(tabs.map((x) => x.id)).toEqual(["board", "schematic", "files", "terminal"]);
+    expect(tabs.find((x) => x.id === "board")?.active).toBe(true);
+    expect(tabs.find((x) => x.id === "schematic")).toMatchObject({ disabled: true, why: "No schematic", active: false });
+    expect(popoutTabs(rail, "files").filter((x) => x.active).map((x) => x.id)).toEqual(["files"]);
+  });
+  test("ctx carries thread / project / root to the pop-out it names", () => {
+    expect(parseOwnerMsg({ t: "ctx", id: "vA1", owner: "o1", thread: "t1", title: "Amp", project: "Bench", root: "/home/user/amp" }, "vA1"))
+      .toEqual({ t: "ctx", id: "vA1", owner: "o1", thread: "t1", title: "Amp", project: "Bench", root: "/home/user/amp" });
+    expect(parseOwnerMsg({ t: "ctx", id: "vA1", owner: "o1", thread: "<x>" }, "vA1")).toBeNull();
+  });
+  test("send / draft from the strip reach the owner; empty text does not; they change nothing popped out", () => {
+    const m = parsePopoutMsg({ t: "send", id: "vA1", owner: "o1", thread: "t1", text: "Route the plan" }, "o1");
+    expect(m).toEqual({ t: "send", id: "vA1", owner: "o1", thread: "t1", text: "Route the plan" });
+    expect(parsePopoutMsg({ t: "draft", id: "vA1", owner: "o1", thread: "t1", text: "  " }, "o1")).toBeNull();
+    expect(applyPopoutMsg(base, m!)).toEqual({ next: base, effect: { do: "none" } });
+  });
+  test("title names thread and project", () => {
+    expect(popoutTitle("Board", "ecc83-pp.kicad_pcb", "Browser test", "Browser fixture")).toBe("Board · ecc83-pp.kicad_pcb — Browser test — Browser fixture — Backplane");
   });
 });

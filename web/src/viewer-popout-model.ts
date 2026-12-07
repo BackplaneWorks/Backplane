@@ -39,6 +39,8 @@ export type OwnerMsg =
   | { t: "has"; id: string; owner: string; has: PopoutHas }
   | { t: "focus"; id: string; owner: string }
   | { t: "close"; id: string; owner: string }
+  /** what the pop-out's header and title say, and the project its BOM / Checks / Plan strip watches */
+  | { t: "ctx"; id: string; owner: string; thread: string; title: string; project: string; root: string }
   | { t: "owner-hello"; owner: string }
   | { t: "owner-gone"; owner: string };
 
@@ -48,7 +50,10 @@ export type PopoutMsg =
   | { t: "dock"; id: string; owner: string; kind: string; thread: string; target?: PopoutTarget }
   /** `how`: "close" the pop-out's own ✕ (the page is closed); "window" the window itself went (OS close, Ctrl+W, a reload
    *  that may come back): the owner docks the page back unless the same pop-out says ready again */
-  | { t: "closed"; id: string; owner: string; how: "close" | "window" };
+  | { t: "closed"; id: string; owner: string; how: "close" | "window" }
+  /** the strip's panels (Plan, Checks …) send a message or add to the draft: the main window has the composer */
+  | { t: "send"; id: string; owner: string; thread: string; text: string }
+  | { t: "draft"; id: string; owner: string; thread: string; text: string };
 
 /** Kinds a pop-out can show: every viewer page except the legacy layout pseudo-kinds. */
 const POPPABLE = new Set(["board", "schematic", "3d", "gerbers", "mech", "files", "diff", "review", "browser", "terminal"]);
@@ -110,6 +115,11 @@ export function parseOwnerMsg(raw: unknown, myId: string): OwnerMsg | null {
       const has = parseHas(m.has);
       return has ? { t, id, owner, has } : null;
     }
+    case "ctx": {
+      const thread = str(m.thread);
+      if (!THREAD_RE.test(thread)) return null;
+      return { t, id, owner, thread, title: str(m.title).slice(0, 200), project: str(m.project).slice(0, 200), root: str(m.root).slice(0, 4096) };
+    }
     case "focus":
     case "close":
       return { t, id, owner };
@@ -143,6 +153,13 @@ export function parsePopoutMsg(raw: unknown, owner: string): PopoutMsg | null {
     }
     case "closed":
       return { t, id, owner, how: m.how === "window" ? "window" : "close" };
+    case "send":
+    case "draft": {
+      const thread = str(m.thread);
+      const text = str(m.text);
+      if (!THREAD_RE.test(thread) || !text.trim() || text.length > 65536) return null;
+      return { t, id, owner, thread, text };
+    }
     default:
       return null;
   }
@@ -183,10 +200,36 @@ export function popoutFeatures(paneW: number, paneH: number, screenX: number, sc
   return `popup=yes,width=${w},height=${h},left=${left},top=${top}`;
 }
 
-/** The popped-out window's title: `Board · ecc83.kicad_pcb — Thread title — Backplane`. */
-export function popoutTitle(page: string, file: string, thread: string): string {
+/** The popped-out window's title: `Board · ecc83.kicad_pcb — Thread title — Project — Backplane`. */
+export function popoutTitle(page: string, file: string, thread: string, project = ""): string {
   const head = [page, file].filter(Boolean).join(" · ");
-  return [head, thread, "Backplane"].filter(Boolean).join(" — ");
+  return [head, thread, project, "Backplane"].filter(Boolean).join(" — ");
+}
+
+export interface PopoutTab {
+  id: string;
+  label: string;
+  disabled: boolean;
+  why: string;
+  active: boolean;
+}
+
+/** The pop-out's tab strip from the hub's rail rows: the pages a person can switch to there (no layout pseudo-pages, folded
+ *  sub-pages stay under their owner, Gerbers under Board); `kind` lights its own tab or its owner's. */
+export function popoutTabs(
+  rows: ReadonlyArray<{ id: string; label?: string; state?: string; why?: string; under?: string; group?: string; fold?: boolean }>,
+  kind: string
+): PopoutTab[] {
+  const ownerOf = rows.find((r) => r.id === kind)?.under || "";
+  return rows
+    .filter((r) => canPopOut(r.id) && r.group !== "layout" && r.fold !== true && !r.under)
+    .map((r) => ({
+      id: r.id,
+      label: r.label || r.id,
+      disabled: r.state === "disabled",
+      why: r.why || "",
+      active: r.id === kind || (ownerOf !== "" && r.id === ownerOf),
+    }));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -228,6 +271,9 @@ export function applyPopoutMsg(cur: PoppedState | null, msg: PopoutMsg): { next:
     case "dock":
       if (!cur || cur.id !== msg.id) return { next: cur, effect: { do: "none" } };
       return { next: null, effect: { do: "dock", kind: msg.kind, thread: msg.thread, ...(msg.target ? { target: msg.target } : {}) } };
+    case "send":
+    case "draft":
+      return { next: cur, effect: { do: "none" } };
     case "closed":
       if (!cur || cur.id !== msg.id) return { next: cur, effect: { do: "none" } };
       if (msg.how === "window") {

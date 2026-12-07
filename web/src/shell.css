@@ -4989,37 +4989,67 @@ a.bp-push-pill, a.bp-push-textlink { text-decoration: none; }
 }
 
 /* ---- Viewer pop-out (viewer-popout.ts) ---- */
-/* the rail button whose page is in a window of its own: a dashed accent edge, never "active" (nothing is shown here) */
-.bp-rail-btn.popped { border-left-color: var(--accent); border-left-style: dashed; color: var(--text); }
-.bp-rail-btn.popped svg { color: var(--accent); }
-@media (max-width: 600px) {
-  .bp-rail-btn.popped { border-left-color: transparent; border-top-color: var(--accent); border-top-style: dashed; }
+/* the rail button whose page is in the pop-out window: a quiet solid edge and a small "elsewhere" corner, never "active" */
+.bp-rail-btn.popped { border-left-color: var(--dim); color: var(--text); position: relative; }
+.bp-rail-btn.popped::after {
+  content: ""; position: absolute; top: 6px; right: 8px; width: 5px; height: 5px;
+  border-top: 1.5px solid var(--dim); border-right: 1.5px solid var(--dim);
 }
-/* the popped-out window: the pane fills it */
+@media (max-width: 600px) {
+  .bp-rail-btn.popped { border-left-color: transparent; border-top-color: var(--dim); }
+}
+/* the popped-out window: header (project / thread, page tabs), the viewer, then the BOM / Checks / Plan strip */
 html, body.bp-popout-body { height: 100%; }
 body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-app.bp-popout-root { position: fixed; inset: 0; display: flex; flex-direction: column; }
-.bp-popout-root > .bp-viewer-pane.bp-popout-pane {
+.bp-popout-head {
+  display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 10px; flex-shrink: 0;
+  background: var(--panel); border-bottom: 1px solid var(--rule); font-size: 12px; min-width: 0;
+}
+.bp-popout-crumb { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; white-space: nowrap; }
+.bp-popout-proj { color: var(--dim); overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.bp-popout-thread { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+.bp-popout-tabs {
+  display: flex; align-items: stretch; margin-left: auto; overflow-x: auto; scrollbar-width: none; min-width: 0; align-self: stretch;
+}
+.bp-popout-tabs::-webkit-scrollbar { display: none; }
+.bp-popout-tab {
+  flex-shrink: 0; padding: 0 9px; background: transparent; border: 0; border-bottom: 2px solid transparent;
+  color: var(--dim); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap;
+}
+.bp-popout-tab:hover:not(:disabled) { color: var(--text); background: var(--raise); }
+.bp-popout-tab.is-on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.bp-popout-tab:disabled { opacity: 0.4; cursor: default; }
+.bp-popout-main { position: relative; flex: 1; min-height: 0; display: flex; }
+.bp-popout-main > .bp-viewer-pane.bp-popout-pane {
   position: static; flex: 1; width: auto; min-width: 0; min-height: 0; border-left: 0; z-index: auto;
 }
+.bp-popout-main > .bp-mgmt-panel { width: 340px; }
+@media (max-width: 760px) {
+  .bp-popout-main > .bp-mgmt-panel { position: absolute; inset: 0; width: auto; border-left: 0; z-index: 15; }
+  .bp-popout-head { flex-wrap: wrap; padding: 4px 8px 0; gap: 2px 8px; }
+  .bp-popout-tabs { margin-left: 0; flex-basis: 100%; min-height: 28px; }
+  .bp-popout-thread { max-width: 60vw; }
+}
+.bp-popout-foot { flex-shrink: 0; }
 .bp-v-dock { display: inline-flex; align-items: center; gap: 5px; }
 .bp-v-dock:disabled { opacity: 0.5; cursor: default; }
 .bp-popout-status {
-  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+  position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%);
   padding: 4px 10px; background: var(--panel); border: 1px solid var(--rule); color: var(--dim); font-size: 12px;
 }
 .bp-popout-status[hidden] { display: none; }
-/* main window, top bar: the page in its own window, with Focus and Dock back */
+/* main window, top bar: where the viewer is, with Focus and Dock back; quiet and solid */
 .bp-popout-chip {
-  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 4px 0 9px; margin-right: 8px;
-  border: 1px dashed var(--accent); background: var(--panel); color: var(--text); font-size: 12px; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 3px 0 8px; margin-right: 8px;
+  border: 1px solid var(--rule); background: var(--raise); color: var(--text); font-size: 12px; white-space: nowrap;
 }
 .bp-popout-chip[hidden] { display: none; }
-.bp-popout-chip-lbl { color: var(--dim); }
+.bp-popout-chip-lbl { color: var(--dim); margin-right: 2px; }
 .bp-popout-chip-btn {
-  height: 20px; padding: 0 8px; border: 1px solid var(--rule); background: var(--raise); color: var(--text);
+  height: 18px; padding: 0 7px; border: 0; background: transparent; color: var(--text);
   font: inherit; font-size: 12px; cursor: pointer;
 }
-.bp-popout-chip-btn:hover { border-color: var(--accent); }
-.bp-popout-chip-btn.is-primary { border-color: var(--accent); color: var(--accent); }
+.bp-popout-chip-btn:hover { background: var(--panel); }
+.bp-popout-chip-btn.is-primary { color: var(--accent); }
 @media (max-width: 900px) { .bp-popout-chip-lbl { display: none; } }
