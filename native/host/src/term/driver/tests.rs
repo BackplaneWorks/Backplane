@@ -293,3 +293,37 @@ fn dir_handle(p: &std::path::Path) -> std::fs::File {
     assert_eq!(far_ev["bot"], "linkA~b1");
     assert_eq!(far_ev["id"], format!("linkA~{dl_id}"));
 }
+
+#[tokio::test] async fn handback_from_takeover_wakes_owner_once_and_never_when_already_agent_driven() {
+    let (hub, d, _log, _tmp) = setup("handback-wake").await;
+    let woke: Arc<std::sync::Mutex<Vec<(String, String)>>> = Default::default();
+    let w2 = woke.clone();
+    d.set_wake(Arc::new(move |b, t| w2.lock().unwrap().push((b.into(), t))));
+
+    // Pressing handback while already in agent mode does NOT spuriously trigger a turn.
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"handback"})).await["ok"], true);
+    assert!(woke.lock().unwrap().is_empty(), "handback outside takeover must not wake");
+
+    // Take over, record active tab info, then hand back -> triggers exactly one wake with page context.
+    d.br.line(&json!({"event":"tabs","page":"b1","url":"https://example.com/login","tabs":[{"id":"1","title":"Sign in","url":"https://example.com/login","active":true}]}).to_string()).await;
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"takeover"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"handback"})).await["ok"], true);
+    assert!(d.br.agent_drives_ok("b1").await);
+    {
+        let w = woke.lock().unwrap();
+        assert_eq!(w.len(), 1, "expected exactly one wake on handback: {w:?}");
+        assert_eq!(w[0].0, "b1");
+        assert!(w[0].1.contains("handed the browser back"), "{}", w[0].1);
+        assert!(w[0].1.contains("Sign in (https://example.com/login)"), "{}", w[0].1);
+    }
+
+    // Duplicate handback click after returning to agent mode does NOT spam another turn.
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"handback"})).await["ok"], true);
+    assert_eq!(woke.lock().unwrap().len(), 1, "duplicate handback must not trigger a second turn");
+
+    // Handback while in teach mode does NOT clear teach or trigger a spurious turn (teach ends only by save/stop/discard).
+    assert_eq!(rpc(&hub, "bots.teach", json!({"bot":"b1","op":"start"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"b1","op":"handback"})).await["ok"], true);
+    assert_eq!(d.st.lock().await.teach.get("b1").drive, "teach");
+    assert_eq!(woke.lock().unwrap().len(), 1, "handback during teach must not wake");
+}

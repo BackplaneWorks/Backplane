@@ -1621,6 +1621,42 @@ fn ring_form(words: &str, audio: &[u8], at: u64) -> Vec<u8> {
     panic!("the bot never heard the task: {:?}", rec.got.lock().unwrap());
 }
 
+#[tokio::test] async fn browser_handback_triggers_a_turn_for_both_bots_and_project_threads() {
+    let home = crate::plat::tmp::dir("bots-handback"); std::fs::write(home.join("events.jsonl"), "").unwrap();
+    let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    crate::term::start(hub.clone());
+    let rec = Arc::new(Rec::default()); let bots = Bots::start_with(hub.clone(), Arc::new(rec.clone())).await;
+
+    // 1. Bot thread: takeover -> handback wakes the bot via Bots::say.
+    let a = bot(&hub, "ada").await;
+    let bot_thread = bots.world().await.bot(&a).unwrap().thread.clone();
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":bot_thread,"op":"takeover"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":bot_thread,"op":"handback"})).await["ok"], true);
+    let mut got_bot = false;
+    for _ in 0..100 {
+        if rec.got.lock().unwrap().iter().any(|x| x.0 == bot_thread && x.2.contains("handed the browser back")) { got_bot = true; break }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(got_bot, "bot thread never received handback turn: {:?}", rec.got.lock().unwrap());
+
+    // 2. Regular project thread (not a bot): takeover -> handback delivers a turn directly.
+    hub.commit(&json!({"$":"ThreadCreated","id":"t-proj","project":"p1","title":"Work","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1})).await.unwrap();
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"t-proj","op":"takeover"})).await["ok"], true);
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"t-proj","op":"handback"})).await["ok"], true);
+    let mut got_proj = false;
+    for _ in 0..100 {
+        if rec.got.lock().unwrap().iter().any(|x| x.0 == "t-proj" && x.2.contains("handed the browser back")) { got_proj = true; break }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(got_proj, "project thread never received handback turn: {:?}", rec.got.lock().unwrap());
+
+    // 3. Pressing handback again when already in agent mode does not trigger another turn.
+    let count_before = rec.got.lock().unwrap().len();
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":"t-proj","op":"handback"})).await["ok"], true);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(rec.got.lock().unwrap().len(), count_before, "handback outside takeover must not deliver another turn");
+}
+
 // rules.set/drop, board.set/drop: the person's own edits of the standing rules and the task board, as settings the agents' side reads
 #[tokio::test] async fn the_person_sets_and_drops_rules_and_board_items() {
     let (hub, _bots, _r) = start("person-edits", "").await;

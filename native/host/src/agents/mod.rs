@@ -164,6 +164,20 @@ impl Agents {
         crate::startup::mark("agents: recovered");
         let _ = HANDLE.set(ag.clone()); hub.set_far_mcp(Arc::new(far::FarServe(Arc::downgrade(&ag)))); tasks::watch(&ag); if !crate::guard::safe() { let a = ag.clone(); tokio::spawn(async move { a.work_rearm().await; a.locks_start() }); } if !repair.is_empty() { let a = ag.clone(); tokio::spawn(async move { a.task_repair_run(repair).await }); }
         hub.register_rpc(Arc::new(Rpc(ag.clone())));
+        if let Some(d) = crate::term::driver::get(&hub) {
+            let me = Arc::downgrade(&ag);
+            d.set_default_wake(Arc::new(move |thread, text| {
+                if let Some(ag) = me.upgrade() {
+                    let thread = thread.to_string();
+                    tokio::spawn(async move {
+                        if ag.hub.model().await.threads.get(&thread).is_some_and(|t| !t.archived && !t.deleted) {
+                            let msg = hub_id("m", now_s(), ag.seq_n());
+                            let _ = ag.deliver_person(&thread, &msg, &text, vec![]).await;
+                        }
+                    });
+                }
+            }));
+        }
         iconpick::start(&ag, &hub); // project icons picked by Haiku, off to the side
         groupname::start(&ag, &hub, before_recover); // sidebar group names picked by Haiku the same way (present/sections.rs)
         hub.register_http(Arc::new(devturns::DevTurns(ag.clone())));
