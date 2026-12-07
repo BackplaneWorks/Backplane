@@ -301,7 +301,7 @@ internal fun mentionToken(field: TextFieldValue): MentionToken? {
         val query = text.substring(start + 1, caret)
         if (query.length > 64 || !query.all(::valid)) return null
         var end = caret
-        while (end < text.length && valid(text[end])) end++
+        while (end < text.length && !text[end].isWhitespace() && text[end] !in ",;)]}\"'`") end++
         return MentionToken(sigil, query, start, end)
     }
     return null

@@ -208,6 +208,7 @@ export class ComposerView {
   private filteredSlash: SlashCommand[] = [];
   private mentionItems: MentionItem[] = [];
   private mentionReqSeq = 0;
+  private mentionStart = -1;
   private popupIdx = 0;
   private enabled = false;
   private attachments: PendingAttachment[] = [];
@@ -1223,14 +1224,18 @@ export class ComposerView {
 
     const match = findTriggerAtCaret(val, pos);
     if (match && this.textarea.selectionStart === this.textarea.selectionEnd) {
-      this.closePopup();
+      const sameToken = this.popupMode === "mention" && this.mentionStart === match.start
+        && this.mentionItems[0]?.sigil === match.sigil;
+      if (!sameToken) this.closePopup();
       const reqSeq = ++this.mentionReqSeq;
       void this.cb.onQueryMentions(match.query, match.sigil).then((items) => {
         if (reqSeq !== this.mentionReqSeq) return;
         if (items.length > 0) {
+          const selected = sameToken ? this.mentionItems[this.popupIdx]?.word : undefined;
+          this.mentionStart = match.start;
           this.mentionItems = items;
           this.popupMode = "mention";
-          this.popupIdx = 0;
+          this.popupIdx = Math.max(0, items.findIndex(item => item.word === selected));
           this.renderPopup();
         } else if (this.popupMode === "mention") {
           this.closePopup();
