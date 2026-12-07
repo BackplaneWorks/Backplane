@@ -77,6 +77,25 @@ pub(crate) fn crumb_project_target(data: &Value, page: Option<&str>, head_thread
     let pid = crate::screens::projects::resolve_pid(data, &string(&data["thread"]["project"], "id"));
     (!pid.is_empty()).then_some(pid)
 }
+/// Whether the main window is currently displaying the embedded SolidCraft pane:
+/// tracks `pane_up` (the exact condition that mounts `viewer::pane`) so swarm rooms
+/// (`data["bot"] = {"kind": "room", "swarm": {...}}`), bot threads, and same-project
+/// home pages with an open Mech viewer keep the embedded SolidCraft container visible,
+/// while foreign project pages, closed viewers, diffs, and Backplane's native 3D hide it.
+pub(crate) fn solidcraft_showing(data: &Value, project_page: Option<&str>, selected: &str) -> bool {
+    let thread = &data["thread"];
+    let pane_up = crate::screens::viewer::is_open(thread)
+        && !crate::screens::projects::page_foreign(data, project_page, selected);
+    if !pane_up || thread["diff"].is_object() || crate::screens::viewer::mech_native(thread) {
+        return false;
+    }
+    if crate::screens::viewer::is_tiled(&thread["viewer"]) {
+        crate::viewers::solidcraft_pane::mech_tile(&thread["viewer"]).is_some()
+    } else {
+        crate::screens::viewer::pane_page(thread, false).is_some_and(|(o, _)| o == "mech")
+    }
+}
+
 /// Whether the page on show is a room's or a remote bot's (no swarm): the rail has no thread to act on.
 pub(crate) fn rail_off_page(data: &Value) -> bool { data["bot"]["swarm"].is_null() && matches!(data["bot"]["kind"].as_str(), Some("room" | "remote")) }
 
@@ -1228,15 +1247,7 @@ impl Render for Backplane {
         let kfull = kscreen || (!docked && self.screens.kicad_full && viewer_open && self.screens.kicad.is_some() && matches!(thread["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")));
         crate::screens::viewer::KICAD_SCREEN.store(kscreen, std::sync::atomic::Ordering::Relaxed);
         let sc_mine = self.solidcraft_for(thread, cx).is_some();
-        let sc_showing = !thread["diff"].is_object()
-            && !crate::screens::viewer::mech_native(thread) // Backplane's own viewer has the Mech page: SolidCraft's window is put away
-            && self.project_page.is_none()
-            && self.data["bot"].is_null()
-            && if docked {
-                crate::viewers::solidcraft_pane::mech_tile(&thread["viewer"]).is_some()
-            } else {
-                crate::screens::viewer::pane_page(thread, false).is_some_and(|(o, _)| o == "mech")
-            };
+        let sc_showing = solidcraft_showing(&self.data, self.project_page.as_deref(), &self.selected);
         let sc_active = viewer_open && sc_mine && self.screens.solidcraft_window.is_none() && sc_showing;
         if !sc_active {
             self.screens.solidcraft_full = false;
@@ -2633,5 +2644,76 @@ mod home_tests {
         assert!(super::thread_chrome_active_for(&loading, None));
         assert!(!menu_enabled(&loading["thread"]));
         assert_eq!(reconcile_open(true, false, super::thread_chrome_active_for(&loading, None), &loading["thread"]), MenuHeal::Close);
+    }
+
+    #[test]
+    fn solidcraft_showing_stays_on_in_swarm_rooms_and_hides_on_foreign_project_or_diff() {
+        let projects = json!([
+            {"id": "p1", "title": "Scanner", "threads": [{"id": "t1"}]},
+            {"id": "p2", "title": "Other", "threads": [{"id": "t2"}]}
+        ]);
+        let mech_thread = json!({
+            "id": "t1",
+            "project": {"id": "p1", "root": "/proj/scanner"},
+            "viewer": {"open": "mech", "mech": {"rel": "mech/assembly.sc"}}
+        });
+
+        // Swarm room on a project has data["bot"] populated with kind="room" + swarm object;
+        // the Mech viewer pane is mounted beside the room, so SolidCraft MUST remain visible.
+        let swarm_room = json!({
+            "projects": projects,
+            "bot": {"kind": "room", "id": "r1", "swarm": {"room": {"id": "r1"}, "posts": []}},
+            "thread": mech_thread
+        });
+        assert!(super::solidcraft_showing(&swarm_room, None, "t1"), "swarm room with Mech open must show SolidCraft");
+
+        // Regular thread with Mech open
+        let regular = json!({
+            "projects": projects,
+            "bot": null,
+            "thread": mech_thread
+        });
+        assert!(super::solidcraft_showing(&regular, None, "t1"));
+
+        // Same-project home page keeps the viewer pane open beside it
+        assert!(super::solidcraft_showing(&regular, Some("p1"), "t1"), "same-project home page keeps Mech pane mounted");
+
+        // Foreign project home page hides the viewer pane (page_foreign = true)
+        assert!(!super::solidcraft_showing(&regular, Some("p2"), "t1"), "foreign project home page hides viewer pane");
+
+        // Diff overlay hides SolidCraft
+        let mut with_diff = regular.clone();
+        with_diff["thread"]["diff"] = json!({"files": []});
+        assert!(!super::solidcraft_showing(&with_diff, None, "t1"));
+
+        // Non-mech viewer tab hides SolidCraft
+        let mut schematic = regular.clone();
+        schematic["thread"]["viewer"]["open"] = json!("schematic");
+        assert!(!super::solidcraft_showing(&schematic, None, "t1"));
+
+        // Closed viewer hides SolidCraft
+        let mut closed = regular.clone();
+        closed["thread"]["viewer"]["open"] = json!(null);
+        assert!(!super::solidcraft_showing(&closed, None, "t1"));
+
+        // Tiled/docked layout with a mech tile in a swarm room shows SolidCraft
+        let tiled_swarm = json!({
+            "projects": projects,
+            "bot": {"kind": "room", "id": "r1", "swarm": {"room": {"id": "r1"}, "posts": []}},
+            "thread": {
+                "id": "t1",
+                "project": {"id": "p1", "root": "/proj/scanner"},
+                "viewer": {
+                    "open": "tiles",
+                    "tiled": true,
+                    "layout": {"focus": "m1"},
+                    "tiles": {
+                        "m1": {"kind": "mech", "mech": {"rel": "mech/assembly.sc"}},
+                        "f1": {"kind": "files"}
+                    }
+                }
+            }
+        });
+        assert!(super::solidcraft_showing(&tiled_swarm, None, "t1"), "tiled swarm room with mech tile must show SolidCraft");
     }
 }
