@@ -1402,7 +1402,12 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             hasSections = DataClient.has("sections"),
         )
     }
-    var hintsDismissed by remember(id, field) { mutableStateOf(false) }
+    var hintsDismissed by remember(id, field.text, field.selection) { mutableStateOf(false) }
+    var imeWasUp by remember(id) { mutableStateOf(imeUp) }
+    LaunchedEffect(imeUp) {
+        if (imeWasUp && !imeUp) hintsDismissed = true
+        imeWasUp = imeUp
+    }
     Column(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
         if (event.key == Key.Escape && event.type == KeyEventType.KeyDown && !hintsDismissed && mentionToken(field) != null) {
             hintsDismissed = true
