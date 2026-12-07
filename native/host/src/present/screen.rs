@@ -1021,6 +1021,15 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
     { let rows=merged_here(st,far,un); let open=super::sections::opened(&session);
       let c=super::sections::Ctx{ hub,now:opts.now,query:&query,open:&open,selected:side_sel };
       let bub=shown["bots"].as_array().and_then(|b|b.iter().find(|r|r["uber"]==json!(true))).cloned().unwrap_or(Value::Null);
+      if !query.is_empty() {
+          let ql = query.to_lowercase();
+          if let Some(arr) = shown["bots"].as_array_mut() {
+              arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql) || r["note"].as_str().unwrap_or("").to_lowercase().contains(&ql));
+          }
+          if let Some(arr) = shown["rooms"].as_array_mut() {
+              arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql));
+          }
+      }
       shown["sections"]=super::sections::build(st,&rows,&bub,&c);
       // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
       let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);

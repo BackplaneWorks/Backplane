@@ -306,17 +306,41 @@ pub(super) fn run_hidden(thread: &str) -> bool {
         || crate::statehost::policies().and_then(|p| p.with_state(|st| st.run_hidden(thread))).unwrap_or(false)
 }
 fn project_json(m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>) -> Option<Value> {
-    let settled = m.threads.iter().filter(|(i, t)| t.project == id && !t.deleted && !t.archived && !run_hidden(i) && flags_of(i).1).count();
     if id == crate::sidebar::SCRATCH || crate::sidebar::is_chats(id) { return None } // Conversation history (`history.list`) or Quick chats, not a project to start a thread in
     let p = m.projects.get(id).filter(|p| !p.removed)?;
-    let ts: Vec<_> = m.threads.iter().filter(|(i, t)| t.project == id && !t.deleted && !run_hidden(i)).collect();
-    let count = ts.iter().filter(|(_, t)| !t.archived).count();
-    let updated = ts.iter().map(|(_, t)| t.activity.max(t.created)).max().unwrap_or(0);
-    let waiting: u64 = ts.iter().map(|(i, _)| asks.get(*i).copied().unwrap_or(0)).sum();
-    let pick = setting_of(&format!("project.pick.{id}"));
-    let color = crate::present::badge::color_eff(&setting_of(&format!("project.color.{id}")), &pick, id).to_string();
+    // Fast path via PebbleIndex: O(project_threads) under one policy read lock instead of 2x O(all_threads) + per-thread lock!
+    let (count, settled, updated, waiting, pick, color_set, icon_set) = crate::statehost::policies()
+        .and_then(|pol| pol.with_state(|st| {
+            let mut count = 0usize;
+            let mut settled = 0usize;
+            let mut updated = 0u64;
+            let mut waiting = 0u64;
+            for tid in st.pebble.project_threads(id).into_iter().flatten() {
+                let Some(t) = st.threads.get(tid) else { continue };
+                if t.deleted || st.run_hidden(tid) { continue }
+                if !t.archived {
+                    count += 1;
+                    if shelf_flags(t).1 { settled += 1; }
+                }
+                updated = updated.max(t.activity.max(t.created));
+                waiting += asks.get(tid).copied().unwrap_or(0);
+            }
+            let pick = st.settings.get(&format!("project.pick.{id}")).cloned().unwrap_or_default();
+            let color_set = st.settings.get(&format!("project.color.{id}")).cloned().unwrap_or_default();
+            let icon_set = st.settings.get(&format!("project.icon.{id}")).cloned().unwrap_or_default();
+            (count, settled, updated, waiting, pick, color_set, icon_set)
+        }))
+        .unwrap_or_else(|| {
+            let settled = m.threads.iter().filter(|(i, t)| t.project == id && !t.deleted && !t.archived && !run_hidden(i) && flags_of(i).1).count();
+            let ts: Vec<_> = m.threads.iter().filter(|(i, t)| t.project == id && !t.deleted && !run_hidden(i)).collect();
+            let count = ts.iter().filter(|(_, t)| !t.archived).count();
+            let updated = ts.iter().map(|(_, t)| t.activity.max(t.created)).max().unwrap_or(0);
+            let waiting: u64 = ts.iter().map(|(i, _)| asks.get(*i).copied().unwrap_or(0)).sum();
+            (count, settled, updated, waiting, setting_of(&format!("project.pick.{id}")), setting_of(&format!("project.color.{id}")), setting_of(&format!("project.icon.{id}")))
+        });
+    let color = crate::present::badge::color_eff(&color_set, &pick, id).to_string();
     let mut row = json!({"id":id,"title":p.title,"root":p.root,"origin":crate::mirror::origin_of_root(&p.root),"threadCount":count,"settledCount":settled,"updatedAt":ms(updated),"waiting":waiting,
-        "icon":crate::present::badge::icon_eff(&setting_of(&format!("project.icon.{id}")), &pick, &p.title),"css":crate::present::badge::css_of(&color),"color":color});
+        "icon":crate::present::badge::icon_eff(&icon_set, &pick, &p.title),"css":crate::present::badge::css_of(&color),"color":color});
     if folder_gone(&p.root) { row["gone"] = json!(true) }
     Some(row)
 }
