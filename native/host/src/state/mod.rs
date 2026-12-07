@@ -96,8 +96,23 @@ impl Thread {
     }
 }
 
+static NEXT_STATE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Monotonic per-instance identity for `State` so read-side thread-local caches never suffer pointer-reuse ABA collisions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct StateId(pub(crate) u64);
+
+impl Default for StateId {
+    fn default() -> Self {
+        Self(NEXT_STATE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 #[derive(Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
+    /// Unique per-instance identity (not serialized; fresh id assigned on `Default` / `Deserialize`).
+    #[serde(skip)]
+    pub(crate) instance_id: StateId,
     pub projects: HashMap<String, Project>,
     pub threads: HashMap<String, Thread>,
     /// entry ids per thread, oldest first (State.mine is newest first)

@@ -21,11 +21,11 @@ pub fn owns_work(st: &State, id: &str) -> bool {
         || has_active_task(st, id)
         || !get(st, &format!("order.wait.{id}")).is_empty()
 }
-/// Whether `id` owns any non-terminal delegated task. Cached per `(state ptr, seq, tasks.len())` so a sidebar scan over thousands of threads does not rescan `st.tasks` per thread.
+/// Whether `id` owns any non-terminal delegated task. Cached per `(state instance_id, seq, tasks.len())` so a sidebar scan over thousands of threads does not rescan `st.tasks` per thread, without pointer-reuse ABA collisions when a `State` is replaced in place.
 fn has_active_task(st: &State, id: &str) -> bool {
     if st.tasks.is_empty() { return false }
-    thread_local! { static C: std::cell::RefCell<HashMap<usize, (u64, usize, HashSet<String>)>> = Default::default(); }
-    let key = st as *const State as usize;
+    thread_local! { static C: std::cell::RefCell<HashMap<u64, (u64, usize, HashSet<String>)>> = Default::default(); }
+    let key = st.instance_id.0;
     C.with(|c| {
         let mut c = c.borrow_mut();
         let fresh = c.get(&key).map_or(false, |(seq, n, _)| *seq == st.seq && *n == st.tasks.len());
@@ -47,8 +47,8 @@ pub fn wants_person(st: &State, id: &str) -> bool {
 /// Whether a secret request (`secret.ask.<name>` = {thread,...}) waits on the person for this thread. The settings are read once per state and
 /// fold position (a sidebar asks for every thread of several states each time it draws).
 pub(crate) fn secret_asks(st: &State, id: &str) -> bool {
-    thread_local! { static C: std::cell::RefCell<HashMap<usize, (u64, usize, HashSet<String>)>> = Default::default(); }
-    let key = st as *const State as usize;
+    thread_local! { static C: std::cell::RefCell<HashMap<u64, (u64, usize, HashSet<String>)>> = Default::default(); }
+    let key = st.instance_id.0;
     C.with(|c| {
         let mut c = c.borrow_mut();
         let fresh = c.get(&key).map_or(false, |(seq, n, _)| *seq == st.seq && *n == st.settings.len());
@@ -171,6 +171,24 @@ mod tests {
         assert!(!owns_work(&st, "t2"));
         st.apply(&json!({"$":"TaskStateSet","task":"k1","state":"done","summary":"ok","at":2}));
         assert!(!owns_work(&st, "t1"));
+    }
+    #[test] fn owns_work_and_secret_asks_do_not_collide_when_state_is_replaced_in_place() {
+        let mut st = State::new();
+        st.apply(&json!({"$":"TaskDelegated","task":"k1","parent":"t1","child":"c1","at":1}));
+        st.apply(&json!({"$":"SettingSet","key":"secret.ask.k1","value":"{\"thread\":\"t1\"}","at":2}));
+        assert!(owns_work(&st, "t1"));
+        assert!(secret_asks(&st, "t1"));
+        let ptr_before = &st as *const State as usize;
+
+        // Replace State in place at the exact same address with matching seq & collection lengths for a different thread.
+        st = State::new();
+        assert_eq!(&st as *const State as usize, ptr_before);
+        st.apply(&json!({"$":"TaskDelegated","task":"k2","parent":"t2","child":"c2","at":1}));
+        st.apply(&json!({"$":"SettingSet","key":"secret.ask.k2","value":"{\"thread\":\"t2\"}","at":2}));
+        assert!(owns_work(&st, "t2"), "replaced State must not reuse stale task cache from previous State");
+        assert!(!owns_work(&st, "t1"));
+        assert!(secret_asks(&st, "t2"), "replaced State must not reuse stale secret_asks cache from previous State");
+        assert!(!secret_asks(&st, "t1"));
     }
 }
 
