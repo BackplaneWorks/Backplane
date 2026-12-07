@@ -39,7 +39,29 @@ class SettingsModelTest {
         assertEquals(SettingsSectionId.ACCOUNTS, SettingsSectionId.canonical("accounts"))
         assertEquals(SettingsSectionId.NOTIFICATIONS, SettingsSectionId.canonical("settings.notifications"))
         assertEquals(SettingsSectionId.MACHINES, SettingsSectionId.canonical("settings.machines"))
+        assertEquals(SettingsSectionId.ABOUT, SettingsSectionId.canonical("improve"))
+        assertEquals(SettingsSectionId.AGENTS, SettingsSectionId.canonical("writing"))
+        assertEquals(SettingsSectionId.GENERAL, SettingsSectionId.canonical("git"))
+        assertEquals(SettingsSectionId.ABOUT, SettingsSectionId.canonical("network"))
+        assertEquals(SettingsSectionId.ABOUT, SettingsSectionId.canonical("import"))
+        assertEquals(SettingsSectionId.ABOUT, SettingsSectionId.canonical("developer"))
         assertNull(SettingsSectionId.canonical("unknown.page"))
+    }
+
+    @Test
+    fun copyCondensationAndOfflineCleanup() {
+        val short = SettingsCopy.concise("Short one-line helper.")
+        assertEquals("Short one-line helper.", short.summary)
+        assertNull(short.detail)
+
+        val verbose = SettingsCopy.concise("The microphone stays open on this machine. A message starts when you say real words, goes into the open thread, and sends itself when you are done.")
+        assertEquals("The microphone stays open on this machine.", verbose.summary)
+        assertTrue(verbose.summary.length <= 72)
+        assertNotNull(verbose.detail)
+        assertTrue(verbose.detail!!.contains("sends itself"))
+
+        assertEquals("Can't reach 10.0.2.2:3898: check network", SettingsCopy.cleanOfflineError("offline Can't reach 10.0.2.2:3898: check network"))
+        assertEquals("Timed out", SettingsCopy.cleanOfflineError("offline: timed out"))
     }
 
     @Test

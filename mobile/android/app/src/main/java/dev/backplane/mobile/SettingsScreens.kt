@@ -1,10 +1,13 @@
 package dev.backplane.mobile
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,9 +56,11 @@ private fun SettingsSectionId.iconVector(): ImageVector = when (this) {
 internal fun SettingsCard(
     title: String? = null,
     danger: Boolean = false,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!title.isNullOrEmpty()) {
             Text(
                 title.uppercase(),
@@ -71,7 +76,13 @@ internal fun SettingsCard(
                 .fillMaxWidth()
                 .clip(SettingsCardShape)
                 .background(dcs.surface)
-                .border(BorderStroke(1.dp, if (danger) dcs.error.copy(alpha = 0.45f) else dcs.outlineVariant), SettingsCardShape),
+                .border(
+                    BorderStroke(
+                        if (highlighted) 1.5.dp else 1.dp,
+                        if (highlighted) dcs.primary else if (danger) dcs.error.copy(alpha = 0.45f) else dcs.outlineVariant,
+                    ),
+                    SettingsCardShape,
+                ),
             content = content,
         )
     }
@@ -149,15 +160,17 @@ internal fun SettingsAdvancedCard(
     count: Int?,
     tag: String,
     isOpen: Boolean,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .clip(SettingsCardShape)
             .background(dcs.surface)
-            .border(BorderStroke(1.dp, dcs.outlineVariant), SettingsCardShape),
+            .border(BorderStroke(if (highlighted) 1.5.dp else 1.dp, if (highlighted) dcs.primary else dcs.outlineVariant), SettingsCardShape),
     ) {
         Row(
             Modifier
@@ -364,12 +377,10 @@ internal fun SettingsIndexScreen(
 private fun SettingsSectionSummary(section: SettingsSectionId) {
     when (section) {
         SettingsSectionId.GENERAL -> {
-            val theme = when (AppSettings.appearance) {
-                "light" -> Msg.settings_theme_light
-                "dark" -> Msg.settings_theme_dark
-                else -> Msg.native_settings_system
+            if (AppSettings.appearance == "light" || AppSettings.appearance == "dark") {
+                val theme = if (AppSettings.appearance == "light") Msg.settings_theme_light else Msg.settings_theme_dark
+                Text(theme, color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(theme, color = dfaint, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         SettingsSectionId.ENTERPRISE -> {
             val hubName = DataClient.usingKey?.let { DataClient.hubLabel(it) } ?: Msg.ios_notpaired
@@ -398,7 +409,7 @@ private fun SettingsSectionSummary(section: SettingsSectionId) {
 
 // MARK: - Settings Sub-Page Screen
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun SettingsSubScreen(
     section: SettingsSectionId,
@@ -414,6 +425,12 @@ internal fun SettingsSubScreen(
     var forgetKey by remember { mutableStateOf<String?>(null) }
     var enterpriseAdvOpen by rememberSaveable { mutableStateOf(highlightRow == "diagnostics") }
     var aboutAdvOpen by rememberSaveable { mutableStateOf(highlightRow == "diagnostics") }
+    val anchors = remember(section) { mutableMapOf<String, BringIntoViewRequester>() }
+
+    fun anchorMod(rowId: String): Modifier {
+        val req = anchors.getOrPut(rowId) { BringIntoViewRequester() }
+        return Modifier.bringIntoViewRequester(req)
+    }
 
     LaunchedEffect(section, highlightRow) {
         if (!highlightRow.isNullOrEmpty()) {
@@ -421,6 +438,8 @@ internal fun SettingsSubScreen(
                 enterpriseAdvOpen = true
                 aboutAdvOpen = true
             }
+            delay(160)
+            anchors[highlightRow]?.bringIntoView()
             delay(2800)
             if (activeHighlight == highlightRow) activeHighlight = null
         }
@@ -441,37 +460,47 @@ internal fun SettingsSubScreen(
             when (section) {
                 SettingsSectionId.GENERAL -> {
                     SettingsCard(Msg.settings_appearance) {
-                        SettingsBlockRow(Msg.settings_theme, highlighted = isLit("theme")) {
+                        SettingsBlockRow(Msg.settings_theme, highlighted = isLit("theme"), modifier = anchorMod("theme")) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("system" to Msg.native_settings_system, "light" to Msg.settings_theme_light, "dark" to Msg.settings_theme_dark).forEach { (m, l) ->
-                                    DBtn(l, AppSettings.appearance == m, modifier = Modifier.testTag("settings.appearance.$m")) { AppSettings.putAppearance(m) }
+                                    DBtn(l, AppSettings.appearance == m, small = true, modifier = Modifier.testTag("settings.appearance.$m")) { AppSettings.putAppearance(m) }
                                 }
                             }
                         }
                         DLine()
-                        SettingsBlockRow(Msg.settings_lang, Msg.settings_lang_note, highlighted = isLit("language")) {
+                        SettingsBlockRow(Msg.settings_lang, Msg.settings_lang_note, highlighted = isLit("language"), modifier = anchorMod("language")) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("auto" to Msg.settings_lang_auto, "en" to Msg.settings_lang_en, "ja" to Msg.settings_lang_ja, "es" to Msg.settings_lang_es).forEach { (v, l) ->
-                                    DBtn(l, AppSettings.lang == v, modifier = Modifier.testTag("settings.lang.$v")) { AppSettings.putLang(v); DataClient.channels() }
+                                    DBtn(l, AppSettings.lang == v, small = true, modifier = Modifier.testTag("settings.lang.$v")) { AppSettings.putLang(v); DataClient.channels() }
+                                }
+                            }
+                        }
+                        DLine()
+                        SettingsBlockRow(Msg.settings_textsize, Msg.settings_textsize_note, highlighted = isLit("textsize"), modifier = anchorMod("textsize")) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("system" to Msg.native_settings_system, "s" to "S", "m" to "M", "l" to "L", "xl" to "XL").forEach { (v, l) ->
+                                    DBtn(l, AppSettings.textSize == v, small = true, modifier = Modifier.testTag("settings.textsize.$v")) { AppSettings.putTextSize(v) }
                                 }
                             }
                         }
                     }
 
-                    SettingsCard(Msg.android_viewerbg) {
+                    SettingsCard(Msg.android_viewerbg, modifier = anchorMod("viewerbg")) {
                         SettingsBlockRow(highlighted = isLit("viewerbg")) {
                             ViewerBgSettingsContent()
                         }
                     }
 
                     if (DataBrowserStart.available) {
-                        BrowserStartSettings()
+                        Box(anchorMod("browser")) {
+                            BrowserStartSettings(highlighted = isLit("browser"))
+                        }
                     }
                 }
 
                 SettingsSectionId.ENTERPRISE -> {
                     val keys = DataClient.links.mapNotNull { Pairing.key(it) }
-                    SettingsCard(Msg.native_settings_hubs) {
+                    SettingsCard(Msg.native_settings_hubs, modifier = anchorMod("hubs")) {
                         if (keys.isEmpty()) {
                             SettingsBlockRow(Msg.ios_notpaired, highlighted = isLit("hubs")) {}
                         } else {
@@ -502,13 +531,21 @@ internal fun SettingsSubScreen(
                         }
                         if (DataClient.conn == DataClient.Conn.OFFLINE && DataClient.failure.isNotEmpty()) {
                             DLine()
-                            Text(
-                                Msg.android_offline(DataClient.failure),
-                                color = dcs.error,
-                                fontFamily = BpMono,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            )
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    SettingsCopy.cleanOfflineError(DataClient.failure),
+                                    color = dcs.error,
+                                    fontFamily = BpUi,
+                                    fontSize = 13.sp,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                DBtn(Msg.ios_reconnect, false, small = true) { DataClient.connect() }
+                            }
                         }
                         DLine()
                         FlowRow(
@@ -517,25 +554,31 @@ internal fun SettingsSubScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             DBtn(Msg.android_hub_add, true, small = true, modifier = Modifier.testTag("settings.hub.add")) { DataClient.pairingError = ""; DataClient.adding = true }
-                            DBtn(Msg.android_hub, false, small = true, modifier = Modifier.testTag("settings.hub"), onClick = hub)
+                            if (DataClient.conn == DataClient.Conn.ONLINE) {
+                                DBtn(Msg.ios_reconnect, false, small = true) { DataClient.connect() }
+                            }
                         }
                     }
 
-                    EnterpriseCard(inSettings = true, onConnected = home)
+                    Box(anchorMod("enterprise")) {
+                        EnterpriseCard(inSettings = true, onConnected = home)
+                    }
 
                     SettingsAdvancedCard(
                         title = Msg.mobile_settings_advanced,
                         count = 2,
                         tag = "settings.enterprise.adv",
                         isOpen = enterpriseAdvOpen,
+                        highlighted = isLit("diagnostics"),
+                        modifier = anchorMod("diagnostics"),
                         onToggle = { enterpriseAdvOpen = !enterpriseAdvOpen },
                     ) {
                         SettingsRow(
-                            title = Msg.bots_tab_status,
+                            title = Msg.android_hub,
                             subtitle = DataClient.usingKey?.let { DataClient.hubLabel(it) } ?: Msg.ios_notpaired,
                             highlighted = isLit("diagnostics"),
                         ) {
-                            DMono(DataClient.conn.name.lowercase(), dcs.onSurfaceVariant, 12)
+                            DBtn(Msg.mobile_plan_details, false, small = true, modifier = Modifier.testTag("settings.hub"), onClick = hub)
                         }
                         DLine()
                         SettingsRow(Msg.native_settings_hubs) {
@@ -544,7 +587,7 @@ internal fun SettingsSubScreen(
                     }
 
                     if (keys.isNotEmpty()) {
-                        SettingsCard(Msg.delivery_action_remove, danger = true) {
+                        SettingsCard(Msg.delivery_action_remove, danger = true, modifier = anchorMod("forget")) {
                             keys.forEachIndexed { i, k ->
                                 SettingsRow(
                                     title = DataClient.hubLabel(k),
@@ -566,6 +609,7 @@ internal fun SettingsSubScreen(
                         SettingsRow(
                             title = Msg.ios_settings_alerts,
                             highlighted = isLit("alerts"),
+                            modifier = anchorMod("alerts"),
                         ) {
                             Switch(
                                 checked = alerts,
@@ -577,6 +621,7 @@ internal fun SettingsSubScreen(
                         SettingsRow(
                             title = Msg.native_settings_haptics,
                             highlighted = isLit("haptics"),
+                            modifier = anchorMod("haptics"),
                         ) {
                             Switch(
                                 checked = haptics,
@@ -588,7 +633,7 @@ internal fun SettingsSubScreen(
 
                     if (DataClient.has("push") && !DataNotify.available) {
                         val quietOn = DataClient.quiet.isNotEmpty() && DataClient.quiet != "off"
-                        SettingsCard(Msg.android_quiet_head) {
+                        SettingsCard(Msg.android_quiet_head, modifier = anchorMod("quiet")) {
                             SettingsRow(
                                 title = Msg.android_quiet_head,
                                 subtitle = if (quietOn) DataClient.quiet else null,
@@ -611,27 +656,30 @@ internal fun SettingsSubScreen(
                         }
                     }
                     if (DataNotify.available) {
-                        NotifySettings()
+                        Box(anchorMod("rules").then(anchorMod("quiet"))) {
+                            NotifySettings(highlighted = isLit("rules") || isLit("quiet"))
+                        }
                     }
                 }
 
                 SettingsSectionId.AGENTS -> {
-                    if (DataClient.has("cats")) {
-                        SettingsCard(Msg.gpui_f_group_agents) {
+                    val hasAssistant = DataClient.has("cats") && DataClient.bots.any { it.uber }
+                    if (hasAssistant) {
+                        SettingsCard(Msg.gpui_f_group_agents, modifier = anchorMod("assistant")) {
                             SettingsBlockRow(highlighted = isLit("assistant")) {
                                 UberSettings()
                             }
                         }
                     }
                     if (DataClient.bots.any { it.delete }) {
-                        SettingsCard(Msg.bots_settings_head) {
+                        SettingsCard(Msg.bots_settings_head, modifier = anchorMod("bots")) {
                             SettingsBlockRow(highlighted = isLit("bots")) {
                                 BotsSettings()
                             }
                         }
                     }
                     if (DataMcp.available) {
-                        SettingsCard(Msg.android_mcp) {
+                        SettingsCard(highlighted = isLit("mcp"), modifier = anchorMod("mcp")) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -653,7 +701,7 @@ internal fun SettingsSubScreen(
                         }
                     }
                     if (DataClient.has("approvalcards")) {
-                        SettingsCard(Msg.approval_grants_head) {
+                        SettingsCard(Msg.approval_grants_head, modifier = anchorMod("permissions")) {
                             SettingsBlockRow(highlighted = isLit("permissions")) {
                                 key(DataClient.usingKey, DataClient.conn) { PermissionsSettingsContent() }
                             }
@@ -663,10 +711,12 @@ internal fun SettingsSubScreen(
 
                 SettingsSectionId.VOICE -> {
                     if (DataVoice.available) {
-                        VoiceSettings()
+                        Box(anchorMod("dictation").then(anchorMod("voice-adv"))) {
+                            VoiceSettings(highlightRow = activeHighlight)
+                        }
                     }
                     if (DataRing.available) {
-                        SettingsCard(Msg.ring_ring) {
+                        SettingsCard(Msg.ring_ring, modifier = anchorMod("ring")) {
                             SettingsBlockRow(highlighted = isLit("ring")) {
                                 RingSettings()
                             }
@@ -675,46 +725,52 @@ internal fun SettingsSubScreen(
                 }
 
                 SettingsSectionId.MACHINES -> {
-                    DataClient.home?.let { h ->
-                        SettingsCard(Msg.home_machine) {
-                            SettingsBlockRow(highlighted = isLit("home")) {
-                                val whereText = when (h.kind) {
-                                    "local" -> "${h.name.ifEmpty { "This machine" }} (this machine)"
-                                    "boat" -> "${h.name.ifEmpty { "Cloud VM" }} (Cloud VM)"
-                                    else -> h.name.ifEmpty { "Linked machine" }
-                                }
-                                Text(DataClient.presence?.whereText ?: whereText, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                                (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
-                                    DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8)
-                                }
-                                DataClient.fleet?.line()?.let { (line, attention) ->
-                                    DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.fleet"), lines = 4)
-                                }
-                                val pr = DataClient.presence
-                                if (DataClient.presenceStale) {
-                                    DMono(Msg.presence_stale, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.stale"), lines = 4)
-                                }
-                                val movedBelow = DataMachines.available && PageRow.offers(SettingsNav.split(DataMachines.rows, SettingsNav.debugAdv).first, "machine-home")
-                                if ((pr?.offers("move_here") ?: h.canMoveHere) && !movedBelow) {
-                                    DBtn(if (pr != null) Msg.presence_act_move_here(pr.name) else Msg.home_move_here, true, small = true, modifier = Modifier.testTag("settings.home.move")) {
-                                        DataClient.moveHomeHere()
+                    val machinesHasSelf = DataMachines.available && DataMachines.rows.any {
+                        val l = it.optString("label").lowercase()
+                        l.contains("this computer") || l.contains("home")
+                    }
+                    if (!machinesHasSelf) {
+                        DataClient.home?.let { h ->
+                            SettingsCard(Msg.home_machine, modifier = anchorMod("home")) {
+                                SettingsBlockRow(highlighted = isLit("home")) {
+                                    val whereText = when (h.kind) {
+                                        "local" -> "${h.name.ifEmpty { "This machine" }} (this machine)"
+                                        "boat" -> "${h.name.ifEmpty { "Cloud VM" }} (Cloud VM)"
+                                        else -> h.name.ifEmpty { "Linked machine" }
+                                    }
+                                    Text(DataClient.presence?.whereText ?: whereText, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
+                                        DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8)
+                                    }
+                                    DataClient.fleet?.line()?.let { (line, attention) ->
+                                        DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.fleet"), lines = 4)
+                                    }
+                                    val pr = DataClient.presence
+                                    if (DataClient.presenceStale) {
+                                        DMono(Msg.presence_stale, dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.stale"), lines = 4)
+                                    }
+                                    val movedBelow = DataMachines.available && PageRow.offers(SettingsNav.split(DataMachines.rows, SettingsNav.debugAdv).first, "machine-home")
+                                    if ((pr?.offers("move_here") ?: h.canMoveHere) && !movedBelow) {
+                                        DBtn(if (pr != null) Msg.presence_act_move_here(pr.name) else Msg.home_move_here, true, small = true, modifier = Modifier.testTag("settings.home.move")) {
+                                            DataClient.moveHomeHere()
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                    if (DataMachines.available) MachinesSettings()
-                    if (DataDevices.available) DevicesSettings()
+                    if (DataMachines.available) Box(anchorMod("machines").then(anchorMod("home"))) { MachinesSettings(highlighted = isLit("machines") || isLit("home")) }
+                    if (DataDevices.available) Box(anchorMod("devices")) { DevicesSettings() }
                 }
 
                 SettingsSectionId.ABOUT -> {
-                    SettingsCard(Msg.android_updates_head) {
+                    SettingsCard(Msg.android_updates_head, modifier = anchorMod("updates")) {
                         SettingsBlockRow(highlighted = isLit("updates")) {
                             UpdateSectionContent()
                         }
                     }
 
-                    SettingsCard(Msg.native_settings_about) {
+                    SettingsCard(highlighted = isLit("improvements"), modifier = anchorMod("improvements")) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -733,8 +789,6 @@ internal fun SettingsSubScreen(
                             Text(Msg.android_improve, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                             Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
                         }
-                        DLine()
-                        SettingsRow(Msg.ios_version(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)) {}
                     }
 
                     SettingsAdvancedCard(
@@ -742,6 +796,8 @@ internal fun SettingsSubScreen(
                         count = 2,
                         tag = "settings.about.adv",
                         isOpen = aboutAdvOpen,
+                        highlighted = isLit("diagnostics"),
+                        modifier = anchorMod("diagnostics"),
                         onToggle = { aboutAdvOpen = !aboutAdvOpen },
                     ) {
                         SettingsRow(
@@ -757,7 +813,7 @@ internal fun SettingsSubScreen(
                         }
                     }
 
-                    SettingsCard(Msg.delivery_action_remove, danger = true) {
+                    SettingsCard(Msg.delivery_action_remove, danger = true, modifier = anchorMod("unpair")) {
                         SettingsRow(
                             title = Msg.android_unpair,
                             highlighted = isLit("unpair"),

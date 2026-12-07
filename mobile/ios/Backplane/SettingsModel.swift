@@ -90,12 +90,13 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
 
     /// Maps both canonical (`settings.<slug>` or `<slug>`) and legacy page IDs (`settings.appearance`,
     /// `settings.hubs`, `settings.permissions`, `settings.ring`, `settings.updates`, `settings.browser`,
-    /// `settings.devices`, `settings.improve`) to the canonical section so deep links never break.
+    /// `settings.devices`, `settings.improve`, `writing`, `git`, `network`, `import`, `developer`) to
+    /// the canonical section so deep links never break.
     static func canonical(from raw: String) -> SettingsSectionId? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let key = trimmed.hasPrefix("settings.") ? String(trimmed.dropFirst("settings.".count)) : trimmed
         switch key {
-        case "general", "appearance", "browser", "threads", "mouse", "keyboard", "lang":
+        case "general", "appearance", "browser", "threads", "git", "mouse", "keyboard", "lang":
             return .general
         case "accounts", "providers", "limits", "keys", "usage", "ordering":
             return .accounts
@@ -103,7 +104,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
             return .enterprise
         case "notifications", "notify", "alerts", "timezone":
             return .notifications
-        case "agents", "permissions", "bots", "cats", "mcp", "skills", "rules":
+        case "agents", "permissions", "bots", "cats", "mcp", "skills", "rules", "writing":
             return .agents
         case "voice", "ring", "audio":
             return .voice
@@ -111,11 +112,70 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
             return .machines
         case "editors", "hardware", "cad":
             return .editors
-        case "about", "updates", "privacy", "setup", "diagnostics", "advanced", "improvements":
+        case "about", "updates", "privacy", "setup", "diagnostics", "advanced", "improvements", "improve", "network", "import", "developer":
             return .about
         default:
             return nil
         }
+    }
+}
+
+/// Pure copy helpers that keep hub-driven rows crisp (<= 1 short helper line by default,
+/// with any multi-sentence detail tucked behind an expandable info disclosure).
+enum SettingsCopy {
+    struct ConciseNote: Equatable {
+        let summary: String
+        let detail: String?
+    }
+
+    /// Splits a verbose/multi-sentence hub note into a crisp 1-line summary (<= maxChars)
+    /// plus an optional expandable full detail string when truncated or multi-sentence.
+    static func concise(_ raw: String, maxChars: Int = 72) -> ConciseNote {
+        let cleaned = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !cleaned.isEmpty else { return ConciseNote(summary: "", detail: nil) }
+
+        // Extract first sentence (ending in ". ", "! ", "? ") if present
+        let firstSentence: String
+        var hasMoreSentences = false
+        if let range = cleaned.range(of: #"(?<=[.!?])\s+"#, options: .regularExpression) {
+            firstSentence = String(cleaned[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+            hasMoreSentences = !cleaned[range.upperBound...].trimmingCharacters(in: .whitespaces).isEmpty
+        } else {
+            firstSentence = cleaned
+        }
+
+        if firstSentence.count <= maxChars {
+            return ConciseNote(summary: firstSentence, detail: hasMoreSentences ? cleaned : nil)
+        }
+
+        // Trim at word boundary cleanly <= maxChars
+        let limitIdx = firstSentence.index(firstSentence.startIndex, offsetBy: max(1, maxChars - 1))
+        let prefix = firstSentence[..<limitIdx]
+        let cut: String
+        if let lastSpace = prefix.lastIndex(of: " "), lastSpace > prefix.startIndex {
+            cut = String(prefix[..<lastSpace]).trimmingCharacters(in: CharacterSet(charactersIn: " ,;:—-"))
+        } else {
+            cut = String(prefix)
+        }
+        return ConciseNote(summary: cut + "…", detail: cleaned)
+    }
+
+    /// Cleans redundant "offline " prefix from hub failure strings so offline state reads as one plain sentence.
+    static func cleanOfflineError(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("offline ") {
+            s = String(s.dropFirst("offline ".count)).trimmingCharacters(in: .whitespaces)
+        }
+        if s.lowercased().hasPrefix("offline:") {
+            s = String(s.dropFirst("offline:".count)).trimmingCharacters(in: .whitespaces)
+        }
+        guard !s.isEmpty else { return "" }
+        return s.prefix(1).uppercased() + s.dropFirst()
     }
 }
 
@@ -230,8 +290,8 @@ enum SettingsCatalog {
         list += [
             SettingsSearchEntry(.enterprise, "hubs", "Connected hubs", subtitle: "Switch, reconnect, or add a hub", keywords: ["hub", "hubs", "pair", "add hub", "reconnect", "home hub", "switch"]),
             SettingsSearchEntry(.enterprise, "enterprise", "Enterprise & Cloud", subtitle: "SSO sign-in and Cloud Hubs", keywords: ["enterprise", "sso", "cloud", "cloud hub", "cloud vm", "autolink", "organization"]),
-            SettingsSearchEntry(.enterprise, "diagnostics", "Hub status & diagnostics", subtitle: "Connection details and logs", keywords: ["diagnostics", "status", "hub info", "connection", "error", "advanced"], inAdvanced: true),
-            SettingsSearchEntry(.enterprise, "forget", "Forget hub", subtitle: "Remove saved hub from this phone", keywords: ["forget", "remove hub", "disconnect", "unpair"]),
+            SettingsSearchEntry(.enterprise, "diagnostics", "Hub diagnostics", subtitle: "Address, status, and hub logs", keywords: ["diagnostics", "status", "hub info", "connection", "error", "advanced"], inAdvanced: true),
+            SettingsSearchEntry(.enterprise, "forget", "Forget hub", subtitle: "Remove saved hub from this device", keywords: ["forget", "remove hub", "disconnect", "unpair"]),
         ]
         // Notifications (extensible for sibling notifications swarm)
         list += [
@@ -281,7 +341,7 @@ enum SettingsCatalog {
             SettingsSearchEntry(.about, "updates", "Updates", subtitle: "Hub version and release channel", keywords: ["updates", "version", "stable", "beta", "check now", "upgrade"]),
             SettingsSearchEntry(.about, "improvements", "Improvements", subtitle: "Send feedback or ideas", keywords: ["improvements", "feedback", "suggestions", "bugs"]),
             SettingsSearchEntry(.about, "diagnostics", "System diagnostics", subtitle: "Build, hub address, and capabilities", keywords: ["diagnostics", "advanced", "debug", "build", "version", "tailscale"], inAdvanced: true),
-            SettingsSearchEntry(.about, "unpair", "Unpair this device", subtitle: "Disconnect from all hubs", keywords: ["unpair", "reset", "sign out", "forget"]),
+            SettingsSearchEntry(.about, "unpair", "Unpair this device", subtitle: "Disconnect this device from its hub", keywords: ["unpair", "reset", "sign out", "forget"]),
         ]
         return list
     }
@@ -302,7 +362,6 @@ enum SettingsCatalog {
             let sectionHeader = entry.section.pageHeader.lowercased()
             let keywordsLower = entry.keywords.map { $0.lowercased() }
 
-            // Every token must match somewhere in the entry
             let allMatch = tokens.allSatisfy { tok in
                 title.contains(tok)
                     || subtitle.contains(tok)

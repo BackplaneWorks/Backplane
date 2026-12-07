@@ -33,11 +33,19 @@ final class MachinesModel {
 
 struct DataMachinesSection: View {
     @Bindable var client: DataClient
+    var highlighted: Bool = false
     /// Whether the Machines rows on this screen are where the bot's home is moved back from: they are drawn (the hub has the page), and
     /// they offer the press or have not been read yet (the presence's button is not drawn for a moment and then taken away).
     static func movesHome(_ client: DataClient) -> Bool { client.has("machines") && (!client.machines.loaded || client.machines.offersMoveHome) }
+    private var filteredRows: [DVoiceRow] {
+        client.machines.rows.filter { r in
+            let low = r.label.lowercased()
+            let isEnt = low.contains("enterprise") || r.buttons.contains(where: { $0.action == "enterprise-login" })
+            return !isEnt
+        }
+    }
     var body: some View {
-        DPageRows(title: Tr.t("Machines"), idPrefix: "machines", rows: client.machines.rows, empty: Tr.t("Not connected")) { _, b, fields in
+        DPageRows(title: Tr.t("Machines"), idPrefix: "machines", rows: filteredRows, empty: Tr.t("Not connected"), highlighted: highlighted) { _, b, fields in
             await client.machines.act(action: b.action, value: b.value, fields: fields)
         }
         // read again when the bot's presence changed (its home moved): the rows name where it runs, and no push carries them

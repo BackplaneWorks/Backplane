@@ -234,6 +234,9 @@ struct DSettingsAdvancedCard<Content: View>: View {
 struct DataSettingsView: View {
     @Bindable var client: DataClient
     @Bindable private var settings = AppSettings.shared
+    @ScaledMetric(relativeTo: .body) private var searchIconSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .body) private var rowIconSize: CGFloat = 15
+    @ScaledMetric(relativeTo: .body) private var rowIconBox: CGFloat = 30
     @State private var query: String = {
         #if DEBUG
         return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_QUERY"] ?? ""
@@ -314,7 +317,7 @@ struct DataSettingsView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
+                .font(.system(size: min(searchIconSize, 24)))
                 .foregroundStyle(BackplaneDesign.faint)
             TextField(Tr.t("Search settings"), text: $query)
                 .dui(15)
@@ -324,13 +327,14 @@ struct DataSettingsView: View {
             if !query.isEmpty {
                 Button { query = "" } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 14))
+                        .font(.system(size: min(searchIconSize, 22)))
                         .foregroundStyle(BackplaneDesign.faint)
                 }
                 .accessibilityLabel(Tr.t("Clear"))
             }
         }
         .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .frame(minHeight: 42)
         .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
         .overlay(
@@ -409,11 +413,12 @@ struct DataSettingsView: View {
     }
 
     private func sectionRow(_ section: SettingsSectionId) -> some View {
-        HStack(spacing: 12) {
+        let box = min(rowIconBox, 44)
+        return HStack(spacing: 12) {
             Image(systemName: section.icon)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: min(rowIconSize, 22), weight: .medium))
                 .foregroundStyle(BackplaneDesign.accent)
-                .frame(width: 30, height: 30)
+                .frame(width: box, height: box)
                 .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 3) {
                 Text(Tr.t(section.navLabel))
@@ -437,11 +442,12 @@ struct DataSettingsView: View {
     private func sectionSummary(_ section: SettingsSectionId) -> some View {
         switch section {
         case .general:
-            let themeLabel = settings.appearance == "light" ? Tr.t("Light") : settings.appearance == "dark" ? Tr.t("Dark") : Tr.t("System")
-            Text(themeLabel)
-                .dui(12)
-                .foregroundStyle(BackplaneDesign.faint)
-                .lineLimit(1)
+            if settings.appearance == "light" || settings.appearance == "dark" {
+                Text(settings.appearance == "light" ? Tr.t("Light") : Tr.t("Dark"))
+                    .dui(12)
+                    .foregroundStyle(BackplaneDesign.faint)
+                    .lineLimit(1)
+            }
         case .accounts:
             if let p = accounts {
                 let rows = (p.own ?? []) + p.providers.flatMap { $0.accounts }
@@ -608,24 +614,30 @@ struct DataSettingsPageView: View {
     @ViewBuilder private var generalPage: some View {
         DSettingsCard(Tr.t("Appearance")) {
             DSettingsBlockRow(title: Tr.t("Theme"), highlighted: isLit("theme")) {
-                DChoices(
-                    options: [(label: Tr.t("System"), value: "system"), (label: Tr.t("Light"), value: "light"), (label: Tr.t("Dark"), value: "dark")],
-                    value: $settings.appearance
-                )
+                FlowRow(spacing: 8) {
+                    ForEach([(label: Tr.t("System"), value: "system"), (label: Tr.t("Light"), value: "light"), (label: Tr.t("Dark"), value: "dark")], id: \.value) { opt in
+                        Button(opt.label) { settings.appearance = opt.value }
+                            .buttonStyle(DButton(primary: settings.appearance == opt.value, compact: true))
+                            .accessibilityAddTraits(settings.appearance == opt.value ? .isSelected : [])
+                    }
+                }
                 .accessibilityIdentifier("settings.appearance.mode")
             }
             .id("theme")
             DLine()
             DSettingsBlockRow(title: Tr.k("settings.lang"), subtitle: Tr.k("settings.lang.note"), highlighted: isLit("language")) {
-                DChoices(
-                    options: [
+                FlowRow(spacing: 8) {
+                    ForEach([
                         (label: Tr.k("settings.lang.auto"), value: "auto"),
                         (label: Tr.k("settings.lang.en"), value: "en"),
                         (label: Tr.k("settings.lang.ja"), value: "ja"),
                         (label: Tr.k("settings.lang.es"), value: "es")
-                    ],
-                    value: $settings.lang
-                )
+                    ], id: \.value) { opt in
+                        Button(opt.label) { settings.lang = opt.value }
+                            .buttonStyle(DButton(primary: settings.lang == opt.value, compact: true))
+                            .accessibilityAddTraits(settings.lang == opt.value ? .isSelected : [])
+                    }
+                }
                 .accessibilityIdentifier("settings.lang")
             }
             .id("language")
@@ -642,37 +654,25 @@ struct DataSettingsPageView: View {
         }
 
         if client.has("browserstart") {
-            DataBrowserStartSection(client: client)
+            DataBrowserStartSection(client: client, highlighted: isLit("browser"))
                 .id("browser")
         }
     }
 
     private var textSizeRow: some View {
-        let useSystemSize = Binding<Bool>(
-            get: { settings.textSize == "system" },
-            set: { on in settings.textSize = on ? "system" : "m" }
-        )
-        let stepIdx = Binding<Double>(
-            get: { Double(AppSettings.textSteps.firstIndex(where: { $0.tag == settings.textSize }) ?? 2) },
-            set: { v in
-                let i = max(0, min(AppSettings.textSteps.count - 1, Int(v.rounded())))
-                settings.textSize = AppSettings.textSteps[i].tag
-            }
-        )
+        let presets: [(label: String, value: String)] = [
+            (Tr.t("System"), "system"),
+            ("S", "s"),
+            ("M", "m"),
+            ("L", "l"),
+            ("XL", "xl")
+        ]
         return DSettingsBlockRow(title: Tr.t("Text size"), subtitle: Tr.k("settings.textsize.note"), highlighted: isLit("textsize")) {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle(isOn: useSystemSize) {
-                    Text(Tr.t("System")).dui(14).foregroundStyle(BackplaneDesign.text)
-                }
-                .toggleStyle(.switch)
-                .tint(BackplaneDesign.accent)
-                if settings.textSize != "system" {
-                    HStack(spacing: 12) {
-                        Text(verbatim: "A").font(.system(size: 12, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
-                        Slider(value: stepIdx, in: 0...Double(AppSettings.textSteps.count - 1), step: 1)
-                            .tint(BackplaneDesign.accent)
-                        Text(verbatim: "A").font(.system(size: 20, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
-                    }
+            FlowRow(spacing: 8) {
+                ForEach(presets, id: \.value) { opt in
+                    Button(opt.label) { settings.textSize = opt.value }
+                        .buttonStyle(DButton(primary: settings.textSize == opt.value, compact: true))
+                        .accessibilityAddTraits(settings.textSize == opt.value ? .isSelected : [])
                 }
             }
             .accessibilityIdentifier("settings.textsize")
@@ -694,15 +694,16 @@ struct DataSettingsPageView: View {
                 ForEach(keys.indices, id: \.self) { i in
                     let k = keys[i]
                     let on = k == client.usingKey
+                    let name = on ? client.hubDisplayName : client.hubLabel(k)
                     DSettingsRow(
-                        title: client.hubLabel(k),
+                        title: name,
                         subtitle: k == client.homeKey ? Tr.t("Home") : (i == 0 && client.onHome ? Tr.t("Cannot be reached") : nil),
                         highlighted: isLit("hubs") && i == 0
                     ) {
                         HStack(spacing: 8) {
                             if on {
                                 DStatusPill(pill: HomePill(
-                                    label: client.conn.rawValue,
+                                    label: Tr.t(client.conn.rawValue),
                                     tone: client.conn == .online ? "ok" : client.conn == .connecting ? "wait" : "bad",
                                     symbol: client.conn == .online ? "checkmark" : client.conn == .connecting ? "clock" : "xmark"
                                 ))
@@ -721,14 +722,14 @@ struct DataSettingsPageView: View {
 
             if !client.failure.isEmpty, client.conn != .online {
                 DLine()
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(BackplaneDesign.bad)
-                    Text(Tr.t(client.failure))
-                        .dmono(12)
+                HStack(alignment: .center, spacing: 10) {
+                    Text(SettingsCopy.cleanOfflineError(Tr.t(client.failure)))
+                        .dui(13)
                         .foregroundStyle(BackplaneDesign.bad)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button(Tr.t("Reconnect")) { client.connect() }
+                        .buttonStyle(DButton(compact: true))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -736,16 +737,13 @@ struct DataSettingsPageView: View {
 
             DLine()
             FlowRow(spacing: 8) {
-                Button(Tr.t("Reconnect")) { client.connect() }
-                    .buttonStyle(DButton(compact: true))
                 Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }
                     .buttonStyle(DButton(primary: true, compact: true))
                     .accessibilityIdentifier("settings.hub.add")
-                NavigationLink(value: DPage(name: "hub")) {
-                    Text(Tr.t("Hub"))
+                if client.conn == .online {
+                    Button(Tr.t("Reconnect")) { client.connect() }
+                        .buttonStyle(DButton(compact: true))
                 }
-                .buttonStyle(DButton(compact: true))
-                .accessibilityIdentifier("settings.hub")
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -759,8 +757,12 @@ struct DataSettingsPageView: View {
         }
 
         DSettingsAdvancedCard(title: Tr.k("mobile.settings.advanced"), count: 2, id: "settings.enterprise.adv", isOpen: $enterpriseAdvOpen) {
-            DSettingsRow(title: Tr.k("bots.tab.status"), subtitle: client.hubDisplayName, highlighted: isLit("diagnostics")) {
-                Text(Tr.t(client.conn.rawValue)).dmono(12).foregroundStyle(BackplaneDesign.dim)
+            DSettingsRow(title: Tr.t("Hub"), subtitle: client.usingKey.isEmpty ? Tr.t("Not paired") : client.hubLabel(client.usingKey), highlighted: isLit("diagnostics")) {
+                NavigationLink(value: DPage(name: "hub")) {
+                    Text(Tr.k("mobile.plan.details"))
+                }
+                .buttonStyle(DButton(compact: true))
+                .accessibilityIdentifier("settings.hub")
             }
             .id("diagnostics")
             DLine()
@@ -774,7 +776,8 @@ struct DataSettingsPageView: View {
             DSettingsCard(Tr.k("delivery.action.remove"), danger: true) {
                 ForEach(keys.indices, id: \.self) { i in
                     let k = keys[i]
-                    DSettingsRow(title: client.hubLabel(k), highlighted: isLit("forget") && i == 0) {
+                    let name = k == client.usingKey ? client.hubDisplayName : client.hubLabel(k)
+                    DSettingsRow(title: name, highlighted: isLit("forget") && i == 0) {
                         Button(Tr.t("Forget"), role: .destructive) { forgetKey = k }
                             .buttonStyle(DButton(danger: true, compact: true))
                             .accessibilityIdentifier("settings.hub.forget.\(k)")
@@ -808,7 +811,8 @@ struct DataSettingsPageView: View {
             }
             .id("alerts")
 
-            if settings.alerts {
+            // Only show local Alert sound when hub does not already provide Notification sounds on this page
+            if settings.alerts && !client.has("notifysettings") {
                 DLine()
                 DSettingsRow(
                     title: Tr.t("Alert sound"),
@@ -845,7 +849,7 @@ struct DataSettingsPageView: View {
             }
         }
         if client.has("notifysettings") {
-            DataNotifySection(client: client)
+            DataNotifySection(client: client, highlighted: isLit("rules") || isLit("quiet") || isLit("sound"))
                 .id("rules")
         }
     }
@@ -853,7 +857,8 @@ struct DataSettingsPageView: View {
     // MARK: 5. Agents & Permissions
 
     @ViewBuilder private var agentsPage: some View {
-        if client.has("cats") {
+        let hasAssistant = client.has("cats") && client.bots.contains(where: { $0.uber })
+        if hasAssistant {
             DSettingsCard(Tr.t("Agents")) {
                 DSettingsBlockRow(title: nil, highlighted: isLit("assistant")) {
                     DataUberSection(client: client)
@@ -873,7 +878,7 @@ struct DataSettingsPageView: View {
         }
 
         if client.has("mcpsettings") {
-            DSettingsCard(Tr.t("MCP servers")) {
+            DSettingsCard(nil) {
                 NavigationLink(value: DPage(name: "mcp")) {
                     HStack(spacing: 12) {
                         Image(systemName: "puzzlepiece.extension")
@@ -887,6 +892,7 @@ struct DataSettingsPageView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
+                    .background(isLit("mcp") ? BackplaneDesign.accent.opacity(0.14) : Color.clear)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -909,7 +915,7 @@ struct DataSettingsPageView: View {
 
     @ViewBuilder private var voicePage: some View {
         if client.has("voice") {
-            DataVoiceSection(client: client)
+            DataVoiceSection(client: client, highlightRow: activeHighlight)
                 .id("dictation")
         }
         if client.has("ring") {
@@ -925,7 +931,11 @@ struct DataSettingsPageView: View {
     // MARK: 7. Machines & Pairing
 
     @ViewBuilder private var machinesPage: some View {
-        if let h = client.home {
+        let machinesHasSelf = client.has("machines") && client.machines.rows.contains {
+            let l = $0.label.lowercased()
+            return l.contains("this computer") || l.contains("home")
+        }
+        if let h = client.home, !machinesHasSelf {
             DSettingsCard(Tr.k("home.machine")) {
                 DSettingsBlockRow(title: nil, highlighted: isLit("home")) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -970,7 +980,7 @@ struct DataSettingsPageView: View {
             }
         }
         if client.has("machines") {
-            DataMachinesSection(client: client)
+            DataMachinesSection(client: client, highlighted: isLit("machines") || isLit("home"))
                 .id("machines")
         }
         if client.has("devices") {
@@ -995,7 +1005,7 @@ struct DataSettingsPageView: View {
             .id("updates")
         }
 
-        DSettingsCard(Tr.t("About")) {
+        DSettingsCard(nil) {
             NavigationLink(value: DPage(name: "improvements")) {
                 HStack(spacing: 12) {
                     Image(systemName: "lightbulb")
@@ -1009,19 +1019,12 @@ struct DataSettingsPageView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
+                .background(isLit("improvements") ? BackplaneDesign.accent.opacity(0.14) : Color.clear)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("settings.improve")
             .id("improvements")
-
-            DLine()
-            let info = Bundle.main.infoDictionary
-            let ver = info?["CFBundleShortVersionString"] as? String ?? "?"
-            let bld = info?["CFBundleVersion"] as? String ?? "?"
-            DSettingsRow(title: Tr.ios_version(version: ver, build: bld)) {
-                EmptyView()
-            }
         }
 
         DSettingsAdvancedCard(title: Tr.k("mobile.settings.advanced"), count: 2, id: "settings.about.adv", isOpen: $aboutAdvOpen) {
@@ -1040,7 +1043,8 @@ struct DataSettingsPageView: View {
             let key = client.usingKey
             DSettingsCard(Tr.k("delivery.action.remove"), danger: true) {
                 DSettingsRow(
-                    title: client.hubLabel(key),
+                    title: Tr.k("gpui.this.device"),
+                    subtitle: client.hubDisplayName,
                     highlighted: isLit("unpair")
                 ) {
                     Button(Tr.k("native.pair.unpair"), role: .destructive) { forgetKey = key }

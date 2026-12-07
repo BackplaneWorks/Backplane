@@ -25,8 +25,12 @@ final class BrowserStartModel {
 
 struct DataBrowserStartSection: View {
     @Bindable var client: DataClient
+    var highlighted: Bool = false
+    private var filteredRows: [DVoiceRow] {
+        client.browserStart.rows.filter { $0.label.trimmingCharacters(in: .whitespaces).lowercased() != "opens" }
+    }
     var body: some View {
-        DPageRows(title: Tr.t("Browser"), idPrefix: "browser", rows: client.browserStart.rows, empty: Tr.t("Not connected")) { _, b, fields in
+        DPageRows(title: Tr.t("Browser"), idPrefix: "browser", rows: filteredRows, empty: Tr.t("Not connected"), highlighted: highlighted) { _, b, fields in
             await client.browserStart.act(action: b.action, value: b.value, fields: fields)
         }
         .task(id: client.conn) { if client.conn == .online { await client.browserStart.load() } }

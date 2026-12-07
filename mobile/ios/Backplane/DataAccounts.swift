@@ -136,7 +136,7 @@ struct DataAccountsView: View {
             }.padding(16)
         }
         .background(BackplaneDesign.background)
-        .dataBar(Tr.t("Accounts & Usage"))
+        .dataBar(Tr.t(SettingsSectionId.accounts.pageHeader))
         .refreshable { await load() }
         .task(id: client.conn) { await load() }
         .navigationDestination(item: $opened) { r in DataAccountView(client: client, route: r, moved: { opened = DAccountRoute(id: $0) }).id(r.id) }

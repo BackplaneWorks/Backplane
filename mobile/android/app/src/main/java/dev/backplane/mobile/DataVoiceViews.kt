@@ -9,7 +9,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Icon
@@ -117,9 +119,16 @@ internal fun VoiceStrip(tid: String) {
 
 /** Settings, Voice: the hub's rows (label, note, buttons, fields); a press goes to the hub. */
 @Composable
-internal fun VoiceSettings() {
+internal fun VoiceSettings(highlightRow: String? = null) {
     LaunchedEffect(DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) DataVoice.loadPage() }
-    PageRows(Msg.android_voice_head, "voice", DataVoice.rows, DataVoice.pageError) { action, value, sent ->
+    PageRows(
+        "",
+        "voice",
+        DataVoice.rows,
+        DataVoice.pageError,
+        autoOpenAdv = highlightRow == "voice-adv",
+        highlighted = highlightRow == "dictation",
+    ) { action, value, sent ->
         DataVoice.pageAct(action, value, sent)
         // the key and the term are spent once the hub has them
         setOf("secret-save" to "kval", "voice-term" to "vterm", "voice-phrases" to "vphrase").firstOrNull { it.first == action }?.second
@@ -134,7 +143,15 @@ internal fun VoiceSettings() {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject>, error: String, act: suspend (String, String, Map<String, String>) -> String?) {
+internal fun PageRows(
+    title: String,
+    tag: String,
+    rows: List<org.json.JSONObject>,
+    error: String,
+    autoOpenAdv: Boolean = false,
+    highlighted: Boolean = false,
+    act: suspend (String, String, Map<String, String>) -> String?,
+) {
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val typed = remember { mutableStateMapOf<String, String>() }
@@ -143,7 +160,8 @@ internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject
     val atRow = error.isNotEmpty() && rows.any { it.optString("label") == pressed }
     // rows the hub marks `adv` fold under one Advanced row, closed at first; a refusal under one of them opens it
     val (plain, adv) = SettingsNav.split(rows, SettingsNav.debugAdv)
-    var advOpen by androidx.compose.runtime.saveable.rememberSaveable(tag) { mutableStateOf(false) }
+    var advOpen by androidx.compose.runtime.saveable.rememberSaveable(tag) { mutableStateOf(autoOpenAdv) }
+    LaunchedEffect(autoOpenAdv) { if (autoOpenAdv) advOpen = true }
     LaunchedEffect(atRow, pressed) { if (atRow && adv.any { it.optString("label") == pressed }) advOpen = true }
     Column(Modifier.fillMaxWidth().testTag("settings.$tag"), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (error.isNotEmpty() && !atRow) DMono(Tr.t(error), dcs.error, 12)
@@ -160,7 +178,7 @@ internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject
             }
         }
         if (plain.isNotEmpty()) {
-            SettingsCard(title) {
+            SettingsCard(title.ifEmpty { null }, highlighted = highlighted) {
                 plain.forEachIndexed { idx, r ->
                     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = if (r.optBoolean("head")) 8.dp else 11.dp)) {
                         rowItem(r)
@@ -177,6 +195,7 @@ internal fun PageRows(title: String, tag: String, rows: List<org.json.JSONObject
                 count = adv.size,
                 tag = "settings.$tag.adv",
                 isOpen = advOpen,
+                highlighted = autoOpenAdv,
                 onToggle = { advOpen = !advOpen },
             ) {
                 adv.forEachIndexed { idx, r ->
@@ -200,21 +219,44 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
     val label = r.optString("label"); val tone = r.optString("tone")
     // a section header (the hub's `head`): its label alone, as the page's own heading is drawn
     if (r.optBoolean("head")) { DMono(Tr.t(label).uppercase(), dfaint, modifier = Modifier.padding(top = 4.dp).testTag("$tag.head.$label")); return }
-    // a simple 2-button On/Off hub row renders as a sleek native Switch aligned left-label / right-control
+    // a boolean On/Off hub row (with optional extra action like "Test sound") renders as a sleek native Switch
     val fieldsArr = r.optJSONArray("fields").objs()
     val bs = r.optJSONArray("buttons").objs()
     val qr = PageRow.qr(r)
     val costCard = parseCostCard(r.optJSONObject("costCard"))
-    if (!compact && fieldsArr.isEmpty() && qr.isEmpty() && costCard == null && bs.size == 2) {
-        val l0 = bs[0].optString("label").trim().lowercase()
-        val l1 = bs[1].optString("label").trim().lowercase()
-        val pair = when {
-            l0 == "on" && l1 == "off" -> bs[0] to bs[1]
-            l0 == "off" && l1 == "on" -> bs[1] to bs[0]
-            else -> null
+    var showFullNote by remember(label, r.optString("note")) { mutableStateOf(false) }
+
+    @Composable fun ConciseNote(rawNote: String, noteTone: String) {
+        val parsed = remember(rawNote) { SettingsCopy.concise(Tr.lines(rawNote)) }
+        val color = when (noteTone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                if (showFullNote) (parsed.detail ?: parsed.summary) else parsed.summary,
+                color = color,
+                fontFamily = BpUi,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"),
+            )
+            if (parsed.detail != null) {
+                Icon(
+                    if (showFullNote) androidx.compose.material.icons.Icons.Default.ExpandLess else androidx.compose.material.icons.Icons.Default.Info,
+                    Msg.mobile_plan_details,
+                    tint = dfaint,
+                    modifier = Modifier.size(16.dp).clickable { showFullNote = !showFullNote },
+                )
+            }
         }
-        if (pair != null) {
-            val (onBtn, offBtn) = pair
+    }
+
+    if (!compact && fieldsArr.isEmpty() && qr.isEmpty() && costCard == null && bs.size >= 2) {
+        val onBtn = bs.firstOrNull { it.optString("label").trim().lowercase() == "on" }
+        val offBtn = bs.firstOrNull { it.optString("label").trim().lowercase() == "off" }
+        if (onBtn != null && offBtn != null) {
+            val extras = bs.filter {
+                val l = it.optString("label").trim().lowercase()
+                l != "on" && l != "off"
+            }
             val noteText = r.optString("note")
             val largeFont = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.45f
             val mod = Modifier.fillMaxWidth().padding(start = if (r.optBoolean("sub")) 22.dp else 0.dp).testTag("$tag.row.$label")
@@ -225,28 +267,28 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                     modifier = Modifier.testTag("$tag.btn.$label.0"),
                 )
             }
-            if (largeFont) {
-                Column(mod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(mod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (largeFont) {
                     Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                    if (noteText.isNotEmpty()) {
-                        Text(Tr.lines(noteText), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
-                    }
+                    if (noteText.isNotEmpty()) ConciseNote(noteText, tone)
                     switchControl()
-                    if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
-                }
-            } else {
-                Column(mod, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                } else {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                            if (noteText.isNotEmpty()) {
-                                Text(Tr.lines(noteText), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
-                            }
+                            if (noteText.isNotEmpty()) ConciseNote(noteText, tone)
                         }
                         switchControl()
                     }
-                    if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
                 }
+                if (extras.isNotEmpty()) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        extras.forEachIndexed { idx, b ->
+                            DBtn(Tr.t(b.optString("label")), b.optBoolean("on"), small = true, modifier = Modifier.testTag("$tag.btn.$label.extra.$idx")) { press(b) }
+                        }
+                    }
+                }
+                if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
             }
             return
         }
@@ -264,10 +306,14 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
         else if (label.isNotEmpty() || !compact) Text(Tr.t(label), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
         // a note that is a value (a path, an id, a link: the row's `copy`) has its copy button beside it
         val noteCopy = r.optString("copy")
-        if (r.optString("note").isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(Tr.lines(r.optString("note")), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = if (noteCopy.isNotEmpty()) BpMono else BpUi, fontSize = if (noteCopy.isNotEmpty()) 11.sp else 13.sp,
-                lineHeight = if (noteCopy.isNotEmpty()) 15.sp else 18.sp, modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"))
-            if (noteCopy.isNotEmpty()) { Spacer(Modifier.width(4.dp)); CopyButton(noteCopy, tag = "$tag.copy.$label", size = 14) }
+        if (r.optString("note").isNotEmpty()) {
+            if (noteCopy.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(Tr.lines(r.optString("note")), color = when (tone) { "bad" -> dcs.error; "warn" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant }, fontFamily = BpMono, fontSize = 11.sp,
+                    lineHeight = 15.sp, modifier = Modifier.weight(1f, fill = false).testTag("$tag.note.$label"))
+                Spacer(Modifier.width(4.dp)); CopyButton(noteCopy, tag = "$tag.copy.$label", size = 14)
+            } else {
+                ConciseNote(r.optString("note"), tone)
+            }
         }
         // the price before the press (the row's `costCard`: the Cloud VM's): two quiet lines, what it is and costs, then who bills; no button of its own
         parseCostCard(r.optJSONObject("costCard"))?.lines()?.let { (price, billed) ->

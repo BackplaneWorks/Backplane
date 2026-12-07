@@ -359,6 +359,7 @@ final class NotifyModel {
 
 struct DataNotifySection: View {
     @Bindable var client: DataClient
+    var highlighted: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
