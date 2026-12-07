@@ -314,7 +314,7 @@ function makeSearchIcon(): SVGSVGElement {
 function groupLabel(id: SettingsGroupId, fallback: string): string {
   switch (id) {
     case "general":
-      return t("gpui.settings.group.general", fallback);
+      return t("gpui.settings.group.app", fallback);
     case "workspace":
       return t("gpui.settings.group.workspace", fallback);
     case "system":
@@ -810,7 +810,7 @@ export class SettingsModal {
   private buildSearchItems(): SettingsSearchItem[] {
     const home = this.cb.onGetHome?.() ?? null;
     const noProvider = this.cb.onGetNoProvider?.() ?? null;
-    const generalLbl = groupLabel("general", "General");
+    const generalLbl = groupLabel("general", "App");
     const workspaceLbl = groupLabel("workspace", "Workspace");
     const systemLbl = groupLabel("system", "System");
     const generalTitle = pageTitle("general", "General");

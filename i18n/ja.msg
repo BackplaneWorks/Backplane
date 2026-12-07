@@ -1807,6 +1807,7 @@ approval.stale = すでに決定済みです。現在の状態を表示してい
 memory.conflict.prompt = 「{key}」は {first} と {second} の両方で編集されました。どちらを残しますか？
 memory.conflict.prompt.many = 「{key}」は {count} 台のマシンで編集されました。どれを残しますか？
 memory.conflict.keep = {machine} の内容を残す
+gpui.settings.group.app = アプリ
 gpui.settings.group.general = 一般
 gpui.settings.group.agents = エージェント
 gpui.settings.group.workspace = ワークスペース

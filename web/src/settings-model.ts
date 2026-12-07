@@ -174,7 +174,7 @@ export const BUDGET_PRESETS = ["5", "10", "25", "50"] as const;
 export const QUOTA_PRESETS = ["50", "75", "80", "90"] as const;
 
 export const SETTINGS_GROUPS: readonly SettingsGroupMeta[] = [
-  { id: "general", label: "General" },
+  { id: "general", label: "App" },
   { id: "workspace", label: "Workspace" },
   { id: "system", label: "System" },
 ];

@@ -40,7 +40,7 @@ pub fn page_meta(id: &str) -> (&'static str, &'static str) {
 }
 /// The menu's 3 clean groups, preserving exact 1..9 section order.
 pub const GROUPS: &[(&str, &[&str])] = &[
-    ("General", &["general", "accounts", "enterprise", "notifications"]),
+    ("App", &["general", "accounts", "enterprise", "notifications"]),
     ("Workspace", &["agents", "voice", "machines", "editors"]),
     ("System", &["about"]),
 ];
@@ -1749,9 +1749,45 @@ mod tests {
         assert_eq!(labels(&v), ["General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "Editors", "About"]);
         let groups: Vec<&str> = v["rows"].as_array().unwrap().iter().map(|r| r["group"].as_str().unwrap()).collect();
         let mut names = groups.clone(); names.dedup();
-        assert_eq!(names, ["General", "Workspace", "System"], "every page is in a group, and a group's pages are together");
+        assert_eq!(names, ["App", "Workspace", "System"], "every page is in a group, and a group's pages are together");
         assert_eq!(GROUPS.iter().map(|(_, p)| p.len()).sum::<usize>(), PAGES.len()); assert!(PAGES.iter().all(|(id, _)| !group_of(id).is_empty()));
         assert_eq!(v["rows"][3]["buttons"][0]["action"], "settings-page"); assert_eq!(v["rows"][3]["buttons"][0]["value"], "notifications");
+    }
+    #[test] fn settings_menu_has_no_duplicate_pages_and_no_group_repeats_a_submenu_label() {
+        let mut ids = std::collections::HashSet::new();
+        let mut titles = std::collections::HashSet::new();
+        for (id, title) in PAGES {
+            assert!(ids.insert(*id), "duplicate page id: {id}");
+            assert!(titles.insert(title.to_lowercase()), "duplicate page title: {title}");
+        }
+        for (group, members) in GROUPS {
+            for id in *members {
+                let title = PAGES.iter().find(|(p, _)| p == id).map(|(_, t)| *t).expect("group member in PAGES");
+                assert_ne!(group.to_lowercase(), title.to_lowercase(), "group header {group:?} must not repeat submenu item {title:?}");
+            }
+        }
+        // Each page's rows must not emit consecutive duplicate headings.
+        let s = st(&[]);
+        for (id, _) in PAGES {
+            let rows = rows_of(&s, &json!({}), &json!({}), id);
+            let mut prev_head: Option<&str> = None;
+            for r in &rows {
+                let is_head = r["note"].as_str().unwrap_or("").is_empty()
+                    && r["buttons"].as_array().map_or(true, Vec::is_empty)
+                    && r["fields"].as_array().map_or(true, Vec::is_empty)
+                    && r["qr"].as_array().map_or(true, Vec::is_empty)
+                    && r["slider"].is_null();
+                if is_head {
+                    let lbl = r["label"].as_str().unwrap_or("");
+                    if !lbl.is_empty() {
+                        assert_ne!(prev_head, Some(lbl), "duplicate consecutive heading {lbl:?} on page {id}");
+                        prev_head = Some(lbl);
+                    }
+                } else {
+                    prev_head = None;
+                }
+            }
+        }
     }
     #[test] fn the_search_words_name_rows_that_exist_and_the_rows_on_the_page_as_it_stands() {
         // every ALSO key is a row of some page of a fresh hub (a renamed row fails here, not silently in the search)
