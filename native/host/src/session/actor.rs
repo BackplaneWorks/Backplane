@@ -84,9 +84,14 @@ impl ViewActor {
         let same = !first && self.view == view && self.target.as_ref().map_or(false, |t| t["kind"] == target["kind"] && t["id"] == target["id"]);
         // what the page may give, as Actor.safe_input
         let mut safe = Map::new();
-        if thread_ok {
-            if let Some(v) = cd.get(&th).filter(|v| v.is_string()) { safe.insert(th.clone(), v.clone()); }
-            if let Some(t) = cd.get(&format!("@caret:{th}")).and_then(|v| within(v, 32)) { safe.insert(format!("@caret:{th}"), json!(t)); }
+        // A recent target has no explicit owner. Its active thread comes from the last policy reply.
+        let draft_thread = if same && target["kind"] == "recent" {
+            self.sel.as_deref().filter(|sel| Some(*sel) == req["session"]["sel"].as_str())
+        } else { Some(th.as_str()) };
+        if let Some(id) = draft_thread.filter(|id| !id.is_empty() && !id.starts_with('@')) {
+            if let Some(v) = cd.get(id).filter(|v| v.is_string()) { safe.insert(id.into(), v.clone()); }
+            let key = format!("@caret:{id}");
+            if let Some(t) = cd.get(&key).and_then(|v| within(v, 32)) { safe.insert(key, json!(t)); }
         }
         for k in LOCAL_KEYS { if let Some(t) = cd.get(k).and_then(|v| within(v, 128)) { safe.insert(k.into(), json!(t)); } }
         safe.insert("@draft.bound".into(), json!(cd.get("@draft.bound").and_then(|v| within(v, 128)).unwrap_or("")));
@@ -453,6 +458,19 @@ mod tests {
     fn req(kind: &str, id: &str) -> Value { json!({"target": {"kind": kind, "id": id}, "session": {"drafts": {}}}) }
     fn keys(v: &Value) -> Vec<String> { let mut k: Vec<String> = v["drafts"].as_object().unwrap().keys().cloned().collect(); k.sort(); k }
     fn has(v: &Value, k: &str) -> bool { keys(v).contains(&k.to_string()) }
+
+    #[test] fn recent_view_accepts_the_next_sigil_caret_for_its_selected_thread() {
+        let mut actor = ViewActor::default();
+        let mut request = req("recent", "");
+        actor.reply("v1", &request, &pol("t1", &[("t1", "$first "), ("@caret:t1", "7")]));
+        request["session"] = json!({"sel":"t1","drafts":{"t1":"$first $","@caret:t1":"8","@caret:t2":"19"}});
+        let merged = actor.input("v1", &request);
+        assert_eq!(merged["drafts"]["t1"], "$first $");
+        assert_eq!(merged["drafts"]["@caret:t1"], "8");
+        assert!(!has(&merged, "@caret:t2"));
+        request["session"]["sel"] = json!("t2");
+        assert_eq!(actor.input("v1", &request)["drafts"]["@caret:t1"], "7");
+    }
 
     /// #1225: a new connection to the same hub (a fresh actor) takes the viewer record the page sends, so its first picture keeps the viewer open.
     #[test] fn a_reconnect_keeps_the_open_viewer_in_its_first_session() {
