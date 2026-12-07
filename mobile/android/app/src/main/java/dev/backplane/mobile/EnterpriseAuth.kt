@@ -45,6 +45,9 @@ object EnterpriseAuth {
     var orgName by mutableStateOf(""); private set
     var email by mutableStateOf(""); private set
     var displayName by mutableStateOf(""); private set
+    var policyState by mutableStateOf(""); private set
+    var seatTier by mutableStateOf(""); private set
+    var pricingEnabled by mutableStateOf(false); private set
 
     var providers by mutableStateOf<List<EnterpriseLogic.EnterpriseProvider>>(emptyList()); private set
     var socialProviders by mutableStateOf<List<String>>(listOf("google", "github")); private set
@@ -70,6 +73,9 @@ object EnterpriseAuth {
             orgName = acct.orgName
             email = acct.email
             displayName = acct.displayName
+            policyState = acct.policyState
+            seatTier = acct.seatTier
+            pricingEnabled = acct.pricingEnabled
             signedIn = true
             scope.launch {
                 refreshProfile()
@@ -309,7 +315,10 @@ object EnterpriseAuth {
                         displayName = prof?.displayName.orEmpty()
                         orgName = prof?.orgName.orEmpty()
                         orgSlug = prof?.orgSlug.orEmpty()
-                        EnterpriseStore.saveAccount(url, orgSlug, orgName, email, displayName)
+                        policyState = prof?.policyState.orEmpty()
+                        seatTier = prof?.seatTier.orEmpty()
+                        pricingEnabled = prof?.pricingEnabled == true
+                        EnterpriseStore.saveAccount(url, orgSlug, orgName, email, displayName, "", policyState, seatTier, pricingEnabled)
                         EnterpriseStore.clearPending()
                         signedIn = true
                         signingIn = false
@@ -348,7 +357,10 @@ object EnterpriseAuth {
                 displayName = prof.displayName
                 if (prof.orgName.isNotEmpty()) orgName = prof.orgName
                 if (prof.orgSlug.isNotEmpty()) orgSlug = prof.orgSlug
-                EnterpriseStore.saveAccount(baseUrl, orgSlug, orgName, email, displayName)
+                policyState = prof.policyState
+                seatTier = prof.seatTier
+                pricingEnabled = prof.pricingEnabled
+                EnterpriseStore.saveAccount(baseUrl, orgSlug, orgName, email, displayName, "", policyState, seatTier, pricingEnabled)
             }
             401, 403 -> error = Msg.mobile_enterprise_expired
         }

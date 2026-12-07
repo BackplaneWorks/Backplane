@@ -50,7 +50,7 @@ class DataActivity : ComponentActivity() {
         if (onboardPreview != null) {
             intent?.getStringExtra("lang")?.takeIf { it in setOf("en", "es", "ja") }?.let { AppSettings.putLang(it) }
             val forcedTheme = intent?.getStringExtra("theme")?.takeIf { it in setOf("light", "dark") } ?: AppSettings.appearance
-            setContent { Theme(forcedTheme) { OnboardingScreen(previewPreset = onboardPreview) } }
+            setContent { Theme(forcedTheme) { OnboardingScreen(onDemo = {}, previewPreset = onboardPreview) } }
             return
         }
         DataClient.pendingAsk = intent?.getStringExtra("ask") ?: ""

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -30,11 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -64,34 +65,48 @@ internal fun OnboardingScreen(
     val cfg = LocalConfiguration.current
     val isLandscape = cfg.screenWidthDp > cfg.screenHeightDp
 
-    val previewPair = remember(previewPreset) {
+    val previewCfg = remember(previewPreset) {
         if (previewPreset.isNullOrEmpty()) null else buildPreviewPreset(previewPreset)
     }
 
     var state by remember(repair, adding, previewPreset) {
         mutableStateOf(
-            previewPair?.first ?: OnboardingLogic.initial(
+            previewCfg?.state ?: OnboardingLogic.initial(
                 repair = repair,
                 adding = adding,
                 enterpriseSignedIn = EnterpriseAuth.signedIn,
                 orgName = EnterpriseAuth.orgName.ifEmpty { EnterpriseAuth.orgSlug },
                 email = EnterpriseAuth.email,
+                policyState = EnterpriseAuth.policyState,
+                seatTier = EnterpriseAuth.seatTier,
+                pricingEnabled = EnterpriseAuth.pricingEnabled,
             ),
         )
     }
 
-    val displayedHubs = previewPair?.second ?: EnterpriseAuth.hubs
+    val displayedHubs = previewCfg?.hubs ?: EnterpriseAuth.hubs
+    var lastProvider by remember { mutableStateOf("google") }
 
     // Sync live EnterpriseAuth transitions into OnboardingLogic state (when not in preview mode).
-    LaunchedEffect(EnterpriseAuth.signedIn, EnterpriseAuth.signingIn, EnterpriseAuth.error, previewPreset) {
-        if (previewPair != null) return@LaunchedEffect
+    LaunchedEffect(
+        EnterpriseAuth.signedIn,
+        EnterpriseAuth.signingIn,
+        EnterpriseAuth.error,
+        EnterpriseAuth.policyState,
+        EnterpriseAuth.seatTier,
+        EnterpriseAuth.pricingEnabled,
+        previewPreset,
+    ) {
+        if (previewCfg != null) return@LaunchedEffect
         if (EnterpriseAuth.signedIn && state.step == OnboardingLogic.Step.ENTERPRISE_SIGN_IN) {
             state = OnboardingLogic.reduce(
                 state,
                 OnboardingLogic.Action.EnterpriseSignedIn(
                     orgName = EnterpriseAuth.orgName.ifEmpty { EnterpriseAuth.orgSlug },
                     email = EnterpriseAuth.email,
-                    policyState = "active",
+                    policyState = EnterpriseAuth.policyState,
+                    seatTier = EnterpriseAuth.seatTier,
+                    pricingEnabled = EnterpriseAuth.pricingEnabled,
                 ),
             )
             EnterpriseAuth.refreshHubs()
@@ -100,7 +115,11 @@ internal fun OnboardingScreen(
         } else if (EnterpriseAuth.signingIn && state.step == OnboardingLogic.Step.ENTERPRISE_SIGN_IN) {
             state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseWaiting)
         } else if (EnterpriseAuth.error.isNotEmpty() && state.step == OnboardingLogic.Step.ENTERPRISE_SIGN_IN) {
-            state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseError(EnterpriseAuth.error))
+            state = if (OnboardingLogic.isExpiredError(EnterpriseAuth.error)) {
+                OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseExpired)
+            } else {
+                OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseError(EnterpriseAuth.error))
+            }
         }
     }
 
@@ -139,74 +158,102 @@ internal fun OnboardingScreen(
             )
         }
 
-        Box(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-            contentAlignment = if (isLandscape) Alignment.TopCenter else Alignment.TopCenter,
-        ) {
+        if (state.step == OnboardingLogic.Step.WELCOME && !isLandscape) {
             Column(
                 Modifier
-                    .widthIn(max = if (isLandscape) 640.dp else 520.dp)
-                    .fillMaxWidth()
-                    .padding(horizontal = if (isLandscape) 28.dp else 24.dp, vertical = if (isLandscape) 16.dp else 24.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 16.dp else 20.dp),
+                    .fillMaxSize()
+                    .widthIn(max = 520.dp)
+                    .padding(horizontal = 24.dp),
             ) {
-                when (state.step) {
-                    OnboardingLogic.Step.WELCOME -> WelcomeStep(
-                        isLandscape = isLandscape,
-                        onStart = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.Start) },
-                        onDemo = if (!adding) onDemo else null,
-                    )
-                    OnboardingLogic.Step.CHOICE -> ChoiceStep(
-                        isLandscape = isLandscape,
-                        onEnterprise = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.ChooseEnterprise) },
-                        onLocal = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.ChooseLocal) },
-                    )
-                    OnboardingLogic.Step.ENTERPRISE_SIGN_IN -> EnterpriseSignInStep(
-                        state = state,
-                        onCancelWait = {
-                            EnterpriseAuth.cancelSignIn()
-                            state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseCancelWait)
-                        },
-                        onStartBrowser = { url, org, provider ->
-                            EnterpriseAuth.clearError()
-                            state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseWaiting)
-                            if (org.isNotBlank()) EnterpriseAuth.startSso(ctx, url, org)
-                            else EnterpriseAuth.startSocial(ctx, url, "", provider)
-                        },
-                        onStartToken = { url, tok ->
-                            EnterpriseAuth.clearError()
-                            state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseWaiting)
-                            EnterpriseAuth.signInWithToken(url, tok)
-                        },
-                    )
-                    OnboardingLogic.Step.LOCAL_SETUP -> LocalSetupStep(
-                        repair = repair,
-                        adding = adding,
-                        scan = scan,
-                        onPickPhoto = { photo.launch("image/*") },
-                        onCancelAdd = {
-                            DataClient.adding = false
-                            DataClient.pairingError = ""
-                        },
-                    )
-                    OnboardingLogic.Step.READY -> ReadyStep(
-                        state = state,
-                        hubs = displayedHubs,
-                        isPreview = previewPair != null,
-                        onConnectHub = { hub ->
-                            if (EnterpriseAuth.connectHub(hub)) onDone()
-                        },
-                        onWakeHub = { id -> EnterpriseAuth.wakeHub(id) },
-                        onRefreshHubs = { EnterpriseAuth.refreshHubs() },
-                        onSwitchLocal = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.SwitchToLocal) },
-                        onSignOut = {
-                            EnterpriseAuth.signOut()
-                            state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseSignedOut)
-                        },
-                        onOpenWorkspace = onDone,
-                    )
+                Spacer(Modifier.weight(1f))
+                WelcomeHero()
+                Spacer(Modifier.weight(1f))
+                WelcomeActions(
+                    onStart = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.Start) },
+                    onDemo = if (!adding) onDemo else null,
+                )
+                Spacer(Modifier.height(16.dp))
+            }
+        } else {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Column(
+                    Modifier
+                        .widthIn(max = if (isLandscape) 640.dp else 520.dp)
+                        .fillMaxWidth()
+                        .padding(
+                            start = if (isLandscape) 28.dp else 24.dp,
+                            end = if (isLandscape) 28.dp else 24.dp,
+                            top = if (isLandscape) 12.dp else 20.dp,
+                            bottom = if (isLandscape) 36.dp else 28.dp,
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscape) 16.dp else 20.dp),
+                ) {
+                    when (state.step) {
+                        OnboardingLogic.Step.WELCOME -> {
+                            WelcomeHero()
+                            WelcomeActions(
+                                onStart = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.Start) },
+                                onDemo = if (!adding) onDemo else null,
+                            )
+                        }
+                        OnboardingLogic.Step.CHOICE -> ChoiceStep(
+                            isLandscape = isLandscape,
+                            onEnterprise = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.ChooseEnterprise) },
+                            onLocal = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.ChooseLocal) },
+                        )
+                        OnboardingLogic.Step.ENTERPRISE_SIGN_IN -> EnterpriseSignInStep(
+                            state = state,
+                            initialTokenShown = previewCfg?.tokenShown == true,
+                            initialServerShown = previewCfg?.serverShown == true,
+                            onCancelWait = {
+                                EnterpriseAuth.cancelSignIn()
+                                state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseCancelWait)
+                            },
+                            onStartBrowser = { url, org, provider ->
+                                EnterpriseAuth.clearError()
+                                lastProvider = if (provider.isEmpty()) "google" else provider
+                                state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseWaiting)
+                                if (org.isNotBlank()) EnterpriseAuth.startSso(ctx, url, org)
+                                else EnterpriseAuth.startSocial(ctx, url, "", lastProvider)
+                            },
+                            onStartToken = { url, tok ->
+                                EnterpriseAuth.clearError()
+                                state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseWaiting)
+                                EnterpriseAuth.signInWithToken(url, tok)
+                            },
+                        )
+                        OnboardingLogic.Step.LOCAL_SETUP -> LocalSetupStep(
+                            repair = repair,
+                            adding = adding,
+                            scan = scan,
+                            onPickPhoto = { photo.launch("image/*") },
+                            onCancelAdd = {
+                                DataClient.adding = false
+                                DataClient.pairingError = ""
+                            },
+                        )
+                        OnboardingLogic.Step.READY -> ReadyStep(
+                            state = state,
+                            hubs = displayedHubs,
+                            isPreview = previewCfg != null,
+                            onConnectHub = { hub ->
+                                if (EnterpriseAuth.connectHub(hub)) onDone()
+                            },
+                            onWakeHub = { id -> EnterpriseAuth.wakeHub(id) },
+                            onRefreshHubs = { EnterpriseAuth.refreshHubs() },
+                            onSwitchLocal = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.SwitchToLocal) },
+                            onSignOut = {
+                                EnterpriseAuth.signOut()
+                                state = OnboardingLogic.reduce(state, OnboardingLogic.Action.EnterpriseSignedOut)
+                            },
+                            onOpenWorkspace = onDone,
+                        )
+                    }
                 }
             }
         }
@@ -249,19 +296,16 @@ private fun OnboardingTopBar(
             Row(
                 Modifier.testTag("onboard.progress"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                DMono(Msg.mobile_onboard_step(progress.current, progress.total), dfaint, 11)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (i in 1..progress.total) {
-                        Box(
-                            Modifier
-                                .width(20.dp)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(if (i <= progress.current) dcs.primary else dcs.outlineVariant),
-                        )
-                    }
+                for (i in 1..progress.total) {
+                    Box(
+                        Modifier
+                            .width(24.dp)
+                            .height(3.5.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (i <= progress.current) dcs.primary else dcs.outlineVariant),
+                    )
                 }
             }
         }
@@ -269,21 +313,15 @@ private fun OnboardingTopBar(
 }
 
 @Composable
-private fun WelcomeStep(
-    isLandscape: Boolean,
-    onStart: () -> Unit,
-    onDemo: (() -> Unit)?,
-) {
+private fun WelcomeHero() {
     val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    if (!isLandscape) Spacer(Modifier.height(24.dp))
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Image(
             painter = painterResource(if (light) R.drawable.brand_light else R.drawable.brand_dark),
             contentDescription = null,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)),
+            modifier = Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)),
             contentScale = ContentScale.Fit,
         )
-        DMono("BACKPLANE", dcs.primary, 12, bold = true)
         Text(
             Msg.onboard_welcome_title,
             color = dcs.onSurface,
@@ -301,7 +339,13 @@ private fun WelcomeStep(
             modifier = Modifier.testTag("onboard.welcome.subhead"),
         )
     }
+}
 
+@Composable
+private fun WelcomeActions(
+    onStart: () -> Unit,
+    onDemo: (() -> Unit)?,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         DBtn(Msg.onboard_welcome_cta, true, true, Modifier.fillMaxWidth().height(48.dp).testTag("onboard.welcome.cta"), onClick = onStart)
         if (onDemo != null) {
@@ -416,20 +460,39 @@ private fun ChoiceCard(
     }
 }
 
+private fun resolveEnterpriseError(raw: String): String = when (raw) {
+    "enterprise.policy.revoked" -> Msg.enterprise_policy_revoked
+    "enterprise.policy.invalid" -> Msg.enterprise_policy_invalid
+    "enterprise.policy.unverified" -> Msg.enterprise_policy_unverified
+    "onboard.enterprise.error.unreachable" -> Msg.onboard_enterprise_error_unreachable
+    "onboard.enterprise.error.expired" -> Msg.onboard_enterprise_error_expired
+    else -> Tr.t(raw)
+}
+
 @Composable
 private fun EnterpriseSignInStep(
     state: OnboardingLogic.State,
+    initialTokenShown: Boolean,
+    initialServerShown: Boolean,
     onCancelWait: () -> Unit,
     onStartBrowser: (url: String, org: String, provider: String) -> Unit,
     onStartToken: (url: String, token: String) -> Unit,
 ) {
     var urlText by remember { mutableStateOf(EnterpriseAuth.baseUrl.ifEmpty { EnterpriseLogic.DEFAULT_URL }) }
     var orgText by remember { mutableStateOf(EnterpriseAuth.orgSlug) }
-    var serverShown by remember { mutableStateOf(false) }
-    var tokenShown by remember { mutableStateOf(false) }
+    var serverShown by remember(initialServerShown) { mutableStateOf(initialServerShown) }
+    var tokenShown by remember(initialTokenShown) { mutableStateOf(initialTokenShown) }
     var tokenText by remember { mutableStateOf("") }
     var tokenFocused by remember { mutableStateOf(false) }
 
+    LaunchedEffect(state.signInStatus) {
+        val err = (state.signInStatus as? OnboardingLogic.SignInStatus.Error)?.message ?: return@LaunchedEffect
+        if (OnboardingLogic.isUnreachableError(resolveEnterpriseError(err))) {
+            serverShown = true
+        }
+    }
+
+    val isWaiting = state.signInStatus is OnboardingLogic.SignInStatus.Waiting
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
             Msg.onboard_enterprise_title,
@@ -439,16 +502,18 @@ private fun EnterpriseSignInStep(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.testTag("onboard.enterprise.title"),
         )
-        Text(
-            Msg.onboard_enterprise_subhead,
-            color = dcs.onSurfaceVariant,
-            fontFamily = BpUi,
-            fontSize = 14.sp,
-            modifier = Modifier.testTag("onboard.enterprise.subhead"),
-        )
+        if (!isWaiting) {
+            Text(
+                Msg.onboard_enterprise_subhead,
+                color = dcs.onSurfaceVariant,
+                fontFamily = BpUi,
+                fontSize = 14.sp,
+                modifier = Modifier.testTag("onboard.enterprise.subhead"),
+            )
+        }
     }
 
-    if (state.signInStatus is OnboardingLogic.SignInStatus.Waiting) {
+    if (isWaiting) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -457,21 +522,34 @@ private fun EnterpriseSignInStep(
                 .border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)
                 .padding(16.dp)
                 .testTag("onboard.enterprise.waiting"),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = dcs.primary)
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp, color = dcs.primary)
                 Text(Msg.onboard_enterprise_waiting_title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
             Text(Msg.onboard_enterprise_waiting_desc, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 20.sp)
-            DBtn(Msg.onboard_enterprise_waiting_cancel, false, true, Modifier.testTag("onboard.enterprise.cancel"), onClick = onCancelWait)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DBtn(Msg.onboard_enterprise_waiting_open, false, true, Modifier.testTag("onboard.enterprise.open")) {
+                    onStartBrowser(urlText, orgText, if (orgText.isBlank()) "google" else "")
+                }
+                DBtn(Msg.onboard_enterprise_waiting_cancel, false, true, Modifier.testTag("onboard.enterprise.cancel"), onClick = onCancelWait)
+            }
         }
         return
     }
 
     when (val s = state.signInStatus) {
-        is OnboardingLogic.SignInStatus.Error -> ErrorBanner(Msg.onboard_enterprise_error_title, Tr.t(s.message))
-        OnboardingLogic.SignInStatus.Expired -> ErrorBanner(Msg.onboard_enterprise_error_expired, "")
+        is OnboardingLogic.SignInStatus.Error -> UnifiedErrorBanner(
+            title = Msg.onboard_enterprise_error_title,
+            detail = resolveEnterpriseError(s.message),
+            onRetry = { onStartBrowser(urlText, orgText, if (orgText.isBlank()) "google" else "") },
+        )
+        OnboardingLogic.SignInStatus.Expired -> UnifiedErrorBanner(
+            title = Msg.onboard_enterprise_error_title,
+            detail = Msg.onboard_enterprise_error_expired,
+            onRetry = { onStartBrowser(urlText, orgText, if (orgText.isBlank()) "google" else "") },
+        )
         else -> {}
     }
 
@@ -479,14 +557,14 @@ private fun EnterpriseSignInStep(
         DField(
             orgText,
             { orgText = it; EnterpriseAuth.clearError() },
-            Msg.mobile_enterprise_org,
+            Msg.enterprise_org_optional,
             Modifier.testTag("enterprise.org"),
             single = true,
             keyboard = KeyboardOptions(imeAction = ImeAction.Done, autoCorrectEnabled = false),
             actions = KeyboardActions(onDone = {
                 if (orgText.isNotBlank()) onStartBrowser(urlText, orgText, "")
             }),
-            mono = true,
+            mono = false,
         )
 
         val urlReady = urlText.trim().isNotEmpty()
@@ -503,13 +581,13 @@ private fun EnterpriseSignInStep(
             }
         }
 
+        // Same quiet style for both secondary disclosures
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             DText(
                 if (tokenShown) Msg.onboard_enterprise_token_hide else Msg.onboard_enterprise_token_toggle,
-                dcs.primary,
+                dcs.onSurfaceVariant,
                 13,
                 Modifier.clickable { tokenShown = !tokenShown }.padding(vertical = 4.dp).testTag("enterprise.token.toggle"),
-                bold = true,
                 lines = 1,
             )
             DText(
@@ -567,7 +645,7 @@ private fun EnterpriseSignInStep(
 }
 
 @Composable
-private fun ErrorBanner(title: String, detail: String) {
+private fun UnifiedErrorBanner(title: String, detail: String, onRetry: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -576,12 +654,16 @@ private fun ErrorBanner(title: String, detail: String) {
             .border(BorderStroke(1.dp, dcs.error.copy(alpha = 0.6f)), dShape)
             .padding(12.dp)
             .testTag("onboard.enterprise.error"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(title, color = dcs.error, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = dcs.error, modifier = Modifier.size(16.dp))
+            Text(title, color = dcs.error, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
         if (detail.isNotEmpty()) {
             Text(detail, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
         }
+        DBtn(Msg.onboard_enterprise_retry, false, true, Modifier.testTag("onboard.enterprise.retry"), small = true, onClick = onRetry)
     }
 }
 
@@ -593,6 +675,7 @@ private fun LocalSetupStep(
     onPickPhoto: () -> Unit,
     onCancelAdd: () -> Unit,
 ) {
+    val clipboard = LocalClipboardManager.current
     var text by remember(DataClient.pairEpoch) { mutableStateOf("") }
     var address by remember(DataClient.pairEpoch) { mutableStateOf("") }
     var code by remember(DataClient.pairEpoch) { mutableStateOf("") }
@@ -626,17 +709,27 @@ private fun LocalSetupStep(
 
     DBtn(Msg.native_pair_scan, true, !DataClient.pairingBusy, Modifier.fillMaxWidth().height(48.dp).testTag("pair.scan"), onClick = scan.start)
 
+    // Link field + inline Paste button (1:1 parity with iOS)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        DField(
-            text,
-            { text = it },
-            "http://host:3787/pair#invite=…",
-            Modifier.testTag("pair.field"),
-            single = true,
-            keyboard = KeyboardOptions(imeAction = ImeAction.Done),
-            actions = KeyboardActions(onDone = { pairGo() }),
-            mono = true,
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            DField(
+                text,
+                { text = it },
+                "http://host:3787/pair#invite=…",
+                Modifier.weight(1f).testTag("pair.field"),
+                single = true,
+                keyboard = KeyboardOptions(imeAction = ImeAction.Done),
+                actions = KeyboardActions(onDone = { pairGo() }),
+                mono = true,
+            )
+            DBtn(Msg.android_paste, false, true, Modifier.testTag("pair.paste"), small = true) {
+                clipboard.getText()?.text?.trim()?.takeIf { it.isNotEmpty() }?.let { text = it }
+            }
+        }
         if (DataClient.pairingError.isNotEmpty()) {
             Text(Tr.t(DataClient.pairingError), color = dcs.error, fontFamily = BpUi, fontSize = 13.sp)
         }
@@ -645,13 +738,19 @@ private fun LocalSetupStep(
         }
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-        DBtn(Msg.android_pair_photo, false, !DataClient.pairingBusy, Modifier.testTag("pair.photo"), onClick = onPickPhoto, small = true)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
         DText(
-            Msg.android_pair_code,
+            Msg.ios_pair_code_type,
             dcs.onSurfaceVariant,
-            13,
+            14,
             Modifier.clickable { showShortCode = !showShortCode }.padding(vertical = 4.dp).testTag("pair.shortcode.toggle"),
+            lines = 1,
+        )
+        DText(
+            Msg.android_pair_photo,
+            dcs.onSurfaceVariant,
+            14,
+            Modifier.clickable(onClick = onPickPhoto).padding(vertical = 4.dp).testTag("pair.photo"),
             lines = 1,
         )
         if (adding && DataClient.link != null) {
@@ -697,26 +796,18 @@ private fun ReadyStep(
             "onboard.enterprise.pricing.botonly" -> Msg.onboard_enterprise_pricing_botonly
             else -> null
         }
+        val primaryHub = hubs.firstOrNull { it.canConnect }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                Msg.onboard_ready_title,
-                color = dcs.onSurface,
-                fontFamily = BpUi,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.testTag("onboard.ready.title"),
-            )
-            Text(
-                if (orgDisplay.isNotEmpty()) Msg.onboard_ready_subhead_enterprise(orgDisplay) else Msg.onboard_ready_subhead_local,
-                color = dcs.onSurfaceVariant,
-                fontFamily = BpUi,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                modifier = Modifier.testTag("onboard.ready.subhead"),
-            )
-        }
+        Text(
+            Msg.onboard_ready_title,
+            color = dcs.onSurface,
+            fontFamily = BpUi,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.testTag("onboard.ready.title"),
+        )
 
+        // Single org-configured summary card (no duplicate org name)
         Column(
             Modifier
                 .fillMaxWidth()
@@ -727,13 +818,13 @@ private fun ReadyStep(
                 .testTag("onboard.ready.orgcard"),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = dok, modifier = Modifier.size(18.dp))
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = dok, modifier = Modifier.padding(top = 2.dp).size(18.dp))
                 Text(summaryText, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
             }
             if (emailDisplay.isNotEmpty()) {
                 Text(
-                    emailDisplay,
+                    OnboardingLogic.middleTruncate(emailDisplay, 42),
                     color = dcs.onSurfaceVariant,
                     fontFamily = BpMono,
                     fontSize = 12.sp,
@@ -743,10 +834,28 @@ private fun ReadyStep(
                 )
             }
             if (pricingText != null) {
-                DMono(pricingText, dfaint, 12, Modifier.testTag("onboard.ready.pricing"))
+                Text(
+                    pricingText,
+                    color = dcs.onSurfaceVariant,
+                    fontFamily = BpUi,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    modifier = Modifier.testTag("onboard.ready.pricing"),
+                )
             }
         }
 
+        // Single focal primary CTA
+        DBtn(
+            Msg.onboard_ready_cta,
+            true,
+            primaryHub != null,
+            Modifier.fillMaxWidth().height(48.dp).testTag("onboard.ready.cta"),
+        ) {
+            primaryHub?.let(onConnectHub)
+        }
+
+        // Cloud Hubs (secondary per-row actions)
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 DMono(Msg.mobile_enterprise_hubs.uppercase(), dfaint, 11, bold = true)
@@ -764,13 +873,13 @@ private fun ReadyStep(
             }
         }
 
+        // Reversible footer — both links use the exact same quiet secondary style
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             DText(
                 Msg.mobile_onboard_switch_local,
-                dcs.primary,
+                dcs.onSurfaceVariant,
                 13,
                 Modifier.clickable(onClick = onSwitchLocal).padding(vertical = 4.dp).testTag("onboard.switch.local"),
-                bold = true,
                 lines = 1,
             )
             Spacer(Modifier.weight(1f))
@@ -783,23 +892,14 @@ private fun ReadyStep(
             )
         }
     } else {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                Msg.onboard_ready_title,
-                color = dcs.onSurface,
-                fontFamily = BpUi,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.testTag("onboard.ready.title"),
-            )
-            Text(
-                Msg.onboard_ready_subhead_local,
-                color = dcs.onSurfaceVariant,
-                fontFamily = BpUi,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-            )
-        }
+        Text(
+            Msg.onboard_ready_title,
+            color = dcs.onSurface,
+            fontFamily = BpUi,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.testTag("onboard.ready.title"),
+        )
 
         if (state.localHubName.isNotEmpty()) {
             Row(
@@ -855,78 +955,131 @@ private fun ReadyCloudHubRow(
             }
         }
         if (hub.canConnect) {
-            DBtn(Msg.mobile_enterprise_hub_connect, true, true, Modifier.testTag("enterprise.hub.connect.${hub.id}"), small = true) { onConnect(hub) }
+            DBtn(Msg.mobile_enterprise_hub_connect, false, true, Modifier.testTag("enterprise.hub.connect.${hub.id}"), small = true) { onConnect(hub) }
         } else if (hub.canWake) {
             DBtn(Msg.mobile_enterprise_hub_wake, false, hub.id !in EnterpriseAuth.wakingIds, Modifier.testTag("enterprise.hub.wake.${hub.id}"), small = true) { onWake(hub.id) }
         }
     }
 }
 
-private fun buildPreviewPreset(name: String): Pair<OnboardingLogic.State, List<EnterpriseLogic.CloudHub>?> {
+private data class PreviewConfig(
+    val state: OnboardingLogic.State,
+    val hubs: List<EnterpriseLogic.CloudHub>? = null,
+    val tokenShown: Boolean = false,
+    val serverShown: Boolean = false,
+)
+
+private fun buildPreviewPreset(name: String): PreviewConfig {
     val sampleHubs = listOf(
         EnterpriseLogic.CloudHub("00000000-0000-4000-8000-000000000001", "acme-lab-hub", "running", "connected", "us-west"),
         EnterpriseLogic.CloudHub("00000000-0000-4000-8000-000000000002", "pcb-build-node", "stopped", "", "eu-central"),
     )
     var st = OnboardingLogic.initial(repair = false, adding = false, enterpriseSignedIn = false)
     return when (name) {
-        "welcome" -> st to null
-        "choice" -> OnboardingLogic.reduce(st, OnboardingLogic.Action.Start) to null
+        "welcome" -> PreviewConfig(st)
+        "choice" -> PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.Start))
         "enterprise_idle" -> {
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
-            OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise) to null
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise))
+        }
+        "enterprise_token" -> {
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise), tokenShown = true)
+        }
+        "enterprise_server" -> {
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise), serverShown = true)
         }
         "enterprise_waiting" -> {
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
-            OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseWaiting) to null
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseWaiting))
         }
         "enterprise_error" -> {
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
-            OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseError(Msg.onboard_enterprise_error_unreachable)) to null
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseError("onboard.enterprise.error.unreachable")), serverShown = true)
         }
         "enterprise_expired" -> {
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
-            OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseExpired) to null
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.EnterpriseExpired))
         }
-        "local_setup" -> {
-            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
-            OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseLocal) to null
-        }
-        "local_ready" -> {
-            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
-            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseLocal)
-            OnboardingLogic.reduce(st, OnboardingLogic.Action.LocalPaired("bench-workstation.local")) to null
-        }
-        "enterprise_ready" -> {
+        "enterprise_policy_blocked" -> {
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
-            OnboardingLogic.reduce(
+            st = OnboardingLogic.reduce(
                 st,
                 OnboardingLogic.Action.EnterpriseSignedIn(
                     orgName = "Acme Hardware",
                     email = "alex@acme.example",
-                    policyState = "active",
+                    policyState = "revoked",
                     seatTier = "enterprise_full",
-                    pricingEnabled = true,
+                    pricingEnabled = false,
                 ),
-            ) to sampleHubs
+            )
+            PreviewConfig(st)
+        }
+        "local_setup" -> {
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseLocal))
+        }
+        "local_ready" -> {
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseLocal)
+            PreviewConfig(OnboardingLogic.reduce(st, OnboardingLogic.Action.LocalPaired("bench-workstation.local")))
+        }
+        "enterprise_ready" -> {
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
+            PreviewConfig(
+                OnboardingLogic.reduce(
+                    st,
+                    OnboardingLogic.Action.EnterpriseSignedIn(
+                        orgName = "Acme Hardware",
+                        email = "alex@acme.example",
+                        policyState = "active",
+                        seatTier = "enterprise_full",
+                        pricingEnabled = true,
+                    ),
+                ),
+                hubs = sampleHubs,
+            )
+        }
+        "enterprise_ready_botonly" -> {
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
+            st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
+            PreviewConfig(
+                OnboardingLogic.reduce(
+                    st,
+                    OnboardingLogic.Action.EnterpriseSignedIn(
+                        orgName = "Acme Hardware",
+                        email = "sam@acme.example",
+                        policyState = "active",
+                        seatTier = "bot_only",
+                        pricingEnabled = true,
+                    ),
+                ),
+                hubs = sampleHubs,
+            )
         }
         "enterprise_ready_long" -> {
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.Start)
             st = OnboardingLogic.reduce(st, OnboardingLogic.Action.ChooseEnterprise)
-            OnboardingLogic.reduce(
-                st,
-                OnboardingLogic.Action.EnterpriseSignedIn(
-                    orgName = "Northwestern Precision Avionics & Embedded Systems Corp",
-                    email = "alexandra.k.engineering-lead@northwestern-precision-avionics.example.com",
-                    policyState = "active",
-                    seatTier = "bot_only",
-                    pricingEnabled = true,
+            PreviewConfig(
+                OnboardingLogic.reduce(
+                    st,
+                    OnboardingLogic.Action.EnterpriseSignedIn(
+                        orgName = "Northwestern Precision Avionics & Embedded Systems Corp",
+                        email = "alexandra.k.engineering-lead@northwestern-precision-avionics.example.com",
+                        policyState = "active",
+                        seatTier = "bot_only",
+                        pricingEnabled = true,
+                    ),
                 ),
-            ) to sampleHubs
+                hubs = sampleHubs,
+            )
         }
-        else -> st to null
+        else -> PreviewConfig(st)
     }
 }

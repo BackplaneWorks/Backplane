@@ -149,4 +149,36 @@ enum EnterpriseLogic {
 
     /// The address this phone reaches a Cloud Hub at: the server carries the hub's own surface under /v1/relay/hub/<id>.
     static func hubBase(base: String, id: String) -> String { base + "/v1/relay/hub/" + id }
+
+    // MARK: Account Profile & Org Policy
+
+    struct AccountProfile: Equatable {
+        let email: String
+        let orgName: String
+        let orgSlug: String
+        let policyState: String
+        let seatTier: String
+        let pricingEnabled: Bool
+    }
+
+    /// Parses GET /v1/me (or /v1/auth/me) JSON into account, org, policy state, and seat tier metadata.
+    static func parseProfile(_ json: Any?) -> AccountProfile? {
+        guard let o = json as? [String: Any] else { return nil }
+        let email = (o["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let orgName = ((o["tenantName"] as? String) ?? (o["orgName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let orgSlug = ((o["tenantSlug"] as? String) ?? (o["orgSlug"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let policyObj = o["policy"] as? [String: Any]
+        let policyState = ((o["policyState"] as? String) ?? (o["policy_state"] as? String) ?? (policyObj?["state"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let seatTier = ((o["seatTier"] as? String) ?? (o["seat_tier"] as? String) ?? (policyObj?["seatTier"] as? String) ?? (o["plan"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let pricingEnabled = (o["pricingEnabled"] as? Bool) ?? (o["pricing_enabled"] as? Bool) ?? (o["showPricing"] as? Bool) ?? (policyObj?["pricingEnabled"] as? Bool) ?? false
+        if email.isEmpty && orgName.isEmpty && orgSlug.isEmpty && policyState.isEmpty { return nil }
+        return AccountProfile(
+            email: email,
+            orgName: orgName,
+            orgSlug: orgSlug,
+            policyState: policyState,
+            seatTier: seatTier,
+            pricingEnabled: pricingEnabled
+        )
+    }
 }

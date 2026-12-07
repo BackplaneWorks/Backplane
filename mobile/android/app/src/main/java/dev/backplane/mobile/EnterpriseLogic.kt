@@ -222,6 +222,9 @@ object EnterpriseLogic {
         val orgName: String,
         val orgSlug: String,
         val role: String,
+        val policyState: String = "",
+        val seatTier: String = "",
+        val pricingEnabled: Boolean = false,
     )
 
     fun parseProfile(json: String): EnterpriseProfile? {
@@ -231,8 +234,22 @@ object EnterpriseLogic {
         val orgName = o.optString("tenantName").ifEmpty { o.optString("orgName") }.trim()
         val orgSlug = o.optString("tenantSlug").ifEmpty { o.optString("orgSlug") }.trim()
         val role = o.optString("role").trim()
-        if (email.isEmpty() && orgName.isEmpty() && orgSlug.isEmpty()) return null
-        return EnterpriseProfile(email, displayName, orgName, orgSlug, role)
+        val policyObj = o.optJSONObject("policy")
+        val policyState = o.optString("policyState")
+            .ifEmpty { o.optString("policy_state") }
+            .ifEmpty { policyObj?.optString("state").orEmpty() }
+            .trim()
+        val seatTier = o.optString("seatTier")
+            .ifEmpty { o.optString("seat_tier") }
+            .ifEmpty { policyObj?.optString("seatTier").orEmpty() }
+            .ifEmpty { o.optString("plan") }
+            .trim()
+        val pricingEnabled = o.optBoolean("pricingEnabled", false) ||
+            o.optBoolean("pricing_enabled", false) ||
+            o.optBoolean("showPricing", false) ||
+            (policyObj?.optBoolean("pricingEnabled", false) == true)
+        if (email.isEmpty() && orgName.isEmpty() && orgSlug.isEmpty() && policyState.isEmpty()) return null
+        return EnterpriseProfile(email, displayName, orgName, orgSlug, role, policyState, seatTier, pricingEnabled)
     }
 
     enum class CloudHubStatus { ONLINE, STARTING, STOPPING, STOPPED }

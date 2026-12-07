@@ -563,7 +563,7 @@ ios.picker.title	Model & effort	モデルと推論レベル	Modelo y esfuerzo
 ios.thread.agent.stopped	Agent stopped unexpectedly	エージェントが予期せず停止しました	El agente se detuvo inesperadamente
 ios.effort.xhigh	Extra high	最高	Muy alto
 mobile.enterprise.title	Backplane Enterprise	Backplane Enterprise	Backplane Enterprise
-mobile.enterprise.blurb	Sign in to access your Cloud Hubs and alerts.	サインインしてCloud Hubと通知を利用します。	Inicia sesión para ver tus Cloud Hubs y alertas.
+mobile.enterprise.blurb	Access your organization's Cloud Hubs and alerts.	組織のCloud Hubと通知にアクセスします。	Accede a los Cloud Hubs y alertas de tu organización.
 mobile.enterprise.signin	Sign in with Backplane Enterprise	Backplane Enterprise でサインイン	Iniciar sesión con Backplane Enterprise
 mobile.enterprise.server	Server address	サーバーのアドレス	Dirección del servidor
 mobile.enterprise.org	Organization (optional)	組織(任意)	Organización (opcional)
@@ -5608,7 +5608,7 @@ quota.paused.continue	Continue anyway	そのまま続行	Continuar de todos modo
 quota.paused.stop	Stop	停止	Detener
 ask.other.multi	Or type another answer	または別の回答を入力	O escribe otra respuesta
 ask.type.answer	Type your answer	回答を入力	Escribe tu respuesta
-native.demo.try	Try Demo	デモを試す	Probar demo
+native.demo.try	Try demo	デモを試す	Probar demo
 native.demo.badge	DEMO	デモ	DEMO
 native.demo.exit	Connect hub	ハブに接続	Conectar hub
 native.demo.banner	Offline demo workspace — no hub required	オフラインデモ — ハブ不要	Espacio demo sin conexión — no requiere hub
@@ -5635,7 +5635,7 @@ native.demo.model.reset	Reset view	視点をリセット	Restablecer vista
 native.demo.zoom.in	Zoom in	拡大	Acercar
 native.demo.zoom.out	Zoom out	縮小	Alejar
 enterprise.title	Backplane Enterprise	Backplane Enterprise	Backplane Enterprise
-enterprise.subtitle	Sync settings and connect your organization.	設定を同期し、組織に接続します。	Sincroniza ajustes y conecta tu organización.
+enterprise.subtitle	Your organization's providers, policy, and settings.	組織のプロバイダー・ポリシー・設定を適用します。	Proveedores, política y ajustes de tu organización.
 enterprise.status.connected	Connected	接続済み	Conectado
 enterprise.status.disconnected	Not signed in	未サインイン	Sin sesión
 enterprise.status.expired	Sign-in expired	サインイン期限切れ	Sesión expirada
@@ -5836,7 +5836,7 @@ onboard.enterprise.token.toggle	Use API token	APIトークンを使用	Usar toke
 onboard.enterprise.token.hide	Hide API token	APIトークンを隠す	Ocultar token de API
 onboard.enterprise.token.cta	Connect with token	トークンで接続	Conectar con token
 onboard.enterprise.waiting.title	Finish in your browser	ブラウザーで完了してください	Termina en tu navegador
-onboard.enterprise.waiting.desc	Complete sign-in in your browser. This page updates automatically.	ブラウザーでサインインを完了すると自動で切り替わります。	Completa el inicio de sesión en tu navegador. Esta pantalla se actualiza sola.
+onboard.enterprise.waiting.desc	This screen updates when you're done.	完了するとこの画面が自動で切り替わります。	Esta pantalla se actualiza al terminar.
 onboard.enterprise.waiting.open	Open sign-in page	サインインページを開く	Abrir página de acceso
 onboard.enterprise.waiting.cancel	Cancel	キャンセル	Cancelar
 onboard.enterprise.error.title	Sign-in failed	サインインに失敗しました	Error al iniciar sesión
@@ -5850,14 +5850,14 @@ onboard.enterprise.configured.org	Managed by {org}.	{org} により管理され�
 onboard.enterprise.configured.cloud	Providers, policy and Cloud Hub set by {org}.	プロバイダー・ポリシー・Cloud Hubは {org} により設定済みです。	Proveedores, política y Cloud Hub definidos por {org}.
 onboard.enterprise.seat.full	Enterprise Full seat	Enterprise Fullシート	Puesto Enterprise Full
 onboard.enterprise.seat.botonly	Bot-Only seat	Bot専用シート	Puesto Solo-Bots
-onboard.enterprise.pricing.full	$49/mo Enterprise Full seat.	Enterprise Fullシート: 月額$49。	Puesto Enterprise Full: $49/mes.
-onboard.enterprise.pricing.botonly	$5/mo Bot-Only seat.	Bot専用シート: 月額$5。	Puesto Solo-Bots: $5/mes.
+onboard.enterprise.pricing.full	Enterprise Full · $49/mo	Enterprise Full · 月額$49	Enterprise Full · $49/mes
+onboard.enterprise.pricing.botonly	Bot-Only · $5/mo	Bot専用 · 月額$5	Solo-Bots · $5/mes
 onboard.ready.title	Ready to build	準備完了	Listo para empezar
 onboard.ready.subhead.local	Setup is complete. Open your workspace to start.	設定が完了しました。ワークスペースを開いて始めましょう。	Configuración completa. Abre tu espacio de trabajo.
 onboard.ready.subhead.enterprise	Connected to {org}. Open your workspace to start.	{org} に接続しました。ワークスペースを開いて始めましょう。	Conectado a {org}. Abre tu espacio de trabajo.
 onboard.ready.cta	Open workspace	ワークスペースを開く	Abrir espacio de trabajo
 mobile.onboard.local.title	Pair your computer	コンピューターとペアリング	Vincula tu equipo
-mobile.onboard.local.subhead	Open Settings → Devices → Add a device.	設定 → デバイス → デバイスを追加 を開きます。	Abre Ajustes → Dispositivos → Añadir dispositivo.
+mobile.onboard.local.subhead	On your computer: Settings → Devices → Add a device.	コンピューターで: 設定 → デバイス → デバイスを追加	En tu equipo: Ajustes → Dispositivos → Añadir dispositivo.
 mobile.onboard.server.custom	Custom server	カスタムサーバー	Servidor personalizado
 mobile.onboard.switch.local	Use local hub instead	ローカルハブを使う	Usar hub local en su lugar
 mobile.onboard.step	Step {n} of {total}	ステップ {n} / {total}	Paso {n} de {total}
