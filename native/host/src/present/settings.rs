@@ -46,7 +46,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
 ];
 /// Other names a page is found by in a client's search (`aka` on its menu row, one a line).
 const AKA: &[(&str, &[&str])] = &[
-    ("general", &["Appearance", "Theme", "Dark", "Light", "Font", "Font size", "Scale", "Text size", "Sidebar", "Thread list", "Threads", "Threads and git", "Git", "Worktrees", "Attachments", "Mouse", "Trackpad", "Zoom", "Pan", "Scroll", "Browser", "Start page", "Keyboard", "Shortcuts"]),
+    ("general", &["Appearance", "Theme", "Dark", "Light", "Font", "Font size", "Scale", "Text size", "Sidebar", "Thread list", "Tray", "System tray", "Menu bar", "Menu bar icon", "Threads", "Threads and git", "Git", "Worktrees", "Attachments", "Mouse", "Trackpad", "Zoom", "Pan", "Scroll", "Browser", "Start page", "Keyboard", "Shortcuts"]),
     ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Budget", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
     ("enterprise", &["Cloud", "SSO", "Hubs", "Remote hub", "Sync", "Autolink", "Sign in"]),
     ("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts", "Sound"]),
@@ -150,6 +150,7 @@ fn appearance(st: &State) -> Vec<Value> {
         row("Thread list", "Group by project or sort by activity.", chips(&["projects", "active"], if set(st, "sidebar.view", "") == "active" { "active" } else { "projects" }, "sidebar.view")),
         row("Only threads that need attention", "Show pinned, running, or waiting threads only.", chips(&["on", "off"], onoff(crate::present::sections::attention_only(st)), crate::present::sections::ATTENTION)),
         row("Group projects", "Group quiet projects by git owner or folder.", chips(&["on", "off"], onoff(crate::present::sections::groups_on(st)), crate::present::sections::GROUPS)),
+        row("Show tray icon", "Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.", chips(&["on", "off"], onoff(set(st, "tray.enabled", "on") != "off"), "tray.enabled")),
     ]
 }
 
@@ -2664,5 +2665,23 @@ mod tests {
         assert!(matches_query("cost cap").contains(&"accounts:Default per-task budget (USD)".to_string()));
         assert!(matches_query("5-hour").contains(&"accounts:Unattended 5-hour usage stop (%)".to_string()));
         assert!(matches_query("weekly reserve").contains(&"accounts:Unattended weekly usage stop (%)".to_string()));
+        assert!(matches_query("tray").contains(&"general:Show tray icon".to_string()));
+        assert!(matches_query("menu bar").contains(&"general:Show tray icon".to_string()));
+    }
+
+    #[test] fn appearance_includes_show_tray_icon_toggle_default_on() {
+        let mut st = State::default();
+        let rows = appearance(&st);
+        let tray = rows.iter().find(|r| r["label"] == "Show tray icon").expect("Show tray icon row");
+        assert_eq!(tray["buttons"][0]["value"], "tray.enabled=on");
+        assert_eq!(tray["buttons"][0]["on"], true);
+        assert_eq!(tray["buttons"][1]["value"], "tray.enabled=off");
+        assert_eq!(tray["buttons"][1]["on"], false);
+
+        st.settings.insert("tray.enabled".into(), "off".into());
+        let rows2 = appearance(&st);
+        let tray2 = rows2.iter().find(|r| r["label"] == "Show tray icon").expect("Show tray icon row");
+        assert_eq!(tray2["buttons"][0]["on"], false);
+        assert_eq!(tray2["buttons"][1]["on"], true);
     }
 }

@@ -6067,3 +6067,5 @@ onboard.tools.subhead = KiCad para placas y esquemáticos; SolidCraft y FreeCAD 
 onboard.uber.subhead = Ponle nombre a tu asistente principal y elige su gato.
 onboard.welcome.usage.off = Uso anónimo: Desactivado
 onboard.welcome.usage.on = Uso anónimo: Activado
+gpui.tray.show = Mostrar icono en la bandeja
+gpui.tray.show.note = Mantén un icono de Backplane en la bandeja del sistema o en la barra de menús para ver qué se está ejecutando y qué te necesita mientras la ventana está cerrada.

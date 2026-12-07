@@ -5915,6 +5915,8 @@ onboard.tools.subhead	KiCad for boards and schematics; SolidCraft and FreeCAD fo
 onboard.uber.subhead	Name your main assistant and pick its cat.	メインアシスタントの名前と猫アイコンを選びます。	Ponle nombre a tu asistente principal y elige su gato.
 onboard.welcome.usage.off	Anonymous usage: Off	匿名利用データ: オフ	Uso anónimo: Desactivado
 onboard.welcome.usage.on	Anonymous usage: On	匿名利用データ: オン	Uso anónimo: Activado
+gpui.tray.show	Show tray icon	トレイアイコンを表示	Mostrar icono en la bandeja
+gpui.tray.show.note	Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.	ウィンドウを閉じている間も実行中の作業や確認が必要な項目がわかるよう、システムトレイまたはメニューバーに Backplane アイコンを表示します。	Mantén un icono de Backplane en la bandeja del sistema o en la barra de menús para ver qué se está ejecutando y qué te necesita mientras la ventana está cerrada.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

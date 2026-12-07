@@ -6067,3 +6067,5 @@ onboard.tools.subhead = KiCad for boards and schematics; SolidCraft and FreeCAD 
 onboard.uber.subhead = Name your main assistant and pick its cat.
 onboard.welcome.usage.off = Anonymous usage: Off
 onboard.welcome.usage.on = Anonymous usage: On
+gpui.tray.show = Show tray icon
+gpui.tray.show.note = Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.

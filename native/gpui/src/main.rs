@@ -110,8 +110,10 @@ impl Backplane {
         cx.spawn(async move |weak,cx|{while let Ok(link)=OPENED.1.recv().await {if weak.update(cx,|this,cx|screens::pair::incoming(this,&link,cx)).is_err(){break;}}}).detach();
         let(hub_at,token_file)=(screens::attach::Target::from(&config.hub,&config.token_file),config.token_file.clone());
         let elsewhere=hubs::elsewhere(&config.hub);let(tx,events)=hub::connect(config);
-        // started with a thread's link (the system's handler for backplane://): the hub opens it once the window is up
+        // started with a thread's link (the system's handler for backplane:// or tray --open-thread / --open-settings): the hub opens it once the window is up
         if let Some(l)=open_link {
+            eprintln!("GPUI_LOG {}",serde_json::json!({"cold_open_link":l}));
+            window.activate_window();
             if screens::linkroute::settings_page(&l).as_deref()==Some("accounts") {
                 cx.spawn(async move |weak,cx|{let _=weak.update(cx,|this,cx|this.open_accounts(cx));}).detach();
             } else { let _=tx.try_send(Command::Action("link-open".into(),l)); }
@@ -269,6 +271,23 @@ impl Backplane {
                 else if self.screens.browser_drive.contains_key(&owner) || self.screens.browser_drive.len() < 256 { self.screens.browser_drive.insert(owner.clone(), mode.clone()); }
                 if let Some((o,page))=&self.screens.browser {if *o==owner {let page=page.clone();let taken=!mode.is_empty();page.update(cx,|p,cx|p.set_taken(taken,cx));}}
             },
+            Event::TrayAction(action,thread)=>{
+                eprintln!("GPUI_LOG {}",serde_json::json!({"tray_action":action,"thread":thread}));
+                // On X11/Xwayland, activate_window() sends EWMH _NET_ACTIVE_WINDOW (unminimizing and raising
+                // the window); on Wayland compositors that decline focus stealing without an xdg_activation_v1
+                // token, the window manager surfaces it via the demands-attention/urgent hint.
+                let _=self.script_window.update(cx,|_,window,cx|{cx.activate(true);window.activate_window();});
+                match action.as_str() {
+                    "thread" if !thread.is_empty()=>{ let _=self.tx.try_send(Command::Action("link-open".into(),format!("backplane://thread/{thread}"))); }
+                    "settings"=>{ let _=self.tx.try_send(Command::Action("link-open".into(),"backplane://settings/appearance".into())); }
+                    _=>{}
+                }
+                cx.notify();
+            },
+            Event::TrayQuit=>{
+                eprintln!("GPUI_LOG {}",serde_json::json!({"tray_quit":true}));
+                self.close_window();
+            },
             Event::ViewShow(thread,kind,path,frame,token)=>{self.view_show(&thread,&kind,&path,&token,cx);self.kicad_bring(&thread,&frame,cx);self.solidcraft_follow(&thread,&path,cx);},
             Event::Pick(info)=>{ let slot=self.screens.pick_slot.unwrap_or(0); let card=screens::plot::card(&info); let pv=self.screens.pv(slot); if pv.picked.is_some() { pv.card=card.clone(); } if let Some(c)=card { screens::plotview::cross_probe(self,slot,&c); } screens::plotview::report_state(self); cx.notify(); }
             Event::Probe(slot,m) if slot>=3=>{ screens::plotview::frame_on(self,slot-3,&m); cx.notify(); }
@@ -284,7 +303,7 @@ impl Backplane {
             // a refused view leaves no page to wait for: the pressed tab gives way at once, and the window says why
             // while Settings is open the refusal is a press of its own (a Pair, a Save): said there, not left on the thread's line for after it shuts
             Event::Refused(e)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"refused":e.chars().take(160).collect::<String>()}));if let Some(p)=screens::proposal_modal::first(&self.data["thread"]["asks"]){self.screens.proposal_modal.set_refused(&p.ask,e);}else if screens::settings::is_open(self){self.screens.settings_ui.refused=Some(e);}else{self.error=e;}self.sent_back(cx);screens::viewer::forget_press();self.screens.rail_pending=None;self.screens.rail_at=None;self.ui_epoch+=1;cx.notify();}, // drawn now: a composer command's refusal (/project, /btw) came with no picture to repaint it
-            Event::Note(n)=>{self.note=n;self.ui_epoch+=1;cx.notify();},
+            Event::Note(n)=>{eprintln!("GPUI_LOG {}",serde_json::json!({"note":n}));self.note=n;self.ui_epoch+=1;cx.notify();},
             // the hub moved the composer on: a command left it, or the conversation's draft came back after an intent was saved. Another thread's is kept for when it opens
             Event::Compose(th,text)=>{if th==self.selected {self.input.update(cx,|input,cx|input.set(text.clone(),cx));}if text.is_empty(){self.drafts.remove(&th);}else{self.drafts.insert(th.clone(),text.clone());}self.screens.drafts.set(&th,&text);},
         }
