@@ -1678,6 +1678,11 @@ private struct SolidCraftWKWebView: UIViewRepresentable {
             post("console.error", args.map((a) => (a && (a.stack || a.message)) || String(a)).join(" "));
             return origErr.apply(console, args);
           };
+          const origWarn = console.warn;
+          console.warn = function(...args) {
+            post("console.warn", args.map((a) => (a && (a.stack || a.message)) || String(a)).join(" "));
+            return origWarn.apply(console, args);
+          };
           const armWatchdog = () => {
             setTimeout(() => {
               if (!window.__bpSolidCraftBootStarted) {
