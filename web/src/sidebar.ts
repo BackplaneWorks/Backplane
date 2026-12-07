@@ -577,6 +577,8 @@ export interface SidebarCallbacks {
   onSnoozeRow?: (value: string) => void;
   onToggleSection?: (toggle: string) => void;
   onToggleProjectFold?: (projectKey: string) => void;
+  /** Sidebar search input changed: refresh hub-filtered sections for parity with GPUI. */
+  onFilterChange?: (query: string) => void;
   /** Task folder actions (`folder-new`, `folder-rename`, `folder-delete`, `folder-fold`, `thread-file`). */
   onFolderAct?: (action: "folder-new" | "folder-rename" | "folder-delete" | "folder-fold" | "thread-file", value: string) => void;
   /** Generic hub sidebar action (`project-wait`, `projects-settle`, `project-archive`, etc.). */
@@ -1195,6 +1197,7 @@ export class SidebarView {
     this.filterInput.addEventListener("input", () => {
       this.filterText = this.filterInput.value.trim().toLowerCase();
       this.render();
+      this.cb.onFilterChange?.(this.filterText);
     });
 
     head.append(this.filterInput);
@@ -3642,9 +3645,10 @@ export class SidebarView {
         body.addEventListener("scroll", () => { this.paneScrollTop.set(tb.id, body.scrollTop); }, { passive: true });
         pane.appendChild(body);
         if (q) {
-          const filteredCount = body.querySelectorAll(
-            ".bp-thread-row, .bp-sec-proj-row, .bp-proj-head, .bp-crew-row, .bp-bot-row, .bp-room-row",
-          ).length;
+          const countSel = tb.id === "projects"
+            ? ".bp-sec-proj-row, .bp-proj-head"
+            : ".bp-thread-row, .bp-sec-proj-row, .bp-proj-head, .bp-crew-row, .bp-bot-row, .bp-room-row";
+          const filteredCount = body.querySelectorAll(countSel).length;
           // While filtering, let small Crew panes size to their content so rows (like ROOMS 1) are never clipped below the fold.
           if (tb.id === "crew" && filteredCount > 0 && filteredCount <= 6) {
             pane.style.flex = "0 0 auto";

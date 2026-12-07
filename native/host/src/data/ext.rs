@@ -630,10 +630,10 @@ async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             .into_iter()
             .filter_map(|t| {
                 let id = t.id.as_str();
-                if crate::state::visible::swarm_member(st, id) { return None }
+                if crate::state::visible::swarm_member(st, id) || st.pebble.is_bot_thread(id) { return None }
                 let w = crate::present::sections::status(st, id);
-                let se = crate::present::sections::settled(st, id);
-                let rank = if w == "needs" { 0 } else if !se || crate::present::sections::visible(st, id) { 1 } else { 3 };
+                let pinned = st.threads.get(id).map_or(false, |th| th.pinned);
+                let rank = if w == "needs" { 0 } else if crate::state::visible::visible_word(w, pinned) { 1 } else { 3 };
                 Some((rank, t.activity.max(t.created), t.id.clone()))
             })
             .collect();
