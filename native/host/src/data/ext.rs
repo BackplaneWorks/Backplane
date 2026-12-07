@@ -705,21 +705,12 @@ async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     }
     if want("$") {
         let th = s(p, "thread");
-        let ((wt, proj_root), prov, model) = {
-            let g = hub.model().await;
-            match g.threads.get(th) {
-                Some(t) => (
-                    (t.worktree.clone(), g.projects.get(&t.project).map(|x| x.root.clone()).unwrap_or_default()),
-                    t.provider.clone(),
-                    t.model.clone(),
-                ),
-                None => ((String::new(), String::new()), "claude".to_string(), String::new()),
-            }
-        };
-        let cwd = if !wt.is_empty() && hub.setting(&format!("kicad.main.{th}")).await.as_deref() != Some("on") { wt } else { proj_root };
-        let isolated = !th.is_empty() && hub.setting(&format!("account.thread.{th}.{prov}")).await.is_some_and(|r| serde_json::from_str::<Value>(&r).ok().map_or(true, |j| !j["id"].as_str().unwrap_or("").is_empty()));
-        let skills = crate::agents::skills::for_model(&crate::agents::skills::popup_index(&cwd), &prov, &model);
-        for row in crate::agents::skills::rows(&skills, &format!("${q}"), &prov, isolated) {
+        let scope = super::skill_scope_of(th).unwrap_or_else(|| {
+            std::sync::Arc::new(crate::session::composer::mention::skill_scope_of((
+                String::new(), "claude".into(), String::new(), String::new(), false, String::new(),
+            )))
+        });
+        for row in crate::agents::skills::rows(&scope.skills, &format!("${q}"), &scope.provider, scope.isolated) {
             let word = s(&row, "word").to_string();
             if word.starts_with('$') && !word.starts_with("$install") && !word.starts_with("$replace") {
                 items.push(json!({"sigil":"$","id":word,"label":s(&row,"label"),"detail":s(&row,"desc"),"word":word}));

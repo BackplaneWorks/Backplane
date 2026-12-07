@@ -108,6 +108,7 @@ pub mod mgmt_life;
 pub mod planmode;
 pub mod proposal_modal;
 mod glue;
+pub(crate) use glue::popup_matches_editor;
 
 use gpui::{Context, Entity, FocusHandle};
 use std::collections::HashMap;

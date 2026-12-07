@@ -9,6 +9,16 @@ import java.io.File
 
 /** Reference pills (`@bot >thread %project #room &model ~machine $skill`): test/fixtures/skill_pills.json holds the cases every client passes (web/test/skill-pills.test.ts checks the same file), then the composer's own rule. */
 class SkillPillsTest {
+    @Test fun bareHintAtEachUtf16Boundary() {
+        for (prefix in listOf("", "hello ", "\$first ", "%proj ", "@bot ", "🧭\n", "(", "word,")) {
+            for (sigil in "@>%#&~$") {
+                val field = androidx.compose.ui.text.input.TextFieldValue(prefix + sigil + "follow",
+                    androidx.compose.ui.text.TextRange(prefix.length + 1))
+                assertEquals(MentionToken(sigil, "", prefix.length, field.text.length), mentionToken(field))
+            }
+        }
+    }
+
     private val cases: JSONObject by lazy {
         var f = File("").absoluteFile
         while (!File(f, "test/fixtures/skill_pills.json").exists()) f = f.parentFile

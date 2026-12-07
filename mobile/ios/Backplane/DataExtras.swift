@@ -248,27 +248,13 @@ extension DMention {
 struct DataMentionBar: View {
     let client: DataClient
     let text: String
+    let selection: NSRange?
     var thread = ""   // the thread the draft is for: its `$skill` words are its project's and its agent's
     /// The draft with the picked word in it, the caret's place after that word (UTF-16), and the row picked.
     let pick: (String, Int, DMention) -> Void
     @State private var items: [DMention] = []
-    private func wordAt(_ end: String.Index) -> (sigil: String, query: String, range: Range<String.Index>)? {
-        let prefix = text[..<end]
-        let space = prefix.lastIndex(where: { $0.isWhitespace }).map { text.index(after: $0) } ?? text.startIndex
-        let word = prefix[space...]
-        guard let f = word.first, "@>%#&$".contains(f) else { return nil }
-        return (String(f), String(word.dropFirst()), space..<end)
-    }
-    private var tail: (sigil: String, query: String, range: Range<String.Index>)? {
-        if let v = ComposerHandle.view, v.text == text {
-            let loc = min(max(0, v.selectedRange.location), text.utf16.count)
-            if let u16 = text.utf16.index(text.utf16.startIndex, offsetBy: loc, limitedBy: text.utf16.endIndex),
-               let idx = u16.samePosition(in: text),
-               let found = wordAt(idx) {
-                return found
-            }
-        }
-        return wordAt(text.endIndex)
+    private var tail: MentionToken? {
+        MentionToken.at(text, selection ?? NSRange(location: text.utf16.count, length: 0))
     }
     private func sigilIcon(_ s: String) -> String {
         switch s {
@@ -287,9 +273,10 @@ struct DataMentionBar: View {
                 DLine()
                 ForEach(items.prefix(5)) { m in
                     Button {
-                        let inserted = m.written + " "
-                        let before = String(text[..<t.range.lowerBound]) + inserted
-                        pick(before + String(text[t.range.upperBound...]), before.utf16.count, m)
+                        let suffix = text[t.range.upperBound...]
+                        let space = suffix.first?.isWhitespace == true ? "" : " "
+                        let before = String(text[..<t.range.lowerBound]) + m.written + space
+                        pick(before + suffix, before.utf16.count + (suffix.first == " " ? 1 : 0), m)
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: sigilIcon(m.sigil)).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 20)
@@ -307,9 +294,11 @@ struct DataMentionBar: View {
         }
         .background(BackplaneDesign.panel)
         .accessibilityIdentifier("data.mentions")
-        .task(id: "\(client.has("mentions"))|\(text)|\(tail?.sigil ?? "")|\(tail?.query ?? "")") {
+        .task(id: "\(thread)|\(selection?.location ?? -1)|\(client.has("mentions"))|\(text)|\(tail?.sigil ?? "")|\(tail?.query ?? "")") {
             guard client.has("mentions"), let t = tail else { items = []; return }
-            items = await client.mentions(t.query, kind: t.sigil, thread: thread)
+            items = []
+            let matches = await client.mentions(t.query, kind: t.sigil, thread: thread)
+            if !Task.isCancelled { items = matches }
         }
     }
 }

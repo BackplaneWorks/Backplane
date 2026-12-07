@@ -15,6 +15,14 @@ func pills(_ v: Any?) -> [PillRange] { (v as? [[Any]] ?? []).map { PillRange(int
 func range(_ v: Any?) -> PillRange? { (v as? [Any]).map { PillRange(int($0[0]), int($0[1])) } }
 func name(_ c: [String: Any]) -> String { c["why"] as? String ?? String(describing: c) }
 
+for prefix in ["", "hello ", "$first ", "%proj ", "@bot ", "🧭\n", "(", "word,"] {
+    for sigil in "@>%#&~$" {
+        let draft = prefix + String(sigil) + "follow"
+        let token = MentionToken.at(draft, NSRange(location: prefix.utf16.count + 1, length: 0))
+        check(token?.sigil == String(sigil) && token?.query == "", draft, token?.sigil ?? "")
+    }
+}
+
 // the $name words of a text
 for c in cases("tokens") {
     let want = (c["want"] as! [[Any]]).map { PillToken(start: int($0[0]), end: int($0[1]), word: str($0[2])) }

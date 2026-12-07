@@ -1492,6 +1492,8 @@ struct DataThreadView: View {
     @State private var openViewer = false
     private let at: String?                // opened at this message (a search hit)
     private let onOpenProject: ((DProjectRoute) -> Void)?
+    @State private var hintsDismissed = false
+    @State private var mentionSelection: NSRange?
     @State private var caret: (at: Int, rev: Int)?
     @State private var prependAnchor: String?
     // the draft's reference words of every sigil (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written,
@@ -1680,12 +1682,13 @@ struct DataThreadView: View {
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order { DataOrderCard(order: order) }
             if let m = thread?.mark { Text(dAway(Tr.t(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
-            DataMentionBar(client: client, text: text, thread: id) { new, at, m in
+            if !hintsDismissed { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id) { new, at, m in
                 text = new; client.setDraft(id, new)
                 // a picked word of any sigil is known at once (it is a pill as it lands); the caret goes after the word (its own revs, far from dictation's)
                 if let r = m.picked { refKnown[r.word] = r; if r.isSkill { refAsked.insert(r.word) } else { refAsked.remove(r.word) } }
+                mentionSelection = NSRange(location: at, length: 0)
                 pickRev += 1; caret = (at, 1_000_000_000 + pickRev)
-            }
+            } }
             DVoiceStrip(client: client, thread: id, draft: text)
             if let b = client.btw[id] { DataBtwCard(btw: b) { client.closeBtw(id) } }
             let asked = client.secretAsks[id]?.first
@@ -1700,6 +1703,8 @@ struct DataThreadView: View {
         }
         // Edit in the strip, or a refusal: the text is back in the draft
         // (the caret goes to its end; negative revs, so they never meet dictation's)
+        .onChange(of: text) { _, _ in hintsDismissed = false }
+        .onChange(of: mentionSelection) { _, _ in hintsDismissed = false }
         .onChange(of: client.draftBack) { _, b in if b.thread == id { text = client.drafts[id] ?? ""; caret = (text.utf16.count, -b.rev) } }
         // Reply picked on a message: the box takes the keyboard
         .onChange(of: client.replyFocus) { _, f in if f.thread == id { DispatchQueue.main.async { ComposerHandle.view?.becomeFirstResponder() } } }
@@ -2045,7 +2050,11 @@ struct DataThreadView: View {
                 UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.jpegData(compressionQuality: 0.95) }) },
-                           font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:])
+                           font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
+                               guard !hintsDismissed, let selection = mentionSelection, MentionToken.at(text, selection) != nil else { return false }
+                               hintsDismissed = true
+                               return true
+                           }, onSelection: { mentionSelection = $0 })
                     .padding(.horizontal, 8).padding(.vertical, 9)
                     .frame(minHeight: 44, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)

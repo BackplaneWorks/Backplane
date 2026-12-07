@@ -67,3 +67,16 @@ describe("composer triggers", () => {
     expect(midWord).toEqual({ text: "@bob and", caret: 5 });
   });
 });
+
+
+test("each bare sigil reopens after a pick, prose, or a newline at the UTF-16 caret", () => {
+  const picked = applyTriggerChoice("$", 1, "$first");
+  for (const prefix of [picked.text, "%proj ", "@bot ", "🧭 later ", "🧭 later\n"]) {
+    for (const sigil of "$%@>#&~") {
+      const caret = prefix.length + 1;
+      expect(findTriggerAtCaret(prefix + sigil + " tail", caret)).toEqual({
+        sigil, query: "", start: prefix.length, end: caret,
+      });
+    }
+  }
+});

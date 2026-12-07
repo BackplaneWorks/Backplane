@@ -1,5 +1,7 @@
 package dev.backplane.mobile
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -284,23 +286,49 @@ fun SpeedDial(choices: List<DChoice>, pick: (DChoice) -> Unit) {
     }
 }
 
-private val mentionTail = Regex("(?:^|\\s)([@>%#&$])(\\S*)$")
-/** The popup above the composer: the word being typed begins with @ > % # & $ and the hub offers matches (`$`: the skills of `thread`'s agent). */
+internal data class MentionToken(val sigil: Char, val query: String, val start: Int, val end: Int)
+internal fun mentionToken(field: TextFieldValue): MentionToken? {
+    if (!field.selection.collapsed || field.composition != null) return null
+    val text = field.text
+    val caret = field.selection.end
+    for (start in caret - 1 downTo 0) {
+        val sigil = text[start]
+        if (sigil.isWhitespace()) break
+        if (sigil !in "@>%#&~$") continue
+        if (start > 0 && !text[start - 1].isWhitespace() && text[start - 1] !in "([{\"'`,;") continue
+        fun valid(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_-" ||
+            (sigil == '&' && c in "/.:+[]") || (sigil == '$' && c == ':')
+        val query = text.substring(start + 1, caret)
+        if (query.length > 64 || !query.all(::valid)) return null
+        var end = caret
+        while (end < text.length && valid(text[end])) end++
+        return MentionToken(sigil, query, start, end)
+    }
+    return null
+}
+
 @Composable
-fun MentionPopup(draft: String, thread: String = "", pick: (String) -> Unit) {
+fun MentionPopup(field: TextFieldValue, thread: String, pick: (TextFieldValue) -> Unit) {
     if (!DataClient.has("mentions")) return
-    val m = mentionTail.find(draft) ?: return
-    val sigil = m.groupValues[1]; val q = m.groupValues[2]
+    val token = mentionToken(field) ?: return
+    val draft = field.text
+    val sigil = token.sigil.toString()
+    val q = token.query
     if (sigil == "$" && !DataClient.has("skillrefs")) return
-    var items by remember { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
-    LaunchedEffect(sigil, q) { items = runCatching { DataClient.mentions(q, sigil, if (sigil == "$") thread else "") }.getOrDefault(emptyList()) }
+    var items by remember(thread, token) { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
+    LaunchedEffect(thread, token) { items = runCatching { DataClient.mentions(q, sigil, if (sigil == "$") thread else "") }.getOrDefault(emptyList()) }
     if (items.isEmpty()) return
     Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions")) {
         items.take(6).forEach { it ->
             Row(Modifier.fillMaxWidth().clickable {
                 // a picked word is a pill at once: the hub offered it, so it names something (a skill: one the agent has)
                 DataClient.pillPicked(thread, it)
-                pick(draft.dropLast(m.value.trimStart().length) + it.word.ifEmpty { it.sigil + (if (it.sigil == "@" || it.sigil == "#" || it.sigil == "&") it.label else it.id) } + " ")
+                val word = it.word.ifEmpty { it.sigil + (if (it.sigil in listOf("@", "#", "&")) it.label else it.id) }
+                val suffix = draft.substring(token.end)
+                val prefix = draft.take(token.start) + word
+                val space = if (suffix.firstOrNull()?.isWhitespace() == true) "" else " "
+                val next = prefix + space + suffix
+                pick(TextFieldValue(next, TextRange(prefix.length + if (space.isNotEmpty() || suffix.startsWith(" ")) 1 else 0)))
             }.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 // a skill's row: its name whole, then as much of its description as fits
                 if (it.sigil == "$") { DMono(it.label, dcs.onSurface, 12); Spacer(Modifier.width(10.dp)); DMono(it.detail, modifier = Modifier.weight(1f)) }

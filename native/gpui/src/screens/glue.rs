@@ -5,6 +5,11 @@ use crate::{hub::Command, Backplane};
 use gpui::*;
 use serde_json::Value;
 
+pub fn popup_matches_editor(thread: &serde_json::Value, text: &str, caret: usize) -> bool {
+    thread["draft"].as_str() == Some(text) &&
+        thread["draftCaret"].as_u64().map_or(text.len(), |pos| pos as usize) == caret
+}
+
 /// The popup's highlighted row after Up (-1) or Down (1): it goes round.
 pub fn popup_step(ix: usize, d: i32, n: usize) -> usize { (ix as i32 + d).rem_euclid(n.max(1) as i32) as usize }
 
@@ -606,6 +611,13 @@ mod tests {
 
     use super::*;
     use core::prelude::v1::test;
+    #[test] fn late_rows_only_open_for_the_matching_text_and_byte_caret() {
+        let draft = "🧭 $first and $";
+        let thread = serde_json::json!({"draft": draft});
+        assert!(popup_matches_editor(&thread, draft, draft.len()));
+        assert!(!popup_matches_editor(&thread, draft, draft.find('$').unwrap() + 1));
+        assert!(!popup_matches_editor(&thread, "🧭 $first and %", draft.len()));
+    }
     #[test] fn the_popup_cursor_goes_round() {
         assert_eq!(popup_step(0, 1, 3), 1); assert_eq!(popup_step(2, 1, 3), 0, "past the last, the first"); assert_eq!(popup_step(0, -1, 3), 2, "over the top, the last"); assert_eq!(popup_step(0, 1, 0), 0);
     }

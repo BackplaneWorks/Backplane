@@ -4,6 +4,7 @@ import UIKit
 // The data app's composer text field: a UITextView that handles IME, grows to six lines, sends on Return from a hardware keyboard and takes pasted pictures.
 // A UITextView: lays out only what is visible, handles marked text (IME) and grows to six lines, then scrolls.
 final class ComposerUITextView: UITextView {
+    var dismissHints: (() -> Bool)?
     var onSend: (() -> Void)?
     var onPasteImages: (([UIImage]) -> Void)?
 
@@ -59,6 +60,12 @@ final class ComposerUITextView: UITextView {
     // A press we consume gets none of the later phases passed to UIKit (all phases of a press, or none).
     private var consumed = Set<UIPress>()
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if markedTextRange == nil, let p = presses.first(where: { $0.key?.keyCode == .keyboardEscape }), dismissHints?() == true {
+            consumed.insert(p)
+            let rest = presses.subtracting([p])
+            if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+            return
+        }
         if markedTextRange == nil, onSend != nil,
            let p = presses.first(where: { press in
                guard let key = press.key, key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter else { return false }
@@ -107,8 +114,12 @@ struct UIKitField: UIViewRepresentable {
     var caret: (at: Int, rev: Int)? = nil   // dictation puts the caret (UTF-16 offset); each rev once
     var refs: [String: DWordRef] = [:]   // the draft's reference words (every sigil) the hub has a ref for, by the word as written: drawn as pills (SkillPills.swift)
 
+    var dismissHints: (() -> Bool)? = nil
+    var onSelection: ((NSRange) -> Void)? = nil
+
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
+        v.dismissHints = dismissHints
         v.onSend = onSend
         v.onPasteImages = onPasteImages
         v.delegate = context.coordinator
@@ -148,6 +159,7 @@ struct UIKitField: UIViewRepresentable {
 
     func updateUIView(_ v: UITextView, context: Context) {
         context.coordinator.parent = self
+        (v as? ComposerUITextView)?.dismissHints = dismissHints
         (v as? ComposerUITextView)?.onSend = onSend
         (v as? ComposerUITextView)?.onPasteImages = onPasteImages
         if let label = v.viewWithTag(77) as? UILabel, label.text != placeholder { label.text = placeholder }   // a language change
@@ -240,6 +252,7 @@ struct UIKitField: UIViewRepresentable {
             // a composition in progress (IME) is left alone: the text is looked at when it is committed
             if v.markedTextRange == nil { look(v) }
             parent.onChange(v.text)
+            parent.onSelection?(v.selectedRange)
         }
 
         // MARK: reference pills. The text keeps its characters; these only style the words that are pills and keep the caret out of them
@@ -326,6 +339,7 @@ struct UIKitField: UIViewRepresentable {
             // with a change of the text, textViewDidChange looks (it comes after this, with the caret where the change left it)
             guard (v.textStorage.string as NSString).isEqual(to: seen) else { return }
             moved(v, step: !((v as? ComposerUITextView)?.caretHeld ?? false))
+            parent.onSelection?(v.selectedRange)
         }
 
         func textView(_ v: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
