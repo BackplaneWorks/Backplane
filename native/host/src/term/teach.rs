@@ -92,6 +92,24 @@ pub fn taught(name: &str, t: &Task) -> String {
     format!("[taught: {name}] The person just showed you this task in your browser. Learn it from the recording: read it with task_get, improve the description and notes, mark decision points, and save it with task_save. Steps: {}", t.steps.iter().map(line).collect::<Vec<_>>().join("; "))
 }
 pub fn run_msg(slug: &str, params: &str) -> String { format!("[task: {slug}] Run the task skill {slug} with {params}.") }
+/// The message that wakes the owning thread or bot when the person clicks "Hand back" in the browser.
+pub fn handback_msg(tabs_json: Option<&str>) -> String {
+    let parsed: J = tabs_json.and_then(|s| serde_json::from_str(s).ok()).unwrap_or(J::Null);
+    let active = parsed["tabs"].as_array().and_then(|ts| ts.iter().find(|t| t["active"] == true));
+    let url = active.and_then(|t| t["url"].as_str())
+        .or_else(|| parsed["url"].as_str())
+        .unwrap_or("")
+        .trim();
+    let title = active.and_then(|t| t["title"].as_str()).unwrap_or("").trim();
+    let url = if url.starts_with("http://") || url.starts_with("https://") { cut(url, 300) } else { String::new() };
+    let title = if title.is_empty() || title == url { String::new() } else { cut(title, 120) };
+    match (title.is_empty(), url.is_empty()) {
+        (false, false) => format!("I handed the browser back to you. Current page: {title} ({url}). Please continue."),
+        (true, false) => format!("I handed the browser back to you. Current page: {url}. Please continue."),
+        (false, true) => format!("I handed the browser back to you. Current page: {title}. Please continue."),
+        (true, true) => "I handed the browser back to you. Please continue.".into(),
+    }
+}
 fn cut(s: &str, n: usize) -> String { if s.chars().count() > n { format!("{}...", s.chars().take(n).collect::<String>()) } else { s.into() } }
 fn line(s: &Step) -> String {
     let what = [&s.target.name, &s.target.label, &s.target.placeholder, &s.target.text, &s.target.css, &s.url].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_default();
@@ -215,4 +233,19 @@ mod tests {
     #[test] fn alerts_are_remembered_64_deep() { let mut t = Teach::default(); for i in 0..70 { t.alert_mark(&format!("k{i}")) } assert!(t.alerted("k69") && !t.alerted("k0") && t.alerted("k6")) }
     #[test] fn the_teach_map_is_bounded() { let mut t = Teach::default(); for i in 0..MAX_BOTS { assert!(t.put(TeachBot::started(&format!("b{i}"), 1))) } assert!(!t.put(TeachBot::started("new", 1))); assert!(t.put(TeachBot::started("b0", 2))) }
     #[test] fn plan_has_locators_and_risk() { let t = task::parse(&json!({"slug":"s","name":"n","steps":[{"n":1,"do":"click","target":{"role":"button","name":"Pay now"}}]})).unwrap(); let p = plan(&t); assert_eq!(p["steps"][0]["risk"], "purchase"); assert_eq!(p["steps"][0]["locators"][0], "role=button[name=\"Pay now\"]") }
+    #[test] fn handback_msg_includes_active_page_when_known() {
+        assert_eq!(handback_msg(None), "I handed the browser back to you. Please continue.");
+        assert_eq!(
+            handback_msg(Some(&json!({"tabs":[{"title":"Checkout","url":"https://example.com/checkout","active":true}]}).to_string())),
+            "I handed the browser back to you. Current page: Checkout (https://example.com/checkout). Please continue."
+        );
+        assert_eq!(
+            handback_msg(Some(&json!({"tabs":[{"title":"https://example.com/","url":"https://example.com/","active":true}]}).to_string())),
+            "I handed the browser back to you. Current page: https://example.com/. Please continue."
+        );
+        assert_eq!(
+            handback_msg(Some(&json!({"tabs":[{"title":"Blank","url":"about:blank","active":true}]}).to_string())),
+            "I handed the browser back to you. Current page: Blank. Please continue."
+        );
+    }
 }

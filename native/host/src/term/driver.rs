@@ -80,6 +80,8 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).un
 
 impl Driver {
     pub fn set_wake(&self, w: Wake) { *self.wake.lock().unwrap() = Some(w) }
+    /// Installs a fallback wake callback only if none is registered yet (e.g. `Agents` before `Bots` takes over).
+    pub fn set_default_wake(&self, w: Wake) { let mut g = self.wake.lock().unwrap(); if g.is_none() { *g = Some(w) } }
     fn wake(&self, bot: &str, text: String) { if let Some(w) = self.wake.lock().unwrap().clone() { w(bot, text) } }
     pub(crate) fn dir(&self, bot: &str) -> PathBuf { crate::bots::relocate::root(&self.hub.cfg.home).join(bot).join("tasks") }
     fn safe(bot: &str) -> bool { teach::part_ok(bot, false) }
@@ -206,7 +208,17 @@ impl Driver {
                 Some(Ok(Value::Null))
             }
             "takeover" => { let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } Some(Ok(Value::Null)) }
-            "handback" => { let nb = b.handback(); self.set_teach(&mut g, nb).await; Some(Ok(Value::Null)) }
+            "handback" => {
+                let was_takeover = b.drive == "takeover";
+                let nb = b.handback();
+                self.set_teach(&mut g, nb).await;
+                drop(g);
+                if was_takeover {
+                    let tabs = self.br.tabs_of(bot).await;
+                    self.wake(bot, teach::handback_msg(tabs.as_deref()));
+                }
+                Some(Ok(Value::Null))
+            }
             _ => {
                 // the person's input goes through only while they have the browser; the reply is at once and the input runs in order on the page's queue
                 if b.drive.is_empty() { return Some(Err("take over the browser first".into())) }

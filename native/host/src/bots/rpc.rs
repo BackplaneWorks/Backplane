@@ -10,6 +10,8 @@ use tokio::sync::{Mutex, MutexGuard};
 /// How a message reaches a bot's thread (B.Hub.deliver, with the origin Origin.step files) and how its agent is stopped (B.AgentStop).
 pub trait Inbox: Send + Sync {
     fn deliver<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str, origin: Option<(String, String, String)>) -> Fut<'a, Result<(), String>>;
+    /// Person-initiated delivery to a non-bot thread (e.g. browser hand-back).
+    fn deliver_person<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { self.deliver(thread, msg, text, None) }
     fn stop<'a>(&'a self, thread: &'a str) -> Fut<'a, ()>;
     /// The messages waiting behind the thread's turn (M.Queue.items)
     fn queued<'a>(&'a self, _thread: &'a str) -> Fut<'a, Vec<String>> { Box::pin(async { vec![] }) }
@@ -36,6 +38,7 @@ pub trait Inbox: Send + Sync {
 }
 impl Inbox for Arc<Agents> {
     fn deliver<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str, origin: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::deliver(self, thread, msg, text, origin, vec![]).await }) }
+    fn deliver_person<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::deliver_person(self, thread, msg, text, vec![]).await }) }
     // B.AgentStop: ends the agent's process in any state, no events
     fn stop<'a>(&'a self, thread: &'a str) -> Fut<'a, ()> { Box::pin(async move { let _ = Agents::stop(self, thread).await; }) }
     fn queued<'a>(&'a self, thread: &'a str) -> Fut<'a, Vec<String>> { Box::pin(async move { self.world().await.queued.get(thread).cloned().unwrap_or_default() }) }
@@ -164,12 +167,18 @@ impl Bots {
         b.swarm_start();
         b.start_after();
         hub.register_rpc(Arc::new(Rpc(b.clone())));
-        // the browser driver's wake (a task run asked for, a teach recording finished): the bot hears it as a message from the person; `bot` is a bot id or its thread's
+        // the browser driver's wake (a task run asked for, a teach recording finished, or browser hand-back):
+        // bots hear it via `say`, and regular project threads receive a person-initiated turn.
         if let Some(d) = crate::term::driver::get(&hub) {
             let me = Arc::downgrade(&b);
             d.set_wake(Arc::new(move |bot, text| { if let Some(b) = me.upgrade() { let bot = bot.to_string(); tokio::spawn(async move {
                 let id = { let w = b.world().await; if w.live(&bot) { Some(bot.clone()) } else { w.bots.values().find(|x| !x.deleted && x.thread == bot).map(|x| x.id.clone()) } };
-                if let Some(id) = id { let _ = b.say(&json!(0), &id, &text, "", "", None).await; }
+                if let Some(id) = id {
+                    let _ = b.say(&json!(0), &id, &text, "", "", None).await;
+                } else if b.hub.model().await.threads.get(&bot).is_some_and(|t| !t.archived && !t.deleted) {
+                    let mid = b.hub_id("m", now_s());
+                    let _ = b.inbox.deliver_person(&bot, &mid, &text).await;
+                }
             }); } }));
         }
         super::api::register(&hub, &b);
