@@ -1385,7 +1385,28 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
     }
     var openRuns by remember(id) { mutableStateOf(emptySet<String>()) }
-    thread?.let { t -> ThreadMenus(t, menu, { menu = false }, { back() }, if (DataClient.has("search")) ({ finding = true }) else null, buy?.label?.let { it to startBuy }, opened = { go(it) }); if (models) PickerSheet(t.id, DNewThreadChoice(), {}) { models = false } }
+    var usageOpen by remember(id) { mutableStateOf(false) }
+    thread?.let { t ->
+        ThreadMenus(
+            t,
+            menu,
+            { menu = false },
+            { back() },
+            if (DataClient.has("search")) ({ finding = true }) else null,
+            buy?.label?.let { it to startBuy },
+            opened = { go(it) },
+            onUsage = { usageOpen = true },
+        )
+        if (models) PickerSheet(t.id, DNewThreadChoice(), {}) { models = false }
+    }
+    if (usageOpen) {
+        UsageSheetDialog(
+            thread = id,
+            close = { usageOpen = false },
+            onSwitchModel = { usageOpen = false; models = true },
+            onCompact = { usageOpen = false; scope.launch { runCatching { DataClient.send(id, "/compact") } } },
+        )
+    }
     // go to a message (a find match, a home search hit): its row, loading earlier pages until it is there; marked until the next one or the find bar closes
     var jumping by remember(id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun jump(msg: String, fade: Boolean) { jumping?.cancel(); jumping = scope.launch {
@@ -1530,7 +1551,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             thread?.memory?.let { MemoryBar(it) }
             // the context & usage meter over the composer: tapping opens the Usage & Models sheet
             thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
-                var usageOpen by remember(id) { mutableStateOf(false) }
                 val tone = if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.primary
                 Row(
                     Modifier.fillMaxWidth().clickable { usageOpen = true }.testTag("thread.ctx"),
@@ -1543,14 +1563,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     DMono(Msg.android_ctx_pct(pct), if (pct >= 85) dcs.error else if (pct >= 60) dwarn else dcs.onSurfaceVariant, 11)
                     Spacer(Modifier.weight(1f))
                     DMono(Tr.t("Usage") + " ›", dcs.onSurfaceVariant, 11)
-                }
-                if (usageOpen) {
-                    UsageSheetDialog(
-                        thread = id,
-                        close = { usageOpen = false },
-                        onSwitchModel = { usageOpen = false; models = true },
-                        onCompact = { usageOpen = false; scope.launch { runCatching { DataClient.send(id, "/compact") } } },
-                    )
                 }
             }
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

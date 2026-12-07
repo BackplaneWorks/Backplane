@@ -135,4 +135,37 @@ class UsageSheetTest {
         assertEquals("867M", cells2[1].value)
         assertEquals("2.0M", cells2[2].value)
     }
+
+    @Test
+    fun threadInspectActionsIncludesUsageBeforeContextAndWorksWithoutContextFeature() {
+        Tr.fixed = "en"
+        try {
+            var usageOpened = false
+            var contextOpened = false
+            val both = threadInspectActions(
+                onUsage = { usageOpened = true },
+                hasThreadContext = true,
+                onContext = { contextOpened = true },
+            )
+            assertEquals(listOf("Usage & Models", "Context & Prompt"), both.map { it.first })
+            both[0].second()
+            both[1].second()
+            assertTrue(usageOpened)
+            assertTrue(contextOpened)
+
+            val usageOnly = threadInspectActions(
+                onUsage = {},
+                hasThreadContext = false,
+            )
+            assertEquals(listOf("Usage & Models"), usageOnly.map { it.first })
+
+            val contextOnly = threadInspectActions(
+                onUsage = null,
+                hasThreadContext = true,
+            )
+            assertEquals(listOf("Context & Prompt"), contextOnly.map { it.first })
+        } finally {
+            Tr.fixed = null
+        }
+    }
 }
