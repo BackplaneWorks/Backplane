@@ -335,6 +335,8 @@ fn triage_view(ev: &[Value]) -> Vec<String> {
     assert!(p.contains("A room pauses after 12 messages in a row") && p.contains("in their time zone, which is "), "{p}"); // the zone itself is the host's, or whatever TZ another test of this process set
     let u = bots.bot_prompt(&chat).await; assert!(u.contains("# You are the uberbot") && u.contains("<recent_private_triage_assessments>"), "{u}");
     assert!(u.contains("full absolute paths rooted in the owning project's folder"), "uberbot prompt instructs absolute paths: {u}");
+    assert!(u.contains("Always delegate coding, debugging, codebase investigation, and repository work to a new thread (thread_launch)"), "uberbot prompt instructs delegating repo/code work: {u}");
+    assert!(!p.contains("Always delegate coding, debugging, codebase investigation, and repository work"), "regular bot prompt does not include uberbot-only delegation rule: {p}");
     assert_eq!(bots.bot_prompt("t-plain").await, "", "a plain thread has no bot part");
     routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet")).await; settle(&bots).await;
     let th = runs(&hub)[0]["thread"].as_str().unwrap().to_string(); let r = bots.bot_prompt(&th).await;
