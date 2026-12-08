@@ -142,8 +142,10 @@ pub fn view(snap: &Value, id: &str, zone: &str, now: u64) -> Option<Value> {
 fn gateway_view(snap: &Value, p: &Value, id: &str, _zone: &str, _now: u64) -> Value {
     let state = s(p, "state"); let (line, tone) = state_line(state);
     let line = if state == "connected" { "connected, API gateway" } else { line };
+    let provider = match s(p, "provider") { "" => "claude", pv => pv };
+    let title = if provider == "codex" { "Codex (gateway)" } else { "Claude (gateway)" };
     let act = |label: &str, action: &str, danger: bool| json!({"label":label,"action":action,"danger":danger});
-    json!({"id":id,"provider":"claude","title":"Claude (gateway)","label":s(p, "label"),"email":"","plan":"","state":state,"line":line,"tone":tone,"message":if state == "connected" { "" } else { s(p, "message") },
+    json!({"id":id,"provider":provider,"title":title,"label":s(p, "label"),"email":"","plan":"","state":state,"line":line,"tone":tone,"message":if state == "connected" { "" } else { s(p, "message") },
         "limits":[super::accounts_people::gateway_note(&json!({"state":"connected","baseUrl":p["baseUrl"],"catalog":p["catalog"]}))],"hold":s(&snap["holds"][id], "text"),"bars":[],"signin":Value::Null,
         "actions":[act("Check now", "check", false), act("Remove", "remove", true)],"remove":format!("Remove {}? Threads on it stop and must choose another account.", s(p, "label"))})
 }
@@ -257,5 +259,11 @@ mod tests {
         assert_eq!(v["title"], "Claude (gateway)"); assert!(v["bars"].as_array().unwrap().is_empty() && v["signin"].is_null());
         assert_eq!(v["actions"].as_array().unwrap().iter().map(|a| a["action"].as_str().unwrap()).collect::<Vec<_>>(), ["check", "remove"]);
         assert!(v["limits"][0].as_str().unwrap().starts_with("API gateway at openrouter.ai"));
+        // Codex gateway appears under Codex with its own provider and title
+        s["profiles"].as_array_mut().unwrap().push(json!({"id":"cg","provider":"codex","kind":"gateway","label":"Local Proxy","state":"connected","baseUrl":"http://localhost:8317/v1","identity":{"auth":"gateway","host":"localhost"},"catalog":[{"id":"gpt-5.4"}],"message":""}));
+        let cv = view(&s, "cg", "", 1000).unwrap();
+        assert_eq!((cv["provider"].as_str().unwrap(), cv["title"].as_str().unwrap(), cv["line"].as_str().unwrap()), ("codex", "Codex (gateway)", "connected, API gateway"));
+        assert!(cv["bars"].as_array().unwrap().is_empty() && cv["signin"].is_null());
+        assert!(cv["limits"][0].as_str().unwrap().starts_with("API gateway at localhost"));
     }
 }

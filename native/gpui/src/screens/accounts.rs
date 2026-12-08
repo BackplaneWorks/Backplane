@@ -33,8 +33,9 @@ pub struct Accounts {
     pub enterprise: super::enterprise::Enterprise,
     /// The Google accounts section under the profiles (screens/google.rs).
     pub google: super::google::Google,
-    /// Add Claude gateway: its form is open, and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and is never kept here.
+    /// Add Claude/Codex gateway: its form is open, which provider it adds (`"claude"` or `"codex"`), and its address and (masked) API key boxes. The key goes to the hub in the `accounts` request and is never kept here.
     pub gw_open: bool,
+    pub gw_provider: String,
     pub gw_url: Option<Entity<Composer>>,
     pub gw_key: Option<Entity<Composer>>,
     /// Attempts whose code was sent and not yet answered (the hub checks the sign-in before it says).
@@ -91,8 +92,13 @@ pub fn gateway_line(p: &Value) -> String {
     let host = p["identity"]["host"].as_str().unwrap_or("");
     /* i18n-ok: joins a catalog word and a host */ if host.is_empty() { trs("API gateway") } else { format!("{} · {host}", trs("API gateway")) }
 }
-/// The `accounts` request that adds a gateway account: the name (empty: the hub names it after its host), the address (empty: the hub's default, OpenRouter), the key.
-pub fn gateway_add(label: &str, url: &str, key: &str) -> Value { json!({"op": "add", "provider": "claude", "kind": "gateway", "label": label.trim(), "baseUrl": url.trim(), "key": key.trim()}) }
+/// The `accounts` request that adds a gateway account for `provider` (`"claude"` or `"codex"`): the name (empty: the hub names it after its host), the address (empty: the hub's default, OpenRouter), the key.
+pub fn gateway_add_for(provider: &str, label: &str, url: &str, key: &str) -> Value {
+    let pv = if provider == "codex" { "codex" } else { "claude" };
+    json!({"op": "add", "provider": pv, "kind": "gateway", "label": label.trim(), "baseUrl": url.trim(), "key": key.trim()})
+}
+/// The `accounts` request that adds a Claude gateway account.
+pub fn gateway_add(label: &str, url: &str, key: &str) -> Value { gateway_add_for("claude", label, url, key) }
 /// A sync account: Claude Code's long-lived token, shared with the person's linked machines (the hub's accounts_sync.rs).
 pub fn is_sync(p: &Value) -> bool { p["kind"] == "sync" }
 /// What a sync account's card says of its token: where it came from and how long it has left.
@@ -334,14 +340,26 @@ fn add_sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     ask(this, json!({"op": "add", "provider": "claude", "kind": "sync", "label": label.trim(), "start": true}));
     input.update(cx, |i, cx| i.set(String::new(), cx));
 }
-/// Add Claude gateway: the name in the add box, the address and key in the gateway form; the key box is emptied at once (it is never kept here).
+/// Toggle the gateway form for `provider` (`"claude"` or `"codex"`), updating the address placeholder to match.
+fn toggle_gateway(this: &mut Backplane, cx: &mut Context<Backplane>, provider: &'static str) {
+    let same = this.screens.acct.gw_open && this.screens.acct.gw_provider == provider;
+    this.screens.acct.gw_open = !same;
+    this.screens.acct.gw_provider = provider.into();
+    this.screens.acct.notice.clear();
+    if let Some(url) = this.screens.acct.gw_url.clone() {
+        let ph = if provider == "codex" { trs("Gateway address (empty: https://openrouter.ai/api/v1)") } else { trs("Gateway address (empty: https://openrouter.ai/api)") };
+        url.update(cx, |i, _| i.set_placeholder(&ph));
+    }
+}
+/// Add Claude or Codex gateway: the name in the add box, the address and key in the gateway form; the key box is emptied at once (it is never kept here).
 fn add_gateway(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let (Some(input), Some(url), Some(key)) = (this.screens.acct.label.clone(), this.screens.acct.gw_url.clone(), this.screens.acct.gw_key.clone()) else { return };
     let k = key.read(cx).content.to_string();
     /* i18n-ok: drawn through tr */ if k.trim().is_empty() { this.screens.acct.notice = "Paste the gateway's API key first.".into(); return }
     let (label, u) = (input.read(cx).content.to_string(), url.read(cx).content.to_string());
+    let pv = if this.screens.acct.gw_provider == "codex" { "codex" } else { "claude" };
     this.screens.acct.notice.clear();
-    ask(this, gateway_add(&label, &u, &k));
+    ask(this, gateway_add_for(pv, &label, &u, &k));
     key.update(cx, |i, cx| i.set(String::new(), cx)); url.update(cx, |i, cx| i.set(String::new(), cx)); input.update(cx, |i, cx| i.set(String::new(), cx));
     this.screens.acct.gw_open = false;
 }
@@ -520,7 +538,8 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
             .child(button(cx, light, "acct-add-claude".into(), &trs(add_word("claude")), st.add_provider != "codex", false, |this, cx| add(this, cx, "claude")))
             .child(button(cx, light, "acct-add-codex".into(), &trs(add_word("codex")), st.add_provider == "codex", false, |this, cx| add(this, cx, "codex")))
             .child(button(cx, light, "acct-add-sync".into(), &trs("Add Claude (sync)"), false, false, |this, cx| add_sync(this, cx)))
-            .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, _| { this.screens.acct.gw_open = !this.screens.acct.gw_open; this.screens.acct.notice.clear(); }));
+            .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, cx| toggle_gateway(this, cx, "claude")))
+            .child(button(cx, light, "acct-add-codex-gateway".into(), &trs("Add Codex gateway"), false, false, |this, cx| toggle_gateway(this, cx, "codex")));
         out.push(div().flex().flex_col().gap_2().mb_4()
             .child(div().w_full().max_w(px(360.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(input.clone()))
             .child(btns).into_any_element());
@@ -528,8 +547,13 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     // the gateway form: its address (OpenRouter when left empty) and its API key, named by the add box above
     if let (true, Some(url), Some(key)) = (st.gw_open, &st.gw_url, &st.gw_key) {
         let field = |e: &Entity<Composer>| div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).child(e.clone());
+        let about = if st.gw_provider == "codex" {
+            trs("Runs Codex through an OpenAI-compatible gateway such as OpenRouter, with the gateway's models. The key is kept in this hub's vault.")
+        } else {
+            trs("Runs Claude Code through an Anthropic-compatible gateway such as OpenRouter, with the gateway's models. The key is kept in this hub's vault.")
+        };
         out.push(div().flex().flex_col().gap_2().mb_3().p_3().border_1().border_color(c("line")).bg(c("view"))
-            .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs("Runs Claude Code through an Anthropic-compatible gateway such as OpenRouter, with the gateway's models. The key is kept in this hub's vault.")))
+            .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), about))
             .child(field(url)).child(field(key))
             .child(div().flex().gap_2().child(button(cx, light, "acct-gw-add".into(), &trs("Add gateway"), true, false, |this, cx| add_gateway(this, cx)))
                 .child(button(cx, light, "acct-gw-cancel".into(), &trs("Cancel"), false, false, |this, _| this.screens.acct.gw_open = false))).into_any_element());
@@ -876,5 +900,11 @@ mod tests {
         let r = menu_rows(&json!({"profiles":[g],"thread":{"provider":"claude","binding":"{\"id\":\"g\",\"epoch\":2}"}}), 0);
         assert_eq!((r[1].label.as_str(), r[1].detail.as_str(), r[1].left.as_str(), r[1].on, r[1].usable), ("OpenRouter", "API gateway · openrouter.ai", "", true, true));
         assert_eq!(gateway_add(" Router ", "", " sk-or-v1-x "), json!({"op":"add","provider":"claude","kind":"gateway","label":"Router","baseUrl":"","key":"sk-or-v1-x"}));
+        let cg = json!({"id":"cg","provider":"codex","kind":"gateway","label":"Local Proxy","epoch":2,"state":"connected","identity":{"auth":"gateway","host":"localhost"}});
+        assert!(is_gateway(&cg));
+        assert_eq!(identity(&cg), "Codex · API gateway · localhost"); assert_eq!(allowance(&cg), "");
+        let cr = menu_rows(&json!({"profiles":[cg],"thread":{"provider":"codex","binding":"{\"id\":\"cg\",\"epoch\":2}"}}), 0);
+        assert_eq!((cr[1].label.as_str(), cr[1].detail.as_str(), cr[1].left.as_str(), cr[1].on, cr[1].usable), ("Local Proxy", "API gateway · localhost", "", true, true));
+        assert_eq!(gateway_add_for("codex", " Local Proxy ", " http://localhost:8317/v1 ", " sk-local-1 "), json!({"op":"add","provider":"codex","kind":"gateway","label":"Local Proxy","baseUrl":"http://localhost:8317/v1","key":"sk-local-1"}));
     }
 }

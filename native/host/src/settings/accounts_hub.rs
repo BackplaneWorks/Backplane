@@ -43,6 +43,17 @@ pub fn gateway_models(snapshot: &Value) -> Vec<String> {
     snapshot["profiles"].as_array().into_iter().flatten().filter(|p| p["kind"] == super::accounts_io::GATEWAY)
         .flat_map(|p| p["catalog"].as_array().cloned().unwrap_or_default()).filter_map(|c| c["id"].as_str().filter(|i| !i.is_empty()).map(str::to_string)).collect()
 }
+/// The models of the gateway accounts in a snapshot grouped by provider (`"claude"`, `"codex"`), for `models::set_accepts_map`.
+pub fn gateway_models_by_provider(snapshot: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut by: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for p in snapshot["profiles"].as_array().into_iter().flatten().filter(|p| p["kind"] == super::accounts_io::GATEWAY) {
+        let pv = match p["provider"].as_str().unwrap_or("claude") { "" => "claude", s => s };
+        let ids: Vec<String> = p["catalog"].as_array().into_iter().flatten()
+            .filter_map(|c| c["id"].as_str().filter(|i| !i.is_empty()).map(str::to_string)).collect();
+        if !ids.is_empty() { by.entry(pv.to_string()).or_default().extend(ids); }
+    }
+    by
+}
 
 /// Accounts.changes.still: the inventory judged by its content, not by every look's numbers. The revision (each client's own signal to
 /// re-read the live snapshot) and the readings' `at`/`attempted_at` are out of the comparison: the 5-minute recheck bumps the revision
@@ -392,8 +403,8 @@ pub fn start_cli(hub: &Arc<Hub>, agents: Option<Arc<Agents>>, cli: crate::agents
             let snap = m.snapshot(); let text = snap.to_string();
             if text != last {
                 last = text; found_seen(&h, &agents, &snap, &mut seen).await; h.set_info("accounts.live", &live_info(&snap)).await;
-                // a gateway account's models are ones a Claude thread may run (settings/models.rs `accepts`): told to every client, and every view drawn again
-                if super::models::set_accepts(gateway_models(&snap)) { h.push_all(&json!({"t":"info","info":{"models":super::models::info(),"models.all":super::models::all()}})); h.bump_views(); }
+                // a gateway account's models are ones that provider's threads may run (settings/models.rs `accepts`): told to every client, and every view drawn again
+                if super::models::set_accepts_map(gateway_models_by_provider(&snap)) { h.push_all(&json!({"t":"info","info":{"models":super::models::info(),"models.all":super::models::all()}})); h.bump_views(); }
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
@@ -560,8 +571,23 @@ mod tests {
         assert!(models_probe_needed(&prev, &mk_snap(21, d_known.clone(), json!([p_work("connected", 2, "other@example.com", 15.0, 100, "Work")]), "")), "profile identity changed");
     }
     #[test] fn the_gateway_accounts_models_are_the_ones_claude_threads_may_also_run() {
-        let s = json!({"profiles":[{"id":"w","kind":"","catalog":[{"id":"opus"}]},{"id":"g","kind":"gateway","catalog":[{"id":"openai/gpt-6"},{"id":""},{"id":"z-ai/glm-5"}]}]});
-        assert_eq!(gateway_models(&s), ["openai/gpt-6", "z-ai/glm-5"]);
+        let s = json!({"profiles":[
+            {"id":"w","provider":"claude","kind":"","catalog":[{"id":"opus"}]},
+            {"id":"g","provider":"claude","kind":"gateway","catalog":[{"id":"openai/gpt-6"},{"id":""},{"id":"z-ai/glm-5"}]},
+            {"id":"c","provider":"codex","kind":"gateway","catalog":[{"id":"anthropic/claude-opus-5.5"},{"id":"deepseek/deepseek-r1"}]}
+        ]});
+        assert_eq!(gateway_models(&s), ["openai/gpt-6", "z-ai/glm-5", "anthropic/claude-opus-5.5", "deepseek/deepseek-r1"]);
+        let by = gateway_models_by_provider(&s);
+        assert_eq!(by.get("claude").unwrap(), &vec!["openai/gpt-6".to_string(), "z-ai/glm-5".to_string()]);
+        assert_eq!(by.get("codex").unwrap(), &vec!["anthropic/claude-opus-5.5".to_string(), "deepseek/deepseek-r1".to_string()]);
         assert!(gateway_models(&json!({"profiles":[{"id":"w","catalog":[{"id":"opus"}]}]})).is_empty(), "no gateway: nothing beyond the detected list");
+        assert!(gateway_models_by_provider(&json!({"profiles":[{"id":"w","catalog":[{"id":"opus"}]}]})).is_empty());
+        // accepts carries each provider's gateway models separately so model_compatible accepts cross-vendor models on Codex gateways too
+        let mut m: Value = serde_json::from_str(&super::super::models::builtin()).unwrap();
+        m["accepts"] = json!(by);
+        assert!(super::super::models::model_compatible("codex", "anthropic/claude-opus-5.5", Some(&m)));
+        assert!(super::super::models::model_compatible("codex", "deepseek/deepseek-r1", Some(&m)));
+        assert!(!super::super::models::model_compatible("codex", "claude-opus-5-5", Some(&m)), "non-gateway Claude model still rejected on Codex");
+        assert!(super::super::models::model_compatible("claude", "openai/gpt-6", Some(&m)));
     }
 }

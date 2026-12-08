@@ -87,7 +87,7 @@ pub fn people(snap: &Value, zone: &str, now: u64) -> Vec<Value> {
         let (did, de) = default_of(snap, pv);
         let al = &p["allowance"];
         let note = if gateway { gateway_note(p) } else if windows(al) > 0 { String::new() } else { limit_lines(p, zone, now).first().cloned().unwrap_or_else(|| if state == "connected" { "Usage unavailable".into() } else { String::new() }) };
-        let title = if gateway { "Claude (gateway)" } else { provider_title(pv, sync) };
+        let title = if gateway { if pv == "codex" { "Codex (gateway)" } else { "Claude (gateway)" } } else { provider_title(pv, sync) };
         let login = json!({"provider":pv,"title":title,"kind":if gateway { "gateway" } else if sync { "sync" } else { "account" },"profile":id,"epoch":p["epoch"].as_u64().unwrap_or(0),"plan":s(&p["identity"], "plan"),"org":s(&p["identity"], "org"),
             "state":state,"line":line,"tone":tone,"hold":hold,"out":!hold.is_empty(),"default":did == id && de == p["epoch"].as_u64().unwrap_or(0),"bars":bars(al, !hold.is_empty(), zone, now),"note":note,"also":[],"label":s(p, "label")});
         let email = email_of(p);
@@ -200,5 +200,14 @@ mod tests {
         assert_eq!(p.len(), people(&live(), "", 1000).len() + 1, "the others as they were");
         let mut bad = s.clone(); bad["profiles"][3]["state"] = json!("disconnected"); bad["profiles"][3]["message"] = json!("The gateway refused this API key (status code 401).");
         assert_eq!(people(&bad, "", 1000).iter().find(|e| e["title"] == "OpenRouter").unwrap()["logins"][0]["note"], "The gateway refused this API key (status code 401).");
+        // Codex gateway carries its own provider and title
+        let mut sc = live();
+        sc["profiles"].as_array_mut().unwrap().push(json!({"id":"cg","provider":"codex","kind":"gateway","label":"Local Proxy","state":"connected","epoch":2,"baseUrl":"http://localhost:8317/v1",
+            "identity":{"auth":"gateway","host":"localhost"},"catalog":[{"id":"gpt-5.4"}],"allowance":null,"message":""}));
+        let pc = people(&sc, "", 1000);
+        let ce = pc.iter().find(|e| e["title"] == "Local Proxy").expect("codex gateway entry"); let cl = &ce["logins"][0];
+        assert_eq!((cl["provider"].as_str().unwrap(), cl["title"].as_str().unwrap(), cl["kind"].as_str().unwrap(), cl["profile"].as_str().unwrap()), ("codex", "Codex (gateway)", "gateway", "cg"));
+        assert!(cl["bars"].as_array().unwrap().is_empty());
+        assert_eq!(cl["note"], "API gateway at localhost: billed by the gateway, no usage limits to read \u{b7} 1 models");
     }
 }
