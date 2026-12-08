@@ -346,16 +346,25 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
 }
 /// The page's facts as this hub has them now, for a caller with the hub and no presenter state (the phones' `machines.page`, the web's mirror).
 pub async fn page_now(hub: &Arc<Hub>, p: &Peering) -> Vec<Value> {
+    let (uber, (_, bot)) = match crate::bots::api::of(hub) {
+        Some(b) => {
+            let local = { let w = b.world_read().await; let u = w.uber_bot(); let n = if u.is_empty() { String::new() } else { w.bot(&u).map(|x| x.name.clone()).unwrap_or_default() }; (u, n) };
+            if !local.0.is_empty() { (true, local) } else { (false, crate::bots::api::uber_named(hub).await) }
+        }
+        None => (false, crate::bots::api::uber_named(hub).await),
+    };
+    page_now_with_uber(hub, p, uber, &bot).await
+}
+pub(crate) async fn page_now_with_uber(hub: &Arc<Hub>, p: &Peering, uber: bool, bot: &str) -> Vec<Value> {
     let d = with_presence(hub, p.page_data());
-    let (uber, at) = (!super::homemove::uber(hub).await.is_empty(), hub.setting("home.at").await.unwrap_or_default());
+    let at = hub.setting("home.at").await.unwrap_or_default();
     let mut hidden = vec![];
     for l in d["linked"].as_array().into_iter().flatten() { if hub.setting(&hide_key(s(l, "id"))).await.is_some_and(|v| !v.is_empty()) { hidden.push(s(l, "id").to_string()) } }
     let info = hub.info_now();
     let stays_on = hub.setting(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on");
-    let (_, bot) = crate::bots::api::uber_named(hub).await;
     let mut tools = vec![];
     for l in d["linked"].as_array().into_iter().flatten() { if crate::present::fleet::prompts::bot_tools_allowed(hub, s(l, "id")).await { tools.push(s(l, "id").to_string()) } }
-    page(&Facts { d: &d, info: &info, uber, home_at: &at, stays_on, hidden, bot: &bot, tools }, &|_| String::new())
+    page(&Facts { d: &d, info: &info, uber, home_at: &at, stays_on, hidden, bot, tools }, &|_| String::new())
 }
 /// What a browser may see of the page (it is refused `machines.page`: data/webpolicy.rs): the set-up steps as words alone, and each linked
 /// machine as a name, a kind and a line. No buttons, no fields, no address, no code.

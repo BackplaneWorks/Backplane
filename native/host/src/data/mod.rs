@@ -39,7 +39,7 @@ async fn memory_conflicts(hub: &Arc<Hub>) -> Value {
     let Some(bots) = crate::bots::api::of(hub) else { return Value::Null };
     let names = hub.mirrors().names();
     let here = crate::net::botnet::name().await;
-    let world = bots.world().await;
+    let world = bots.world_read().await;
     memory_conflicts_snapshot(&world.ub, &world.uber_bot(), &here, &names)
 }
 

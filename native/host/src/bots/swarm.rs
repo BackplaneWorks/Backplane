@@ -268,20 +268,24 @@ impl Bots {
         let key = (room.to_string(), th.to_string());
         self.swarm.due.lock().unwrap().remove(&key);
         let member = format!("{THREAD}{th}");
-        let (r, posts, hk) = { let w = self.world().await;
+        let (r, hk, heard, joined, lines) = {
+            let w = self.world_read().await;
             let Some(r) = w.room(room).cloned() else { return }; if !r.members.contains(&member) || r.ended() { return }
             let hk = format!("room.heard.{room}.{member}"); let heard = w.setting(&hk, "");
-            let lines = w.room_lines.get(room).cloned().unwrap_or_default(); let mut out: Vec<Value> = vec![];
-            for l in lines.iter().rev().take(200) { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
-                if !heard.is_empty() && gs(&e, "id") == heard { break } out.push(e) }
-            out.reverse();
-            // a member that joined later hears what came after it joined (the board before is its room_read)
-            if heard.is_empty() { let joined = w.setting(&format!("room.joined.{room}.{member}"), ""); if let Some(i) = out.iter().position(|e| gs(e, "id") == joined) { out.drain(..=i); } }
-            let mut posts: Vec<Value> = out.into_iter().filter(|e| gs(e, "thread") != th && gs(e, "held").is_empty()).collect();
-            // what a resume released: the posts held while it was paused, before the new ones
-            let rel: Vec<Value> = self.swarm.released.lock().unwrap().remove(&key).unwrap_or_default().into_iter().filter(|e| gs(e, "thread") != th && !posts.iter().any(|p| p["id"] == e["id"])).collect();
-            if !rel.is_empty() { posts.splice(0..0, rel); }
-            (r, posts, hk) };
+            let joined = if heard.is_empty() { w.setting(&format!("room.joined.{room}.{member}"), "") } else { String::new() };
+            let lines = w.room_lines.get(room).cloned().unwrap_or_default();
+            (r, hk, heard, joined, lines)
+        };
+        let mut out: Vec<Value> = vec![];
+        for l in lines.iter().rev().take(200) { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
+            if !heard.is_empty() && gs(&e, "id") == heard { break } out.push(e) }
+        out.reverse();
+        // a member that joined later hears what came after it joined (the board before is its room_read)
+        if heard.is_empty() { if let Some(i) = out.iter().position(|e| gs(e, "id") == joined) { out.drain(..=i); } }
+        let mut posts: Vec<Value> = out.into_iter().filter(|e| gs(e, "thread") != th && gs(e, "held").is_empty()).collect();
+        // what a resume released: the posts held while it was paused, before the new ones
+        let rel: Vec<Value> = self.swarm.released.lock().unwrap().remove(&key).unwrap_or_default().into_iter().filter(|e| gs(e, "thread") != th && !posts.iter().any(|p| p["id"] == e["id"])).collect();
+        if !rel.is_empty() { posts.splice(0..0, rel); }
         if posts.is_empty() { return }
         let back = |me: &Self| { let rel: Vec<Value> = posts.iter().filter(|p| !gs(p, "held").is_empty()).cloned().collect(); if !rel.is_empty() { me.swarm.released.lock().unwrap().entry(key.clone()).or_default().splice(0..0, rel); } };
         // the newest post it heard now (a released one is older than its mark: the mark stays where it is)
@@ -638,13 +642,24 @@ impl Bots {
         }
     }
 
+    /// Snapshot extracted from `World` for `board_from` so `room_page` acquires `bots.world` only once.
+    pub(super) fn board_snap(w: &World, room: &str) -> Option<BoardSnap> {
+        let r = w.room(room)?.clone();
+        let need_rec = need_rec(w, room);
+        let members: Vec<(String, String, Value)> = names(w, &r).into_iter().map(|(m, n)| { let meta = member_meta(w, &r.id, &m); (m, n, meta) }).collect();
+        let proj_root = w.projects.get(&r.project).filter(|(_, root, rem)| !rem && !root.is_empty()).map(|(_, root, _)| root.clone()).unwrap_or_default();
+        let lines = w.room_lines.get(room).cloned().unwrap_or_default();
+        let cl = claims(w, room);
+        let used = w.room_used.get(room).copied().unwrap_or_default();
+        Some(BoardSnap { r, members, lines, cl, need_rec, proj_root, used })
+    }
     /// The board as the clients and room_read show it: the room, its members with their live state, the posts (after `since`), the open claims.
     pub async fn board(&self, room: &str, since: &str, limit: usize, for_agent: bool) -> Option<Value> {
-        let (r, members, lines, cl, need_rec, proj_root) = { let w = self.world().await; let r = w.room(room)?.clone(); let nr = need_rec(&w, room);
-            let members: Vec<(String, String, Value)> = names(&w, &r).into_iter().map(|(m, n)| { let meta = member_meta(&w, &r.id, &m); (m, n, meta) }).collect();
-            let pr = w.projects.get(&r.project).filter(|(_, root, rem)| !rem && !root.is_empty()).map(|(_, root, _)| root.clone()).unwrap_or_default();
-            (r.clone(), members, w.room_lines.get(room).cloned().unwrap_or_default(), claims(&w, room), nr, pr) };
-        let used = self.world().await.room_used.get(room).copied().unwrap_or_default();
+        let snap = { let w = self.world_read().await; Self::board_snap(&w, room)? };
+        Some(self.board_from(room, snap, since, limit, for_agent).await)
+    }
+    pub(super) async fn board_from(&self, room: &str, snap: BoardSnap, since: &str, limit: usize, for_agent: bool) -> Value {
+        let BoardSnap { r, members, lines, cl, need_rec, proj_root, used } = snap;
         let mut posts: Vec<Value> = vec![];
         for l in lines.iter().rev() { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
             if !since.is_empty() && gs(&e, "id") == since { break } posts.push(e); if posts.len() >= limit { break } }
@@ -688,15 +703,26 @@ impl Bots {
         let need_now = { let ms: Vec<need::Member> = ms.iter().filter(|m| !gs(m, "thread").is_empty()).map(|m| need::Member { thread: gs(m, "thread"), name: gs(m, "name"), provider: gs(m, "provider"), failed: m["state"] == "failed", asking: m["state"] == "waiting" }).collect();
             need::of(&r.state, &r.reason, &need_rec, &ms).map_or(Value::Null, |n| n.json("", &r.id)) };
         let _ = HashSet::<()>::new;
-        Some(json!({"room":{"id":r.id,"name":r.name,"kind":r.kind,"project":r.project,"goal":r.goal,"state":if r.state.is_empty() { "active" } else { r.state.as_str() },"reason":r.reason,"by":r.by,"budget":r.budget,"used":used,"need":need_now},
-            "members":ms,"posts":posts,"claims":claims}))
+        json!({"room":{"id":r.id,"name":r.name,"kind":r.kind,"project":r.project,"goal":r.goal,"state":if r.state.is_empty() { "active" } else { r.state.as_str() },"reason":r.reason,"by":r.by,"budget":r.budget,"used":used,"need":need_now},
+            "members":ms,"posts":posts,"claims":claims})
     }
     /// The swarms of a project (all with ""), newest first: the sidebar's rows and swarm.list.
     pub async fn swarm_list(&self, project: &str) -> Vec<Value> {
-        let w = self.world().await; let mut v: Vec<&Room> = w.rooms.values().filter(|r| !r.deleted && r.swarm() && (project.is_empty() || r.project == project)).collect();
+        let w = self.world_read().await; let mut v: Vec<&Room> = w.rooms.values().filter(|r| !r.deleted && r.swarm() && (project.is_empty() || r.project == project)).collect();
         v.sort_by(|a, b| b.created.cmp(&a.created).then(b.id.cmp(&a.id)));
         v.into_iter().map(|r| json!({"id":r.id,"name":r.name,"project":r.project,"goal":r.goal,"state":if r.state.is_empty() { "active" } else { r.state.as_str() },"reason":r.reason,"members":r.threads().len(),"last":r.last})).collect()
     }
+}
+
+/// Snapshot extracted from `World` for `Bots::board_from`.
+pub(super) struct BoardSnap {
+    pub(super) r: Room,
+    pub(super) members: Vec<(String, String, Value)>,
+    pub(super) lines: Vec<usize>,
+    pub(super) cl: Vec<(String, Value)>,
+    pub(super) need_rec: Value,
+    pub(super) proj_root: String,
+    pub(super) used: super::gate::Budget,
 }
 
 /// a thread's room by id or name (one it is a member of)

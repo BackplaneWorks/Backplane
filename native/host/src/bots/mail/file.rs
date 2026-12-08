@@ -122,18 +122,29 @@ impl Bots {
     /// ConvSet (if the conversation is unknown), MailPosted and, for the uberbot's, an owner ticket now (the outbox walk routes it).
     pub async fn mail_recover(&self) -> usize {
         if crate::copy::on() { return 0 } // it commits headers: not on a copy of a log
-        let w = self.world().await; let dir = self.hub.cfg.home.join("mail");
+        let dir = self.hub.cfg.home.join("mail");
         let mut names: Vec<PathBuf> = tokio::task::spawn_blocking(move || std::fs::read_dir(&dir).map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().map_or(false, |x| x == "jsonl")).collect()).unwrap_or_default()).await.unwrap_or_default();
         names.sort();
-        let (mut ev, mut seen, mut convs): (Vec<Value>, std::collections::HashSet<String>, std::collections::HashSet<String>) = (vec![], Default::default(), Default::default());
+        let mut all_headers: Vec<(Conv, Hdr)> = vec![];
         for p in names { // one journal at a time, one line at a time: no body text survives, only the headers the box lacks
-            let hs = tokio::task::spawn_blocking(move || store::headers(&p)).await.unwrap_or_default();
-            for (c, m) in hs {
+            all_headers.extend(tokio::task::spawn_blocking(move || store::headers(&p)).await.unwrap_or_default());
+        }
+        if all_headers.is_empty() { return 0 }
+        let _tx = self.tx_lock().await;
+        let (mut ev, mut seen, mut convs): (Vec<Value>, std::collections::HashSet<String>, std::collections::HashSet<String>) = (vec![], Default::default(), Default::default());
+        let mut to_track: Vec<Body> = vec![];
+        {
+            let w = self.world_read().await;
+            for (c, m) in all_headers {
                 if w.mail.has(&m.id) || !seen.insert(m.id.clone()) { continue }
                 if w.mail.conv(&c.id).id.is_empty() && convs.insert(c.id.clone()) { ev.push(conv_event(&c)) }
                 ev.push(header_event(&m));
-                let b = Body { conv: c, mail: m, text: String::new() }; ev.extend(self.owner_track(&w, &b).await); // Owner.recovered: a body that survived a torn commit is new input
+                to_track.push(Body { conv: c, mail: m, text: String::new() });
             }
+        }
+        for b in &to_track {
+            let w = self.world_read().await;
+            ev.extend(self.owner_track(&w, b).await); // Owner.recovered: a body that survived a torn commit is new input
         }
         let n = ev.iter().filter(|e| e["$"] == "MailPosted").count();
         if n > 0 && self.hub.commit_many(&ev).await.is_err() { return 0 }

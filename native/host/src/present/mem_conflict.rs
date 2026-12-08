@@ -170,7 +170,7 @@ static UBER_FALLBACK: std::sync::LazyLock<
 
 async fn with_uber_state<R>(hub: &Arc<Hub>, f: impl FnOnce(&State) -> R) -> R {
     if let Some(bots) = crate::bots::api::of(hub) {
-        let world = bots.world().await;
+        let world = bots.world_read().await;
         return f(&world.ub);
     }
     let path = hub.store.path().to_path_buf();
@@ -220,22 +220,28 @@ fn fold_hub_state(hub: &Hub) -> State {
 }
 
 /// Gather live memory-conflict cards for `uid` from `hub`'s incremental `UberOp` fold + machine names.
-pub async fn conflict_cards_now(hub: &Arc<Hub>, uid: &str) -> Vec<MemoryConflictCard> {
+pub(crate) fn conflict_cards_from_state(
+    hub: &Arc<Hub>,
+    st: &State,
+    uid: &str,
+    here_name: &str,
+) -> Vec<MemoryConflictCard> {
     let names = hub.mirrors().names();
-    let here_name = crate::net::botnet::name().await;
-    with_uber_state(hub, |st| {
-        conflict_cards_of(st, uid, |mid| {
-            if mid == "local" {
-                return here_name.clone();
-            }
-            names
-                .iter()
-                .find(|(l, _)| l == mid)
-                .map(|(_, n)| n.clone())
-                .unwrap_or_else(|| mid.to_string())
-        })
+    conflict_cards_of(st, uid, |mid| {
+        if mid == "local" {
+            return here_name.to_string();
+        }
+        names
+            .iter()
+            .find(|(l, _)| l == mid)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| mid.to_string())
     })
-    .await
+}
+
+pub async fn conflict_cards_now(hub: &Arc<Hub>, uid: &str) -> Vec<MemoryConflictCard> {
+    let here_name = crate::net::botnet::name().await;
+    with_uber_state(hub, |st| conflict_cards_from_state(hub, st, uid, &here_name)).await
 }
 
 /// Commit a conflict-resolution `UberOp` (`resolve: true`) directly to `hub`'s event store,

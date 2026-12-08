@@ -131,7 +131,7 @@ impl Hub {
         // and back: a view of the far copy once the home came back here, when that machine no longer has it
         if crate::net::far::is(&id) {
             let local = crate::net::far::local(&id); let me = self.arc();
-            let here = if kind == "bot" { (match crate::bots::api::of(&me) { Some(b) => b.world().await.bot(&local).map_or(false, |x| !x.deleted), None => false }) && !self.mirrors().has_bot(&crate::net::far::link(&id), &local) }
+            let here = if kind == "bot" { (match crate::bots::api::of(&me) { Some(b) => b.world_read().await.bot(&local).map_or(false, |x| !x.deleted), None => false }) && !self.mirrors().has_bot(&crate::net::far::link(&id), &local) }
                 else { self.model().await.threads.get(&local).map_or(false, |t| !t.deleted && t.project.is_empty()) && !self.far().map_or(false, |f| f.has(&id)) };
             return (here && self.setting("home.at").await.unwrap_or_default().is_empty()).then(|| json!({"kind": kind, "id": local}))
         }
@@ -139,7 +139,7 @@ impl Hub {
         let link = serde_json::from_str::<Value>(&at).ok().and_then(|v| v["link"].as_str().map(str::to_string)).filter(|l| !l.is_empty())?;
         let moved = if kind == "bot" {
             let me = self.arc();
-            let gone = match crate::bots::api::of(&me) { Some(b) => b.world().await.bot(&id).map_or(true, |x| x.deleted), None => true };
+            let gone = match crate::bots::api::of(&me) { Some(b) => b.world_read().await.bot(&id).map_or(true, |x| x.deleted), None => true };
             (gone && self.mirrors().has_bot(&link, &id)).then(|| crate::net::far::id(&link, &id))
         } else {
             let project = self.model().await.threads.get(&id).map(|t| t.project.clone()); let far = self.far();
@@ -183,21 +183,25 @@ impl Hub {
         }
         // a thread's window: the page out of the Rust index, the fold/context logic in native
         // view.page: the cursor names the page (`before`, an ordinal); the reply is a view.open-shaped one
-        // a bot target's owner is its chat thread, which the bots lane knows (U.Bots.chat.of)
-        let bot = match (p["target"]["kind"].as_str(), p["target"]["id"].as_str()) {
-            (Some("bot"), Some(id)) => { let me = self.arc(); crate::bots::chat_thread(&me, id).await.map(|t| (id.to_string(), t)) }
-            _ => None,
+        // a bot target's owner is its chat thread, which the bots lane knows (U.Bots.chat.of).
+        // Fetch both the chat thread and the bot page in a single `bots.world_read()` acquisition.
+        let (bot, bot_page) = match (p["target"]["kind"].as_str(), p["target"]["id"].as_str()) {
+            (Some("bot"), Some(id)) => {
+                let tab = if p["action"] == "bot-tab" { p["value"].as_str().unwrap_or("").to_string() } else { actor::route_tab(&p).unwrap_or_default() };
+                let from = if p["action"] == "bot-memory" { p["value"].as_str() } else if p["action"] == "bot-tab" { None } else { p["session"]["memoryFrom"].as_str() }.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                let tab = if p["action"] == "bot-memory" { "memory".to_string() } else { tab };
+                let me = self.arc();
+                let (th, pg) = Box::pin(crate::bots::bot_view_from(&me, id, &tab, now_ms() / 1000, from)).await;
+                (th.map(|t| (id.to_string(), t)), pg)
+            }
+            _ => (None, None),
         };
         actor::set_bot(c.client, bot.clone());
-        // the bot's page (the presenter holds neither memories nor routines): the tab the action picks, else the one the page's route names
-        if let (Some((id, _)), Some(o)) = (&bot, params.as_object_mut()) {
-            let tab = if p["action"] == "bot-tab" { p["value"].as_str().unwrap_or("").to_string() } else { actor::route_tab(&p).unwrap_or_default() };
-            let from = if p["action"] == "bot-memory" { p["value"].as_str() } else if p["action"] == "bot-tab" { None } else { p["session"]["memoryFrom"].as_str() }.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-            let tab = if p["action"] == "bot-memory" { "memory".to_string() } else { tab };
-            let me = self.arc(); if let Some(pg) = crate::bots::bot_page_from(&me, id, &tab, now_ms() / 1000, from).await { o.insert("botPage".into(), pg); }
+        if let (Some(_), Some(pg), Some(o)) = (&bot, bot_page, params.as_object_mut()) {
+            o.insert("botPage".into(), pg);
         }
         if let (("room", id), Some(o)) = ((p["target"]["kind"].as_str().unwrap_or(""), p["target"]["id"].as_str().unwrap_or("")), params.as_object_mut()) {
-            let me = self.arc(); if let Some(pg) = crate::bots::room_page(&me, id, now_ms() / 1000).await { o.insert("roomPage".into(), pg); }
+            let me = self.arc(); if let Some(pg) = Box::pin(crate::bots::room_page(&me, id, now_ms() / 1000)).await { o.insert("roomPage".into(), pg); }
         }
         let before = actor::page(c.client, &view_id, m, p["action"].as_str().unwrap_or(""), &p["target"], if m == "view.page" { page_before(&p) } else { 0 });
         // the conversation the target shows: a thread's own, a bot's chat thread (a bot view without its window stays on "Updating conversation...")
@@ -263,27 +267,7 @@ impl Hub {
         let mut result = { prof!("view.assemble"); self.assemble(&p, &view_id, rev, &pol) };
         // the home (docs/PHONE-DATA.md, The home): where the uberbot lives, for the away row under Bub; a field of the picture, so the keyed delta carries it
         if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
-            o.insert("home".into(), crate::net::home::now(&self.arc()).await);
-            o.insert("presence".into(), crate::net::presence::now(&self.arc()).await);
-            o.insert("fleet".into(), crate::present::fleet::fleet_now(&self.arc()).await);
-            let bot_name = o.get("bots")
-                .and_then(Value::as_array)
-                .and_then(|bs| bs.first())
-                .and_then(|b| b["name"].as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_string);
-            if let Some(bot_name) = bot_name {
-                let here_name = crate::net::botnet::name().await;
-                if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_now(&self.arc(), &bot_name, &here_name).await {
-                    o.insert("secondMachinePrompt".into(), json!(sm));
-                }
-            }
-            let conflict_uid = self.setting("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
-            let conflicts = crate::present::fleet::mem_conflict::conflict_cards_now(&self.arc(), &conflict_uid).await;
-            if !conflicts.is_empty() {
-                o.insert("memoryConflicts".into(), json!(conflicts));
-                o.insert("memoryConflictUid".into(), json!(conflict_uid));
-            }
+            Box::pin(self.enrich_shown(o)).await;
         }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
         let result = Self::delta_reply(c, &p, result);
@@ -313,6 +297,32 @@ impl Hub {
         picture.insert("controlId".into(), id.clone());
         out.push(json!({"t":"reply","id":id,"ok":true,"result":picture}));
         out
+    }
+
+    async fn enrich_shown(&self, o: &mut Map<String, Value>) {
+        let me = self.arc();
+        let home_facts = crate::net::home::read(&me).await;
+        let conflict_uid = self.setting("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
+        let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
+        o.insert("home".into(), crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1).await);
+        o.insert("presence".into(), crate::net::presence::now_with(&me, home_facts, meta.uber_named).await);
+        o.insert("fleet".into(), crate::present::fleet::fleet_now(&me).await);
+        let bot_name = o.get("bots")
+            .and_then(Value::as_array)
+            .and_then(|bs| bs.first())
+            .and_then(|b| b["name"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(bot_name) = bot_name {
+            let here_name = crate::net::botnet::name().await;
+            if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_now(&me, &bot_name, &here_name).await {
+                o.insert("secondMachinePrompt".into(), json!(sm));
+            }
+        }
+        if !meta.conflicts.is_empty() {
+            o.insert("memoryConflicts".into(), json!(meta.conflicts));
+            o.insert("memoryConflictUid".into(), json!(conflict_uid));
+        }
     }
 
     /// The window object for a thread target (newest page); None for other targets or without program.

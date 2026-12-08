@@ -5,7 +5,7 @@ use super::{reply, world::World};
 use crate::{agents::{lines::hub_id, Agents}, api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 /// How a message reaches a bot's thread (B.Hub.deliver, with the origin Origin.step files) and how its agent is stopped (B.AgentStop).
 pub trait Inbox: Send + Sync {
@@ -85,10 +85,25 @@ impl Inbox for Arc<Agents> {
     }) }
 }
 
-pub struct Bots { pub hub: Arc<Hub>, world: Mutex<World>, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
+/// Guard returned by `Bots::world()`: holds the `world` write lock and the writer transaction lock (`tx`).
+/// Field order matters: `guard` is dropped before `_tx` so readers are unblocked first.
+struct WorldGuard<'a, G> {
+    guard: G,
+    _tx: MutexGuard<'a, ()>,
+}
+impl<G: std::ops::Deref<Target = World>> std::ops::Deref for WorldGuard<'_, G> {
+    type Target = World;
+    fn deref(&self) -> &World { &self.guard }
+}
+impl<G: std::ops::DerefMut<Target = World>> std::ops::DerefMut for WorldGuard<'_, G> {
+    fn deref_mut(&mut self) -> &mut World { &mut self.guard }
+}
+
+pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
     /// the threads that run with infinite context (recall::on_threads), as last folded, and the memory tree's engine (Bots::start installs it)
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
-    #[cfg(test)] pub(crate) quiet: super::mail::run::Quiet }
+    #[cfg(test)] pub(crate) quiet: super::mail::run::Quiet,
+    #[cfg(test)] pub(crate) world_acquires: std::sync::atomic::AtomicUsize }
 /// the state lane's star-nudge count for a human prompt (statehost::policies()?.star_prompt): the events to commit with the prompt and, on the fifth, the offer for its connection
 pub type StarPrompt = dyn Fn(&str, u64) -> (Vec<Value>, Option<Value>) + Send + Sync;
 
@@ -159,9 +174,9 @@ impl Bots {
             w
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); // what the start folded was answered when it happened
-        let b = Arc::new(Bots { hub: hub.clone(), world: Mutex::new(w), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default() });
-        { let g = b.world.lock().await; b.refresh_threads(&g); }
-        { let me = b.clone(); crate::ckpt::register(move |store| me.world.blocking_lock().save(store)); }
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        { let g = b.world.read().await; b.refresh_threads(&g); }
+        { let me = b.clone(); crate::ckpt::register(move |store| me.world.blocking_read().save(store)); }
         { let me = b.clone(); tokio::spawn(async move { loop { tokio::time::sleep(std::time::Duration::from_secs(20)).await; me.owner_outbox().await } }); } // OwnerJob: the outbox is walked again
         { let me = Arc::downgrade(&b); tokio::spawn(async move { loop { let Some(b) = me.upgrade() else { break }; b.agenda_refresh().await; drop(b); tokio::time::sleep(std::time::Duration::from_secs(20)).await } }); } // the Inbox's Reminders & tasks (present/home.rs)
         let _ = b.router.set(Arc::new(super::mail::run::MailRouter(Arc::downgrade(&b))));
@@ -174,7 +189,7 @@ impl Bots {
         if let Some(d) = crate::term::driver::get(&hub) {
             let me = Arc::downgrade(&b);
             d.set_wake(Arc::new(move |bot, text| { if let Some(b) = me.upgrade() { let bot = bot.to_string(); tokio::spawn(async move {
-                let id = { let w = b.world().await; if w.live(&bot) { Some(bot.clone()) } else { w.bots.values().find(|x| !x.deleted && x.thread == bot).map(|x| x.id.clone()) } };
+                let id = { let w = b.world_read().await; if w.live(&bot) { Some(bot.clone()) } else { w.bots.values().find(|x| !x.deleted && x.thread == bot).map(|x| x.id.clone()) } };
                 if let Some(id) = id {
                     let _ = b.say(&json!(0), &id, &text, "", "", None).await;
                 } else if b.hub.model().await.threads.get(&bot).is_some_and(|t| !t.archived && !t.deleted) {
@@ -204,11 +219,12 @@ impl Bots {
     pub fn is_bot_thread(&self, th: &str) -> bool { self.threads.read().unwrap().contains_key(th) }
     /// The bot a thread works for (its own thread, a live run's), as last folded: what a tool list is decided by (google/tools.rs; every call checks again).
     pub fn thread_bot(&self, th: &str) -> Option<String> { self.threads.read().unwrap().get(th).cloned() }
-    /// Non-blocking world lock attempt for synchronous tool-listing checks.
-    pub(super) fn world_try_lock(&self) -> Result<MutexGuard<'_, World>, tokio::sync::TryLockError> { self.world.try_lock() }
-    /// The world caught up with the log; the guard is the lock a request holds from decision to commit.
-    pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
-        let mut g = prof_lock!("bots.world", self.world.lock().await);
+    /// Non-blocking world read-lock attempt for synchronous tool-listing checks.
+    pub(super) fn world_try_lock(&self) -> Result<RwLockReadGuard<'_, World>, tokio::sync::TryLockError> { self.world.try_read() }
+    /// Serializes mutating bot transactions from decision through `commit_many` without blocking `world_read()` during IO/commits.
+    /// Lock ordering invariant: always acquire `tx_lock()` before `world` (never the reverse).
+    pub(crate) async fn tx_lock(&self) -> MutexGuard<'_, ()> { self.tx.lock().await }
+    async fn sync_world_locked(&self, g: &mut World) {
         let behind = self.hub.store.len().saturating_sub(g.lines_seen());
         if behind > 4096 { // a long catch-up runs off the workers
             let store = self.hub.store.clone(); let mut w = std::mem::take(&mut *g);
@@ -217,8 +233,32 @@ impl Bots {
             prof!("bots.world.sync");
             if let Err(e) = g.sync(&self.hub.store) { eprintln!("bots: reading the log: {e:#}") }
         }
-        if behind > 0 { self.refresh_threads(&g) }
-        g
+        if behind > 0 { self.refresh_threads(g) }
+    }
+    /// Read-only view of the world caught up with the log. Shared across concurrent readers and never blocked by writers' `commit_many` IO.
+    pub async fn world_read(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
+        #[cfg(test)]
+        self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        {
+            let g = prof_lock!("bots.world", self.world.read().await);
+            if self.hub.store.len() <= g.lines_seen() {
+                return g;
+            }
+        }
+        {
+            let mut g = prof_lock!("bots.world", self.world.write().await);
+            self.sync_world_locked(&mut g).await;
+        }
+        prof_lock!("bots.world", self.world.read().await)
+    }
+    /// The world caught up with the log; the guard holds both the writer transaction lock (`tx`) and exclusive access to `World`.
+    pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
+        #[cfg(test)]
+        self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _tx = self.tx.lock().await;
+        let mut g = prof_lock!("bots.world", self.world.write().await);
+        self.sync_world_locked(&mut g).await;
+        WorldGuard { guard: g, _tx }
     }
     /// B.Hub.id(prefix, now, seq): seq is the log's length; one request at a time makes it unique within a prefix
     pub(super) fn hub_id(&self, prefix: &str, now: u64) -> String { self.id(prefix, now) }
@@ -244,21 +284,25 @@ impl Bots {
     pub(super) async fn create(self: &Arc<Self>, id: &Value, p: &Value) -> Vec<Value> {
         let name = gs(p, "name").trim().to_string(); let now = now_s();
         if !name_ok(&name) { return vec![err(id, "a bot's name is 1 to 24 letters, digits, - or _")] }
-        let w = self.world().await;
-        if w.named(&name).is_some() { return vec![err(id, &format!("a bot named {name} already exists"))] }
-        let default_prov = crate::settings::models::default_now(&w.setting("agent.provider", "claude"), "");
-        let provider = gsd(p, "provider", &default_prov).to_string();
-        let default_model = if gs(p, "provider").is_empty() || provider == default_prov { w.setting("agent.model", "") } else { String::new() };
-        let model = crate::settings::models::sanitize_model_now(&provider, gsd(p, "model", &default_model));
-        let (bot, th) = (self.id("b", now), self.id("t", now));
-        // the cat: a look given is the person's pick (kept whatever the name), else the name's; `color` the fur's ("#rrggbb", "" the coat's own)
-        let (look, auto) = match gnat(p, "look") { Some(l) => (l % super::cat::LOOKS, false), None => (super::cat::look_of(&name), true) };
-        let color = gs(p, "color"); let color = super::cat::parse_color(color).map(super::cat::color_hex).unwrap_or_default();
-        let evs = vec![json!({"$":"ThreadCreated","id":th,"project":"","title":name,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now}),
-            super::catrig::with(json!({"$":"BotSet","id":bot,"name":name,"thread":th,"look":look,"persona":gs(p, "persona"),"at":now}), look, auto, &color)];
+        let _tx = self.tx_lock().await;
+        let (bot, th, evs) = {
+            let w = self.world_read().await;
+            if w.named(&name).is_some() { return vec![err(id, &format!("a bot named {name} already exists"))] }
+            let default_prov = crate::settings::models::default_now(&w.setting("agent.provider", "claude"), "");
+            let provider = gsd(p, "provider", &default_prov).to_string();
+            let default_model = if gs(p, "provider").is_empty() || provider == default_prov { w.setting("agent.model", "") } else { String::new() };
+            let model = crate::settings::models::sanitize_model_now(&provider, gsd(p, "model", &default_model));
+            let (bot, th) = (self.id("b", now), self.id("t", now));
+            // the cat: a look given is the person's pick (kept whatever the name), else the name's; `color` the fur's ("#rrggbb", "" the coat's own)
+            let (look, auto) = match gnat(p, "look") { Some(l) => (l % super::cat::LOOKS, false), None => (super::cat::look_of(&name), true) };
+            let color = gs(p, "color"); let color = super::cat::parse_color(color).map(super::cat::color_hex).unwrap_or_default();
+            let evs = vec![json!({"$":"ThreadCreated","id":th,"project":"","title":name,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now}),
+                super::catrig::with(json!({"$":"BotSet","id":bot,"name":name,"thread":th,"look":look,"persona":gs(p, "persona"),"at":now}), look, auto, &color)];
+            (bot, th, evs)
+        };
         let evs = self.accounts_created(evs).await;
         let r = self.hub.commit_many(&evs).await;
-        drop(w);
+        drop(_tx);
         if let Err(e) = r { return vec![err(id, &format!("{e:#}"))] }
         // the reply goes first; the bot's folder and the promotion follow (BotFx home, BotFx uber)
         let me = self.clone(); let (b2, t2) = (bot.clone(), th.clone());
@@ -287,27 +331,36 @@ impl Bots {
     }
 
     async fn edit(&self, id: &Value, p: &Value) -> Vec<Value> {
-        let bot = gs(p, "bot"); let w = self.world().await;
-        if !w.live(bot) { return vec![err(id, "no such bot")] }
-        let b = w.bot(bot).cloned().unwrap();
-        let now = now_s();
-        // Settings' infinite-context switch: the bot's own setting, nothing else changes
-        if let Some(r) = p.get("recall").and_then(Value::as_str) { let v = if r == "off" { "off" } else { "on" }; return self.commit_reply(id, vec![json!({"$":"SettingSet","key":format!("recall.bot.{bot}"),"value":v,"at":now})]).await }
-        // a new name (Settings, setup's Your uberbot): free and well formed; the bot's chat is titled with it too
-        let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty() && *n != b.name).map(str::to_string);
-        if let Some(n) = &name {
-            if !name_ok(n) { return vec![err(id, "a bot's name is 1 to 24 letters, digits, - or _")] }
-            if w.named(n).map_or(false, |o| o.id != b.id) { return vec![err(id, &format!("a bot named {n} already exists"))] }
-        }
-        let new_name = name.clone().unwrap_or_else(|| b.name.clone());
-        // the cat: `look` picks one (Different cat), `auto: true` gives it back to the name, `color` sets the fur ("" the coat's own); unsaid, each stays
-        let (look, auto) = if p["auto"] == true { (super::cat::look_of(&new_name), true) } else if let Some(l) = gnat(p, "look") { (l % super::cat::LOOKS, false) }
-            else if b.auto { (super::cat::look_of(&new_name), true) } else { (b.look, false) };
-        let color = match p.get("color").and_then(Value::as_str) { Some(c) => super::cat::parse_color(c).map(super::cat::color_hex).unwrap_or_default(), None => b.color.clone() };
-        let ev = super::catrig::with(json!({"$":"BotSet","id":b.id,"name":new_name,"thread":"","look":look,"persona":gsd(p, "persona", &b.persona),"at":now}), look, auto, &color);
-        let mut evs = vec![ev];
-        if name.is_some() && !b.thread.is_empty() { evs.push(json!({"$":"ThreadRenamed","id":b.thread,"title":new_name,"at":now})) }
-        self.commit_reply(id, w.also(now, evs)).await
+        let bot = gs(p, "bot");
+        let _tx = self.tx_lock().await;
+        let evs = {
+            let w = self.world_read().await;
+            if !w.live(bot) { return vec![err(id, "no such bot")] }
+            let b = w.bot(bot).cloned().unwrap();
+            let now = now_s();
+            // Settings' infinite-context switch: the bot's own setting, nothing else changes
+            if let Some(r) = p.get("recall").and_then(Value::as_str) {
+                let v = if r == "off" { "off" } else { "on" };
+                vec![json!({"$":"SettingSet","key":format!("recall.bot.{bot}"),"value":v,"at":now})]
+            } else {
+                // a new name (Settings, setup's Your uberbot): free and well formed; the bot's chat is titled with it too
+                let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty() && *n != b.name).map(str::to_string);
+                if let Some(n) = &name {
+                    if !name_ok(n) { return vec![err(id, "a bot's name is 1 to 24 letters, digits, - or _")] }
+                    if w.named(n).map_or(false, |o| o.id != b.id) { return vec![err(id, &format!("a bot named {n} already exists"))] }
+                }
+                let new_name = name.clone().unwrap_or_else(|| b.name.clone());
+                // the cat: `look` picks one (Different cat), `auto: true` gives it back to the name, `color` sets the fur ("" the coat's own); unsaid, each stays
+                let (look, auto) = if p["auto"] == true { (super::cat::look_of(&new_name), true) } else if let Some(l) = gnat(p, "look") { (l % super::cat::LOOKS, false) }
+                    else if b.auto { (super::cat::look_of(&new_name), true) } else { (b.look, false) };
+                let color = match p.get("color").and_then(Value::as_str) { Some(c) => super::cat::parse_color(c).map(super::cat::color_hex).unwrap_or_default(), None => b.color.clone() };
+                let ev = super::catrig::with(json!({"$":"BotSet","id":b.id,"name":new_name,"thread":"","look":look,"persona":gsd(p, "persona", &b.persona),"at":now}), look, auto, &color);
+                let mut evs = vec![ev];
+                if name.is_some() && !b.thread.is_empty() { evs.push(json!({"$":"ThreadRenamed","id":b.thread,"title":new_name,"at":now})) }
+                w.also(now, evs)
+            }
+        };
+        self.commit_reply(id, evs).await
     }
 
     /// Delete bot: what its confirm says (`api::delete_ask`) and no more: the bot, its threads (its chat and its mail runs, each deleted as
@@ -369,45 +422,63 @@ impl Bots {
         let (evs, offer) = f(msg, now); (evs, offer.map(|o| (c, o)))
     }
     async fn say(&self, id: &Value, bot: &str, text: &str, msg: &str, to: &str, star: Option<u64>) -> Vec<Value> {
-        let mut w = self.world().await;
-        if !w.live(bot) { return vec![err(id, "no such bot")] }
-        let th = w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default();
-        if !msg.is_empty() && (w.has_msg(&th, msg) || w.inflight.contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }
+        let mut _tx = self.tx_lock().await;
+        let check = {
+            let w = self.world_read().await;
+            if !w.live(bot) { return vec![err(id, "no such bot")] }
+            let th = w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default();
+            if !msg.is_empty() && (w.has_msg(&th, msg) || w.inflight.contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }
+            th
+        };
         if star.is_some() && !text.trim().is_empty() {
-            drop(w);
+            drop(_tx);
             if let Some(why) = crate::settings::provider_notice::send_guard(&self.hub).await {
                 return vec![crate::settings::provider_notice::rpc_error_reply(id, why)];
             }
-            w = self.world().await;
-            if !w.live(bot) { return vec![err(id, "no such bot")] }
-            if !msg.is_empty() && (w.has_msg(&th, msg) || w.inflight.contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }
+            _tx = self.tx_lock().await;
         }
-        let q = if to.is_empty() { None } else { self.quoted(&w, &th, to) };
-        let text = reply::resolve(to, q.as_deref(), text);
-        let now = now_s(); let mid = if msg.is_empty() { self.id("m", now) } else { msg.to_string() };
-        w.inflight.insert((th.clone(), mid.clone()));
-        let (extra, offer) = self.star_for(star, &mid, &text, now);
-        let mut evs = vec![json!({"$":"BotWoke","bot":bot,"hop":0,"at":now})]; evs.extend(extra);
+        let (th, text, mid, evs, offer) = {
+            let mut w = prof_lock!("bots.world", self.world.write().await);
+            self.sync_world_locked(&mut w).await;
+            if !w.live(bot) { return vec![err(id, "no such bot")] }
+            let th = if check.is_empty() { w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default() } else { check };
+            if !msg.is_empty() && (w.has_msg(&th, msg) || w.inflight.contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }
+            let q = if to.is_empty() { None } else { self.quoted(&w, &th, to) };
+            let text = reply::resolve(to, q.as_deref(), text);
+            let now = now_s(); let mid = if msg.is_empty() { self.id("m", now) } else { msg.to_string() };
+            w.inflight.insert((th.clone(), mid.clone()));
+            let (extra, offer) = self.star_for(star, &mid, &text, now);
+            let mut evs = vec![json!({"$":"BotWoke","bot":bot,"hop":0,"at":now})]; evs.extend(extra);
+            (th, text, mid, evs, offer)
+        };
         let woke = self.hub.commit_many(&evs).await;
         if woke.is_ok() { if let Some((c, f)) = offer { self.hub.push(c, f); } }
-        drop(w);
+        drop(_tx);
         let r = match woke { Ok(_) => self.inbox.deliver(&th, &mid, &text, None).await, Err(e) => Err(format!("{e:#}")) };
-        self.world.lock().await.inflight.remove(&(th, mid));
+        self.world.write().await.inflight.remove(&(th, mid));
         match r { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
     }
 
     /// a room the person makes is permanent; an edit (`room` given) keeps the room's life
     async fn room(&self, id: &Value, p: &Value) -> Vec<Value> {
-        let w = self.world().await; let now = now_s(); let rid = if gs(p, "room").is_empty() { self.id("r", now) } else { gs(p, "room").to_string() };
-        // a rename (no `members`: a room row's Rename) keeps the room's members
-        let members = match (p.get("members"), w.room(&rid)) { (None, Some(r)) => r.members.join("\n"), _ => gs(p, "members").to_string() };
+        let _tx = self.tx_lock().await;
+        let (rid, members, now) = {
+            let w = self.world_read().await; let now = now_s(); let rid = if gs(p, "room").is_empty() { self.id("r", now) } else { gs(p, "room").to_string() };
+            // a rename (no `members`: a room row's Rename) keeps the room's members
+            let members = match (p.get("members"), w.room(&rid)) { (None, Some(r)) => r.members.join("\n"), _ => gs(p, "members").to_string() };
+            (rid, members, now)
+        };
         self.commit_reply(id, vec![json!({"$":"RoomSet","id":rid,"name":gsd(p, "name", "room"),"members":members,"at":now})]).await
     }
     /// Life.keep: the person keeps a bots' exchange room (open or closed): permanent from now on, listed and shown
     pub(crate) async fn room_keep(&self, id: &Value, room: &str) -> Vec<Value> {
-        let w = self.world().await; let now = now_s();
-        let Some(r) = w.room(room).filter(|r| !r.id.starts_with("dm:") && !r.id.contains('~')).cloned() else { return vec![err(id, "no such room here")] };
-        if !r.ephemeral { return vec![ok(id)] }
+        let _tx = self.tx_lock().await;
+        let (r, now) = {
+            let w = self.world_read().await; let now = now_s();
+            let Some(r) = w.room(room).filter(|r| !r.id.starts_with("dm:") && !r.id.contains('~')).cloned() else { return vec![err(id, "no such room here")] };
+            if !r.ephemeral { return vec![ok(id)] }
+            (r, now)
+        };
         self.commit_reply(id, vec![json!({"$":"RoomSet","id":r.id,"name":r.name,"members":r.members.join("\n"),"ephemeral":false,"closed":false,"at":now})]).await
     }
 
@@ -445,21 +516,25 @@ impl Bots {
 
     /// Bots.uber: the person makes a bot the uberbot ("" takes it back). A promotion first has the bot backed up; the log learns of it only when that worked.
     async fn uber(self: &Arc<Self>, id: &Value, bot: &str) -> Vec<Value> {
-        let w = self.world().await;
-        if bot.is_empty() { // demote: nothing to change when there is no uberbot
-            if w.setting("uber.bot", "").is_empty() { return vec![ok(id)] }
-            return self.commit_reply(id, vec![json!({"$":"UberSet","bot":"","uid":"","at":now_s()})]).await;
+        let _tx = self.tx_lock().await;
+        {
+            let w = self.world_read().await;
+            if bot.is_empty() { // demote: nothing to change when there is no uberbot
+                if w.setting("uber.bot", "").is_empty() { return vec![ok(id)] }
+                drop(w);
+                return self.commit_reply(id, vec![json!({"$":"UberSet","bot":"","uid":"","at":now_s()})]).await;
+            }
+            if bot.contains('~') { return vec![err(id, "that machine did not take it: that is done on its own machine")] } // a bot elsewhere: the far layer answers (net lane)
+            if !w.live(bot) { return vec![err(id, "only a bot on this machine can be the uberbot")] }
+            if bot == w.setting("uber.bot", "") && !w.setting("uber.uid", "").is_empty() { return vec![ok(id)] }
         }
-        if bot.contains('~') { return vec![err(id, "that machine did not take it: that is done on its own machine")] } // a bot elsewhere: the far layer answers (net lane)
-        if !w.live(bot) { return vec![err(id, "only a bot on this machine can be the uberbot")] }
-        if bot == w.setting("uber.bot", "") && !w.setting("uber.uid", "").is_empty() { return vec![ok(id)] }
-        drop(w);
+        drop(_tx);
         match self.promote_job(bot).await { Ok(uid) => vec![json!({"t":"reply","id":id,"ok":true,"uid":uid})], Err(e) => vec![err(id, &e)] }
     }
     /// BotJob.uber: back the bot up (`<home>/backups/uber-<now>-<bot>`: its folder and the log lines naming it or its thread), then log UberSet
     async fn promote_job(&self, bot: &str) -> Result<String, String> {
         if !safe_id(bot) { return Err("not a bot id".into()) }
-        let thread = { let w = self.world().await; w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default() };
+        let thread = { let w = self.world_read().await; w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default() };
         if !thread.is_empty() && !safe_id(&thread) { return Err("not a bot id".into()) }
         let now = now_s(); let home = self.hub.cfg.home.to_string_lossy().to_string(); let broot = super::relocate::root(&self.hub.cfg.home).to_string_lossy().into_owned();
         let (b, t) = (bot.to_string(), if thread.is_empty() { bot.to_string() } else { thread });
@@ -467,7 +542,7 @@ impl Bots {
         if !ran { return Err("could not back the bot up; nothing changed".into()) }
         let mut seed = [0u8; 4]; let _ = crate::plat::fs::random(&mut seed);
         let uid = format!("u{now}-{}", hex::encode(seed));
-        let _g = self.world().await;
+        let _tx = self.tx_lock().await;
         self.hub.commit(&json!({"$":"UberSet","bot":bot,"uid":uid,"at":now})).await.map_err(|e| format!("{e:#}"))?;
         Ok(uid)
     }
@@ -490,24 +565,24 @@ impl RpcHandler for Rpc {
                 "bots.say" => b.say(id, gs(p, "bot"), gs(p, "text"), gs(p, "msg"), gs(p, "reply"), human(who, p)).await,
                 "bots.room" => b.room(id, p).await,
                 "bots.room_keep" => b.room_keep(id, gs(p, "room")).await,
-                "bots.room_delete" => { let _w = b.world().await; b.commit_reply(id, vec![json!({"$":"RoomDeleted","id":gs(p, "room"),"at":now_s()})]).await }
+                "bots.room_delete" => { let _tx = b.tx_lock().await; b.commit_reply(id, vec![json!({"$":"RoomDeleted","id":gs(p, "room"),"at":now_s()})]).await }
                 "bots.post" => b.post(id, p, human(who, p)).await,
-                "bots.forget" => { let w = b.world().await; let now = now_s(); b.commit_reply(id, w.also(now, vec![json!({"$":"MemoryForgot","bot":gs(p, "bot"),"key":gs(p, "key"),"at":now})])).await }
-                "bots.remember" => { let w = b.world().await; let now = now_s(); b.commit_reply(id, w.also(now, vec![json!({"$":"MemorySaved","bot":gs(p, "bot"),"key":mem_key(gs(p, "key")),"kind":mem_kind(gs(p, "kind")),"text":gs(p, "text"),"tags":gs(p, "tags"),"at":now})])).await }
+                "bots.forget" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"MemoryForgot","bot":gs(p, "bot"),"key":gs(p, "key"),"at":now})]) }; b.commit_reply(id, evs).await }
+                "bots.remember" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"MemorySaved","bot":gs(p, "bot"),"key":mem_key(gs(p, "key")),"kind":mem_kind(gs(p, "kind")),"text":gs(p, "text"),"tags":gs(p, "tags"),"at":now})]) }; b.commit_reply(id, evs).await }
                 "bots.space" => { let text = space_msg(gs(p, "action"), gs(p, "value")); b.say(id, gs(p, "bot"), &text, "", "", None).await }
                 "bots.uber" => b.uber(id, gs(p, "bot")).await,
                 "bots.routine" => b.routine(id, p).await,
-                "bots.routine_delete" => { let w = b.world().await; let now = now_s(); b.commit_reply(id, w.also(now, vec![json!({"$":"RoutineDeleted","id":gs(p, "routine"),"at":now})])).await }
+                "bots.routine_delete" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"RoutineDeleted","id":gs(p, "routine"),"at":now})]) }; b.commit_reply(id, evs).await }
                 // Bots.hook_revoke: the log notes it (a revoked hook keeps its name and counts); the secret is the server's and has no Rust store yet (bots.hook makes none)
                 "bots.hook" => b.hook_new(id, p).await,
                 "bots.hook_token" => b.hook_token(id, p).await,
-                "bots.hook_revoke" => { let w = b.world().await; let hid = gs(p, "hook"); if !w.hooks.contains_key(hid) { return vec![err(id, "no such webhook")] } let now = now_s(); let r = b.commit_reply(id, vec![json!({"$":"HookSet","id":hid,"bot":"","name":"","revoked":true,"at":now})]).await; super::hooks::forget(&b.hub.cfg.home, hid); r }
+                "bots.hook_revoke" => { let _tx = b.tx_lock().await; let hid = gs(p, "hook"); if !b.world_read().await.hooks.contains_key(hid) { return vec![err(id, "no such webhook")] } let now = now_s(); let r = b.commit_reply(id, vec![json!({"$":"HookSet","id":hid,"bot":"","name":"","revoked":true,"at":now})]).await; super::hooks::forget(&b.hub.cfg.home, hid); r }
                 "bots.routine_run" => b.routine_run(id, gs(p, "routine")).await,
                 "bots.pin" => b.pin(id, p).await,
                 "bots.uber_home" => b.uber_home(id).await,
                 "bots.uber_join" => b.uber_join(id, gs(p, "uid")).await,
                 "rules.set" | "rules.drop" | "board.set" | "board.drop" => {
-                    let w = b.world().await; let (ok, r) = b.person_call(&w, method, p, now_s()).await; drop(w);
+                    let (ok, r) = b.person_call_unlocked(method, p, now_s()).await;
                     vec![if ok { json!({"t":"reply","id":id,"ok":true,"result":r}) } else { err(id, gs(&r, "error")) }]
                 }
                 _ => vec![err(id, "unknown bots request")],

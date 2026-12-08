@@ -91,7 +91,7 @@ fn members(w: &World, me: &str, text: &str) -> String {
 
 impl Bots {
     /// The bot whose thread this is, if any
-    pub async fn tool_bot(&self, thread: &str) -> bool { self.world().await.bots.values().any(|b| !b.deleted && b.thread == thread) }
+    pub async fn tool_bot(&self, thread: &str) -> bool { self.world_read().await.bots.values().any(|b| !b.deleted && b.thread == thread) }
 
     /// One tools/call from the agent of `thread`: (ok, body)
     pub async fn tool_call(self: &Arc<Self>, thread: &str, name: &str, a: &Value) -> Res { self.tool_call_at(thread, name, a, now_s()).await }
@@ -99,12 +99,52 @@ impl Bots {
     pub(crate) async fn tool_call_at(self: &Arc<Self>, thread: &str, name: &str, a: &Value, now: u64) -> Res {
         if name == "project_create" { return self.t_project(thread, a, now).await } // it waits for the person, so it holds no lock
         // Bots.call.private/scoped: a back office refuses, a managed thread's notice goes through the coordinator; it takes the world's lock itself
-        if name == "notify_person" { if let Some(r) = self.notify_relay(thread, a).await { return r } }
+        if name == "notify_person" {
+            if let Some(r) = self.notify_relay(thread, a).await { return r }
+            return self.t_notify_unlocked(thread, now, trim(gs(a, "reason")), trim(gs(a, "text")), trim(gs(a, "thread")), trim(gs(a, "ask"))).await;
+        }
         // swarms (docs/SWARM.md): every thread may start one; a member thread that is no bot's posts and reads its rooms here
         if super::swarm::NAMES.contains(&name) { return self.thread_tool(thread, name, a).await }
-        if matches!(name, "room_post" | "room_read") && self.world().await.run_bot(thread).is_none() { return self.thread_tool(thread, name, a).await }
+        if super::ledger::NAMES.contains(&name) { return self.ledger_call_unlocked(thread, name, a, now).await } // Bots.route: every thread's, a bot's or not
+        if name == "room_read" {
+            let take: Vec<usize> = {
+                let w = self.world_read().await;
+                let Some(b) = w.run_bot(thread).cloned() else { drop(w); return self.thread_tool(thread, name, a).await };
+                let room = gs(a, "room"); let n = gn(a, "limit", 30);
+                // a closed exchange is still read by its id (kept for history)
+                let id = find_room(&w, room, &b.id).or_else(|| w.rooms.get(room).filter(|r| !r.deleted && !r.id.starts_with("dm:"))).map(|r| r.id.clone()).unwrap_or_else(|| dm(&b.name, &w.named(room).map_or(room.to_string(), |o| o.name.clone())));
+                let lines = w.room_lines.get(&id).cloned().unwrap_or_default();
+                lines.iter().rev().take(n).rev().copied().collect()
+            };
+            let idxs: Vec<usize> = take.into_iter().filter(|l| *l > 0).map(|l| l - 1).collect();
+            let mut out = vec![];
+            for raw in self.hub.store.get_many(&idxs).unwrap_or_default() {
+                if let Ok(e) = serde_json::from_str::<Value>(&raw) {
+                    let mut x = json!({"from":e["from"],"text":e["text"],"at":e["at"]});
+                    for k in ["tags", "reply", "held"] { if e.get(k).map_or(false, |v| !v.is_null()) { x[k] = e[k].clone() } }
+                    out.push(x);
+                }
+            }
+            return (true, Value::Array(out));
+        }
+        if name == "bot_list" {
+            let here: Vec<Value> = {
+                let w = self.world_read().await;
+                if w.run_bot(thread).is_none() { return fail("unknown tool") }
+                let mut v: Vec<_> = w.bots.values().filter(|b| !b.deleted).collect(); v.sort_by_key(|x| (x.created, id_seq(&x.id), x.id.clone()));
+                v.into_iter().map(|x| json!({"name":x.name,"id":x.id,"state":state(&w, &x.thread)})).collect()
+            };
+            return (true, json!({"here":here,"elsewhere":self.far_bots().await}));
+        }
+        if name == "plane_read" {
+            { let w = self.world_read().await; if w.run_bot(thread).is_none() { return fail("unknown tool") } }
+            let word = gs(a, "machine").trim(); // Fm.plan.pw: another machine's plane is asked of it (bots/far.rs)
+            let idle = gb(a, "idle", false);
+            if !word.is_empty() { return match self.far_plane(thread, word, idle).await { Ok(text) => (true, json!({"text":text})), Err(e) => fail(&e) } }
+            return (true, json!({"text":self.plane_text_unlocked(now, idle).await}));
+        }
+        if name == "room_post" && self.world_read().await.run_bot(thread).is_none() { return self.thread_tool(thread, name, a).await }
         let w = self.world().await;
-        if super::ledger::NAMES.contains(&name) { return self.ledger_call(&w, thread, name, a, now).await } // Bots.route: every thread's, a bot's or not
         let mut later: Option<(Pending, u64)> = None;
         let r = self.tool_decide(&w, thread, name, a, &mut later, now).await;
         drop(w);
@@ -124,11 +164,7 @@ impl Bots {
                     "routines":routines_of(&w, &b.id).into_iter().map(|r| routine_json(&z, r, now)).collect::<Vec<_>>(),
                     "webhooks":hooks.into_iter().map(|h| json!({"id":h.id,"name":h.name,"path":format!("/hook/{}",h.id),"last":h.last,"count":h.count})).collect::<Vec<_>>()}))
             }
-            "bot_list" => {
-                let mut v: Vec<_> = w.bots.values().filter(|b| !b.deleted).collect(); v.sort_by_key(|x| (x.created, id_seq(&x.id), x.id.clone()));
-                let here = v.into_iter().map(|x| json!({"name":x.name,"id":x.id,"state":state(&w, &x.thread)})).collect::<Vec<_>>();
-                (true, json!({"here":here,"elsewhere":self.far_bots().await}))
-            }
+            "bot_list" | "room_read" | "plane_read" | "notify_person" => fail("handled outside world lock"),
             "bot_send" => self.t_send(w, &b, now, a, later).await,
             "room_list" => (true, Value::Array(rooms(&w).into_iter().map(room_json).collect())),
             "room_keep" => {
@@ -151,16 +187,6 @@ impl Bots {
                 let Some(room) = find_room(&w, gs(a, "room"), &b.id).cloned() else { return fail("no such room here (room_list). A room on another machine: room_join it with `machine` first (it is copied here), then post; or bot_send name@machine") };
                 let rr = RoomRef { id: room.id, name: room.name, members: room.members };
                 self.t_post_a(w, &b, now, &rr, a, vec![], later, |_| said("posted")).await
-            }
-            "room_read" => {
-                let room = gs(a, "room"); let n = gn(a, "limit", 30);
-                // a closed exchange is still read by its id (kept for history)
-                let id = find_room(&w, room, &b.id).or_else(|| w.rooms.get(room).filter(|r| !r.deleted && !r.id.starts_with("dm:"))).map(|r| r.id.clone()).unwrap_or_else(|| dm(&b.name, &w.named(room).map_or(room.to_string(), |o| o.name.clone())));
-                let lines = w.room_lines.get(&id).cloned().unwrap_or_default();
-                let take: Vec<usize> = lines.iter().rev().take(n).rev().copied().collect();
-                let mut out = vec![];
-                for l in take { if let Ok(raw) = self.hub.store.get(l - 1) { if let Ok(e) = serde_json::from_str::<Value>(&raw) { { let mut x = json!({"from":e["from"],"text":e["text"],"at":e["at"]}); for k in ["tags", "reply", "held"] { if e.get(k).map_or(false, |v| !v.is_null()) { x[k] = e[k].clone() } } out.push(x) } } } }
-                (true, Value::Array(out))
             }
             "memory_save" => {
                 let key = super::rpc::mem_key(gs(a, "key"));
@@ -194,13 +220,6 @@ impl Bots {
             }
             "project_list" => (true, Value::Array(w.projects.iter().filter(|(_, p)| !p.2).map(|(id, p)| json!({"id":id,"name":p.0,"folder":p.1})).collect())),
             "bot_create" => self.t_spawn(w, &b, now, a).await,
-            "plane_read" => {
-                let word = gs(a, "machine").trim(); // Fm.plan.pw: another machine's plane is asked of it (bots/far.rs)
-                let idle = gb(a, "idle", false);
-                if !word.is_empty() { return match self.far_plane(thread, word, idle).await { Ok(text) => (true, json!({"text":text})), Err(e) => fail(&e) } }
-                (true, json!({"text":self.plane_text(w, now, idle).await}))
-            }
-            "notify_person" => self.t_notify(w, &b, now, trim(gs(a, "reason")), trim(gs(a, "text")), trim(gs(a, "thread")), trim(gs(a, "ask"))).await,
             "remind_person" => {
                 let text = gs(a, "text").trim().to_string();
                 if text.is_empty() { return fail("say what to remind them of (text)") }
@@ -355,23 +374,28 @@ impl Bots {
         st
     }
     /// Plane.rooms.go: each room's unread posts (those since the setting room.seen.<room>, or the last day, that the person did not write) and the last one's time
-    /// Plane.read of this machine
-    pub(super) async fn plane_text(&self, w: &World, now: u64, idle: bool) -> String {
-        let rooms = self.room_news(w, now).await;
-        let text = crate::statehost::policies().and_then(|p| p.with_state(|st| super::plane::read(st, w, &rooms, now, idle)));
-        match text { Some(t) => t, None => { let st = self.state_folded(); super::plane::read(&st, w, &rooms, now, idle) } }
+    /// Plane.read of this machine (reads room news outside `bots.world`).
+    pub(super) async fn plane_text_unlocked(&self, now: u64, idle: bool) -> String {
+        let rooms = self.room_news_unlocked(now).await;
+        let w = self.world_read().await;
+        let text = crate::statehost::policies().and_then(|p| p.with_state(|st| super::plane::read(st, &w, &rooms, now, idle)));
+        match text { Some(t) => t, None => { drop(w); let st = self.state_folded(); let w = self.world_read().await; super::plane::read(&st, &w, &rooms, now, idle) } }
     }
-    pub(super) async fn room_news(&self, w: &World, now: u64) -> Vec<super::plane::RoomNews> {
+    pub(super) async fn room_news_unlocked(&self, now: u64) -> Vec<super::plane::RoomNews> {
+        let items: Vec<(String, String, Vec<usize>)> = {
+            let w = self.world_read().await;
+            rooms(&w).into_iter().map(|r| (r.id.clone(), r.name.clone(), w.room_lines.get(&r.id).cloned().unwrap_or_default())).collect()
+        };
         let mut out = vec![];
-        for r in rooms(w) {
-            let seen = self.hub.setting(&format!("room.seen.{}", r.id)).await.and_then(|v| v.parse::<u64>().ok()).unwrap_or(now.saturating_sub(86400));
+        for (id, name, lines) in items {
+            let seen = self.hub.setting(&format!("room.seen.{id}")).await.and_then(|v| v.parse::<u64>().ok()).unwrap_or(now.saturating_sub(86400));
             let (mut unread, mut last) = (0, 0);
-            for l in w.room_lines.get(&r.id).map_or(&[][..], Vec::as_slice).iter().rev() {
+            for l in lines.iter().rev() {
                 let Ok(e) = self.hub.store.get(l - 1).map(|x| serde_json::from_str::<Value>(&x).unwrap_or(Value::Null)) else { continue };
                 let at = e["at"].as_u64().unwrap_or(0); if last == 0 { last = at }
                 if at <= seen { break } if e["from"] != "you" { unread += 1 }
             }
-            out.push(super::plane::RoomNews { id: r.id.clone(), name: r.name.clone(), unread, at: last });
+            out.push(super::plane::RoomNews { id, name, unread, at: last });
         }
         out
     }
@@ -382,7 +406,8 @@ impl Bots {
         let queued = self.inbox.queued(thread).await;
         let (mut turn, mut person, mut before): (Option<(String, u64)>, Option<String>, u64) = (None, None, 0);
         while turn.is_none() || person.is_none() {
-            let page = { let m = self.hub.model().await; match m.page(&self.hub.store, thread, before, 32) { Ok(p) => p, Err(_) => break } };
+            let picks = { let m = self.hub.model().await; m.page_picks(thread, before, 32) };
+            let page = match crate::model::Model::hydrate_page(&self.hub.store, picks) { Ok(p) => p, Err(_) => break };
             if page.rows.is_empty() { break }
             let oldest = page.rows.iter().map(|r| r.ord).min().unwrap_or(0);
             let mut rows: Vec<_> = page.rows.iter().filter(|r| before == 0 || r.ord < before).collect(); rows.sort_by(|a, b| b.seq.cmp(&a.seq));
@@ -395,16 +420,27 @@ impl Bots {
         (turn.unwrap_or_default(), person.unwrap_or_default())
     }
 
-    /// Bots.notify: the person is alerted for needs_you, a done they asked for, and a routine's reminder or digest, nothing else. An allowed call writes the thread's alert
-    /// record (kind note), which the told mark and the alert follow; with the setting off it writes the record with no kind.
-    async fn t_notify(&self, w: &World, b: &Bot, now: u64, reason: &str, text: &str, link: &str, ask: &str) -> Res {
+    /// Bots.notify: runs all slow history scans (`told_all`, `turn_of`, `tail`) outside `bots.world`,
+    /// then takes `tx_lock()` for the atomic `alert.{th}` check + commit (dropping `world_read()` before `commit_many`).
+    async fn t_notify_unlocked(&self, thread: &str, now: u64, reason: &str, text: &str, link: &str, ask: &str) -> Res {
+        let (b, source) = {
+            let w = self.world_read().await;
+            let Some(b) = w.run_bot(thread).cloned() else { return fail("unknown tool") };
+            let source = crate::push::Source::notify(&w, &b.id);
+            (b, source)
+        };
         if text.is_empty() { return fail("Say what the person should know.") }
         // Push.gate: the only source a bot can hold, and it is the uberbot's; a repeat is refused against the told records before anything is recorded
-        let source = crate::push::Source::notify(w, &b.id);
         if crate::push::repeat(reason, &self.told_all().await, now, text) { return fail("Not sent: the person was already told this in the last day. told_check shows when.") }
         if !link.is_empty() && !self.hub.model().await.threads.contains_key(link) { return fail("Not sent: no such thread to link to.") }
         if !ask.is_empty() && crate::data::ask_thread(&self.hub, ask).filter(|t| link.is_empty() || t == link).is_none() { return fail("Not sent: no such open approval on that thread.") }
         let th = &b.thread; let ((trigger, start), pid) = self.turn_of(th).await;
+        let backend = {
+            let picks = { let m = self.hub.model().await; m.page_picks(th, 0, 48) };
+            let rows = crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows).unwrap_or_default();
+            crate::present::thread::last_input_backend(&rows)
+        };
+        let _tx = self.tx_lock().await;
         let rec = self.hub.setting(&format!("alert.{th}")).await.unwrap_or_default();
         let f: Vec<&str> = rec.splitn(5, '\t').collect(); let field = |i: usize| f.get(i).copied().unwrap_or("");
         let mem = field(2).to_string();
@@ -427,12 +463,12 @@ impl Bots {
         if let (true, Some(s)) = (on, &source) { evs.push(s.order(&self.hub_id("push", now), reason, &target, ask, text, now)) }
         // Bot.backend: from a turn that was not the person's (a restart's wake, a report, another bot, a routine, a webhook) the reply stays private; this is how the
         // bot speaks to the person from it: the text lands in its chat as a message of its own (`tell:`), shown like a reply
-        let backend = { let m = self.hub.model().await; crate::present::thread::last_input_backend(&m.tail(&self.hub.store, th, 48)) };
         if backend { evs.push(json!({"$":"MessagePosted","thread":th,"msg":format!("tell:{}", self.hub_id("n", now)),"role":"assistant","text":text,"at":now})) }
         // Push.undelivered: the last alert reached no registered phone, so this one will not either: say so, never "sent"
         let miss = if on && source.is_some() { self.hub.setting(crate::push::UNDELIVERED).await.unwrap_or_default() } else { String::new() };
         let answer = if !on { "recorded; the person turned these alerts off".to_string() } else if !miss.is_empty() { format!("shown in your conversation, but NOT on the person's phone: alerts are not getting through ({miss}); do not say they were notified") } else if source.is_some() { "sent to the person".to_string() } else { "shown on the person's desktop; only the uberbot reaches their phone".to_string() };
-        self.t_commit(w, now, evs).await.map_or_else(|e| fail(&e), |_| said(&answer))
+        let all = { let w = self.world_read().await; w.also(now, evs) };
+        self.hub.commit_many(&all).await.map_or_else(|e| fail(&format!("{e:#}")), |_| said(&answer))
     }
 
     /// project_create (Hub.newproj): the person is asked first, unless they allowed it for this session; once they accept, the folder is made when missing and resolved, and

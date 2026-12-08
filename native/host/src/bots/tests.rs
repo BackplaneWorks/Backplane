@@ -812,6 +812,7 @@ mod mail_tests {
     }
     #[tokio::test] async fn mail_recover_gives_a_journaled_body_its_header_once() {
         let (hub, bots, _r) = start("mail-recover", "").await;
+        while bots.quiet.busy.load(std::sync::atomic::Ordering::SeqCst) > 0 { tokio::time::sleep(std::time::Duration::from_millis(5)).await; }
         let b = Body { conv: Conv { id: "routine:r9".into(), subject: "s".into(), kind: "routine".into(), parts: vec!["routine:r9".into(), "bot:x".into()], project: String::new(), tags: vec![], made: 7, last: 7, n: 0 },
             mail: Hdr { id: "m-lost".into(), conv: "routine:r9".into(), from: "routine:r9".into(), to: "bot:x".into(), kind: "routine".into(), r#ref: "r9".into(), want: "act".into(), head: "h".into(), size: 1, at: 7 }, text: "t".into() };
         store::append(&hub.cfg.home, &b).unwrap();
@@ -2041,4 +2042,141 @@ async fn three(tag: &str) -> Three {
     let prompt = bots.bot_prompt(&th).await;
     assert!(prompt.contains("Executive Focus (Chief of Staff)"));
     assert!(prompt.contains("NEVER auto-send emails"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn world_read_and_view_calls_do_not_stall_behind_tx_lock_while_writers_stay_serialized() {
+    let (hub, bots, _r) = start("world-read-concurrency", "").await;
+    let ada = bot(&hub, "ada").await;
+    hub.commit_many(&[
+        json!({"$":"UberSet","bot":ada,"uid":"u-conc","at":10}),
+        json!({"$":"RoomSet","id":"r1","name":"lab","members":ada,"at":11}),
+        json!({"$":"RoomPosted","id":"p1","room":"r1","from":"you","text":"hello","hop":0,"at":12}),
+    ]).await.unwrap();
+    // Ensure initial sync is done so world_read takes the shared fast path.
+    let _ = bots.world_read().await;
+
+    // Hold tx_lock (simulating a mutating writer in the middle of commit_many / facts_from).
+    let tx = bots.tx_lock().await;
+
+    // 1. Two concurrent world_read guards can be held simultaneously (shared RwLock read).
+    let r1 = tokio::time::timeout(std::time::Duration::from_millis(200), bots.world_read())
+        .await
+        .expect("first world_read must not block behind tx_lock");
+    let r2 = tokio::time::timeout(std::time::Duration::from_millis(200), bots.world_read())
+        .await
+        .expect("second concurrent world_read must not block behind first reader or tx_lock");
+    assert_eq!(r1.uber_bot(), ada);
+    assert_eq!(r2.uber_bot(), ada);
+    drop(r2);
+    drop(r1);
+
+    // 2. View-side read APIs complete immediately while tx_lock is held.
+    let (chat, page) = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        crate::bots::bot_view_from(&hub, &ada, "chat", 1000, 0),
+    ).await.expect("bot_view_from must not stall behind tx_lock");
+    assert!(chat.is_some(), "bot_view_from must return chat thread");
+    assert_eq!(page.as_ref().and_then(|v| v["name"].as_str()), Some("ada"));
+
+    let rpage = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        crate::bots::room_page(&hub, "r1", 1000),
+    ).await.expect("room_page must not stall behind tx_lock");
+    assert_eq!(rpage.as_ref().and_then(|v| v["posts"].as_array().map(|a| a.len())), Some(1));
+
+    let meta = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        crate::bots::view_bots_meta(&hub, "u-conc", "desk"),
+    ).await.expect("view_bots_meta must not stall behind tx_lock");
+    assert!(meta.has_local_uber);
+    assert_eq!(meta.uber_named, (ada.clone(), "ada".to_string()));
+
+    // 3. A second writer IS serialized behind tx_lock (atomicity invariant preserved).
+    let blocked = tokio::time::timeout(std::time::Duration::from_millis(50), bots.tx_lock()).await;
+    assert!(blocked.is_err(), "second writer must wait while first writer holds tx_lock");
+    drop(tx);
+    let _tx2 = tokio::time::timeout(std::time::Duration::from_millis(200), bots.tx_lock())
+        .await
+        .expect("second writer must proceed once first writer releases tx_lock");
+}
+
+#[tokio::test]
+async fn view_update_avoids_redundant_bots_world_acquisitions() {
+    use std::sync::atomic::Ordering;
+    let (hub, bots, _r) = start("view-update-single-lock", "").await;
+    let ada = bot(&hub, "ada").await;
+    hub.commit_many(&[
+        json!({"$":"UberSet","bot":ada,"uid":"u-vu","at":10}),
+        json!({"$":"RoomSet","id":"r1","name":"lab","members":ada,"at":11}),
+        json!({"$":"RoomPosted","id":"p1","room":"r1","from":"you","text":"hi","hop":0,"at":12}),
+    ]).await.unwrap();
+    // Warm sync.
+    let _ = bots.world_read().await;
+
+    let (mut conn, _) = hub.connect(true);
+    let req = |c: &crate::hub::Conn, m: &str, id: u64, mut p: Value| -> Value {
+        let o = p.as_object_mut().unwrap();
+        o.insert("version".into(), json!(1));
+        o.insert("generation".into(), json!(c.gen));
+        o.insert("epoch".into(), json!(hub.epoch));
+        o.insert("hub".into(), json!("test"));
+        o.insert("requestRevision".into(), json!(1));
+        json!({"t":"req","id":id,"m":m,"p":p})
+    };
+
+    // 1. Open and update a regular recent view: post-assemble should acquire bots.world AT MOST ONCE (not 4x).
+    let open = req(&conn, "view.open", (1u64 << 47) + 1, json!({"target":{"kind":"recent","id":""}}));
+    let r = hub.request(&mut conn, &open).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    let vid = conn.view_id.clone();
+
+    bots.world_acquires.store(0, Ordering::Relaxed);
+    let upd = req(&conn, "view.update", (1u64 << 47) + 2, json!({"viewId":vid,"target":{"kind":"recent","id":""}}));
+    let r = hub.request(&mut conn, &upd).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    let n_recent = bots.world_acquires.load(Ordering::Relaxed);
+    assert!(n_recent <= 1, "recent view.update should acquire bots.world at most once, got {n_recent}");
+
+    // 2. Bot view: bot_view_from (1) + view_bots_meta (1) => at most 2 (down from 6).
+    let open_b = req(&conn, "view.open", (1u64 << 47) + 3, json!({"target":{"kind":"bot","id":ada}}));
+    let r = hub.request(&mut conn, &open_b).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    let vid_b = conn.view_id.clone();
+
+    bots.world_acquires.store(0, Ordering::Relaxed);
+    let upd_b = req(&conn, "view.update", (1u64 << 47) + 4, json!({"viewId":vid_b,"target":{"kind":"bot","id":ada}}));
+    let r = hub.request(&mut conn, &upd_b).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    let n_bot = bots.world_acquires.load(Ordering::Relaxed);
+    assert!(n_bot <= 2, "bot view.update should acquire bots.world at most twice, got {n_bot}");
+
+    // 3. Room view: room_page (1, including posts) + view_bots_meta (1) => at most 2 (down from 6-7).
+    let open_r = req(&conn, "view.open", (1u64 << 47) + 5, json!({"target":{"kind":"room","id":"r1"}}));
+    let r = hub.request(&mut conn, &open_r).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    let vid_r = conn.view_id.clone();
+
+    bots.world_acquires.store(0, Ordering::Relaxed);
+    let upd_r = req(&conn, "view.update", (1u64 << 47) + 6, json!({"viewId":vid_r,"target":{"kind":"room","id":"r1"}}));
+    let r = hub.request(&mut conn, &upd_r).await;
+    assert_eq!(r[0]["ok"], true, "{r:?}");
+    let n_room = bots.world_acquires.load(Ordering::Relaxed);
+    assert!(n_room <= 2, "room view.update should acquire bots.world at most twice, got {n_room}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bot_create_concurrent_duplicate_name_is_atomic() {
+    let (hub, bots, _r) = start("bot-create-atomic", "").await;
+    let h1 = hub.clone();
+    let h2 = hub.clone();
+    let (r1, r2) = tokio::join!(
+        tokio::spawn(async move { rpc(&h1, "bots.create", json!({"name":"racebot"})).await }),
+        tokio::spawn(async move { rpc(&h2, "bots.create", json!({"name":"racebot"})).await }),
+    );
+    let (r1, r2) = (r1.unwrap(), r2.unwrap());
+    let oks = [r1["ok"] == true, r2["ok"] == true].into_iter().filter(|b| *b).count();
+    assert_eq!(oks, 1, "exactly one concurrent bots.create for same name must succeed: r1={r1} r2={r2}");
+    let w = bots.world_read().await;
+    assert_eq!(w.bots.values().filter(|b| !b.deleted && b.name == "racebot").count(), 1);
 }

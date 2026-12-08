@@ -1003,7 +1003,7 @@ static BOT_THREAD_CACHE: std::sync::LazyLock<
 /// chunked scan for standalone unit-test hubs without `Bots` or `statehost`.
 async fn bot_name_for_thread(hub: &Arc<Hub>, thread_id: &str) -> Option<String> {
     if let Some(bots) = crate::bots::api::of(hub) {
-        let w = bots.world().await;
+        let w = bots.world_read().await;
         return w
             .bots
             .values()
