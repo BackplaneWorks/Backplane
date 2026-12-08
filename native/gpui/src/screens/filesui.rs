@@ -459,10 +459,9 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
     let row = |i: usize| vis.get(i).and_then(|&k| rows.get(k)).cloned();
     this.screens.files.menu = None;
     match d {
-        // a folder opens or closes in place (its rows asked for again each time it opens); on a linked machine's project the folder is entered instead
+        // a folder opens or closes in place (its rows asked for again each time it opens; a linked machine's from that machine, net/farfiles.rs)
         Do::Toggle(i) => if let Some(r) = row(i) {
             if r.kind != "folder" { return }
-            if this.screens.files.far { return act(this, Do::Open(i), window, cx) }
             this.screens.files.sel = Some(i);
             if !this.screens.files.open_dirs.remove(&r.value) {
                 this.screens.files.open_dirs.insert(r.value.clone());

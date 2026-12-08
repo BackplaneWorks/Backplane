@@ -116,9 +116,9 @@ def main():
                 f.write(f'#!/bin/sh\nexport BP_STANDIN_MODE=stream BP_STREAM_N=2 BP_STREAM_MS=20\nexec "{bun_bin}" "{standin}" "$@"\n')
             os.chmod(sh, 0o755)
 
-        os.makedirs(os.path.join(proj_a, "firmware"), exist_ok=True)
+        os.makedirs(os.path.join(proj_a, "firmware", "src"), exist_ok=True)
         open(os.path.join(proj_a, "README.md"), "w").write("# Motor driver board\n\nOn the bench machine.\n")
-        open(os.path.join(proj_a, "firmware", "motor.rs"), "w").write("pub const TRIP_MA: u32 = 4_200;\n")
+        open(os.path.join(proj_a, "firmware", "src", "motor.rs"), "w").write("pub const TRIP_MA: u32 = 4_200;\n")
         shutil.copy(os.path.join(FIXTURES, "ecc83-pp.kicad_pcb"), os.path.join(proj_a, "ecc83-pp.kicad_pcb"))
 
         shutil.copy(os.path.join(FIXTURES, "microwave.kicad_pcb"), os.path.join(proj_b, "microwave.kicad_pcb"))
@@ -230,6 +230,13 @@ def main():
             {"files": "shot:" + os.path.join(OUT, "gpui-remote-files.png")},
             {"files": "menu:README.md"}, {"wait": 800},
             {"files": "shot:" + shot},
+            {"files": "cancel"}, {"wait": 300},
+            # the tree on the linked machine: two folders opened in place (listed there), then a file opened from inside them
+            {"files": "expand:firmware"}, {"wait": 3000}, {"files": "expand:src"}, {"wait": 3000},
+            {"files": "select:motor.rs"}, {"wait": 300},
+            {"files": "shot:" + os.path.join(OUT, "gpui-remote-tree.png")},
+            {"files": "open:motor.rs"}, {"wait": 6000},
+            {"files": "shot:" + os.path.join(OUT, "gpui-remote-file-open.png")},
             {"wait": 500},
         ]
         with open(script_path, "w") as sf:
@@ -237,11 +244,11 @@ def main():
         log_path = os.path.join(OUT, "gpui-remote-files.log")
         with open(log_path, "w") as logf:
             p = subprocess.Popen(
-                [CLIENT, "--url", f"http://127.0.0.1:{port_b}", "--token-file", os.path.join(home_b, "token"), "--script", script_path, "--exit-after", "40"],
+                [CLIENT, "--url", f"http://127.0.0.1:{port_b}", "--token-file", os.path.join(home_b, "token"), "--script", script_path, "--exit-after", "60"],
                 env=cenv, stdout=logf, stderr=subprocess.STDOUT,
             )
             procs.append(p)
-            p.wait(60)
+            p.wait(90)
         ok = os.path.exists(shot)
         print(("ok   " if ok else "FAIL ") + "the linked machine's Files menu: " + shot)
         if not ok:
