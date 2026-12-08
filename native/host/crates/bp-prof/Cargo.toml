@@ -1,0 +1,9 @@
+[package]
+name = "bp-prof"
+version = "0.16.4"
+edition = "2021"
+publish = false
+description = "Dev-only profiler shared by backplane-hub and backplane-gpui. Linked only by their `dev-profile` feature (off by default, refused in nightly/release CI)."
+
+[dependencies]
+serde_json = "1"

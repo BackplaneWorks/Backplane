@@ -382,6 +382,7 @@ fn open_message(error: &Option<String>, waited: Duration) -> Option<(String, Str
 }
 impl Render for BrowserPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        prof!("ui.viewer.browser");
         for old in self.retired.drain(..) { let _ = window.drop_image(old); } // a painted RenderImage stays in the atlas until it is dropped
         #[cfg(feature = "cef")]
         if let Some(c) = &self.cef { return div().id("browser-page").size_full().child(c.clone()).into_any_element(); }

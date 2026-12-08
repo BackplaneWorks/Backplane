@@ -111,6 +111,7 @@ pub fn about(st: &State, id: &str, plain: String) -> String {
 
 /// The popup rows for the draft in thread `here` at `caret`: `{word, label, desc}` each; empty unless the token at `caret` is a sigil word with something to offer.
 pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> {
+    prof!("sigil.rows");
     let (tok_start, tok_end) = token_range_at(draft, caret);
     let tok = &draft[tok_start..tok_end];
     if tok.starts_with('$') {

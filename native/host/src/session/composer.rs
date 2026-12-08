@@ -254,6 +254,7 @@ pub fn command_is(draft: &str, w: &str) -> bool {
 
 /// The composer's rows for a slash command being typed at `caret` (Composer.slash: `Slash.local`: the commands whose name starts with what follows the `/`, the first marked): `{name, desc, on}`.
 pub fn slash_rows_at(claude: bool, draft: &str, caret: usize) -> Value {
+    prof!("slash.rows");
     if !super::slash::typing_at(draft, caret) { return json!([]) }
     let q = super::slash::token_at(draft, caret).strip_prefix('/').unwrap_or("");
     Value::Array(super::slash::cmds(claude, q).iter().enumerate().map(|(i, (n, a))| json!({"name": n, "desc": a, "on": i == 0})).collect())

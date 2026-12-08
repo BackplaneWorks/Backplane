@@ -2445,6 +2445,7 @@ pub fn release_all() { nc::release_holders(None); eprintln!("GPUI_LOG {}", json!
 
 impl Render for KicadPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        prof!("ui.viewer.kicad");
         self.decide(window, cx);
         let light = self.light; let c = |n: &str| crate::theme::color(light, n);
         // a warm first Edit: nothing of the pane's own until KiCad's frame is up (the page draws the viewer's picture under it)
@@ -4136,7 +4137,7 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
     // the seconds count on: one redraw timer at a time, however often the strip is drawn meanwhile
     let timer = pane.read(cx).opening_timer.clone();
     if opening.is_some() && !timer.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        cx.spawn(async move |v, cx| { cx.background_executor().timer(std::time::Duration::from_millis(500)).await; timer.store(false, std::sync::atomic::Ordering::SeqCst); let _ = v.update(cx, |_, cx| cx.notify()); }).detach();
+        cx.spawn(async move |v, cx| { cx.background_executor().timer(std::time::Duration::from_millis(500)).await; prof_cause!("kicad.pane_timer"); timer.store(false, std::sync::atomic::Ordering::SeqCst); let _ = v.update(cx, |_, cx| cx.notify()); }).detach();
     }
     for (kind, label) in TABS {
         if !shown.contains(kind) { continue }
@@ -4238,7 +4239,7 @@ pub fn strip<V: 'static>(cx: &mut Context<V>, light: bool, pane: &Entity<KicadPa
         };
         mid = mid.child(chip.on_click(cx.listener(move |v, _, w, cx| a(v, "checks", w, cx))));
         if let Some((_, left, true)) = flash {
-            cx.spawn(async move |v, cx| { cx.background_executor().timer(left).await; let _ = v.update(cx, |_, cx| cx.notify()); }).detach();
+            cx.spawn(async move |v, cx| { cx.background_executor().timer(left).await; prof_cause!("kicad.pane_timer"); let _ = v.update(cx, |_, cx| cx.notify()); }).detach();
         }
     }
     // stock KiCad in the pane (the system's own, taken in window by window): said, with the way to Backplane KiCad (Settings, CAD asks first)

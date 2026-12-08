@@ -68,14 +68,20 @@ CG() { ( cd "$1" && CARGO_TARGET_DIR="$2" taskset -c 0-$((ncpu - 1)) nice -n 10 
 # The window is built WITH the embedded Chromium (feature cef; docs/browser-gpui-cef.md) unless GPUI_FEATURES is set to something else (empty: none). CEF's distribution is cached once in
 # CEF_PATH (the cef crate downloads it on the first build); if that build fails the window is built without it and says so in the Browser tab ("embedded browser unavailable").
 FEATURES=${GPUI_FEATURES-cef}; export CEF_PATH=${CEF_PATH:-$HOME/.cache/backplane/cef-rs}
+# BACKPLANE_DEV_PROFILE=1: a developer's own build with extreme profiling (feature dev-profile in the hub and the window; docs/DEV-PROFILE.md). Never set by
+# a nightly or release (release.yml refuses a binary built with it: scripts/check-no-dev-profile.sh). Snapshots go to <home>/dev-profile/; read them with
+# `backplane-hub dev-profile report`. The build is tagged with its commit and whether the tree had uncommitted changes (BACKPLANE_DEV_DIRTY).
+DEVF=; HOSTF=()
+if [ "${BACKPLANE_DEV_PROFILE:-}" = 1 ]; then DEVF=dev-profile; HOSTF=(--features dev-profile); FEATURES=${FEATURES:+$FEATURES,}dev-profile
+  export BACKPLANE_DEV_DIRTY=$(git -C "$ROOT" diff --quiet HEAD 2>/dev/null && echo 0 || echo 1); echo "dev-build: dev-profile ON (hub and window; dirty=$BACKPLANE_DEV_DIRTY)" >&2; fi
 # the voice helper: the hub looks for `backplane-voice` beside itself
 voicestep() { mark "voice"; CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-voice > "$LOG" 2>&1 || fail voice; }
 winstep() {
   mark "window"
   if [ -n "$FEATURES" ] && ! CG "$ROOT/native/gpui" "$GT" build --profile "$PROFILE" $OFFLINE -j "$J" --features "$FEATURES" > "$LOG" 2>&1; then
-    cp "$LOG" "$DEV/.cef-build.log" 2>/dev/null; echo "warning: the window did not build with $FEATURES (see $DEV/.cef-build.log): building it without" >&2; FEATURES=
+    cp "$LOG" "$DEV/.cef-build.log" 2>/dev/null; echo "warning: the window did not build with $FEATURES (see $DEV/.cef-build.log): building it without${DEVF:+ cef}" >&2; FEATURES=$DEVF; FAILED_CEF=1
   fi
-  if [ -z "$FEATURES" ]; then CG "$ROOT/native/gpui" "$GT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail window; fi
+  if [ -z "$FEATURES" ] || [ -n "${FAILED_CEF:-}" ]; then CG "$ROOT/native/gpui" "$GT" build --profile "$PROFILE" $OFFLINE -j "$J" ${DEVF:+--features "$DEVF"} > "$LOG" 2>&1 || fail window; fi
 }
 # `backplane`, the guard (native/guard): a small crate of its own, built first
 guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail guard; }
@@ -83,7 +89,7 @@ guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROF
 buildall() {
   mark "builds"; local i; BL=$(mktemp -d "$DEV/.bl.XXXX"); local -a bp=() bn=()
   ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
-  ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-hub > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
+  ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
   ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
   winstep
   for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
@@ -97,7 +103,7 @@ boat_core() {
   bo_sync "$BOXID" "$ROOT" "$BJOB" || { bo_down "could not copy the worktree to $BOXID"; exit 98; }
   if [ -n "$FEATURES" ]; then ver=$(sed -n 's/^pub const VERSION: &str = "\(.*\)";.*/\1/p' "$ROOT/native/gpui/src/viewers/cef.rs" | head -1); RT=${XDG_CACHE_HOME:-$HOME/.cache}/backplane/cef-runtime/$ver
     { [ -f "$RT/libcef.so" ] && [ -f "$RT/icudtl.dat" ]; } || pullcef=1; fi   # the Chromium runtime is already cached here, or it comes back with the window
-  body="export BP_REMOTE_CORE=1 BQ_HELD=1 BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
+  body="export BP_REMOTE_CORE=1 BQ_HELD=1 BACKPLANE_DEV_PROFILE=${BACKPLANE_DEV_PROFILE:-} BP_PULL_CEF=$pullcef PROFILE=$PROFILE BACKPLANE_COMMIT=${BACKPLANE_COMMIT:-} BUILD_ROOT=\$HOME/ws/src GPUI_DEV_DIR=\$BP_JOB/dev CEF_PATH=\$HOME/.cache/backplane/cef-rs"
   sk=; for k in hub window voice guard; do [ "${SKIP[$k]:-0}" = 1 ] && sk+="$k "; done; body+=" GATE_SKIP_SUITES='${sk% }'"
   body+=" HOST_TARGET=\$HOME/target/native-host GPUI_TARGET=\$HOME/target/native-gpui VOICE_TARGET=\$HOME/target/native-voice GUARD_TARGET=\$HOME/target/native-guard"$'\n'"exec bash ~/ws/src/scripts/dev-build.sh$([ "$GATE" = 1 ] && echo ' --gate') --no-cut"
   bo_run "$BOXID" "$BJOB" "" "$body" > "$LOG" 2>&1; rc=$?

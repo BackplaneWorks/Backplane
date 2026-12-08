@@ -323,6 +323,7 @@ pub fn view(
     light: bool,
     st: &State,
 ) -> Option<AnyElement> {
+    prof!("ui.focus.page");
     if !st.open {
         return None;
     }

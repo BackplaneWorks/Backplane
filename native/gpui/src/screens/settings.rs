@@ -1492,6 +1492,7 @@ pub fn page_rows(settings: &Value, ui: &SettingsUi, local: &crate::local::Local,
 }
 
 pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, term: &super::term::Term, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>) -> Option<AnyElement> {
+    prof!("ui.settings");
     let hub_on = settings.is_object();
     if !hub_on && !ui.open_local { return None; }
     let on_acct = ui.accounts;

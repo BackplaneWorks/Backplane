@@ -206,6 +206,7 @@ fn is_behind(version: &str, target_version: &str) -> bool {
 /// - `args` uses the exact `[{k, v, as?}]` contract (`current`, `total`, `version`, `next`,
 ///   `machine`, `until`, `this`, `min`); machine IDs live only on `machines[]`, never in `args`.
 pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
+    prof!("present.fleet");
     let mut sorted = facts.machines.clone();
     sorted.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.mid.cmp(&b.mid)));
 
@@ -384,6 +385,7 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
 /// Gather live fleet facts from `hub` (`peerver`, `peerws::drain_info`, `mirrors`, `update::log_level`)
 /// and return the serialized `FleetView` (or `Value::Null` when there is nothing to draw).
 pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
+    prof!("present.fleet.now");
     let now_ms = crate::hub::now_ms();
     // this machine by the name every other line calls it (BACKPLANE_NAME, else its host name: net/botnet.rs), not the bare host name
     let local_name = crate::net::botnet::name().await;

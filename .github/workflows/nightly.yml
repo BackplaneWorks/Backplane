@@ -49,6 +49,8 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"; echo "go=$go" >> "$GITHUB_OUTPUT"
           echo "nightly $tag of ${GITHUB_SHA:0:10} (newest version taken: $top; last nightly: ${last:-none}; go: $go)"
+  # (built by release.yml, whose "no developer profiling in a release or nightly" step refuses a hub or window built with feature dev-profile:
+  # scripts/check-no-dev-profile.sh. Never add `--features dev-profile` or BACKPLANE_DEV_PROFILE here.)
   release:
     needs: plan
     if: needs.plan.outputs.go == 'true'

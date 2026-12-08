@@ -482,6 +482,7 @@ pub fn search_box(light: bool, p: &Projects) -> AnyElement {
 /// Add or Create row under it, then "..", and the folders with what each is on the right: "added" (a project here already, drawn quieter), "KiCad"
 /// or "git". Rows the hub made for an older text are narrowed or drawn faint until it answers (`fresh`); the footer names only the keys that do something now.
 pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value) -> Option<AnyElement> {
+    prof!("ui.projects.page");
     let f = folders(data)?;
     let c = |n: &str| theme::color(light, n);
     let typed = p.folder.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_else(|| f.text.clone());

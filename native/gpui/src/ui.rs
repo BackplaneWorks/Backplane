@@ -617,6 +617,7 @@ impl Backplane {
     /// One row of the timeline, as the list asks for it: only rows on screen are drawn.
     /// Item `ix` of a project's page (screens/projects.rs `item`): its head, a README block, its tail; in the page's column.
     pub(crate) fn page_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.timeline.page_item");
         use crate::screens::projects::{self as pr, PageItem as Item, Part};
         let light = self.light();
         let Some(pid) = self.project_page.clone() else { return div().into_any_element() };
@@ -635,6 +636,7 @@ impl Backplane {
         div().w_full().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().when(ix == 0, |d| d.pt_4()).when(matches!(pr::item(ix, n), Item::Tail), |d| d.pb_4()).child(el)).into_any_element()
     }
     pub(crate) fn timeline_row(&mut self, ei: usize, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.timeline.row");
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
         let reg = self.screens.reg.clone();
@@ -894,6 +896,7 @@ impl Backplane {
     /// The Crew pane body, a cached part of its own (part.rs) so moving cats only repaint this small pane
     /// instead of rebuilding the 40-project sidebar list on every animation tick.
     pub(crate) fn sidebar_crew_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.crew");
         let light = self.light();
         let mut ctl: Vec<CtlEntry> = Vec::new();
         let crew = self.side_crew(cx, light, &mut ctl);
@@ -906,6 +909,7 @@ impl Backplane {
     }
     /// The Focus pane body, cached independently from Crew animations and Projects.
     pub(crate) fn sidebar_focus_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.focus");
         let light = self.light();
         let searching = !crate::screens::projects::query(&self.data).is_empty();
         let sectioned = crate::screens::sections::on(&self.data);
@@ -921,6 +925,7 @@ impl Backplane {
     }
     /// The Projects pane body, cached independently so cat animations in Crew never rebuild the project/thread list.
     pub(crate) fn sidebar_projects_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.projects");
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
         let searching = !crate::screens::projects::query(&self.data).is_empty();
@@ -1044,6 +1049,7 @@ impl Backplane {
     }
     /// The sidebar's shell: top banners + the three pane headers, mounting each open pane's body as its own cached `Part`.
     pub(crate) fn sidebar_shell(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.sidebar");
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -1139,6 +1145,7 @@ impl Backplane {
     /// The viewer's page, a part of the window (part.rs): a board or schematic is drawn again only when the page itself changed, not for
     /// a hover in the sidebar or the caret's blink.
     pub(crate) fn viewer_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.viewer");
         let light = self.light();
         crate::screens::xprobe::zoom_pending(self);
         let reg = self.screens.reg.clone(); reg.borrow_mut().begin_outside(); reg.borrow_mut().app = Some(cx.entity().downgrade());
@@ -1166,6 +1173,7 @@ impl Backplane {
     }
     /// The thread's messages, a part of the window (part.rs): a list that draws only the rows on screen.
     pub(crate) fn timeline_part(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        prof!("ui.timeline");
         if crate::screens::subview::wanted(&self.screens.panels, &self.data["thread"]).is_some() { self.screens.parts.rows_ctl.clear(); return self.sub_page(cx) }
         let light = self.light();
         let c = |name: &str| theme::color(light, name);
@@ -1215,7 +1223,7 @@ impl Render for Backplane {
         self.voice_watch(window.is_window_active()); // always on: the open thread and the window's focus, to the hub when they change
         self.screens.plots[0].layers_key = crate::keys::hint(&self.local, "layers");
         let t_render = std::time::Instant::now();
-        if crate::perf::on() { crate::perf::frame_start(); cx.defer(|_| crate::perf::frame_end()); }
+        if crate::perf::hooked() { crate::perf::frame_start(); cx.defer(|_| crate::perf::frame_end()); }
         crate::screens::improvements::tick(self, window, cx);
         // a 3D page not drawn this frame gives its pictures back to the GPU (they stayed in the atlas until the window closed)
         // and its old pictures leave the atlas once the GPU is done with them (SolidPage::collect)
@@ -2017,7 +2025,7 @@ impl Render for Backplane {
             .children(self.star_up(cx).then(|| crate::screens::star::card(cx, self.screens.star.clone().as_ref(), light, crate::screens::star::place(side_shown, self.local.sidebar_px as f32))).flatten())
             // the right-click menu of a sidebar row, over everything
             .children(self.screens.ctx.clone().map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, light, &m) }))
-            .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf"))))
+            .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf")))).children(crate::perf::dev_elements(light))
             .children({
                 let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 crate::screens::proposal_modal::view(cx, light, &thread["asks"], &self.screens.proposal_modal, now_s, &self.screens.proposal_focus).map(|el| {
@@ -2081,7 +2089,7 @@ impl Render for Backplane {
                 self.screens.reg.borrow_mut().resolve_by(|id| rows.as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(id))));
             }
         }
-        if crate::perf::on() { crate::perf::built(); }
+        if crate::perf::hooked() { crate::perf::built(); }
         self.render_us = t_render.elapsed().as_micros() as u64;
         el
     }

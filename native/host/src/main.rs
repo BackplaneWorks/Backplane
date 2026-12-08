@@ -1,5 +1,6 @@
 //! backplane-hub: the Backplane hub for native clients (GPUI, SwiftUI, Compose).
 //! HTTP + authenticated WebSocket; renderer `mobile`; the picture comes from the presenter.
+#[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof; #[cfg(test)] mod devprof_gate_tests;
 mod agents; mod memscope; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod mirror; mod model; mod mouse; mod net; use bp_plat::plat; mod present;
 mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod ckpt; mod ckptrun; #[cfg(test)] mod fold_inputs; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod tray; mod update; mod voice; mod wire; mod window;
 
@@ -157,6 +158,7 @@ async fn hub_main(inherited: Option<String>) {
     if std::env::args().nth(1).as_deref() == Some("--mcp-run") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-headers") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::headers_main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--render") { std::process::exit(render_cli()) }
+    #[cfg(feature = "dev-profile")] if std::env::args().nth(1).as_deref() == Some("dev-profile") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(devprof::cli(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--dump-tray-icons") { let d = std::env::args().nth(2).unwrap_or_default(); std::process::exit(tray::dump_icons_cli(&d)) }
     let args = match parse() { Ok(a) => a, Err(code) => std::process::exit(code) };
     if let Some(what) = inherited { eprintln!("backplane-hub: started with {what}: reset, so the hub sees its children end (#1456)"); }
@@ -219,6 +221,7 @@ async fn run(a: Args) -> Result<()> {
     session::composer::mention::set_models_value(settings::models::all_value);
     let hub = Hub::start(hub::Cfg { home: a.home.clone(), version: a.version, commit: a.commit, listen: listen.clone(), os: match std::env::consts::OS { "macos" => "darwin", o => o }.into(), arch: match std::env::consts::ARCH { "x86_64" => "x64", "aarch64" => "arm64", a => a }.into() }, presenter).await?;
     startup::mark("hub started");
+    prof_only! { devprof::start(&hub); }
     restarting::start(&hub).await;
     ckptrun::start(hub.clone());
     recent.bind(&hub);

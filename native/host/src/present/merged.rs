@@ -141,6 +141,7 @@ pub fn key_moves(st: &State, rows: &[MergedProject]) -> Vec<(String, String)> {
 /// did not answer, `origin(far id)` a mirrored project's origin (`Mirrors::origin`), `here` this machine's name, `reg` the registry's projects (a
 /// machine in it that is neither here nor in `far` is off). Sorted by last activity, newest first.
 pub fn merged_projects<'a>(st: &'a State, far: &[(String, &'a State)], away: &dyn Fn(&str) -> bool, origin: &dyn Fn(&str) -> String, here: &str, reg: &[RegProject]) -> Vec<MergedProject<'a>> {
+    prof!("present.merged_projects");
     merged_projects_in(st, far, away, origin, &|_| String::new(), here, reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r))
 }
 /// `merged_projects` with `rel(far id)`, a mirrored project's folder in its repository (`Mirrors::rel`), and this machine's folders read by

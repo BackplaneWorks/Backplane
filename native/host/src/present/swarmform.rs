@@ -28,6 +28,7 @@ fn index(v: &str) -> Option<usize> { v.parse().ok() }
 
 /// None for what is not a swarm form's action.
 pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) -> Option<Out> {
+    prof!("present.swarm");
     let open = !draft(session, "@snew").is_empty();
     let mut rid = session["rid"].as_u64().unwrap_or(1);
     let mut cmds = vec![];

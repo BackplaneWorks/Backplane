@@ -171,6 +171,7 @@ pub fn retry_allowed(last_ms: u64, now_ms: u64) -> bool {
 /// The `view` action for a drawing kind, or "" to close (the phones' idempotent `view`).
 /// `"retry"` re-sends the current page's complete `kicad.watch` with `force: true` (including Split's board/sheet and a far thread's `on`), rate-limited to once per second per session.
 pub fn view_action(st: &State, hub: &str, session: &Value, kind: &str) -> Option<ViewOut> {
+    prof!("present.viewer.action");
     view_action_at(st, hub, session, kind, 0)
 }
 pub fn view_action_at(st: &State, hub: &str, session: &Value, kind: &str, now_ms: u64) -> Option<ViewOut> {
@@ -1102,6 +1103,7 @@ pub struct RailSources {
 }
 
 pub fn rail_sources(root: &str) -> RailSources {
+    prof!("present.viewer.sources");
     rail_sources_for(root, "", "", "", "")
 }
 
@@ -2848,6 +2850,7 @@ fn forget_memory(st: &State, hub: &str, session: &Value) -> Option<LayoutOut> {
 /// localized for `locale` with layout, drafts, and watches untouched.
 /// `layout-resize` is geometry-only (never changes watches and never dismisses Diff/Review).
 pub fn layout_action(st: &State, hub: &str, session: &Value, client_id: Option<u64>, locale: &str, action: &str, value: &str) -> Option<LayoutOut> {
+    prof!("present.viewer.layout");
     with_probe_budget(|| layout_action_inner(st, hub, session, client_id, locale, action, value))
 }
 fn layout_action_inner(

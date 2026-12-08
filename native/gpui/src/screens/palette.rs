@@ -10,6 +10,7 @@ use serde_json::Value;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Do { AddBeside, /** the viewer's own window (detach.rs): out, back, or to the front */ Viewer(String), Rail(String, String), SolidCraft(String), Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
     /** the sidebar's "Add project" (the hub's folder picker) */ AddProject, /** Find across threads (Ctrl+Shift+F) */ FindAll, /** the sidebar's filter, focused */ Filter, /** the Improvements panel */ Improvements, /** Plan mode's next setting (Shift+Tab) */ PlanMode,
+    /** dev-profile builds only: the profiler HUD up or down (devprof.rs) */ #[cfg(feature = "dev-profile")] DevHud,
     /** a Settings page (the hub's `settingsPages`, or this app's own: `@accounts`, `@hubs`, `@keys`) and the other words it is found by, lowercase */ SettingsPage(String, String) }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item { pub label: String, pub place: String, pub kind: &'static str, pub what: Do, /** a thread's row (its status, state and want): its dot and what it wants */ pub row: Value }
@@ -168,6 +169,7 @@ fn items(data: &Value, can_embed: bool) -> Vec<Item> {
     v.push(Item { label: trs("Settings"), place: String::new(), kind: "action", what: Do::Settings, row: Value::Null });
     v.push(Item { label: if crate::streamer::is_on() { trs("Streamer mode: turn off") } else { trs("Streamer mode: hide emails, paths and machine names") }, place: String::new(), kind: "action", what: Do::Streamer, row: Value::Null });
     v.push(Item { label: trs("Fold or unfold the sidebar"), place: String::new(), kind: "action", what: Do::Sidebar, row: Value::Null });
+    /* i18n-ok: a developer-only command, never in a nightly or release */ #[cfg(feature = "dev-profile")] v.push(Item { label: "Dev profiler HUD (dev-profile)".into(), place: crate::keys::show(crate::devprof::HUD_KEY, cfg!(target_os = "macos")), kind: "action", what: Do::DevHud, row: Value::Null });
     // the window's own buttons (the sidebar's +, the top bar's), so the box can do what they do
     for (label, what) in [(trs("New bot"), Do::Action("bot-new".into(), String::new())), (trs("New room"), Do::Action("room-new".into(), String::new())), (trs("Add project"), Do::AddProject),
         (trs("Find in all threads"), Do::FindAll), (trs("Filter projects and threads"), Do::Filter), (trs("Improvements"), Do::Improvements)] { v.push(Item { label, place: String::new(), kind: "action", what, row: Value::Null }); }
@@ -402,6 +404,7 @@ impl Backplane {
             }
             Do::Settings => self.open_settings(cx),
             Do::Sidebar => self.sidebar_toggle(cx),
+            #[cfg(feature = "dev-profile")] Do::DevHud => crate::devprof::toggle(cx),
             Do::Models => self.models_pending = true,
             Do::Prev | Do::Next => { let n = crate::keys::neighbour(&self.data, &self.selected, it.what == Do::Next); if let Some(id) = n { self.select_id(id, cx); } }
             Do::Uber => { let id = self.data["bots"].as_array().into_iter().flatten().find(|b| b["uber"] == true).map(|b| crate::string(b, "id")); if let Some(id) = id { self.go("bot", id, cx); } }
@@ -423,6 +426,7 @@ impl Backplane {
 }
 
 pub fn view(cx: &mut Context<Backplane>, light: bool, data: &Value, p: &Palette, l: &crate::local::Local, sel: &str) -> Option<AnyElement> {
+    prof!("ui.palette");
     if !p.open { return None }
     let c = |n: &str| theme::color(light, n);
     let list = listed(data, p);
@@ -479,6 +483,7 @@ pub(crate) fn selected_snapshot(data: &Value, p: &Palette) -> Value {
         Do::Action(a, v) => if v.is_empty() { format!("action:{a}") } else { format!("action:{a}:{v}") },
         Do::Settings => "settings".into(),
         Do::Sidebar => "sidebar".into(),
+        #[cfg(feature = "dev-profile")] Do::DevHud => "devprof-hud".into(),
         Do::Models => "models".into(),
         Do::Prev => "prev".into(),
         Do::Next => "next".into(),

@@ -58,7 +58,7 @@ impl Parts {
         if self.ticking.contains(&key) { return }
         self.ticking.push(key);
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(after).await;
+            cx.background_executor().timer(after).await; prof_cause!("anim.part");
             let _ = this.update(cx, |b, cx| { b.screens.parts.ticking.retain(|k| *k != key); view.update(cx, |_, cx| cx.notify()); });
         }).detach();
     }

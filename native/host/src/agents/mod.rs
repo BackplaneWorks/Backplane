@@ -188,9 +188,9 @@ impl Agents {
     }
 
     /// The world, caught up with the log.
-    pub async fn world(&self) -> tokio::sync::MutexGuard<'_, World> {
-        let mut w = self.world.lock().await;
-        { if let Err(e) = w.sync(&self.hub.store) { eprintln!("agents: reading the log: {e:#}") } }
+    pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
+        let mut w = prof_lock!("agents.world", self.world.lock().await);
+        { prof!("agents.world.sync"); if let Err(e) = w.sync(&self.hub.store) { eprintln!("agents: reading the log: {e:#}") } }
         w
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.

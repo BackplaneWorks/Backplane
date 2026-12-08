@@ -2,6 +2,7 @@
 // Windows: a window program, not a console one, so starting it (Explorer, the Start menu, the guard) opens no console window beside it.
 // What it prints still reaches a file or pipe it is given (the tests, `--exit-after` runs).
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof;
 mod art;
 mod delta;
 mod hub;
@@ -126,6 +127,7 @@ impl Backplane {
                     batch.push(more);
                     if batch.len()>=64 { break; }
                 }
+                prof_only!{devprof::queue(batch.len()+events.len());}
                 for event in coalesce_events(batch) {
                     if weak.update(cx,|this,cx|this.receive(event,cx)).is_err(){return;}
                 }
@@ -181,7 +183,7 @@ impl Backplane {
     }
     fn before_exit(&mut self) {if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
-        let timed=perf::on().then(||(event.name(),Instant::now()));
+        let timed=perf::hooked().then(||(event.name(),Instant::now()));
         if let Some(s)=hub::status_for(&event){self.status=s.into();}
         match event {
             Event::NetWake=>{self.wake_at=Some(Instant::now());self.m("net",serde_json::json!({"event":"hub_reachable_again"}));},
@@ -241,7 +243,9 @@ impl Backplane {
             Event::Data(tag,v) if tag=="names" => { screens::xprobe::got_names(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel" => { screens::xprobe::got_select(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel-tap" => { eprintln!("GPUI_LOG {}",serde_json::json!({"event":"xprobe_tap","ok":v["ok"],"kicad":v["kicad"],"found":v["found"],"error":v["error"]})); }
+            #[cfg(feature = "dev-profile")] Event::Data("dev-profile", v) => devprof::hub_report(v),
             Event::Data("composer-popup", v) => {
+                prof_only! { devprof::arrived(devprof::Await::Data("composer-popup"), None); }
                 let seq = v["seq"].as_u64().unwrap_or(0);
                 let th = v["thread"].as_str().unwrap_or("");
                 let box_th = screens::box_thread(&self.selected, self.project_page.is_some());
@@ -344,7 +348,7 @@ impl Backplane {
             // the hub moved the composer on: a command left it, or the conversation's draft came back after an intent was saved. Another thread's is kept for when it opens
             Event::Compose(th,text)=>{if th==self.selected {self.input.update(cx,|input,cx|input.set(text.clone(),cx));}if text.is_empty(){self.drafts.remove(&th);}else{self.drafts.insert(th.clone(),text.clone());}self.screens.drafts.set(&th,&text);},
         }
-        if let Some((name,t0))=timed {if name=="picture" {if let Some(t)=&self.timing {perf::picture(t,self.apply_ms);}}perf::event(name,t0);}
+        if let Some((name,t0))=timed {if name=="picture" {if let Some(t)=&self.timing {perf::picture(t,self.apply_ms);}prof_only!{devprof::set_scale(&self.data);}}perf::event(name,t0);}
         cx.notify();
     }
     /// The header's search: show the sidebar and give its search box the keys.
@@ -794,7 +798,7 @@ fn main()->anyhow::Result<()> {
     // macOS hands a backplane:// link to the app itself, at launch and while it runs
     app.on_open_urls(|urls|for u in urls {if pairing::is_link(&u) {let _=OPENED.0.try_send(u);}});
     app.run(move|cx:&mut App|{
-        art::load_fonts(cx);bind_all(cx,&local::Local::load());keys::install_menus(cx);
+        art::load_fonts(cx);bind_all(cx,&local::Local::load());keys::install_menus(cx);prof_only!{devprof::start();}
         cx.on_action(|_:&keys::Quit,cx|{#[cfg(target_os="macos")] crate::viewers::native_child::cancel_yield(); quit_later(cx)}); // Cmd+Q and Backplane → Quit Backplane: this client only, the hub runs on
         // Cmd+H, Alt+Cmd+H and Backplane → Hide Backplane / Hide Others / Show All (#1198): KiCad's embedded editor, another app's window, leaves
         // the screen with ours through the pane's watch (kicad_pane mac_watch: our window is no longer visible) and comes back with it

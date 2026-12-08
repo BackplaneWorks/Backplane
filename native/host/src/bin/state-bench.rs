@@ -1,4 +1,5 @@
 //! state-bench LOG: fold a log (synthetic only) into the policy core's lean state and report fold time, RSS added, and the tick's duration.
+#[macro_use] #[path = "../devprof_macros.rs"] mod devprof_macros;
 #[path = "../state/mod.rs"]
 mod state;
 #[path = "../shelf.rs"]

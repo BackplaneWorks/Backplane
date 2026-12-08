@@ -301,6 +301,7 @@ impl Hub {
         rx.await?
     }
     pub async fn commit_many(&self, events: &[Value]) -> Result<u64> {
+        prof!("commit.wait");
         let (done, rx) = tokio::sync::oneshot::channel();
         // settings lane: a stored secret never reaches the log, the model, the presenter or a client (Hub.step.go, Secret.changes)
         let mut events = events.to_vec(); crate::settings::mask::events(&mut events);
@@ -325,7 +326,7 @@ impl Hub {
         let t_sync = t0.elapsed().as_millis() as u64;
         match wrote {
             Ok(Ok(first_idx)) => {
-                { let mut m = hub.model.write().await; for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
+                { let mut m = prof_lock!("model.write", hub.model.write().await); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
                 RAW_TIMES.store((t_sync << 32) | (t0.elapsed().as_millis() as u64 - t_sync).min(u32::MAX as u64), Relaxed);
                 // (parsed only for a presenter that keeps the log: the hub's own takes none, and a client's write waits while this runs)
                 if hub.need_resync.swap(false, Relaxed) { if let Err(e) = hub.fold_log().await { eprintln!("presenter resync failed: {e:#}"); hub.need_resync.store(true, Relaxed); } }
@@ -354,10 +355,12 @@ impl Hub {
                 for c in batch { let _ = c.done.send(Ok(n)); }
                 continue
             }
+            prof!("commit.batch"); prof_only! { bp_prof::gauge("commit.queue", batch.len() as f64); bp_prof::count("commit.events", batch.iter().map(|c| c.events.len() as u64).sum()); }
             // the policies get the batch before it is written: their events join the same write and fsync (Shelve.auto.fix)
             let transforms: Vec<Arc<dyn Transform>> = hub.transforms.read().unwrap().clone();
             let base = hub.store.len() as u64 + 1; // the 1-based line of the batch's first event (only this task appends)
             if !transforms.is_empty() {
+                prof!("commit.transforms");
                 let mut seq = base;
                 for c in batch.iter_mut() {
                     for t in &transforms {
@@ -373,15 +376,15 @@ impl Hub {
             for c in batch.iter_mut() { for e in c.events.iter_mut() { if let Some(o) = e.as_object_mut() { o.shift_remove("_end"); } } }
             let lines: Vec<String> = batch.iter().flat_map(|c| c.events.iter().map(|e| serde_json::to_string(e).unwrap_or_default())).collect();
             let store = hub.store.clone(); let owned = lines.clone();
-            let wrote = tokio::task::spawn_blocking(move || store.append_many(&owned.iter().map(String::as_str).collect::<Vec<_>>())).await;
+            let wrote = tokio::task::spawn_blocking(move || { prof!("io.append"); store.append_many(&owned.iter().map(String::as_str).collect::<Vec<_>>()) }).await;
             match wrote {
                 Ok(Ok(first_idx)) => {
-                    { let mut m = hub.model.write().await; for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
+                    { let mut m = prof_lock!("model.write", hub.model.write().await); prof!("commit.model_apply"); for (i, l) in lines.iter().enumerate() { m.apply_line((first_idx + i + 1) as u32, l); } m.settle(&hub.store); }
                     let all: Vec<Value> = batch.iter().flat_map(|c| c.events.iter().cloned()).collect();
-                    { let obs: Vec<Arc<dyn Observer>> = hub.observers.read().unwrap().clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.committed(&hub, &all, first))); } }
+                    { prof!("commit.observers"); let obs: Vec<Arc<dyn Observer>> = hub.observers.read().unwrap().clone(); for o in obs { let first = (first_idx + 1) as u32; let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| o.committed(&hub, &all, first))); } }
                     // after a presenter restart the whole log (this batch included) is folded instead of the batch
                     if hub.need_resync.swap(false, Relaxed) { if let Err(e) = hub.fold_log().await { eprintln!("presenter resync failed: {e:#}"); hub.need_resync.store(true, Relaxed); } }
-                    else { let _ = hub.presenter.fold(&json!({"t":"changes","items":all,"now":now_ms()})).await; }
+                    else { prof!("commit.presenter_fold"); let _ = hub.presenter.fold(&json!({"t":"changes","items":all,"now":now_ms()})).await; }
                     let n = hub.store.len() as u64; if all.iter().any(signal_affects) { hub.signal_seq.store(n, Relaxed); } let _ = hub.changed.send(n);
                     let mut upto = first_idx;
                     for c in batch { upto += c.events.len(); let _ = c.done.send(Ok(upto as u64)); }
@@ -510,10 +513,10 @@ impl Hub {
     /// Ends the connections a revoke named.
     pub fn close_clients(&self, ids: &[u64]) { let o = self.outboxes.lock().unwrap(); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
     /// Read access to the model: threads, projects, entry indexes, pages.
-    pub async fn model(&self) -> tokio::sync::RwLockReadGuard<'_, Model> { self.model.read().await }
+    pub async fn model(&self) -> impl std::ops::Deref<Target = Model> + Send + Sync + '_ { prof_lock!("model.read", self.model.read().await) }
     /// A setting's current value (None when it has none or was removed); read from the log line the model points at.
     pub async fn setting(&self, key: &str) -> Option<String> {
-        let seq = self.model.read().await.setting_seq(key)?;
+        let seq = prof_lock!("model.read", self.model.read().await).setting_seq(key)?;
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
         v["value"].as_str().map(str::to_string)
     }
@@ -602,7 +605,7 @@ impl Hub {
     pub async fn request(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
         // a view session that names the accounts wire version may manage accounts (settings/accounts_hub.rs `note_request`)
         crate::settings::accounts_hub::note_request(&c.gen, c.client, !c.view_id.is_empty() || msg.get("m").and_then(Value::as_str).map_or(false, |m| m.starts_with("view.")), msg);
-        let out = self.request_one(c, msg).await;
+        let out = prof_trace!(bp_prof::intern("rpc", msg.get("m").and_then(Value::as_str).unwrap_or("")), self.request_one(c, msg)).await;
         // a read sent to a linked machine is answered later (net/rpc.rs pushes it): kept, so it is recorded for the view when it comes (`far_replied`)
         if out.is_empty() && !c.view_id.is_empty() && matches!(msg.get("m").and_then(Value::as_str).unwrap_or(""), "git.diff" | "git.status" | "git.act" | "git.revert" | "files.dir" | "boards.list" | "history.refs")
             && !crate::net::far::params_link(msg.get("p").unwrap_or(&Value::Null)).is_empty() {
@@ -692,6 +695,7 @@ impl Hub {
             let out = handler.call(&me, &Caller { gen: c.gen.clone(), client: c.client }, &id, m, msg.get("p").unwrap_or(&Value::Null)).await;
             human(&out); return out;
         }
+        prof_only! { if let Some(r) = crate::devprof::rpc(m, msg.get("p").unwrap_or(&Value::Null), &self.cfg.home) { return vec![json!({"t":"reply","id":id,"ok":true,"result":r})] } }
         if m == "turn.start" { let out = self.turn_start(&id, msg.get("p").unwrap_or(&Value::Null)).await; human(&out); return out }
         if !m.starts_with("view.") {
             return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})];
@@ -939,6 +943,29 @@ mod tests {
         let r = &out[0]["result"]; let keys: Vec<&String> = r.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["remoteReady","viewRevision","renderer","viewId","target","requestRevision","epoch","generation","hub","version","mailDraftContext","window","cmds","session","shown"]);
         assert_eq!(r["viewId"], format!("{}:{}", c.gen, (1u64 << 47) + 5));
+    }
+    /// A default (nightly, release) build has no dev-profile surface: its methods are unknown like any other.
+    #[cfg(not(feature = "dev-profile"))]
+    #[tokio::test] async fn dev_profile_methods_do_not_exist_without_the_feature() {
+        let h = start_hub("noprof", Arc::new(Canned { reply: json!({}) })).await; let (mut c, _) = h.connect(true);
+        for m in ["dev.profile.report", "dev.profile.flush"] { assert_eq!(h.request(&mut c, &json!({"id":3,"m":m,"p":{}})).await[0]["error"], "unknown method", "{m}"); }
+    }
+    /// With dev-profile, every request is a real `rpc.<method>` span and a view's presenter work nests under it; `dev.profile.report` ranks them.
+    #[cfg(feature = "dev-profile")]
+    #[tokio::test] async fn dev_profile_measures_real_requests_and_reports_them() {
+        bp_prof::set_slow_ms("rpc", 0.0);
+        let h = start_hub("prof", Arc::new(Canned { reply: json!({"remoteReady":true,"shown":{"a":1},"session":{"sel":""},"cmds":[]}) })).await;
+        let (mut c, _) = h.connect(true);
+        let r0 = req(&c, &h, "view.open", (1 << 47) + 5, json!({})); assert!(h.request(&mut c, &r0).await[0]["ok"] == true);
+        for _ in 0..3 { let _ = h.request(&mut c, &json!({"id":3,"m":"x.y","p":{}})).await; }
+        let r = h.request(&mut c, &json!({"id":4,"m":"dev.profile.report","p":{"top":200,"traces":64,"text":true}})).await; let r = &r[0]["result"];
+        assert_eq!(r["schema_version"], 1);
+        let hot = r["hotspots"].as_array().unwrap(); let find = |n: &str| hot.iter().find(|s| s["name"] == n).cloned();
+        assert!(find("rpc.x.y").map_or(false, |s| s["n"].as_u64().unwrap() >= 3), "{hot:?}");
+        assert!(find("rpc.view.open").is_some() && find("present.view").is_some(), "the presenter's span is recorded: {hot:?}");
+        let t = r["slow_traces"].as_array().unwrap().iter().find(|t| t["name"] == "rpc.view.open").expect("view.open kept with rpc=0");
+        let names = t["children"].to_string(); assert!(names.contains("present.view"), "present.view nests under the request across spawn_blocking: {t}");
+        assert!(r["text"].as_str().unwrap().contains("TOP HOTSPOTS"));
     }
     #[tokio::test] async fn stale_and_invalid_requests_are_refused() {
         let h = start_hub("stale", Arc::new(Canned { reply: json!({"remoteReady":true,"shown":{},"session":{},"cmds":[]}) })).await;

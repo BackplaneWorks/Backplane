@@ -257,6 +257,7 @@ impl PebbleIndex {
 
     /// Rebuild the entire index from a `State` (used once after checkpoint deserialization).
     pub fn rebuild_from(st: &State) -> Self {
+        prof!("pebble.rebuild");
         let mut idx = Self::new();
         for (id, p) in &st.projects {
             if !p.removed {

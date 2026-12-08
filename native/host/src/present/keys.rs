@@ -571,6 +571,7 @@ pub fn move_project_targets(st: &State, qid: &str) -> Vec<Value> {
 
 /// `state`, `tools`, `menu`, `working`, `phase` for a thread at clock `now_s`, or None for a case not computed here.
 pub fn keys(st: &State, id: &str, now_s: u64, why: &str, models_text: Option<&str>) -> Option<Map<String, Value>> {
+    prof!("present.keys");
     let t = st.threads.get(id)?;
     // a lean State may have dropped the fork record: then "forked" cannot be told
     let fork_key = format!("fork.{id}");

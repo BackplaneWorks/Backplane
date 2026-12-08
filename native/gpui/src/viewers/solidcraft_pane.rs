@@ -1714,6 +1714,7 @@ impl Drop for SolidCraftPane {
 
 impl Render for SolidCraftPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        prof!("ui.viewer.solidcraft");
         self.decide(window, cx);
         let light = self.light;
         let c = |n: &str| crate::theme::color(light, n);

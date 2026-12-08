@@ -19,12 +19,17 @@ required-features = ["cef"]
 default = []
 # Embedded Chromium (OSR) in the Browser tab; needs libcef.so at run time (see docs/browser-cef.md). Off: the hub-frame JPEG poller.
 cef = ["dep:cef"]
+# DEVELOPERS ONLY (docs/DEV-PROFILE.md): every frame measured (build/layout/prepaint/paint, regions, repaint causes, input-to-paint), the
+# Ctrl+Alt+P HUD and snapshots beside the hub's. Off by default; `BACKPLANE_DEV_PROFILE=1 scripts/dev-build.sh` turns it on locally. Never in a
+# nightly or release: release.yml/nightly.yml refuse a binary carrying bp_prof::MARKER. Without it bp-prof is not compiled in and every hook is empty.
+dev-profile = ["dep:bp-prof"]
 
 [dependencies]
 time = "0.3"
 cef = { version = "=154.5.0", default-features = false, optional = true }
 # the client window's native handle, the parent of the Browser tab's windowed Chromium (viewers/cef_native.rs); the version gpui implements
 raw-window-handle = "0.6"
+bp-prof = { path = "../host/crates/bp-prof", optional = true }
 anyhow = "1"
 log = "0.4"
 async-channel = "2"

@@ -330,10 +330,11 @@ impl Store {
     /// Save the index of the active hot log as it is now (nothing when a torn tail waits for the next write).
     /// Appends wait only while the snapshot metadata is captured. Returns total global lines covered (archived + hot).
     pub fn save_index(&self) -> Result<usize> {
+        prof!("store.save_index");
         let (snap_gen, arch_lines, disk_lines, tail_snap, size, hot_bad, hot_read, old_offs_off, old_lens_off) = {
             let w = self.inner.w.lock().unwrap();
             if w.torn { return Ok(0) }
-            let idx = self.inner.idx.read().unwrap();
+            let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let Some(hr) = idx.hot_read.clone() else { return Ok(0) };
             let (dl, oo, lo) = idx.disk.as_ref().map_or((0, 0, 0), |d| (d.lines, d.offs_off, d.lens_off));
             (idx.gen, idx.archived_lines(), dl, idx.tail.clone(), w.size, w.hot_bad, hr, oo, lo)
@@ -394,7 +395,7 @@ impl Store {
 
         // Atomically swap index.bin and switch IdxStore to the new disk prefix (preserving any lines appended concurrently).
         {
-            let mut idx = self.inner.idx.write().unwrap();
+            let mut idx = prof_lock!("store.idx.write", self.inner.idx.write().unwrap());
             if idx.gen != snap_gen {
                 // A compaction rotated events.jsonl while we were building index.bin: discard stale snapshot.
                 let _ = std::fs::remove_file(&tmp);
@@ -420,12 +421,12 @@ impl Store {
         }
         Ok(arch_lines + total)
     }
-    pub fn len(&self) -> usize { self.inner.idx.read().unwrap().len() }
-    pub fn archived_lines(&self) -> usize { self.inner.idx.read().unwrap().archived_lines() }
+    pub fn len(&self) -> usize { prof_lock!("store.idx.read", self.inner.idx.read().unwrap()).len() }
+    pub fn archived_lines(&self) -> usize { prof_lock!("store.idx.read", self.inner.idx.read().unwrap()).archived_lines() }
     pub fn hot_bytes(&self) -> u64 { self.inner.w.lock().unwrap().size }
     pub fn archive_stats(&self) -> ArchiveStats {
         let hot_bytes = self.inner.w.lock().unwrap().size;
-        let idx = self.inner.idx.read().unwrap();
+        let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
         ArchiveStats {
             segments: idx.archive.segment_count(),
             archived_lines: idx.archive.archived_lines(),
@@ -438,6 +439,7 @@ impl Store {
     }
     pub fn path(&self) -> &Path { &self.inner.path }
     pub fn get(&self, i: usize) -> Result<String> {
+        prof!("store.get");
         if self.is_held(i) {
             if i >= self.len() { return Err(anyhow::anyhow!("no line {i}")) }
             return Ok(QUARANTINED.to_string());
@@ -447,7 +449,7 @@ impl Store {
             Hot(Arc<File>, u64, u32),
         }
         let loc = {
-            let idx = self.inner.idx.read().unwrap();
+            let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let arch_n = idx.archived_lines();
             if i < arch_n {
                 Loc::Archived(idx.archive.clone())
@@ -469,13 +471,14 @@ impl Store {
     /// Read multiple arbitrary 0-based lines in input order, coalescing nearby byte spans into batched `pread`s
     /// and grouping archived lines by `(segment, frame)` so each zstd frame is decoded at most once.
     pub fn get_many(&self, lines: &[usize]) -> Result<Vec<String>> {
+        prof!("store.get_many");
         if lines.is_empty() { return Ok(Vec::new()) }
         if lines.len() == 1 { return Ok(vec![self.get(lines[0])?]) }
         let mut out = vec![String::new(); lines.len()];
         let mut arch_reqs: Vec<(usize, usize)> = Vec::new();
         let mut hot_spans: Vec<(usize, u64, u32)> = Vec::new();
         let (archive, hot_read) = {
-            let idx = self.inner.idx.read().unwrap();
+            let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
             let arch_n = idx.archived_lines();
             let total = idx.len();
@@ -541,8 +544,9 @@ impl Store {
     }
     /// Lines a..b (clamped), read seamlessly across zstd archive segments and the active hot log.
     pub fn range(&self, a: usize, b: usize) -> Result<Vec<String>> {
+        prof!("store.range");
         let (arch_part, hot_part, arch_n, hot_a) = {
-            let idx = self.inner.idx.read().unwrap();
+            let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let total = idx.len();
             let b = b.min(total);
             if a >= b { return Ok(vec![]) }
@@ -604,7 +608,8 @@ impl Store {
     /// Durable before it returns; blocking (an fsync): call it from a blocking thread. Returns the index of the
     /// first line appended. One writer at a time; readers are not held up.
     pub fn append_many(&self, lines: &[&str]) -> Result<usize> {
-        let mut w = self.inner.w.lock().unwrap();
+        prof!("store.append");
+        let mut w = prof_lock!("store.write", self.inner.w.lock().unwrap());
         let mut buf = Vec::with_capacity(lines.iter().map(|l| l.len() + 1).sum::<usize>() + 1);
         if w.torn { buf.push(b'\n'); }
         let mut at = w.size + buf.len() as u64;
@@ -623,7 +628,7 @@ impl Store {
             return Err(e.into());
         }
         w.size += buf.len() as u64; w.torn = false;
-        let mut idx = self.inner.idx.write().unwrap(); let first = idx.len(); idx.tail.extend(spans);
+        let mut idx = prof_lock!("store.idx.write", self.inner.idx.write().unwrap()); let first = idx.len(); idx.tail.extend(spans);
         Ok(first)
     }
     pub fn append(&self, line: &str) -> Result<()> { self.append_many(&[line]).map(|_| ()) }

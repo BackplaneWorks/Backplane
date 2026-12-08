@@ -1,0 +1,332 @@
+//! bp-prof: Backplane's developer-only profiler (feature `dev-profile` of backplane-hub and backplane-gpui; docs/DEV-PROFILE.md).
+//!
+//! Nothing here is linked into a default, nightly or release build: both apps take this crate as an *optional* dependency enabled only by
+//! `dev-profile`, and their call sites are one-line macros (`prof!`, `prof_lock!`, `prof_trace!`, ...) that expand to nothing without it.
+//! CI refuses any binary carrying [`MARKER`] (release.yml, nightly.yml; scripts/check-no-dev-profile.sh).
+//!
+//! What it measures (all real wall-clock spans, never synthetic):
+//! - **spans**: named, per call site (file:line), into per-thread log-linear histograms ([`hist::Hist`]) merged on read: p50/p95/p99/max, count, total.
+//! - **traces**: a root (a hub RPC, a GPUI frame, an interaction) collects its nested child spans (same-name siblings coalesced, at most
+//!   [`MAX_NODES`] nodes); a root slower than its threshold is kept whole in a bounded ring ([`SLOW_CAP`]) for the report's slowest traces.
+//! - **locks**: wait (`lock.wait.<name>`) and hold (`lock.hold.<name>`) of every guard taken through `prof_lock!`.
+//! - **counters / gauges**: repaint triggers, queue depths, RSS.
+//!
+//! Snapshots (one JSON line per interval, schema [`SCHEMA`]) go to `<home>/dev-profile/<app>.jsonl`, rotated at [`ROTATE_BYTES`] with
+//! [`KEEP_FILES`] kept, so disk use is bounded (~5 x 4 MB per app). [`report`] ranks hotspots and slow traces and diffs commits from them.
+pub mod hist;
+pub mod report;
+mod snap;
+
+pub use snap::{start, Config, flush_now, live, live_recent, dir_of};
+use hist::Hist;
+use std::{cell::RefCell, collections::HashMap, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Mutex, OnceLock, Weak}, time::Instant};
+
+/// The string CI looks for: a binary that holds it was built with `dev-profile`. Kept alive at run time by [`enabled`].
+pub const MARKER: &str = "backplane-dev-profile-enabled";
+/// The snapshot/report schema version (bumped on any incompatible change; the bot keys on it).
+pub const SCHEMA: u32 = 1;
+/// Most nodes one trace keeps (past it, spans fold into the trace's `overflow` totals by name).
+pub const MAX_NODES: usize = 256;
+/// Slow traces kept in memory between snapshots.
+pub const SLOW_CAP: usize = 64;
+/// Distinct dynamic names (RPC methods...) interned; past it they count as `<prefix>.other`.
+pub const MAX_DYN_NAMES: usize = 2048;
+pub const ROTATE_BYTES: u64 = 4 << 20;
+pub const KEEP_FILES: usize = 5;
+
+/// Always true in a build that has this crate; reading [`MARKER`] keeps it in the binary so CI can find it.
+#[inline(never)]
+pub fn enabled() -> bool { std::hint::black_box(MARKER).len() > 0 }
+
+fn epoch() -> Instant { static E: OnceLock<Instant> = OnceLock::new(); *E.get_or_init(Instant::now) }
+fn ns_since(t: Instant) -> u64 { t.saturating_duration_since(epoch()).as_nanos() as u64 }
+
+// ------------------------------------------------------------------------------------------------ call sites
+
+/// One instrumented call site (made by the apps' macros as a `static`): its stable span name and where it is.
+pub struct Site { pub name: &'static str, pub file: &'static str, pub line: u32, pub module: &'static str, seen: AtomicBool }
+impl Site {
+    pub const fn new(name: &'static str, file: &'static str, line: u32, module: &'static str) -> Site { Site { name, file, line, module, seen: AtomicBool::new(false) } }
+    #[inline]
+    fn note(&'static self) { if !self.seen.load(Relaxed) { self.seen.store(true, Relaxed); sites().lock().unwrap().entry(self.name).or_insert((self.file, self.line, self.module)); } }
+}
+type SiteMap = HashMap<&'static str, (&'static str, u32, &'static str)>;
+fn sites() -> &'static Mutex<SiteMap> { static S: OnceLock<Mutex<SiteMap>> = OnceLock::new(); S.get_or_init(Default::default) }
+pub(crate) fn site_of(name: &str) -> Option<(&'static str, u32, &'static str)> { sites().lock().unwrap().get(name).copied() }
+/// Registers where a dynamic name is measured (the first site wins).
+pub fn note_site(name: &'static str, file: &'static str, line: u32, module: &'static str) { sites().lock().unwrap().entry(name).or_insert((file, line, module)); }
+
+/// A dynamic name (`rpc.view.update`) as a `&'static str`: interned once, bounded ([`MAX_DYN_NAMES`]); a name past the bound, too long, or not
+/// a plain dotted identifier becomes `<prefix>.other`, so a client cannot grow the profiler's memory.
+pub fn intern(prefix: &'static str, s: &str) -> &'static str {
+    static I: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
+    let mut m = I.get_or_init(Default::default).lock().unwrap();
+    let ok = !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b));
+    let key = if ok { format!("{prefix}.{s}") } else { format!("{prefix}.other") };
+    if let Some(v) = m.get(&key) { return v }
+    if m.len() >= MAX_DYN_NAMES { let o = format!("{prefix}.other"); if let Some(v) = m.get(&o) { return v } let v: &'static str = Box::leak(o.clone().into_boxed_str()); m.insert(o, v); return v }
+    let v: &'static str = Box::leak(key.clone().into_boxed_str()); m.insert(key, v); v
+}
+
+// ------------------------------------------------------------------------------------------------ per-thread aggregation
+
+#[derive(Default)]
+pub(crate) struct Local { pub hists: HashMap<&'static str, Hist>, pub counters: HashMap<&'static str, u64> }
+impl Local {
+    pub(crate) fn absorb(&mut self, o: Local) {
+        for (k, h) in o.hists { match self.hists.get_mut(k) { Some(x) => x.merge(&h), None => { self.hists.insert(k, h); } } }
+        for (k, c) in o.counters { *self.counters.entry(k).or_insert(0) += c }
+    }
+}
+struct Slot(Arc<Mutex<Local>>);
+impl Drop for Slot { fn drop(&mut self) { let l = std::mem::take(&mut *self.0.lock().unwrap()); retired().lock().unwrap().absorb(l); } }
+thread_local! { static LOCAL: Slot = { let a = Arc::new(Mutex::new(Local::default())); locals().lock().unwrap().push(Arc::downgrade(&a)); Slot(a) }; }
+fn locals() -> &'static Mutex<Vec<Weak<Mutex<Local>>>> { static L: OnceLock<Mutex<Vec<Weak<Mutex<Local>>>>> = OnceLock::new(); L.get_or_init(Default::default) }
+/// What threads that ended had not handed over yet.
+fn retired() -> &'static Mutex<Local> { static R: OnceLock<Mutex<Local>> = OnceLock::new(); R.get_or_init(Default::default) }
+/// Every thread's values since the last drain, taken (the threads keep recording into empty maps).
+pub(crate) fn drain() -> Local {
+    let mut out = std::mem::take(&mut *retired().lock().unwrap());
+    let mut l = locals().lock().unwrap(); l.retain(|w| w.strong_count() > 0);
+    for w in l.iter() { if let Some(a) = w.upgrade() { let x = std::mem::take(&mut *a.lock().unwrap()); out.absorb(x) } }
+    out
+}
+fn with_local(f: impl FnOnce(&mut Local)) {
+    let mut f = Some(f);
+    let _ = LOCAL.try_with(|s| if let Some(f) = f.take() { f(&mut s.0.lock().unwrap()) });
+    if let Some(f) = f { f(&mut retired().lock().unwrap()) } // a thread being torn down
+}
+
+/// One measured duration under `name`.
+#[inline]
+pub fn record(name: &'static str, ns: u64) { with_local(|l| match l.hists.get_mut(name) { Some(h) => h.add(ns), None => { let mut h = Hist::default(); h.add(ns); l.hists.insert(name, h); } }) }
+/// `n` more of a counted event (`repaint.ws`, `ws.picture`...).
+#[inline]
+pub fn count(name: &'static str, n: u64) { with_local(|l| *l.counters.entry(name).or_insert(0) += n) }
+/// A level (queue depth, bytes): its last and highest value are kept.
+pub fn gauge(name: &'static str, v: f64) { let mut g = gauges().lock().unwrap(); let e = g.entry(name).or_insert((v, v)); e.0 = v; if v > e.1 { e.1 = v } }
+pub(crate) fn gauges() -> &'static Mutex<HashMap<&'static str, (f64, f64)>> { static G: OnceLock<Mutex<HashMap<&'static str, (f64, f64)>>> = OnceLock::new(); G.get_or_init(Default::default) }
+
+// ------------------------------------------------------------------------------------------------ traces
+
+#[derive(Clone, Debug)]
+pub struct Node { pub name: &'static str, pub parent: i32, pub start_ns: u64, pub dur_ns: u64, pub n: u32, open: bool }
+pub struct Trace { pub name: &'static str, t0: u64, pub nodes: Vec<Node>, stack: Vec<u32>, pub overflow: HashMap<&'static str, (u64, u64)>, pub note: String }
+impl Trace {
+    fn new(name: &'static str, t0: u64) -> Trace { Trace { name, t0, nodes: Vec::new(), stack: Vec::new(), overflow: HashMap::new(), note: String::new() } }
+    fn open(&mut self, name: &'static str, at: u64) -> Option<u32> {
+        let parent = self.stack.last().map_or(-1, |p| *p as i32);
+        // a sibling of the same name right before (a loop of store reads): one node, counted
+        if let Some((i, last)) = self.nodes.iter_mut().enumerate().rev().find(|(_, n)| n.parent == parent) {
+            if last.name == name && !last.open { last.open = true; last.n += 1; let i = i as u32; self.stack.push(i); return Some(i | 1 << 31) }
+            let _ = i;
+        }
+        if self.nodes.len() >= MAX_NODES { return None }
+        self.nodes.push(Node { name, parent, start_ns: at.saturating_sub(self.t0), dur_ns: 0, n: 1, open: true });
+        let i = (self.nodes.len() - 1) as u32; self.stack.push(i); Some(i)
+    }
+    fn close(&mut self, id: u32, dur: u64) {
+        let i = id & !(1 << 31);
+        if let Some(p) = self.stack.iter().rposition(|x| *x == i) { self.stack.remove(p); }
+        if let Some(n) = self.nodes.get_mut(i as usize) { n.dur_ns += dur; n.open = false; }
+    }
+    fn fold(&mut self, name: &'static str, dur: u64) { let e = self.overflow.entry(name).or_insert((0, 0)); e.0 += 1; e.1 += dur; }
+    /// A finished child measured elsewhere (an input's wait before this frame, a hub reply's round trip) under the current parent.
+    pub fn add_done(&mut self, name: &'static str, start: Instant, dur_ns: u64) {
+        let at = ns_since(start);
+        match self.open(name, at) { Some(id) => self.close(id, dur_ns), None => self.fold(name, dur_ns) }
+    }
+}
+type Cur = Option<Arc<Mutex<Trace>>>;
+thread_local! { static CURRENT: RefCell<Cur> = const { RefCell::new(None) }; }
+fn current() -> Cur { CURRENT.try_with(|c| c.borrow().clone()).ok().flatten() }
+fn set_current(t: Cur) -> Cur { CURRENT.try_with(|c| std::mem::replace(&mut *c.borrow_mut(), t)).ok().flatten() }
+
+/// A finished trace kept because it was slow.
+#[derive(Clone, Debug)]
+pub struct Slow { pub name: &'static str, pub at_ms: u64, pub dur_ns: u64, pub nodes: Vec<Node>, pub overflow: Vec<(&'static str, u64, u64)>, pub note: String }
+pub(crate) fn slow_ring() -> &'static Mutex<std::collections::VecDeque<Slow>> { static S: OnceLock<Mutex<std::collections::VecDeque<Slow>>> = OnceLock::new(); S.get_or_init(Default::default) }
+
+/// The threshold over which a root is kept whole (ms): `frame*` 16.6, `rpc.*` 25, `interact.*` 50, otherwise 25; `BACKPLANE_DEV_PROFILE_SLOW_MS`
+/// overrides per prefix (`rpc=10,frame=8,*=20`).
+pub fn slow_ms(name: &str) -> f64 {
+    let o = slow_overrides().lock().unwrap();
+    let pre = name.split('.').next().unwrap_or(name);
+    if let Some((_, v)) = o.iter().find(|(k, _)| k == pre).or_else(|| o.iter().find(|(k, _)| k == "*")) { return *v }
+    budget_ms(name)
+}
+fn slow_overrides() -> &'static Mutex<Vec<(String, f64)>> {
+    static O: OnceLock<Mutex<Vec<(String, f64)>>> = OnceLock::new();
+    O.get_or_init(|| Mutex::new(std::env::var("BACKPLANE_DEV_PROFILE_SLOW_MS").unwrap_or_default().split(',').filter_map(|kv| { let (k, v) = kv.split_once('=')?; Some((k.trim().to_string(), v.trim().parse().ok()?)) }).collect()))
+}
+/// Sets the slow-trace threshold for a name prefix (`rpc`, `frame`, `*`) at run time (the HUD, tests).
+pub fn set_slow_ms(prefix: &str, ms: f64) { let mut o = slow_overrides().lock().unwrap(); o.retain(|(k, _)| k != prefix); o.push((prefix.to_string(), ms)); }
+/// The latency budget a span is judged against (the report's `% of budget`).
+pub fn budget_ms(name: &str) -> f64 {
+    match name.split('.').next().unwrap_or("") {
+        "frame" | "panel" | "paint" | "layout" => 16.6, "interact" => 50.0, "rpc" | "present" => 25.0, "lock" => 5.0, "commit" | "io" => 10.0, "ws" => 4.0, _ => 25.0,
+    }
+}
+
+fn finish(t: Arc<Mutex<Trace>>, end: u64) {
+    let mut g = t.lock().unwrap();
+    let dur = end.saturating_sub(g.t0);
+    if (dur as f64) / 1e6 < slow_ms(g.name) { return }
+    let mut nodes = std::mem::take(&mut g.nodes); for n in nodes.iter_mut() { if n.open { n.dur_ns = end.saturating_sub(g.t0 + n.start_ns); n.open = false } }
+    let s = Slow { name: g.name, at_ms: now_ms(), dur_ns: dur, nodes, overflow: g.overflow.iter().map(|(k, (c, d))| (*k, *c, *d)).collect(), note: std::mem::take(&mut g.note) };
+    let mut r = slow_ring().lock().unwrap(); if r.len() >= SLOW_CAP { r.pop_front(); } r.push_back(s);
+}
+pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+// ------------------------------------------------------------------------------------------------ spans
+
+/// A running span: recorded under its name when dropped, and a child node of the trace running on this thread, if any.
+pub struct Span { name: &'static str, t0: Instant, node: Option<(Arc<Mutex<Trace>>, u32)> }
+impl Span {
+    #[inline]
+    pub fn enter(site: &'static Site) -> Span { site.note(); Span::named(site.name) }
+    #[inline]
+    pub fn named(name: &'static str) -> Span {
+        let t0 = Instant::now();
+        let node = current().and_then(|t| { let id = t.lock().unwrap().open(name, ns_since(t0)); match id { Some(id) => Some((t, id)), None => { None } } });
+        Span { name, t0, node }
+    }
+}
+impl Drop for Span {
+    fn drop(&mut self) {
+        let ns = self.t0.elapsed().as_nanos() as u64; record(self.name, ns);
+        match self.node.take() { Some((t, id)) => t.lock().unwrap().close(id, ns), None => if let Some(t) = current() { t.lock().unwrap().fold(self.name, ns) } }
+    }
+}
+
+/// A root on this thread (a frame): the spans under it until [`end_trace`] form its tree. A root opened while another runs is a child span of it.
+pub fn begin_trace(name: &'static str) -> TraceGuard { TraceGuard::new(name) }
+pub struct TraceGuard { root: Option<(Arc<Mutex<Trace>>, Cur, Instant)>, child: Option<Span> }
+impl TraceGuard {
+    fn new(name: &'static str) -> TraceGuard {
+        if current().is_some() { return TraceGuard { root: None, child: Some(Span::named(name)) } }
+        let t0 = Instant::now(); let t = Arc::new(Mutex::new(Trace::new(name, ns_since(t0))));
+        let prev = set_current(Some(t.clone())); TraceGuard { root: Some((t, prev, t0)), child: None }
+    }
+    /// Notes a fact about this trace (what triggered it), shown with it in the report.
+    pub fn note(&self, s: &str) { if let Some((t, _, _)) = &self.root { let mut g = t.lock().unwrap(); if g.note.len() < 200 { if !g.note.is_empty() { g.note.push_str("; ") } g.note.push_str(s) } } }
+}
+impl Drop for TraceGuard {
+    fn drop(&mut self) {
+        drop(self.child.take());
+        if let Some((t, prev, t0)) = self.root.take() {
+            set_current(prev); let name = t.lock().unwrap().name; let end = Instant::now();
+            record(name, end.duration_since(t0).as_nanos() as u64); finish(t, ns_since(end));
+        }
+    }
+}
+/// Adds a child measured elsewhere to the trace running here (e.g. an input event's queueing before the frame that painted it).
+pub fn add_done(name: &'static str, start: Instant, dur_ns: u64) { record(name, dur_ns); if let Some(t) = current() { t.lock().unwrap().add_done(name, start, dur_ns) } }
+/// Notes a fact on the trace running here.
+pub fn note(s: &str) { if let Some(t) = current() { let mut g = t.lock().unwrap(); if g.note.len() < 200 { if !g.note.is_empty() { g.note.push_str("; ") } g.note.push_str(s) } } }
+
+/// A trace measured piecewise (an interaction: input, hub round trip, the frame that painted it), recorded as if it had run as one:
+/// its total under `name`, each part as a child node (and under its own name), and kept whole when slow.
+pub fn record_trace(name: &'static str, t0: Instant, t1: Instant, parts: &[(&'static str, Instant, std::time::Duration)], note: &str) {
+    let dur = t1.saturating_duration_since(t0).as_nanos() as u64; record(name, dur);
+    let mut t = Trace::new(name, ns_since(t0)); t.note = note.chars().take(200).collect();
+    for (n, at, d) in parts { let d = d.as_nanos() as u64; record(n, d); t.add_done(n, *at, d) }
+    finish(Arc::new(Mutex::new(t)), ns_since(t1));
+}
+/// The trace running on this thread, to carry into work it hands to another thread and waits for (`spawn_blocking`).
+#[derive(Clone)]
+pub struct Carry(Cur);
+pub fn carry() -> Carry { Carry(current()) }
+impl Carry {
+    /// Runs `f` with the carried trace current, so its spans nest under the caller's.
+    pub fn run<R>(self, f: impl FnOnce() -> R) -> R { let prev = set_current(self.0); let r = f(); set_current(prev); r }
+}
+
+/// An async root: the future's spans (on whichever thread polls it) nest under it; it finishes when the future does. Inside another trace it is a child span.
+pub struct Traced<F> { inner: F, name: &'static str, st: TState }
+enum TState { Fresh, Root(Arc<Mutex<Trace>>, Instant), Child(Option<Span>) }
+pub fn traced<F: std::future::Future>(name: &'static str, inner: F) -> Traced<F> { Traced { inner, name, st: TState::Fresh } }
+impl<F: std::future::Future> std::future::Future for Traced<F> {
+    type Output = F::Output;
+    fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+        // SAFETY: `inner` is never moved out of the pinned struct; the other fields are not structurally pinned.
+        let this = unsafe { self.get_unchecked_mut() };
+        if matches!(this.st, TState::Fresh) {
+            this.st = if current().is_some() { TState::Child(Some(Span::named(this.name))) } else { let t0 = Instant::now(); TState::Root(Arc::new(Mutex::new(Trace::new(this.name, ns_since(t0)))), t0) };
+        }
+        let inner = unsafe { std::pin::Pin::new_unchecked(&mut this.inner) };
+        match &mut this.st {
+            TState::Root(t, t0) => {
+                let prev = set_current(Some(t.clone())); let r = inner.poll(cx); set_current(prev);
+                if r.is_ready() { let end = Instant::now(); record(this.name, end.duration_since(*t0).as_nanos() as u64); finish(t.clone(), ns_since(end)); }
+                r
+            }
+            TState::Child(s) => { let r = inner.poll(cx); if r.is_ready() { drop(s.take()) } r }
+            TState::Fresh => unreachable!(),
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ locks
+
+/// The time to take a lock: started before the acquiring expression, turned into a [`Held`] guard when it returns.
+pub struct LockTimer { wait: &'static str, hold: &'static str, t0: Instant }
+impl LockTimer {
+    #[inline]
+    pub fn start(wait: &'static str, hold: &'static str) -> LockTimer { LockTimer { wait, hold, t0: Instant::now() } }
+    #[inline]
+    pub fn acquired<G>(self, g: G) -> Held<G> {
+        let now = Instant::now(); let ns = now.duration_since(self.t0).as_nanos() as u64; record(self.wait, ns);
+        // a wait long enough to matter is part of the trace's story; an uncontended one would only flood it
+        if ns >= 100_000 { if let Some(t) = current() { t.lock().unwrap().add_done(self.wait, self.t0, ns) } }
+        Held { g, hold: self.hold, t: now }
+    }
+}
+/// A lock guard that records how long it was held when dropped. Derefs to the guard it wraps.
+pub struct Held<G> { g: G, hold: &'static str, t: Instant }
+impl<G> Held<G> { pub fn inner(&mut self) -> &mut G { &mut self.g } }
+impl<G> Drop for Held<G> { fn drop(&mut self) { record(self.hold, self.t.elapsed().as_nanos() as u64) } }
+impl<G: std::ops::Deref> std::ops::Deref for Held<G> { type Target = G::Target; fn deref(&self) -> &G::Target { &self.g } }
+impl<G: std::ops::DerefMut> std::ops::DerefMut for Held<G> { fn deref_mut(&mut self) -> &mut G::Target { &mut self.g } }
+
+/// Resident memory of this process (bytes), where the platform says it cheaply.
+pub fn rss_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")] { let s = std::fs::read_to_string("/proc/self/statm").ok()?; let pages: u64 = s.split_whitespace().nth(1)?.parse().ok()?; return Some(pages * 4096) }
+    #[allow(unreachable_code)] None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// drain() takes every thread's values: tests that read it run one at a time
+    pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
+    static A: Site = Site::new("test.outer", file!(), line!(), module_path!());
+    #[test] fn spans_nest_coalesce_and_land_in_slow_traces() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        set_slow_ms("testroot", 0.0);
+        { let _t = begin_trace("testroot.op"); let _a = Span::enter(&A); for _ in 0..50 { let _b = Span::named("test.inner"); std::hint::black_box(0); } }
+        let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.op").expect("kept");
+        assert_eq!(s.nodes.len(), 2, "{:?}", s.nodes); assert_eq!(s.nodes[1].n, 50, "a loop is one node"); assert_eq!(s.nodes[1].parent, 0);
+        drop(r); let d = drain(); assert_eq!(d.hists["test.inner"].n, 50); assert_eq!(d.hists["test.outer"].n, 1);
+        assert_eq!(site_of("test.outer").unwrap().0, file!());
+    }
+    #[test] fn interning_is_bounded_and_sanitised() {
+        assert_eq!(intern("rpc", "view.update"), "rpc.view.update"); assert_eq!(intern("rpc", "evil name\n"), "rpc.other");
+        assert!(std::ptr::eq(intern("rpc", "view.update"), intern("rpc", "view.update")));
+    }
+    #[test] fn async_roots_carry_children_across_polls() {
+        set_slow_ms("testroot", 0.0);
+        struct Yield(bool);
+        impl std::future::Future for Yield { type Output = (); fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> { if self.0 { std::task::Poll::Ready(()) } else { self.0 = true; cx.waker().wake_by_ref(); std::task::Poll::Pending } } }
+        let fut = traced("testroot.async", async { let _s = Span::named("test.child1"); Yield(false).await; let c = carry(); std::thread::spawn(move || c.run(|| { let _x = Span::named("test.blocking"); })).join().unwrap(); });
+        use std::future::Future; let w = std::task::Waker::noop(); let mut cx = std::task::Context::from_waker(&w); let mut f = std::pin::pin!(fut);
+        while f.as_mut().poll(&mut cx).is_pending() {}
+        let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.async").unwrap();
+        let names: Vec<_> = s.nodes.iter().map(|n| (n.name, n.parent)).collect(); assert_eq!(names, vec![("test.child1", -1), ("test.blocking", 0)]);
+    }
+    #[test] fn locks_record_wait_and_hold() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let m = Mutex::new(5); { let g = LockTimer::start("lock.wait.t", "lock.hold.t").acquired(m.lock().unwrap()); assert_eq!(*g, 5); }
+        let d = drain(); assert_eq!(d.hists["lock.wait.t"].n, 1); assert_eq!(d.hists["lock.hold.t"].n, 1);
+    }
+}
