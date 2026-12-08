@@ -30,12 +30,14 @@ import {
   planDone,
   planLayerDisplayTitle,
   planListLayersForView,
-  planMark,
   planProgressSegments,
   planPlacementColor,
   planRailColor,
+  planStatePill,
   planStatusBadge,
+  planStepperStates,
   refsFit,
+  resolvePlanGuide,
   stockSummary,
   tierWords,
   unwrapPlanGetPanel,
@@ -1372,7 +1374,7 @@ export class MgmtStrip {
     const segTotal = segs.reduce((acc, s) => acc + s.count, 0);
 
     if (!d.empty) {
-      const badge = planStatusBadge(d);
+      const badge = d.seed ? { key: "gpui.mgmt.plan.preview", label: "Preview", tone: "accent" } : planStatusBadge(d);
       const statusPill = document.createElement("span");
       statusPill.className = `bp-plan-status-badge tone-${badge.tone}`;
       statusPill.textContent = t(badge.key, badge.label);
@@ -1384,9 +1386,13 @@ export class MgmtStrip {
         toggleRow.appendChild(revEl);
       }
       const counts = document.createElement("span");
-      counts.className = "bp-plan-header-counts bp-mgmt-flex1 " + (awaiting > 0 ? "bp-tone-warn" : blocked > 0 ? "bp-tone-bad" : "bp-dim");
+      counts.className = "bp-plan-header-counts bp-mgmt-flex1 " + (awaiting > 0 && !d.seed ? "bp-tone-warn" : blocked > 0 ? "bp-tone-bad" : "bp-dim");
       counts.textContent = totalN > 0
-        ? `${doneN}/${totalN} ${t("gpui.mgmt.plan.done", "done")}`
+        ? (d.status === "verified"
+            ? `${totalN}/${totalN} ${t("gpui.mgmt.plan.st.verified", "verified").toLowerCase()}`
+            : d.seed
+              ? `${totalN} ${t("gpui.mgmt.plan.routes", "routes")}`
+              : `${doneN}/${totalN} ${t("gpui.mgmt.plan.routed", "routed")}`)
         : awaiting > 0
           ? t("web.plan.awaiting", "{n} awaiting approval", { n: awaiting })
           : t("gpui.mgmt.plan.nothing", "Nothing awaits your approval");
@@ -1447,121 +1453,211 @@ export class MgmtStrip {
 
     const hasPlacements = Array.isArray(d.placements) && d.placements.length > 0;
     const isSeed = d.seed === true;
-    if (d.empty && !hasPlacements && !isSeed) {
-      const emptyBox = document.createElement("div");
-      emptyBox.className = "bp-mgmt-note";
-      const lead = document.createElement("div");
-      lead.className = "bp-dim";
-      lead.textContent = t("gpui.mgmt.plan.noboard", "No routing plan for this board.");
-      const sub = document.createElement("div");
-      sub.className = "bp-mgmt-faint";
-      sub.textContent = t("gpui.mgmt.plan.emptysub", "Layers, corridors, and planes appear here once a plan is proposed.");
-      const genBtn = document.createElement("button");
-      genBtn.type = "button";
-      genBtn.className = "primary bp-mgmt-btn";
-      genBtn.style.marginTop = "6px";
-      genBtn.setAttribute("data-testid", "mgmt-plan-seed-generate");
-      genBtn.textContent = t("gpui.mgmt.plan.seed.generate", "Generate floorplan");
-      genBtn.addEventListener("click", () => sendPlan("plan.seed", {}));
-      emptyBox.append(lead, sub, genBtn);
-      wrap.appendChild(emptyBox);
-      return wrap;
+    const guide = resolvePlanGuide(d);
+
+    const stepper = document.createElement("div");
+    stepper.className = "bp-plan-stepper";
+    stepper.setAttribute("data-testid", "mgmt-plan-stepper");
+    for (const st of planStepperStates(guide.stage, guide.phase)) {
+      const cell = document.createElement("div");
+      cell.className = `bp-plan-step is-${st.state}`;
+      const prefix = st.state === "done" ? "✓ " : st.state === "blocked" ? "! " : `${st.num} `;
+      cell.textContent = `${prefix}${st.label}`;
+      stepper.appendChild(cell);
+    }
+    wrap.appendChild(stepper);
+
+    const guideTone =
+      guide.phase === "verified"
+        ? "ok"
+        : guide.phase === "blocked" || guide.phase === "rejected"
+          ? "bad"
+          : guide.phase === "awaiting" || guide.phase === "seed" || guide.phase === "partial"
+            ? "warn"
+            : guide.phase === "routing" || guide.phase === "ready" || guide.phase === "routed"
+              ? "accent"
+              : "dim";
+    const actorLbl =
+      guide.actor === "you"
+        ? t("gpui.mgmt.plan.actor.you", "Your turn")
+        : guide.actor === "agent"
+          ? (guide.phase === "routing"
+              ? t("gpui.mgmt.plan.actor.routing", "Agent routing")
+              : t("gpui.mgmt.plan.actor.agent", "Waiting on agent"))
+          : guide.actor === "done"
+            ? t("gpui.mgmt.plan.actor.done", "Complete")
+            : t("gpui.mgmt.plan.actor.ready", "Ready");
+    const actorTone =
+      guide.actor === "you"
+        ? (guide.phase === "blocked" ? "bad" : "warn")
+        : guide.actor === "agent"
+          ? "accent"
+          : guide.actor === "done"
+            ? "ok"
+            : "dim";
+
+    const guideCard = document.createElement("div");
+    guideCard.className = `bp-plan-guide tone-${guideTone}`;
+    guideCard.setAttribute("data-testid", "mgmt-plan-guide");
+    const guideTop = document.createElement("div");
+    guideTop.className = "bp-plan-guide-top";
+    const actorPill = document.createElement("span");
+    actorPill.className = `bp-plan-guide-actor tone-${actorTone}`;
+    actorPill.textContent = actorLbl;
+    const headlineEl = document.createElement("span");
+    headlineEl.className = "bp-plan-guide-headline";
+    headlineEl.textContent = guide.headline;
+    guideTop.append(actorPill, headlineEl);
+    guideCard.appendChild(guideTop);
+
+    if (guide.detail) {
+      const detEl = document.createElement("div");
+      detEl.className = "bp-plan-guide-detail";
+      detEl.textContent = guide.detail;
+      guideCard.appendChild(detEl);
     }
 
+    if (guide.phase === "routing" && guide.active_item) {
+      const ai = guide.active_item;
+      const box = document.createElement("div");
+      box.className = "bp-plan-guide-active";
+      const arow = document.createElement("div");
+      arow.className = "bp-plan-guide-active-row";
+      const aname = document.createElement("span");
+      aname.className = "bp-mgmt-strong bp-mgmt-flex1 bp-ellipsis";
+      aname.textContent = `${ai.name || ai.id || ""}${ai.layer ? ` · ${ai.layer}` : ""}`;
+      arow.appendChild(aname);
+      if (typeof ai.total === "number" && ai.total > 0) {
+        const acnt = document.createElement("span");
+        acnt.className = "bp-plan-ins-val bp-tone-accent";
+        acnt.textContent = `${ai.routed ?? 0}/${ai.total}`;
+        arow.appendChild(acnt);
+      }
+      box.appendChild(arow);
+      if (ai.why) {
+        const awhy = document.createElement("div");
+        awhy.className = "bp-dim";
+        awhy.style.fontSize = "10px";
+        awhy.textContent = ai.why;
+        box.appendChild(awhy);
+      }
+      const bar = document.createElement("div");
+      bar.className = "bp-plan-microbar";
+      const fill = document.createElement("div");
+      fill.className = "bp-plan-microbar-fill";
+      const pct = typeof ai.total === "number" && ai.total > 0
+        ? Math.max(0, Math.min(100, Math.round(((ai.routed ?? 0) / ai.total) * 100)))
+        : 35;
+      fill.style.width = `${pct}%`;
+      bar.appendChild(fill);
+      box.appendChild(bar);
+      guideCard.appendChild(box);
+    }
+
+    if (guide.mode_note) {
+      const mn = document.createElement("div");
+      mn.className = "bp-tone-warn";
+      mn.style.fontSize = "10px";
+      mn.textContent = guide.mode_note;
+      guideCard.appendChild(mn);
+    }
+
+    const triggerPrimary = (): void => {
+      switch (guide.primary_action) {
+        case "enable": sendPlan("plan.enable", { on: true }); break;
+        case "generate":
+        case "use_seed": sendPlan("plan.seed", {}); break;
+        case "approve_all": sendPlan("plan.approve", { layer: "", ids: [], approve: true }); break;
+        case "stop": sendPlan("plan.stop", {}); break;
+        case "verify": sendPlan("plan.verify", {}); break;
+        case "redo": sendPlan("plan.seed", { redo: true }); break;
+        case "inspect_blocker": {
+          const bid = guide.blocker_item?.id;
+          if (bid) {
+            this.planSelectedId = bid;
+            sendPlan("plan.focus", { id: bid });
+            this.render();
+          }
+          break;
+        }
+      }
+    };
+
+    const gActions = document.createElement("div");
+    gActions.className = "bp-plan-guide-actions";
+    if (guide.primary_action && guide.primary_label) {
+      const pBtn = document.createElement("button");
+      pBtn.type = "button";
+      pBtn.className = "primary bp-mgmt-btn";
+      const tidMap: Record<string, string> = {
+        approve_all: "mgmt-plan-approve-all",
+        stop: "mgmt-plan-stop",
+        verify: "mgmt-plan-verify",
+        use_seed: "mgmt-plan-seed-use",
+        generate: "mgmt-plan-seed-generate",
+        redo: "mgmt-plan-seed-redo",
+      };
+      pBtn.setAttribute("data-testid", tidMap[guide.primary_action] || "mgmt-plan-primary");
+      pBtn.textContent = guide.primary_label;
+      if (guide.primary_hint) pBtn.title = guide.primary_hint;
+      pBtn.addEventListener("click", triggerPrimary);
+      gActions.appendChild(pBtn);
+    }
     if (isSeed) {
-      const seedBar = document.createElement("div");
-      seedBar.className = "bp-plan-elsewhere";
-      seedBar.setAttribute("data-testid", "mgmt-plan-seed-banner");
-      const stxt = document.createElement("span");
-      stxt.className = "bp-mgmt-flex1";
-      stxt.textContent = t("gpui.mgmt.plan.seed.banner", "Auto-generated starting floorplan");
-      const useBtn = document.createElement("button");
-      useBtn.type = "button";
-      useBtn.className = "primary bp-mgmt-btn bp-plan-mini-btn";
-      useBtn.setAttribute("data-testid", "mgmt-plan-seed-use");
-      useBtn.textContent = t("gpui.mgmt.plan.seed.use", "Use this floorplan");
-      useBtn.addEventListener("click", () => sendPlan("plan.seed", {}));
       const redoBtn = document.createElement("button");
       redoBtn.type = "button";
-      redoBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
+      redoBtn.className = "bp-mgmt-btn";
       redoBtn.setAttribute("data-testid", "mgmt-plan-seed-redo");
       redoBtn.textContent = t("gpui.mgmt.plan.seed.redo", "Regenerate");
       redoBtn.addEventListener("click", () => sendPlan("plan.seed", { redo: true }));
-      seedBar.append(stxt, useBtn, redoBtn);
-      wrap.appendChild(seedBar);
+      gActions.appendChild(redoBtn);
+    } else if (guide.phase === "off" && d.empty && !isSeed) {
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "bp-mgmt-btn";
+      prevBtn.setAttribute("data-testid", "mgmt-plan-seed-generate");
+      prevBtn.textContent = t("gpui.mgmt.plan.seed.preview", "Preview floorplan");
+      prevBtn.addEventListener("click", () => sendPlan("plan.seed", {}));
+      gActions.appendChild(prevBtn);
+    } else if (guide.phase === "blocked" && awaiting > 0) {
+      const appBtn = document.createElement("button");
+      appBtn.type = "button";
+      appBtn.className = "bp-mgmt-btn";
+      appBtn.setAttribute("data-testid", "mgmt-plan-approve-all");
+      appBtn.textContent = `${t("gpui.mgmt.plan.approveawaiting", "Approve awaiting")} (${awaiting})`;
+      appBtn.addEventListener("click", () => sendPlan("plan.approve", { layer: "", ids: [], approve: true }));
+      gActions.appendChild(appBtn);
+    } else if (!d.empty && !isSeed && guide.phase !== "routing" && guide.phase !== "rejected" && guide.phase !== "verified") {
+      const redoBtn = document.createElement("button");
+      redoBtn.type = "button";
+      redoBtn.className = "bp-mgmt-btn";
+      redoBtn.setAttribute("data-testid", "mgmt-plan-seed-redo");
+      redoBtn.textContent = t("gpui.mgmt.plan.seed.redo", "Regenerate");
+      redoBtn.addEventListener("click", () => sendPlan("plan.seed", { redo: true }));
+      gActions.appendChild(redoBtn);
+    }
+    if (gActions.childElementCount > 0) {
+      guideCard.appendChild(gActions);
+    }
+    wrap.appendChild(guideCard);
+
+    if (d.empty && !hasPlacements && !isSeed) {
+      const emptyBox = document.createElement("div");
+      emptyBox.className = "bp-mgmt-note";
+      const sub = document.createElement("div");
+      sub.className = "bp-mgmt-faint";
+      sub.textContent = t(
+        "gpui.mgmt.plan.howitworks",
+        "How it works: 1. Generate or let the agent propose corridors & power zones · 2. Edit, lock, and approve routes · 3. Agent routes only approved copper · 4. Verify DRC & skew.",
+      );
+      emptyBox.appendChild(sub);
+      wrap.appendChild(emptyBox);
+      return wrap;
     }
 
     const stackupSum = d.stackup_summary ?? "";
     const impedances = Array.isArray(d.impedances) ? d.impedances : [];
     const hasStackup = Boolean(stackupSum) || impedances.length > 0;
-
-    const head = document.createElement("div");
-    head.className = "bp-mgmt-head";
-    if (awaiting > 0) {
-      const okAll = document.createElement("button");
-      okAll.type = "button";
-      okAll.className = "primary bp-mgmt-btn";
-      okAll.setAttribute("data-testid", "mgmt-plan-approve-all");
-      okAll.textContent = t("gpui.mgmt.plan.all", "Approve all");
-      okAll.addEventListener("click", () => sendPlan("plan.approve", { layer: "", ids: [], approve: true }));
-      head.appendChild(okAll);
-    }
-    if (d.routing) {
-      const stop = document.createElement("button");
-      stop.type = "button";
-      stop.className = "bp-mgmt-btn";
-      stop.setAttribute("data-testid", "mgmt-plan-stop");
-      stop.textContent = t("gpui.mgmt.plan.stop", "Stop routing");
-      stop.addEventListener("click", () => sendPlan("plan.stop", {}));
-      head.appendChild(stop);
-    }
-    if (d.live && doneN > 0) {
-      const verify = document.createElement("button");
-      verify.type = "button";
-      verify.className = "bp-mgmt-btn";
-      verify.setAttribute("data-testid", "mgmt-plan-verify");
-      verify.textContent = t("gpui.mgmt.plan.verify", "Verify");
-      verify.addEventListener("click", () => sendPlan("plan.verify", {}));
-      head.appendChild(verify);
-    }
-    if (!isSeed && !d.routing) {
-      const redo = document.createElement("button");
-      redo.type = "button";
-      redo.className = "bp-mgmt-btn";
-      redo.setAttribute("data-testid", "mgmt-plan-seed-redo");
-      redo.textContent = t("gpui.mgmt.plan.seed.redo", "Regenerate");
-      redo.addEventListener("click", () => sendPlan("plan.seed", { redo: true }));
-      head.appendChild(redo);
-    }
-    const spacer = document.createElement("span");
-    spacer.className = "bp-mgmt-flex1";
-    head.appendChild(spacer);
-    if (hasStackup) {
-      const stToggle = document.createElement("button");
-      stToggle.type = "button";
-      stToggle.className = "bp-mgmt-btn bp-plan-chip-btn" + (this.planStackupOpen ? " active" : "");
-      stToggle.setAttribute("data-testid", "mgmt-plan-stackup-toggle");
-      stToggle.setAttribute("aria-expanded", this.planStackupOpen ? "true" : "false");
-      stToggle.textContent = `${t("gpui.mgmt.plan.stackup.short", "Stackup")} ${this.planStackupOpen ? "▾" : "▸"}`;
-      stToggle.addEventListener("click", () => {
-        this.planStackupOpen = !this.planStackupOpen;
-        this.render();
-      });
-      head.appendChild(stToggle);
-    }
-    const hideBtn = document.createElement("button");
-    hideBtn.type = "button";
-    hideBtn.className = "bp-mgmt-btn";
-    hideBtn.setAttribute("data-testid", "mgmt-plan-hide");
-    hideBtn.textContent = this.planHideDone
-      ? t("gpui.mgmt.plan.show", "Show done")
-      : t("gpui.mgmt.plan.hide", "Hide done");
-    hideBtn.addEventListener("click", () => {
-      this.planHideDone = !this.planHideDone;
-      this.render();
-    });
-    head.appendChild(hideBtn);
-    wrap.appendChild(head);
 
     const openAsks = Array.isArray(d.asks) ? d.asks : [];
     if (openAsks.length > 0) {
@@ -1676,23 +1772,8 @@ export class MgmtStrip {
 
       const QUICK_RAILS = ["+3V3", "+5V", "GND", "+1V8", "+12V", "VBAT"];
       const activeRail = QUICK_RAILS[this.planZoneRailIdx % QUICK_RAILS.length];
-      const sepTools = document.createElement("span");
-      sepTools.className = "bp-plan-sep";
       viewBar.append(
         sep1,
-        mkChip(t("gpui.mgmt.plan.grid.pair", "Side by side"), this.planGridMode === "pair", "mgmt-plan-grid-pair", () => {
-          this.planGridMode = "pair";
-          this.render();
-        }),
-        mkChip(t("gpui.mgmt.plan.grid.all", "All layers"), this.planGridMode === "all", "mgmt-plan-grid-all", () => {
-          this.planGridMode = "all";
-          this.render();
-        }),
-        mkChip(t("gpui.mgmt.plan.grid.single", "Single"), this.planGridMode === "single", "mgmt-plan-grid-single", () => {
-          this.planGridMode = "single";
-          this.render();
-        }),
-        sepTools,
         mkChip(t("gpui.mgmt.plan.tool.group", "+ Group"), this.planDrawTool === "group", "mgmt-plan-tool-group", () => {
           this.planDrawTool = this.planDrawTool === "group" ? "select" : "group";
           this.render();
@@ -1708,15 +1789,39 @@ export class MgmtStrip {
             })]
           : []),
         sep2,
-        mkChip(t("gpui.mgmt.plan.sync", "Link zoom"), this.planSyncZoom, "mgmt-plan-sync", () => {
-          this.planSyncZoom = !this.planSyncZoom;
-          this.render();
-        }),
         fitBtn,
       );
     }
     const viewSpacer = document.createElement("span");
     viewSpacer.className = "bp-mgmt-flex1";
+    viewBar.appendChild(viewSpacer);
+    if (hasStackup) {
+      const stToggle = document.createElement("button");
+      stToggle.type = "button";
+      stToggle.className = "bp-mgmt-btn bp-plan-chip-btn" + (this.planStackupOpen ? " active" : "");
+      stToggle.setAttribute("data-testid", "mgmt-plan-stackup-toggle");
+      stToggle.setAttribute("aria-expanded", this.planStackupOpen ? "true" : "false");
+      stToggle.textContent = `${t("gpui.mgmt.plan.stackup.short", "Stackup")} ${this.planStackupOpen ? "▾" : "▸"}`;
+      stToggle.addEventListener("click", () => {
+        this.planStackupOpen = !this.planStackupOpen;
+        this.render();
+      });
+      viewBar.appendChild(stToggle);
+    }
+    if (doneN > 0) {
+      const hideBtn = document.createElement("button");
+      hideBtn.type = "button";
+      hideBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
+      hideBtn.setAttribute("data-testid", "mgmt-plan-hide");
+      hideBtn.textContent = this.planHideDone
+        ? t("gpui.mgmt.plan.show", "Show done")
+        : t("gpui.mgmt.plan.hide", "Hide done");
+      hideBtn.addEventListener("click", () => {
+        this.planHideDone = !this.planHideDone;
+        this.render();
+      });
+      viewBar.appendChild(hideBtn);
+    }
     const expBtn = document.createElement("button");
     expBtn.type = "button";
     expBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
@@ -1728,7 +1833,7 @@ export class MgmtStrip {
       this.planExpanded = !this.planExpanded;
       this.render();
     });
-    viewBar.append(viewSpacer, expBtn);
+    viewBar.appendChild(expBtn);
     wrap.appendChild(viewBar);
 
     const isHydrated =
@@ -2006,18 +2111,25 @@ export class MgmtStrip {
         lockBtn.addEventListener("click", () => commitItemFields(selItem!.id, { locked: !selItem!.locked }));
         top.appendChild(lockBtn);
 
-        if (selItem.state === "proposed" || selItem.state === "edited") {
+        if (selItem.state === "proposed" || selItem.state === "edited" || selItem.state === "rejected" || selItem.state === "failed" || selItem.state === "blocked") {
           const okB = document.createElement("button");
           okB.type = "button";
           okB.className = "primary bp-mgmt-btn bp-plan-mini-btn";
-          okB.textContent = t("android.hub.machines.approve", "Approve");
+          okB.setAttribute("data-testid", "mgmt-plan-ins-approve");
+          okB.textContent = selItem.state === "rejected" || selItem.state === "failed" || selItem.state === "blocked"
+            ? t("gpui.mgmt.plan.reapprove", "Re-approve")
+            : t("android.hub.machines.approve", "Approve");
           okB.addEventListener("click", () => sendPlan("plan.approve", { layer: "", ids: [selItem!.id], approve: true }));
+          top.appendChild(okB);
+        }
+        if (selItem.state === "proposed" || selItem.state === "edited" || selItem.state === "approved") {
           const noB = document.createElement("button");
           noB.type = "button";
           noB.className = "bp-mgmt-btn bp-plan-mini-btn";
+          noB.setAttribute("data-testid", "mgmt-plan-ins-reject");
           noB.textContent = t("gpui.mgmt.plan.reject", "Reject");
           noB.addEventListener("click", () => sendPlan("plan.approve", { layer: "", ids: [selItem!.id], approve: false }));
-          top.append(okB, noB);
+          top.appendChild(noB);
         }
 
         const noteBtn = document.createElement("button");
@@ -2146,6 +2258,18 @@ export class MgmtStrip {
           ins.appendChild(nf);
         }
 
+        if (selItem.why) {
+          const whyEl = document.createElement("div");
+          whyEl.className = "bp-plan-hint";
+          whyEl.textContent = selItem.why;
+          ins.appendChild(whyEl);
+        }
+        if (selItem.edited || selItem.state === "edited" || selItem.locked) {
+          const wins = document.createElement("div");
+          wins.className = "bp-plan-hint bp-tone-ok";
+          wins.textContent = t("gpui.mgmt.plan.editwins", "Your edits & locks win — the agent will not overwrite them.");
+          ins.appendChild(wins);
+        }
         if (this.planViewMode !== "list" && !selItem.locked) {
           const hint = document.createElement("div");
           hint.className = "bp-plan-hint";
@@ -2203,7 +2327,8 @@ export class MgmtStrip {
         meta.className = "bp-dim bp-mgmt-flex1";
         meta.textContent = `${l.role ? `${l.role} · ` : ""}${l.done ?? 0}/${items.length} ${doneWord}`;
         gtop.append(lbl, meta);
-        if (l.status !== "approved" && items.length > 0) {
+        const layerAwaiting = items.some((x) => x.state === "proposed" || x.state === "edited");
+        if (!isSeed && l.status !== "approved" && layerAwaiting) {
           const okLayer = document.createElement("button");
           okLayer.type = "button";
           okLayer.className = "bp-mgmt-btn";
@@ -2252,46 +2377,50 @@ export class MgmtStrip {
         );
         name.textContent = `${it.name || it.id}${it.locked ? " 🔒" : ""}`;
 
-        const parts: string[] = [];
-        if (it.kind === "plane") {
-          if (it.reference) parts.push(t("gpui.mgmt.plan.reference", "over {layer}", { layer: it.reference }));
-        } else {
-          const nc = it.nets ?? 0;
-          parts.push(nc === 1 ? t("web.plan.net.one", "1 net") : t("web.plan.nets", "{n} nets", { n: nc }));
-        }
-        if (typeof it.width === "number" && Number.isFinite(it.width)) {
-          parts.push(`${it.width.toFixed(2)}mm`);
-        }
-        if (it.impedance) parts.push(it.impedance);
-        const detailText = parts.join(" · ");
+        const detailText = it.why || (() => {
+          const parts: string[] = [];
+          if (it.kind === "plane") {
+            if (it.reference) parts.push(t("gpui.mgmt.plan.reference", "over {layer}", { layer: it.reference }));
+          } else {
+            const nc = it.nets ?? 0;
+            parts.push(nc === 1 ? t("web.plan.net.one", "1 net") : t("web.plan.nets", "{n} nets", { n: nc }));
+          }
+          if (typeof it.width === "number" && Number.isFinite(it.width)) {
+            parts.push(`${it.width.toFixed(2)}mm`);
+          }
+          if (it.impedance) parts.push(it.impedance);
+          return parts.join(" · ");
+        })();
 
+        const pill = planStatePill(it);
         const mk = document.createElement("span");
-        mk.className = "bp-plan-mark " + (
-          it.state === "blocked" || it.state === "failed"
-            ? "bp-tone-bad"
-            : it.state === "verified" || it.state === "routed"
-              ? "bp-tone-ok"
-              : it.state === "approved"
-                ? "bp-tone-accent"
-                : "bp-dim"
-        );
-        mk.textContent = planMark(it);
+        mk.className = `bp-plan-state-pill tone-${pill.tone}`;
+        mk.textContent = pill.label;
 
         line.append(swatch, name, mk);
-        if (it.state === "proposed" || it.state === "edited") {
+        if (!isSeed && (it.state === "proposed" || it.state === "edited")) {
           const ok = document.createElement("button");
           ok.type = "button";
-          ok.className = "bp-mgmt-btn";
-          ok.textContent = "✓";
-          ok.title = t("gpui.mgmt.plan.layer", "Approve layer");
+          ok.className = "bp-mgmt-btn bp-plan-mini-btn";
+          ok.textContent = t("android.hub.machines.approve", "Approve");
+          ok.title = t("gpui.mgmt.plan.approveroute", "Approve route");
           ok.addEventListener("click", (e) => { e.stopPropagation(); sendPlan("plan.approve", { layer: "", ids: [it.id], approve: true }); });
           const no = document.createElement("button");
           no.type = "button";
-          no.className = "bp-mgmt-btn";
+          no.className = "bp-mgmt-btn bp-plan-mini-btn";
           no.textContent = "✗";
           no.title = t("gpui.mgmt.plan.reject", "Reject");
           no.addEventListener("click", (e) => { e.stopPropagation(); sendPlan("plan.approve", { layer: "", ids: [it.id], approve: false }); });
           line.append(ok, no);
+        } else if (!isSeed && (it.state === "rejected" || it.state === "failed")) {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "bp-mgmt-btn bp-plan-mini-btn";
+          retry.setAttribute("data-testid", `mgmt-plan-retry-${it.id}`);
+          retry.textContent = it.state === "failed" ? t("gpui.mgmt.plan.retry", "Retry") : t("android.hub.machines.approve", "Approve");
+          retry.title = t("gpui.mgmt.plan.reapprove", "Re-approve");
+          retry.addEventListener("click", (e) => { e.stopPropagation(); sendPlan("plan.approve", { layer: "", ids: [it.id], approve: true }); });
+          line.appendChild(retry);
         }
         row.appendChild(line);
         if (detailText) {
@@ -2299,6 +2428,12 @@ export class MgmtStrip {
           detail.className = "bp-mgmt-row-sub bp-plan-detail bp-dim";
           detail.textContent = detailText;
           row.appendChild(detail);
+        }
+        if (Array.isArray(it.notes) && it.notes.length > 0) {
+          const noteEl = document.createElement("div");
+          noteEl.className = "bp-mgmt-row-sub bp-plan-row-note";
+          noteEl.textContent = `Note: ${it.notes[0]}`;
+          row.appendChild(noteEl);
         }
 
         if (it.state === "routing" && typeof it.total === "number" && it.total > 0) {

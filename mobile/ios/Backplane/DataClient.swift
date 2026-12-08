@@ -1966,6 +1966,12 @@ final class DataClient {
         let target = pro.isEmpty ? mgmtProject : pro
         _ = try await call("plan.focus", ["pro": target, "id": id], as: DEmpty.self)
     }
+    func planSeed(_ pro: String, redo: Bool = false) async throws {
+        let target = pro.isEmpty ? mgmtProject : pro
+        var params: [String: Any] = ["pro": target]
+        if redo { params["redo"] = true }
+        _ = try await call("plan.seed", params, as: DEmpty.self)
+    }
     // The BOM and Checks panels (DataMgmt.swift): the hub's own data, edit and fix, the calls Android's DataClient makes.
     func mgmtObject(_ id: String) -> [String: Any]? { mgmtRaw(id).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } }
     /// A BOM line's MPN or DNP written as the person's own edit: into the open KiCad, else the saved schematic. The answer says where, and what it was.

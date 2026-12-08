@@ -1838,6 +1838,11 @@ object DataClient {
     suspend fun planStop(pro: String) { call("plan.stop", JSONObject().put("pro", pro.ifEmpty { mgmtProject })) }
     suspend fun planEnable(pro: String, on: Boolean) { call("plan.enable", JSONObject().put("pro", pro.ifEmpty { mgmtProject }).put("on", on)) }
     suspend fun planFocus(pro: String, id: String) { call("plan.focus", JSONObject().put("pro", pro.ifEmpty { mgmtProject }).put("id", id)) }
+    suspend fun planSeed(pro: String, redo: Boolean = false) {
+        val p = JSONObject().put("pro", pro.ifEmpty { mgmtProject })
+        if (redo) p.put("redo", true)
+        call("plan.seed", p)
+    }
 
     // ---- viewers, files, browser (features viewers, files, browser; native/host/src/data/ext.rs)
     /** A board of the viewer's picker (the hub's `boards`): `pcb` and `sch` are the paths its pages watch, "" for the project's own board (`default`), whose pages follow the project. */

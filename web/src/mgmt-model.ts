@@ -116,11 +116,50 @@ export interface LifeInfo {
   parts?: LifePart[];
 }
 
+export interface PlanGuideActiveItem {
+  id?: string;
+  name?: string;
+  layer?: string;
+  routed?: number;
+  total?: number;
+  step?: number;
+  steps?: number;
+  why?: string;
+}
+
+export interface PlanGuideBlockerItem {
+  id?: string;
+  name?: string;
+  layer?: string;
+  state?: string;
+  problem_text?: string;
+}
+
+export interface PlanGuide {
+  stage: number;
+  phase: string;
+  actor: string;
+  headline: string;
+  detail: string;
+  primary_action: string;
+  primary_label: string;
+  primary_hint?: string;
+  mode_note?: string;
+  active_item?: PlanGuideActiveItem | null;
+  blocker_item?: PlanGuideBlockerItem | null;
+}
+
 export interface PlanItem {
   id: string;
   name?: string;
   kind?: string;
   state?: string;
+  state_label?: string;
+  why?: string;
+  net_names?: string[];
+  notes?: string[];
+  can_approve?: boolean;
+  can_reject?: boolean;
   color?: string;
   locked?: boolean;
   nets?: number;
@@ -253,6 +292,7 @@ export interface PlanInfo {
   constraints?: unknown;
   draw?: { bands?: PlanBand[]; regions?: PlanRegion[] };
   keys_note?: string;
+  guide?: PlanGuide;
   layers?: PlanLayer[];
 }
 
@@ -557,6 +597,156 @@ export function planMark(item: PlanItem): string {
     default:
       return "";
   }
+}
+
+export function planStatePill(item: PlanItem): { label: string; tone: "ok" | "accent" | "warn" | "bad" | "dim" } {
+  const st = item.state || "proposed";
+  let label = item.state_label || "";
+  if (!label) {
+    switch (st) {
+      case "proposed": label = "Proposed"; break;
+      case "edited": label = "Edited"; break;
+      case "approved": label = "Approved"; break;
+      case "routing":
+        label = typeof item.total === "number" && item.total > 0
+          ? `Routing ${item.routed ?? 0}/${item.total}`
+          : "Routing";
+        break;
+      case "routed": label = "Routed"; break;
+      case "verified": label = "Verified"; break;
+      case "blocked":
+        label = (item.problems ?? 0) > 0 ? `Blocked · ${item.problems}` : "Blocked";
+        break;
+      case "failed": label = "Failed"; break;
+      case "rejected": label = "Rejected"; break;
+      default: label = "Proposed"; break;
+    }
+  }
+  const tone =
+    st === "verified" || st === "routed"
+      ? "ok"
+      : st === "approved" || st === "routing"
+        ? "accent"
+        : st === "proposed" || st === "edited"
+          ? "warn"
+          : st === "blocked" || st === "failed"
+            ? "bad"
+            : "dim";
+  return { label, tone };
+}
+
+export function planStepperStates(
+  stage: number,
+  phase: string,
+): Array<{ num: number; label: string; state: "done" | "active" | "blocked" | "idle" }> {
+  const steps = [
+    { num: 1, label: "Plan" },
+    { num: 2, label: "Review" },
+    { num: 3, label: "Route" },
+    { num: 4, label: "Verify" },
+  ];
+  return steps.map(({ num, label }) => {
+    let state: "done" | "active" | "blocked" | "idle" = "idle";
+    if (stage > 0) {
+      if (phase === "verified" || num < stage) state = "done";
+      else if (num === stage) state = phase === "blocked" || phase === "rejected" ? "blocked" : "active";
+    }
+    return { num, label, state };
+  });
+}
+
+export function resolvePlanGuide(d: PlanInfo): PlanGuide {
+  if (d.guide && typeof d.guide.phase === "string" && d.guide.phase.length > 0) {
+    return d.guide;
+  }
+  const on = d.on === true;
+  const empty = d.empty === true;
+  const seed = d.seed === true;
+  const awaiting = d.awaiting ?? 0;
+  const blocked = d.blocked ?? 0;
+  const doneN = d.done ?? 0;
+  const totalN = d.total ?? 0;
+  const approved = d.approved ?? 0;
+  const routing = d.routing === true;
+  const live = d.live === true;
+  if (!on && empty && !seed) {
+    return {
+      stage: 0, phase: "off", actor: "you",
+      headline: "Plan before routing is off",
+      detail: "Agents route directly as asked. Turn on to review corridors and power zones before copper is placed.",
+      primary_action: "enable", primary_label: "Turn on Plan before routing",
+    };
+  }
+  if (empty && !seed) {
+    return {
+      stage: 1, phase: "empty", actor: "either",
+      headline: "No routing plan yet",
+      detail: "Generate a starting floorplan from this board, or ask the agent to propose one.",
+      primary_action: "generate", primary_label: "Generate floorplan",
+    };
+  }
+  if (seed) {
+    return {
+      stage: 1, phase: "seed", actor: "you",
+      headline: `Starting floorplan preview (${totalN} routes)`,
+      detail: "Not saved or approved yet. Save as draft to edit/lock routes, or approve all to let the agent route.",
+      primary_action: "use_seed", primary_label: "Save draft to review",
+    };
+  }
+  if (routing) {
+    return {
+      stage: 3, phase: "routing", actor: "agent",
+      headline: `Routing approved plan (${doneN}/${totalN} done)`,
+      detail: "Placing copper inside approved corridors and planes. Stop routing returns to planning; finished copper stays.",
+      primary_action: "stop", primary_label: "Stop routing",
+    };
+  }
+  if (blocked > 0) {
+    return {
+      stage: 2, phase: "blocked", actor: "you",
+      headline: `${blocked} route(s) blocked — fix before routing`,
+      detail: "Select a flagged route to inspect the issue, adjust width or layer, then re-approve.",
+      primary_action: "inspect_blocker", primary_label: "Inspect blocker",
+    };
+  }
+  if (awaiting > 0) {
+    return {
+      stage: 2, phase: "awaiting", actor: "you",
+      headline: `${awaiting} routes awaiting your approval`,
+      detail: "Click any route to edit width, layer, or lock it. The agent routes only what you approve.",
+      primary_action: "approve_all", primary_label: `Approve all (${awaiting})`,
+    };
+  }
+  if (d.status === "verified") {
+    return {
+      stage: 4, phase: "verified", actor: "done",
+      headline: `All ${totalN} routes verified`,
+      detail: "DRC, unrouted checks, and length/skew targets passed.",
+      primary_action: "", primary_label: "",
+    };
+  }
+  if (totalN > 0 && doneN === totalN) {
+    return {
+      stage: 4, phase: "routed", actor: "you",
+      headline: `All ${totalN} routes placed — ready to verify`,
+      detail: "Run Verify to check DRC, unrouted connections, and length/skew targets.",
+      primary_action: live ? "verify" : "", primary_label: live ? "Verify plan" : "",
+    };
+  }
+  if (approved > 0) {
+    return {
+      stage: 3, phase: "ready", actor: "agent",
+      headline: `${approved} approved — ready for agent to route`,
+      detail: "Ask the agent in chat to route the plan. It places copper only inside approved corridors and planes.",
+      primary_action: "", primary_label: "",
+    };
+  }
+  return {
+    stage: 2, phase: "rejected", actor: "you",
+    headline: "All routes rejected",
+    detail: "Re-approve individual routes below or regenerate a fresh floorplan.",
+    primary_action: "redo", primary_label: "Regenerate floorplan",
+  };
 }
 
 export function planStatusBadge(d: PlanInfo): {

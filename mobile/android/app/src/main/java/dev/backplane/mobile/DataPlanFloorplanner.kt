@@ -340,30 +340,121 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                 PlanMiniChip(Msg.gpui_bots_recall_on, panel.on) { scope.launch { runCatching { DataClient.planEnable(pro, true) } } }
                 PlanMiniChip(Msg.gpui_bots_recall_off, !panel.on) { scope.launch { runCatching { DataClient.planEnable(pro, false) } } }
             }
-            if (!panel.empty && (panel.awaiting > 0 || panel.routing || (panel.live && panel.done > 0))) {
-                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (panel.awaiting > 0) {
-                        DBtn(Msg.gpui_mgmt_plan_all, true, small = true, modifier = Modifier.testTag("plan.approveAll")) {
-                            scope.launch {
-                                runCatching { DataClient.planApprove(pro, "", emptyList(), true) }
-                                    .onFailure { errMsg = it.message ?: Msg.android_failed_generic }
-                            }
-                        }
-                    }
-                    if (panel.routing) {
-                        DBtn(Msg.gpui_mgmt_plan_stop, false, small = true, danger = true) {
-                            scope.launch { runCatching { DataClient.planStop(pro) } }
-                        }
-                    }
-                    if (panel.live && panel.done > 0) {
-                        DBtn(Msg.gpui_mgmt_plan_verify, false, small = true) {
-                            scope.launch { runCatching { DataClient.planVerify(pro) } }
-                        }
+            if (!panel.empty && panel.total > 0) {
+                PlanProgressBar(panel)
+            }
+        }
+        DLine()
+
+        // 4-stage pipeline stepper + Host-driven workflow guide card
+        val guide = remember(panel) { PlanFloorplannerModel.resolveGuide(panel) }
+        val steps = remember(guide) { PlanFloorplannerModel.stepperStates(guide.stage, guide.phase) }
+        val guideTone = when (guide.phase) {
+            "verified" -> dok
+            "blocked", "rejected" -> dcs.error
+            "awaiting", "seed", "partial" -> dwarn
+            "routing", "ready", "routed" -> dcs.primary
+            else -> dfaint
+        }
+        val actorLabel = when (guide.actor) {
+            "you" -> "Your turn"
+            "agent" -> if (guide.phase == "routing") "Agent routing" else "Waiting on agent"
+            "done" -> "Complete"
+            else -> "Ready"
+        }
+        fun triggerPrimary(action: String) {
+            when (action) {
+                "enable" -> scope.launch { runCatching { DataClient.planEnable(pro, true) } }
+                "generate", "use_seed" -> scope.launch {
+                    runCatching { DataClient.planSeed(pro, redo = false) }
+                        .onFailure { errMsg = it.message ?: Msg.android_failed_generic }
+                }
+                "approve_all" -> scope.launch {
+                    runCatching { DataClient.planApprove(pro, "", emptyList(), true) }
+                        .onFailure { errMsg = it.message ?: Msg.android_failed_generic }
+                }
+                "stop" -> scope.launch { runCatching { DataClient.planStop(pro) } }
+                "verify" -> scope.launch { runCatching { DataClient.planVerify(pro) } }
+                "redo" -> scope.launch {
+                    runCatching { DataClient.planSeed(pro, redo = true) }
+                        .onFailure { errMsg = it.message ?: Msg.android_failed_generic }
+                }
+                "inspect_blocker" -> {
+                    val bid = guide.blockerItem?.id.orEmpty()
+                    if (bid.isNotEmpty()) {
+                        selectedId = bid
+                        inspectorOpen = true
+                        scope.launch { runCatching { DataClient.planFocus(pro, bid) } }
                     }
                 }
             }
-            if (!panel.empty && panel.total > 0) {
-                PlanProgressBar(panel)
+        }
+        Row(
+            Modifier.fillMaxWidth().background(dcs.background).padding(horizontal = 10.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            steps.forEach { (num, label, st) ->
+                val col = when (st) {
+                    "done" -> dok
+                    "active" -> dcs.primary
+                    "blocked" -> dcs.error
+                    else -> dfaint
+                }
+                val prefix = when (st) {
+                    "done" -> "✓ "
+                    "blocked" -> "! "
+                    else -> "$num "
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(dShape)
+                        .background(if (st == "idle") dcs.surface else dcs.surfaceVariant)
+                        .border(BorderStroke(1.dp, if (st == "idle") dcs.outlineVariant else col), dShape)
+                        .padding(vertical = 3.dp, horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DMono("$prefix$label", col, 10, bold = st == "active" || st == "blocked")
+                }
+            }
+        }
+        DLine()
+        Row(Modifier.fillMaxWidth().background(dcs.surface)) {
+            Box(Modifier.width(3.dp).height(IntrinsicSize.Min).background(guideTone))
+            Column(
+                Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DMono(
+                        actorLabel,
+                        guideTone,
+                        10,
+                        Modifier.border(BorderStroke(1.dp, guideTone), androidx.compose.foundation.shape.CircleShape).padding(horizontal = 7.dp, vertical = 1.dp),
+                        bold = true,
+                    )
+                    DText(guide.headline, dcs.onSurface, 13, bold = true, lines = 2)
+                }
+                if (guide.detail.isNotEmpty()) {
+                    DText(guide.detail, dcs.onSurfaceVariant, 12, lines = 3)
+                }
+                if (guide.modeNote.isNotEmpty()) {
+                    DMono(guide.modeNote, dwarn, 10)
+                }
+                if (guide.primaryAction.isNotEmpty() && guide.primaryLabel.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DBtn(
+                            guide.primaryLabel,
+                            true,
+                            small = true,
+                            danger = guide.primaryAction == "stop",
+                            modifier = Modifier.testTag("plan.guidePrimary"),
+                        ) { triggerPrimary(guide.primaryAction) }
+                        if (panel.seed) {
+                            DBtn(Msg.gpui_mgmt_plan_seed_redo, false, small = true) { triggerPrimary("redo") }
+                        }
+                    }
+                }
             }
         }
         DLine()
@@ -376,10 +467,9 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
             DLine()
         }
 
-        if (panel.empty) {
+        if (panel.empty && !panel.seed) {
             Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                DText(Msg.gpui_mgmt_plan_noboard, dcs.onSurfaceVariant, 14, bold = true)
-                DText(Msg.gpui_mgmt_plan_emptysub, dfaint, 13, lines = 3)
+                DText(Msg.gpui_mgmt_plan_emptysub, dfaint, 12, lines = 4)
             }
             return@Column
         }

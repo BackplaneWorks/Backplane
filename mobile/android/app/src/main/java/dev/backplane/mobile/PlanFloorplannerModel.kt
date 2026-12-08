@@ -17,12 +17,50 @@ data class PlanCopperLayer(
     val subtitle: String = "",
 )
 
+data class PlanGuideActiveItem(
+    val id: String = "",
+    val name: String = "",
+    val layer: String = "",
+    val routed: Int = 0,
+    val total: Int = 0,
+    val step: Int = 0,
+    val steps: Int = 0,
+    val why: String = "",
+)
+
+data class PlanGuideBlockerItem(
+    val id: String = "",
+    val name: String = "",
+    val layer: String = "",
+    val state: String = "",
+    val problemText: String = "",
+)
+
+data class PlanGuide(
+    val stage: Int = 0,
+    val phase: String = "",
+    val actor: String = "",
+    val headline: String = "",
+    val detail: String = "",
+    val primaryAction: String = "",
+    val primaryLabel: String = "",
+    val primaryHint: String = "",
+    val modeNote: String = "",
+    val activeItem: PlanGuideActiveItem? = null,
+    val blockerItem: PlanGuideBlockerItem? = null,
+)
+
 data class PlanItem(
     val id: String,
     val kind: String = "corridor",
     val name: String = "",
     val color: String = "",
     val state: String = "proposed",
+    val stateLabel: String = "",
+    val why: String = "",
+    val notes: List<String> = emptyList(),
+    val canApprove: Boolean = false,
+    val canReject: Boolean = false,
     val nets: Int = 0,
     val routed: Int = 0,
     val total: Int = 0,
@@ -141,6 +179,7 @@ data class PlanPanel(
     val placements: List<PlanPlacement> = emptyList(),
     val board: PlanBoardGeom? = null,
     val draw: PlanDraw? = null,
+    val guide: PlanGuide? = null,
 )
 
 data class PlanCamera(val scale: Double, val cx: Double, val cy: Double) {
@@ -416,6 +455,11 @@ object PlanFloorplannerModel {
                     name = it.optString("name"),
                     color = it.optString("color"),
                     state = it.optString("state", "proposed"),
+                    stateLabel = it.optString("state_label"),
+                    why = it.optString("why"),
+                    notes = parseStrs(it.optJSONArray("notes")),
+                    canApprove = it.optBoolean("can_approve", false),
+                    canReject = it.optBoolean("can_reject", false),
                     nets = it.optInt("nets", 0),
                     routed = it.optInt("routed", 0),
                     total = it.optInt("total", 0),
@@ -526,6 +570,42 @@ object PlanFloorplannerModel {
         val elsewhere = (0 until (elseArr?.length() ?: 0)).mapNotNull { i ->
             elseArr?.optJSONObject(i)?.let { PlanElsewhere(it.optString("name"), it.optString("pcb"), it.optString("rel")) }
         }
+        val guideObj = o.optJSONObject("guide")?.let { g ->
+            val ai = g.optJSONObject("active_item")?.let { a ->
+                PlanGuideActiveItem(
+                    id = a.optString("id"),
+                    name = a.optString("name"),
+                    layer = a.optString("layer"),
+                    routed = a.optInt("routed", 0),
+                    total = a.optInt("total", 0),
+                    step = a.optInt("step", 0),
+                    steps = a.optInt("steps", 0),
+                    why = a.optString("why"),
+                )
+            }
+            val bi = g.optJSONObject("blocker_item")?.let { b ->
+                PlanGuideBlockerItem(
+                    id = b.optString("id"),
+                    name = b.optString("name"),
+                    layer = b.optString("layer"),
+                    state = b.optString("state"),
+                    problemText = b.optString("problem_text"),
+                )
+            }
+            PlanGuide(
+                stage = g.optInt("stage", 0),
+                phase = g.optString("phase"),
+                actor = g.optString("actor"),
+                headline = g.optString("headline"),
+                detail = g.optString("detail"),
+                primaryAction = g.optString("primary_action"),
+                primaryLabel = g.optString("primary_label"),
+                primaryHint = g.optString("primary_hint"),
+                modeNote = g.optString("mode_note"),
+                activeItem = ai,
+                blockerItem = bi,
+            )
+        }
         return PlanPanel(
             empty = o.optBoolean("empty", false),
             on = o.optBoolean("on", false),
@@ -553,7 +633,86 @@ object PlanFloorplannerModel {
             placements = placements,
             board = boardObj,
             draw = drawObj,
+            guide = guideObj,
         )
+    }
+
+    fun stepperStates(stage: Int, phase: String): List<Triple<Int, String, String>> {
+        val steps = listOf(1 to "Plan", 2 to "Review", 3 to "Route", 4 to "Verify")
+        return steps.map { (num, label) ->
+            val st = when {
+                stage <= 0 -> "idle"
+                phase == "verified" || num < stage -> "done"
+                num == stage -> if (phase == "blocked" || phase == "rejected") "blocked" else "active"
+                else -> "idle"
+            }
+            Triple(num, label, st)
+        }
+    }
+
+    fun resolveGuide(panel: PlanPanel): PlanGuide {
+        panel.guide?.takeIf { it.phase.isNotEmpty() }?.let { return it }
+        return when {
+            !panel.on && panel.empty && !panel.seed -> PlanGuide(
+                stage = 0, phase = "off", actor = "you",
+                headline = Msg.gpui_mgmt_plan_before,
+                detail = Msg.gpui_mgmt_plan_emptysub,
+                primaryAction = "enable", primaryLabel = Msg.gpui_bots_recall_on,
+            )
+            panel.empty && !panel.seed -> PlanGuide(
+                stage = 1, phase = "empty", actor = "either",
+                headline = Msg.gpui_mgmt_plan_noboard,
+                detail = Msg.gpui_mgmt_plan_emptysub,
+                primaryAction = "generate", primaryLabel = Msg.gpui_mgmt_plan_seed_generate,
+            )
+            panel.seed -> PlanGuide(
+                stage = 1, phase = "seed", actor = "you",
+                headline = Msg.gpui_mgmt_plan_seed_banner,
+                detail = Msg.gpui_mgmt_plan_emptysub,
+                primaryAction = "use_seed", primaryLabel = Msg.gpui_mgmt_plan_seed_use,
+            )
+            panel.routing -> PlanGuide(
+                stage = 3, phase = "routing", actor = "agent",
+                headline = Msg.gpui_mgmt_plan_st_routing,
+                detail = Msg.gpui_mgmt_plan_done_of(panel.done, panel.total),
+                primaryAction = "stop", primaryLabel = Msg.gpui_mgmt_plan_stop,
+            )
+            panel.blocked > 0 -> PlanGuide(
+                stage = 2, phase = "blocked", actor = "you",
+                headline = Msg.gpui_mgmt_plan_st_blocked,
+                detail = "",
+                primaryAction = "inspect_blocker", primaryLabel = Msg.gpui_mgmt_plan_st_blocked,
+            )
+            panel.awaiting > 0 -> PlanGuide(
+                stage = 2, phase = "awaiting", actor = "you",
+                headline = Msg.gpui_mgmt_plan_awaiting_short(panel.awaiting),
+                detail = "",
+                primaryAction = "approve_all", primaryLabel = Msg.gpui_mgmt_plan_all,
+            )
+            panel.status == "verified" -> PlanGuide(
+                stage = 4, phase = "verified", actor = "done",
+                headline = Msg.gpui_mgmt_plan_st_verified,
+                detail = Msg.gpui_mgmt_plan_done_of(panel.done, panel.total),
+            )
+            panel.total > 0 && panel.done == panel.total -> PlanGuide(
+                stage = 4, phase = "routed", actor = "you",
+                headline = Msg.gpui_mgmt_plan_st_routed,
+                detail = Msg.gpui_mgmt_plan_done_of(panel.done, panel.total),
+                primaryAction = if (panel.live) "verify" else "",
+                primaryLabel = if (panel.live) Msg.gpui_mgmt_plan_verify else "",
+            )
+            panel.approved > 0 -> PlanGuide(
+                stage = 3, phase = "ready", actor = "agent",
+                headline = Msg.gpui_mgmt_plan_st_approved,
+                detail = "",
+            )
+            else -> PlanGuide(
+                stage = 2, phase = "rejected", actor = "you",
+                headline = Msg.gpui_mgmt_plan_st_rejected,
+                detail = "",
+                primaryAction = "redo", primaryLabel = Msg.gpui_mgmt_plan_seed_redo,
+            )
+        }
     }
 
     fun allCanvasLayers(planned: List<PlanLayer>, copper: List<PlanCopperLayer>): List<PlanLayer> {
