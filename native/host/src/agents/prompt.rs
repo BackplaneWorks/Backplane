@@ -26,10 +26,12 @@ pub struct PromptEnv {
     pub tier: super::tier::ModelTier,
     /// Whether the project has mechanical CAD files (`mech/`, `.sc`, `.FCStd`, `.step`/`.stp`).
     pub has_mech: bool,
+    /// Whether this thread belongs to a persistent bot/uberbot (adjusts `<on_demand>` wording).
+    pub is_bot: bool,
 }
 impl Default for PromptEnv {
     fn default() -> Self { PromptEnv { fc: String::new(), render: String::new(), kicad: Kicad { status: "missing".into(), ..Default::default() }, kicad_ipc: true, models: String::new(), may_delegate: true, orders_on: true, routing_plan: false,
-        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), skills: vec![], kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false } }
+        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), skills: vec![], kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false } }
 }
 
 /// Detect whether `root` contains mechanical CAD artifacts (`mech/` directory or `.sc`/`.FCStd`/`.step`/`.stp` files).
@@ -163,6 +165,15 @@ pub fn design_words(main: &str, code: Option<(&str, &str)>, locks: &[(String, St
     match code {
         Some((wt, branch)) => format!("Design files (KiCad boards, schematics, projects, symbol and footprint libraries, 3D models, mech/, mfg/, fab files) live in the main checkout, `{main}`, your working folder: edit them there. Backplane commits them straight to main at the end of each turn and on each SaveDocument, and pushes when main has an upstream. Code (firmware, src/, scripts, docs, build files) goes in your worktree `{wt}` on branch `{branch}`, never in the main checkout: cd there for code, which lands on main the normal way. That worktree has no design files.{one}"),
         None => format!("These live once, in the project's main checkout `{main}`: never edit a worktree copy of them; code stays in your worktree.{one}"),
+    }
+}
+/// Compact `design_words` for Frontier tier (no duplicate lock sentence).
+pub fn design_words_frontier(main: &str, code: Option<(&str, &str)>, locks: &[(String, String)]) -> String {
+    let ls = locks.iter().map(|(d, l)| format!("`{}`: `{l}`", d.rsplit('/').next().unwrap_or(d))).collect::<Vec<_>>().join(", ");
+    let one = if ls.is_empty() { String::new() } else { format!(" Document locks ({ls}) auto-acquire via IPC and release on turn end.") };
+    match code {
+        Some((wt, branch)) => format!("Design files (KiCad, libraries, 3D, `mech/`, `mfg/`, fab files) live in main checkout `{main}` (auto-committed on save/turn end); code/firmware/docs go in worktree `{wt}` (branch `{branch}`).{one}"),
+        None => format!("Design files live in main checkout `{main}` (never edit worktree copies); code stays in your worktree.{one}"),
     }
 }
 /// Case-insensitive because Altium projects commonly use the .PrjPcb spelling.
@@ -354,7 +365,7 @@ Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime
             if !e.design.is_empty() {
                 cad_lines.push(e.design.clone());
             } else {
-                cad_lines.push("Design files live in main checkout (committed on save); code/firmware/docs stay in your worktree.".into());
+                cad_lines.push("Design files live in main checkout (auto-committed on save/turn end); code/firmware/docs stay in your worktree. Document locks auto-acquire via IPC and release on turn end.".into());
             }
             let k_status = match (e.kicad.status.as_str(), e.kicad_ipc) {
                 ("ok", true) => format!("KiCad {} (CLI `{}`; IPC active).", e.kicad.version, e.kicad.cli),
@@ -369,7 +380,8 @@ Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime
             cad_lines.push(
                 "KiCad invariants: follow the matching KiStack skill before editing schematics/symbols/footprints/boards; \
 use `kicad_edit` (or `kicad_ipc`) — never write `.kicad_pcb`/`.kicad_sch`/`.kicad_pro`/`.kicad_dru` directly while KiCad is open; \
-one writer per document (IPC locks auto-release on turn end); respect recent `person` edits and `ISC_DEFERRED`/`IDS_DEFERRED`; \
+one writer per document; Backplane opens unopened docs automatically (never ask the person to open an editor/tab); \
+ask before touching items/areas the person selected or edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges; \
 save milestones and inspect with `viewer_show`/`viewer_render`.".into(),
             );
         }
@@ -400,16 +412,26 @@ save milestones and inspect with `viewer_show`/`viewer_render`.".into(),
                 _ => {}
             }
         }
-        // Ordering invariant (concise, only on hardware/CAD projects)
+        // Project intent, layout, and ordering invariants (concise, only on hardware/CAD projects)
+        cad_lines.push(
+            "Project files: update `.backplane/intent.md` (`# Goal`, `# Parts`, `# Notes`; no progress/todos) inline only when goals, parts, or constraints change. \
+Layout: `boards/<name>/`, `mech/`, `extra/` (never ordered), `mfg/` (generated); offer once before reorganizing.".into(),
+        );
         if e.orders_on {
             cad_lines.push(
-                "Ordering: never order, upload, or fill manufacturer sites unprompted (only when explicitly asked; Buy it button handles quotes/orders). \
-Never ask for payment details unprompted. Use `jlc_search`/`jlc_stock_check` for basic/preferred parts, set `MPN` on BOM lines, maintain `<name>.fab.json` (`fab-spec` skill), and refer to the manufacturer as \"the fab\" / \"the fab's stock\" (never by brand name).".into(),
+                "Ordering: Buy it in the thread header handles quotes/orders. Never order, upload/fill manufacturer sites, launch a thread to order, or ask for payment details unprompted; \
+only pay or work a fab site when explicitly asked (and within the person's stated limits if card details are provided). \
+Use `jlc_search`/`jlc_stock_check` for basic/preferred parts, set `MPN` on BOM lines, maintain `<name>.fab.json` (`fab-spec` skill), and refer to the manufacturer as \"the fab\" / \"the fab's stock\" (never by brand name).".into(),
             );
         } else {
             cad_lines.push("Ordering is off (Settings → Ordering).".into());
         }
         blocks.push(format!("<cad>\n{}\n</cad>", cad_lines.join("\n")));
+    } else if !e.is_bot {
+        blocks.push(format!(
+            "<project>Project root: `{}`. Update `.backplane/intent.md` (`# Goal`, `# Parts`, `# Notes`; no progress/todos) inline only when the person states a new goal, part, or constraint.</project>",
+            e.root
+        ));
     } else {
         blocks.push(format!("<project>Project root: `{}`.</project>", e.root));
     }
@@ -419,7 +441,7 @@ Never ask for payment details unprompted. Use `jlc_search`/`jlc_stock_check` for
         let models = if e.models.is_empty() { String::new() } else { format!(" Models: {}.", e.models) };
         format!(
             "<orchestration>Delegate via `thread_launch` (continuing) or `delegate_task` (bounded); never spawn provider-native subagents. \
-Use `model_list` to resolve loose model names. Remote threads (`machine_list`): `<link>~<id>`.{models} \
+Use `model_list` to resolve loose model names. Remote machines (`machine_list`): pass `machine` to `thread_list`/`thread_launch`; remote thread IDs have form `<link>~<id>`.{models} \
 Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquire`/`lock_release`).</orchestration>"
         )
     } else {
@@ -437,8 +459,8 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         blocks.push(e.machines.clone());
     }
 
-    // 6. macOS TCC privacy guardrail (OS-specific hard invariant)
-    let mac_note = macos_privacy(cfg!(target_os = "macos"));
+    // 6. macOS TCC privacy guardrail (OS-specific hard invariant, compact on frontier)
+    let mac_note = macos_privacy_for_tier(cfg!(target_os = "macos"), e.tier);
     if !mac_note.is_empty() {
         blocks.push(mac_note.into());
     }
@@ -468,11 +490,17 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
         blocks.push(format!("<backplane_skills>\n{list}\n</backplane_skills>"));
     }
 
-    // 10. Progressive disclosure trigger (actionable MCP tool pointer for omitted domains)
+    // 10. Progressive disclosure trigger (only topics that add detail in this mode, with one clause each)
     if has_cad {
-        blocks.push("<on_demand>Call `harness_guide(topic)` if you need detailed guides for `ordering`, `browser`, `plan`, `swarm`, or `skills`.</on_demand>".into());
+        if has_kicad_files && e.routing_plan {
+            blocks.push("<on_demand>Call `harness_guide(topic)` if you need: `plan` (full corridor/plane floorplan rules), `ordering` (fab-spec/manufacturing-review details), `skills` (full skill index).</on_demand>".into());
+        } else {
+            blocks.push("<on_demand>Call `harness_guide(topic)` if you need: `ordering` (fab-spec/manufacturing-review details), `skills` (full skill index).</on_demand>".into());
+        }
+    } else if e.is_bot {
+        blocks.push("<on_demand>Call `harness_guide(topic)` only when needed: `browser_tasks` (saved browser task protocol), `kicad` (KiCad workflow + `kicad_edit` op ref), `cad` (SolidCraft/FreeCAD/Altium), `ordering` (fab.json/Buy it), `skills` (omitted CAD/ordering skills).</on_demand>".into());
     } else {
-        blocks.push("<on_demand>Hardware/CAD/ordering guides are omitted on coding projects. Call `harness_guide(topic)` before acting on `kicad`, `cad`, `ordering`, `browser`, or `skills`.</on_demand>".into());
+        blocks.push("<on_demand>Call `harness_guide(topic)` only when needed: `kicad` (create/edit KiCad + `kicad_edit` op ref), `cad` (SolidCraft/FreeCAD/Altium), `ordering` (fab.json/Buy it/layout), `skills` (omitted CAD/ordering skills).</on_demand>".into());
     }
 
     // 11. Buy thread workflow
@@ -518,6 +546,13 @@ fn compact_keys_block(raw: &str) -> String {
 pub fn macos_privacy(is_macos: bool) -> &'static str {
     if !is_macos { return "" }
     "<macos_privacy>\nOn macOS, never run unfiltered recursive searches over `$HOME` (such as `find ~`, `rg ~`, or `ls -R ~`): traversing `~/Pictures`, `~/Library`, `~/Music`, `~/Movies`, `~/Desktop`, `~/Documents`, or `~/Downloads` triggers macOS Photo Library, Contacts, and Files & Folders privacy prompts attributed to `Backplane.app`. Search the specific config or app folder (for example `~/.config`, `~/Library/Application Support/<AppName>`, or the project folder) or explicitly prune `~/Library`, `~/Pictures`, `~/Movies`, `~/Music`, and `*.photoslibrary`.\n</macos_privacy>"
+}
+
+/// Model-tier-aware macOS TCC privacy guardrail.
+pub fn macos_privacy_for_tier(is_macos: bool, tier: super::tier::ModelTier) -> &'static str {
+    if !is_macos { return "" }
+    if !tier.is_frontier() { return macos_privacy(true) }
+    "<macos_privacy>On macOS, never run unfiltered recursive searches over `$HOME` (`find ~`, `rg ~`, `ls -R ~`): target a specific folder (e.g. `~/.config` or the project) or prune `~/Library`, `~/Pictures`, `~/Music`, `~/Movies`, `~/Desktop`, `~/Documents`, `~/Downloads`, and `*.photoslibrary` to avoid TCC prompts.</macos_privacy>"
 }
 
 #[cfg(test)]

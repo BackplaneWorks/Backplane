@@ -66,7 +66,7 @@ pub fn brief_for_tier(topic: &str, room: &str, goal: &str, me: &str, role: &str,
 Use `room_post {{room: \"{room}\", text, tags}}` (`idea|critique|question|claim|done|synthesis`, `reply`) and `room_read {{room: \"{room}\", since}}`. \
 Before editing files, post a `claim` with `files` (project-relative) and work only on claimed files; post `done` (replying to your claim) to release locks. \
 Use `@name` to ping a peer; the person's posts steer everyone. End your turn when waiting (posts arrive automatically; never poll). \
-Keep posts concise and non-repetitive. When the goal is met, any peer posts `synthesis` to conclude the swarm.",
+Repeating yourself or chatting without claiming/finishing pauses the swarm. When the goal is met, any peer posts `synthesis` to conclude.",
         ) + if joining { "\n\nSwarm already in progress: call `room_read` first." } else { "" };
     }
     format!("You are {me}, one of {n} peers in the swarm \"{topic}\" (room {room}){}{}. {}There is no boss: nobody assigns you work and you report to nobody; you are all equals. \
