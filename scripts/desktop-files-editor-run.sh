@@ -80,7 +80,7 @@ mkdir -p $R/bin $R/fakehome/.cache $R/downloads $R/trash
 printf '#!/bin/sh\nexec %s %s "$@"\n' "$(command -v bun)" "$ME/test/tools/claude_standin.ts" > $R/bin/claude; chmod +x $R/bin/claude
 for n in codex grok muse; do printf '#!/bin/sh\nexit 1\n' > $R/bin/$n; chmod +x $R/bin/$n; done
 export LC_ALL=C
-THEMES='dark light'; SCRIPT=files-editor-script.json; [ -n "${DRAG:-}" ] && { THEMES=dark; SCRIPT=files-drag-script.json; }
+THEMES=${THEMES:-'dark light'}; SCRIPT=${FILES_SCRIPT:-files-editor-script.json}; [ -n "${DRAG:-}" ] && { THEMES=dark; SCRIPT=files-drag-script.json; }
 for TH in $THEMES; do
   # each theme starts from the fixture as made (the dark run saved an edit and moved a file to the Trash)
   H=$R/home-$TH; mkdir -p $H; if [ -d $R/proj.orig ]; then rm -rf $P; cp -a $R/proj.orig $P; else cp -a $P $R/proj.orig; fi
