@@ -73,7 +73,9 @@ FEATURES=${GPUI_FEATURES-cef}; export CEF_PATH=${CEF_PATH:-$HOME/.cache/backplan
 # `backplane-hub dev-profile report`. The build is tagged with its commit and whether the tree had uncommitted changes (BACKPLANE_DEV_DIRTY).
 DEVF=; HOSTF=()
 if [ "${BACKPLANE_DEV_PROFILE:-}" = 1 ]; then DEVF=dev-profile; HOSTF=(--features dev-profile); FEATURES=${FEATURES:+$FEATURES,}dev-profile
-  export BACKPLANE_DEV_DIRTY=$(git -C "$ROOT" diff --quiet HEAD 2>/dev/null && echo 0 || echo 1); echo "dev-build: dev-profile ON (hub and window; dirty=$BACKPLANE_DEV_DIRTY)" >&2; fi
+  export BACKPLANE_DEV_DIRTY=$(git -C "$ROOT" diff --quiet HEAD 2>/dev/null && echo 0 || echo 1); echo "dev-build: dev-profile ON (hub, window and web; dirty=$BACKPLANE_DEV_DIRTY)" >&2
+  # the web client with its profiler, into web/dist-dev-profile/ (never web/dist): the dev-profile hub serves it from there
+  (cd "$ROOT/web" && bun build.ts --dev-profile) >&2 || echo "warning: the web client's dev-profile bundle did not build: the hub serves the plain one" >&2; fi
 # the voice helper: the hub looks for `backplane-voice` beside itself
 voicestep() { mark "voice"; CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-voice > "$LOG" 2>&1 || fail voice; }
 winstep() {

@@ -26,6 +26,12 @@ backplane-hub dev-profile commits | path
 p50/p95/p99/max, jank, the per-frame split, the top spans of the last 5 s, what triggered repaints and at what rate, the slowest
 input-to-paint, and the hub's top RPCs (`dev.profile.report`, asked every 2 s while the HUD is up).
 
+The web client: `cd web && bun build.ts --dev-profile` (dev-build.sh does it with `BACKPLANE_DEV_PROFILE=1`) writes `web/dist-dev-profile/` (git-ignored,
+never `web/dist`); a dev-profile hub serves its assets from there (or `BACKPLANE_DEV_WEB_DIST`). It measures each RPC's round trip (`rpc.<method>`),
+each animation frame (`frame`, `frame.jank16/50`), long tasks and each hub frame's handling (`ws.frame`), and posts them every 10 s
+(`dev.profile.web`) to `<home>/dev-profile/web.jsonl`. Every other web build defines `__BP_DEV_PROFILE__` false: the minifier drops the
+profiler, and build.ts refuses a production bundle that still holds its marker.
+
 ## What is measured (all real wall-clock spans)
 
 | Where | Spans |
@@ -36,7 +42,8 @@ input-to-paint, and the hub's top RPCs (`dev.profile.report`, asked every 2 s wh
 | hub commits and disk | `commit.wait` (a caller's), `commit.batch`, `commit.transforms`, `io.append`, `commit.model_apply`, `commit.observers`, `commit.presenter_fold`, `store.get`/`get_many`/`range`/`append`/`save_index`; `commit.queue` gauge, `commit.events` |
 | window frames | `frame` (trace root) = `frame.build` + `frame.layout` + `frame.prepaint` + `frame.paint` + `frame.present` (end to end, nothing unattributed); `frame.cpu` (without the present/vsync wait); `panel.<region>.{prepaint,paint}`; `frame.jank16`/`frame.jank50` counters |
 | window panels | `ui.sidebar`, `ui.crew(.top)`, `ui.projects(.page)`, `ui.focus(.page)`, `ui.timeline(.view/.row/.page_item)`, `ui.composer`, `ui.viewer(.kicad/.solidcraft/.browser/.files/.preview/.tiles)`, `ui.settings`, `ui.palette` |
-| repaint attribution | `repaint.<cause>` per frame: `input.key/mouse/scroll`, `ws.<event>`, `anim.cat`, `anim.part`, `composer.blink`, `voice.*`, `kicad.pane_timer`, `perf.overlay`, `devprof.hud`, else `repaint.unattributed` |
+| repaint attribution | every `cx.notify()`/`window.refresh()` by its caller, `repaint.notify.<file>:<line>` (the vendored gpui's `track_caller` hook, dev-profile only), plus named causes: |
+| | `repaint.<cause>` per frame: `input.key/mouse/scroll`, `ws.<event>`, `anim.cat`, `anim.part`, `composer.blink`, `voice.*`, `kicad.pane_timer`, `perf.overlay`, `devprof.hud`, else `repaint.unattributed` |
 | interaction to paint | `interact.input.{key,mouse,scroll}`; `interact.thread_switch`, `interact.sigil_popup`, `interact.send`, `interact.page`, `interact.action.<a>` (tab switches are `interact.action.view`...) = `ui.input_to_send` + `hub.wait` + `ui.apply` + `ui.apply_to_frame` + `frame.cpu` + `frame.present` (the waits: `hub.wait`, `ui.apply_to_frame`, `frame.present`) |
 | hub events | `ws.<kind>` handling, `ws.picture.{rtt,decode,merge,apply,queue}`, `ws.frames`/`ws.bytes`, `ws.event_queue` gauge, `ws.outbox.pending.max` (hub) |
 

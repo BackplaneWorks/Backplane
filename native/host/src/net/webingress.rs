@@ -1193,6 +1193,12 @@ fn is_protected_asset(path: &str) -> bool {
 }
 
 fn static_asset(path: &str, paired: bool) -> Option<(&'static str, &'static [u8])> {
+    let out = static_asset_built(path, paired);
+    // a dev-profile hub serves the web client's dev-profile bundle (web/dist-dev-profile/, `bun web/build.ts --dev-profile`) when there is one
+    prof_only! { if let Some((mime, _)) = out { if let Some(b) = crate::devprof::web_asset(path) { return Some((mime, b)) } } }
+    out
+}
+fn static_asset_built(path: &str, paired: bool) -> Option<(&'static str, &'static [u8])> {
     macro_rules! asset {
         ($mime:literal, $path:literal) => {
             Some(($mime, include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/dist/", $path))))
