@@ -35,6 +35,13 @@ impl super::Screen for Recent {
         let withinfo; let params=if super::settings::is_open(&params["session"]) || shows_thread(params) || shows_swarm_models(params) || setup { let mut c=params.clone(); c["hubInfo"]=_hub.info_now(); c["hubInfo"]["client"]=params["client"].clone(); c["hubInfo"]["modelsProbedHere"]=json!(crate::settings::models::probed_here()); if devpage { if let Some(r)=crate::net::start::routes() { c["hubInfo"]["devices"]=r.devices(); } c["hubInfo"]["shares"]=json!(crate::files::share::listed_now()); } if setup || super::settings::page(&params["session"])=="machines" { if super::settings::is_open(&params["session"]) && super::settings::page(&params["session"])=="machines" { crate::net::enterprise_hub::refresh_soon(&_hub); } if let Some(p)=crate::net::start::peering() { c["hubInfo"]["machines"]=crate::net::machinespage::with_presence(&_hub, p.page_data()); } } withinfo=c; &withinfo } else { let mut c=params.clone(); c["hubInfo"]=json!({"models":crate::settings::models::info(),"modelsProbedHere":crate::settings::models::probed_here()}); withinfo=c; &withinfo };
         // a 0.14 import of this hub: its card goes over any page (present/onboard.rs import_overlay)
         let withmig; let params=match crate::import014::last_published(&_hub.cfg.home) { Some(v) => { let mut c=params.clone(); c["importV014"]=v; withmig=c; &withmig } None => params };
+        // Pre-warm git origin/repo_rel caches outside `state.read` when the 60s TTL is about to expire,
+        // so `join_full_with_merged` never stalls `state.read` with 150+ disk reads.
+        if crate::mirror::roots_cache_due() {
+            if let Some(roots) = policies.with_state(|st| st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()) {
+                crate::mirror::warm_project_roots(&roots);
+            }
+        }
         let m=_hub.mirrors();
         match policies.with_state(|st|m.shown(|far| { let (j, merged)=join_full_with_merged(st,far,m); FAR_ORIGINS.with(|o|*o.borrow_mut()=far.iter().flat_map(|(_,f)|f.projects.keys()).map(|id|(id.clone(),m.origin(id))).collect()); SECTION_HUB.with(|h|*h.borrow_mut()=Arc::downgrade(&_hub)); let marks: HashMap<String,Value>=far.iter().map(|(n,_)|(n.clone(),m.mark(n))).collect(); let here=m.here(); recent_unified_with_merged(st,far,&Unified{ far:&j.far, marks:&marks, here:&here, rows:&j.rows },Some(&merged),params) })) { Some(out)=>out,None=>refused("state.booting") }
     }
@@ -109,8 +116,11 @@ fn rooms(st: &State, far: &[(String,&State)], un: &Unified, hub: &str) -> Vec<Va
 fn room_rows(st: &State, hub: &str, mark: &Value, here: &dyn Fn(&str)->bool) -> Vec<Value> {
     let far=!mark.is_null();
     let mut rooms: Vec<_>=st.rooms_nav.iter().filter(|(id,r)|!r.ephemeral && !r.swarm() && !crate::net::far::local(id).starts_with("dm:") && id.contains('~')==far && !here(id)).collect(); rooms.sort_by_key(|(id,_)|*id);
+    let mut name_counts: HashMap<String, usize> = HashMap::with_capacity(rooms.len());
+    for (_, r) in &rooms { *name_counts.entry(r.name.to_ascii_lowercase()).or_insert(0) += 1; }
     rooms.iter().map(|(id,r)| {
-        let name=if rooms.iter().filter(|(_,other)|other.name.eq_ignore_ascii_case(&r.name)).count()>1 { format!("{} · {}",r.name,crate::net::far::local(id)) }else{r.name.clone()};
+        let dup = name_counts.get(&r.name.to_ascii_lowercase()).copied().unwrap_or(0) > 1;
+        let name=if dup { format!("{} · {}",r.name,crate::net::far::local(id)) }else{r.name.clone()};
         json!({"id":format!("{hub}|{id}"),"name":name,"members":r.members,"sel":false,"nav":format!("@room:{id}"),"mark":mark,"menu":room_menu(id,!far)})
     }).collect()
 }
@@ -1061,7 +1071,8 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
               arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql));
           }
       }
-      shown["sections"]=super::sections::build(st,rows,&bub,&c);
+      let (sections_val, jump_val) = super::sections::build_and_jump(st, rows, &bub, &c);
+      shown["sections"]=sections_val;
       // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
       let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
       shown["sideTabs"]=super::sections::tabs_for(st,&shown["sections"],crew_asks);
@@ -1074,7 +1085,7 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
               }
           }
       }
-      shown["jump"]=super::sections::jump(st,rows,&c);
+      shown["jump"]=jump_val;
       shown["groupsTo"]=super::sections::move_targets(st,rows);
       let key=text(&session["drafts"],"@ppage");
       if !key.is_empty() { shown["projectPage"]=super::sections::page(st,rows,key,&c,open.contains("page-done"));
@@ -1101,7 +1112,8 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
     { let open=flag(&session,"conversation-history") || !query.is_empty(); let (rows,history)=plan.legacy(open);
       shown["legacy"]=json!(rows);
       // the group's row stays while any chat is in it, the open one too (it has its row under the group, never under a project)
-      let live=rows.iter().filter(|r| !history.iter().any(|h| h["id"]==r["id"])).count();
+      let hist_ids: HashSet<&str> = history.iter().filter_map(|h| h["id"].as_str()).collect();
+      let live=rows.iter().filter(|r| r["id"].as_str().map_or(true, |id| !hist_ids.contains(id))).count();
       if !history.is_empty() || live>0 { shown["conversationHistory"]=json!({"count":history.len()+live,"open":open,"toggle":query.is_empty(),"jump":history}); } }
     // the Older group: a row that opens or shuts it (a search opens it by itself)
     let older=plan.older_count()+fplans.iter().map(|(_,_,fp)|fp.older_count()).sum::<usize>();
@@ -1138,7 +1150,9 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
         if room_page["swarm"].is_object() { let agents=super::keys::picker_agents_of(p["hubInfo"]["models"].as_str()).1;
             if let Some(a)=super::swarmform::add_block(&session,&room_page["swarm"],&agents) { shown["bot"]["swarm"]["add"]=a; } } }
     // New swarm, opened from a project's menu
-    if let Some(f)=super::swarmform::new_swarm(st,&session,&super::keys::picker_agents_of(p["hubInfo"]["models"].as_str()).1) { shown["newSwarm"]=f; }
+    if !text(&session["drafts"], "@snew").is_empty() {
+        if let Some(f)=super::swarmform::new_swarm(st,&session,&super::keys::picker_agents_of(p["hubInfo"]["models"].as_str()).1) { shown["newSwarm"]=f; }
+    }
     if let Some(t)=super::onboard::view(st,&session,p.get("hubInfo").unwrap_or(&Value::Null),&super::onboard::Client::of(p),&super::onboard::home_dir()) { shown["tour"]=t; }
     { let r=super::onboard::resume(st,&session); if !r.is_null() { shown["setup"]=r; } }
     // a 0.14 home coming across: over everything, setup included (import014)
@@ -2114,13 +2128,26 @@ mod selected_thread_tests {
         assert!(sec.iter().any(|s| s["id"] == "running"), "running section present");
         assert_eq!(crate::signal::of_thread(&st, "t5"), crate::signal::index(&st).get("t5").copied());
         assert_eq!(crate::present::keys::task_tree(&st, "t5"), vec!["t6".to_string()]);
+        // Verify build_and_jump matches separate build + jump identically
+        let open_check = HashSet::new();
+        let c_check = crate::present::sections::Ctx { hub: "h", now: now_s, query: "", open: &open_check, selected: "t5" };
+        let (bj_sec, bj_jump) = crate::present::sections::build_and_jump(&st, &merged, &Value::Null, &c_check);
+        assert_eq!(bj_sec, crate::present::sections::build(&st, &merged, &Value::Null, &c_check), "build_and_jump sections matches build");
+        assert_eq!(bj_jump, crate::present::sections::jump(&st, &merged, &c_check), "build_and_jump jump matches jump");
+        // Verify delta::diff on the real 7600-thread view body with a small live edit
+        let mut out_next = out.clone();
+        out_next["shown"]["thread"]["title"] = json!("Updated live title");
+        let ops = crate::delta::diff(&out, &out_next).expect("delta diff succeeds");
+        assert!(!ops.is_empty(), "delta diff detects title change");
         // Warmup + timed 5 iterations
         let mut t_join = std::time::Duration::ZERO;
         let mut t_unified = std::time::Duration::ZERO;
         let mut t_plan = std::time::Duration::ZERO;
         let mut t_sec = std::time::Duration::ZERO;
         let mut t_jump = std::time::Duration::ZERO;
+        let mut t_bj = std::time::Duration::ZERO;
         let mut t_keys = std::time::Duration::ZERO;
+        let mut t_delta = std::time::Duration::ZERO;
         let open = HashSet::new();
         let opts = sidebar::Opts { hub: "h", now: now_s, selected: "t5", open: &open, older_open: false, query: "" };
         let c = crate::present::sections::Ctx { hub: "h", now: now_s, query: "", open: &open, selected: "t5" };
@@ -2143,13 +2170,19 @@ mod selected_thread_tests {
             let t4 = std::time::Instant::now();
             let _ = crate::present::sections::jump(&st, &mm, &c);
             t_jump += t4.elapsed();
+            let t4b = std::time::Instant::now();
+            let _ = crate::present::sections::build_and_jump(&st, &mm, &Value::Null, &c);
+            t_bj += t4b.elapsed();
             let t5 = std::time::Instant::now();
             let _ = crate::present::keys::keys(&st, "t5", now_s, "", None);
             t_keys += t5.elapsed();
+            let t6 = std::time::Instant::now();
+            let _ = crate::delta::diff(&out, &out_next);
+            t_delta += t6.elapsed();
         }
         eprintln!(
             "SCALE_BENCH (7600 local + 500 far threads, 76 projects, {} settings, 11 bots, 115 rooms): \
-             join={:.2}ms unified={:.2}ms (total={:.2}ms) | sidebar.plan(2x)={:.2}ms sections.build={:.2}ms sections.jump={:.2}ms keys={:.2}ms",
+             join={:.2}ms unified={:.2}ms (total={:.2}ms) | sidebar.plan(2x)={:.2}ms sections.build={:.2}ms sections.jump={:.2}ms build_and_jump={:.2}ms keys={:.2}ms delta.diff={:.2}ms",
             st.settings.len(),
             t_join.as_secs_f64() * 1000.0 / iters as f64,
             t_unified.as_secs_f64() * 1000.0 / iters as f64,
@@ -2157,7 +2190,9 @@ mod selected_thread_tests {
             t_plan.as_secs_f64() * 1000.0 / iters as f64,
             t_sec.as_secs_f64() * 1000.0 / iters as f64,
             t_jump.as_secs_f64() * 1000.0 / iters as f64,
+            t_bj.as_secs_f64() * 1000.0 / iters as f64,
             t_keys.as_secs_f64() * 1000.0 / iters as f64,
+            t_delta.as_secs_f64() * 1000.0 / iters as f64,
         );
     }
 }

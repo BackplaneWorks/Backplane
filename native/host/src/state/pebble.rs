@@ -830,7 +830,7 @@ impl PebbleIndex {
 
     #[inline]
     pub fn has_open_ask(&self, thread: &str) -> bool {
-        self.open_asks_by_thread.contains_key(thread)
+        !self.open_asks_by_thread.is_empty() && self.open_asks_by_thread.contains_key(thread)
     }
 
     #[inline]
@@ -844,7 +844,7 @@ impl PebbleIndex {
 
     #[inline]
     pub fn has_secret_ask(&self, thread: &str) -> bool {
-        self.secret_asks_by_thread.contains_key(thread)
+        !self.secret_asks_by_thread.is_empty() && self.secret_asks_by_thread.contains_key(thread)
     }
 
     pub fn secret_ask_threads(&self) -> impl Iterator<Item = &str> {
@@ -858,7 +858,7 @@ impl PebbleIndex {
 
     #[inline]
     pub fn has_active_task(&self, parent: &str) -> bool {
-        self.tasks_by_parent.get(parent).map_or(false, |(_, act)| *act > 0)
+        !self.tasks_by_parent.is_empty() && self.tasks_by_parent.get(parent).map_or(false, |(_, act)| *act > 0)
     }
 
     pub fn task_all_children(&self, parent: &str) -> Option<&HashMap<String, usize>> {
@@ -929,6 +929,7 @@ impl PebbleIndex {
     /// True if `child` has at least one task whose parent exists in `st.threads` and is not a bot thread.
     #[inline]
     pub fn has_non_bot_task_parent(&self, child: &str, st: &State) -> bool {
+        if self.task_parents_by_child.is_empty() { return false }
         let Some(parents) = self.task_parents_by_child.get(child) else {
             return false;
         };
@@ -951,21 +952,21 @@ impl PebbleIndex {
     }
 
     #[inline]
-    pub fn has_auth_wait(&self, thread: &str) -> bool { self.auth_wait.contains(thread) }
+    pub fn has_auth_wait(&self, thread: &str) -> bool { !self.auth_wait.is_empty() && self.auth_wait.contains(thread) }
     #[inline]
-    pub fn has_order_wait(&self, thread: &str) -> bool { self.order_wait.contains(thread) }
+    pub fn has_order_wait(&self, thread: &str) -> bool { !self.order_wait.is_empty() && self.order_wait.contains(thread) }
     #[inline]
-    pub fn has_provider_resume(&self, thread: &str) -> bool { self.provider_resume.contains(thread) }
+    pub fn has_provider_resume(&self, thread: &str) -> bool { !self.provider_resume.is_empty() && self.provider_resume.contains(thread) }
     #[inline]
-    pub fn has_carry_wait(&self, thread: &str) -> bool { self.carry_wait.contains(thread) }
+    pub fn has_carry_wait(&self, thread: &str) -> bool { !self.carry_wait.is_empty() && self.carry_wait.contains(thread) }
     #[inline]
-    pub fn has_sidebar_cut(&self, thread: &str) -> bool { self.sidebar_cut.contains(thread) }
+    pub fn has_sidebar_cut(&self, thread: &str) -> bool { !self.sidebar_cut.is_empty() && self.sidebar_cut.contains(thread) }
     #[inline]
-    pub fn has_pagehost(&self, thread: &str) -> bool { self.pagehost.contains(thread) }
+    pub fn has_pagehost(&self, thread: &str) -> bool { !self.pagehost.is_empty() && self.pagehost.contains(thread) }
     #[inline]
-    pub fn has_active_bg(&self, thread: &str) -> bool { self.active_bg.contains(thread) }
+    pub fn has_active_bg(&self, thread: &str) -> bool { !self.active_bg.is_empty() && self.active_bg.contains(thread) }
     #[inline]
-    pub fn has_active_watch(&self, thread: &str) -> bool { self.active_watch.contains(thread) }
+    pub fn has_active_watch(&self, thread: &str) -> bool { !self.active_watch.is_empty() && self.active_watch.contains(thread) }
     #[inline]
     pub fn looked_at(&self, thread: &str) -> u64 { self.looked_at.get(thread).copied().unwrap_or(0) }
     #[inline]

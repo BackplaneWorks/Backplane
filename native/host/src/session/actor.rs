@@ -288,16 +288,24 @@ fn bound(m: &mut HashMap<u64, ViewActor>, keep: usize) {
     while m.len() > keep { let Some(oldest) = m.keys().min().copied() else { break }; m.remove(&oldest); }
 }
 
+/// The policy's answer with its session made the connection's actor's, mutating `pol` in place to avoid cloning `shown`/`window`/`overlay`.
+pub fn apply_in_place(client: u64, view: &str, req: &Value, pol: &mut Value) {
+    let Some(s_ref) = pol.get("session").filter(|s| s.is_object()) else { return };
+    let ids = sent_ids(pol);
+    let s = {
+        let mut m = ACTORS.lock().unwrap();
+        let a = m.entry(client).or_default();
+        for id in ids { a.sent.insert(id); cap(&mut a.sent); }
+        let s = a.reply(view, req, s_ref);
+        bound(&mut m, MAX_ACTORS);
+        s
+    };
+    pol["session"] = s;
+}
 /// The policy's answer with its session made the connection's actor's.
 pub fn apply(client: u64, view: &str, req: &Value, pol: &Value) -> Value {
-    let Some(s) = pol.get("session").filter(|s| s.is_object()) else { return pol.clone() };
-    let mut m = ACTORS.lock().unwrap();
-    let a = m.entry(client).or_default();
-    for id in sent_ids(pol) { a.sent.insert(id); cap(&mut a.sent); }
-    let s = a.reply(view, req, s);
-    bound(&mut m, MAX_ACTORS);
     let mut out = pol.clone();
-    out["session"] = s;
+    apply_in_place(client, view, req, &mut out);
     out
 }
 /// The ids of the requests a policy answer's `cmds` tell the client to send (`{"type":"send","text":"{\"id\":1,\"m\":..}"}`).
@@ -752,5 +760,15 @@ mod tests {
         assert!(ACTORS.lock().unwrap().contains_key(&900_001));
         forget(900_001);
         assert!(!ACTORS.lock().unwrap().contains_key(&900_001));
+    }
+    #[test] fn apply_in_place_matches_apply() {
+        let r = req("recent", "");
+        let base = json!({"remoteReady": true, "shown": {"big": [1, 2, 3]}, "cmds": [{"type": "send", "text": "{\"id\":77,\"m\":\"x\"}"}], "session": pol("", &[])});
+        let expected = apply(900_881, "v1", &r, &base);
+        let mut actual = base.clone();
+        apply_in_place(900_882, "v1", &r, &mut actual);
+        assert_eq!(actual, expected);
+        forget(900_881);
+        forget(900_882);
     }
 }

@@ -71,17 +71,26 @@ fn key_cmp(a: &[bool], b: &[bool]) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 fn order_key(st: &State, id: &str, section: &str) -> Vec<bool> { st.order_keys.get(id).map(|k| key_read(if section == "pinned" { &k.0 } else { &k.1 })).unwrap_or_default() }
+/// Slot.before for the pinned and active shelves when `&Thread`s are already borrowed (zero `st.threads` HashMap lookups).
+fn slot_cmp_threads(st: &State, section: &str, a: &str, ta: &Thread, b: &str, tb: &Thread) -> std::cmp::Ordering {
+    if !st.order_keys.is_empty() {
+        let (ka, kb) = (order_key(st, a, section), order_key(st, b, section));
+        match (ka.is_empty(), kb.is_empty()) {
+            (false, false) => return key_cmp(&ka, &kb),
+            (false, true) => return std::cmp::Ordering::Less,
+            (true, false) => return std::cmp::Ordering::Greater,
+            (true, true) => {}
+        }
+    }
+    if section == "pinned" {
+        ta.pinned_at.cmp(&tb.pinned_at).then_with(|| rank(tb).cmp(&rank(ta)))
+    } else {
+        rank(tb).cmp(&rank(ta))
+    }
+}
 /// Slot.before for the pinned and active shelves: keyed threads first, by key; the rest newest first (pins: in the order they were pinned)
 fn slot_cmp(st: &State, section: &str, a: &str, b: &str) -> std::cmp::Ordering {
-    let (ka, kb) = (order_key(st, a, section), order_key(st, b, section));
-    match (ka.is_empty(), kb.is_empty()) {
-        (false, false) => key_cmp(&ka, &kb),
-        (false, true) => std::cmp::Ordering::Less,
-        (true, false) => std::cmp::Ordering::Greater,
-        // the pins nobody dragged: in the order they were pinned (the newest at the bottom)
-        (true, true) if section == "pinned" => st.threads[a].pinned_at.cmp(&st.threads[b].pinned_at).then_with(|| rank(&st.threads[b]).cmp(&rank(&st.threads[a]))),
-        (true, true) => rank(&st.threads[b]).cmp(&rank(&st.threads[a])),
-    }
+    slot_cmp_threads(st, section, a, &st.threads[a], b, &st.threads[b])
 }
 
 /// Where a pinned thread stands on its project's Pinned shelf (0 first), in the sidebar's order (`slot_cmp`); 0 for one not pinned.
@@ -274,31 +283,54 @@ pub fn swarm_rows(st: &State, o: &Opts, pid: &str) -> Vec<Value> {
 struct Shelves<'a> { pinned: Vec<&'a str>, active: Vec<&'a str>, settled: Vec<&'a str>, hidden: Vec<&'a str>, snoozed: Vec<&'a str> }
 
 fn shelves_of<'a>(st: &'a State, project: &str, now: u64, kids: &HashSet<&str>) -> Shelves<'a> {
-    let mut ids: Vec<&str> = st.pebble.project_threads(project).into_iter().flatten().map(String::as_str).filter(|i| !kids.contains(i) && !st.run_hidden(i)).collect();
-    ids.sort();
+    let ids: Vec<(&str, &Thread)> = st.pebble.project_threads(project).into_iter().flatten()
+        .filter(|i| !kids.contains(i.as_str()) && !st.run_hidden(i))
+        .filter_map(|i| st.threads.get(i).map(|t| (i.as_str(), t)))
+        .collect();
     shelves_from(st, &ids, now)
 }
-/// Every project's listed conversations (a hidden child and a bot's run are not), by id: one pass over the threads for all the projects of a plan,
-/// where asking each project in turn (`shelves_of`) reads every thread once per project.
-fn listed_by_project<'a>(st: &'a State, kids: &HashSet<&str>) -> HashMap<&'a str, Vec<&'a str>> {
-    let mut m: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (i, t) in &st.threads { if !kids.contains(i.as_str()) && !st.run_hidden(i) { m.entry(t.project.as_str()).or_default().push(i.as_str()); } }
-    for v in m.values_mut() { v.sort(); }
+/// Every project's listed conversations (a hidden child and a bot's run are not): one pass over the threads for all the projects of a plan,
+/// carrying `&Thread` directly to eliminate repeated `st.threads[id]` lookups during shelf sorting and `latest` computation.
+fn listed_by_project<'a>(st: &'a State, kids: &HashSet<&str>) -> HashMap<&'a str, Vec<(&'a str, &'a Thread)>> {
+    let mut m: HashMap<&str, Vec<(&str, &Thread)>> = HashMap::with_capacity(st.projects.len());
+    for (i, t) in &st.threads {
+        if !kids.contains(i.as_str()) && !st.run_hidden(i) {
+            m.entry(t.project.as_str()).or_default().push((i.as_str(), t));
+        }
+    }
     m
 }
-/// The shelves of one project's listed conversations, `ids` in id order.
-fn shelves_from<'a>(st: &'a State, ids: &[&'a str], now: u64) -> Shelves<'a> {
-    let mut s = Shelves { pinned: vec![], active: vec![], settled: vec![], hidden: vec![], snoozed: vec![] };
-    for &id in ids {
-        let t = &st.threads[id]; let until = st.snooze_until.get(id).copied().unwrap_or(0);
-        match shelf_at(t, until, now) { Shelf::Pinned => s.pinned.push(id), Shelf::Active => s.active.push(id), Shelf::Settled => s.settled.push(id), Shelf::Hidden => s.hidden.push(id), Shelf::Snoozed => s.snoozed.push(id) }
+/// The shelves of one project's listed conversations (ties broken by id order, matching sorted input).
+fn shelves_from<'a>(st: &'a State, ids: &[(&'a str, &'a Thread)], now: u64) -> Shelves<'a> {
+    let mut pinned: Vec<(&'a str, &'a Thread)> = vec![];
+    let mut active: Vec<(&'a str, &'a Thread)> = vec![];
+    let mut settled: Vec<(&'a str, &'a Thread)> = vec![];
+    let mut hidden: Vec<&'a str> = vec![];
+    let mut snoozed: Vec<(&'a str, u64)> = vec![];
+    let has_snooze = !st.snooze_until.is_empty();
+    for &(id, t) in ids {
+        let until = if has_snooze { st.snooze_until.get(id).copied().unwrap_or(0) } else { 0 };
+        match shelf_at(t, until, now) {
+            Shelf::Pinned => pinned.push((id, t)),
+            Shelf::Active => active.push((id, t)),
+            Shelf::Settled => settled.push((id, t)),
+            Shelf::Hidden => hidden.push(id),
+            Shelf::Snoozed => snoozed.push((id, until)),
+        }
     }
     // Sidebar.order.at: newest first (rank), settled by settle time, snoozed soonest to wake; ties keep id order
-    s.pinned.sort_by(|a, b| slot_cmp(st, "pinned", a, b));
-    s.active.sort_by(|a, b| slot_cmp(st, "active", a, b));
-    s.settled.sort_by(|a, b| st.threads[*b].settled_at.cmp(&st.threads[*a].settled_at));
-    s.snoozed.sort_by(|a, b| st.snooze_until.get(*a).copied().unwrap_or(0).cmp(&st.snooze_until.get(*b).copied().unwrap_or(0)));
-    s
+    pinned.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "pinned", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
+    active.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "active", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
+    settled.sort_unstable_by(|(ia, ta), (ib, tb)| tb.settled_at.cmp(&ta.settled_at).then_with(|| ia.cmp(ib)));
+    snoozed.sort_unstable_by(|(ia, ua), (ib, ub)| ua.cmp(ub).then_with(|| ia.cmp(ib)));
+    hidden.sort_unstable();
+    Shelves {
+        pinned: pinned.into_iter().map(|(id, _)| id).collect(),
+        active: active.into_iter().map(|(id, _)| id).collect(),
+        settled: settled.into_iter().map(|(id, _)| id).collect(),
+        hidden,
+        snoozed: snoozed.into_iter().map(|(id, _)| id).collect(),
+    }
 }
 
 /// Tree.shelves.k: the subtree sits on the earliest shelf of any of its conversations: each shelf lists the ROOTS of what it holds, once
@@ -364,11 +396,11 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
         if p.removed && id != open_project { continue }
         // Side.projs.keep: the Scratch project and Quick Chats sentinel are not listed among projects
         if (id.rsplit('~').next() == Some("scratch") && !id.contains('~')) || id.split_once('~').map_or(false, |(_, l)| l == "scratch") || is_chats(id) { continue }
-        let mine: &[&str] = listed.get(id.as_str()).map_or(&[], Vec::as_slice);
+        let mine: &[(&str, &Thread)] = listed.get(id.as_str()).map_or(&[], Vec::as_slice);
         let raw = shelves_from(st, mine, o.now);
         // Side.latest: a thread's last move for its project's place; settling by hand counts
         let mut latest = p.created;
-        for tid in mine { let t = &st.threads[*tid]; let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity }; latest = latest.max(touched); }
+        for &(_, t) in mine { let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity }; latest = latest.max(touched); }
         ps.push(Planned { id: id.as_str(), created: p.created, latest, key: order_key(st, &format!("project:{id}"), "active"), sh: tree_shelves(st, &raw) });
     }
     // PSlot.before: keyed projects first, by key; then SRow.before. (`latest` is the group rank: live, quiet or older)
@@ -660,7 +692,7 @@ mod tests {
         lines.push(r#"{"$":"TaskDelegated","task":"k","parent":"t04","child":"t07","at":13}"#.into());
         let s = fold(&lines.iter().map(String::as_str).collect::<Vec<_>>());
         let kids = kids_hidden(&s); let listed = listed_by_project(&s, &kids);
-        assert!(kids.contains("t07") && !listed.values().flatten().any(|i| *i == "t07"));
+        assert!(kids.contains("t07") && !listed.values().flatten().any(|(i, _)| *i == "t07"));
         assert_eq!(listed.values().map(Vec::len).sum::<usize>(), s.threads.keys().filter(|i| !kids.contains(i.as_str()) && !s.run_hidden(i)).count());
         for p in ["p1", "p2", "p3"] {
             let (a, b) = (shelves_of(&s, p, 1000, &kids), shelves_from(&s, listed.get(p).map_or(&[], Vec::as_slice), 1000));

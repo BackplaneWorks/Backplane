@@ -28,12 +28,21 @@ pub fn wants_person(st: &State, id: &str) -> bool {
         || st.pebble.has_auth_wait(id)
         || st.pebble.has_secret_ask(id)
 }
+/// `wants_person` when the caller already has `&Thread`, avoiding a HashMap lookup in `st.threads`.
+#[inline]
+pub fn wants_person_of_thread(st: &State, id: &str, t: &crate::state::Thread) -> bool {
+    t.pending > 0
+        || st.pebble.has_open_ask(id)
+        || st.pebble.has_auth_wait(id)
+        || st.pebble.has_secret_ask(id)
+}
 /// Whether a secret request (`secret.ask.<name>` = {thread,...}) waits on the person for this thread (O(1) via PebbleIndex).
 pub(crate) fn secret_asks(st: &State, id: &str) -> bool {
     st.pebble.has_secret_ask(id)
 }
+#[inline]
 fn limit_held(st: &State, id: &str) -> bool {
-    st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| m.starts_with("fallback:held:"))) || st.pebble.has_provider_resume(id)
+    (!st.queue.is_empty() && st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| m.starts_with("fallback:held:")))) || st.pebble.has_provider_resume(id)
 }
 
 /// A thread's status word, the one vocabulary of the sidebar and the registry (net/registry.rs stores it for a machine that is off):
@@ -42,8 +51,13 @@ fn limit_held(st: &State, id: &str) -> bool {
 /// Ordered: the first that holds is the word.
 pub fn status(st: &State, id: &str) -> &'static str {
     let Some(t) = st.threads.get(id) else { return "idle" };
+    status_of_thread(st, id, t)
+}
+/// `status` when the caller already has `&Thread`, avoiding repeated HashMap lookups in `st.threads`.
+#[inline]
+pub fn status_of_thread(st: &State, id: &str, t: &crate::state::Thread) -> &'static str {
     if t.deleted { return "idle" }
-    if wants_person(st, id) { return "needs" }
+    if wants_person_of_thread(st, id, t) { return "needs" }
     if limit_held(st, id) { return "limit" }
     // a turn the restart's line will carry on (`carry.wait.<t>`, agents/mod.rs) is resumed by itself: running work, not a stop
     // (a queued message alone is not running work: the hub starts it at once, and the log keeps many a TurnQueued nothing took, on threads long done)
@@ -83,12 +97,16 @@ pub fn own(st: &State, id: &str) -> bool {
 /// upgrade starts with an empty Needs you, and the threads stay on their project pages. A message the person sends moves the thread on (it runs,
 /// then is done), so it leaves too.
 pub fn looked(st: &State, id: &str) -> bool {
-    st.threads.get(id).map_or(false, |t| {
-        let l = st.pebble.looked_at(id); let since = st.pebble.looked_since();
-        (l > 0 && l >= t.activity) || (since > 0 && t.activity < since)
-    })
+    st.threads.get(id).map_or(false, |t| looked_of_thread(st, id, t))
 }
-pub fn settled(st: &State, id: &str) -> bool { st.threads.get(id).map_or(false, |t| shelf_of(t) == Shelf::Settled || t.archived) }
+#[inline]
+pub fn looked_of_thread(st: &State, id: &str, t: &crate::state::Thread) -> bool {
+    let l = st.pebble.looked_at(id); let since = st.pebble.looked_since();
+    (l > 0 && l >= t.activity) || (since > 0 && t.activity < since)
+}
+pub fn settled(st: &State, id: &str) -> bool { st.threads.get(id).map_or(false, settled_of_thread) }
+#[inline]
+pub fn settled_of_thread(t: &crate::state::Thread) -> bool { shelf_of(t) == Shelf::Settled || t.archived }
 
 /// A member of a live swarm (active or paused): its swarm's row stands for it. A member of one that is over is a thread like any other again, so an ask it
 /// still has open is never hidden.

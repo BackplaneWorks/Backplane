@@ -811,35 +811,30 @@ async fn move_local_thread(
         }));
     };
 
-    let (title, project, provider, model, runtime, interaction, running, is_bot) = {
+    let (title, project, provider, model, running) = {
         let m = hub.model().await;
         let Some(t) = m.threads.get(tid).filter(|t| !t.deleted) else {
             return Err(json!({"ok": false, "code": "move.no_thread", "error": "no such thread"}));
         };
-        let is_bot = crate::statehost::policies()
-            .and_then(|pol| pol.with_state(|st| st.bot_threads_has(tid)))
-            .unwrap_or(false);
-        let (rt, inter) = crate::statehost::policies()
-            .and_then(|pol| {
-                pol.with_state(|st| {
-                    (
-                        st.runtime.get(tid).cloned().unwrap_or_default(),
-                        st.interaction.get(tid).cloned().unwrap_or_default(),
-                    )
-                })
-            })
-            .unwrap_or_default();
         (
             t.title.clone(),
             t.project.clone(),
             t.provider.clone(),
             t.model.clone(),
-            rt,
-            inter,
             t.turn == "running",
-            is_bot,
         )
     };
+    let (is_bot, runtime, interaction) = crate::statehost::policies()
+        .and_then(|pol| {
+            pol.with_state(|st| {
+                (
+                    st.bot_threads_has(tid),
+                    st.runtime.get(tid).cloned().unwrap_or_default(),
+                    st.interaction.get(tid).cloned().unwrap_or_default(),
+                )
+            })
+        })
+        .unwrap_or_default();
 
     if is_bot {
         return Err(json!({

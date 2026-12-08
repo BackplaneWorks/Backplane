@@ -124,7 +124,12 @@ fn with_unsent(q: &mut Value, thread: &str) {
     if let Some(rows) = q["rows"].as_array_mut() { for (i, r) in crate::session::composer::unsent_rows(thread).into_iter().enumerate() { rows.insert(i, r) } }
 }
 /// Who holds what: every lock with a holder or a queue.
-pub async fn locks_now(hub: &Hub) -> Value { let g = hub.model().await; let now = crate::agents::now_s(); json!(crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::panels::locks(st, now, |t| g.threads.get(t).map_or_else(|| t.to_string(), |x| x.title.clone())))).unwrap_or_default()) }
+pub async fn locks_now(_hub: &Hub) -> Value {
+    let now = crate::agents::now_s();
+    json!(crate::statehost::policies()
+        .and_then(|p| p.with_state(|st| crate::present::panels::locks(st, now, |t| st.threads.get(t).map_or_else(|| t.to_string(), |x| x.title.clone()))))
+        .unwrap_or_default())
+}
 async fn thread_now(hub: &Arc<Hub>, id: &str) -> Result<Value, Value> {
     if machines::is_far(id) {
         let snap = { let g = hub.model().await; ThreadSnap::capture(hub.store.path(), &g, id) };

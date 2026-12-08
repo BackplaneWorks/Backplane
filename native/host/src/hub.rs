@@ -549,7 +549,11 @@ impl Hub {
     }
     /// A setting's current value (None when it has none or was removed); read from the log line the model points at.
     pub async fn setting(&self, key: &str) -> Option<String> {
-        let seq = prof_lock!("model.read", self.model.read().await).setting_seq(key)?;
+        let lookup = prof_lock!("model.read", self.model.read().await).setting_seq_or_disk(key);
+        let seq = match lookup {
+            Ok(seq) => seq?,
+            Err(disk) => disk.setting_seq(key)?,
+        };
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
         v["value"].as_str().map(str::to_string)
     }

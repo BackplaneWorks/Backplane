@@ -10,6 +10,7 @@
 use crate::mirror::{mark_of, short_name};
 use crate::state::State;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// A project as the registry on the uberbot's home holds it for a machine that may be off (net/registry.rs fills it).
@@ -53,18 +54,20 @@ pub struct MergedProject<'a> {
 #[derive(Debug)]
 pub struct MergedThread<'a> {
     /// "" for this machine
-    pub machine: String,
+    pub machine: Cow<'a, str>,
     /// as its state keys it (`<link>~<id>` for a mirror's)
-    pub id: String,
-    pub title: String,
+    pub id: Cow<'a, str>,
+    pub title: Cow<'a, str>,
     pub activity: u64,
     pub pinned: bool,
     /// archived on its machine (kept: the sections show an archived thread that needs the person; other readers skip it)
     pub archived: bool,
     /// the live state holding it; None: a registry-only row (its machine is off)
     pub src: Option<&'a State>,
+    /// direct reference to the live `Thread` in `src` (avoids repeated HashMap lookups per thread)
+    pub thread: Option<&'a crate::state::Thread>,
     /// the registry's status word when `src` is None, else ""
-    pub status: String,
+    pub status: Cow<'a, str>,
 }
 
 /// What a machine is to the list: this one, a live linked one (its name), or one only the registry knows.
@@ -233,7 +236,8 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
             None => { let c = crate::present::badge::color_eff("", "", &key).to_string(); (crate::present::badge::icon_eff("", "", &name), c.clone(), crate::present::badge::css_of(&c)) }
         };
         let mut machines = vec![]; let mut seen = std::collections::HashSet::new();
-        let mut threads = vec![];
+        let cap: usize = cs.iter().filter_map(|c| c.st.and_then(|s| state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(c.id.as_str())).map(|(_, l)| l.len()))).sum();
+        let mut threads = Vec::with_capacity(cap);
         for c in &cs {
             if seen.insert(c.machine.clone()) {
                 let state = if c.machine.is_empty() { "here" } else if c.st.is_none() { "off" } else if away(&c.machine) { "away" } else { "on" };
@@ -242,15 +246,16 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
             if let Some(s) = c.st {
                 if let Some((_, list)) = state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(c.id.as_str())) {
                     for (tid, t) in list {
-                        threads.push(MergedThread { machine: c.machine.clone(), id: (*tid).clone(), title: t.title.clone(), activity: t.activity.max(t.created), pinned: t.pinned, archived: t.archived, src: Some(s), status: String::new() });
+                        let machine = if c.machine.is_empty() { Cow::Borrowed("") } else { Cow::Owned(c.machine.clone()) };
+                        threads.push(MergedThread { machine, id: Cow::Borrowed(tid.as_str()), title: Cow::Borrowed(t.title.as_str()), activity: t.activity.max(t.created), pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(*t), status: Cow::Borrowed("") });
                     }
                 }
             }
         }
         for t in reg_threads.remove(&key).unwrap_or_default() {
-            threads.push(MergedThread { machine: t.machine.clone(), id: t.id.clone(), title: t.title.clone(), activity: t.activity, pinned: t.pinned, archived: false, src: None, status: t.status.clone() });
+            threads.push(MergedThread { machine: Cow::Owned(t.machine.clone()), id: Cow::Owned(t.id.clone()), title: Cow::Owned(t.title.clone()), activity: t.activity, pinned: t.pinned, archived: false, src: None, thread: None, status: Cow::Owned(t.status.clone()) });
         }
-        threads.sort_by(|a, b| b.activity.cmp(&a.activity).then(a.id.cmp(&b.id)));
+        threads.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then(a.id.as_ref().cmp(b.id.as_ref())));
         let last_activity = cs.iter().map(|c| c.activity).max().unwrap_or(0);
         let here_id = cs.iter().find(|c| c.machine.is_empty()).map(|c| c.id.clone());
         // the 0.16.0 key of the copy the settings are read from
@@ -324,7 +329,7 @@ mod tests {
         let states: Vec<(&str, &str, bool)> = bp.machines.iter().map(|m| (m["short"].as_str().unwrap(), m["state"].as_str().unwrap(), m["dim"].as_bool().unwrap())).collect();
         assert_eq!(states, [("desktop", "off", true), ("framework", "on", false), ("boat-hub", "away", true)]);
         assert_eq!(bp.machines[0]["note"], "desktop is off");
-        let ts: Vec<(&str, &str, bool)> = bp.threads.iter().map(|t| (t.id.as_str(), t.machine.as_str(), t.src.is_some())).collect();
+        let ts: Vec<(&str, &str, bool)> = bp.threads.iter().map(|t| (t.id.as_ref(), t.machine.as_ref(), t.src.is_some())).collect();
         assert_eq!(ts, [("desktop~t9", "desktop", false), ("L~t7", "framework", true), ("M~t3", "boat-hub", true)], "a live machine's registry rows are not doubled");
         assert_eq!(bp.threads[0].status, "needs");
         assert_eq!(v[1].here.as_deref(), Some("p1")); assert_eq!(v[1].machines[0]["here"], true);
@@ -366,7 +371,7 @@ mod tests {
         let mut fw2 = st(&[pc("L~p8", "Their name", "/fw/n", 2), tc("L~t8", "L~p8", 50), tc("L~t9", "L~p8", 60)]); fw2.apply(&json!({"$":"ThreadArchived","id":"L~t9","archived":true,"at":61}));
         let far2 = vec![("framework".to_string(), &fw2)];
         let v2 = merged_projects(&here, &far2, &|_| false, &|_| String::new(), "laptop", &[]);
-        assert_eq!(v2[0].threads.iter().map(|t| (t.id.as_str(), t.archived)).collect::<Vec<_>>(), [("L~t9", false), ("L~t8", false)], "an archive is a settle now: the thread is listed");
+        assert_eq!(v2[0].threads.iter().map(|t| (t.id.as_ref(), t.archived)).collect::<Vec<_>>(), [("L~t9", false), ("L~t8", false)], "an archive is a settle now: the thread is listed");
         assert_eq!(row_json(&v2[0])["threadCount"], 2);
         assert_eq!(row_json(&v[0])["machines"][1]["state"], "on");
     }
