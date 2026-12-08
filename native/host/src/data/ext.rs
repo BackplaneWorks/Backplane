@@ -381,6 +381,11 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             Ok(json!({"thread": th, "usage": usage, "combo": combo}))
         }
         "limits.get" => {
+            let cli = if p["editors"] == true {
+                let root = root_of(hub, s(p,"thread")).await.unwrap_or_default();
+                let configured = hub.setting("tscircuit.path").await.unwrap_or_default();
+                tokio::task::spawn_blocking(move || crate::files::kicad::project::cli_status(std::path::Path::new(&root),&configured)).await.ok()
+            } else { None };
             let budget_default = setting_of(crate::agents::budget::DEFAULT_KEY);
             let quota_five_hour = setting_of(crate::agents::quota::FIVE_HOUR_KEY);
             let quota_weekly = setting_of(crate::agents::quota::WEEKLY_KEY);
@@ -390,7 +395,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 if !d.is_empty() { d } else { setting_of("tz.machine") }
             };
             Ok(json!({
-                "edaBackend": setting_of("eda.backend"),
+                "edaBackend": setting_of("eda.backend"), "tscircuitCli": cli,
                 "budgetDefault": budget_default,
                 "quotaFiveHour": quota_five_hour,
                 "quotaWeekly": quota_weekly,

@@ -136,6 +136,7 @@ export interface HubLimitsSnapshot {
   timeZone?: string;
   timeZoneAuto?: string;
   edaBackend?: string;
+  tscircuitCli?: string;
 }
 
 export interface EnterpriseStatus {
@@ -173,7 +174,7 @@ export interface SettingsCallbacks {
   onGetLocalePref?: () => WebLocalePref;
   onSetLocalePref?: (pref: WebLocalePref) => void;
   /** Hub-synced limits & time zone (via `limits.get` / `limits.set` when supported by the hub). */
-  onLoadLimits?: () => Promise<HubLimitsSnapshot>;
+  onLoadLimits?: (editors?: boolean) => Promise<HubLimitsSnapshot>;
   onSetLimit?: (key: HubLimitKey, value: string) => Promise<HubLimitsSnapshot | void>;
   /** Time zone (empty = Automatic / hub-detected time zone). Only interactive when hub-backed. */
   onGetTimezone?: () => string;
@@ -1193,7 +1194,7 @@ export class SettingsModal {
       case "voice":
         this.renderRingPage(frag);
         break;
-      case "editors":
+      case "editors": {
         frag.appendChild(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
           t("eda.backend.detail", "Choose the source for the Board, Schematic, and 3D tabs."),
           [{value:"auto", label:t("eda.auto", "Auto")}, {value:"kicad", label:"KiCad"}, {value:"tscircuit", label:"tscircuit"}],
@@ -1201,7 +1202,16 @@ export class SettingsModal {
             await this.saveHubLimit("eda.backend", value);
             this.renderPane();
           }));
+        const row = document.createElement("div");
+        row.className = "bp-settings-row";
+        const label = document.createElement("strong");
+        label.textContent = "tscircuit CLI";
+        const status = document.createElement("span");
+        status.textContent = this.hubLimits.tscircuitCli || "…";
+        row.append(label, status);
+        frag.appendChild(row);
         break;
+      }
       case "machines":
         this.renderHomePage(frag);
         this.appendGroupHeading(frag, "Devices & browser");
@@ -1858,7 +1868,7 @@ export class SettingsModal {
       this.renderPane();
     }
     try {
-      const snap = await this.cb.onLoadLimits();
+      const snap = await this.cb.onLoadLimits(this.activePage === "editors");
       if (gen !== this.limitsGen) return;
       this.hubLimits = snap ?? {};
       this.limitsError = "";

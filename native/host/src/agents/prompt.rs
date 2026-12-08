@@ -77,6 +77,9 @@ fn path(label: &str, p: &str) -> String { if p.is_empty() { String::new() } else
 pub fn project(root: &str, pro: &str, pcb: &str, sch: &str, all: &str) -> String { project_locked(root, pro, pcb, sch, all, "") }
 /// `design`: where design files and code go and the documents' locks (`design_words`), after the files.
 pub fn project_locked(root: &str, pro: &str, pcb: &str, sch: &str, all: &str, design: &str) -> String {
+    if crate::files::kicad::tscircuit::is_source(pro) {
+        return format!("<backplane_project>Project root: `{root}`. The tscircuit entry is `{pro}`. Edit the TypeScript design in this project. Use viewer_show or viewer_render with kind board, schematic, or 3d. Use tscircuit_export to inspect Circuit JSON, generate SVG previews, or export Gerbers with BOM and pick-and-place files.</backplane_project>")
+    }
     let (p, k, ps) = (T::PROMPT_PROJECT, T::PROMPT_PROJECT_K, T::PROMPT_PROJECTS);
     let held = if design.is_empty() { String::new() } else { format!(" {design}") };
     let body = if pro.is_empty() && pcb.is_empty() && sch.is_empty() { k[0].to_string() } else { format!("{}{}{}{}{}{held}", k[1], path(&k[2], pro), path(&k[3], pcb), path(&k[4], sch), k[5]) };
@@ -233,7 +236,7 @@ pub fn build(e: &PromptEnv) -> String {
     let kicad_schematic = e.sch.ends_with(".kicad_sch");
     let has_kicad_files = !e.all.is_empty() || e.pro.ends_with(".kicad_pro") || kicad_board || kicad_schematic;
     let alt = has_altium_files || (!has_kicad_files && e.altium_installed);
-    let has_kicad = !has_altium_files || has_kicad_files;
+    let has_kicad = !crate::files::kicad::tscircuit::is_source(&e.pro) && (!has_altium_files || has_kicad_files);
 
     let mut blocks = vec![runtime("Backplane"), T::PROMPT_USER_INPUT.into()];
     if has_kicad { blocks.push(T::PROMPT_BOARD[0].into()); }

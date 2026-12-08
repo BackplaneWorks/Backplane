@@ -102,6 +102,9 @@ mod read_tests {
 
 /// Registers the handlers (after `open`).
 pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
+    { let h = hub.clone(); tokio::spawn(async move {
+        crate::files::kicad::project::set_backend(&h.setting("eda.backend").await.unwrap_or_default());
+    }); }
     hub.register_rpc(Arc::new(set::SettingSet { agents: agents.clone() }));
     hub.register_rpc(Arc::new(set::ModelsFavoriteRpc));
     hub.register_rpc(Arc::new(telemetry::TelemetryRpc));

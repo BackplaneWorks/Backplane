@@ -19,6 +19,9 @@ impl RpcHandler for SettingSet {
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, _method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let (key, value) = (p.get("key").and_then(Value::as_str).unwrap_or(""), p.get("value").and_then(Value::as_str).unwrap_or(""));
+            if key == "eda.backend" && !matches!(value, "" | "auto" | "kicad" | "tscircuit") {
+                return vec![json!({"t":"reply","id":id,"ok":false,"error":"Choose auto, kicad or tscircuit"})]
+            }
             if key.starts_with("account.") || key.starts_with("accounts.") { return vec![json!({"t":"reply","id":id,"ok":false,"error":ACCOUNT_GATE})] }
             if crate::push::reserved(key) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that setting is the hub's own"})] }
             // quiet hours are a window the push gate can read, or off; urgent is on or off: a value it could not read would silently turn the respect off
@@ -70,6 +73,7 @@ impl RpcHandler for SettingSet {
             if let Some(a) = &self.agents { let open: Vec<(String, String)> = a.world().await.asks.iter().filter(|(_, k)| k.tool == super::proposal::TOOL).map(|(i, k)| (i.clone(), k.options.clone())).collect(); let extra = super::proposal::invalidate(&batch.clone(), &open, at); batch.extend(extra); batch = super::proposal::with_pending(a, batch, at).await; }
             match hub.commit_many(&batch).await {
                 Ok(_) => {
+                    if key == "eda.backend" { crate::files::kicad::project::set_backend(value); hub.bump_views(); }
                     if key == super::autopush::KEY { super::autopush::changed(hub).await }
                     if crate::net::settings_sync::is_shared(key) { crate::net::settings_sync::push_now(hub.clone()) }
                     vec![json!({"t":"reply","id":id,"ok":true})]
