@@ -623,31 +623,49 @@ impl Model {
             }
         }
     }
-    /// The log lines (1-based, oldest first) and role of a thread's message by its id: what `message.delete` checks before it writes the delete.
-    pub fn message_lines(&self, store: &Store, thread: &str, msg: &str) -> Vec<(u32, String)> {
+    /// Hydrate `message_lines` from pre-snapshotted `ents` without holding the `Model` lock.
+    pub fn hydrate_message_lines(store: &Store, ents: &[Ent], msg: &str) -> Vec<(u32, String)> {
         let needle = serde_json::to_string(msg).unwrap_or_default();
-        self.read_own(thread).into_iter().filter_map(|e| {
+        ents.iter().filter_map(|e| {
             let l = store.get(e.seq as usize - 1).ok()?; if !l.contains(&needle) { return None }
             let v = serde_json::from_str::<Ev>(&l).ok()?;
             (&*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg)).then(|| (e.seq, v.role.as_deref().unwrap_or("").to_string()))
         }).collect()
     }
-    /// Whether `thread` already has a persisted `MessagePosted` with id `msg` among its recent entries.
-    /// Guarantees idempotent client retries (`turn.start` / `message.send`) even across a hub restart.
-    pub fn has_recent_message(&self, store: &Store, thread: &str, msg: &str) -> bool {
-        if msg.is_empty() { return false; }
-        if self.threads.get(thread).is_some_and(|t| t.last_user_msg == msg) { return true; }
+    /// The log lines (1-based, oldest first) and role of a thread's message by its id: what `message.delete` checks before it writes the delete.
+    pub fn message_lines(&self, store: &Store, thread: &str, msg: &str) -> Vec<(u32, String)> {
+        Self::hydrate_message_lines(store, &self.read_own(thread), msg)
+    }
+    /// Pure in-memory pre-check for `has_recent_message`.
+    /// Returns `None` when `msg` already matched `last_user_msg` in O(1), or `Some(ents)` (newest-first, up to 128)
+    /// to pass to `Model::hydrate_has_recent_message(store, &ents, msg)` outside the `Model` lock.
+    pub fn recent_message_ents(&self, thread: &str, msg: &str) -> Option<Vec<Ent>> {
+        if msg.is_empty() { return Some(Vec::new()); }
+        if self.threads.get(thread).is_some_and(|t| t.last_user_msg == msg) { return None; }
+        Some(self.tail_ents(thread, 128))
+    }
+    /// Hydrate `has_recent_message` from `ents` (from `recent_message_ents`) without holding the `Model` lock.
+    pub fn hydrate_has_recent_message(store: &Store, ents: &[Ent], msg: &str) -> bool {
+        if msg.is_empty() || ents.is_empty() { return false; }
         let needle = serde_json::to_string(msg).unwrap_or_default();
-        let own = self.read_own(thread);
-        own.iter().rev().take(128).any(|e| {
+        ents.iter().any(|e| {
             let Ok(l) = store.get(e.seq as usize - 1) else { return false };
             if !l.contains(&needle) { return false; }
             serde_json::from_str::<Ev>(&l).ok().is_some_and(|v| &*v.t == "MessagePosted" && v.msg.as_deref() == Some(msg))
         })
     }
+    /// Whether `thread` already has a persisted `MessagePosted` with id `msg` among its recent entries.
+    /// Guarantees idempotent client retries (`turn.start` / `message.send`) even across a hub restart.
+    pub fn has_recent_message(&self, store: &Store, thread: &str, msg: &str) -> bool {
+        if msg.is_empty() { return false; }
+        match self.recent_message_ents(thread, msg) {
+            None => true,
+            Some(ents) => Self::hydrate_has_recent_message(store, &ents, msg),
+        }
+    }
 
-    /// The full row of an entry (text not cut).
-    pub fn row(&self, store: &Store, ent: Ent, _thread: &str, cut: bool) -> Result<Row> {
+    /// Hydrate a single entry without holding the `Model` lock.
+    pub fn hydrate_row(store: &Store, ent: Ent, cut: bool) -> Result<Row> {
         if let Some(cached) = store.cached_row(ent.seq, cut) {
             let mut r = (*cached).clone();
             r.ord = ent.ord as u64;
@@ -657,6 +675,11 @@ impl Model {
         let row = parse_row(ent, &line, cut)?;
         store.cache_row(ent.seq, cut, std::sync::Arc::new(row.clone()));
         Ok(row)
+    }
+
+    /// The full row of an entry (text not cut).
+    pub fn row(&self, store: &Store, ent: Ent, _thread: &str, cut: bool) -> Result<Row> {
+        Self::hydrate_row(store, ent, cut)
     }
 
     /// Pure in-memory selection for `page`: O(log N) binary search, no disk I/O.
@@ -705,11 +728,19 @@ impl Model {
         let (c, d) = side(&self.sent_mat, self.disk.as_ref().map(|d| &d.sent), &self.sent);
         (a, b, c, d)
     }
+    /// Pure in-memory selection for `tail`: newest `n` entries, newest first.
+    /// Pair with `Model::hydrate_tail(store, &ents)` outside the `Model` lock.
+    pub fn tail_ents(&self, thread: &str, n: usize) -> Vec<Ent> {
+        let own = self.read_own(thread);
+        own.iter().rev().take(n).copied().collect()
+    }
+    /// Hydrate `tail_ents` from `Store` / `RowCache` without holding the `Model` lock.
+    pub fn hydrate_tail(store: &Store, ents: &[Ent]) -> Vec<Row> {
+        hydrate_rows(store, ents, false).unwrap_or_default()
+    }
     /// A thread's (or a log's) newest `n` entries, newest first, their text whole.
     pub fn tail(&self, store: &Store, thread: &str, n: usize) -> Vec<Row> {
-        let own = self.read_own(thread);
-        let ents: Vec<Ent> = own.iter().rev().take(n).copied().collect();
-        hydrate_rows(store, &ents, false).unwrap_or_default()
+        Self::hydrate_tail(store, &self.tail_ents(thread, n))
     }
     /// Snapshot the thread's `own` and `sent` tails (newest-first merged up to `max_ents`) for lock-free context hydration.
     pub fn latest_context_ents(&self, thread: &str, max_ents: usize) -> Vec<Ent> {
@@ -954,6 +985,74 @@ mod tests {
             assert!(model.has_recent_message(&s, "t1", "u100-1"), "earlier recent msg matched from tail");
             assert!(!model.has_recent_message(&s, "t1", "u100-999"), "unseen msg is not a duplicate");
             assert!(!model.has_recent_message(&s, "t2", "u100-1"), "other thread does not collide");
+        }
+    }
+
+    #[test] fn lock_free_hydration_helpers_match_model_methods_exactly() {
+        let d = crate::plat::tmp::dir("model-lockfree-parity");
+        let p = d.join("events.jsonl");
+        let mut lines = vec![
+            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p1","at":1}"#.to_string(),
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}"#.to_string(),
+            r#"{"$":"MessagePosted","thread":"t1","msg":"u1","role":"user","text":"initial user prompt","at":3}"#.to_string(),
+            r#"{"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"initial assistant answer","at":4}"#.to_string(),
+        ];
+        // Insert 140 activity entries so latest_context exceeds the 128-entry fast window
+        for i in 0..140u32 {
+            let summary = format!("tool-step-{i}-{}", "x".repeat(600));
+            lines.push(json!({"$":"ActivityLogged","thread":"t1","act":format!("act-{i}"),"tone":"tool","kind":"Bash","summary":summary,"at":10 + i}).to_string());
+        }
+        lines.push(r#"{"$":"MessagePosted","thread":"t1","msg":"u2","role":"user","text":"second user prompt","at":200}"#.to_string());
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+
+        let s = Store::open(&p).unwrap();
+        let m = Model::open(&s).unwrap();
+
+        // 1. tail_ents + hydrate_tail == tail
+        for n in [0usize, 1, 5, 48, 256] {
+            let a = m.tail(&s, "t1", n);
+            let b = Model::hydrate_tail(&s, &m.tail_ents("t1", n));
+            assert_eq!(a.len(), b.len(), "tail len mismatch for n={n}");
+            for (ra, rb) in a.iter().zip(b.iter()) {
+                assert_eq!(ra.json(), rb.json(), "tail row mismatch for n={n}");
+            }
+        }
+
+        // 2. hydrate_message_lines == message_lines
+        for msg in ["u1", "a1", "u2", "missing"] {
+            assert_eq!(
+                Model::hydrate_message_lines(&s, &m.own_ents("t1"), msg),
+                m.message_lines(&s, "t1", msg),
+                "message_lines parity for {msg}"
+            );
+        }
+
+        // 3. recent_message_ents + hydrate_has_recent_message == has_recent_message
+        for msg in ["", "u2", "a1", "u1", "missing"] {
+            let expected = m.has_recent_message(&s, "t1", msg);
+            let actual = match m.recent_message_ents("t1", msg) {
+                None => true,
+                Some(ents) => Model::hydrate_has_recent_message(&s, &ents, msg),
+            };
+            assert_eq!(actual, expected, "has_recent_message parity for {msg:?}");
+        }
+
+        // 4. latest_context_ents(usize::MAX) + hydrate_latest_context == latest_context (even past 128 entries)
+        let ctx_a = m.latest_context(&s, "t1").unwrap();
+        let ctx_b = Model::hydrate_latest_context(&s, &m.latest_context_ents("t1", usize::MAX)).unwrap();
+        assert_eq!(ctx_a.len(), ctx_b.len(), "latest_context len mismatch");
+        for (ra, rb) in ctx_a.iter().zip(ctx_b.iter()) {
+            assert_eq!(ra.json(), rb.json(), "latest_context row mismatch");
+        }
+        assert!(ctx_b.iter().any(|r| r.id == "a1"), "found assistant reply beyond 128 activities");
+        assert!(ctx_b.iter().any(|r| r.id == "u2"), "found newest user prompt");
+
+        // 5. hydrate_row == row (both cut=true and cut=false)
+        let ent = m.own_ents("t1")[2];
+        for cut in [true, false] {
+            let ra = m.row(&s, ent, "t1", cut).unwrap();
+            let rb = Model::hydrate_row(&s, ent, cut).unwrap();
+            assert_eq!(ra.json(), rb.json(), "row parity cut={cut}");
         }
     }
 }

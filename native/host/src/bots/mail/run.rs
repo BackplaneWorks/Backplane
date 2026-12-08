@@ -328,7 +328,7 @@ impl Bots {
         let (ready, now, seq) = { let w = self.world().await; (w.mail.run_of(&th).map_or(false, |r| r.live) && w.setting(&format!("run.pending.{th}"), "") == "on", now_s(), self.hub.store.len() as u64) };
         if !ready { return }
         // Run.pending.text: what reached the run while it waited for its brief, newest first
-        let pending: String = self.hub.model().await.page(&self.hub.store, &th, 0, 32).map(|p| p.rows.iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| format!("{}\n", super::route::take_chars(&r.text, 2000))).collect()).unwrap_or_default();
+        let pending: String = self.hub.page(&th, 0, 32).await.map(|p| p.rows.iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| format!("{}\n", super::route::take_chars(&r.text, 2000))).collect()).unwrap_or_default();
         let bodies: String = bs.iter().map(|b| format!("\n[mail {} from {}]\n{}", b.mail.id, b.mail.from, super::route::take_chars(&b.text, 4000))).collect();
         let text = format!("{head}{}\n<mail_history newest-first>\n{}\n</mail_history>", super::route::take_chars(&pending, 2000), super::route::take_chars(&bodies, 8000));
         if self.hub.commit(&json!({"$":"SettingSet","key":format!("run.pending.{th}"),"value":"","at":now})).await.is_err() { return }

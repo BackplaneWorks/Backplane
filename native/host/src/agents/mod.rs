@@ -1082,7 +1082,7 @@ impl Actor {
     /// Hub.turn.go + Hub.post.go (the Claude path: the message goes straight to the process, running or not).
     async fn user(&mut self, person: bool, msg: String, text: String, role: String, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> {
         if self.recent.contains(&msg) { return Ok(()) } // Hub.dup: a message resent is stored once
-        if !msg.is_empty() && self.ag.hub.model().await.has_recent_message(&self.ag.hub.store, &self.th, &msg) {
+        if !msg.is_empty() && self.ag.hub.has_recent_message(&self.th, &msg).await {
             self.recent.push_back(msg); if self.recent.len() > RECENT { self.recent.pop_front(); }
             return Ok(());
         }

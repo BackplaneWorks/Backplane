@@ -54,7 +54,7 @@ impl Agents {
         let max_bytes = a.get("maxBytes").and_then(|l| l.as_u64().or_else(|| l.as_str().and_then(|s| s.parse().ok()))).unwrap_or(160 * 1024).clamp(1024, 192 * 1024) as usize;
         let mut rows: Vec<crate::model::Row> = vec![]; let mut before = 0u64;
         while rows.len() < limit {
-            let page = { let m = self.hub.model().await; match m.page(&self.hub.store, target, before, 32) { Ok(p) => p, Err(_) => break } };
+            let page = match self.hub.page(target, before, 32).await { Ok(p) => p, Err(_) => break };
             if page.rows.is_empty() { break }
             let oldest = page.rows.iter().map(|r| r.ord).min().unwrap_or(0); rows.extend(page.rows.into_iter().filter(|r| before == 0 || r.ord < before));
             if oldest <= 1 || page.below == 0 { break } before = oldest;
@@ -232,7 +232,7 @@ impl Agents {
         }
     }
     async fn last_reply(&self, target: &str) -> String {
-        let page = { let m = self.hub.model().await; m.page(&self.hub.store, target, 0, 32).ok() };
+        let page = self.hub.page(target, 0, 32).await.ok();
         page.and_then(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.role == "assistant" && r.thread == target).max_by_key(|r| r.seq)).map(|r| r.text).unwrap_or_default()
     }
 
@@ -241,7 +241,7 @@ impl Agents {
         if tool.is_empty() { return String::new() }
         let rules = { let w = self.world().await; let project = w.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default(); let rm: std::collections::HashMap<String, String> = w.st.entries_with_prefix("rule.").into_iter().collect(); super::rules::rules_for(&rm, w.bot(thread), &project) };
         if !rules.iter().any(|o| o.get("enforce").and_then(Value::as_bool).unwrap_or(false)) { return String::new() }
-        let page = { let m = self.hub.model().await; m.page(&self.hub.store, thread, 0, 64).ok() };
+        let page = self.hub.page(thread, 0, 64).await.ok();
         let last = page.and_then(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user" && r.thread == thread).max_by_key(|r| r.seq)).map(|r| r.text).unwrap_or_default();
         super::rules::refusal(&rules, tool, &last)
     }

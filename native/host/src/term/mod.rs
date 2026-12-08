@@ -462,7 +462,7 @@ fn view_title(sc: &Screen) -> String { if !sc.vt.title().is_empty() { sc.vt.titl
 pub async fn find_act(hub: &Arc<Hub>, thread: &str, id: &str) -> Option<(String, u64)> {
     let mut before = 0u64;
     loop {
-        let page = { let m = hub.model().await; m.page(&hub.store, thread, before, 32).ok()? };
+        let page = hub.page(thread, before, 32).await.ok()?;
         for r in page.rows.iter().filter(|r| r.kind == "act" && r.id == id && r.role == emb::TONE) {
             let v: Value = serde_json::from_str(&hub.store.get(r.seq as usize - 1).ok()?).ok()?; // the row's text is cut; the log line is whole
             return Some((s(&v, "summary").to_string(), u(&v, "at", 0)));

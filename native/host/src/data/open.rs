@@ -173,21 +173,25 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     let at = hub.setting("home.at").await.unwrap_or_default();
     let farv = hub.far();
     let moved = |id: &str, project: &str| crate::net::homemove::moved_thread(&at, id, Some(project), &|x| farv.as_ref().map_or(false, |f| f.has(x))).is_some();
-    let g = hub.model().await;
-    let asks = open_ask_counts(hub);
+    let local_raw: Vec<(String, String, u64)> = {
+        let g = hub.model().await;
+        g.threads.iter()
+            .filter(|(id, t)| !t.deleted && !t.archived && t.project != crate::sidebar::SCRATCH && !crate::state::is_mail_run_id(id) && !moved(id, &t.project))
+            .map(|(id, t)| (id.clone(), t.project.clone(), ms(t.activity.max(t.created))))
+            .collect()
+    };
 
     // Collect local active/settled thread keys per project in one state pass instead of 2xN threads.list calls.
     let mut local_by_proj: HashMap<String, (Vec<(u64, String)>, Vec<(u64, String)>)> = HashMap::new();
     let mut collect_local = |st: Option<&crate::state::State>| {
-        for (id, t) in &g.threads {
-            if t.deleted || t.archived || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) || moved(id, &t.project) { continue }
+        for (id, project, act_ms) in &local_raw {
             if st.is_some_and(|s| s.run_hidden(id)) { continue }
             let (_, settled, settled_at) = st.and_then(|s| s.threads.get(id)).map(shelf_flags).unwrap_or((false, false, 0));
-            let entry = local_by_proj.entry(t.project.clone()).or_default();
+            let entry = local_by_proj.entry(project.clone()).or_default();
             if settled {
                 entry.1.push((settled_at, id.clone()));
             } else {
-                entry.0.push((ms(t.activity.max(t.created)), id.clone()));
+                entry.0.push((*act_ms, id.clone()));
             }
         }
     };
@@ -222,8 +226,9 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         per_project.push((pr, id, ids));
     }
 
-    let built = thread_rows_batch(hub, &g, &all_ids, &asks, &join);
-    drop(g);
+    let snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, all_ids.iter().map(String::as_str)) };
+    let asks = open_ask_counts(hub);
+    let built = thread_rows_batch_from_snaps(hub, &snaps, &all_ids, &asks, &join);
 
     let (mut out, mut h) = (serde_json::Map::new(), serde_json::Map::new());
     let (mut rows, mut threads, mut seen) = (vec![], vec![], HashSet::new());

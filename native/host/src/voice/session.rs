@@ -227,7 +227,7 @@ impl Voice {
                 if !cfg.jev { let _ = me.send(Ctl::Jev(a.gen, None)); continue }
                 let (hub, me, th) = (hub.clone(), me.clone(), thread.rsplit('|').next().unwrap_or("").to_string());
                 tokio::spawn(async move {
-                    let last = { let m = hub.model().await; m.page(&hub.store, &th, 0, 32).ok() }.and_then(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.role == "assistant" && r.thread == th).max_by_key(|r| r.seq)).map(|r| r.text).unwrap_or_default();
+                    let last = hub.page(&th, 0, 32).await.ok().and_then(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.role == "assistant" && r.thread == th).max_by_key(|r| r.seq)).map(|r| r.text).unwrap_or_default();
                     let st = super::eot::state(&a.draft, a.pause_ms, a.audio, &last);
                     // over the limit, or failing: the audio model decides alone (eot::decide)
                     let p = match tokio::time::timeout(Duration::from_millis(super::eot::JEV_LIMIT_MS), super::jev::ask(&hub.cfg.home, &cfg.model, &st, 2)).await {

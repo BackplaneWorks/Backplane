@@ -528,6 +528,25 @@ impl Hub {
     pub fn close_clients(&self, ids: &[u64]) { let o = self.outboxes.lock().unwrap(); for id in ids { if let Some(t) = o.get(id) { let _ = t.tx.send((Out::Close, 0)); } } }
     /// Read access to the model: threads, projects, entry indexes, pages.
     pub async fn model(&self) -> impl std::ops::Deref<Target = Model> + Send + Sync + '_ { prof_lock!("model.read", self.model.read().await) }
+    /// Lock-free hydrated page: snapshots index picks under a brief `model.read` guard, then hydrates from `store` without holding the lock.
+    pub async fn page(&self, thread: &str, before: u64, limit: usize) -> Result<crate::model::Page> {
+        let picks = { let m = self.model().await; m.page_picks(thread, before, limit) };
+        Model::hydrate_page(&self.store, picks)
+    }
+    /// Lock-free hydrated tail: snapshots newest `n` entry indices under a brief `model.read` guard, then hydrates from `store` without holding the lock.
+    pub async fn tail(&self, thread: &str, n: usize) -> Vec<crate::model::Row> {
+        let ents = { let m = self.model().await; m.tail_ents(thread, n) };
+        Model::hydrate_tail(&self.store, &ents)
+    }
+    /// Lock-free idempotency check for recent messages: snapshots under a brief `model.read` guard, then checks `store` without holding the lock.
+    pub async fn has_recent_message(&self, thread: &str, msg: &str) -> bool {
+        if msg.is_empty() { return false; }
+        let check = { let m = self.model().await; m.recent_message_ents(thread, msg) };
+        match check {
+            None => true,
+            Some(ents) => Model::hydrate_has_recent_message(&self.store, &ents, msg),
+        }
+    }
     /// A setting's current value (None when it has none or was removed); read from the log line the model points at.
     pub async fn setting(&self, key: &str) -> Option<String> {
         let seq = prof_lock!("model.read", self.model.read().await).setting_seq(key)?;
@@ -1125,5 +1144,70 @@ mod write_tests {
         assert_eq!(hub.push_all_budgeted(&f, 4000), 1, "client 3 takes it, client 2 is skipped, nobody is dropped");
         assert!(hub.is_attached(2) && hub.clients().len() == 2);
         ok.recv().await.unwrap();
+    }
+
+    #[tokio::test] async fn model_write_is_not_blocked_during_lock_free_store_hydration() {
+        let dir = crate::plat::tmp::dir("hub-lockfree-hydrate");
+        let mut seed = vec![
+            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p1","at":1}"#.to_string(),
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}"#.to_string(),
+        ];
+        for i in 0..80u32 {
+            seed.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m-{i}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":format!("message {i}"),"at":10 + i}).to_string());
+        }
+        for i in 0..20u32 {
+            seed.push(json!({"$":"ActivityLogged","thread":"@sub:t1","act":format!("sa-{i}"),"tone":"s1","kind":"tool","summary":format!("step {i}"),"at":100 + i}).to_string());
+        }
+        std::fs::write(dir.join("events.jsonl"), seed.join("\n") + "\n").unwrap();
+        let hub = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+
+        // 1. Parity checks for Hub::page, Hub::tail, Hub::has_recent_message
+        let p_async = hub.page("t1", 0, 32).await.unwrap();
+        let t_async = hub.tail("t1", 48).await;
+        let has_async = hub.has_recent_message("t1", "m-70").await;
+        let (p_direct, t_direct, has_direct) = {
+            let m = hub.model().await;
+            (m.page(&hub.store, "t1", 0, 32).unwrap(), m.tail(&hub.store, "t1", 48), m.has_recent_message(&hub.store, "t1", "m-70"))
+        };
+        assert_eq!(p_async.ids, p_direct.ids);
+        assert_eq!(p_async.rows.len(), p_direct.rows.len());
+        assert_eq!(t_async.len(), t_direct.len());
+        assert_eq!(has_async, has_direct);
+        assert!(has_async);
+
+        // 2. Direct proof: model.write() succeeds IMMEDIATELY while store hydration runs
+        let (picks, tail_ents) = {
+            let m = hub.model().await;
+            (m.page_picks("t1", 0, 32), m.tail_ents("t1", 48))
+        };
+        let w = hub.model.try_write().expect("model.write must be unblocked after picking indices");
+        // Hydrate from hub.store while holding model.write — impossible if hydration required model.read!
+        let hydrated_page = Model::hydrate_page(&hub.store, picks).unwrap();
+        let hydrated_tail = Model::hydrate_tail(&hub.store, &tail_ents);
+        assert_eq!(hydrated_page.rows.len(), p_direct.rows.len());
+        assert_eq!(hydrated_tail.len(), t_direct.len());
+        drop(w);
+
+        // 3. Concurrent writers + readers stress check (no starvation / deadlock)
+        let h_w = hub.clone();
+        let writer = tokio::spawn(async move {
+            for i in 0..25u32 {
+                h_w.commit(&json!({"$":"MessagePosted","thread":"t1","msg":format!("live-{i}"),"role":"user","text":format!("concurrent {i}"),"at":200 + i})).await.unwrap();
+            }
+        });
+        let h_r = hub.clone();
+        let reader = tokio::spawn(async move {
+            for _ in 0..25u32 {
+                assert!(!h_r.page("t1", 0, 32).await.unwrap().rows.is_empty());
+                assert!(!h_r.tail("t1", 48).await.is_empty());
+                assert!(h_r.has_recent_message("t1", "m-78").await);
+                assert!(!h_r.sub_log_for("t1").await.is_null());
+                assert!(!h_r.sub_view_for("t1", "s1").await.is_null());
+            }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            writer.await.unwrap();
+            reader.await.unwrap();
+        }).await.expect("concurrent commits and lock-free reads must finish without starvation");
     }
 }

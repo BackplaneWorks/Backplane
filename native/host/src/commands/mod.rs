@@ -253,12 +253,12 @@ pub(crate) async fn entries_of(hub: &Arc<Hub>, th: &str) -> Ctx { entries_upto(h
 async fn entries_upto(hub: &Arc<Hub>, th: &str, max: usize) -> Ctx {
     let mut out = vec![]; let mut before = 0u64;
     loop {
-        let (page, rows) = { let m = hub.model().await; match m.page(&hub.store, th, before, 32) {
+        let (page, rows) = match hub.page(th, before, 32).await {
             Ok(p) => { // the page cuts activity text at 513 characters; the handoff cuts its own (Hand.line)
                 let rows: Vec<_> = p.rows.iter().filter(|r| p.ids.contains(&r.ord.to_string()) && r.thread == th)
-                    .filter_map(|r| m.row(&hub.store, crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }, th, false).ok()).collect();
+                    .filter_map(|r| crate::model::Model::hydrate_row(&hub.store, crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }, false).ok()).collect();
                 (p, rows) }
-            Err(_) => break } };
+            Err(_) => break };
         for r in rows { out.push(Line { id: r.id.clone(), msg: r.kind == "msg", role: r.role.clone(), kind: r.akind.clone(), text: r.text.clone() }) }
         if out.len() >= max { break }
         match page.ids.last().and_then(|l| l.parse::<u64>().ok()) { Some(l) if page.ids.len() == 32 && l > 1 => before = l, _ => break }
