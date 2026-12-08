@@ -544,6 +544,30 @@ final class Journeys: XCTestCase {
         }
     }
 
+    /// The Files quick-edit (DataViewer.swift DataQuickEdit; Android: scripts/mobile/android-files-edit.sh) against scripts/mobile/ios-files-edit.sh's
+    /// hub: the thread's Files tab, README.md read, Edit, typed text says Unsaved, Save writes it through the hub (the script checks the disk), Share
+    /// opens the share sheet with the file.
+    func test_files_edit() {
+        d = Driver("files-edit"); defer { d.finish() }
+        d.app.terminate()
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "viewer:t1", "BACKPLANE_PERFORMANCE": "1"]
+        d.app.launch(); d.skipTour()
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard"); if sb.buttons["Allow"].waitForExistence(timeout: 4) { sb.buttons["Allow"].tap() }
+        guard d.step("the Files tab lists the project", timeout: 40, act: {}, expect: { d.el("data.file.README.md").exists }) else { return }
+        d.shot("01-files")
+        guard d.step("README.md opens, read", timeout: 20, act: { d.tap(d.el("data.file.README.md")) }, expect: { d.el("data.preview.share").exists && d.label("Motor driver board").exists }) else { return }
+        Thread.sleep(forTimeInterval: 1); d.shot("02-read")
+        guard d.step("Edit turns it into a text editor", act: { d.tap(d.app.buttons["Edit"].firstMatch) }, expect: { d.el("data.edit.field").exists }) else { return }
+        let field = d.el("data.edit.field")
+        d.step("typed text says Unsaved", act: { d.tap(field); d.type(field, "Rev B ") }, expect: { d.el("data.edit.dirty").exists })
+        d.shot("03-edit-dirty")
+        d.step("Save writes it", timeout: 20, act: { d.tap(d.el("data.edit.save")) }, expect: { d.label("Saved").exists && !d.el("data.edit.dirty").exists })
+        d.tap(d.app.buttons["Read"].firstMatch); Thread.sleep(forTimeInterval: 1)
+        d.shot("04-saved")
+        d.step("Share opens the share sheet with the file", timeout: 20, act: { d.tap(d.el("data.preview.share")) }, expect: { d.app.otherElements["ActivityListView"].exists || d.label("README").exists && d.app.buttons["Copy"].exists || d.app.collectionViews.count > 0 && d.label("Copy").exists })
+        Thread.sleep(forTimeInterval: 1.5); d.shot("05-share-sheet")
+    }
+
     /// The BOM and Checks panels under the schematic (DataMgmt.swift; Android: scripts/mobile/android-mgmt.sh) against scripts/mobile/ios-mgmt-journey.sh's
     /// hub: the tabs of the strip, the BOM's rows with stock in words, a line's MPN written into the saved schematic and put back, the findings by rule.
     func test_mgmt() {
