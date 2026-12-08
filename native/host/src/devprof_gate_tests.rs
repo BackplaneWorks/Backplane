@@ -10,7 +10,9 @@ fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_e
 #[test] fn the_feature_is_off_by_default_in_both_apps() {
     for p in ["native/host/Cargo.toml", "native/gpui/Cargo.toml"] {
         let t = read(p);
-        assert!(t.contains("dev-profile = [\"dep:bp-prof\"]"), "{p}: the feature only pulls in bp-prof");
+        let feat = t.lines().find(|l| l.starts_with("dev-profile = [")).unwrap_or_else(|| panic!("{p}: no dev-profile feature"));
+        assert!(feat.contains("\"dep:bp-prof\""), "{p}: the feature pulls in bp-prof: {feat}");
+        assert!(feat.trim_start_matches("dev-profile = [").trim_end_matches(']').split(',').all(|x| { let x = x.trim().trim_matches('"'); x == "dep:bp-prof" || x == "gpui/dev-profile" }), "{p}: and nothing else (the vendored gpui's notify hook at most): {feat}");
         assert!(t.contains("bp-prof = { path") && t.contains("optional = true }"), "{p}: bp-prof is optional");
         let default = t.lines().find(|l| l.trim_start().starts_with("default =")).unwrap_or("");
         assert!(!default.contains("dev-profile"), "{p}: dev-profile is never a default feature: {default}");
@@ -25,6 +27,12 @@ fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_e
             assert!(!(l.contains("--features") && l.contains("dev-profile")) && !l.contains("BACKPLANE_DEV_PROFILE=1"), "{}: {l}", f.display());
         }
     }
+    // the web client: its profiler is compiled in only by `build.ts --dev-profile`, into web/dist-dev-profile (ignored by git), never web/dist
+    let build = read("web/build.ts");
+    assert!(build.contains("__BP_DEV_PROFILE__: DEV_PROFILE ? \"true\" : \"false\"") && build.contains("\"dist-dev-profile\" : \"dist\""), "web/build.ts defines the flag and keeps the dev bundle apart");
+    let web_mark = ["bp-dev-profile-web", "-enabled"].concat();
+    assert!(!read("web/dist/assets/app.js").contains(&web_mark), "the shipped web bundle has no profiler");
+    assert!(read(".gitignore").lines().any(|l| l.trim() == "web/dist-dev-profile/"));
     let rel = read(".github/workflows/release.yml");
     assert!(rel.contains("scripts/check-no-dev-profile.sh \"native/host/target/release/backplane-hub") && rel.contains("native/gpui/target/release/backplane-gpui"), "release.yml scans the hub and the window");
     assert!(read(".github/workflows/nightly.yml").contains("uses: ./.github/workflows/release.yml"), "nightly builds through release.yml, so its guard covers nightlies");

@@ -966,6 +966,11 @@ mod tests {
         let t = r["slow_traces"].as_array().unwrap().iter().find(|t| t["name"] == "rpc.view.open").expect("view.open kept with rpc=0");
         let names = t["children"].to_string(); assert!(names.contains("present.view"), "present.view nests under the request across spawn_blocking: {t}");
         assert!(r["text"].as_str().unwrap().contains("TOP HOTSPOTS"));
+        // the web client's values (web/src/dev-profile.ts) become web.jsonl snapshots beside the hub's, read back by the same report
+        let w = h.request(&mut c, &json!({"id":5,"m":"dev.profile.web","p":{"spans":{"rpc.view.update":[3.5, 4.0, 9.0],"frame":[16.0, 33.0]},"counters":{"frame.jank16":1},"ua":"test"}})).await;
+        assert_eq!(w[0]["result"]["written"], 2);
+        let snaps = bp_prof::report::load_dir(&bp_prof::dir_of(&h.cfg.home)); let web = snaps.iter().find(|s| s["app"] == "web").expect("web.jsonl");
+        assert_eq!(web["spans"].as_array().unwrap().len(), 2); assert_eq!(web["counters"]["frame.jank16"], 1);
     }
     #[tokio::test] async fn stale_and_invalid_requests_are_refused() {
         let h = start_hub("stale", Arc::new(Canned { reply: json!({"remoteReady":true,"shown":{},"session":{},"cmds":[]}) })).await;
