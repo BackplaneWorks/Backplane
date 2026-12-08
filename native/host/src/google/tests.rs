@@ -311,3 +311,71 @@ async fn google_here_skips_tailscale_when_tailnet_is_disabled() {
     assert!(!r.hub.tailnet());
     assert_eq!(r.g.here().await, "");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gmail_send_always_requires_per_message_click_even_with_focus_off_session_grant_or_run() {
+    let r = rig("send-gate").await;
+    let id = sign_in(&r).await;
+    r.g.grant(&r.bot, &id, true).await.unwrap();
+    // Explicitly ensure focus.enabled is off
+    let _ = r.hub.commit(&json!({"$":"SettingSet","key":crate::bots::focus::SETTING_ENABLED,"value":"off","at":1})).await;
+    // Simulate a legacy standing session grant in the event log for gmail_send: World must ignore/purge it
+    let _ = r.hub.commit(&json!({"$":"AskOpened","id":"q-legacy","thread":r.thread,"kind":"approval","tool":"gmail_send","detail":"old","options":"","at":2})).await;
+    let _ = r.hub.commit(&json!({"$":"AskClosed","id":"q-legacy","answer":"session","at":3})).await;
+    assert!(!r.ag.world().await.sessions.contains(&(r.thread.clone(), "gmail_send".to_string())), "gmail_send must never enter World.sessions");
+    // Even if someone answers "session" on a gmail_send ask, it MUST NOT send and MUST NOT create a session grant
+    let g = r.g.clone(); let th = r.thread.clone();
+    let call = tokio::spawn(async move { g.call(&th, "gmail_send", &json!({"to":"ada@example.com","subject":"No session","body":"Test"})).await });
+    answer_next(&r, "gmail_send", "session").await;
+    assert_eq!(text(&call.await.unwrap()), "The person declined this.");
+    assert!(r.mock.saw("POST", "/upload/gmail/v1/users/me/messages/send").is_empty());
+    assert!(!r.ag.world().await.sessions.contains(&(r.thread.clone(), "gmail_send".to_string())));
+    // Even inside a mailroom run (RunSet for the thread), gmail_send MUST still open AskOpened and wait for "accept"
+    let _ = r.hub.commit(&json!({"$":"RunSet","thread":r.thread,"bot":r.bot,"conv":"c1","mail":"m1","at":4})).await;
+    let g = r.g.clone(); let th = r.thread.clone();
+    let call = tokio::spawn(async move { g.call(&th, "gmail_send", &json!({"to":"ada@example.com","subject":"Run gate","body":"Body"})).await });
+    let detail = answer_next(&r, "gmail_send", "accept").await;
+    assert!(detail.contains("To: ada@example.com") && detail.contains("Subject: Run gate"), "{detail}");
+    assert!(text(&call.await.unwrap()).starts_with("Sent ("));
+    assert_eq!(r.mock.saw("POST", "/upload/gmail/v1/users/me/messages/send").len(), 1);
+    // Every gmail_send attempt (declined & sent) must be recorded in ActivityLogged
+    let audits: Vec<String> = log(&r.hub).into_iter()
+        .filter(|e| e["$"] == "ActivityLogged" && e["kind"] == "gmail_send")
+        .map(|e| e["summary"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(audits.iter().any(|s| s.contains("declined") && s.contains("ada@example.com") && s.contains("No session")), "{audits:?}");
+    assert!(audits.iter().any(|s| s.contains("approved & sent") && s.contains("ada@example.com") && s.contains("Run gate") && s.contains("ask=q")), "{audits:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_calendar_invites_always_require_explicit_click_even_with_focus_off_and_session_grant() {
+    let r = rig("cal-ext-gate").await;
+    let id = sign_in(&r).await;
+    r.g.grant(&r.bot, &id, true).await.unwrap();
+    let _ = r.hub.commit(&json!({"$":"SettingSet","key":crate::bots::focus::SETTING_ENABLED,"value":"off","at":1})).await;
+    // Grant a session approval on calendar_create via a solo event first
+    let g = r.g.clone(); let th = r.thread.clone();
+    let call = tokio::spawn(async move { g.call(&th, "calendar_create", &json!({"summary":"Solo","start":"2026-11-20","end":"2026-11-20","all_day":true})).await });
+    answer_next(&r, "calendar_create", "session").await;
+    assert!(text(&call.await.unwrap()).starts_with("Created:"));
+    assert!(r.ag.world().await.sessions.contains(&(r.thread.clone(), "calendar_create".to_string())));
+    // Now call calendar_create with an EXTERNAL attendee: MUST STILL open AskOpened despite session grant & focus=off!
+    let g = r.g.clone(); let th = r.thread.clone();
+    let call = tokio::spawn(async move { g.call(&th, "calendar_create", &json!({"summary":"External sync","start":"2026-11-22T10:00:00Z","end":"2026-11-22T11:00:00Z","attendees":["guest@example.com"]})).await });
+    let detail = answer_next(&r, "calendar_create", "decline").await;
+    assert!(detail.contains("External sync") && detail.contains("guest@example.com"), "{detail}");
+    assert_eq!(text(&call.await.unwrap()), "The person declined this.");
+    // Same for calendar_update on an event with external attendees even inside a mailroom run
+    let _ = r.hub.commit(&json!({"$":"RunSet","thread":r.thread,"bot":r.bot,"conv":"c2","mail":"m2","at":5})).await;
+    let g = r.g.clone(); let th = r.thread.clone();
+    let call = tokio::spawn(async move { g.call(&th, "calendar_update", &json!({"id":"4kq2v7e1sd0m8b3o1jq5rbl1ag","start":"2026-11-13T11:00:00-08:00"})).await });
+    let detail = answer_next(&r, "calendar_update", "accept").await;
+    assert!(detail.contains("Board review"), "{detail}");
+    assert!(text(&call.await.unwrap()).starts_with("Updated:"));
+    let audits: Vec<String> = log(&r.hub).into_iter()
+        .filter(|e| e["$"] == "ActivityLogged" && (e["kind"] == "calendar_create" || e["kind"] == "calendar_update"))
+        .map(|e| e["summary"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(audits.iter().any(|s| s.contains("calendar_create declined") && s.contains("guest@example.com")), "{audits:?}");
+    assert!(audits.iter().any(|s| s.contains("calendar_update approved & applied") && s.contains("4kq2v7e1sd0m8b3o1jq5rbl1ag")), "{audits:?}");
+}

@@ -20,7 +20,7 @@ fn bash_risky(s: &str) -> bool {
 fn bash(tool: &str) -> bool { any(&["Bash", "bash", "exec_command", "shell", "work_run", "terminal_open", "terminal_send", "secret_run"], tool) }
 /// Charter.risky
 pub fn risky(tool: &str, input: &Value) -> bool {
-    any(&["gmail_send", "gmail_reply", "send_email", "reply_email", "deploy_restart", "deploy_main", "purchase", "order", "store_", "sandbox_create", "boat_new", "boat_create", "delete", "webhook"], tool)
+    any(&["gmail_send", "gmail_reply", "send_email", "reply_email", "calendar_create", "calendar_update", "calendar_delete", "deploy_restart", "deploy_main", "purchase", "order", "store_", "sandbox_create", "boat_new", "boat_create", "delete", "webhook"], tool)
         || (bash(tool) && bash_risky(&command(input)))
         || (any(&["room_post", "mail", "thread_send"], tool) && any(&["~", "peer:", ":room:", "https://", "http://"], gs(input, "to").or_else(|| gs(input, "room")).unwrap_or("")))
 }
@@ -34,7 +34,7 @@ pub fn line(text: &str, tool: &str, input: &Value) -> String {
     text.split('\n').map(str::trim).find(|h| h.strip_prefix("may:").map_or(false, |g| grant(g.trim(), tool, input))).unwrap_or("").to_string()
 }
 /// Charter.allows
-pub fn allows(text: &str, tool: &str, input: &Value) -> bool { !line(text, tool, input).is_empty() }
+pub fn allows(text: &str, tool: &str, input: &Value) -> bool { !crate::google::tools::never_auto_approve(tool) && !line(text, tool, input).is_empty() }
 
 #[cfg(test)]
 mod tests {
@@ -42,6 +42,8 @@ mod tests {
     #[test] fn a_charter_grants_only_what_it_names() {
         let c = "may: tool:deploy_main\nmay: bash:git status\nescalate: the rest";
         assert!(allows(c, "deploy_main", &json!({}))); assert!(!allows(c, "deploy_restart", &json!({})));
+        assert!(!allows("may: tool:gmail_send\nmay: tool:send_email", "gmail_send", &json!({})), "gmail_send can never be auto-allowed by a charter");
+        assert!(risky("calendar_create", &json!({})) && risky("calendar_update", &json!({})) && risky("calendar_delete", &json!({})));
         assert!(allows(c, "Bash", &json!({"command":"cd /x && git status -s"})), "one leading cd is stripped");
         assert!(!allows(c, "Bash", &json!({"command":"git status; rm -rf x"})), "a prefix never authorizes a tail");
         assert_eq!(line(c, "Bash", &json!({"command":"git status"})), "may: bash:git status");

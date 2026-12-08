@@ -65,6 +65,19 @@ impl ToolSet for GoogleTools {
 /// An approval's answer.
 enum Asked { Yes, No }
 
+/// Tools that must NEVER be auto-approved by a session grant, timebox grant, mailroom charter,
+/// or `focus.enabled == off`: every invocation requires an explicit per-message human click.
+pub use crate::agents::world::never_auto_approve;
+
+/// True when any attendee email belongs to someone other than the Google account owner.
+pub(crate) fn has_external_attendees(attendees: &[String], owner_email: &str) -> bool {
+    let owner = owner_email.trim();
+    attendees.iter().any(|e| {
+        let t = e.trim();
+        !t.is_empty() && !t.eq_ignore_ascii_case(owner)
+    })
+}
+
 impl Google {
     /// The tool list decides from what was last folded (bots' threads, the grants kept beside them); `call` decides again.
     pub fn listed(&self, thread: &str) -> bool {
@@ -111,21 +124,31 @@ impl Google {
     async fn get(&self, a: &Acct, path: &str) -> Result<net::Resp, String> { let url = self.ends.api(path); self.api(a, |t| net::Req::get(url.clone(), t)).await }
     async fn get_ok(&self, a: &Acct, path: &str) -> Result<Value, String> { let r = self.get(a, path).await?; if r.ok() { Ok(r.json()) } else { Err(r.fail()) } }
 
-    /// The person's answer to an approval: a session grant skips it; else an ask is opened and waited for. In a run the charter has decided.
-    async fn ask(&self, thread: &str, tool: &str, detail: &str, run: bool) -> Result<Asked, String> {
-        self.ask_with_policy(thread, tool, detail, run, true).await
-    }
-    /// Strict approval check used when Executive Focus guardrails prohibit auto-execution (emails & external calendar invites).
-    async fn ask_with_policy(&self, thread: &str, tool: &str, detail: &str, run: bool, allow_bypass: bool) -> Result<Asked, String> {
-        if allow_bypass && run { return Ok(Asked::Yes) }
+    /// Strict approval check. When `allow_bypass` is false (ALWAYS for `gmail_send` and external calendar invites,
+    /// even when `focus.enabled == off`, in a mailroom run, or if a standing/session grant exists), this ALWAYS opens
+    /// a fresh `AskOpened` card and requires an explicit per-action `"accept"` click. Returns `(Asked, ask_id)`.
+    async fn ask_with_policy(&self, thread: &str, tool: &str, detail: &str, run: bool, allow_bypass: bool) -> Result<(Asked, String), String> {
+        let allow_bypass = allow_bypass && !never_auto_approve(tool);
+        if allow_bypass && run { return Ok((Asked::Yes, String::new())) }
         let ag = self.agents().ok_or("the agents are not running")?;
-        if allow_bypass && ag.world().await.sessions.contains(&(thread.to_string(), tool.to_string())) { return Ok(Asked::Yes) }
+        if allow_bypass && ag.world().await.sessions.contains(&(thread.to_string(), tool.to_string())) { return Ok((Asked::Yes, String::new())) }
         let now = super::now_s(); let id = crate::agents::lines::hub_id("q", now, ag.seq_n());
         let (tx, rx) = tokio::sync::oneshot::channel();
         ag.parked.lock().unwrap().insert(id.clone(), crate::agents::mcp::Parked { thread: thread.into(), tool: tool.into(), input: Value::Null, id: Value::Null, tx });
         let pend = ag.pending_ev(thread, 1, "", now).await;
         ag.commit_events(vec![json!({"$":"AskOpened","id":id,"thread":thread,"kind":"approval","tool":tool,"detail":detail,"options":"","at":now}), pend]).await;
-        match rx.await { Ok(a) if a == "accept" || a == "session" => Ok(Asked::Yes), Ok(_) => Ok(Asked::No), Err(_) => Err("the question was closed before the person answered it (Backplane restarted?): nothing was done".into()) }
+        match rx.await {
+            Ok(a) if a == "accept" || (allow_bypass && a == "session") => Ok((Asked::Yes, id)),
+            Ok(_) => Ok((Asked::No, id)),
+            Err(_) => Err("the question was closed before the person answered it (Backplane restarted?): nothing was done".into()),
+        }
+    }
+    /// Record an explicit audit entry in `ActivityLogged` for external email/calendar mutations.
+    async fn audit(&self, thread: &str, tool: &str, tone: &str, summary: String) {
+        let Some(ag) = self.agents() else { return };
+        let now = super::now_s();
+        let act = crate::agents::lines::hub_id("ga", now, ag.seq_n());
+        ag.commit_events(vec![json!({"$":"ActivityLogged","thread":thread,"act":act,"tone":tone,"kind":tool,"summary":summary,"at":now})]).await;
     }
     async fn focus_settings(&self) -> crate::bots::focus::FocusSettings {
         let enabled = self.hub.setting(crate::bots::focus::SETTING_ENABLED).await;
@@ -160,14 +183,28 @@ impl Google {
             if gmail::content(args) { return Err("send a draft as it is, or update it with gmail_draft first".into()) }
             let d = self.get_ok(a, &gmail::draft_path(&draft)).await.map_err(|e| format!("could not read the draft: {e}"))?;
             let mid = d["message"]["id"].as_str().unwrap_or("").to_string();
-            let fs = self.focus_settings().await;
-            if let Asked::No = self.ask_with_policy(thread, tool, &gmail::draft_review(&a.email, &d), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
+            let (asked, ask_id) = self.ask_with_policy(thread, tool, &gmail::draft_review(&a.email, &d), run, false).await?;
+            if let Asked::No = asked {
+                self.audit(thread, tool, "info", format!("gmail_send declined (account={} draft={} ask={ask_id})", a.email, draft)).await;
+                return Ok("The person declined this.".into());
+            }
             // a draft is sent only as it was reviewed: updating a draft gives it a new message id
             let now = self.get_ok(a, &gmail::draft_path(&draft)).await.map(|d| d["message"]["id"].as_str().unwrap_or("").to_string()).unwrap_or_default();
-            if now != mid { return Err("the draft changed after the person reviewed it; ask to send it again".into()) }
+            if now != mid {
+                self.audit(thread, tool, "error", format!("gmail_send aborted: draft changed after review (account={} draft={} ask={ask_id})", a.email, draft)).await;
+                return Err("the draft changed after the person reviewed it; ask to send it again".into());
+            }
             let url = self.ends.api(&gmail::draft_send_path()); let body = json!({"id":draft});
             let r = self.api(a, |t| net::Req::json("POST", url.clone(), t, &body)).await?;
-            return if r.ok() { Ok(gmail::sent(&r.json())) } else { Err(r.fail()) }
+            return if r.ok() {
+                let res = gmail::sent(&r.json());
+                self.audit(thread, tool, "info", format!("gmail_send approved & sent (account={} draft={} ask={ask_id}): {res}", a.email, draft)).await;
+                Ok(res)
+            } else {
+                let e = r.fail();
+                self.audit(thread, tool, "error", format!("gmail_send failed (account={} draft={} ask={ask_id}): {e}", a.email, draft)).await;
+                Err(e)
+            };
         }
         let (reply, th) = (s(args, "reply_to").trim().to_string(), s(args, "thread").trim().to_string());
         let orig = if !reply.is_empty() { Some(gmail::orig(&self.get_ok(a, &gmail::msg_meta_path(&reply)).await.map_err(|e| format!("could not read the message to reply to: {e}"))?)) }
@@ -181,14 +218,31 @@ impl Google {
         let raw = gmail::compose(&m, &atts, &nonce);
         let (meta, path, method) = if tool == "gmail_draft" { (gmail::json_draft(&draft, &m.thread), gmail::upload_draft(&draft), if draft.is_empty() { "POST" } else { "PUT" }) } else { (gmail::json_send(&m.thread), gmail::upload_send(), "POST") };
         let (ctype, body) = gmail::upload(&meta, &raw, &nonce);
+        let mut send_ask_id = String::new();
         if tool == "gmail_send" {
-            let fs = self.focus_settings().await;
-            if let Asked::No = self.ask_with_policy(thread, tool, &gmail::review("", &a.email, &m, &gmail::att_line(&atts)), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
+            let (asked, ask_id) = self.ask_with_policy(thread, tool, &gmail::review("", &a.email, &m, &gmail::att_line(&atts)), run, false).await?;
+            send_ask_id = ask_id;
+            if let Asked::No = asked {
+                self.audit(thread, tool, "info", format!("gmail_send declined (account={} to={} subject={:?} ask={send_ask_id})", a.email, m.to, m.subject)).await;
+                return Ok("The person declined this.".into());
+            }
         }
         let url = self.ends.api(&path);
         let r = self.api(a, |t| net::Req { method, url: url.clone(), headers: vec![format!("Authorization: Bearer {t}"), ctype.clone()], body: Some(body.clone()), secs: 120 }).await?;
-        if !r.ok() { return Err(r.fail()) }
-        Ok(if tool == "gmail_draft" { gmail::draft_saved(&r.json()) } else { gmail::sent(&r.json()) })
+        if !r.ok() {
+            let e = r.fail();
+            if tool == "gmail_send" {
+                self.audit(thread, tool, "error", format!("gmail_send failed (account={} to={} subject={:?} ask={send_ask_id}): {e}", a.email, m.to, m.subject)).await;
+            }
+            return Err(e);
+        }
+        if tool == "gmail_draft" {
+            Ok(gmail::draft_saved(&r.json()))
+        } else {
+            let res = gmail::sent(&r.json());
+            self.audit(thread, tool, "info", format!("gmail_send approved & sent (account={} to={} subject={:?} ask={send_ask_id}): {res}", a.email, m.to, m.subject)).await;
+            Ok(res)
+        }
     }
 
     // ---- Calendar ----
@@ -203,13 +257,14 @@ impl Google {
         let all = args.get("all_day").and_then(Value::as_bool).unwrap_or(false);
         if s(args, "start").trim().is_empty() || (s(args, "end").trim().is_empty() && !all) { return Err("start and end is required".into()) }
         let fs = self.focus_settings().await;
-        let skip_ask = if fs.enabled {
-            let attendees = cal::emails(args.get("attendees"));
+        let attendees = cal::emails(args.get("attendees"));
+        let external = has_external_attendees(&attendees, &a.email);
+        let skip_ask = if fs.enabled && !external {
             matches!(
                 crate::bots::focus::evaluate_autonomy(
                     &crate::bots::focus::ActionKind::CalendarCreate {
                         summary: s(args, "summary").to_string(),
-                        attendees,
+                        attendees: attendees.clone(),
                         owner_email: Some(a.email.clone()),
                     },
                     &fs,
@@ -219,12 +274,32 @@ impl Google {
         } else {
             false
         };
+        let mut ask_id = String::new();
         if !skip_ask {
-            if let Asked::No = self.ask_with_policy(thread, "calendar_create", &format!("{}{}", Self::acct_line(args), cal::create_detail(args)), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
+            let (asked, aid) = self.ask_with_policy(thread, "calendar_create", &format!("{}{}", Self::acct_line(args), cal::create_detail(args)), run, !fs.enabled && !external).await?;
+            ask_id = aid;
+            if let Asked::No = asked {
+                if external {
+                    self.audit(thread, "calendar_create", "info", format!("calendar_create declined (account={} attendees={} summary={:?} ask={ask_id})", a.email, attendees.join(","), s(args, "summary"))).await;
+                }
+                return Ok("The person declined this.".into());
+            }
         }
-        let body = cal::create_body(args); let url = self.ends.api(&cal::insert_path(!cal::emails(args.get("attendees")).is_empty()));
+        let body = cal::create_body(args); let url = self.ends.api(&cal::insert_path(!attendees.is_empty()));
         let r = self.api(a, |t| net::Req::json("POST", url.clone(), t, &body)).await?;
-        if r.ok() { Ok(cal::created(&r.json())) } else { Err(r.fail()) }
+        if r.ok() {
+            let res = cal::created(&r.json());
+            if external {
+                self.audit(thread, "calendar_create", "info", format!("calendar_create approved & sent (account={} attendees={} summary={:?} ask={ask_id})", a.email, attendees.join(","), s(args, "summary"))).await;
+            }
+            Ok(res)
+        } else {
+            let e = r.fail();
+            if external {
+                self.audit(thread, "calendar_create", "error", format!("calendar_create failed (account={} attendees={} summary={:?} ask={ask_id}): {e}", a.email, attendees.join(","), s(args, "summary"))).await;
+            }
+            Err(e)
+        }
     }
     /// calendar_update and calendar_delete: the event fetched first, the arguments settled and shown in words, then exactly those run
     async fn change(&self, thread: &str, tool: &str, a: &Acct, args: &Value, run: bool) -> Result<String, String> {
@@ -239,14 +314,15 @@ impl Google {
         let old = r.json();
         let (res, detail) = if update { let res = cal::resolve(&old, args); let d = cal::change_detail(&old, &res); (res, d) } else { (json!({"_notify": old["attendees"].as_array().map_or(false, |x| !x.is_empty())}), cal::delete_detail(&old)) };
         let fs = self.focus_settings().await;
-        let skip_ask = if update && fs.enabled {
-            let mut attendees = cal::emails(res.get("attendees"));
-            attendees.extend(cal::emails(old.get("attendees")));
+        let mut attendees = cal::emails(res.get("attendees"));
+        attendees.extend(cal::emails(old.get("attendees")));
+        let external = has_external_attendees(&attendees, &a.email);
+        let skip_ask = if update && fs.enabled && !external {
             matches!(
                 crate::bots::focus::evaluate_autonomy(
                     &crate::bots::focus::ActionKind::CalendarUpdate {
                         id: id.clone(),
-                        attendees,
+                        attendees: attendees.clone(),
                         owner_email: Some(a.email.clone()),
                     },
                     &fs,
@@ -256,14 +332,31 @@ impl Google {
         } else {
             false
         };
+        let mut ask_id = String::new();
         if !skip_ask {
-            if let Asked::No = self.ask_with_policy(thread, tool, &format!("{}{detail}", Self::acct_line(args)), run, !fs.enabled).await? { return Ok("The person declined this.".into()) }
+            let (asked, aid) = self.ask_with_policy(thread, tool, &format!("{}{detail}", Self::acct_line(args)), run, !fs.enabled && !external).await?;
+            ask_id = aid;
+            if let Asked::No = asked {
+                if external {
+                    self.audit(thread, tool, "info", format!("{tool} declined (account={} id={id} attendees={} ask={ask_id})", a.email, attendees.join(","))).await;
+                }
+                return Ok("The person declined this.".into());
+            }
         }
         let url = self.ends.api(&cal::patch_path(&id, cal::told(&res)));
         let r = if update { let body = cal::patch_body(&res); self.api(a, |t| net::Req::json("PATCH", url.clone(), t, &body)).await? }
             else { self.api(a, |t| { let mut q = net::Req::get(url.clone(), t); q.method = "DELETE"; q }).await? };
         if cal::gone(&r.code) { return Err(cal::nosuch(&id)) }
-        if !r.ok() { return Err(r.fail()) }
+        if !r.ok() {
+            let e = r.fail();
+            if external {
+                self.audit(thread, tool, "error", format!("{tool} failed (account={} id={id} attendees={} ask={ask_id}): {e}", a.email, attendees.join(","))).await;
+            }
+            return Err(e);
+        }
+        if external {
+            self.audit(thread, tool, "info", format!("{tool} approved & applied (account={} id={id} attendees={} ask={ask_id})", a.email, attendees.join(","))).await;
+        }
         Ok(if update { cal::updated(&r.json()) } else { cal::deleted(&old) })
     }
 }

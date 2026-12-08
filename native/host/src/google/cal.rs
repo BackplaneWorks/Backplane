@@ -49,7 +49,11 @@ pub fn updated(e: &Value) -> String { format!("Updated:\n{}", event_line(e)) }
 
 /// Cal.emails: attendees as a JSON array of emails, or one comma-separated string
 pub fn emails(v: Option<&Value>) -> Vec<String> {
-    let raw: Vec<String> = match v { Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(), Some(Value::String(t)) => t.split(',').map(str::to_string).collect(), _ => vec![] };
+    let raw: Vec<String> = match v {
+        Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().or_else(|| x.get("email").and_then(Value::as_str)).map(str::to_string)).collect(),
+        Some(Value::String(t)) => t.split(',').map(str::to_string).collect(),
+        _ => vec![],
+    };
     raw.into_iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 fn at(all_day: bool, v: &str, tz: &str) -> Value { if all_day { json!({"date": v.chars().take(10).collect::<String>()}) } else if tz.is_empty() { json!({"dateTime": v}) } else { json!({"dateTime": v, "timeZone": tz}) } }

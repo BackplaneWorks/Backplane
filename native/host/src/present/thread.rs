@@ -844,7 +844,7 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
                 "gmail_send" => if detail.starts_with("Draft:") { "Send this draft?".into() } else { "Send this email?".into() },
                 "calendar_create" => "Create this event?".into(), "calendar_update" => "Change this event?".into(), "calendar_delete" => "Delete this event?".into(),
                 "order_quote" => "Send these files for a quote?".into(), t => format!("Allow {t}?") } };
-        let bkind = if kind == "approval" && tool == "order_quote" { "send" } else { kind.as_str() };
+        let bkind = if kind == "approval" && matches!(tool.as_str(), "order_quote" | "gmail_send") { "send" } else { kind.as_str() };
         let buttons: Vec<Value> = if tool == "settings_proposal" { vec![btn("Approve", format!("{id}|accept"), true), btn("Reject", format!("{id}|decline"), false)] } else {
             match bkind {
                 "plan" => vec![btn("Implement", format!("{id}|implement"), true), btn("Dismiss", format!("{id}|dismiss"), false)],

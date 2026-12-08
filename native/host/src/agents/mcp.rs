@@ -483,7 +483,7 @@ impl Mcp {
         };
         let (session_allowed, thread_project) = {
             let w = ag.world().await;
-            let s_ok = w.sessions.contains(&(thread.to_string(), tool.clone()));
+            let s_ok = !crate::google::tools::never_auto_approve(&tool) && w.sessions.contains(&(thread.to_string(), tool.clone()));
             let proj = w
                 .threads
                 .get(thread)
@@ -492,6 +492,7 @@ impl Mcp {
             (s_ok, proj)
         };
         if kind == "approval"
+            && !crate::google::tools::never_auto_approve(&tool)
             && (session_allowed
                 || crate::present::bot_tasks::has_active_timebox_grant(
                     &ag.hub.cfg.home,

@@ -1421,7 +1421,7 @@ impl Actor {
     /// A permission/question the process asked (providers::Driver docs): allowed-for-session answers at once, else an ask for the person.
     async fn driver_ask(&mut self, request: &Value, at: u64) -> Option<Vec<Value>> {
         let info = self.driver.as_ref()?.ask_info(request)?; let th = self.th.clone();
-        let session_ok = info.kind == "approval" && self.ag.world().await.sessions.contains(&(th.clone(), info.tool.clone())); // Perm.session_ok
+        let session_ok = info.kind == "approval" && !crate::google::tools::never_auto_approve(&info.tool) && self.ag.world().await.sessions.contains(&(th.clone(), info.tool.clone())); // Perm.session_ok
         if session_ok { let lines = self.driver.as_mut().map(|d| d.answer(request, "accept")).unwrap_or_default(); if let Some(p) = &self.live_proc { for l in lines { let _ = p.input.try_send(l); } } return None }
         if self.asked.len() >= 16 { let lines = self.driver.as_mut().map(|d| d.answer(request, "deny")).unwrap_or_default(); if let Some(p) = &self.live_proc { for l in lines { let _ = p.input.try_send(l); } } return None } // bounded: too many waiting
         let ask = hub_id("q", at, self.ag.seq());
