@@ -16,28 +16,82 @@ import path from 'node:path';
 import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 
-async function resolvePackage() {
+// Polyfill ES2025 Iterator Helpers (Iterator.prototype.map/filter/flatMap/toArray/...) for Node 20 LTS,
+// since @tscircuit/capacity-autorouter uses Map.prototype.entries().map(...).
+const _iterProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+if (_iterProto && typeof _iterProto.map !== 'function') {
+  _iterProto.map = function* (fn) { let i = 0; for (const v of this) yield fn(v, i++); };
+  _iterProto.filter = function* (fn) { let i = 0; for (const v of this) if (fn(v, i++)) yield v; };
+  _iterProto.flatMap = function* (fn) { let i = 0; for (const v of this) yield* fn(v, i++); };
+  _iterProto.take = function* (n) { let i = 0; for (const v of this) { if (i++ >= n) break; yield v; } };
+  _iterProto.drop = function* (n) { let i = 0; for (const v of this) { if (i++ >= n) yield v; } };
+  _iterProto.toArray = function () { return Array.from(this); };
+  _iterProto.forEach = function (fn) { let i = 0; for (const v of this) fn(v, i++); };
+  _iterProto.some = function (fn) { let i = 0; for (const v of this) if (fn(v, i++)) return true; return false; };
+  _iterProto.every = function (fn) { let i = 0; for (const v of this) if (!fn(v, i++)) return false; return true; };
+  _iterProto.find = function (fn) { let i = 0; for (const v of this) if (fn(v, i++)) return v; return undefined; };
+  _iterProto.reduce = function (fn, init) {
+    let has = arguments.length >= 2, acc = init, i = 0;
+    for (const v of this) { if (!has) { acc = v; has = true; i++; } else acc = fn(acc, v, i++); }
+    if (!has) throw new TypeError('Reduce of empty iterator with no initial value');
+    return acc;
+  };
+}
+
+function packageDirs(scope, name, envVar) {
   const candidates = [];
-  if (process.env.TSCIRCUIT_MODULE_DIR) {
-    candidates.push(process.env.TSCIRCUIT_MODULE_DIR);
+  if (envVar && process.env[envVar]) {
+    candidates.push(process.env[envVar]);
   }
   const home = os.homedir();
+  if (process.env.BUN_INSTALL) {
+    candidates.push(path.join(process.env.BUN_INSTALL, 'install', 'global', 'node_modules', scope, name));
+  }
+  candidates.push(path.join(home, '.bun', 'install', 'global', 'node_modules', scope, name));
+  if (process.env.APPDATA) {
+    candidates.push(path.join(process.env.APPDATA, 'npm', 'node_modules', scope, name));
+  }
+  candidates.push(path.join(home, 'AppData', 'Roaming', 'npm', 'node_modules', scope, name));
+  if (process.env.NODE_PATH) {
+    for (const root of process.env.NODE_PATH.split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(root, scope, name));
+    }
+  }
   candidates.push(
-    path.join(home, '.bun', 'install', 'global', 'node_modules', '@tscircuit', 'capacity-autorouter'),
-    path.join(home, 'AppData', 'Roaming', 'npm', 'node_modules', '@tscircuit', 'capacity-autorouter'),
-    '/usr/local/lib/node_modules/@tscircuit/capacity-autorouter',
-    '/opt/homebrew/lib/node_modules/@tscircuit/capacity-autorouter',
+    path.join(home, '.npm-global', 'lib', 'node_modules', scope, name),
+    path.join('/opt/homebrew/lib/node_modules', scope, name),
+    path.join('/usr/local/lib/node_modules', scope, name),
+    path.join('/usr/lib/node_modules', scope, name),
   );
+  return candidates;
+}
 
-  for (const dir of candidates) {
+function packageEntryCandidates(pkg) {
+  const dot = pkg.exports?.['.'];
+  const dotImport = typeof dot === 'string' ? dot : (typeof dot?.import === 'string' ? dot.import : dot?.import?.default);
+  const dotDefault = typeof dot?.default === 'string' ? dot.default : dot?.default?.default;
+  return [
+    pkg.module,
+    dotImport,
+    dotDefault,
+    pkg.main,
+    'dist/index.js',
+    'dist/index.mjs',
+    'lib/index.ts',
+  ].filter((x) => typeof x === 'string');
+}
+
+async function resolvePackage() {
+  for (const dir of packageDirs('@tscircuit', 'capacity-autorouter', 'TSCIRCUIT_MODULE_DIR')) {
     const pkgPath = path.join(dir, 'package.json');
     if (!fs.existsSync(pkgPath)) continue;
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      const entry = pkg.module || pkg.exports?.['.']?.import || pkg.exports?.['.']?.default || pkg.main || 'dist/index.js';
-      const entryPath = path.resolve(dir, typeof entry === 'string' ? entry : 'dist/index.js');
-      if (fs.existsSync(entryPath)) {
-        return { version: String(pkg.version || 'unknown'), entryHref: pathToFileURL(entryPath).href };
+      for (const rel of packageEntryCandidates(pkg)) {
+        const entryPath = path.resolve(dir, rel);
+        if (fs.existsSync(entryPath)) {
+          return { version: String(pkg.version || 'unknown'), entryHref: pathToFileURL(entryPath).href };
+        }
       }
     } catch {}
   }
@@ -53,35 +107,21 @@ async function resolvePackage() {
 }
 
 async function resolveLengthMatchingPackage() {
-  const candidates = [];
-  if (process.env.TSCIRCUIT_LENGTH_MATCHING_DIR) {
-    candidates.push(process.env.TSCIRCUIT_LENGTH_MATCHING_DIR);
-  }
-  const home = os.homedir();
-  candidates.push(
-    path.join(home, '.bun', 'install', 'global', 'node_modules', '@tscircuit', 'length-matching-solver'),
-    path.join(home, 'AppData', 'Roaming', 'npm', 'node_modules', '@tscircuit', 'length-matching-solver'),
-    '/usr/local/lib/node_modules/@tscircuit/length-matching-solver',
-    '/opt/homebrew/lib/node_modules/@tscircuit/length-matching-solver',
-  );
-  for (const dir of candidates) {
+  const isBun = typeof process !== 'undefined' && Boolean(process.versions?.bun);
+  let tsOnlyFound = false;
+  for (const dir of packageDirs('@tscircuit', 'length-matching-solver', 'TSCIRCUIT_LENGTH_MATCHING_DIR')) {
     const pkgPath = path.join(dir, 'package.json');
     if (!fs.existsSync(pkgPath)) continue;
     try {
       const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-      const candidatesEntry = [
-        pkg.module,
-        pkg.exports?.['.']?.import,
-        pkg.exports?.['.']?.default,
-        pkg.main,
-        'dist/index.js',
-        'lib/index.ts',
-      ].filter((x) => typeof x === 'string');
-      for (const rel of candidatesEntry) {
+      for (const rel of packageEntryCandidates(pkg)) {
         const entryPath = path.resolve(dir, rel);
-        if (fs.existsSync(entryPath)) {
-          return { version: String(pkg.version || 'unknown'), entryHref: pathToFileURL(entryPath).href };
+        if (!fs.existsSync(entryPath)) continue;
+        if (!isBun && /\.[cm]?tsx?$/i.test(entryPath)) {
+          tsOnlyFound = true;
+          continue;
         }
+        return { version: String(pkg.version || 'unknown'), entryHref: pathToFileURL(entryPath).href };
       }
     } catch {}
   }
@@ -89,6 +129,11 @@ async function resolveLengthMatchingPackage() {
     const mod = await import('@tscircuit/length-matching-solver');
     return { version: 'installed', mod };
   } catch {}
+  if (tsOnlyFound) {
+    throw new Error(
+      '@tscircuit/length-matching-solver is installed as TypeScript source under node_modules and requires Bun (run with `bun` instead of `node`).'
+    );
+  }
   throw new Error(
     '@tscircuit/length-matching-solver is not installed. Install it once with `bun add -g github:tscircuit/length-matching-solver`.'
   );
@@ -484,7 +529,8 @@ async function main() {
   let hasExternalLm = false;
   if (hasHighSpeedTargets) {
     try {
-      await resolveLengthMatchingPackage();
+      const lmPkg = await resolveLengthMatchingPackage();
+      if (!lmPkg.mod) await import(lmPkg.entryHref);
       hasExternalLm = true;
     } catch {}
   }
@@ -541,9 +587,10 @@ async function main() {
   let totalElapsedMs = elapsed_ms;
   let lengthMatchingInfo = undefined;
 
-  // Stage-2 automatic serpentine length tuning: when buses or differentialPairs were requested,
-  // run our fast spatially-indexed LengthMatchingSolver on the freshly routed traces.
-  if (ok && hasHighSpeedTargets && finalTraces.length >= 2) {
+  // Stage-2 automatic serpentine length tuning: when external LengthMatchingSolver is loadable
+  // in this runtime (e.g. Bun with @tscircuit/length-matching-solver), run our spatially-indexed
+  // Stage-2 pass. Otherwise AutoroutingPipelineSolver already ran built-in length matching above.
+  if (ok && hasExternalLm && hasHighSpeedTargets && finalTraces.length >= 2) {
     try {
       const layerCount = srj.layerCount || 2;
       const routedHd = tracesToHdRoutes(

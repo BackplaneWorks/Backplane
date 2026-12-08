@@ -627,10 +627,20 @@ fn find_js_runtime() -> Option<String> {
         if let Some(p) = crate::mcpx::svc::which("bun.exe") {
             return Some(p.to_string_lossy().into_owned());
         }
-        if let Ok(profile) = std::env::var("USERPROFILE") {
-            let bun = std::path::PathBuf::from(&profile).join(".bun").join("bin").join("bun.exe");
+        if let Ok(bun_inst) = std::env::var("BUN_INSTALL") {
+            let bun = std::path::PathBuf::from(&bun_inst).join("bin").join("bun.exe");
             if bun.is_file() {
                 return Some(bun.to_string_lossy().into_owned());
+            }
+        }
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            for bun in [
+                std::path::PathBuf::from(&profile).join(".bun").join("bin").join("bun.exe"),
+                std::path::PathBuf::from(&profile).join(".local").join("bin").join("bun.exe"),
+            ] {
+                if bun.is_file() {
+                    return Some(bun.to_string_lossy().into_owned());
+                }
             }
         }
         if let Some(p) = crate::mcpx::svc::which("node.exe") {
@@ -640,6 +650,12 @@ fn find_js_runtime() -> Option<String> {
         if prog_node.is_file() {
             return Some(prog_node.to_string_lossy().into_owned());
         }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let local_node = std::path::PathBuf::from(&local).join("Programs").join("nodejs").join("node.exe");
+            if local_node.is_file() {
+                return Some(local_node.to_string_lossy().into_owned());
+            }
+        }
         None
     }
     #[cfg(not(windows))]
@@ -647,14 +663,40 @@ fn find_js_runtime() -> Option<String> {
         if let Some(p) = crate::mcpx::svc::which("bun") {
             return Some(p.to_string_lossy().into_owned());
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let bun = std::path::PathBuf::from(&home).join(".bun").join("bin").join("bun");
+        if let Ok(bun_inst) = std::env::var("BUN_INSTALL") {
+            let bun = std::path::PathBuf::from(&bun_inst).join("bin").join("bun");
             if bun.is_file() {
                 return Some(bun.to_string_lossy().into_owned());
             }
         }
+        if let Ok(home) = std::env::var("HOME") {
+            for bun in [
+                std::path::PathBuf::from(&home).join(".bun").join("bin").join("bun"),
+                std::path::PathBuf::from(&home).join(".local").join("bin").join("bun"),
+            ] {
+                if bun.is_file() {
+                    return Some(bun.to_string_lossy().into_owned());
+                }
+            }
+        }
+        for p in ["/opt/homebrew/bin/bun", "/usr/local/bin/bun"] {
+            if std::path::Path::new(p).is_file() {
+                return Some(p.to_string());
+            }
+        }
         if let Some(p) = crate::mcpx::svc::which("node") {
             return Some(p.to_string_lossy().into_owned());
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let local_node = std::path::PathBuf::from(&home).join(".local").join("bin").join("node");
+            if local_node.is_file() {
+                return Some(local_node.to_string_lossy().into_owned());
+            }
+        }
+        for p in ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"] {
+            if std::path::Path::new(p).is_file() {
+                return Some(p.to_string());
+            }
         }
         None
     }

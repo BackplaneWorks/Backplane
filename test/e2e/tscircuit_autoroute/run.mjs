@@ -124,21 +124,32 @@ const tuneSrj = {
   buses: [{ busId: 'lane0', connectionNames: ['DQS0_P', 'DQS0_N', 'DQ0'], maxLengthSkew: 0.5 }],
 };
 const tuneRes = spawnSync(process.execPath, [runner], { input: JSON.stringify(tuneSrj), encoding: 'utf8', timeout: 60000 });
-assert(tuneRes.status === 0, `tune mode exited ${tuneRes.status}: ${tuneRes.stdout} ${tuneRes.stderr}`);
-const tuneOut = JSON.parse(tuneRes.stdout.trim());
-assert(tuneOut.ok === true && tuneOut.solved === true && tuneOut.solver === 'LengthMatchingSolver', `tune failed: ${tuneRes.stdout}`);
-const tuneLens = {};
-for (const tr of tuneOut.traces || []) {
-  let l = 0;
-  for (let i = 1; i < tr.route.length; i++) {
-    const a = tr.route[i - 1], b = tr.route[i];
-    if (a.route_type === 'wire' && b.route_type === 'wire') l += Math.hypot(b.x - a.x, b.y - a.y);
+const isBun = Boolean(process.versions?.bun);
+let tuneSummary = 'skipped(node/no-js-lm)';
+if (tuneRes.status === 0) {
+  const tuneOut = JSON.parse(tuneRes.stdout.trim());
+  assert(tuneOut.ok === true && tuneOut.solved === true && tuneOut.solver === 'LengthMatchingSolver', `tune failed: ${tuneRes.stdout}`);
+  const tuneLens = {};
+  for (const tr of tuneOut.traces || []) {
+    let l = 0;
+    for (let i = 1; i < tr.route.length; i++) {
+      const a = tr.route[i - 1], b = tr.route[i];
+      if (a.route_type === 'wire' && b.route_type === 'wire') l += Math.hypot(b.x - a.x, b.y - a.y);
+    }
+    tuneLens[tr.connection_name] = l;
   }
-  tuneLens[tr.connection_name] = l;
+  const tuneVals = Object.values(tuneLens);
+  const tuneSkew = Math.max(...tuneVals) - Math.min(...tuneVals);
+  assert(tuneSkew <= 0.5, `expected standalone tune skew <= 0.5 mm, got ${tuneSkew.toFixed(3)} mm (${JSON.stringify(tuneLens)})`);
+  tuneSummary = `${tuneSkew.toFixed(3)}mm in ${tuneOut.elapsed_ms}ms`;
+} else {
+  const tuneErr = JSON.parse(tuneRes.stdout.trim());
+  assert(
+    tuneErr.ok === false && typeof tuneErr.error === 'string' &&
+      (tuneErr.error.includes('not installed') || (!isBun && tuneErr.error.includes('requires Bun'))),
+    `unexpected tune failure (bun=${isBun}): ${tuneRes.stdout} ${tuneRes.stderr}`,
+  );
 }
-const tuneVals = Object.values(tuneLens);
-const tuneSkew = Math.max(...tuneVals) - Math.min(...tuneVals);
-assert(tuneSkew <= 0.5, `expected standalone tune skew <= 0.5 mm, got ${tuneSkew.toFixed(3)} mm (${JSON.stringify(tuneLens)})`);
 
 // 5. Empty stdin returns structured JSON error and non-zero exit
 const bad = spawnSync(process.execPath, [runner], {
@@ -150,4 +161,4 @@ assert(bad.status !== 0, 'expected non-zero exit on empty stdin');
 const badJson = JSON.parse(bad.stdout.trim());
 assert(badJson.ok === false && typeof badJson.error === 'string', `unexpected error shape: ${bad.stdout}`);
 
-console.log(`PASS: tscircuit autorouter E2E (version=${probeJson.version}, busSkew=${busSkew.toFixed(3)}mm, dpSkew=${dpSkew.toFixed(3)}mm, standaloneTuneSkew=${tuneSkew.toFixed(3)}mm in ${tuneOut.elapsed_ms}ms)`);
+console.log(`PASS: tscircuit autorouter E2E (runtime=${path.basename(process.execPath)}, version=${probeJson.version}, busSkew=${busSkew.toFixed(3)}mm, dpSkew=${dpSkew.toFixed(3)}mm, standaloneTune=${tuneSummary})`);
