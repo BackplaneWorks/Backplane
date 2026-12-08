@@ -3697,7 +3697,7 @@ button.primary.bp-send-btn.is-plan-exec {
 .bp-plan-guide-top {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 .bp-plan-guide-actor {
@@ -4001,8 +4001,9 @@ button.primary.bp-send-btn.is-plan-exec {
 }
 .bp-plan-card-head-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   min-width: 0;
 }
 .bp-plan-card-bar {
@@ -4013,8 +4014,8 @@ button.primary.bp-send-btn.is-plan-exec {
 .bp-plan-card-bar.sig { background: var(--accent); }
 .bp-plan-card-bar.pwr { background: var(--warn); }
 .bp-plan-card-title {
-  flex: 1;
-  min-width: 0;
+  flex: 1 1 76px;
+  min-width: 76px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

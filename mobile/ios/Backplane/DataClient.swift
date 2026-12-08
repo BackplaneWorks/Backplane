@@ -1905,6 +1905,16 @@ final class DataClient {
             try await pick(id, action: "interaction", value: "plan")
         }
     }
+    #if DEBUG
+    static func previewPlan(_ raw: Data) -> DataClient {
+        let c = DataClient.shared
+        c.mgmtDigest = "preview"
+        c.mgmtProject = "/proj/ecc83-pp.kicad_pro"
+        c.mgmt["mgmt.plan.preview"] = raw
+        return c
+    }
+    #endif
+
     func mgmtRaw(_ id: String) -> Data? {
         guard !mgmtDigest.isEmpty else { return nil }
         return mgmt["mgmt.\(id).\(mgmtDigest)"]

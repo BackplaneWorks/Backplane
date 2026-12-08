@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 449210,
+  "totalAssetGzipBytes": 449238,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -271,6 +271,7 @@
     "gpui.mgmt.plan.routes",
     "gpui.mgmt.plan.seed.preview",
     "gpui.mgmt.plan.seed.redo",
+    "gpui.mgmt.plan.seed.redo.tip",
     "gpui.mgmt.plan.show",
     "gpui.mgmt.plan.st.approved",
     "gpui.mgmt.plan.st.awaiting",
@@ -963,7 +964,7 @@
     "web/src/memory-conflicts.ts": "b681134277f8db40e7546036c66cae155ec5c12bd121914793d815f1120ca360",
     "web/src/message-delete.ts": "ae70b4cbcf4238b7d6074ee5875e43ab4028e928b524d911fcbad53d398c7489",
     "web/src/mgmt-model.ts": "6a6a7ae35fed91fd2ef7c628fcae30df2c8c36d74506c5d735d8d2abf64d9085",
-    "web/src/mgmt.ts": "2e40f1cf599eac00352c675de30a5d3a39a825073d7e432fd573b9fdc474035c",
+    "web/src/mgmt.ts": "5db0d8e9e889379e170dbc29839c9ea2583762ce48afcd635bf5eb038a656efb",
     "web/src/model-picker-model.ts": "8bebc12191d731c58f6805c5d273b8c018aa0dd64f36d4fc72adc8b39d58ec73",
     "web/src/notify-model.ts": "1c60f73e8414a8c7a006bc95f6043c2d29ce2863496a5501b4b13f0e51428519",
     "web/src/notify-sound.ts": "6cab3bf9d5331edf60265b903a3377b66b31998880bcd9f4dcae16825f963779",
@@ -988,7 +989,7 @@
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
     "web/src/settings-model.ts": "4ff57c629da72fe755a112a6a29ffa3c131ffabe4d6b7f570720213660d25894",
     "web/src/settings.ts": "e96ae022685255faf39c87188303f86560879f61b4aa8bfc9b926744933218ea",
-    "web/src/shell.css": "a942145b23d57791752adb8207f4801f4ef8ccc45c386686aa4efd807dac8976",
+    "web/src/shell.css": "be384fcadbc5f7aa19ffe1066460e1275cb799e4ccaf588ed2b125ad95e8cf16",
     "web/src/sidebar-lifecycle.css": "02495ab2eec14370f5ef827762d8690e9571c1b1ff165b7f7293bb82db4697e1",
     "web/src/sidebar.ts": "901bc348025159a531e7aef22dfabf9b875355d534e4a60f49239088d575f805",
     "web/src/skill-pill-view.ts": "a112d822c1f7df82b4e5d784c8aaf306ec38b66f01d1567275528c42a302f3e6",
@@ -1043,9 +1044,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1021163,
-      "gzipBytes": 288767,
-      "sha256": "477f2284c00d79ac774d3ddd507646cb586de2ba70055bd67780f8f6308cc5b6"
+      "bytes": 1021143,
+      "gzipBytes": 288784,
+      "sha256": "8c3ce3c5daee6b26dc62a215bfc35594acb80f2ef67eb625f22deae0eba35ce2"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -1073,9 +1074,9 @@
       "sha256": "88ecd418f290eaade563c2f5d9e0d23772809d4e8f2103f30623dc69a98e0a95"
     },
     "assets/style.css": {
-      "bytes": 195619,
-      "gzipBytes": 31233,
-      "sha256": "e714af407d67532327977fb0ac5924e0e866e0d3bd292ed079d007a1fa765c4b"
+      "bytes": 195652,
+      "gzipBytes": 31244,
+      "sha256": "fb279f9c85f08fbdbf34538b5c06cd5763501517a16bbefe7f0e603bcbd11343"
     },
     "assets/terminal.js": {
       "bytes": 304529,
