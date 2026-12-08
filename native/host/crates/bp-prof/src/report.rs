@@ -111,8 +111,20 @@ pub fn report(snaps: &[Value], o: &Opts) -> Value {
             "jank_50ms": a.counters.get(&(app.clone(), "frame.jank50".into())).copied().unwrap_or_else(|| h.above(50_000_000))})
     }).collect();
     // a source asking for frames on its own (no input, no hub event) more than 10 times a second is a runaway loop
-    let mut repaint: Vec<Value> = a.counters.iter().filter(|((_, k), _)| k.starts_with("repaint.")).map(|((app, k), n)| { let per_s = r2(*n as f64 * 1000.0 / cov(app).max(1) as f64); let cause = &k[8..];
-        json!({"app": app, "cause": cause, "site": a.sites.get(k.as_str()).map(|s| s.0.clone()), "n": n, "per_s": per_s, "runaway": per_s > 10.0 && !cause.starts_with("input.") && !cause.starts_with("ws.")}) }).collect();
+    // one row per source: a named cause (`composer.blink`) and the notify() line it calls (`notify.src/screens/composer.rs:560`) count the same
+    // frames, so rows sharing a site merge (the named one's name kept, the larger count); the HUD's own refresh is labelled an observer, never a runaway
+    let mut by: BTreeMap<(String, String), (String, u64)> = BTreeMap::new();
+    for ((app, k), n) in a.counters.iter().filter(|((_, k), _)| k.starts_with("repaint.")) {
+        let site = a.sites.get(k.as_str()).map(|s| s.0.clone()); let cause = &k[8..];
+        let shown = cause.strip_prefix("notify.").map_or(cause.to_string(), |s| s.to_string());
+        let key = (app.clone(), site.clone().unwrap_or_else(|| format!("~{cause}")));
+        let e = by.entry(key).or_insert((shown.clone(), 0));
+        if !cause.starts_with("notify.") { e.0 = shown } e.1 = e.1.max(*n);
+    }
+    let mut repaint: Vec<Value> = by.into_iter().map(|((app, site), (cause, n))| { let per_s = r2(n as f64 * 1000.0 / cov(&app).max(1) as f64);
+        let site = (!site.starts_with('~')).then_some(site); let observer = cause.starts_with("devprof.") || site.as_deref().is_some_and(|s| s.contains("devprof.rs"));
+        json!({"app": app, "cause": if observer { format!("{cause} (observer: the HUD)") } else { cause.clone() }, "site": site, "n": n, "per_s": per_s, "observer": observer,
+            "runaway": per_s > 10.0 && !observer && !cause.starts_with("input.") && !cause.starts_with("ws.")}) }).collect();
     repaint.sort_by(|x, y| y["per_s"].as_f64().unwrap_or(0.0).total_cmp(&x["per_s"].as_f64().unwrap_or(0.0)));
     let mut locks: BTreeMap<(String, String), (Option<Value>, Option<Value>)> = BTreeMap::new();
     for ((app, n), h) in &a.hists {
@@ -249,14 +261,16 @@ mod tests {
         assert!(text_diff(&d).contains("FAIL"));
     }
     #[test] fn waits_are_never_regressions_and_runaway_repaints_are_flagged() {
-        let mut base = snap("a", 1, "frame.present", &[5_000_000; 50]); base["counters"] = json!({"repaint.anim.cat": 900, "repaint.input.key": 900});
-        base["counter_sites"] = json!({"repaint.anim.cat": "src/art.rs:360"});
+        let mut base = snap("a", 1, "frame.present", &[5_000_000; 50]); base["counters"] = json!({"repaint.anim.cat": 900, "repaint.notify.src/art.rs:360": 900, "repaint.input.key": 900, "repaint.devprof.hud": 900});
+        base["counter_sites"] = json!({"repaint.anim.cat": "src/art.rs:360", "repaint.notify.src/art.rs:360": "src/art.rs:360"});
         let head = snap("b", 2, "frame.present", &[60_000_000; 50]);
         let d = diff(&[base.clone(), head], None, None, &DiffOpts::default());
         assert_eq!(d["rows"][0]["verdict"], "wait"); assert_eq!(d["pass"], true, "a slower vsync on another machine is not a regression");
         let r = report(&[base], &Opts { commit: Some("a".into()), ..Opts::default() });
         let cat = r["repaint"].as_array().unwrap().iter().find(|x| x["cause"] == "anim.cat").unwrap();
         assert_eq!(cat["runaway"], true); assert_eq!(cat["site"], "src/art.rs:360");
+        assert_eq!(r["repaint"].as_array().unwrap().iter().filter(|x| x["site"] == "src/art.rs:360").count(), 1, "a named cause and its notify line are one row");
+        let hud = r["repaint"].as_array().unwrap().iter().find(|x| x["observer"] == true).unwrap(); assert_eq!(hud["runaway"], false);
         assert_eq!(r["repaint"].as_array().unwrap().iter().find(|x| x["cause"] == "input.key").unwrap()["runaway"], false, "a person typing is no runaway");
         assert!(r["hotspots"].as_array().unwrap().iter().all(|h| h["name"] != "frame.present") && r["waits"][0]["name"] == "frame.present");
         assert!(text_report(&r).contains("RUNAWAY"));
