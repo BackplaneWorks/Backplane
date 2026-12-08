@@ -530,6 +530,7 @@ struct DPageRows: View {
     @State private var typed: [String: String] = [:]
     @State private var errors: [Int: String] = [:]
     @State private var told: [Int: String] = [:]   // what a press the phone did itself says (Copied), under the row's note
+    @State private var inFlight = DPageActionPending()
     @State private var advOpen: Bool = {
         #if DEBUG
         return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_ADV"] == "1"
@@ -590,14 +591,17 @@ struct DPageRows: View {
     }
     private func rowView(_ r: DVoiceRow) -> some View {
         DPageRowView(row: r, idPrefix: idPrefix, note: errors[r.id] ?? r.note, noteTone: errors[r.id] != nil ? "bad" : r.tone, told: told[r.id],
+                     pendingLabel: { inFlight.labelFor(action: $0, value: $1) },
                      text: { binding($0) }, press: { press(r, $0) })
     }
     private func binding(_ f: DVoiceField) -> Binding<String> { Binding(get: { typed[f.name] ?? f.value }, set: { typed[f.name] = $0 }) }
     private func press(_ r: DVoiceRow, _ b: (label: String, action: String, value: String, on: Bool)) {
         if DPageLocal.run(b.action, b.value) { told[r.id] = DPageLocal.copied(b.action) ? Tr.t("Copied") : nil; return }
+        guard inFlight.start(action: b.action, value: b.value) else { return }
         var fields: [String: String] = [:]
         for f in r.fields { fields[f.name] = typed[f.name] ?? f.value }
         Task {
+            defer { inFlight.finish(action: b.action, value: b.value) }
             let err = await act(r, b, fields)
             errors[r.id] = err.isEmpty ? nil : err
             // a refusal under a folded row opens the fold, where the person is looking
@@ -618,6 +622,7 @@ struct DPageRowView: View {
     let noteTone: String
     let told: String?
     var compact = false
+    var pendingLabel: (String, String) -> String? = { _, _ in nil }
     let text: (DVoiceField) -> Binding<String>
     let press: ((label: String, action: String, value: String, on: Bool)) -> Void
 
@@ -744,7 +749,7 @@ struct DPageRowView: View {
                     Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(r.step == "done" ? BackplaneDesign.dim : BackplaneDesign.text)
                 }.accessibilityElement(children: .combine).accessibilityValue(Tr.t(r.step == "done" ? "Done" : "To do")).accessibilityIdentifier(idPrefix + ".step." + r.step)
             }
-            if idPrefix == "machines", let details = r.machine { MachineSetupDetailView(details: details, press: press) }
+            if idPrefix == "machines", let details = r.machine { MachineSetupDetailView(details: details, pendingLabel: pendingLabel, press: press) }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
             else if !note.isEmpty { conciseNoteView() }
@@ -772,7 +777,18 @@ struct DPageRowView: View {
                 FlowRow(spacing: 6) {
                     ForEach(Array(r.buttons.enumerated()), id: \.offset) { _, b in
                         // a copy press (Copy link, Copy code, Copy beside a command): the copy button, its icon and its Copied check
-                        if idPrefix == "machines", let code = r.machine?.code, !code.isEmpty, b.value == code, DPageLocal.copied(b.action) { EmptyView() } else if DPageLocal.copied(b.action) { DCopyButton(text: b.value, label: Tr.t(b.label)).dbox().accessibilityIdentifier(idPrefix + ".page." + b.action) } else {
+                        if idPrefix == "machines", let code = r.machine?.code, !code.isEmpty, b.value == code, DPageLocal.copied(b.action) { EmptyView() } else if DPageLocal.copied(b.action) { DCopyButton(text: b.value, label: Tr.t(b.label)).dbox().accessibilityIdentifier(idPrefix + ".page." + b.action) } else if let pending = pendingLabel(b.action, b.value) {
+                            Button {} label: {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.mini)
+                                    Text(Tr.t(pending))
+                                }
+                            }
+                            .buttonStyle(DButton(primary: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine"), compact: compact))
+                            .disabled(true)
+                            .opacity(0.72)
+                            .accessibilityIdentifier(idPrefix + ".page." + b.action)
+                        } else {
                         Button(Tr.t(b.label)) { press(b) }.buttonStyle(DButton(primary: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine"), compact: compact)).accessibilityAddTraits(b.on ? .isSelected : []).accessibilityIdentifier(idPrefix + ".page." + b.action)
                         }
                     }

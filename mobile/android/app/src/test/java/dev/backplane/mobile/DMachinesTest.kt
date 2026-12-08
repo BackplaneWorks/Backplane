@@ -38,4 +38,31 @@ class DMachinesTest {
         assertNull(machinesClearField("secret-save", "@signin\u001fp1\u001fclaude", false))
         assertNull(machinesClearField("machine-signin-stop", "p1\u001fclaude", true))
     }
+    @Test fun machines_pending_feedback_guards_double_submit_and_clears() {
+        assertEquals("Moving…", machinesPendingLabel("machine-home", "p1"))
+        assertEquals("Moving…", machinesPendingLabel("alwayson-move", "p1"))
+        assertEquals("Sending…", machinesPendingLabel("secret-save", "@signin\u001fp1\u001fclaude"))
+        assertEquals("Sending…", machinesPendingLabel("secret-save", "@signin-sync"))
+        assertNull(machinesPendingLabel("secret-save", "mcp-gh\u001ftoken"))
+        assertEquals("Starting…", machinesPendingLabel("machine-signin", "p1\u001fclaude"))
+        assertEquals("Installing…", machinesPendingLabel("machine-signin-install", "p1\u001fgrok"))
+        assertEquals("Checking…", machinesPendingLabel("machine-signin-open", "p1"))
+        assertEquals("Connecting…", machinesPendingLabel("enterprise-connect", "vm1"))
+        assertEquals("Connecting…", machinesPendingLabel("enterprise-vm-connect", "vm1"))
+        assertNull(machinesPendingLabel("copy", "abc"))
+
+        val pending = PageActionPending()
+        assertTrue(pending.start("alwayson-move", "p1"))
+        assertEquals("Moving…", pending.labelFor("alwayson-move", "p1"))
+        assertFalse("double-submit must be blocked while in flight", pending.start("alwayson-move", "p1"))
+        pending.finish("alwayson-move", "p1")
+        assertFalse(pending.isPending("alwayson-move", "p1"))
+        assertTrue(pending.start("alwayson-move", "p1"))
+
+        assertTrue(pending.start("secret-save", "@signin\u001fp1\u001fclaude"))
+        assertEquals("Sending…", pending.labelFor("secret-save", "@signin\u001fp1\u001fclaude"))
+        assertFalse(pending.start("secret-save", "@signin\u001fp1\u001fclaude"))
+        pending.finish("secret-save", "@signin\u001fp1\u001fclaude")
+        assertNull(pending.labelFor("secret-save", "@signin\u001fp1\u001fclaude"))
+    }
 }

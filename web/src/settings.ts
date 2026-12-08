@@ -2501,7 +2501,13 @@ export class SettingsModal {
         b.className = "bp-link-btn";
         b.disabled = this.enterpriseBusy;
         b.setAttribute("data-testid", testid);
-        b.textContent = label;
+        if (this.enterpriseBusy && link) {
+          b.setAttribute("aria-busy", "true");
+          b.classList.add("bp-btn-busy");
+          b.textContent = t("machines.setup.ui.busy.connecting", "Connecting…");
+        } else {
+          b.textContent = label;
+        }
         b.addEventListener("click", () => {
           if (!this.cb.onEnterpriseLink || this.enterpriseBusy) return;
           this.enterpriseBusy = true;

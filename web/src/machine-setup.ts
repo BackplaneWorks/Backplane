@@ -15,6 +15,29 @@ export interface MachineSetupApi {
   terminal(link: string, name: string): void;
 }
 
+export function pendingActionLabel(action: string, value = ""): string | null {
+  switch (action) {
+    case "machine-home":
+    case "alwayson-move":
+      return trs("Moving…");
+    case "secret-save":
+      return value.startsWith("@signin") ? trs("Sending…") : null;
+    case "machine-signin":
+    case "machine-signin-sync":
+      return trs("Starting…");
+    case "machine-signin-install":
+      return trs("Installing…");
+    case "machine-signin-open":
+      return trs("Checking…");
+    case "enterprise-connect":
+    case "enterprise-vm-connect":
+    case "enterprise-autolink-reconnect":
+      return trs("Connecting…");
+    default:
+      return null;
+  }
+}
+
 export function setupRequest(button: SetupButton, fields: Record<string,string>): SetupRequest {
   const manualPair = button.action === "machine-pair" && button.value === "" && button.destination === "";
   const destination = manualPair ? fields.maddr?.trim() : button.destination;
@@ -184,14 +207,33 @@ export class MachineSetup {
           }
           const fields = Object.fromEntries(Array.from(inputs,([k,input])=>[k,input.value]));
           const request = setupRequest(b,nested ? {} : fields);
+          const origLabel = button.textContent ?? "";
+          const pending = pendingActionLabel(b.action, b.value);
           this.acting = true;
           ++this.revision; clearTimeout(this.timer);
+          button.disabled = true;
+          button.setAttribute("aria-busy","true");
+          button.classList.add("bp-btn-busy");
+          if (pending) button.textContent = pending;
           this.rows.setAttribute("inert","");
-          for (const input of inputs.values()) if (input.type === "password") input.value = "";
-          const result = await this.api.act(request);
-          if (this.stopped) return;
-          if (result.destination !== request.destination) throw Error("The hub replied for a different machine.");
-          await this.refresh();
+          const isSigninSecret = b.action === "secret-save" && b.value.startsWith("@signin");
+          if (!isSigninSecret) {
+            for (const input of inputs.values()) if (input.type === "password") input.value = "";
+          }
+          try {
+            const result = await this.api.act(request);
+            if (this.stopped) return;
+            if (result.destination !== request.destination) throw Error("The hub replied for a different machine.");
+            if (isSigninSecret) {
+              for (const input of inputs.values()) if (input.type === "password") input.value = "";
+            }
+            await this.refresh();
+          } finally {
+            button.disabled = false;
+            button.removeAttribute("aria-busy");
+            button.classList.remove("bp-btn-busy");
+            if (pending) button.textContent = origLabel;
+          }
         } catch (err) {
           if (this.stopped) return;
           // A revoked session loses its privileged rows even when the action itself was refused.

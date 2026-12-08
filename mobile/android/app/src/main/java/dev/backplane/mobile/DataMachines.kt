@@ -16,6 +16,34 @@ internal fun machinesActFields(action: String, fields: Map<String, String>): Map
     if (action != "secret-save") fields
     else fields.mapValues { (k, v) -> if (k == "sikeys" || k == "sicode") v.trim() else v }
 
+/** Pending label for an async Settings/Machines action while its hub round-trip is in flight, or null for instant actions. */
+internal fun machinesPendingLabel(action: String, value: String): String? = when (action) {
+    "machine-home", "alwayson-move" -> "Moving…"
+    "secret-save" -> if (value.startsWith("@signin")) "Sending…" else null
+    "machine-signin", "machine-signin-sync" -> "Starting…"
+    "machine-signin-install" -> "Installing…"
+    "machine-signin-open" -> "Checking…"
+    "enterprise-connect", "enterprise-vm-connect", "enterprise-autolink-reconnect" -> "Connecting…"
+    else -> null
+}
+
+/** Optimistic in-flight tracker for async Settings/Machines buttons (0 ms feedback on tap, double-submit guard). */
+internal class PageActionPending(private val entries: MutableMap<Pair<String, String>, String> = mutableMapOf()) {
+    fun labelFor(action: String, value: String): String? = entries[action to value]
+    fun isPending(action: String, value: String): Boolean = entries.containsKey(action to value)
+    /** Marks `(action, value)` in flight if it has a pending label. Returns `false` if already pending (double-submit guard). */
+    fun start(action: String, value: String): Boolean {
+        val label = machinesPendingLabel(action, value) ?: return true
+        val key = action to value
+        if (entries.containsKey(key)) return false
+        entries[key] = label
+        return true
+    }
+    fun finish(action: String, value: String) {
+        entries.remove(action to value)
+    }
+}
+
 /** The masked sign-in field to clear after `machines.page.act`: only cleared when the hub accepted the send. */
 internal fun machinesClearField(action: String, value: String, ok: Boolean): String? =
     if (ok && action == "secret-save") (if (value == "@signin-sync") "sicode" else "sikeys") else null

@@ -374,3 +374,42 @@ enum SettingsCatalog {
         }
     }
 }
+
+/// Optimistic in-flight tracking for async Settings/Machines buttons (0 ms feedback on tap, double-submit guard).
+struct DPageActionPending: Equatable {
+    struct Key: Hashable { let action: String; let value: String }
+    private(set) var entries: [Key: String] = [:]
+
+    static func pendingLabel(action: String, value: String) -> String? {
+        switch action {
+        case "machine-home", "alwayson-move": return "Moving…"
+        case "secret-save": return value.hasPrefix("@signin") ? "Sending…" : nil
+        case "machine-signin", "machine-signin-sync": return "Starting…"
+        case "machine-signin-install": return "Installing…"
+        case "machine-signin-open": return "Checking…"
+        case "enterprise-connect", "enterprise-vm-connect", "enterprise-autolink-reconnect": return "Connecting…"
+        default: return nil
+        }
+    }
+
+    func labelFor(action: String, value: String) -> String? {
+        entries[Key(action: action, value: value)]
+    }
+
+    func isPending(action: String, value: String) -> Bool {
+        entries[Key(action: action, value: value)] != nil
+    }
+
+    /// Marks `(action, value)` in flight if it has a pending label. Returns `false` if already pending (double-submit guard).
+    mutating func start(action: String, value: String) -> Bool {
+        guard let label = Self.pendingLabel(action: action, value: value) else { return true }
+        let key = Key(action: action, value: value)
+        if entries[key] != nil { return false }
+        entries[key] = label
+        return true
+    }
+
+    mutating func finish(action: String, value: String) {
+        entries.removeValue(forKey: Key(action: action, value: value))
+    }
+}

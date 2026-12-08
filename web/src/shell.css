@@ -5126,6 +5126,9 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-machine-setup button { padding:4px 9px; white-space:nowrap; }
 .bp-machine-setup .bp-setup-button { border:1px solid var(--line); color:var(--text); background:var(--raise); }
 .bp-setup-button:hover { border-color:var(--accent); }
+.bp-btn-busy { display:inline-flex; align-items:center; gap:6px; opacity:0.72; cursor:progress; }
+.bp-btn-busy::before { content:""; width:10px; height:10px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:bp-btn-spin 0.75s linear infinite; }
+@keyframes bp-btn-spin { to { transform:rotate(360deg); } }
 .bp-device-code { width:fit-content; margin:8px 0; padding:8px 12px; background:var(--raise); border:1px solid var(--line); }
 .bp-device-code code { font-size:20px; letter-spacing:2px; user-select:all; }
 .bp-ready-check { margin:4px 0; justify-content:space-between; border-bottom:1px solid var(--line); padding:4px 0; }

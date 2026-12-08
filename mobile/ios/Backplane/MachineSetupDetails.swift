@@ -51,6 +51,7 @@ struct MachineSetupDetails {
 
 struct MachineSetupDetailView: View {
     let details: MachineSetupDetails
+    var pendingLabel: (String, String) -> String? = { _, _ in nil }
     let press: (MachineRowButton) -> Void
     var body: some View {
         if let badge = details.badge {
@@ -71,7 +72,19 @@ struct MachineSetupDetailView: View {
                     .accessibilityValue(Tr.k(check.done == true ? "machines.setup.ui.ready" : check.done == false ? "machines.setup.ui.attention" : "machines.setup.ui.unknown"))
                     .dui(13).foregroundStyle(check.done == true ? BackplaneDesign.ok : check.done == false ? BackplaneDesign.warn : BackplaneDesign.dim)
                 ForEach(Array(check.buttons.enumerated()), id: \.offset) { _, b in
-                    Button(Tr.t(b.label)) { press(b) }.buttonStyle(DButton(primary: false, compact: true))
+                    if let pending = pendingLabel(b.action, b.value) {
+                        Button {} label: {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini)
+                                Text(Tr.t(pending))
+                            }
+                        }
+                        .buttonStyle(DButton(primary: false, compact: true))
+                        .disabled(true)
+                        .opacity(0.72)
+                    } else {
+                        Button(Tr.t(b.label)) { press(b) }.buttonStyle(DButton(primary: false, compact: true))
+                    }
                 }
             }
         }
