@@ -622,7 +622,7 @@ impl Backplane {
                 div().w_full().py_2().flex().flex_col().items_end().child(bubble.child(foot))
             };
             return div().id(SharedString::from(format!("spost-{id}"))).group(group).w_full().flex().justify_center()
-                .child(div().w_full().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(inner))
+                .child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(inner))
                 .into_any_element();
         }
 
@@ -657,7 +657,7 @@ impl Backplane {
         };
 
         div().id(SharedString::from(format!("spost-{id}"))).group(group).w_full().flex().justify_center()
-            .child(div().w_full().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(card))
+            .child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(card))
             .into_any_element()
     }
 }
