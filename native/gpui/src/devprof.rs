@@ -22,7 +22,7 @@ pub fn start() {
         .or_else(|| { let h = crate::launch::load().home; (!h.is_empty()).then(|| h.into()) }).or_else(crate::launch::default_here);
     let Some(home) = home else { return };
     let every = std::env::var("BACKPLANE_DEV_PROFILE_INTERVAL").ok().and_then(|v| v.parse().ok()).unwrap_or(10u64);
-    bp_prof::start(bp_prof::Config { app: "gpui", home, commit: option_env!("BACKPLANE_COMMIT").unwrap_or("unknown").to_string(), dirty: option_env!("BACKPLANE_DEV_DIRTY") == Some("1"),
+    bp_prof::start(bp_prof::Config { app: "gpui", home, commit: option_env!("BACKPLANE_COMMIT").unwrap_or("unknown").to_string(), dirty: option_env!("BACKPLANE_DEV_DIRTY") == Some("1"), // i18n-ok: developer-only HUD and tags (dev-profile builds)
         interval: Duration::from_secs(every), scale: Some(Box::new(|| SCALE.lock().unwrap().clone())) });
 }
 static SCALE: Mutex<Value> = Mutex::new(Value::Null);
@@ -59,7 +59,7 @@ pub fn frame_start() {
         let t = bp_prof::begin_trace("frame");
         if causes.is_empty() { bp_prof::count("repaint.unattributed", 1) }
         for c in &causes { bp_prof::count(bp_prof::intern("repaint", c), 1) }
-        if !causes.is_empty() { t.note(&format!("repaint: {}", causes.join(", "))) }
+        if !causes.is_empty() { t.note(&format!("repaint: {}", causes.join(", "))) } // i18n-ok: developer-only HUD and tags (dev-profile builds)
         u.frame = Frame { trace: Some(t), start: Some(now), ..Frame::default() };
     });
 }
@@ -175,34 +175,34 @@ pub fn hud_lines() -> Vec<(String, u8)> {
     let get = |n: &str| spans.iter().find(|(k, _)| *k == n).map(|(_, h)| h);
     let c = |n: &str| counters.iter().find(|(k, _)| *k == n).map_or(0, |(_, v)| *v);
     let mut l: Vec<(String, u8)> = vec![];
-    l.push((format!("dev-profile · {} · last {:.0}s", option_env!("BACKPLANE_COMMIT").unwrap_or("unknown"), secs), 1));
+    l.push((format!("dev-profile · {} · last {:.0}s", option_env!("BACKPLANE_COMMIT").unwrap_or("unknown"), secs), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
     match get("frame") {
         Some(h) => {
             let ms = |q: f64| h.q(q) as f64 / 1e6;
-            l.push((format!("frames {}  {:.0} fps  p50 {}  p95 {}  p99 {}  max {} ms", h.n, h.n as f64 / secs, f1(ms(0.5)), f1(ms(0.95)), f1(ms(0.99)), f1(h.max as f64 / 1e6)), 0));
+            l.push((format!("frames {}  {:.0} fps  p50 {}  p95 {}  p99 {}  max {} ms", h.n, h.n as f64 / secs, f1(ms(0.5)), f1(ms(0.95)), f1(ms(0.99)), f1(h.max as f64 / 1e6)), 0)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
             let (j16, j50) = (c("frame.jank16"), c("frame.jank50"));
-            l.push((format!("jank >16.6ms {j16}  >50ms {j50}"), if j50 > 0 { 2 } else { 0 }));
+            l.push((format!("jank >16.6ms {j16}  >50ms {j50}"), if j50 > 0 { 2 } else { 0 })); // i18n-ok: developer-only HUD and tags (dev-profile builds)
             let part = |n: &str| get(n).map_or(0.0, |x| x.sum as f64 / 1e6 / h.n.max(1) as f64);
-            l.push((format!("per frame: build {} layout {} prepaint {} paint {} present {} ms", f1(part("frame.build")), f1(part("frame.layout")), f1(part("frame.prepaint")), f1(part("frame.paint")), f1(part("frame.present"))), 0));
+            l.push((format!("per frame: build {} layout {} prepaint {} paint {} present {} ms", f1(part("frame.build")), f1(part("frame.layout")), f1(part("frame.prepaint")), f1(part("frame.paint")), f1(part("frame.present"))), 0)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
         }
-        None => l.push(("no frames in the last 5 s (idle)".into(), 0)),
+        None => l.push(("no frames in the last 5 s (idle)".into(), 0)), // i18n-ok: developer-only HUD and tags (dev-profile builds)
     }
     let mut top: Vec<_> = spans.iter().filter(|(k, _)| !k.starts_with("frame") && !k.starts_with("interact") && !k.starts_with("lock.hold")).collect();
     top.sort_by(|a, b| b.1.sum.cmp(&a.1.sum));
-    l.push(("top spans            n   p95 ms  total ms".into(), 1));
+    l.push(("top spans            n   p95 ms  total ms".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
     for (k, h) in top.iter().take(5) { l.push((format!("{:<18} {:>4} {:>7} {:>8}", trunc(k, 18), h.n, f1(h.q(0.95) as f64 / 1e6), f1(h.sum as f64 / 1e6)), 0)); }
     let mut rp: Vec<_> = counters.iter().filter(|(k, _)| k.starts_with("repaint.")).collect(); rp.sort_by(|a, b| b.1.cmp(&a.1));
-    l.push(("repaint triggers".into(), 1));
+    l.push(("repaint triggers".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
     if rp.is_empty() { l.push(("none".into(), 0)) }
     for (k, n) in rp.iter().take(3) { let rate = *n as f64 / secs; l.push((format!("{:<24} {:>5.1}/s", trunc(&k[8..], 24), rate), if rate > 20.0 && !k.contains("input") { 2 } else { 0 })); }
     let mut it: Vec<_> = spans.iter().filter(|(k, _)| k.starts_with("interact.")).collect(); it.sort_by(|a, b| b.1.max.cmp(&a.1.max));
-    if let Some((k, h)) = it.first() { l.push((format!("slowest input>paint: {} {} ms", trunc(&k[9..], 22), f1(h.max as f64 / 1e6)), if h.max > 100_000_000 { 2 } else { 0 })); }
+    if let Some((k, h)) = it.first() { l.push((format!("slowest input>paint: {} {} ms", trunc(&k[9..], 22), f1(h.max as f64 / 1e6)), if h.max > 100_000_000 { 2 } else { 0 })); } // i18n-ok: developer-only HUD and tags (dev-profile builds)
     let hub = ui(|u| u.hub.clone());
     if hub["hotspots"].is_array() {
-        l.push(("hub rpc            n   p95 ms  total ms".into(), 1));
+        l.push(("hub rpc            n   p95 ms  total ms".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
         for s in hub["hotspots"].as_array().into_iter().flatten().take(4) { l.push((format!("{:<18} {:>4} {:>7} {:>8}", trunc(s["name"].as_str().unwrap_or("").trim_start_matches("rpc."), 18), s["n"], f1(s["p95_ms"].as_f64().unwrap_or(0.0)), f1(s["total_ms"].as_f64().unwrap_or(0.0))), 0)); }
-    } else if hub.is_object() { l.push(("hub: not a dev-profile build".into(), 2)) }
-    l.push((format!("{} hides · backplane-hub dev-profile report", crate::keys::show(HUD_KEY, cfg!(target_os = "macos"))), 0));
+    } else if hub.is_object() { l.push(("hub: not a dev-profile build".into(), 2)) } // i18n-ok: developer-only HUD and tags (dev-profile builds)
+    l.push((format!("{} hides · backplane-hub dev-profile report", crate::keys::show(HUD_KEY, cfg!(target_os = "macos"))), 0)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
     l
 }
 fn trunc(s: &str, n: usize) -> String { if s.chars().count() <= n { s.to_string() } else { let mut t: String = s.chars().take(n - 1).collect(); t.push('…'); t } }
