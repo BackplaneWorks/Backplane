@@ -258,6 +258,7 @@ impl Agents {
             return Ok(())
         }
         let (now, th) = (now_s(), a.thread.clone());
+        if a.tool == super::mission::APPROVE_TOOL { return self.mission_answer(ask, &th, answer).await } // a mission's plan: the person's yes starts it
         if a.tool == super::snapguard::GIT_TOOL { return self.git_answer(ask, &th, answer).await } // #1163: git missing, Install Git
         if a.tool == super::snapguard::RESTORE_TOOL { return self.restore_answer(ask, &th, answer).await } // #1163: restore to before a turn, or keep it
         if a.tool == crate::mcpx::tools::TOOL { return crate::mcpx::tools::answer(self, ask, &th, &a.options, answer).await } // Settings > MCP: an agent's server change, confirmed or not

@@ -6,6 +6,7 @@
 //! file and line (`notes`).
 pub mod compare;
 pub mod excellon;
+pub mod fresh;
 pub mod names;
 pub mod rs274x;
 

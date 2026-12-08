@@ -16,6 +16,18 @@ use serde_json::{json, Value};
 /// The modes past Normal, slowest first.
 pub const MODES: &[&str] = &["fast", "ultrafast"];
 
+/// Validate a caller-supplied `speed` argument (MCP tools, swarm members, forms):
+/// `""` or `"normal"` (any case) → `Ok("")`; `"fast"` / `"ultrafast"` (any case) → `Ok("fast" | "ultrafast")`.
+pub fn parse(raw: &str) -> Result<&'static str, String> {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "" | "normal" => Ok(""),
+        "fast" => Ok("fast"),
+        "ultrafast" => Ok("ultrafast"),
+        _ => Err(format!("unknown speed {raw:?} (use normal, fast, or ultrafast)")),
+    }
+}
+
 /// A mode's name as the dial labels it.
 pub fn label(mode: &str) -> &'static str { match mode { "fast" => "Fast", "ultrafast" => "UltraFast", _ => "Normal" } }
 
@@ -156,5 +168,13 @@ mod tests {
         assert_eq!(how(&i, "omp", "openai/gpt-6.1-sol", "fast").args, ["--service-tier", "priority"]);
         assert_eq!(how(&i, "codex", "gpt-6.1-sol", ""), How::default(), "Normal adds nothing");
         assert_eq!(claude_settings("fast"), r#"{"fastMode":true}"#); assert_eq!(claude_settings(""), r#"{"fastMode":false}"#);
+    }
+    #[test] fn parse_accepts_normal_fast_ultrafast_and_rejects_unknown() {
+        assert_eq!(parse(""), Ok(""));
+        assert_eq!(parse("normal"), Ok(""));
+        assert_eq!(parse(" Normal "), Ok(""));
+        assert_eq!(parse("fast"), Ok("fast"));
+        assert_eq!(parse("ULTRAFAST"), Ok("ultrafast"));
+        assert!(parse("turbo").is_err());
     }
 }

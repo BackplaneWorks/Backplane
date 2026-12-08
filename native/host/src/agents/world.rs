@@ -34,6 +34,10 @@ pub struct T {
     #[serde(default)] pub wt_skipped: bool,
     /// accumulated estimated spend in nano-dollars from TurnUsage events (for optional per-task budgets, agents/budget.rs)
     #[serde(default)] pub spent_nano: u64,
+    /// accumulated tokens from TurnUsage events (input + cache read + cache write + output)
+    #[serde(default)] pub tokens: u64,
+    /// completed turns counted from TurnUsage events
+    #[serde(default)] pub turns: u64,
 }
 
 /// A delegated task: its state is one of queued, running, done, failed, cancelled; a terminal state sticks (TaskState.next).
@@ -47,7 +51,7 @@ pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub det
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, seen: usize }
 
-const KEYS: &[&str] = &["halt.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
+const KEYS: &[&str] = &["mission.", "missions.enabled", "halt.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") }
 
 pub const CARRY_TEXT: &str = "Backplane restarted while you were working. Continue where you left off.";
@@ -170,6 +174,11 @@ impl World {
                 let th = g("thread");
                 if let Some(x) = self.threads.get_mut(&th) {
                     x.spent_nano = x.spent_nano.saturating_add(v.get("cost").and_then(Value::as_u64).unwrap_or(0));
+                    let tok = ["input", "cread", "cwrite", "output"].iter()
+                        .map(|k| v.get(*k).and_then(Value::as_u64).unwrap_or(0))
+                        .fold(0u64, u64::saturating_add);
+                    x.tokens = x.tokens.saturating_add(tok);
+                    x.turns = x.turns.saturating_add(1);
                 }
                 self.st.insert(format!("tok.key.{th}"), g("key"));
                 self.st.insert(format!("tok.basis.{th}"), g("basis"));
@@ -221,6 +230,8 @@ impl World {
     }
     pub fn running(&self, th: &str) -> bool { self.threads.get(th).map_or(false, |t| t.turn == "running") }
     pub fn spent_nano(&self, th: &str) -> u64 { self.threads.get(th).map_or(0, |t| t.spent_nano) }
+    /// Thread usage summary: (turns, tokens, spent_nano).
+    pub fn usage_of(&self, th: &str) -> (u64, u64, u64) { self.threads.get(th).map_or((0, 0, 0), |t| (t.turns, t.tokens, t.spent_nano)) }
 
     /// The thread's slice for `Cx`.
     pub fn cx(&self, th: &str) -> Cx {
@@ -274,6 +285,7 @@ mod tests {
         w.apply(r#"{"$":"ProviderSet","id":"t","provider":"codex","model":"m","at":10}"#);
         assert_eq!(w.cx("t").tok_basis, "x:S1:9/0/0/1/0/0", "back on Codex: its session's totals");
         assert_eq!(w.spent_nano("t"), 530, "spend counts every agent's turns");
+        assert_eq!(w.usage_of("t"), (3, 18, 530), "turns, total tokens, and spend accumulate across turns");
     }
     #[test] fn a_turn_reads_its_threads_speed() { assert!(tracked("speed.t1") && tracked("turn.tier.t1"), "the speed dial's setting reaches the turn (agents/speed.rs)"); }
     #[test] fn carry_continues() { assert!(carry_will(&th("running"), "")); assert!(carry_will(&th("running"), "on")); }

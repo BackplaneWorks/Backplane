@@ -3,6 +3,7 @@
 //! `todos.visible.<t>` and `bg.<t>` (rows "id TAB doing TAB call TAB title TAB kind TAB tokens"; `doing` starting with the ended mark is a finished one).
 //! Whether a panel is open is the client's own (kept per thread on the device); the rows are always sent.
 use crate::agents::{bg, lockrec::{age, Lock}};
+use crate::missions::{self, Mission};
 use crate::state::State;
 use serde_json::{json, Value};
 
@@ -23,15 +24,123 @@ pub fn todos(st: &State, thread: &str) -> Value {
 
 /// Subs.task.row: a task this thread delegated (its own thread, `delegate_task`) and not yet ended: the child's title, queued or working, what it
 /// does now and how long ago it last did anything (its liveness record: a task at work never looks frozen), and Open, which shows the child thread.
-fn task_rows(st: &State, thread: &str, now: u64) -> Vec<Value> {
-    let mut v: Vec<(&String, &String, &crate::state::TaskSt)> = st.tasks.iter().filter(|(_, (p, _, term, _))| p == thread && !*term).map(|(k, (_, c, _, s))| (k, c, s)).collect();
+/// What a child thread at work is doing and how long ago it last showed life (its liveness record).
+fn child_live(st: &State, child: &str, now: u64) -> (String, String) {
+    let live: Value = serde_json::from_str(set(st, format!("liveness.{child}"))).unwrap_or(Value::Null);
+    let reason = live["reason"].as_str().unwrap_or("");
+    let doing = if matches!(reason, "" | "agent output" | "agent tool or stream output") { String::new() } else { reason.lines().next().unwrap_or("").chars().take(120).collect() };
+    (doing, live["last"].as_u64().filter(|l| *l > 0).map(|l| age(now, l)).unwrap_or_default())
+}
+/// The mission `thread` orchestrates (agents/mission.rs keeps it as a setting).
+fn mission_of(st: &State, thread: &str) -> Option<Mission> {
+    let id = set(st, format!("mission.of.{thread}")); if id.is_empty() { return None }
+    serde_json::from_str::<Mission>(set(st, format!("mission.{id}"))).ok().filter(|m| m.thread == thread)
+}
+/// The threads the mission's own rows already stand for: the tasks of the milestone at work and its validator.
+fn mission_threads(m: &Mission) -> Vec<String> {
+    m.milestones.get(m.at).map(|x| x.tasks.iter().map(|t| t.thread.clone()).chain([x.validator.clone()]).filter(|t| !t.is_empty()).collect()).unwrap_or_default()
+}
+fn usd(nano: u64) -> String { format!("${:.2}", nano as f64 / 1e9) }
+/// The word for a mission's state, as its head row and the panel's summary say it.
+fn mission_word(m: &Mission) -> &'static str {
+    match m.state { missions::State::Scoping => "planning", missions::State::Awaiting => "waiting for approval", missions::State::Running => "working", missions::State::Paused => "paused", missions::State::Done => "done", missions::State::Stopped => "stopped" }
+}
+/// A mission in its orchestrator's thread: the mission in a line (what is at work, how far, what it spent, or why it waits), each milestone with
+/// how it stands, and the tasks of the milestone at work with their threads to open. Also how many of its threads are at work now.
+/// Once the hub has read what its threads spent (`mission.spend.<id>`, with `mission.left.<id>`: agents/mission.rs keeps both while the
+/// mission is pumped), two rows follow the head: what each role spent, and what is left of the budget and of each account its roles
+/// run on. They are notes (state `note`): nothing is at work in them, nothing opens, and they are not counted as work that ended.
+/// A milestone planned in rounds says which round it is at and lists that round's tasks only; between two rounds it says that the
+/// orchestrator plans the next. (A person reads "round"; in the mission's data that is `wave`, and `round` is the fix round.)
+/// The person's own controls are buttons on these rows (the hub's `mission.control` takes them, agents/mission.rs `mission_person`):
+/// the head row carries Pause while the mission runs, Resume while it is paused, and Raise budget (`value`: the new budget in whole
+/// dollars, `Mission::raise_to`, which the head also names) when it paused because its budget was spent. A paused mission has one
+/// more row right under the head, a note with the button Stop, which ends it for good: only a paused mission offers it, so nothing
+/// is stopped by one slip (a plan that waits for approval is answered where it is asked, and has no such row). A task that failed,
+/// or whose thread stopped without ending and paused the mission, carries Retry in place of Open; `open` then names its thread, so
+/// its title still opens it. A stopped mission keeps its head, its spend and its milestones, the ones not passed marked stopped.
+fn mission_rows(st: &State, m: &Mission, now: u64) -> (Vec<Value>, usize) {
+    use missions::{State as Ms, TaskState as Ts};
+    let name = |x: &missions::Milestone| if x.title.trim().is_empty() { x.id.clone() } else { format!("{} {}", x.id, x.title.trim()) };
+    let all: Vec<&missions::Task> = m.milestones.iter().flat_map(|x| &x.tasks).collect();
+    let (total, done, spent) = (all.len(), all.iter().filter(|t| t.state == Ts::Done).count(), m.spent_all());
+    let cost = if m.budget_nano > 0 { format!(" \u{b7} {} of {}", usd(spent), usd(m.budget_nano)) } else if spent > 0 { format!(" \u{b7} {} spent", usd(spent)) } else { String::new() };
+    let cur = m.milestones.get(m.at);
+    let doing = match m.state {
+        Ms::Scoping => if m.contract.is_empty() { "planning: the validation contract comes first".to_string() } else { format!("planning: {} assertions in the contract", m.contract.len()) },
+        Ms::Awaiting => format!("waiting for approval: {} milestones, {total} tasks", m.milestones.len()),
+        Ms::Running => format!("{}{done} of {total} tasks done{cost}", cur.map(|x| format!("{} \u{b7} ", name(x))).unwrap_or_default()),
+        Ms::Paused if m.by_person => "paused by you".to_string(),
+        Ms::Paused if m.budget_paused() => format!("paused: {} \u{b7} Raise budget sets it to {}", m.why, usd(m.raise_to())),
+        Ms::Paused => format!("paused: {}", m.why),
+        Ms::Done => format!("done: {} milestones passed{cost}", m.milestones.len()),
+        Ms::Stopped => format!("{}{cost}", if m.why.is_empty() { "stopped by you" } else { &m.why }),
+    };
+    let mut head = json!({"title": format!("Mission: {}", first_line(&m.brief, 80)), "kind": "mission", "state": mission_word(m), "doing": doing});
+    let button = match m.state {
+        Ms::Running => Some(("mission-pause", m.id.clone(), "Pause")),
+        Ms::Paused if m.budget_paused() => Some(("mission-budget", (m.raise_to() / missions::DOLLAR).to_string(), "Raise budget")),
+        Ms::Paused => Some(("mission-resume", m.id.clone(), "Resume")),
+        Ms::Scoping | Ms::Awaiting => Some(("mission-abandon", m.id.clone(), "Abandon")),
+        _ => None,
+    };
+    if let Some((act, value, label)) = button { head["act"] = json!(act); head["value"] = json!(value); head["label"] = json!(label); }
+    let mut rows = vec![head];
+    if m.state == Ms::Scoping { return (rows, 0) }
+    if m.state == Ms::Paused { rows.push(acting("Stop this mission for good".to_string(), "mission", "note", "nothing more of it runs, and its threads at work are stopped".to_string(), "mission-stop", &m.id, "Stop")) }
+    if let Ok(t) = serde_json::from_str::<missions::Tally>(set(st, format!("mission.spend.{}", m.id))) {
+        // what is left is the hub's last reading too; an account whose provider reports nothing reads "not reported", never a figure
+        let left: Vec<Value> = serde_json::from_str(set(st, format!("mission.left.{}", m.id))).unwrap_or_default();
+        rows.push(json!({"title": "Spend by role", "kind": "spend", "state": "note", "doing": missions::brief::spend_text(&t)}));
+        if !t.by_harness.is_empty() {
+            rows.push(json!({"title": "Spend by harness", "kind": "spend", "state": "note", "doing": missions::brief::harness_text(&t)}));
+        }
+        rows.push(json!({"title": "Left", "kind": "spend", "state": "note", "doing": missions::brief::left_text(m, &left)}));
+    }
+    let mut live = 0;
+    for (i, x) in m.milestones.iter().enumerate() {
+        let here = i == m.at && !m.over() && m.state != Ms::Awaiting;
+        let state = if x.passed { "passed" } else if m.state == Ms::Stopped { "stopped" } else if !here { "waiting" } else if x.fixing { "needs fixes" } else if !x.validator.is_empty() { "validating" } else { "in progress" };
+        let earlier = x.tasks.iter().filter(|t| t.wave < x.wave).count();
+        let doing = if here && x.round > 0 && !x.failed.is_empty() { format!("fix round {} of {}: {}", x.round, m.rounds(), missions::names(&x.failed)) }
+            else if !here || !x.open { String::new() }
+            else if x.tasks.is_empty() { "nothing planned yet: the orchestrator plans its first round".to_string() }
+            else if matches!(m.next(), missions::Next::Plan(_)) { if x.rounds_had() >= m.waves() { format!("round {} ended (the last): the orchestrator closes it", x.wave + 1) } else { format!("round {} ended: the orchestrator plans the next", x.wave + 1) } }
+            else if earlier == 0 { format!("round {}", x.wave + 1) }
+            else { format!("round {} \u{b7} {earlier} task{} done earlier", x.wave + 1, if earlier == 1 { "" } else { "s" }) };
+        rows.push(json!({"title": name(x), "kind": "milestone", "state": state, "doing": doing}));
+        if !here { continue }
+        for t in x.tasks.iter().filter(|t| !x.open || t.wave == x.wave) {
+            let title = st.threads.get(&t.thread).map(|th| th.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("{}: {}", t.id, if t.title.trim().is_empty() { t.role.as_str() } else { t.title.trim() }));
+            let (state, (doing, ago)) = match t.state { Ts::Pending => ("waiting", (if t.needs.is_empty() { String::new() } else { format!("after {}", t.needs.join(", ")) }, String::new())),
+                Ts::Running => { live += 1; let (doing, ago) = child_live(st, &t.thread, now);
+                    // a watcher that is held (`Mission::held`) and does nothing of its own says what it waits for: it is parked, not stuck
+                    let parked = m.held(&t.id) && (doing.is_empty() || !st.threads.get(&t.thread).is_some_and(|th| th.turn == crate::state::Turn::Running));
+                    ("working", (if parked { format!("watching {}", t.watches) } else { doing }, ago)) }
+                Ts::Done => ("done", Default::default()), Ts::Failed => ("failed", Default::default()) };
+            // Retry: a failed task, and one whose thread stopped without ending when the mission paused over it (the person gives that run up)
+            let (known, retry) = (st.threads.contains_key(&t.thread), t.state == Ts::Failed || (t.state == Ts::Running && m.state == Ms::Paused && m.why == missions::brief::idle_why(&t.id)));
+            let mut r = if retry { acting(title, &t.role, state, doing, "mission-retry", &t.id, "Retry") } else if known { acting(title, &t.role, state, doing, "open-thread", &t.thread, "Open") } else { json!({"title": title, "kind": t.role, "state": state, "doing": doing}) };
+            if retry && known { r["open"] = json!(t.thread); }
+            if !ago.is_empty() { r["took"] = json!(format!("active {ago} ago")); }
+            rows.push(r);
+        }
+        if !x.validator.is_empty() {
+            live += 1; let (doing, ago) = child_live(st, &x.validator, now);
+            let title = st.threads.get(&x.validator).map(|th| th.title.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Validate {}", x.id));
+            let mut r = acting(title, "validator", "working", doing, "open-thread", &x.validator, "Open");
+            if !ago.is_empty() { r["took"] = json!(format!("active {ago} ago")); }
+            rows.push(r);
+        }
+    }
+    (rows, live)
+}
+fn task_rows(st: &State, thread: &str, now: u64, skip: &[String]) -> Vec<Value> {
+    let mut v: Vec<(&String, &String, &crate::state::TaskSt)> = st.tasks.iter().filter(|(_, (p, c, term, _))| p == thread && !*term && !skip.contains(c)).map(|(k, (_, c, _, s))| (k, c, s)).collect();
     v.sort_by(|a, b| a.0.cmp(b.0));
     v.into_iter().map(|(_, child, s)| {
         let title = st.threads.get(child).map(|t| t.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Task".into());
-        let live: Value = serde_json::from_str(set(st, format!("liveness.{child}"))).unwrap_or(Value::Null);
-        let reason = live["reason"].as_str().unwrap_or("");
-        let doing = if matches!(reason, "" | "agent output" | "agent tool or stream output") { String::new() } else { reason.lines().next().unwrap_or("").chars().take(120).collect() };
-        let ago = live["last"].as_u64().filter(|l| *l > 0).map(|l| age(now, l)).unwrap_or_default();
+        let (doing, ago) = child_live(st, child, now);
         let queued = *s == crate::state::TaskSt::Queued;
         let mut r = acting(title, "task", if queued { "queued" } else { "working" }, doing, "open-thread", child, "Open");
         if !ago.is_empty() && !queued { r["took"] = json!(format!("active {ago} ago")); }
@@ -141,19 +250,22 @@ fn sub_info(st: &State, thread: &str, live: bool, line: &str, info: &Value, host
     o.insert("detail".into(), json!({"where": place, "model": model, "ask": ask, "steps": info["shown"].clone(), "outcome": info["outcome"].clone(), "more": steps.saturating_sub(SHOWN as u64)}));
     o
 }
-/// `{busy: "2 at work" | "", word: "2 at work" | "3 done", rows: [{title, kind, state, doing, act?, value?, label?}]}`, or null with nothing to show. A row is a subagent, a background shell, a monitor or a workflow the agent left running, a thread's lock, or work Backplane watches for it.
+/// `{busy: "2 at work" | "", word: "2 at work" | "3 done", hold?: true, rows: [{title, kind, state, doing, act?, value?, label?, open?}]}`, or null with nothing to show. A row is a subagent, a background shell, a monitor or a workflow the agent left running, a thread's lock, or work Backplane watches for it.
 pub fn subs(st: &State, thread: &str) -> Value { subs_at(st, thread, &Value::Null, 0) }
 /// `subs` with what the thread's subagent log says (`log`: `{host, calls: sub_log}`; null when it was not read): a subagent's row gets its `key` (the call
 /// that started it, for the client's open/shut choice), `meta`, `took`, `last` and its `detail` (the drill-down); `now` in seconds.
 pub fn subs_at(st: &State, thread: &str, log: &Value, now: u64) -> Value {
     let text = set(st, format!("bg.{thread}"));
     let lines = bg::lines(text);
-    let own: Vec<Value> = task_rows(st, thread, now).into_iter().chain(lock_rows(st, thread)).chain(watch_rows(st, thread)).collect();
-    if lines.is_empty() && own.is_empty() && !log["calls"].as_object().map_or(false, |c| !c.is_empty()) { return Value::Null }
+    // a mission this thread orchestrates: its own rows first, and its threads are not listed a second time as plain tasks
+    let mission = mission_of(st, thread);
+    let (mrows, mlive) = mission.as_ref().map(|m| mission_rows(st, m, now)).unwrap_or_default();
+    let own: Vec<Value> = task_rows(st, thread, now, &mission.as_ref().map(mission_threads).unwrap_or_default()).into_iter().chain(lock_rows(st, thread)).chain(watch_rows(st, thread)).collect();
+    if lines.is_empty() && own.is_empty() && mrows.is_empty() && !log["calls"].as_object().map_or(false, |c| !c.is_empty()) { return Value::Null }
     // Sub.fg: a foreground subagent (an Agent call that is not backgrounded) is at work while its turn runs and it has not answered
     let running = st.threads.get(thread).map_or(false, |t| t.turn == crate::state::Turn::Running);
     let fg: Vec<(&String, &Value)> = if running { log["calls"].as_object().map(|c| c.iter().filter(|(_, i)| i["about"] == true && i["kind"] == "" && i["until"] == 0).collect()).unwrap_or_default() } else { vec![] };
-    let live = bg::running(&lines) + own.iter().filter(|r| r["state"] != "ended").count() + fg.len();
+    let live = bg::running(&lines) + own.iter().filter(|r| r["state"] != "ended").count() + fg.len() + mlive;
     let host = log["host"].as_str().unwrap_or("");
     let rows: Vec<Value> = lines.iter().map(|l| {
         let ended = bg::ended(l); let doing = bg::doing(l);
@@ -186,6 +298,7 @@ pub fn subs_at(st: &State, thread: &str, log: &Value, now: u64) -> Value {
     // Subs.done: a subagent of the agent's own that ended in the last day stays listed after its turn (Bg.settle took its line), folded under the head
     // with what it reported, so what the subagents did can still be read; one whose start the log window no longer holds is left out
     let mut rows = rows;
+    if !mrows.is_empty() { let mut r = mrows; r.append(&mut rows); rows = r }
     if let Some(calls) = log["calls"].as_object() {
         let listed: Vec<String> = lines.iter().map(|l| bg::field(l, 2)).collect();
         let mut done: Vec<(&String, &Value)> = calls.iter().filter(|(c, i)| !listed.contains(c) && (i["kind"] == "subagent" || i["about"] == true) && i["since"].as_u64().unwrap_or(0) > 0
@@ -200,8 +313,11 @@ pub fn subs_at(st: &State, thread: &str, log: &Value, now: u64) -> Value {
         }
     }
     if rows.is_empty() { return Value::Null }
-    let word = if live > 0 { format!("{live} at work") } else { format!("{} done", rows.len()) };
-    json!({"busy": if live > 0 { format!("{live} at work") } else { String::new() }, "word": word, "live": live, "rows": rows})
+    let word = if live > 0 { format!("{live} at work") } else if let Some(m) = mission.as_ref().filter(|m| m.state != missions::State::Done) { format!("mission {}", mission_word(m)) } else { format!("{} done", rows.iter().filter(|r| r["state"] != "note").count()) };
+    let mut out = json!({"busy": if live > 0 { format!("{live} at work") } else { String::new() }, "word": word, "live": live, "rows": rows});
+    // a mission that waits for the person (paused, or its plan not yet approved): the panel stays open though nothing is at work (`hold`)
+    if mission.as_ref().is_some_and(|m| matches!(m.state, missions::State::Paused | missions::State::Awaiting)) { out["hold"] = json!(true); }
+    out
 }
 /// Subs.view.window: how many entries of the subagent log one subagent's view reads (newest first); Subs.view.shown: the entries it sends, newest kept.
 pub const VIEW_WINDOW: usize = 4000;
@@ -365,6 +481,196 @@ mod tests {
         assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by Board work");
         s.settings.insert("lock.a".into(), lock(r#"{"id":"w-1","kind":"work","thread":"t1","note":"","since":1,"lease":0}"#)); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by a job in Board work");
         s.settings.insert("lock.a".into(), lock(r#"{"id":"pid:9","kind":"client","thread":"","note":"render","since":1,"lease":0}"#)); assert_eq!(subs(&s, "t2")["rows"][0]["doing"], "position 1 · held by render");
+    }
+    // a mission is read in its orchestrator's thread: the mission in a line, each milestone, and the tasks of the milestone at work, each once
+    #[test] fn a_mission_is_listed_in_its_orchestrators_thread_with_its_milestones_and_tasks() {
+        use crate::missions::{Milestone, State as Ms, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"s1: Power","at":2}"#, r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"s2: MCU","at":2}"#, r#"{"$":"ThreadCreated","id":"t4","project":"p1","title":"Validate M1","at":2}"#,
+            r#"{"$":"TaskDelegated","task":"k1","parent":"t1","child":"t2","depth":1,"provider":"codex","model":"","at":2}"#, r#"{"$":"TaskStateSet","task":"k1","state":"done","summary":"drew it","at":3}"#,
+            r#"{"$":"TaskDelegated","task":"k2","parent":"t1","child":"t3","depth":1,"provider":"codex","model":"","at":3}"#, r#"{"$":"TaskStateSet","task":"k2","state":"running","summary":"","at":3}"#] { s.apply_line(l); }
+        let task = |id: &str, title: &str, state: Ts, thread: &str, needs: &[&str]| Task { id: id.into(), role: "schematic".into(), title: title.into(), prompt: "p".into(), state, thread: thread.into(), needs: needs.iter().map(|n| n.to_string()).collect(), ..Default::default() };
+        let mut m = Mission { id: "mi1".into(), brief: "A small sensor board.\nFor a customer.".into(), thread: "t1".into(), state: Ms::Running, budget_nano: 50_000_000_000, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), title: "Schematic".into(), gates: vec!["erc_zero".into(), "validator".into()], tasks: vec![task("s1", "Power", Ts::Done, "t2", &[]), task("s2", "MCU", Ts::Running, "t3", &[]), task("s3", "", Ts::Pending, "", &["s2"])], ..Default::default() },
+            Milestone { id: "M2".into(), gates: vec!["drc_zero".into()], tasks: vec![task("l1", "Outline", Ts::Pending, "", &["s3"])], ..Default::default() }];
+        m.milestones[0].tasks[0].spent_nano = 1_250_000_000;
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(v: &Value) -> Vec<String> { v["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); s.settings.insert("mission.of.t3".into(), "mi1".into()); put(&mut s, &m);
+        s.settings.insert("liveness.t3".into(), r#"{"last":1000,"reason":"mcp__backplane__kicad_edit: /p/a.kicad_sch"}"#.into());
+        let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&v), ["Mission: A small sensor board. | mission | working | M1 Schematic \u{b7} 1 of 4 tasks done \u{b7} $1.25 of $50.00", "M1 Schematic | milestone | in progress | ", "s1: Power | schematic | done | ",
+            "s2: MCU | schematic | working | mcp__backplane__kicad_edit: /p/a.kicad_sch", "s3: schematic | schematic | waiting | after s2", "M2 | milestone | waiting | "], "the task at work is listed once, by the mission");
+        let r = &v["rows"]; assert_eq!((v["live"].as_u64(), v["word"].as_str(), r[3]["act"].as_str(), r[3]["value"].as_str(), r[3]["took"].as_str(), r[2]["value"].as_str(), r[4]["act"].as_str()), (Some(1), Some("1 at work"), Some("open-thread"), Some("t3"), Some("active 12s ago"), Some("t2"), None));
+        assert!(subs_at(&s, "t3", &Value::Null, 1012).is_null(), "a task's own thread lists no mission");
+        // its tasks done, the milestone is with its validator, after a failed first validation
+        s.apply_line(r#"{"$":"TaskStateSet","task":"k2","state":"done","summary":"","at":4}"#);
+        for t in m.milestones[0].tasks.iter_mut() { t.state = Ts::Done } m.milestones[0].validator = "t4".into(); m.milestones[0].round = 1; m.milestones[0].failed = vec!["erc_zero".into()]; put(&mut s, &m);
+        let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&v)[1], "M1 Schematic | milestone | validating | fix round 1 of 3: erc_zero"); assert_eq!(read(&v)[5], "Validate M1 | validator | working | ");
+        assert_eq!((v["live"].as_u64(), v["rows"][5]["value"].as_str()), (Some(1), Some("t4")));
+        // paused: the head says why, and the panel's word is the mission's
+        m.state = Ms::Paused; m.why = "the validator of milestone M1 ended without a verdict".into(); m.milestones[0].validator.clear(); put(&mut s, &m);
+        let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&v)[0], "Mission: A small sensor board. | mission | paused | paused: the validator of milestone M1 ended without a verdict"); assert_eq!((v["live"].as_u64(), v["word"].as_str(), v["busy"].as_str()), (Some(0), Some("mission paused"), Some("")));
+        // waiting for the person, then done
+        m.state = Ms::Awaiting; m.why.clear(); put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&v), ["Mission: A small sensor board. | mission | waiting for approval | waiting for approval: 2 milestones, 4 tasks", "M1 Schematic | milestone | waiting | ", "M2 | milestone | waiting | "]);
+        m.state = Ms::Done; for x in m.milestones.iter_mut() { x.passed = true } m.at = 2; put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&v), ["Mission: A small sensor board. | mission | done | done: 2 milestones passed \u{b7} $1.25 of $50.00", "M1 Schematic | milestone | passed | ", "M2 | milestone | passed | "]); assert_eq!(v["word"], "3 done");
+    }
+    #[test] fn a_missions_rows_carry_the_persons_controls() {
+        use crate::missions::{Milestone, State as Ms, Tally, Task, TaskState as Ts, BUDGET_WHY};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"w1: Power","at":2}"#, r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"w2: MCU","at":2}"#] { s.apply_line(l); }
+        let task = |id: &str, state: Ts, thread: &str| Task { id: id.into(), role: "worker".into(), prompt: "p".into(), state, thread: thread.into(), ..Default::default() };
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, budget_nano: 50_000_000_000, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![task("w1", Ts::Running, "t2"), task("w2", Ts::Running, "t3"), task("w3", Ts::Pending, "")], ..Default::default() }, Milestone { id: "M2".into(), gates: vec!["validator".into()], ..Default::default() }];
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(s: &State) -> Vec<String> { subs_at(s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        let button = |r: &Value| (r["act"].as_str().unwrap_or("").to_string(), r["value"].as_str().unwrap_or("").to_string(), r["label"].as_str().unwrap_or("").to_string());
+        let b = |a: &str, v: &str, l: &str| (a.to_string(), v.to_string(), l.to_string());
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); s.settings.insert("mission.spend.mi1".into(), serde_json::to_string(&Tally::default()).unwrap()); put(&mut s, &m);
+        // running: Pause on the head, nothing to stop yet, each task opens its thread, and the panel is not held open
+        let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(button(&v["rows"][0]), b("mission-pause", "mi1", "Pause")); assert!(v["hold"].is_null() && !v["rows"].as_array().unwrap().iter().any(|r| r["act"] == "mission-stop"));
+        assert_eq!(button(&v["rows"][4]), b("open-thread", "t2", "Open")); assert!(v["rows"][4]["open"].is_null());
+        // the person paused it: Resume on the head, then the row that stops it for good, before the spend and the milestones; held open
+        m.pause_by("paused by you", true).unwrap(); put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&s)[..4], ["Mission: A small board. | mission | paused | paused by you", "Stop this mission for good | mission | note | nothing more of it runs, and its threads at work are stopped",
+            "Spend by role | spend | note | no thread has run yet", "Left | spend | note | budget $50.00"]);
+        assert_eq!(button(&v["rows"][0]), b("mission-resume", "mi1", "Resume")); assert_eq!(button(&v["rows"][1]), b("mission-stop", "mi1", "Stop"));
+        assert_eq!((v["hold"].as_bool(), v["word"].as_str(), v["live"].as_u64()), (Some(true), Some("2 at work"), Some(2)), "what was at work still ends");
+        // a failed task carries Retry, and its title still opens its thread; the others are as they were
+        m.resume().unwrap(); m.ended("w1", false, 1_000_000_000).unwrap(); m.pause("task w1 failed").unwrap(); put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&s)[0], "Mission: A small board. | mission | paused | paused: task w1 failed"); assert_eq!(button(&v["rows"][0]), b("mission-resume", "mi1", "Resume"));
+        assert_eq!(read(&s)[5], "w1: Power | worker | failed | "); assert_eq!((button(&v["rows"][5]), v["rows"][5]["open"].as_str()), (b("mission-retry", "w1", "Retry"), Some("t2")));
+        assert_eq!((button(&v["rows"][6]), v["rows"][6]["open"].as_str()), (b("open-thread", "t3", "Open"), None)); assert_eq!(button(&v["rows"][7]), b("", "", ""));
+        // a task whose thread stopped without ending, the mission paused over it: Retry gives that run up
+        m.resume().unwrap(); m.retry("w1").unwrap(); m.pause(&crate::missions::brief::idle_why("w2")).unwrap(); put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!((read(&s)[6].as_str(), button(&v["rows"][6]), v["rows"][6]["open"].as_str()), ("w2: MCU | worker | working | ", b("mission-retry", "w2", "Retry"), Some("t3")));
+        assert_eq!(button(&v["rows"][5]), b("", "", ""), "the task that waits to run again has no thread yet");
+        // the budget is spent: the head names the new budget and its button carries it in whole dollars; more was spent than the budget, and the figure covers it
+        m.resume().unwrap(); m.ended("w2", true, 60_000_000_000).unwrap(); m.pause(BUDGET_WHY).unwrap(); put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&s)[0], "Mission: A small board. | mission | paused | paused: the mission's budget is spent \u{b7} Raise budget sets it to $92.00"); assert_eq!(button(&v["rows"][0]), b("mission-budget", "92", "Raise budget"));
+        assert_eq!(button(&v["rows"][1]), b("mission-stop", "mi1", "Stop")); assert_eq!(v["hold"], true);
+        // stopped for good: no button anywhere, what was not passed is marked, the spend stays, and the panel's word says it
+        m.stop().unwrap(); put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(read(&s), ["Mission: A small board. | mission | stopped | stopped by you \u{b7} $61.00 of $50.00", "Spend by role | spend | note | no thread has run yet", "Left | spend | note | budget $0.00",
+            "M1 | milestone | stopped | ", "M2 | milestone | stopped | "]);
+        assert!(v["rows"].as_array().unwrap().iter().all(|r| r["act"].is_null()) && v["hold"].is_null()); assert_eq!((v["word"].as_str(), v["live"].as_u64()), (Some("mission stopped"), Some(0)));
+        // a plan that waits for approval or is being scoped offers Abandon on its head row (so an unapproved mission never traps its thread)
+        m.state = Ms::Awaiting; put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert!(v["hold"] == true && button(&v["rows"][0]) == b("mission-abandon", "mi1", "Abandon") && v["rows"].as_array().unwrap()[1..].iter().all(|r| r["act"].is_null()));
+        m.state = Ms::Scoping; put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!(button(&v["rows"][0]), b("mission-abandon", "mi1", "Abandon"));
+        m.state = Ms::Done; put(&mut s, &m); assert!(subs_at(&s, "t1", &Value::Null, 1012)["hold"].is_null());
+    }
+    // what a mission spent by role and what is left: two rows after the head, from what the hub last read; none before it has read anything
+    #[test] fn a_mission_lists_spend_and_what_is_left() {
+        use crate::missions::{Milestone, Row, State as Ms, Tally, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#] { s.apply_line(l); }
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, budget_nano: 50_000_000_000, seen_nano: 1_250_000_000, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![Task { id: "s1".into(), role: "schematic".into(), prompt: "p".into(), state: Ts::Done, ..Default::default() }], ..Default::default() }];
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(s: &State) -> Vec<String> { subs_at(s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); put(&mut s, &m);
+        // nothing read yet: the mission's rows are as they always were, and the head has what the mission knows it spent
+        assert_eq!(read(&s), ["Mission: A small board. | mission | working | M1 \u{b7} 1 of 1 tasks done \u{b7} $1.25 of $50.00", "M1 | milestone | in progress | ", "s1: schematic | schematic | done | "]);
+        // read: who spent what (a role with turns its provider gave no price for is marked, never shown as free), then what is left
+        let row = |nano: u64, unpriced: bool| Row { nano, tokens: 10, turns: 1, threads: 1, unpriced };
+        let mut t = Tally { total_nano: 1_250_000_000, ..Default::default() };
+        for (k, r) in [("schematic", row(800_000_000, false)), ("layout", row(300_000_000, true)), ("validator", row(100_000_000, false)), ("orchestrator", row(50_000_000, false))] { t.by_role.insert(k.into(), r); }
+        s.settings.insert("mission.spend.mi1".into(), serde_json::to_string(&t).unwrap());
+        s.settings.insert("mission.left.mi1".into(), r#"[{"provider":"claude","label":"Default account","remainingPercent":62.4,"held":false,"heldUntil":0,"windows":[]},{"provider":"codex","label":"Default account","remainingPercent":null,"held":false,"heldUntil":0,"windows":[]}]"#.into());
+        let rows = read(&s);
+        assert_eq!(rows[..3], ["Mission: A small board. | mission | working | M1 \u{b7} 1 of 1 tasks done \u{b7} $1.25 of $50.00",
+            "Spend by role | spend | note | layout $0.30+ \u{b7} schematic $0.80 \u{b7} validator $0.10 \u{b7} orchestrator $0.05", "Left | spend | note | budget $48.75 \u{b7} claude 62% \u{b7} codex not reported"]);
+        assert_eq!(rows[3..], ["M1 | milestone | in progress | ", "s1: schematic | schematic | done | "], "the mission's own rows follow, unchanged");
+        let v = subs_at(&s, "t1", &Value::Null, 1012); assert!(v["rows"][1]["act"].is_null() && v["rows"][2]["act"].is_null() && v["live"] == 0, "a note opens nothing and is not at work");
+        // no reading of the accounts: the budget alone; no budget: said so
+        s.settings.remove("mission.left.mi1"); assert_eq!(read(&s)[2], "Left | spend | note | budget $48.75");
+        m.budget_nano = 0; put(&mut s, &m); assert_eq!(read(&s)[2], "Left | spend | note | no budget cap");
+        // done: the notes are not counted as work that ended; while it waits for approval or is scoped again it has no such rows
+        m.state = Ms::Done; m.milestones[0].passed = true; m.at = 1; put(&mut s, &m); let v = subs_at(&s, "t1", &Value::Null, 1012);
+        assert_eq!((v["rows"].as_array().unwrap().len(), v["word"].as_str()), (4, Some("2 done")));
+        m.state = Ms::Scoping; put(&mut s, &m); assert_eq!(read(&s).len(), 1, "a mission that is being scoped is one line");
+        // a snapshot that cannot be read is no rows, not a broken panel
+        m.state = Ms::Running; m.at = 0; m.milestones[0].passed = false; put(&mut s, &m); s.settings.insert("mission.spend.mi1".into(), "not json".into()); assert_eq!(read(&s).len(), 3);
+    }
+    #[test] fn a_mission_lists_spend_by_harness_when_present() {
+        use crate::missions::{Milestone, Row, State as Ms, Tally, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#] { s.apply_line(l); }
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, budget_nano: 50_000_000_000, seen_nano: 1_100_000_000, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![Task { id: "s1".into(), role: "schematic".into(), prompt: "p".into(), state: Ts::Done, ..Default::default() }], ..Default::default() }];
+        s.settings.insert("mission.of.t1".into(), "mi1".into());
+        s.settings.insert("mission.mi1".into(), serde_json::to_string(&m).unwrap());
+        let row = |nano: u64, unpriced: bool| Row { nano, tokens: 10, turns: 1, threads: 1, unpriced };
+        let mut t = Tally { total_nano: 1_100_000_000, ..Default::default() };
+        t.by_role.insert("schematic".into(), row(800_000_000, false));
+        t.by_role.insert("layout".into(), row(300_000_000, true));
+        t.by_harness.insert("claude".into(), row(800_000_000, false));
+        t.by_harness.insert("codex".into(), row(300_000_000, true));
+        s.settings.insert("mission.spend.mi1".into(), serde_json::to_string(&t).unwrap());
+        let rows: Vec<String> = subs_at(&s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect();
+        assert_eq!(rows[1], "Spend by role | spend | note | layout $0.30+ \u{b7} schematic $0.80");
+        assert_eq!(rows[2], "Spend by harness | spend | note | Claude Code $0.80 \u{b7} Codex CLI $0.30+");
+        assert_eq!(rows[3], "Left | spend | note | budget $48.90");
+    }
+    // a milestone planned in rounds: its row says the round, only that round's tasks are listed, and between two rounds it says who acts
+    #[test] fn a_milestone_planned_in_rounds_lists_the_round_at_work() {
+        use crate::missions::{Milestone, State as Ms, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#] { s.apply_line(l); }
+        let task = |id: &str, wave: u32, state: Ts| Task { id: id.into(), role: "layout".into(), prompt: "p".into(), state, wave, ..Default::default() };
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, ..Default::default() };
+        m.milestones = vec![Milestone { id: "M1".into(), title: "Layout".into(), open: true, gates: vec!["validator".into()], tasks: vec![task("a1", 0, Ts::Done), task("a2", 0, Ts::Running)], ..Default::default() },
+            Milestone { id: "M2".into(), open: true, gates: vec!["validator".into()], covers: vec!["VAL-A-001".into()], ..Default::default() }];
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(s: &State) -> Vec<String> { subs_at(s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); put(&mut s, &m);
+        assert_eq!(read(&s), ["Mission: A small board. | mission | working | M1 Layout \u{b7} 1 of 2 tasks done", "M1 Layout | milestone | in progress | round 1", "a1: layout | layout | done | ", "a2: layout | layout | working | ", "M2 | milestone | waiting | "]);
+        // the second round: the first one's tasks are counted, not listed
+        m.milestones[0].tasks[1].state = Ts::Done; m.milestones[0].tasks.push(task("b1", 1, Ts::Running)); m.milestones[0].wave = 1; put(&mut s, &m);
+        assert_eq!(read(&s)[1..], ["M1 Layout | milestone | in progress | round 2 \u{b7} 2 tasks done earlier", "b1: layout | layout | working | ", "M2 | milestone | waiting | "]);
+        // the round has ended: the orchestrator plans the next, or closes the milestone, which is then validated
+        m.milestones[0].tasks[2].state = Ts::Done; put(&mut s, &m);
+        assert_eq!(read(&s)[1..3], ["M1 Layout | milestone | in progress | round 2 ended: the orchestrator plans the next", "b1: layout | layout | done | "]);
+        m.max_waves = 2; put(&mut s, &m); assert_eq!(read(&s)[1], "M1 Layout | milestone | in progress | round 2 ended (the last): the orchestrator closes it", "no round is promised that would be refused"); m.max_waves = 0;
+        m.milestones[0].closing = true; m.milestones[0].validator = "t9".into(); put(&mut s, &m);
+        assert_eq!(read(&s)[1..], ["M1 Layout | milestone | validating | round 2 \u{b7} 2 tasks done earlier", "b1: layout | layout | done | ", "Validate M1 | validator | working | ", "M2 | milestone | waiting | "]);
+        // the next milestone begins with nothing planned
+        m.milestones[0].validator.clear(); m.milestones[0].passed = true; m.at = 1; put(&mut s, &m);
+        assert_eq!(read(&s)[1..], ["M1 Layout | milestone | passed | ", "M2 | milestone | in progress | nothing planned yet: the orchestrator plans its first round"]);
+    }
+    // a watcher that is held says which task it watches; once it does something of its own, or has been woken, it reads as any task
+    #[test] fn a_held_watcher_says_what_it_watches() {
+        use crate::missions::{Milestone, Role, State as Ms, Task, TaskState as Ts};
+        let mut s = State::new();
+        for l in [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Orchestrator","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"w1: Check the route","at":2}"#] { s.apply_line(l); }
+        let mut m = Mission { id: "mi1".into(), brief: "A small board.".into(), thread: "t1".into(), state: Ms::Running, parallel: 2, ..Default::default() };
+        m.roles.insert("analyst".into(), Role { provider: "codex".into(), read_only: true, ..Default::default() });
+        m.milestones = vec![Milestone { id: "M1".into(), gates: vec!["validator".into()], tasks: vec![
+            Task { id: "r1".into(), role: "layout".into(), prompt: "p".into(), state: Ts::Running, thread: "t2".into(), ..Default::default() },
+            Task { id: "w1".into(), role: "analyst".into(), prompt: "p".into(), state: Ts::Running, thread: "t3".into(), watches: "r1".into(), ..Default::default() }], ..Default::default() }];
+        fn put(s: &mut State, m: &Mission) { s.settings.insert("mission.mi1".into(), serde_json::to_string(m).unwrap()); }
+        fn read(s: &State) -> Vec<String> { subs_at(s, "t1", &Value::Null, 1012)["rows"].as_array().unwrap().iter().map(|r| format!("{} | {} | {} | {}", r["title"].as_str().unwrap(), r["kind"].as_str().unwrap(), r["state"].as_str().unwrap(), r["doing"].as_str().unwrap())).collect() }
+        s.settings.insert("mission.of.t1".into(), "mi1".into()); put(&mut s, &m);
+        assert_eq!(read(&s)[2..], ["r1: layout | layout | working | ", "w1: Check the route | analyst | working | watching r1"]);
+        // its first turn looks on: what it does is said while that turn is at work, and what the turn left behind is not said after it
+        s.settings.insert("liveness.t3".into(), r#"{"last":1000,"reason":"mcp__backplane__thread_wait: t2"}"#.into());
+        s.threads.get_mut("t3").unwrap().turn = crate::state::Turn::Running; assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | mcp__backplane__thread_wait: t2");
+        s.threads.get_mut("t3").unwrap().turn = crate::state::Turn::Completed; assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | watching r1");
+        // the task it watches has ended: it is held until its wake has reached it, and then it is a task at its check
+        m.milestones[0].tasks[0].state = Ts::Done; put(&mut s, &m); assert_eq!(read(&s)[2..], ["r1: layout | layout | done | ", "w1: Check the route | analyst | working | watching r1"]);
+        m.told.push("wake-w1".into()); put(&mut s, &m); assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | mcp__backplane__thread_wait: t2");
+        // a task that watches nothing never says so
+        m.told.clear(); m.milestones[0].tasks[1].watches.clear(); put(&mut s, &m); assert_eq!(read(&s)[3], "w1: Check the route | analyst | working | mcp__backplane__thread_wait: t2");
     }
     // 11-16: a delegated task is listed under its parent while it works, with what it does, how recently, and Open (its own thread)
     #[test] fn a_delegated_task_is_listed_with_what_it_does_and_opens_its_thread() {

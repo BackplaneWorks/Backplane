@@ -3071,6 +3071,23 @@ gpui.subagents	SUBAGENTS	サブエージェント	SUBAGENTES
 gpui.add.an.item	Add an item	項目を追加	Añadir un elemento
 gpui.panels.subagents	SUBAGENTS · {word}	サブエージェント · {word}	SUBAGENTES · {word}
 gpui.panels.kind.task	task	タスク	tarea
+gpui.panels.kind.spend	spend	支出	gasto
+gpui.panels.state.note	note	ノート	nota
+gpui.panels.label.pause	Pause	一時停止	Pausar
+gpui.panels.label.resume	Resume	再開	Reanudar
+gpui.panels.label.retry	Retry	再試行	Reintentar
+gpui.panels.label.stop	Stop	停止	Detener
+gpui.panels.label.raise	Raise budget	予算を引き上げる	Subir presupuesto
+gpui.panels.state.stopped	stopped	停止	detenido
+gpui.panels.state.paused	paused	一時停止中	en pausa
+gpui.panels.state.needs.fixes	needs fixes	要修正	necesita correcciones
+gpui.panels.state.validating	validating	検証中	validando
+gpui.panels.state.in.progress	in progress	進行中	en curso
+gpui.panels.state.waiting.approval	waiting for approval	承認待ち	esperando aprobación
+gpui.panels.state.planning	planning	計画中	planificando
+gpui.panels.kind.mission	mission	ミッション	misión
+gpui.panels.kind.milestone	milestone	マイルストーン	hito
+gpui.panels.kind.validator	validator	検証担当	validador
 gpui.runs	Runs	実行場所	Ejecuciones
 gpui.doing	Doing	作業中	En curso
 gpui.asked	Asked	依頼内容	Preguntó

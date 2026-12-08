@@ -94,6 +94,15 @@ pub const MASS_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 /// Only a thread's FIRST message can start one (`first`: the thread has no answer yet): asked in the middle of design work, "what's left to
 /// be done?" or "bring up the main items from the review" left a working thread read-only for no reason (the person, 2026-12-03).
 pub fn review_next(prev: bool, first: bool, text: &str) -> bool { (first && sn::is_review(text)) || (prev && !sn::asks_change(text)) }
+/// Compute `(review_active, next_setting)` for a turn given the current `review.ro.<thread>` value.
+/// A thread explicitly started read-only (`"pin"`) stays read-only across any prompt until the person switches it off (`"0"`).
+pub fn review_decision<'a>(cur: &'a str, first: bool, text: Option<&str>) -> (bool, &'a str) {
+    if super::review_mode::is_pinned(cur) { return (true, super::review_mode::PINNED) }
+    let prev = super::review_mode::is_on(cur);
+    let review = text.map_or(prev, |t| review_next(prev, first, t));
+    let want = if review { "1" } else if text.is_none() { cur } else { "" };
+    (review, want)
+}
 /// What a review turn may still send to KiCad: reads, opening a document, the view (layers, selection), checks and exports.
 pub fn review_allows(ty: &str) -> bool {
     let n = ty.rsplit('.').next().unwrap_or(ty);
@@ -123,7 +132,7 @@ impl Agents {
     /// another at its next Backplane tool result or its next turn).
     pub async fn review_set(self: &Arc<Self>, th: &str, on: bool) -> Result<(), String> {
         let cur = self.world().await.setting(&review_key(th)).to_string();
-        let was = cur == "1" || self.turn_guard(th).is_some_and(|g| g.review);
+        let was = super::review_mode::is_on(&cur) || self.turn_guard(th).is_some_and(|g| g.review);
         if let Some(g) = self.turn_guards.lock().unwrap().get_mut(th) { g.review = on }
         let now = now_s(); let want = if on { "1" } else { "0" };
         if cur != want { self.commit_events(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await }
@@ -136,7 +145,7 @@ impl Agents {
         Ok(())
     }
     /// Whether this thread's turn is a review (read-only).
-    pub async fn in_review(&self, th: &str) -> bool { self.turn_guard(th).map_or_else(|| false, |g| g.review) || self.world().await.setting(&review_key(th)) == "1" }
+    pub async fn in_review(&self, th: &str) -> bool { self.turn_guard(th).map_or_else(|| false, |g| g.review) || super::review_mode::is_on(&self.world().await.setting(&review_key(th))) }
 
     /// Before a turn's input reaches the agent: the folder made a repository if it is in none, the review mode decided from the request
     /// (`text`, None to keep the last one), and the work tree snapshotted.
@@ -213,12 +222,11 @@ impl Agents {
     /// Compute the snapshot and review state without mutating `self.turn_guards` (used so a timed-out detached call cannot overwrite a newer turn).
     async fn compute_guard(self: &Arc<Self>, th: &str, cwd: &str, text: Option<&str>, new_turn: bool, emit_say: bool) -> TurnGuard {
         let w = self.world().await;
-        let cur = w.setting(&review_key(th)).to_string(); let prev = cur == "1";
+        let cur = w.setting(&review_key(th)).to_string(); let prev = super::review_mode::is_on(&cur);
         let first = w.threads.get(th).map_or(true, |t| !t.has_assistant && t.last_assistant.is_empty());
         drop(w);
-        let review = text.map_or(prev, |t| review_next(prev, first, t));
-        // a new message decides afresh; the person's "off" ("0") lasts until it, a late guard (no text) keeps what is set
-        let want = if review { "1" } else if text.is_none() { cur.as_str() } else { "" };
+        let (review, want) = review_decision(&cur, first, text);
+        // a new message decides afresh; the person's "off" ("0") lasts until it, a late guard (no text) keeps what is set, "pin" stays read-only
         if want != cur { let now = now_s(); self.commit_events(vec![json!({"$":"SettingSet","key":review_key(th),"value":want,"at":now})]).await }
         if review && !prev { self.guard_say(th, "info", format!("{REVIEW_WHY} Allow edits (over the message box) switches it off, or ask for a change in a message.")).await }
         if new_turn { self.close_restore_asks(th).await }
@@ -558,5 +566,10 @@ mod tests {
     #[test] fn restore_commands() {
         assert_eq!(restore_command("/restore"), Some(0)); assert_eq!(restore_command(" /restore 3 "), Some(3));
         assert_eq!(restore_command("/restored"), None); assert_eq!(restore_command("please /restore"), None); assert_eq!(restore_command("/restore x"), None);
+    }
+    #[test] fn pinned_readonly_survives_change_wording_until_unlocked() {
+        assert_eq!(review_decision(crate::agents::review_mode::PINNED, true, Some("audit and list what to fix")), (true, crate::agents::review_mode::PINNED));
+        assert_eq!(review_decision(crate::agents::review_mode::PINNED, false, Some("ok go ahead and fix it")), (true, crate::agents::review_mode::PINNED));
+        assert_eq!(review_decision("0", false, Some("ok go ahead and fix it")), (false, ""));
     }
 }

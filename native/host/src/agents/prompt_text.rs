@@ -33,3 +33,42 @@ pub const ORDER_PROMPT_PROJECT_K: &[&str] = &["<backplane_project_files>", "\n",
 pub const ORDER_PROMPT_BUY: &[&str] = &["<backplane_buy>This is a Buy it thread. Read and follow the bundled `backplane-buy` skill.</backplane_buy>"];
 pub const SEC_PROMPT: &[&str] = &["<secrets>Backplane keeps secrets (API keys, auth keys, tokens, passwords) in a vault you never see into. ", "None is set yet. ", "Set now: ", "", ". ", "Use one only through the secret_run tool: `env {VAR: name}` puts it in that command's environment, `files {VAR: name}` writes it to a private temporary file whose path is in VAR (e.g. `tailscale up --auth-key=file:$TS`, `gh auth login --with-token < $GH`); its output comes back with any secret masked. ", "Never ask the person to paste a key, token or password in chat, and never put one in a message, a file or a command line: call secret_request {name, purpose} and end your turn; a message tells you when it is set.</secrets>"];
 pub const KEYS_PROMPT_K: &[&str] = &["", "<api_keys>The user keeps API keys for you in `", "` (`NAME='value'` lines): ", ". ", "Use a key without ever seeing it: load the file in the same shell command that needs it, e.g. `set -a; . ", "; set +a; curl -H \"Authorization: Bearer $", "NAME", "\" ...`, or in a script read it from the environment that command gives it (`os.environ[\"NAME\"]`). ", "Never print, echo, cat, grep or log the file or a key's value, never write a value into a file, a commit, a message or a tool's arguments, and never pass it on the command line where it would show. If a command's output could show a key, cut it off or redact it before it reaches you. ", "To see which names exist now (the user may add some while you work): `sed -n 's/=.*//p' ", "`. When a task needs a key that is not there, ask the user to add it in Backplane's Settings, API keys, and say which name to give it.</api_keys>"];
+
+/// The prompt's opt-in Mission Mode block (`/mission`, kept in `mission.mode.<thread>`). Empty when off so normal single-agent threads carry zero mission prompt overhead.
+pub fn mission_mode_block(mode: &str) -> String {
+    let mode = mode.trim();
+    if mode.is_empty() { return String::new() }
+    let head = "The person turned on Mission Mode for this thread with /mission. You may scope and run a multi-agent mission using mission_create, mission_contract, and mission_plan (the person approves the plan once before any worker starts). If they only ask a quick question, answer normally.";
+    if mode == "1" {
+        format!("<backplane_mission_mode>{head}</backplane_mission_mode>")
+    } else {
+        format!("<backplane_mission_mode>{head}\nMission brief: {mode}</backplane_mission_mode>")
+    }
+}
+pub fn with_mission_mode(prompt: &str, mode: &str) -> String {
+    let block = mission_mode_block(mode);
+    if block.is_empty() { return prompt.to_string() }
+    format!("{prompt}\n{block}\n")
+}
+pub fn mission_mode_prefix(mode: &str, text: &str) -> String {
+    let block = mission_mode_block(mode);
+    if block.is_empty() || text.contains("<backplane_mission_mode>") { return text.to_string() }
+    format!("{block}\n\n{text}")
+}
+
+#[cfg(test)] mod mission_mode_tests {
+    use super::{mission_mode_prefix, with_mission_mode};
+    #[test] fn mission_mode_block_rides_on_prompt_only_when_opted_in() {
+        let p = "BASE";
+        assert_eq!(with_mission_mode(p, ""), p);
+        assert_eq!(with_mission_mode(p, "   "), p);
+        let on = with_mission_mode(p, "1");
+        assert!(on.starts_with("BASE\n<backplane_mission_mode>") && on.contains("/mission") && !on.contains("Mission brief:") && on.ends_with("</backplane_mission_mode>\n"), "{on}");
+        let with_brief = with_mission_mode(p, "Build a 4-layer sensor board");
+        assert!(with_brief.contains("Mission brief: Build a 4-layer sensor board"), "{with_brief}");
+        assert_eq!(mission_mode_prefix("", "hi"), "hi");
+        let r = mission_mode_prefix("1", "hi");
+        assert!(r.starts_with("<backplane_mission_mode>") && r.ends_with("\n\nhi"), "{r}");
+        assert_eq!(mission_mode_prefix("1", &r), r, "does not duplicate when already prefixed");
+    }
+}

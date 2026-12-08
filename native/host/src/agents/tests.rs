@@ -576,8 +576,8 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     assert_eq!(rpc_mcp(&ag, T1, "", "nope", json!({})).await, (200, json!({"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"method not found: nope"}}))); // a request is always answered (#1287); a notification is not
     assert_eq!(rpc_mcp(&ag, T1, "", "notifications/initialized", json!({})).await.0, 202);
     let (_, l) = rpc_mcp(&ag, T1, "", "tools/list", json!({})).await; let all: Value = serde_json::from_str(mcp::TOOLS_JSON).unwrap();
-    // (this thread's project is a pure KiCad one: Altium's tools are not listed for it)
-    let want: Vec<&Value> = all["result"]["tools"].as_array().unwrap().iter().filter(|t| mcp::IMPLEMENTED.contains(&t["name"].as_str().unwrap()) && !t["name"].as_str().unwrap().starts_with("altium_")).collect();
+    // (this thread's project is a pure KiCad one: Altium's tools are not listed for it; Mission Mode is opt-in so mission_* tools are hidden on normal threads)
+    let want: Vec<&Value> = all["result"]["tools"].as_array().unwrap().iter().filter(|t| { let n = t["name"].as_str().unwrap(); mcp::IMPLEMENTED.contains(&n) && !n.starts_with("altium_") && !super::mission::TOOLS.contains(&n) }).collect();
     let listed: Vec<&Value> = l["result"]["tools"].as_array().unwrap().iter().collect();
     assert_eq!(listed.iter().copied().filter(|t| mcp::IMPLEMENTED.contains(&t["name"].as_str().unwrap())).collect::<Vec<_>>(), want, "the definitions are the JS hub's");
     for n in ["wake_on", "wake_list", "wake_cancel"] { let d = listed.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("{n} is listed")); assert_eq!(*d, all["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == n).unwrap(), "{n}: the JS hub's definition") } // tool sets add to the list
@@ -1445,7 +1445,10 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     assert!(ev.iter().any(|e| is(e, "ThreadCreated") && e["id"] == child.as_str() && e["title"] == "Child"));
     assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["state"] == "done"), "{ev:?}");
     let m = ev.iter().find(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["role"] == "system").expect("the result message");
-    assert_eq!(m["msg"], format!("t:{child}:td-{task}")); assert!(m["text"].as_str().unwrap().starts_with(&format!("[Backplane] Delegated task {task} (codex) finished:\n\nre: do the child work")), "{}", m["text"]);
+    assert_eq!(m["msg"], format!("t:{child}:td-{task}")); { // who ran it now also says what it spent ("codex · 110 tok"), so the name and the ending are read apart
+        let t = m["text"].as_str().unwrap(); let rest = t.strip_prefix(&format!("[Backplane] Delegated task {task} (codex")).unwrap_or_else(|| panic!("{t}"));
+        let (who, said) = rest.split_once(") finished:\n\n").unwrap_or_else(|| panic!("{t}"));
+        assert!((who.is_empty() || who.starts_with(" · ")) && said.starts_with("re: do the child work"), "{t}"); }
     tokio::time::sleep(Duration::from_millis(1500)).await; let all = log_from(&hub, from).await;
     let at = |f: &dyn Fn(&Value) -> bool| all.iter().position(|e| f(e)).unwrap();
     assert!(at(&|e| is(e, "TaskStateSet") && e["state"] == "done") < at(&|e| is(e, "MessagePosted") && e["role"] == "system") && at(&|e| is(e, "MessagePosted") && e["role"] == "system") < at(&|e| is(e, "TaskDelivered")), "task_finish_delivered_last");
@@ -1894,6 +1897,44 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     }
     let (ok, r) = ag.tool_kicad_edit(T3, &json!({"path": sch, "ops": [{"ipc": {"type": "kiapi.backplane.plan.ApprovePlan"}}]})).await;
     assert!(!ok, "{r}"); assert!(lock_now(&ag, &sch_lock).await["holder"].is_null(), "{}", lock_now(&ag, &sch_lock).await);
+    ag.shutdown();
+}
+/// A mission's threads at the gate of a KiCad write: a task's thread writes the documents of its plan's files and no other, the
+/// milestone's validator none, and what changes no design (opening a document) is refused to neither; the orchestrator's own thread,
+/// which runs no task, is held to nothing. A refusal takes no lock. A file the plan names by its whole path is that document all the
+/// same.
+#[tokio::test(flavor = "multi_thread")] async fn a_missions_thread_is_kept_to_its_plans_files_at_the_gate() {
+    use crate::missions::{Milestone, Mission, State, Task, TaskState};
+    let seed = |w: &Path| { for f in ["main.kicad_pro", "main.kicad_pcb", "main.kicad_sch"] { std::fs::write(w.join(f), "x").unwrap() } String::new() };
+    let (_hub, ag, _h, w) = locks_up("bscope", seed).await;
+    let root = w.to_str().unwrap().to_string(); let (board, sch) = (format!("{root}/main.kicad_pcb"), format!("{root}/main.kicad_sch"));
+    // T1 orchestrates, T2 runs the schematic's task, T3 validates (the mission waits for a decision: nothing of it moves meanwhile)
+    let task = Task { id: "s1".into(), role: "worker".into(), files: vec!["main.kicad_sch".into()], thread: T2.into(), state: TaskState::Running, ..Default::default() };
+    let m = Mission { id: "mi-gate".into(), thread: T1.into(), state: State::Paused, milestones: vec![Milestone { id: "M1".into(), tasks: vec![task], validator: T3.into(), ..Default::default() }], ..Default::default() };
+    let set = |k: String, v: String| json!({"$":"SettingSet","key":k,"value":v,"at":now_s()});
+    let mut ev = vec![set(crate::agents::mission::key(&m.id), serde_json::to_string(&m).unwrap())];
+    for t in [T1, T2, T3] { ev.push(set(crate::agents::mission::of_key(t), m.id.clone())) }
+    ag.commit_events(ev).await;
+    let write = "kiapi.board.commands.CreateItems";
+    let why = ag.kicad_gate(T2, &board, write).await.unwrap_err();
+    assert!(why.starts_with("mission task s1 may write only: main.kicad_sch. main.kicad_pcb is in no task's files: leave it as it is"), "{why}");
+    assert!(ag.kicad_gate(T2, &sch, write).await.unwrap_err().starts_with("writes to"), "its own sheet: only the lock is asked for");
+    assert!(ag.kicad_gate(T2, &board, "kiapi.common.commands.OpenDocument").await.unwrap_err().starts_with("writes to"), "opening a document changes none");
+    assert_eq!(ag.kicad_gate(T2, &board, "kiapi.board.commands.GetItems").await.unwrap(), board, "and a read is free");
+    assert!(ag.kicad_gate(T3, &sch, write).await.unwrap_err().starts_with("a validator changes nothing"));
+    assert!(ag.kicad_gate(T1, &board, write).await.unwrap_err().starts_with("writes to"), "the orchestrator's own thread runs no task");
+    // an agent's own call: the refusal is not a lock's, so no lock is taken for it; the task's own document is taken on the spot
+    let (name, sch_lock) = (crate::files::kicad::canonical::doc_lock(&board), crate::files::kicad::canonical::doc_lock(&sch));
+    assert!(ag.kicad_gate_take(T2, &board, write).await.unwrap_err().starts_with("mission task s1")); assert!(lock_now(&ag, &name).await["holder"].is_null());
+    assert_eq!(ag.kicad_gate_take(T2, &sch, write).await.unwrap(), sch); assert_eq!(lock_now(&ag, &sch_lock).await["holder"]["id"], T2);
+    // and so does a document written as a file (files_write asks this of the document it lands on)
+    assert!(ag.doc_scope(T2, &[board.clone()]).await.is_some_and(|e| e.starts_with("mission task s1 may write only")), "another document than its own");
+    assert!(ag.doc_scope(T2, &[sch.clone()]).await.is_none() && ag.doc_scope(T1, &[board.clone()]).await.is_none(), "its own; and the orchestrator's thread");
+    // a plan may name its file by its whole path: it is that document all the same. From here T2's task is the board's
+    let mut m = m; m.milestones[0].tasks[0].files = vec![board.clone()];
+    ag.commit_events(vec![set(crate::agents::mission::key(&m.id), serde_json::to_string(&m).unwrap())]).await;
+    assert!(ag.kicad_gate(T2, &board, write).await.unwrap_err().starts_with("writes to"), "named by its whole path, the board is its own to write");
+    assert!(ag.kicad_gate(T2, &sch, write).await.unwrap_err().starts_with("mission task s1 may write only"));
     ag.shutdown();
 }
 /// kicad_edit's `create` (kicad/knew.rs): the first file of a new project and its project file, never over a file that is there.
@@ -2412,6 +2453,7 @@ async fn a_dollar_skill_of_the_persons_own_reaches_the_agent_as_a_slash_command_
 #[cfg(test)] mod note;
 #[cfg(test)] mod order;
 #[cfg(test)] mod checkpoint;
+#[cfg(test)] mod mission_e2e;
 #[cfg(test)] mod snapguard;
 
 /// A desktop of the new protocol answering the hub's push for `T1`: what it does with the token (`applied`: it answered `view-show`; `refuse`: its reason) and the report it then makes.

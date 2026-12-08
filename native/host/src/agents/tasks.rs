@@ -12,16 +12,56 @@ fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 pub fn note(id: &str, provider: &str, model: &str, word: &str, summary: &str) -> String {
     format!("[Backplane] Delegated task {id} ({provider}{}) {word}:\n\n{summary}", if model.is_empty() { String::new() } else { format!("/{model}") })
 }
+/// Task.note enriched with child effort/speed/read-only and token/cost usage when known; identical to `note` otherwise.
+pub fn note_for(w: &super::world::World, id: &str, k: &super::world::Tk, word: &str, summary: &str) -> String {
+    let mut base = if k.model.is_empty() { k.provider.clone() } else { format!("{}/{}", k.provider, k.model) };
+    let eff = w.setting(&format!("effort.{}", k.child));
+    if !eff.is_empty() { base.push_str(&format!(", {eff}")); }
+    let spd = w.setting(&format!("speed.{}", k.child));
+    if !spd.is_empty() { base.push_str(&format!(", {spd}")); }
+    if super::review_mode::is_on(&w.setting(&super::review_mode::review_key(&k.child))) { base.push_str(", read-only"); }
+    let (_, tokens, cost_nano) = w.usage_of(&k.child);
+    let mut spent = vec![];
+    if tokens > 0 { spent.push(format!("{} tok", crate::present::tokstats::short(tokens))); }
+    if cost_nano > 0 { spent.push(crate::present::tokstats::money(cost_nano)); }
+    if !spent.is_empty() { base.push_str(&format!(" \u{b7} {}", spent.join(" \u{b7} "))); }
+    format!("[Backplane] Delegated task {id} ({base}) {word}:\n\n{summary}")
+}
 /// Task.msg: M.Link.id(child, "td-<id>")
 pub fn msg(child: &str, id: &str) -> String { format!("t:{child}:td-{id}") }
-fn task_json(id: &str, k: &super::world::Tk) -> Value {
-    json!({"taskId":id,"parentThreadId":k.parent,"childThreadId":k.child,"depth":k.depth,"state":k.state,"provider":k.provider,"model":k.model,"summary":k.summary})
+fn bool_arg(a: &Value, k1: &str, k2: &str) -> bool { a.get(k1).or_else(|| a.get(k2)).and_then(Value::as_bool).unwrap_or(false) }
+fn usage_json(w: &super::world::World, child: &str) -> Option<Value> {
+    let (turns, tokens, cost_nano) = w.usage_of(child);
+    if turns == 0 && tokens == 0 && cost_nano == 0 { return None }
+    let mut u = json!({"turns": turns, "tokens": tokens, "tokensHuman": crate::present::tokstats::short(tokens), "costNano": cost_nano});
+    if cost_nano > 0 { u["cost"] = json!(crate::present::tokstats::money(cost_nano)); }
+    Some(u)
+}
+fn task_json(w: &super::world::World, id: &str, k: &super::world::Tk) -> Value {
+    let mut v = json!({"taskId":id,"parentThreadId":k.parent,"childThreadId":k.child,"depth":k.depth,"state":k.state,"provider":k.provider,"model":k.model,"summary":k.summary});
+    let eff = w.setting(&format!("effort.{}", k.child));
+    if !eff.is_empty() { v["effort"] = json!(eff); }
+    let spd = w.setting(&format!("speed.{}", k.child));
+    if !spd.is_empty() {
+        v["speed"] = json!(spd);
+        let sc = super::speed::cost(&k.provider, &spd);
+        if !sc.is_empty() { v["speedCost"] = json!(sc); }
+    }
+    if super::review_mode::is_on(&w.setting(&super::review_mode::review_key(&k.child))) { v["readOnly"] = json!(true); }
+    if let Some(u) = usage_json(w, &k.child) { v["usage"] = u; }
+    v
 }
 
 impl Agents {
     /// The tool delegate_task {prompt, provider, model, title}: a child thread in the caller's project and folder, its first message the prompt.
     /// (Bots, which name a project of their own, are not in the Rust hub yet.)
-    pub async fn tool_delegate(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
+    pub async fn tool_delegate(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) { self.delegate_bound(thread, a, None).await }
+    /// The same, for the hub's own callers. `bind`: the mission the child belongs to (agents/mission.rs), and whether the child is pinned
+    /// to the provider and model it is started on (`mission.pin.<child>`, missions.rs `pin_key`: the limit driver never moves it to
+    /// another). Both are written in the commit that creates the child: a child whose turn ends in its first second is already the
+    /// mission's when the end is taken, and one that meets its provider's limit in its first turn is already pinned. Neither is an
+    /// argument of the tool, so nothing an agent sends can bind a thread to a mission or pin it.
+    pub(crate) async fn delegate_bound(self: &Arc<Self>, thread: &str, a: &Value, bind: Option<(&str, bool)>) -> (bool, Value) {
         let prompt = s(a, "prompt").to_string();
         let (t, depth) = { let w = self.world().await; let Some(t) = w.threads.get(thread).cloned() else { return fail("unknown thread") }; (t, w.depth(thread)) };
         if depth >= MAX_DEPTH { return fail("delegation depth limit reached: finish this task yourself") }
@@ -36,6 +76,8 @@ impl Agents {
             match crate::settings::model_find::resolve(&crate::settings::models::info_value(), &provider, if s(a, "model").is_empty() { "" } else { &raw_model }, s(a, "effort")) {
                 Ok(f) => (if s(a, "model").is_empty() { raw_model } else { f.model }, f.effort), Err(e) => return fail(&e) } };
         let model = crate::settings::models::sanitize_model_now(&provider, &raw_model);
+        let speed = match super::speed::parse(s(a, "speed")) { Ok(v) => v, Err(e) => return fail(&e) };
+        let read_only = bool_arg(a, "read_only", "readOnly");
         let (now, seq) = (now_s(), self.seq_n());
         let (task, child, depth1) = (hub_id("k", now, seq), hub_id("t", now, seq + 1), depth + 1);
         let title = if s(a, "title").is_empty() { rules::title_of(&prompt) } else { s(a, "title").to_string() };
@@ -48,18 +90,31 @@ impl Agents {
             // the child sits under its parent in the sidebar, the parent's children open (as thread_launch does)
             json!({"$":"ThreadParentSet","id":child,"parent":thread,"at":now}),
             json!({"$":"SettingSet","key":format!("thread.tree.{thread}"),"value":"1","at":now}),
-        ]).chain((!effort.is_empty()).then(|| json!({"$":"SettingSet","key":format!("effort.{child}"),"value":effort,"at":now}))).collect::<Vec<Value>>();
+        ]).chain((!effort.is_empty()).then(|| json!({"$":"SettingSet","key":format!("effort.{child}"),"value":effort,"at":now})))
+          .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now})))
+          .chain(read_only.then(|| json!({"$":"SettingSet","key":super::review_mode::review_key(&child),"value":super::review_mode::PINNED,"at":now})))
+          .chain(bind.map(|(mission, _)| json!({"$":"SettingSet","key":super::mission::of_key(&child),"value":mission,"at":now})))
+          .chain(bind.filter(|(_, pin)| *pin).map(|_| json!({"$":"SettingSet","key":crate::missions::pin_key(&child),"value":"1","at":now})))
+          .collect::<Vec<Value>>();
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &child, &hub_id("m", now, seq + 2), &prompt, None, vec![]).await {
             self.commit_events(vec![json!({"$":"TaskStateSet","task":task,"state":"failed","summary":format!("could not start the child: {e}"),"at":now_s()})]).await; // never left running with no turn
             return fail(&format!("could not start the child: {e}"))
         }
         { let mut v = json!({"taskId":task,"childThreadId":child,"state":"running","provider":provider,"model":model,"account":chosen.map(|c| c.label),"depth":depth1,
-            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."}); if !effort.is_empty() { v["effort"] = json!(effort) } (true, v) }
+            "note":"The result will arrive in this thread as a message when the child finishes. End your turn instead of polling."});
+            if !effort.is_empty() { v["effort"] = json!(effort); }
+            if !speed.is_empty() {
+                v["speed"] = json!(speed);
+                let sc = super::speed::cost(&provider, speed);
+                if !sc.is_empty() { v["speedCost"] = json!(sc); }
+            }
+            if read_only { v["readOnly"] = json!(true); }
+            (true, v) }
     }
     /// The tool task_status {taskId}: only a task this thread delegated.
     pub async fn tool_task_status(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
-        let w = self.world().await; match w.tasks.get(s(a, "taskId")).filter(|k| k.parent == thread) { Some(k) => (true, task_json(s(a, "taskId"), k)), None => fail("no such task of this thread") }
+        let w = self.world().await; match w.tasks.get(s(a, "taskId")).filter(|k| k.parent == thread) { Some(k) => (true, task_json(&w, s(a, "taskId"), k)), None => fail("no such task of this thread") }
     }
     /// The tool task_cancel {taskId} (Mcp.cancel): the step always logs TaskStateSet cancelled ("cancelled by the parent"; a finished task keeps its state but its summary is replaced),
     /// TurnChanged interrupted on the child, and the child's agent stops. The reply keeps the task's old summary.
@@ -70,14 +125,18 @@ impl Agents {
         let now = now_s();
         self.commit_events(vec![json!({"$":"TaskStateSet","task":id,"state":"cancelled","summary":"cancelled by the parent","at":now}), json!({"$":"TurnChanged","thread":k.child,"state":"interrupted","at":now})]).await;
         let _ = self.stop(&k.child).await;
+        // a mission's task its orchestrator cancelled is a failed task of the mission (it pauses and says so), never one left at work
+        if !k.terminal() { self.mission_task_end(&Finish { id: id.clone(), parent: thread.to_string(), child: k.child.clone(), want: "cancelled", summary: "cancelled by the parent".into(), deliver: None }).await; }
         if !k.terminal() { k.state = "cancelled".into() }
-        (true, task_json(&id, &k))
+        let w = self.world().await;
+        (true, task_json(&w, &id, &k))
     }
 
     /// Task.finish.w: a child's turn ended (`ended`: completed | failed | interrupted). A completed turn that left work out keeps the task open; a failure or a stop ends it at once.
     pub async fn task_end(self: &Arc<Self>, child: &str, ended: &str) {
         let plan = { let w = self.world().await; finish_plan(&w, child, ended) };
         let Some(f) = plan else { return };
+        if self.mission_task_end(&f).await { return } // a mission's task or validator: the hub takes its end and schedules what is next (agents/mission.rs)
         self.commit_events(vec![json!({"$":"TaskStateSet","task":f.id,"state":f.want,"summary":f.summary,"at":now_s()})]).await;
         if let Some(text) = f.deliver { self.deliver_result(&f.id, &f.parent, &f.child, &text).await }
     }
@@ -90,6 +149,7 @@ impl Agents {
     /// Task.repair: run the plan taken at start (before recovery).
     pub async fn task_repair_run(self: &Arc<Self>, plan: Vec<Repair>) {
         for r in plan {
+            if self.mission_repair_end(&r).await { continue } // a mission's task: the hub takes its end, as it does a live one
             let now = now_s();
             if let Some((st, sum)) = &r.state_set { self.commit_events(vec![json!({"$":"TaskStateSet","task":r.id,"state":st,"summary":sum,"at":now})]).await }
             match (r.has, r.wake) {
@@ -134,7 +194,7 @@ pub fn finish_plan(w: &super::world::World, child: &str, ended: &str) -> Option<
     let why = w.threads.get(child).map(|t| t.why.as_str()).unwrap_or("");
     let last = &if want == "failed" && !why.is_empty() { super::launch::with_why(why, last) } else { last.to_string() };
     let pending = !k.delivered; // terminal after next(): the state sticks or becomes the wanted terminal one
-    Some(Finish { id: id.clone(), parent: k.parent.clone(), child: child.into(), want, summary: last.to_string(), deliver: if pending { Some(note(id, &k.provider, &k.model, word, last)) } else { None } })
+    Some(Finish { id: id.clone(), parent: k.parent.clone(), child: child.into(), want, summary: last.to_string(), deliver: if pending { Some(note_for(w, id, k, word, last)) } else { None } })
 }
 /// The last TurnChanged of `thread` in a step's events ended it, unless a later change runs it again (task_ended_last_change).
 pub fn ended_last(events: &[Value], thread: &str) -> Option<&'static str> {
@@ -157,12 +217,12 @@ pub fn repair_plan(w: &super::world::World) -> Vec<Repair> {
         let k = &w.tasks[id]; let last = w.threads.get(&k.child).map(|t| t.last_assistant.clone()).unwrap_or_default();
         let (state_set, text) = if k.terminal() {
             if k.delivered { continue }
-            (None, note(id, &k.provider, &k.model, word_of(&k.state), &if k.summary.is_empty() { last } else { k.summary.clone() }))
+            (None, note_for(w, id, k, word_of(&k.state), &if k.summary.is_empty() { last } else { k.summary.clone() }))
         } else {
             let turn = w.threads.get(&k.child).map(|t| t.turn.as_str()).unwrap_or("");
             match (turn, w.ready(&k.child)) {
-                ("completed", true) => (Some(("done".to_string(), last.clone())), note(id, &k.provider, &k.model, "finished", &last)),
-                ("failed", _) | ("interrupted", _) => (Some(("failed".to_string(), last.clone())), note(id, &k.provider, &k.model, "failed", &last)),
+                ("completed", true) => (Some(("done".to_string(), last.clone())), note_for(w, id, k, "finished", &last)),
+                ("failed", _) | ("interrupted", _) => (Some(("failed".to_string(), last.clone())), note_for(w, id, k, "failed", &last)),
                 _ => continue,
             }
         };
@@ -264,4 +324,26 @@ mod laws {
         let mut w = world(&[]); for i in 0..70 { w.apply(&format!("{{\"$\":\"ThreadParentSet\",\"id\":\"c{i}\",\"parent\":\"c{}\",\"at\":1}}", i + 1)) }
         assert!(!w.tree_chain_ok("c0"), "a chain beyond 63 is refused"); assert!(w.tree_chain_ok("c10"), "a short one is fine"); assert!(w.tree_chain_ok("t1"));
         w.apply("{\"$\":\"ThreadParentSet\",\"id\":\"t0\",\"parent\":\"t1\",\"at\":1}"); w.apply("{\"$\":\"ThreadParentSet\",\"id\":\"t1\",\"parent\":\"t0\",\"at\":1}"); assert!(!w.tree_chain_ok("t0"), "a cycle is refused") }
+    #[test] fn task_status_and_note_surface_effort_speed_readonly_and_usage() {
+        let w = world(&[
+            "{\"$\":\"SettingSet\",\"key\":\"effort.t1\",\"value\":\"medium\",\"at\":2}",
+            "{\"$\":\"SettingSet\",\"key\":\"speed.t1\",\"value\":\"fast\",\"at\":2}",
+            "{\"$\":\"SettingSet\",\"key\":\"review.ro.t1\",\"value\":\"pin\",\"at\":2}",
+            "{\"$\":\"TurnUsage\",\"thread\":\"t1\",\"provider\":\"codex\",\"model\":\"gpt-6\",\"key\":\"u1\",\"input\":12000,\"cread\":1500,\"cwrite\":0,\"output\":500,\"reasoning\":0,\"cost\":82000000,\"known\":\"irwoc\",\"basis\":\"\",\"at\":3}",
+            &tc("t1", "completed"),
+        ]);
+        let j = task_json(&w, "k1", &w.tasks["k1"]);
+        assert_eq!(j["effort"], "medium");
+        assert_eq!(j["speed"], "fast");
+        assert_eq!(j["speedCost"], "×2.5 usage");
+        assert_eq!(j["readOnly"], true);
+        assert_eq!(j["usage"]["turns"], 1);
+        assert_eq!(j["usage"]["tokens"], 14000);
+        assert_eq!(j["usage"]["tokensHuman"], "14k");
+        assert_eq!(j["usage"]["costNano"], 82_000_000);
+        assert_eq!(j["usage"]["cost"], "$0.0820");
+        let f = finish_plan(&w, "t1", "completed").unwrap();
+        let txt = f.deliver.unwrap();
+        assert!(txt.contains("codex, medium, fast, read-only \u{b7} 14k tok \u{b7} $0.0820"), "{txt}");
+    }
 }

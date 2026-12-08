@@ -512,7 +512,9 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             "lock-cancel" => rpc(hub, c, "lock.cancel", json!({"thread":th,"name":v})).await.map(|_| json!({})),
             "work-cancel" => rpc(hub, c, "work.cancel", json!({"thread":th,"id":v})).await.map(|_| json!({})),
             "task-stop" => rpc(hub, c, "task.stop", json!({"thread":th,"id":v})).await.map(|_| json!({})),
-            _ => Err(err("act: lock-release, lock-cancel, work-cancel or task-stop")) } }
+            // a mission's row in its orchestrator's thread: the person's Pause, Resume, Retry, Raise budget and Stop (agents `mission.control`)
+            a @ ("mission-pause" | "mission-resume" | "mission-retry" | "mission-budget" | "mission-stop") => rpc(hub, c, "mission.control", json!({"thread":th,"action":a.trim_start_matches("mission-"),"value":v})).await.map(|_| json!({})),
+            _ => Err(err("act: lock-release, lock-cancel, work-cancel, task-stop, mission-pause, mission-resume, mission-retry, mission-budget or mission-stop")) } }
         // feature "star": the GitHub star suggestion. `star.offer` → `{offer}` (null, or {token,text,url,label,repo,why}) on (re)connect; a `{"t":"star","offer"}` frame shows it
         // (to this socket, at the fifth prompt) or hides it (every socket, once decided); `star.nudge {token, action: open|dismiss|later}` → `{}`
         "star.offer" => rpc(hub, c, "star.offer", json!({})).await.map(|r| r["result"].clone()),
@@ -1195,6 +1197,11 @@ async fn composer_run(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, 
         Some(Word::Give) => rpc(hub, c, "bots.give", json!({"thread":th,"text":text.trim()})).await.map(|_| json!({"kind":"give"})),
         Some(Word::Secret(name)) => Ok(json!({"kind":"secret","name":name})),
         Some(Word::Settle) => rpc(hub, c, "thread.settle", json!({"thread":th})).await.map(|_| json!({"kind":"settle"})),
+        Some(Word::Mission(m)) => {
+            let off = m.eq_ignore_ascii_case("off") || m.eq_ignore_ascii_case("clear");
+            let brief = if off || m.eq_ignore_ascii_case("on") { "" } else { m.as_str() };
+            rpc(hub, c, "thread.mission", json!({"thread":th,"on":!off,"text":brief})).await.map(|_| json!({"kind":"mission","on":!off}))
+        }
         Some(Word::Intent(b)) if b.is_empty() => { let card = crate::settings::fab::look(hub, th).await; Ok(json!({"kind":"edit","text":intent_edit(card["intent"].as_str().unwrap_or(""))})) }
         Some(Word::Intent(b)) => rpc(hub, c, "fab.intent", json!({"thread":th,"text":b})).await.map(|_| json!({"kind":"intent"})),
         // a repository's address: the app opens its Clone from git on it (`clone.dest` says where it goes), the rest kept as the first message

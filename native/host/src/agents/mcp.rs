@@ -51,7 +51,7 @@ pub fn altium_schdoc_lint(spec: &Value) -> Option<Value> {
     None
 }
 pub const TOOLS_JSON: &str = include_str!("../../../../test/agents/fixtures/mcp-tools.json");
-pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
+pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "mission_create", "mission_contract", "mission_plan", "mission_status", "mission_round", "mission_close", "mission_fix", "mission_verdict", "mission_report", "mission_control", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
 const MAX_BODY: usize = 4 << 20;
 const MAX_CONNS: usize = 256;
 const MAX_PARKED_PER_THREAD: usize = 16;
@@ -329,6 +329,10 @@ impl Mcp {
                     if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
                 if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
+                // Mission Mode is opt-in (off by default on normal threads so single-agent workflows stay clean):
+                // normal threads see zero mission_* tools; opted-in / orchestrator / worker / validator threads see only their role's tools.
+                let mrole = ag.mission_tool_role(thread).await;
+                tools.retain(|t| { let n = sv(t, "name"); !super::mission::TOOLS.contains(&n) || crate::missions::tool_allowed(mrole, n) });
                 Some(result(&id, json!({"tools":tools}))) }
             "tools/call" => self.call(&ag, thread, gen, &id, &p, sock).await,
             "ping" => Some(result(&id, json!({}))),
@@ -402,6 +406,17 @@ impl Mcp {
             "delegate_task" => ag.tool_delegate(thread, &a).await,
             "task_status" => ag.tool_task_status(thread, &a).await,
             "task_cancel" => ag.tool_task_cancel(thread, &a).await,
+            // missions (agents/mission.rs): a contract locked first, a plan the person approves, then the hub runs each task in a fresh thread
+            "mission_create" => ag.tool_mission_create(thread, &a).await,
+            "mission_contract" => ag.tool_mission_contract(thread, &a).await,
+            "mission_plan" => ag.tool_mission_plan(thread, &a).await,
+            "mission_status" => ag.tool_mission_status(thread).await,
+            "mission_round" => ag.tool_mission_round(thread, &a).await, // the orchestrator plans the next round of a milestone planned in rounds, from what the last one reported
+            "mission_close" => ag.tool_mission_close(thread, &a).await, // or closes it: it is checked and validated as every milestone is
+            "mission_fix" => ag.tool_mission_fix(thread, &a).await,
+            "mission_verdict" => ag.tool_mission_verdict(thread, &a).await,
+            "mission_control" => ag.tool_mission_control(thread, &a).await,
+            "mission_report" => ag.tool_mission_report(thread, &a).await, // a task's thread sends its result up: what the next task and the validator are handed
             "thread_send" => ag.tool_send(thread, &a).await,
             "thread_reply" => ag.tool_reply(thread, &a).await, // #1304: said to the person now, in the thread, while the turn goes on
             "thread_update" => ag.tool_update(thread, &a).await,
@@ -493,13 +508,15 @@ impl Mcp {
             }
             "viewer_render" => ag.viewer_render(thread, &a).await,
             n if ag.tool_sets().iter().any(|s| s.owns(n)) => {
-                // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits
+                // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits,
+                // and a mission's thread is kept to its plan's files for it (agents/design.rs `doc_scope`: asked first, so a document not its own is not queued for)
                 let gate = if matches!(n, "files_write" | "files_rename" | "files_delete") {
                     let mut g = None;
                     for field in ["path", "to"] {
                         let rel = sv(&a, field);
                         if !rel.is_empty() {
                             if let Some(doc) = ag.files_doc(thread, rel).await {
+                                if let Some(why) = ag.doc_scope(thread, std::slice::from_ref(&doc)).await { g = Some(why); break }
                                 if let Err(why) = ag.doc_gate(thread, &doc).await { g = Some(why); break }
                             }
                         }
@@ -646,9 +663,43 @@ mod tests {
         assert_eq!(ans_line("approval", "order_quote", "Send 1 file from mfg/1 to Backplane's quote service?", "decline"), "Not sent: 1 file from mfg/1");
         assert_eq!(ans_line("input", "AskUserQuestion", "Which?\nUSB-C: x", " USB-C "), "Which? → USB-C"); assert_eq!(ans_line("input", "t", "Q", " "), "Q → dismissed");
     }
+    // the person's own controls of a mission (agents/mission.rs `mission_person`, the hub's request `mission.control`) are no tool of an
+    // agent's: its orchestrator may pause it, resume it and have a task run again, and the definition says whose the rest is
+    #[test] fn no_tool_stops_a_mission_or_raises_its_budget() {
+        let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let tools = all["result"]["tools"].as_array().unwrap();
+        for t in tools { let n = sv(t, "name"); assert!(!matches!(n, "mission_person" | "mission.control" | "mission_stop" | "mission_budget"), "{n}") }
+        assert!(!IMPLEMENTED.iter().any(|n| matches!(*n, "mission_person" | "mission.control" | "mission_stop" | "mission_budget")));
+        let c = tools.iter().find(|t| sv(t, "name") == "mission_control").expect("mission_control is defined");
+        assert_eq!(c["inputSchema"]["properties"]["action"]["enum"], json!(["pause", "resume", "retry"]), "pause, resume and retry are all it takes");
+        assert!(sv(c, "description").contains("A mission the person paused themselves is theirs to resume") && sv(c, "description").contains("Stopping a mission for good and raising its budget are the person's, in the thread's panel"), "{c}");
+        let st = tools.iter().find(|t| sv(t, "name") == "mission_status").expect("mission_status is defined");
+        assert!(sv(st, "description").contains("state is scoping, awaiting, running, paused, done or stopped") && sv(st, "description").contains("until the mission is done or the person stopped it"), "{st}");
+    }
     #[test] fn the_tool_list_is_the_js_hubs_for_every_tool_we_serve() {
         let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let names: Vec<&str> = all["result"]["tools"].as_array().unwrap().iter().map(|t| sv(t, "name")).collect();
         for n in IMPLEMENTED { assert!(names.contains(n), "{n} is not a tool the JS hub lists") }
+        // a task's report (agents/mission.rs): the definition says whose word it is, and only the summary is required of every task
+        let mr = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "mission_report").expect("mission_report is defined");
+        assert!(IMPLEMENTED.contains(&"mission_report") && sv(mr, "description").starts_with("End a mission task by reporting up") && sv(mr, "description").ends_with("your result is recorded as your word."), "{mr}");
+        assert_eq!(mr["inputSchema"]["required"], json!(["summary"])); assert_eq!(mr["inputSchema"]["properties"]["checks"]["items"]["properties"]["result"]["enum"], json!(["pass", "fail", "not_run"]));
+        // a milestone planned in rounds (agents/mission.rs): the plan may say so, the next round and the close are tools of their own, and a round's task may answer an open issue
+        let tool = |n: &str| all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == n).unwrap_or_else(|| panic!("{n} is defined")).clone();
+        let (plan, round, close, create) = (tool("mission_plan"), tool("mission_round"), tool("mission_close"), tool("mission_create"));
+        assert!(IMPLEMENTED.contains(&"mission_round") && IMPLEMENTED.contains(&"mission_close"));
+        let ms = &plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]; assert!(ms["rounds"]["type"] == "boolean" && ms["covers"]["type"] == "array", "{ms}");
+        assert_eq!(create["inputSchema"]["properties"]["rounds_per_milestone"]["type"], "integer");
+        assert!(sv(&round, "description").starts_with("Plan the next round of a milestone that is planned in rounds, after Backplane's note that the last round ended."), "{round}");
+        assert_eq!(round["inputSchema"]["required"], json!(["milestone", "tasks"])); assert_eq!(round["inputSchema"]["properties"]["tasks"]["items"]["properties"]["answers"]["type"], "array");
+        assert!(sv(&close, "description").starts_with("Close a milestone planned in rounds: it is checked and validated now."), "{close}");
+        assert_eq!(close["inputSchema"]["required"], json!(["milestone"])); assert_eq!(close["inputSchema"]["properties"]["dismiss"]["items"]["required"], json!(["issue", "why"]));
+        // roles are rigid (the definition says so, and what a role `orchestrator` is), and a task of a plan or of a round may watch another:
+        // the definition says that it is held, how it is woken, and what a second run of the watched task means for it. The fix tool's definition does not offer it
+        assert!(sv(&create, "description").ends_with("Each role is checked now and runs exactly as resolved; a thread the mission starts never moves to another provider or model. A role named orchestrator, if given, must match this thread, and then this thread is held to it too, until the mission is over. The answer's roles are the roles as they will run."), "{create}");
+        assert!(sv(&create["inputSchema"]["properties"]["roles"], "description").contains("A role named orchestrator is this thread itself"), "{create}");
+        for w in [&plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]["tasks"]["items"]["properties"]["watches"], &round["inputSchema"]["properties"]["tasks"]["items"]["properties"]["watches"]] {
+            assert!(w["type"] == "string" && sv(w, "description").starts_with("A task of this milestone, planned in the same round, that this task watches. Its role must be read-only.") && sv(w, "description").contains("mission_report is refused") && sv(w, "description").ends_with("a watcher still at work watches the new run; one that has ended is not started again."), "{w}");
+        }
+        assert!(tool("mission_fix")["inputSchema"]["properties"]["tasks"]["items"]["properties"]["watches"].is_null() && sv(&plan, "description").contains("A read-only task may watch another task of its milestone (watches)"));
         let ke = all["result"]["tools"].as_array().unwrap().iter().find(|t| sv(t, "name") == "kicad_edit").unwrap();
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");
@@ -656,6 +707,27 @@ mod tests {
         for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close"] {
             assert!(desc.contains(op), "kicad_edit description should document `{op}`");
         }
+    }
+    // a task's checks (agents/mission.rs `mission_checks`): a task of a plan, of a round and of a fix round may name them, each definition
+    // says when Backplane runs them and what one that fails or cannot be read means, and names only the checks there are
+    #[test] fn the_plan_tools_take_a_tasks_checks() {
+        let all: Value = serde_json::from_str(TOOLS_JSON).unwrap(); let tools = all["result"]["tools"].as_array().unwrap();
+        let tool = |n: &str| tools.iter().find(|t| sv(t, "name") == n).unwrap_or_else(|| panic!("{n} is defined")).clone();
+        let (plan, round, fix) = (tool("mission_plan"), tool("mission_round"), tool("mission_fix"));
+        for it in [&plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]["tasks"]["items"], &round["inputSchema"]["properties"]["tasks"]["items"], &fix["inputSchema"]["properties"]["tasks"]["items"]] {
+            let c = &it["properties"]["checks"];
+            assert!(c["type"] == "array" && c["items"]["type"] == "string", "{c}");
+            assert_eq!(sv(c, "description"), "Checks Backplane itself runs on the saved files for this task, when its round ends and again when the milestone is validated. One that fails sends the milestone back for fixes before any validator runs; one that cannot be read passes nothing. Only the project's own schematic and board are read. Known: erc_sheet:<sheet path as KiCad's ERC names it, e.g. /Power Supply/ (the root sheet is /)>; outline_closed (the board has one closed outline on Edge.Cuts); params_match:<script.py> (the script assigns the numbers the tasks this task needs reported); parity_zero (the board matches the schematic of its own name); net:<NET>=<REF.PIN>,<REF.PIN> (those pins are on that net in the schematic); bom_complete:<field>[,<field>] (every fitted part has a value in each of MPN, Manufacturer, LCSC, Mouser, DigiKey, Value, Footprint that is named); gerbers_match:<folder> (the fab files in that folder are what the saved board plots now).");
+            for name in crate::missions::CHECKS { assert!(sv(c, "description").contains(name), "{name} is a check a task may name, and the definition says so") }
+            assert_eq!(it["required"], json!(["id", "role", "prompt"]), "a task names checks only if it wants them");
+            assert_eq!(it["properties"].as_object().unwrap().keys().last().map(String::as_str), Some("checks"), "{it}");
+        }
+        let st = &plan["inputSchema"]["properties"]["milestones"]["items"]["properties"]["stage"];
+        assert_eq!(st["enum"], json!(crate::missions::STAGES));
+        let create = tool("mission_create");
+        assert_eq!(create["inputSchema"]["properties"]["sheets_together"]["type"], "boolean");
+        // the example the definition gives is a check the plan's rules take, and what it does not name they refuse
+        assert_eq!(crate::missions::check_of("erc_sheet:/Power Supply/"), Ok(("erc_sheet".to_string(), "/Power Supply/".to_string()))); assert!(crate::missions::check_of("outline_closed").is_ok() && crate::missions::check_of("erc_sheet").is_err());
     }
     #[test] fn altium_schdoc_lint_flags_wall_of_labels_and_stays_quiet_when_wired() {
         let wall = json!({

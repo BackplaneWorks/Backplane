@@ -47,10 +47,10 @@ pub const GROUPS: &[(&str, &[&str])] = &[
 /// Other names a page is found by in a client's search (`aka` on its menu row, one a line).
 const AKA: &[(&str, &[&str])] = &[
     ("general", &["Appearance", "Theme", "Dark", "Light", "Font", "Font size", "Scale", "Text size", "Sidebar", "Thread list", "Tray", "System tray", "Menu bar", "Menu bar icon", "Threads", "Threads and git", "Git", "Worktrees", "Attachments", "Mouse", "Trackpad", "Zoom", "Pan", "Scroll", "Browser", "Start page", "Keyboard", "Shortcuts"]),
-    ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Budget", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
+    ("accounts", &["AI providers", "Providers", "API keys", "API key", "Token", "Secret", "Secrets", "Credentials", "Usage", "Spend", "Missions", "Mission spend", "Budget", "Limits", "Spend limit", "Cost cap", "Quota", "Usage reserve", "Ordering", "Buy it", "Order", "Prices", "Failover", "Fallback"]),
     ("enterprise", &["Cloud", "SSO", "Hubs", "Remote hub", "Sync", "Autolink", "Sign in"]),
     ("notifications", &["Time zone", "Webhook", "Quiet hours", "Do not disturb", "DND", "Sleep", "Mute", "Alerts", "Sound"]),
-    ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots", "Executive Focus", "Chief of Staff", "Morning Brief", "End-of-Day Sweep", "Focus"]),
+    ("agents", &["Writing", "Model", "Provider", "Thinking", "Titles and commit messages", "Permissions", "Approvals", "Grants", "MCP", "MCP servers", "Skills", "Custom skills", "SKILL.md", "Rules", "Task board", "Assistant", "Bots", "Executive Focus", "Chief of Staff", "Morning Brief", "End-of-Day Sweep", "Focus", "Mission mode", "Missions"]),
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
@@ -408,6 +408,7 @@ fn agents(st: &State, info: &Value) -> Vec<Value> {
     ].into_iter().chain(updates).chain([
         row("Bots: infinite context (beta)", "Summarize older turns in background for long bot histories.", chips(&["on", "off"], onoff(set(st, "recall.bots", "off") == "on"), "recall.bots")),
         row("Show thinking", "Display collapsed reasoning traces for supported models.", chips(&["on", "off"], set(st, "agent.thinking", "off"), "agent.thinking")),
+        row("Mission mode", "Multi-agent mission orchestration (contracts, milestones, worker threads, validators). Off: normal single-agent threads by default — type /mission in any thread to opt in.", chips(&["on", "off"], onoff(set(st, "missions.enabled", "off") == "on"), "missions.enabled")),
     ]).collect()
 }
 /// Settings > Agents: a row for each installed agent CLI older than Backplane supports (settings/agent_versions.rs), with its Update button (the CLI's own updater,
@@ -1102,7 +1103,8 @@ fn voice(st: &State, session: &Value, info: &Value) -> Vec<Value> {
 
 /// Settings > Usage: the thread totals the agents lane counts (`tok.<epoch>.t.<thread>`: "turns/in/cread/cwrite/out/reasoning/cost/costTurns/knownTurns"), added up per provider:
 /// a thread several agents ran counts each one's turns under that agent (`tok.<epoch>.tm.<thread>`), not all of them under the agent it has now.
-fn usage(st: &State) -> Vec<Value> {
+fn usage(st: &State) -> Vec<Value> { usage_at(st, crate::hub::now_ms() / 1000) }
+fn usage_at(st: &State, now: u64) -> Vec<Value> {
     use super::tokstats::{num, usd};
     let ep = format!("{}{}", set(st, "tok.epoch", ""), set(st, "tok.recount", ""));
     let pre = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
@@ -1118,11 +1120,55 @@ fn usage(st: &State) -> Vec<Value> {
         let mix = super::tokstats::mix_lines(st.settings.get(&format!("{pre}tm.{id}")).map(String::as_str).unwrap_or(""));
         if mix.is_empty() { add(&t.provider, v) } else { for (pv, _, tv, _, _) in &mix { add(pv, tv) } }
     }
+    let mission_entries: Vec<(crate::missions::Mission, Option<crate::missions::Tally>)> = st.settings.iter()
+        .filter_map(|(k, v)| {
+            let id = k.strip_prefix("mission.").filter(|r| !r.is_empty() && !r.contains('.'))?;
+            let m: crate::missions::Mission = serde_json::from_str(v).ok()?;
+            let t = st.settings.get(&format!("mission.spend.{id}")).and_then(|s| serde_json::from_str::<crate::missions::Tally>(s).ok());
+            Some((m, t))
+        })
+        .collect();
     let line = |a: &[u64; 7]| format!("{} turn{} · input {} · cache read {} · cache write {} · output {} · {}", num(a[0]), if a[0] == 1 { "" } else { "s" }, num(a[1]), num(a[2]), num(a[3]), num(a[4]), if a[6] == 0 { "cost not reported".to_string() } else { usd(a[5]) });
-    if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
-    let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
-    let mut v: Vec<Value> = per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])).collect();
-    v.push(row("All threads", &line(&all), vec![])); v
+    if per.is_empty() && mission_entries.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
+    let mut v: Vec<Value> = vec![];
+    if !per.is_empty() {
+        let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
+        v.extend(per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])));
+        v.push(row("All threads", &line(&all), vec![]));
+    }
+    if !mission_entries.is_empty() {
+        let pairs: Vec<(&crate::missions::Mission, Option<&crate::missions::Tally>)> = mission_entries.iter().map(|(m, t)| (m, t.as_ref())).collect();
+        let r = crate::missions::rollup(&pairs, now);
+        v.push(head("Missions spend"));
+        v.push(row("All missions", &crate::missions::brief::rollup_summary(&r), vec![]));
+        if !r.by_harness.is_empty() {
+            v.push(row("Missions by harness", &crate::missions::brief::rollup_harness_text(&r), vec![]));
+        }
+        if !r.by_role.is_empty() {
+            v.push(row("Missions by role", &crate::missions::brief::rollup_role_text(&r), vec![]));
+        }
+        for item in r.items.iter().take(5) {
+            let brief_line: String = item.brief.lines().next().unwrap_or("").trim().chars().take(48).collect();
+            let title = if brief_line.is_empty() { item.id.clone() } else { brief_line };
+            let st_word = match item.state {
+                crate::missions::State::Scoping => "planning",
+                crate::missions::State::Awaiting => "awaiting",
+                crate::missions::State::Running => "running",
+                crate::missions::State::Paused => "paused",
+                crate::missions::State::Done => "done",
+                crate::missions::State::Stopped => "stopped",
+            };
+            let plus = if item.unpriced { "+" } else { "" };
+            let cap = if item.budget_nano > 0 {
+                format!("{}{plus} of {}", crate::missions::brief::money(item.total_nano), crate::missions::brief::money(item.budget_nano))
+            } else {
+                format!("{}{plus} spent", crate::missions::brief::money(item.total_nano))
+            };
+            let note = format!("{cap} · Today: {} · 7d: {}", crate::missions::brief::money(item.today_nano), crate::missions::brief::money(item.week_nano));
+            v.push(row(&format!("{title} ({st_word})"), &note, vec![]));
+        }
+    }
+    v
 }
 
 /// Settings > Ring (docs/ring.md): the rows the phones get too (voice/ringpage.rs), from the hub's `ring.setup` and `ring.notes`, the search field as typed here.
@@ -2292,6 +2338,35 @@ mod tests {
         assert!(note("All threads").starts_with("6 turns · input 111"), "{}", note("All threads"));
         assert_eq!(note_of_empty(), "No turns counted yet.");
     }
+    #[test] fn usage_lists_cross_mission_spend_rollup_and_harnesses() {
+        use crate::missions::{Mission, Row, State as Ms, Tally, DOLLAR};
+        let now: u64 = 1_796_558_400; // 2026-12-06 12:00:00 UTC
+        let row_u = |nano: u64, unpriced: bool| Row { nano, tokens: 100, turns: 2, threads: 1, unpriced };
+        let mut m1 = Mission { id: "mi1".into(), brief: "Sensor board".into(), thread: "t1".into(), state: Ms::Running, budget_nano: 20 * DOLLAR, seen_nano: 3 * DOLLAR, created_at: now - 86_400, updated_at: now, ..Default::default() };
+        m1.by_day.insert("2026-12-05".into(), DOLLAR);
+        m1.by_day.insert("2026-12-06".into(), 2 * DOLLAR);
+        let mut t1 = Tally { total_nano: 3 * DOLLAR, ..Default::default() };
+        t1.by_role.insert("schematic".into(), row_u(3 * DOLLAR, false));
+        t1.by_provider.insert("claude".into(), row_u(3 * DOLLAR, false));
+        t1.by_harness.insert("claude".into(), row_u(3 * DOLLAR, false));
+        let m2 = Mission { id: "mi2".into(), brief: "Enclosure".into(), thread: "t2".into(), state: Ms::Done, seen_nano: 5 * DOLLAR, created_at: now - 10 * 86_400, updated_at: now - 10 * 86_400, ..Default::default() };
+        let mut t2 = Tally { total_nano: 5 * DOLLAR, ..Default::default() };
+        t2.by_role.insert("cad".into(), row_u(5 * DOLLAR, true));
+        t2.by_provider.insert("codex".into(), row_u(5 * DOLLAR, true));
+        t2.by_harness.insert("codex".into(), row_u(5 * DOLLAR, true));
+        let mut s = State::new();
+        s.settings.insert("mission.mi1".into(), serde_json::to_string(&m1).unwrap());
+        s.settings.insert("mission.spend.mi1".into(), serde_json::to_string(&t1).unwrap());
+        s.settings.insert("mission.mi2".into(), serde_json::to_string(&m2).unwrap());
+        s.settings.insert("mission.spend.mi2".into(), serde_json::to_string(&t2).unwrap());
+        let rows = usage_at(&s, now);
+        let note = |lbl: &str| rows.iter().find(|r| r["label"] == lbl).and_then(|r| r["note"].as_str()).unwrap_or("").to_string();
+        assert_eq!(note("All missions"), "2 missions (1 active) \u{b7} All time: $8.00+ \u{b7} Today: $2.00 \u{b7} Last 7 days: $3.00");
+        assert_eq!(note("Missions by harness"), "Codex CLI $5.00+ \u{b7} Claude Code $3.00");
+        assert_eq!(note("Missions by role"), "cad $5.00+ \u{b7} schematic $3.00");
+        assert_eq!(note("Enclosure (done)"), "$5.00+ spent \u{b7} Today: $0.00 \u{b7} 7d: $0.00");
+        assert_eq!(note("Sensor board (running)"), "$3.00 of $20.00 \u{b7} Today: $2.00 \u{b7} 7d: $3.00");
+    }
     fn note_of_empty() -> String { by(&page_rows(&st(&[]), "usage", json!({})), "Tokens and cost")["note"].as_str().unwrap().to_string() }
     #[test] fn a_page_leads_with_the_way_back_and_marks_the_current_chip() {
         let v = view(&st(&[("settle.idle.minutes", "30"), ("restart.continue", "off")]), &json!({"drafts": {"@settings.page": "threads"}}), &json!({}));
@@ -2482,6 +2557,16 @@ mod tests {
         let r = page_rows(&st(&[("agent.provider", "codex"), ("agent.model", "opus")]), "agents", json!({}));
         assert!(r[3]["note"].as_str().unwrap().starts_with("default:"), "mismatched agent.model sanitized on display: {}", r[3]);
         assert!(!r[3]["buttons"].as_array().unwrap().iter().any(|b| b["label"] == "opus"), "no bogus opus chip under codex");
+    }
+    #[test] fn mission_mode_setting_defaults_off_in_agents() {
+        let r = page_rows(&st(&[]), "agents", json!({}));
+        let row = r.iter().find(|x| x["label"] == "Mission mode").expect("Mission mode row exists");
+        let on: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect();
+        assert_eq!(on, ["missions.enabled=off"], "defaults off so normal single-agent threads stay clean");
+        let r2 = page_rows(&st(&[("missions.enabled", "on")]), "agents", json!({}));
+        let row2 = r2.iter().find(|x| x["label"] == "Mission mode").expect("Mission mode row exists");
+        let on2: Vec<&str> = row2["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect();
+        assert_eq!(on2, ["missions.enabled=on"]);
     }
 
     #[test] fn the_boat_hub_rows_show_its_cost_and_warn_before_the_plan_runs_out() {

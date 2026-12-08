@@ -305,8 +305,9 @@ fn asked_take(home: &Path, ask: &str) -> Option<Asked> {
     let files: Vec<String> = j["files"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect();
     Some(Asked { thread: sv(&j, "thread").into(), cwd: PathBuf::from(sv(&j, "cwd")), dir: sv(&j, "dir").into(), files, manifest: sv(&j, "manifest").into(), server: sv(&j, "server").into() })
 }
-/// Rec.asks: an order's approval stays open across a restart, as its questions do (its Send is kept on disk).
-pub fn survives_restart(tool: &str) -> bool { tool.starts_with("order_ask") || tool == "order_quote" }
+/// Rec.asks: an order's approval stays open across a restart, as its questions do (its Send is kept on disk). So does a mission's plan: the
+/// person's yes is all that starts it, and no turn waits on the ask.
+pub fn survives_restart(tool: &str) -> bool { tool.starts_with("order_ask") || tool == "order_quote" || tool == crate::agents::mission::APPROVE_TOOL }
 /// Od.quote: reads the manifest, refuses what must not go, and asks. It never waits on the person (an MCP call held open dies), and nothing leaves here.
 async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, Value) {
     if crate::copy::on() { return fail(COPY_SENDS_NOTHING) }

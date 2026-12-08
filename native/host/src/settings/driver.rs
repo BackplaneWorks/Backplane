@@ -11,6 +11,7 @@
 //! * The switch itself is `accounts.choose` / `fallback.switch` (commands/plan.rs): the same planner as the person's pick, which keeps each account's native session (a session
 //!   belongs to one account's own store; the CLI cannot resume it under another login) and hands over what the account taking over has not seen. The turn then starts again.
 //! * Once the account a thread left has reset, the thread goes back to it between turns (`returns`).
+//! * A thread a mission pinned (`mission.pin.<thread>`, missions.rs `pin_key`) never goes down the chain (`World::chain_on`): it changes account within its provider, or waits.
 //! NOT ported: the preflight that also chooses on a manual start of a held thread (a person's message to a held account finds out on the provider's answer, then fails over).
 use super::{accounts, fallback as fb, models};
 use crate::{agents::{rules, Agents}, api::{Caller, Fut, Ticker}, hub::{now_ms, Hub}};
@@ -52,7 +53,10 @@ impl World {
         if !id.is_empty() && accounts::profile(&self.get("accounts.inventory"), &id)["kind"] == crate::settings::accounts_io::GATEWAY { return false }
         !id.is_empty() || self.inventory().iter().any(|p| p["provider"] == self.provider.as_str() && p["kind"] != crate::settings::accounts_io::GATEWAY)
     }
-    fn chain_on(&self) -> bool { fb::chain_on(self.settings.get("fallback.on").map(String::as_str)) }
+    /// Whether this thread may go down the order of providers. Never a thread a mission pinned (`mission.pin.<thread>`, missions.rs
+    /// `pin_key`): its role names a provider and a model, and it runs on nothing else. It still changes account within its provider
+    /// (`next`'s Account), which is the same provider and model; out of those, it waits for the reset, or its turn ends.
+    fn chain_on(&self) -> bool { self.get(&crate::missions::pin_key(&self.thread)).is_empty() && fb::chain_on(self.settings.get("fallback.on").map(String::as_str)) }
     fn chain(&self) -> Vec<fb::Target> { fb::chain_of(self.settings.get("fallback.chain").map(String::as_str)) }
     /// A target of the order can run here: its CLI lists models (and this one, if named), or it is a provider alone with an account connected.
     fn offered(&self, t: &fb::Target) -> bool { fb::caps_valid(&self.caps, t) || (t.model.is_empty() && self.inventory().iter().any(|p| p["provider"] == t.provider.as_str() && p["state"] == "connected")) }
@@ -321,7 +325,7 @@ async fn world_of(hub: &Arc<Hub>, thread: &str, provider: String, model: String)
     let keys: Vec<String> = { let m = hub.model().await;
         let mut v: Vec<String> = ["fallback.", "accounts.inventory", "tz.machine", "allowance."].iter().flat_map(|p| m.settings_with_prefix(p).map(|(k, _)| k.to_string()).collect::<Vec<_>>()).filter(|k| !k.starts_with("fallback.input.")).collect();
         v.extend(m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()));
-        v.extend([accounts::binding_key(thread, &provider), format!("account.failover.pending.{thread}"), tried_key(thread), fb::preference_key(thread), format!("effort.{thread}")]); v };
+        v.extend([accounts::binding_key(thread, &provider), format!("account.failover.pending.{thread}"), tried_key(thread), fb::preference_key(thread), format!("effort.{thread}"), crate::missions::pin_key(thread)]); v };
     let mut settings = HashMap::new();
     for k in keys { if let Some(v) = hub.setting(&k).await { settings.insert(k, v); } }
     let mut caps = (*models::info_value()).clone();
@@ -819,6 +823,45 @@ mod tests {
         {"id":"p","provider":"claude","state":"connected","epoch":1,"label":"Personal","allowance":{"state":"ok","at":at,"provider":"claude","windows":[{"scope":"five_hour","used_percent":10.0}]}},
         {"id":"c","provider":"codex","state":"connected","epoch":1,"label":"Codex Work","allowance":{"state":"ok","at":at,"provider":"codex","windows":[{"scope":"five_hour","used_percent":5.0}]}}])) }
     fn hold(p: &str, id: &str, epoch: u64, reset: u64) -> Value { set(&fb::hold_key(p, id, epoch), &json!({"scope":p,"reset":reset,"at":1}).to_string(), 1) }
+    /// A mission's thread is pinned to what its role names (missions.rs `pin_key`): with the order on and another provider free, a limit
+    /// holds it where it is. Another account of its own provider is still its provider and model.
+    #[test] fn a_pinned_thread_never_leaves_its_provider() {
+        let pin = ("mission.pin.t1", "1".to_string());
+        let chain = [("fallback.on", "on".to_string()), ("fallback.chain", "claude/opus,codex/gpt-6".to_string())];
+        let out = ("fallback.outage.claude", json!({"scope":"claude","reason":"r","reset":0,"at":1}).to_string());
+        // a provider without accounts, the order on, Codex free: the thread beside it goes down the order; this one may not
+        let free = ordered("claude", "opus", &chain); assert!(free.chain_on());
+        let w = ordered("claude", "opus", &[chain[0].clone(), chain[1].clone(), pin.clone()]); assert!(!w.chain_on(), "the order is on, and not for this thread");
+        // it is held until the reset, as with no order at all, and its turn is marked as going on: its task has not ended
+        let v = on_limit(&w, &lim("claude", 5000), true, "route the board"); assert!(v.drop_turn_end && v.act.is_none());
+        assert_eq!(keys(&v.events), ["provider.resume.t1", "fallback.pending.t1", "TurnChanged", "ActivityLogged"]);
+        let rec: Value = serde_json::from_str(v.events[0]["value"].as_str().unwrap()).unwrap(); assert_eq!((rec["target"].clone(), rec["reset"].clone()), (json!("claude/opus"), json!(5000)));
+        assert_eq!(v.events[2]["failover"], json!(true)); assert!(v.events[3]["summary"].as_str().unwrap().starts_with("Provider limit reached; continuing at "), "{}", v.events[3]);
+        // no reset is known: the turn has ended for whoever waits on it (its task fails, and the mission says which role could not run)
+        let v = on_limit(&w, &lim("claude", 0), true, "x");
+        assert!(v.act.is_none() && v.events[2]["$"] == "TurnChanged" && v.events[2]["failover"].is_null() && v.events[3]["summary"] == "Provider limit reached and no reset time is known; waiting for you.", "{:?}", v.events);
+        // an outage of its provider that another thread marked moves it nowhere either
+        assert_eq!(next(&w.with(&[set(out.0, &out.1, 1)])), Next::Stay);
+        match next(&free.with(&[set(out.0, &out.1, 1)])) { Next::Chain { to, .. } => assert_eq!(to.key(), "codex/gpt-6"), n => panic!("{n:?}") }
+        // a provider with accounts: the other account of its provider takes over, which is the same provider and model
+        let at = now_ms() / 1000; let (k, i) = mixed(at);
+        let mut m = ordered("claude", "", &[(k, i), ("account.thread.t1.claude", accounts::binding_show("w", 2)), pin.clone()]); m.now = at;
+        let v = on_limit(&m, &lim("claude", at + 3000), true, "go"); assert!(matches!(v.act, Some(Act::Restart { .. })), "the same request again, on what its provider still has free");
+        let m1 = m.with(&v.events);
+        match next(&m1) { Next::Account { id, .. } => assert_eq!(id, "p"), n => panic!("{n:?}") }
+        // both out: it waits for the first of them to reset, though Codex has an account free; not pinned, it would have gone there
+        let both = [hold("claude", "p", 1, at + 2000), set(&tried_key("t1"), &json!([fb::tried_id("w", 2), fb::tried_id("p", 1)]).to_string(), 1)];
+        match next(&m1.with(&both)) { Next::Wait { events, reset } => {
+            assert_eq!(reset, at + 2000, "the account that resets first");
+            let line = events.iter().find(|e| e["kind"] == "provider-wait").unwrap()["summary"].as_str().unwrap().to_string();
+            assert!(line.starts_with("Every claude account is out (Work, Personal). Continuing at "), "{line}");
+            assert!(events.iter().any(|e| e["key"] == "provider.resume.t1") && !events.iter().any(|e| e["$"] == "TurnChanged"), "it goes on by itself then: its turn has not ended");
+        } n => panic!("{n:?}") }
+        let mut un = m1.with(&both); un.settings.remove("mission.pin.t1");
+        match next(&un) { Next::Chain { to, .. } => assert_eq!(to.provider, "codex"), n => panic!("{n:?}") }
+        // and between turns nothing moves it up an order it never went down (`returns` asks this first)
+        assert!(!m1.chain_on() && un.chain_on());
+    }
     #[test] fn the_default_order_tries_every_account_of_the_provider_then_the_next_provider_then_waits_for_the_earliest_reset_anywhere() {
         let at = now_ms() / 1000; let (k, i) = mixed(at);
         let mut w = ordered("claude", "", &[(k, i), ("account.thread.t1.claude", accounts::binding_show("w", 2))]); w.now = at;
