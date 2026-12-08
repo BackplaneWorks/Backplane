@@ -549,25 +549,9 @@ struct LiveCapture {
     guide_kicad_bytes: usize,
 }
 
-async fn mcp_post(port: u16, path_and_query: &str, body: &Value) -> Result<Value, String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| format!("mcp connect: {e}"))?;
-    let payload = body.to_string();
-    let req = format!(
-        "POST {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-        payload.len()
-    );
-    s.write_all(req.as_bytes()).await.map_err(|e| format!("mcp write: {e}"))?;
-    let mut resp = Vec::new();
-    s.read_to_end(&mut resp).await.map_err(|e| format!("mcp read: {e}"))?;
-    let text = String::from_utf8_lossy(&resp);
-    let body_str = text.split("\r\n\r\n").nth(1).ok_or("malformed HTTP response")?;
-    serde_json::from_str(body_str).map_err(|e| format!("mcp json: {e}"))
-}
-
-/// Real temp-hub capture: spins up `Hub` + `Agents` + live HTTP `Mcp` server, creates one coding thread
-/// (`codex/gpt-6.2-astra`), and captures actual `Agents::prompt_for` + HTTP `tools/list` for Standard vs Frontier
-/// by toggling only `harness.tier`, plus verifies live `tools/call(harness_guide { topic: "kicad" })`.
+/// Real temp-hub capture: spins up `Hub` + `Agents` + `Mcp` on a temp home, creates one coding thread
+/// (`codex/gpt-6.2-astra`), and captures actual `Agents::prompt_for` + `Mcp::list_tools` for Standard vs Frontier
+/// by toggling only `harness.tier`, plus verifies live `harness_guide { topic: "kicad" }` dispatch.
 async fn capture_live_turn() -> Result<LiveCapture, String> {
     use crate::hub::{Cfg, Hub};
     let dir = crate::plat::tmp::dir("harness-audit-live");
@@ -599,29 +583,22 @@ async fn capture_live_turn() -> Result<LiveCapture, String> {
     ).await.map_err(|e| format!("hub start: {e:#}"))?;
     let ag = Agents::start_with(hub.clone(), super::proc::Cli::standin(&work)).await.map_err(|e| format!("agents start: {e:#}"))?;
     let mcp_srv = ag.mcp.get().ok_or("mcp server not started")?;
-    let path_q = format!("/mcp/{th}?k={}", mcp_srv.key(th, ""));
     let cwd = work.to_string_lossy().into_owned();
 
     // 1. Standard tier (forced via harness.tier=standard on codex/gpt-6.2-astra)
     hub.commit(&json!({"$":"SettingSet","key":super::tier::SETTING_TIER,"value":"standard","at":1700000002})).await.map_err(|e| format!("{e:#}"))?;
     let std_prompt = ag.prompt_for(th, &cwd).await;
-    let std_resp = mcp_post(mcp_srv.port, &path_q, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})).await?;
-    let std_tools = std_resp["result"]["tools"].as_array().cloned().unwrap_or_default();
+    let std_tools = mcp_srv.list_tools(&ag, th).await;
 
     // 2. Frontier tier (forced via harness.tier=frontier on the exact same thread & model)
     hub.commit(&json!({"$":"SettingSet","key":super::tier::SETTING_TIER,"value":"frontier","at":1700000003})).await.map_err(|e| format!("{e:#}"))?;
     let fr_prompt = ag.prompt_for(th, &cwd).await;
-    let fr_resp = mcp_post(mcp_srv.port, &path_q, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).await?;
-    let fr_tools = fr_resp["result"]["tools"].as_array().cloned().unwrap_or_default();
+    let fr_tools = mcp_srv.list_tools(&ag, th).await;
 
     // 3. Verify live progressive disclosure call: harness_guide(topic: "kicad")
-    let guide_resp = mcp_post(
-        mcp_srv.port,
-        &path_q,
-        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":TOOL_NAME,"arguments":{"topic":"kicad"}}}),
-    ).await?;
-    let guide_text = guide_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
-    let guide_kicad_bytes = guide_text.len();
+    let (ok, guide_val) = call(&ag, th, &json!({"topic": "kicad"})).await;
+    if !ok { return Err(format!("harness_guide(kicad) failed: {guide_val}")) }
+    let guide_kicad_bytes = guide_val["guide"].as_str().map_or(0, str::len);
 
     ag.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
