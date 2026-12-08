@@ -90,7 +90,16 @@ fn strip_additive_2a(mut v: Value) -> Value {
             for k in ["role", "kind", "icon", "info", "trail", "links", "usedBy", "exportOf", "groups", "summary", "single", "truncated", "back"] { m.remove(k); }
             for p in m.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten() { if let Some(po) = p.as_object_mut() { po.retain(|k, _| matches!(k.as_str(), "label" | "value" | "on")); } }
         }
-        if let Some(f) = o.get_mut("files").and_then(Value::as_object_mut) { f.remove("mfg"); }
+        // additive: an opened file's path in the project (the editor loads and saves by it)
+        if let Some(f) = o.get_mut("file").and_then(Value::as_object_mut) { f.remove("rel"); }
+        if let Some(f) = o.get_mut("files").and_then(Value::as_object_mut) {
+            f.remove("mfg"); f.remove("localRoot");
+            // additive: source and config files open in the Files editor now (fm::code_text); main listed them with nothing to open
+            for r in f.get_mut("rows").and_then(Value::as_array_mut).into_iter().flatten() {
+                let code = r["label"].as_str().map_or(false, |l| crate::files::fm::code_text(l) && !crate::files::fm::note_text(l));
+                if code && r["kind"] == "text" { r["kind"] = Value::String(String::new()); r["action"] = Value::String(String::new()); }
+            }
+        }
         if let Some(rail) = o.get_mut("rail").and_then(Value::as_array_mut) {
             for entry in rail {
                 if let Some(eo) = entry.as_object_mut() {

@@ -3,6 +3,19 @@ mod winres;
 use std::{env, fs, path::PathBuf};
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // the Files rows' drag out to other apps (built on Participant #1's bridges): AppKit's dragging session and the Shell's data object
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        let source = "src/screens/filesui/drag_mac.m";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new().file(source).flag("-fobjc-arc").compile("bp_files_drag");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+    }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let source = "src/screens/filesui/drag_win.c";
+        println!("cargo:rerun-if-changed={source}");
+        cc::Build::new().file(source).compile("bp_files_drag_win");
+        for lib in ["shell32", "ole32", "uuid"] { println!("cargo:rustc-link-lib={lib}"); }
+    }
     // the cef feature links libcef.so dynamically; the cef crate copies it beside the binary, so find it there (docs/browser-cef.md)
     // (Linux only: Windows finds libcef.dll beside the .exe by itself; macOS loads the framework at run time, viewers/cef.rs)
     if env::var_os("CARGO_FEATURE_CEF").is_some() && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {

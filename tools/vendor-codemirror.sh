@@ -11,3 +11,7 @@ cp "$out/entry.ts.txt" entry.ts
 bun build entry.ts --format esm --minify --target browser --outfile "$out/codemirror.js"
 for d in node_modules/*/package.json node_modules/@*/*/package.json; do bun -e "const j=require('./$d');console.log(j.name+'@'+j.version+' '+j.license)"; done | grep -v '^@codemirror/@' > "$out/VERSION"
 ! grep -v ' MIT$' "$out/VERSION" || { echo "a non-MIT package: refuse" >&2; exit 1; }
+# The page's CSP (net/webingress.rs: style-src 'self') refuses a <style> element: style-mod is made to take a constructed stylesheet on the
+# document too (adoptedStyleSheets), as it already does in a shadow root. The one place it chooses, checked.
+grep -q 'if(!e.head&&e.adoptedStyleSheets&&O.CSSStyleSheet)' "$out/codemirror.js" || { echo "style-mod's sheet choice moved: re-check the CSP patch" >&2; exit 1; }
+sed -i 's/if(!e.head&&e.adoptedStyleSheets&&O.CSSStyleSheet)/if(e.adoptedStyleSheets\&\&O.CSSStyleSheet)/' "$out/codemirror.js"

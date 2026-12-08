@@ -109,5 +109,6 @@ debug = "line-tables-only"
 debug = false
 
 [build-dependencies]
+cc = "1" # the Files drag-out bridges (build.rs)
 # the Windows icon resource (build.rs)
 embed-resource = "3.0"

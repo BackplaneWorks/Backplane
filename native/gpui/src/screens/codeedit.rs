@@ -190,11 +190,28 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
     true
 }
 
+/// A script step `files` "doc:...": "type:TEXT" (at the top of the file), "find:Q" (opens the find bar on Q, selects the first match),
+/// "view:edit|rendered|diff", "save", "sort:N" (a table's column N; again flips it). For the e2e screenshots.
+pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> Result<(), String> {
+    let (cmd, arg) = spec.split_once(':').unwrap_or((spec, ""));
+    /* i18n-ok: a script step's error */ let Some(d) = this.screens.files.doc.as_mut() else { return Err("no document on show".into()) };
+    match cmd {
+        "type" => { let t = arg.replace("\\n", "\n"); d.ed.update(cx, |c, cx| c.editor_mut(cx, |e| { e.set_selection(0..0); e.insert(&t); })); }
+        "find" => { d.find_open = true; let q = arg.to_string(); d.find.update(cx, |f, cx| f.set(q, cx)); step_find(this, 1, cx); }
+        "view" => { let v = match arg { "rendered" => View::Rendered, "diff" => View::Diff, _ => View::Edit }; set_view(this, v, cx); }
+        "save" => save(this, false, cx),
+        "sort" => { let n: usize = arg.parse().map_err(|_| "sort:N")?; d.csv_sort = Some(match d.csv_sort { Some((c, up)) if c == n => (n, !up), _ => (n, true) }); }
+        /* i18n-ok: a script step's error */ _ => return Err(format!("unknown doc step {cmd}")),
+    }
+    cx.notify();
+    Ok(())
+}
+
 // ------------------------------------------------------------------ elements
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: &str, label: String, on: bool, primary: bool, enabled: bool, f: impl Fn(&mut Backplane, &mut Window, &mut Context<Backplane>) + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut b = super::viewer::tall(div().id(SharedString::from(id.to_string()))).px_2().text_size(crate::scale::tpx(12.)).border_1().rounded(px(4.))
+    let mut b = super::viewer::tall(div().id(SharedString::from(id.to_string()))).flex_none().whitespace_nowrap().px_2().text_size(crate::scale::tpx(12.)).border_1().rounded(px(4.))
         .border_color(if primary && enabled { c("accent") } else { c("line") })
         .bg(if primary && enabled { c("accent") } else if on { c("panel") } else { c("raise") })
         .text_color(if primary && enabled { c("on-accent") } else if on { c("text") } else { c("text") })
@@ -205,7 +222,7 @@ fn btn(cx: &mut Context<Backplane>, light: bool, id: &str, label: String, on: bo
 }
 fn seg(cx: &mut Context<Backplane>, light: bool, items: &[(&'static str, String, View)], cur: View) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut s = div().flex().items_center().p(px(2.)).gap(px(2.)).border_1().border_color(c("line")).rounded(px(5.)).bg(c("view"));
+    let mut s = div().flex_none().flex().items_center().p(px(2.)).gap(px(2.)).border_1().border_color(c("line")).rounded(px(5.)).bg(c("view"));
     for (id, label, v) in items {
         let v = *v; let on = v == cur;
         s = s.child(div().id(*id).px_2().py(px(1.)).rounded(px(3.)).text_size(crate::scale::tpx(12.)).cursor_pointer()
@@ -216,7 +233,7 @@ fn seg(cx: &mut Context<Backplane>, light: bool, items: &[(&'static str, String,
 }
 
 /// The bar's controls for the document on show (between the name and the pane's own actions).
-pub fn tools(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> Vec<AnyElement> {
+pub fn tools(cx: &mut Context<Backplane>, light: bool, d: &Doc, far: bool) -> Vec<AnyElement> {
     let mut v = vec![];
     let is_dirty = dirty(d, cx);
     let c = |n: &str| theme::color(light, n);
@@ -229,11 +246,15 @@ pub fn tools(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> Vec<AnyElemen
     if d.view == View::Edit { v.push(btn(cx, light, "doc-find", trs("Find"), d.find_open, false, true, |this, w, cx| toggle_find(this, w, cx))); }
     let can = is_dirty && !d.truncated && d.load == Load::Ready;
     v.push(btn(cx, light, "doc-save", trs("Save"), false, true, can, |this, _, cx| save(this, false, cx)));
-    let far = far_of(cx);
-    if !far { v.push(btn(cx, light, "doc-reveal", if cfg!(target_os = "macos") { trs("Reveal in Finder") } else if cfg!(windows) { trs("Show in File Explorer") } else { trs("Open in Folder") }, false, false, true, |this, _, cx| reveal(this, "reveal", cx))); }
+    if !far {
+        // an icon (the bar is a side pane's width); its name in the tooltip, as the platform says it
+        let label = if cfg!(target_os = "macos") { trs("Reveal in Finder") } else if cfg!(windows) { trs("Show in File Explorer") } else { trs("Open in Folder") };
+        v.push(super::viewer::tall(div().id("doc-reveal")).flex_none().px_2().flex().items_center().border_1().rounded(px(4.)).border_color(c("line")).bg(c("raise")).cursor_pointer()
+            .hover(|s| s.opacity(0.9)).child(crate::art::icon("folder", 14., c("text"))).tooltip(crate::keys::tip_raw(&label, "", light))
+            .on_click(cx.listener(|this, _, _, cx| reveal(this, "reveal", cx))).into_any_element());
+    }
     v
 }
-fn far_of(cx: &Context<Backplane>) -> bool { let t = cx.entity().read(cx).data["thread"]["id"].as_str().unwrap_or("").to_string(); t.rsplit_once('|').map_or(t.as_str(), |(_, i)| i).contains('~') }
 
 fn toggle_find(this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>) {
     let Some(d) = this.screens.files.doc.as_mut() else { return };
