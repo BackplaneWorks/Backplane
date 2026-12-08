@@ -1,0 +1,3 @@
+[{"select":0},{"wait":2500},
+ {"open_viewer":"files"},{"wait":30000},
+ {"wait":500}]
