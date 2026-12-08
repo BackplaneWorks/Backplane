@@ -81,6 +81,12 @@ A gateway account runs Claude Code through an Anthropic-compatible gateway (Open
 - The thread picker lists that catalog for a thread on the account (`present/keys.rs` `info_for_thread`); every other thread's list is as before. The models of every gateway account are carried in the models info as `accepts.claude`, so the hub's sanitizers keep such a thread's model (`openai/gpt-6`) at launch.
 - No usage or allowance is read (a gateway bills per request): its card says it is an API gateway, with no bars and no errors. It is never another account's failover or a one-shot's (title, side question) login (`fallback.rs` `eligible`), and a thread on it never moves to another login when it cannot start (`account_route`): its models are the gateway's.
 
+## OpenAI-compatible endpoints
+
+- Account kind `openai_compat` (`provider: "codex"`) lets a user connect any OpenAI-compatible API server (Ollama, vLLM, LM Studio, LiteLLM, OpenRouter, or custom gateways) with a configurable `baseUrl` (`https://...`, or `http://` strictly for loopback hosts `localhost`, `127.0.0.1`, `[::1]`), an API key stored exclusively in the vault as `hub.account.<id>.token`, and optional `customModels`.
+- Verification queries `GET <baseUrl>/models` (or `/v1/models`) through `curl` (`Kind::Net`) with the Bearer token passed on stdin, merges discovered models with `customModels` (up to 200 models), and exposes them in the thread model picker.
+- Child processes receive `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `CODEX_API_KEY` after host provider variables are scrubbed, and `openai_compat` accounts are never auto-selected as failover targets for subscription accounts.
+
 ## Ownership and storage
 
 | Item | Owner / representation |

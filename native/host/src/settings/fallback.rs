@@ -336,7 +336,7 @@ pub fn login_held(get: &dyn Fn(&str) -> String, profiles: &[Value], provider: &s
 /// request and runs its own models, so it is used only by the threads that chose it, never as another account's failover or a one-shot's login.
 pub fn eligible(get: &dyn Fn(&str) -> String, now: u64, provider: &str, model: &str, profile: &Value) -> bool {
     let id = profile["id"].as_str().unwrap_or("");
-    profile["kind"] != crate::settings::accounts_io::GATEWAY && profile["provider"] == provider && profile["state"] == "connected" && !id.is_empty() && profile_model(profile, model) && usage_score(profile, now, model) != Some(0) && !hold_current(get, provider, id, profile["epoch"].as_u64().unwrap_or(0), model, now)
+    profile["kind"] != crate::settings::accounts_io::GATEWAY && profile["kind"] != super::accounts_io::OPENAI_COMPAT && profile["provider"] == provider && profile["state"] == "connected" && !id.is_empty() && profile_model(profile, model) && usage_score(profile, now, model) != Some(0) && !hold_current(get, provider, id, profile["epoch"].as_u64().unwrap_or(0), model, now)
 }
 /// Pick.account: the eligible profile with the most remaining allowance. A reading that is unknown ranks as zero, so it comes after every known one; a tie goes to the
 /// earliest saved profile.

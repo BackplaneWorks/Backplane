@@ -392,8 +392,16 @@ pub fn start_cli(hub: &Arc<Hub>, agents: Option<Arc<Agents>>, cli: crate::agents
             let snap = m.snapshot(); let text = snap.to_string();
             if text != last {
                 last = text; found_seen(&h, &agents, &snap, &mut seen).await; h.set_info("accounts.live", &live_info(&snap)).await;
-                // a gateway account's models are ones a Claude thread may run (settings/models.rs `accepts`): told to every client, and every view drawn again
-                if super::models::set_accepts(gateway_models(&snap)) { h.push_all(&json!({"t":"info","info":{"models":super::models::info(),"models.all":super::models::all()}})); h.bump_views(); }
+                // gateway and OpenAI-compatible accounts' models are accepted on their respective providers (settings/models.rs `accepts`)
+                let changed_claude = super::models::set_accepts(gateway_models(&snap));
+                let changed_codex = super::models::set_codex_accepts(
+                    snap["profiles"].as_array().into_iter().flatten()
+                        .filter(|p| p["kind"] == super::accounts_io::OPENAI_COMPAT)
+                        .flat_map(|p| p["catalog"].as_array().into_iter().flatten())
+                        .filter_map(|m| m["id"].as_str().filter(|id| !id.is_empty()).map(str::to_string))
+                        .collect()
+                );
+                if changed_claude || changed_codex { h.push_all(&json!({"t":"info","info":{"models":super::models::info(),"models.all":super::models::all()}})); h.bump_views(); }
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }

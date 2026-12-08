@@ -75,6 +75,32 @@ pub fn gateway_catalog(cli: &[Value], api: &Value) -> Vec<Value> {
         json!({"id":v,"label":if d.is_empty() || d == v { v.clone() } else { format!("{d} \u{b7} {v}") },"efforts":efforts(gs(o, "value"))})
     }).collect()
 }
+/// Maximum models offered from an OpenAI-compatible endpoint's `/v1/models` list.
+pub const OPENAI_COMPAT_MAX_MODELS: usize = 200;
+/// Build an OpenAI-compatible account's model catalog (`{id, label, efforts}` rows) from its `GET /models` response
+/// (`{data: [{id, name?}]}`) plus any user-supplied `custom_models`, deduplicated and capped at [`OPENAI_COMPAT_MAX_MODELS`].
+pub fn openai_compat_catalog(api: &Value, custom_models: &[String]) -> Vec<Value> {
+    let tidy = |t: &str| t.chars().filter(|c| !c.is_control()).take(128).collect::<String>().trim().to_string();
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut out = Vec::new();
+    for m in custom_models {
+        let id = tidy(m);
+        if id.is_empty() || id.contains(char::is_whitespace) || !seen.insert(id.clone()) { continue }
+        out.push(json!({"id": id, "label": id, "efforts": []}));
+        if out.len() >= OPENAI_COMPAT_MAX_MODELS { return out }
+    }
+    if let Some(arr) = api["data"].as_array() {
+        for o in arr {
+            let id = tidy(gs(o, "id"));
+            if id.is_empty() || id.contains(char::is_whitespace) || !seen.insert(id.clone()) { continue }
+            let name = tidy(if !gs(o, "name").is_empty() { gs(o, "name") } else { gs(o, "display_name") });
+            let label = if name.is_empty() || name == id { id.clone() } else { format!("{name} \u{b7} {id}") };
+            out.push(json!({"id": id, "label": label, "efforts": []}));
+            if out.len() >= OPENAI_COMPAT_MAX_MODELS { break }
+        }
+    }
+    out
+}
 /// Claude.values: what a thread may pick ("default" is the picker's own first row).
 pub fn claude_models(xs: &[Value]) -> Vec<String> {
     if xs.is_empty() { return super::models::CLAUDE.iter().map(|s| s.to_string()).collect() }
@@ -467,5 +493,21 @@ mod tests {
         assert!(gateway_catalog(&[], &json!({"data":[]})).is_empty());
         let many = json!({"data":(0..500).map(|i| json!({"id":format!("v/m{i}")})).collect::<Vec<_>>()});
         assert_eq!(gateway_catalog(&[], &many).len(), GATEWAY_MAX_MODELS, "OpenRouter's hundreds are cut to what a picker and a snapshot can carry");
+    }
+
+    #[test]
+    fn openai_compat_catalog_merges_custom_and_discovered_models() {
+        let api = json!({"data": [
+            {"id": "qwen2.5-coder:32b", "name": "Qwen 2.5 Coder"},
+            {"id": "custom-1", "name": "Duplicate"},
+            {"id": "bad id"},
+            {"id": "llama-3.3-70b"}
+        ]});
+        let custom = vec!["custom-1".to_string(), "custom-2".to_string()];
+        let cat = openai_compat_catalog(&api, &custom);
+        let ids: Vec<&str> = cat.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert_eq!(ids, vec!["custom-1", "custom-2", "qwen2.5-coder:32b", "llama-3.3-70b"]);
+        assert_eq!(cat[2]["label"], "Qwen 2.5 Coder · qwen2.5-coder:32b");
+        assert_eq!(cat[3]["label"], "llama-3.3-70b");
     }
 }
