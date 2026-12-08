@@ -181,7 +181,7 @@ impl Backplane {
         /* i18n-ok: an env name */ let mut c=std::process::Command::new(&app);c.args(crate::hubs::relaunch_with(&args,&crate::hubs::load())).env_remove("BACKPLANE_GPUI_SCRIPT");
         match c.spawn(){Ok(_)=>std::process::exit(0),Err(e)=>{self.status=crate::i18n::tf("gpui.could.not.restart",&[("why",e.to_string().into())]);false}}
     }
-    fn before_exit(&mut self) {if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
+    fn before_exit(&mut self) {prof_only!{let _=bp_prof::flush_now();}if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
     fn receive(&mut self,event:Event,cx:&mut Context<Self>) {
         let timed=perf::hooked().then(||(event.name(),Instant::now()));
         if let Some(s)=hub::status_for(&event){self.status=s.into();}
@@ -836,7 +836,7 @@ fn main()->anyhow::Result<()> {
         }).detach();
         // BACKPLANE_GPUI_LOOPTRACE: how late a 100 ms foreground timer wakes (the main loop's stall hunt; vendor/gpui x11 client logs the rest)
         if std::env::var_os("BACKPLANE_GPUI_LOOPTRACE").is_some() {cx.spawn(async move|cx|{loop{let t=Instant::now();cx.background_executor().timer(Duration::from_millis(100)).await;let late=t.elapsed().as_secs_f64()*1e3-100.;if late>50.{eprintln!("GPUI_LOOP {{\"what\":\"wake\",\"ms\":{late:.1},\"at_ms\":{}}}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis()));}}}).detach();}
-        if let Some(secs)=exit_after {cx.spawn(async move|cx|{cx.background_executor().timer(Duration::from_secs_f64(secs)).await;let _=cx.update(|cx|cx.quit());}).detach();}
+        if let Some(secs)=exit_after {cx.spawn(async move|cx|{cx.background_executor().timer(Duration::from_secs_f64(secs)).await;prof_only!{let _=bp_prof::flush_now();}let _=cx.update(|cx|cx.quit());}).detach();}
     });Ok(())
 }
 

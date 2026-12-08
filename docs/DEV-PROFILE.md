@@ -1,0 +1,73 @@
+# dev-profile: developer-only extreme profiling
+
+For developers only. A compile-time Cargo feature, `dev-profile`, off by default in `native/host` and `native/gpui`, never in a nightly or release.
+Built without it, the profiler crate (`native/host/crates/bp-prof`) is not even compiled in, and every hook is an empty macro.
+
+## Turn it on (your own build)
+
+```sh
+BACKPLANE_DEV_PROFILE=1 scripts/dev-build.sh          # hub + window with dev-profile, published to your dev channel
+BACKPLANE_DEV_PROFILE=1 scripts/main-build.sh         # the auto-builder, same
+cd native/host && cargo build --features dev-profile  # by hand (the window: cd native/gpui && cargo build --features cef,dev-profile)
+```
+
+The build is tagged with its commit (`BACKPLANE_COMMIT`) and whether the tree had uncommitted changes (`BACKPLANE_DEV_DIRTY`).
+At start the hub says `dev-profile: ON (...)` on stderr.
+
+## Read it
+
+```sh
+backplane-hub dev-profile report [--home DIR] [--top 25] [--traces 8] [--app hub|gpui] [--prefix rpc.] [--commit SHA] [--json]
+backplane-hub dev-profile diff   [--home DIR] [--base SHA] [--head SHA] [--min-samples 30] [--rel 0.10] [--abs-ms 0.25] [--fail-on-regress] [--json]
+backplane-hub dev-profile commits | path
+```
+
+`DIR` defaults to `$BACKPLANE_HOME`. In the window: **Ctrl+Alt+P** (or the palette's *Dev profiler HUD*) shows the HUD, bottom left: frame
+p50/p95/p99/max, jank, the per-frame split, the top spans of the last 5 s, what triggered repaints and at what rate, the slowest
+input-to-paint, and the hub's top RPCs (`dev.profile.report`, asked every 2 s while the HUD is up).
+
+## What is measured (all real wall-clock spans)
+
+| Where | Spans |
+| --- | --- |
+| hub RPCs | `rpc.<method>` for every request (`view.update`, `mentions.list`, `thread.*`, `kicad.*`...), a trace root with its nested children |
+| hub locks | `lock.wait.<l>` and `lock.hold.<l>` for `model.read`/`model.write`, `state.read`/`state.write` (the policies, pebble's index included), `agents.world`, `bots.world`, `store.idx.read`/`store.idx.write`/`store.write` |
+| hub presenter | `present.view` (carried into the blocking pool under its RPC), `present.recent`, `present.unified`, `present.sidebar.{prepare,plan,rows}`, `present.timeline`, `present.settings`, `present.settings.focus`, `present.sections(.page)`, `present.fleet(.now)`, `present.rail`, `present.viewer.*`, `present.swarm`, `present.keys`, `present.panels`, `view.window_for`, `view.assemble`, `sigil.rows`, `slash.rows`, `pebble.rebuild` |
+| hub commits and disk | `commit.wait` (a caller's), `commit.batch`, `commit.transforms`, `io.append`, `commit.model_apply`, `commit.observers`, `commit.presenter_fold`, `store.get`/`get_many`/`range`/`append`/`save_index`; `commit.queue` gauge, `commit.events` |
+| window frames | `frame` (trace root) = `frame.build` + `frame.layout` + `frame.prepaint` + `frame.paint` + `frame.present` (end to end, nothing unattributed); `frame.cpu` (without the present/vsync wait); `panel.<region>.{prepaint,paint}`; `frame.jank16`/`frame.jank50` counters |
+| window panels | `ui.sidebar`, `ui.crew(.top)`, `ui.projects(.page)`, `ui.focus(.page)`, `ui.timeline(.view/.row/.page_item)`, `ui.composer`, `ui.viewer(.kicad/.solidcraft/.browser/.files/.preview/.tiles)`, `ui.settings`, `ui.palette` |
+| repaint attribution | `repaint.<cause>` per frame: `input.key/mouse/scroll`, `ws.<event>`, `anim.cat`, `anim.part`, `composer.blink`, `voice.*`, `kicad.pane_timer`, `perf.overlay`, `devprof.hud`, else `repaint.unattributed` |
+| interaction to paint | `interact.input.{key,mouse,scroll}`; `interact.thread_switch`, `interact.sigil_popup`, `interact.send`, `interact.page`, `interact.action.<a>` (tab switches are `interact.action.view`...) = `ui.input_to_send` + `hub.wait` + `ui.apply` + `ui.apply_to_frame` + `frame.render` |
+| hub events | `ws.<kind>` handling, `ws.picture.{rtt,decode,merge,apply,queue}`, `ws.frames`/`ws.bytes`, `ws.event_queue` gauge, `ws.outbox.pending.max` (hub) |
+
+Slow traces: a root over its threshold (`frame` 16.6 ms, `rpc.*` 25 ms, `interact.*` 50 ms; `BACKPLANE_DEV_PROFILE_SLOW_MS=rpc=10,frame=8,*=20`)
+is kept whole, with each node's total and self time; same-name siblings (a loop of store reads) are one node with a count.
+
+## Files (bounded)
+
+`<home>/dev-profile/{hub,gpui}.jsonl`: one snapshot per `BACKPLANE_DEV_PROFILE_INTERVAL` seconds (default 10) with anything in it, rotated at
+4 MB keeping 5 files per app (at most 40 MB). In memory: per-thread histograms of 498 buckets per span name, at most 2048 dynamic names,
+64 slow traces of at most 256 nodes, 10 s of recent windows.
+
+Snapshot (`schema_version` 1, `kind` `bp-prof.snapshot`): `app`, `commit`, `dirty`, `ts_ms`, `started_ms`, `window_ms`, `pid`, `platform`
+{os, arch, debug}, `rss_bytes`, `scale` (hub: threads, projects, settings, bots, rooms, log_lines, clients; window: projects, sidebar_threads,
+entries, bots), `spans` [{name, site "file:line", module, n, sum_ns, max_ns, b: sparse log-linear buckets}], `counters`, `gauges` {last, max},
+`slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow}].
+
+## For the optimizer bot
+
+- `report --json` (`kind` `bp-prof.report`): `hotspots` ranked by total ms (n, total, mean, p50/p95/p99/max, budget, `pct_budget`, `over_budget`,
+  `busy_pct`, `rate_per_s`, site), `over_budget`, `frames` (fps, jank), `repaint`, `locks`, `slow_traces` (tree with `self_ms` and a one-line
+  `breakdown`), `slow_roots`, `apps` (scale, rss, dirty).
+- `diff --json --fail-on-regress` (`kind` `bp-prof.diff`): every span of base vs head aggregated over all their snapshots; `verdict` is
+  `regressed`/`improved` only with `min_samples` a side and a p95 move over both `rel` and `abs_ms`, otherwise `noise` or `insufficient`
+  (`new`/`gone` for spans on one side). Exit 3 on a regression. Base defaults to the newest other commit seen.
+- Span names are stable keys; budgets by prefix: `frame`/`panel` 16.6 ms, `interact` 50, `rpc`/`present` 25, `lock` 5, `commit`/`io` 10, `ws` 4.
+
+## Never in a nightly or release
+
+- The feature is off by default; `dev-profile = ["dep:bp-prof"]` with `bp-prof` optional.
+- `scripts/check-no-dev-profile.sh` refuses a workflow or release/land script that turns it on, and any binary carrying `backplane-dev-profile-enabled`
+  (the marker only bp-prof holds). release.yml runs it on the built hub and window; nightly.yml builds through release.yml.
+- `native/host/src/devprof_gate_tests.rs` checks all of that in the hub's tests, and scans its own test binary: the marker is there only with the feature.
+- Without the feature: no `dev-profile` subcommand, no `dev.profile.*` RPC (answered "unknown method", tested), no HUD, key, palette entry or folder.
