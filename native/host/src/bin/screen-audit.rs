@@ -48,6 +48,15 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
 #[path="../present/layout.rs"] mod layout;
 #[path="../present/rail.rs"] mod rail;
 #[path="../present/viewer.rs"] mod viewer;
+// Mech's catalog (viewer.rs mech_json), with the extension checks it asks of its parent
+#[path = "../solidcraft/catalog.rs"] #[allow(dead_code)] pub mod sc_catalog;
+mod solidcraft {
+    pub use crate::sc_catalog as catalog;
+    fn ends(p: &str, exts: &[&str]) -> bool { let l = p.to_ascii_lowercase(); exts.iter().any(|e| l.len() > e.len() && l.ends_with(e)) }
+    pub fn is_cad(p: &str) -> bool { crate::files::fm::is_cad(p) }
+    pub fn is_design(p: &str) -> bool { ends(p, &[".sc", ".solidcraft"]) }
+    pub fn is_mesh(p: &str) -> bool { ends(p, &[".stl", ".3mf", ".obj", ".glb"]) }
+}
 #[path="../present/panels.rs"] mod panels;
 #[path="../present/ready.rs"] pub mod ready;
 mod identity_context {

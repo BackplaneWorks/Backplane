@@ -355,7 +355,7 @@ struct DataViewerView: View {
                                 .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: BackplaneRadius.chip))
+                                .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.pill))
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("data.viewer.eda.\(b)")

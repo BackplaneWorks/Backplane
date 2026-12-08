@@ -133,10 +133,59 @@ pub fn active_kind(viewer: &Value, pending: Option<&str>) -> String {
         .unwrap_or_else(|| match viewer["open"].as_str().unwrap_or("") { "image" | "pdf" | "text" => "files".into(), "board" if viewer["gerbers"] == true => "gerbers".into(), o => o.to_string() })
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Part { pub label: String, pub value: String, pub on: bool }
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Part {
+    pub label: String, pub value: String, pub on: bool,
+    /// What the hub's catalog (host solidcraft/catalog.rs) says the file is: `role` (assembly, subassembly, part, model, broken, export,
+    /// variant, file), its word (`kind`), its icon, its picker group, a line about it (`note`), its folder, and whether its group is folded.
+    pub role: String, pub kind: String, pub icon: String, pub group: String, pub note: String, pub dir: String, pub folded: bool,
+}
 /// The Mechanical page's parts (`viewer.mech.parts`): a press is `mech-part value`.
-pub fn mech_parts(viewer: &Value) -> Vec<Part> { arr(&viewer["mech"], "parts").map(|p| Part { label: string(p, "label"), value: string(p, "value"), on: p["on"].as_bool().unwrap_or(false) }).collect() }
+pub fn mech_parts(viewer: &Value) -> Vec<Part> { arr(&viewer["mech"], "parts").map(part_of).collect() }
+fn part_of(p: &Value) -> Part {
+    Part { label: string(p, "label"), value: string(p, "value"), on: p["on"].as_bool().unwrap_or(false), role: string(p, "role"), kind: string(p, "kind"), icon: string(p, "icon"),
+        group: string(p, "group"), note: string(p, "note"), dir: string(p, "dir"), folded: p["folded"].as_bool().unwrap_or(false) }
+}
+
+/// A row of the Mech picker: a group's heading (its word, how many, whether it is folded now and can be opened) or a file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PickRow { Head { label: String, count: usize, shut: bool, foldable: bool }, Item(Part), More(usize) }
+/// The most files a group lists before "type to find the rest" (a build folder can hold hundreds).
+pub const PICK_GROUP_MAX: usize = 120;
+/// The picker's rows in the hub's order: each group under its heading; a folded group (exports, build outputs) shows its heading only
+/// until opened, except while a search is typed (every match shows). Groups with no match are left out.
+pub fn pick_rows(viewer: &Value, query: &str, opened: &std::collections::HashSet<String>) -> Vec<PickRow> {
+    let q = query.trim().to_lowercase();
+    let parts: Vec<Part> = mech_parts(viewer).into_iter().filter(|p| q.is_empty() || p.value.to_lowercase().contains(&q) || p.label.to_lowercase().contains(&q) || p.kind.to_lowercase() == q).collect();
+    let mut out = vec![]; let mut i = 0;
+    while i < parts.len() {
+        let g = parts[i].group.clone(); let j = parts[i..].iter().position(|p| p.group != g).map_or(parts.len(), |k| i + k);
+        // exports and build outputs stay folded under their heading (with how many match) while a search is typed too: the designs lead
+        let foldable = parts[i].folded;
+        let shut = foldable && !opened.contains(&g) && !parts[i..j].iter().any(|p| p.on);
+        if !g.is_empty() { out.push(PickRow::Head { label: g.clone(), count: j - i, shut, foldable }); }
+        if !shut {
+            out.extend(parts[i..j].iter().take(PICK_GROUP_MAX).cloned().map(PickRow::Item));
+            if j - i > PICK_GROUP_MAX { out.push(PickRow::More(j - i - PICK_GROUP_MAX)); }
+        }
+        i = j;
+    }
+    out
+}
+/// A path cut in its middle to `max` characters ("mech/…/deep/part.sc"), keeping the file's name whole.
+pub fn middle(path: &str, max: usize) -> String {
+    let n = path.chars().count(); if n <= max || max < 8 { return path.to_string() }
+    let keep_end = path.rsplit('/').next().map_or(max / 2, |f| f.chars().count() + 1).min(max - 4).max(max / 2);
+    let head: String = path.chars().take(max - keep_end - 1).collect(); let tail: String = path.chars().skip(n - keep_end).collect();
+    format!("{head}…{tail}")
+}
+/// A Mech file the hub names (`trail`, `links`, `usedBy` rows): its path, word and icon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ref { pub value: String, pub label: String, pub kind: String, pub role: String, pub icon: String, pub state: String, pub uses: u64 }
+pub fn mech_refs(mech: &Value, key: &str) -> Vec<Ref> {
+    arr(mech, key).map(|r| Ref { value: string(r, "value"), label: string(r, "label"), kind: string(r, "kind"), role: string(r, "role"), icon: string(r, "icon"),
+        state: string(r, "state"), uses: r["uses"].as_u64().unwrap_or(0) }).collect()
+}
 
 /// The 3D page may be shown only when the model it holds is the source the viewer asks for (`viewer.key`): one page serves every thread, so a
 /// switched thread or a new part waits for its own frame instead of showing the last model.
@@ -213,7 +262,7 @@ fn matching_parts(viewer: &Value, query: &str) -> Vec<Part> {
 }
 
 fn pick_part(app: &mut Backplane, value: String, cx: &mut Context<Backplane>) {
-    app.screens.plots[0].part_search = None;
+    app.screens.plots[0].part_search = None; app.screens.plots[0].mech_refs_open = false;
     let _ = app.tx.try_send(Command::Action("mech-part".into(), value));
     cx.notify();
 }
@@ -236,26 +285,81 @@ pub(super) fn toggle_parts(app: &mut Backplane, w: &mut Window, cx: &mut Context
     cx.notify();
 }
 
+/// A hub-named icon, or `fallback` when the icon set lacks it.
+fn icon_of(name: &str, fallback: &'static str, size: f32, color: Rgba) -> AnyElement { crate::art::icon(crate::art::icon_name(name).unwrap_or(fallback), size, color) }
+/// A kind's word as a small mono tag ("ASSEMBLY"): what a file is said in words, never by colour alone.
+fn kind_tag(light: bool, kind: &str, warn: bool) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    div().flex_none().px(px(4.)).border_1().border_color(if warn { c("bad") } else { c("line") }).text_color(if warn { c("bad") } else { c("dim") })
+        .font(crate::art::mono_font()).text_size(crate::scale::tpx(9.5)).child(trs(kind).to_uppercase()).into_any_element()
+}
+
 fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &super::plotview::PlotView, mut header: Header, mut camera: Vec<Tool>) -> AnyElement {
-    if !mech_parts(viewer).is_empty() {
+    { let m = &viewer["mech"]; let file = string(m, "rel"); let name = file.rsplit('/').next().unwrap_or("").to_string();
+      // no CAD file in the project: the title says so instead of "Source unavailable"
+      if name.is_empty() && !string(m, "say").is_empty() && string(m, "say") != "Loading…" { header.identity.mech_file(&t("gpui.mech.empty.title"), "", ""); }
+      else { header.identity.mech_file(&name, &string(m, "kind"), &file); } }
+    // one file: nothing to pick from, so no picker chrome (the strip under the header still says what it is)
+    if mech_parts(viewer).len() > 1 {
         let popup = pv.part_search.as_ref().map(|field| {
-            let rows = matching_parts(viewer, &field.read(cx).content);
+            let c = |n: &str| theme::color(light, n);
+            let rows = pick_rows(viewer, &field.read(cx).content, &pv.mech_opened);
             let downs: Vec<(String, Option<(String, String)>)> = arr(&viewer["mech"], "parts").map(|p| (string(p, "value"), down_of(p))).collect();
-            let mut menu = div().id("mech-menu").occlude().w(px(360.)).max_h(px(400.)).overflow_y_scroll()
-                .p_1().border_1().border_color(theme::color(light, "line")).bg(theme::color(light, "panel"))
+            let query = field.read(cx).content.trim().to_string();
+            // the folder most files are in: a row says its folder only when it is another one
+            let usual = { let mut n: std::collections::HashMap<String, usize> = Default::default(); for p in mech_parts(viewer) { *n.entry(p.dir).or_default() += 1; } n.into_iter().max_by_key(|(_, c)| *c).map(|(d, _)| d).unwrap_or_default() };
+            let mut list = div().id("mech-menu-list").flex().flex_col().max_h(px(440.)).overflow_y_scroll();
+            let mut shown = 0;
+            // the file on show, pinned above the groups while nothing is typed (it may sit deep in a long group)
+            if query.is_empty() { if let Some(cur) = mech_parts(viewer).into_iter().find(|p| p.on) {
+                list = list.child(div().px_2().pt(px(6.)).pb(px(3.)).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(t("gpui.mech.current").to_uppercase()))
+                    .child(div().flex().items_center().gap_2().px_2().py(px(4.)).bg(c("raise"))
+                        .child(icon_of(&cur.icon, "box", 14., c("accent")))
+                        .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(12.)).text_color(c("accent")).child(cur.label.clone()))
+                        .when(!cur.kind.is_empty(), |d| d.child(kind_tag(light, &cur.kind, cur.role == "broken")))
+                        .child(crate::art::icon("check", 12., c("accent"))));
+            } }
+            for row in rows {
+                match row {
+                    PickRow::Head { label, count, shut, foldable } => {
+                        let g = label.clone();
+                        list = list.child(crate::ui::with_rect(div().id(SharedString::from(format!("mech-group-{label}"))), || format!("mech-group-{label}")).flex().items_center().gap_1().px_2().pt(px(8.)).pb(px(3.))
+                            .text_size(crate::scale::tpx(10.)).text_color(c("dim")).font(crate::art::mono_font())
+                            .when(foldable, |d| d.cursor_pointer().hover(|s| s.text_color(c("text"))).child(crate::art::icon(if shut { "chevron-right" } else { "chevron-down" }, 10., c("dim")))
+                                .on_click(cx.listener(move |app, _, _, cx| { let o = &mut app.screens.plots[0].mech_opened; if !o.remove(&g) { o.insert(g.clone()); } cx.notify(); })))
+                            .child(trs(&label).to_uppercase()).child(div().text_color(c("faint")).child(count.to_string())));
+                    }
+                    PickRow::More(n) => { list = list.child(div().px_2().py_1().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(tf("gpui.mech.more", &[("n", (n as u64).into())]))); }
+                    PickRow::Item(part) => {
+                        shown += 1;
+                        let value = part.value.clone();
+                        // a part's right click: Download (its file, as the hub serves it)
+                        let down = downs.iter().find(|(v, _)| *v == value).and_then(|(_, d)| d.clone());
+                        let warn = part.role == "broken";
+                        let sub = [if part.dir != usual { middle(&part.dir, 40) } else { String::new() }, part.note.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                        list = list.child(div().id(SharedString::from(format!("part-{value}"))).flex().items_center().gap_2().px_2().py(px(4.)).cursor_pointer()
+                            .when_some(down, |d, (u, n)| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.ctx_open(e.position, vec![super::ctxmenu::download_item(&u, &n)], cx))))
+                            .when(part.on, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
+                            .child(icon_of(&part.icon, "box", 14., if warn { c("bad") } else if part.on { c("accent") } else { c("dim") }))
+                            .child(div().flex_1().min_w_0().flex().flex_col()
+                                .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(12.)).when(part.on, |d| d.text_color(c("accent"))).child(part.label.clone()))
+                                .when(!sub.is_empty(), |d| d.child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(10.5)).text_color(if warn { c("bad") } else { c("faint") }).child(sub))))
+                            .when(!part.kind.is_empty(), |d| d.child(kind_tag(light, &part.kind, warn)))
+                            .when(part.on, |d| d.child(crate::art::icon("check", 12., c("accent"))))
+                            .on_click(cx.listener(move |app, _, _, cx| pick_part(app, value.clone(), cx))));
+                    }
+                }
+            }
+            if shown == 0 { list = list.child(div().px_2().py_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(t("gpui.mech.nomatch"))); }
+            // what the search found, or the project in brief
+            let summary = if query.is_empty() { string(&viewer["mech"], "summary") } else { tf("gpui.mech.matches", &[("n", (shown as u64).into()), ("total", (mech_parts(viewer).len() as u64).into())]) };
+            let menu = div().id("mech-menu").occlude().w(px(440.)).flex().flex_col()
+                .p_1().border_1().border_color(c("line")).bg(c("panel"))
                 .on_mouse_down_out(cx.listener(|app, _, _, cx| {
                     app.screens.plots[0].part_search = None; super::popover::shut("mech-picker"); cx.notify();
-                })).child(field.clone());
-            for part in rows {
-                let value = part.value;
-                // a part's right click: Download (its file, as the hub serves it)
-                let down = downs.iter().find(|(v, _)| *v == value).and_then(|(_, d)| d.clone());
-                menu = menu.child(div().id(SharedString::from(format!("part-{value}"))).px_2().py_1().cursor_pointer()
-                    .when_some(down, |d, (u, n)| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| this.ctx_open(e.position, vec![super::ctxmenu::download_item(&u, &n)], cx))))
-                    .text_size(crate::scale::tpx(12.)).when(part.on, |d| d.text_color(theme::color(light, "accent")))
-                    .hover(|s| s.bg(theme::color(light, "raise"))).child(value.clone())
-                    .on_click(cx.listener(move |app, _, _, cx| pick_part(app, value.clone(), cx))));
-            }
+                })).child(field.clone())
+                .when(!summary.is_empty(), |d| d.child(div().px_2().pt_1().text_size(crate::scale::tpx(10.5)).text_color(c("faint")).child(summary)))
+                .child(list);
             div().absolute().left_0().top(crate::scale::tpx(28.)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3)).into_any_element()
         });
         header.identity.picker = Some((cx.entity().downgrade(), Press::MechParts, popup));
@@ -268,7 +372,100 @@ fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &su
         down.icon = Some("download");
         camera.insert(1, down);
     }
-    pane_header(light, header.identity, camera, header.controls)
+    let head = pane_header(light, header.identity, camera, header.controls);
+    match mech_strip(cx, light, viewer, pv) { Some(strip) => div().flex_none().flex().flex_col().child(head).child(strip).into_any_element(), None => head }
+}
+
+/// Under Mech's header: what the file on show is and where it sits. The way down from its top-level assembly (each step opens that
+/// design: "back to the parent assembly"), the file's kind in words, the files it is built from and the designs that use it (a list that
+/// opens each one), and a line about it; a design that does not open says why here, with the file, while the picker stays usable.
+fn mech_strip(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &super::plotview::PlotView) -> Option<AnyElement> {
+    let mech = &viewer["mech"];
+    let rel = string(mech, "rel"); if rel.is_empty() { return None }
+    // one file that holds nothing and nothing holds, opened fine: the header already says its name and kind
+    if mech["single"] == true && mech["err"].as_str().unwrap_or("").is_empty() && arr(mech, "links").next().is_none() && arr(mech, "usedBy").next().is_none() { return None }
+    let c = |n: &str| theme::color(light, n);
+    let trail = mech_refs(mech, "trail"); let links = mech_refs(mech, "links"); let used = mech_refs(mech, "usedBy");
+    let (kind, role, err, info) = (string(mech, "kind"), string(mech, "role"), string(mech, "err"), string(mech, "info"));
+    let mut crumbs = div().id("mech-trail").flex().items_center().gap_1().flex_1().min_w_0().overflow_hidden();
+    let n = trail.len();
+    for (i, t) in trail.iter().enumerate() {
+        let last = i + 1 == n;
+        if i > 0 { crumbs = crumbs.child(crate::art::icon("chevron-right", 11., c("faint"))); }
+        let value = t.value.clone();
+        let el = crate::ui::with_rect(div().id(SharedString::from(format!("mech-crumb-{i}"))), || format!("mech-crumb-{i}")).flex().items_center().gap_1().min_w_0().flex_shrink()
+            .child(icon_of(&t.icon, "box", 12., if last { c("accent") } else { c("dim") }))
+            .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(t.label.clone()))
+            .when(last, |d| d.flex_shrink_0().text_color(c("text")))
+            .when(!last, |d| d.text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("accent"))).tooltip(crate::keys::tip(&tf("gpui.mech.open.parent", &[("name", t.label.clone().into())]), "", light))
+                .on_click(cx.listener(move |app, _, _, cx| pick_part(app, value.clone(), cx))));
+        crumbs = crumbs.child(el);
+    }
+    if !kind.is_empty() { crumbs = crumbs.child(kind_tag(light, &kind, role == "broken")); }
+    let count = links.len() + used.len();
+    let refs_btn = (count > 0).then(|| {
+        let missing = links.iter().filter(|l| l.state == "missing").count();
+        let label = if !links.is_empty() { tf("gpui.mech.links", &[("n", (links.len() as u64).into())]) } else { tf("gpui.mech.usedin", &[("n", (used.len() as u64).into())]) };
+        let open = pv.mech_refs_open && pv.mech_refs_rel == rel;
+        let at = rel.clone();
+        crate::ui::with_rect(div().id("mech-refs"), || "mech-refs".into()).relative().flex_none().flex().items_center().gap_1().px_2().h(crate::scale::tpx(20.)).border_1().border_color(c("line")).cursor_pointer()
+            .when(open, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise"))).text_size(crate::scale::tpx(11.))
+            .child(crate::art::icon("link", 11., c("dim"))).child(label)
+            .when(missing > 0, |d| d.child(div().text_color(c("bad")).child(tf("gpui.mech.missing", &[("n", (missing as u64).into())]))))
+            .child(crate::art::icon(if open { "chevron-up" } else { "chevron-down" }, 11., c("dim")))
+            .on_click(cx.listener(move |app, _, _, cx| { let pv = &mut app.screens.plots[0]; pv.mech_refs_open = !(pv.mech_refs_open && pv.mech_refs_rel == at); pv.mech_refs_rel = at.clone(); cx.notify(); }))
+            // below the button, its right edge on the button's: inside the pane, never over its header
+            .when(open, |d| d.child(div().absolute().top(crate::scale::tpx(22.)).right_0().child(deferred(anchored().anchor(Corner::TopRight).snap_to_window_with_margin(px(8.)).child(mech_refs_menu(cx, light, &links, &used))).with_priority(3))))
+    });
+    // one row: where the file sits, what it is and holds (the line about it after the kind, dim), its linked files on the right
+    if !info.is_empty() && err.is_empty() { crumbs = crumbs.child(div().flex_shrink().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(10.5)).text_color(c("faint")).child(info.clone())); }
+    let row = div().flex().items_center().gap_2().px_3().py(px(4.)).text_size(crate::scale::tpx(12.)).child(crumbs).children(refs_btn);
+    let note = if !err.is_empty() {
+        // what happened in words, the reason (file, line) under it, and the ways on: back to the design shown before, the picker, again
+        let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+        let detail = err.split_once(": ").map_or(err.clone(), |(_, d)| d.to_string());
+        let back = mech["back"]["value"].as_str().filter(|v| !v.is_empty()).map(|v| (v.to_string(), string(&mech["back"], "label")));
+        // the window below still holds the design shown before: said, so nobody edits it believing the header
+        let still = back.as_ref().map(|(_, l)| tf("gpui.mech.broken.still", &[("name", l.clone().into())]));
+        let act = |id: &'static str, label: String, primary: bool| div().id(id).px_2().h(crate::scale::tpx(22.)).flex().items_center().border_1().cursor_pointer().text_size(crate::scale::tpx(11.5))
+            .when(primary, |d| d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent"))).when(!primary, |d| d.border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("panel")))).child(label);
+        let mut acts = div().flex().gap_2().mt(px(6.));
+        if let Some((value, label)) = back {
+            acts = acts.child(crate::ui::with_rect(act("mech-back", tf("gpui.mech.broken.back", &[("name", label.into())]), true), || "mech-back".into())
+                .on_click(cx.listener(move |app, _, _, cx| pick_part(app, value.clone(), cx))));
+        }
+        acts = acts.child(act("mech-other", t("gpui.mech.broken.other"), false).on_click(cx.listener(|app, _, w, cx| toggle_parts(app, w, cx))))
+            .child(act("mech-retry", t("tools.retry"), false).on_click(cx.listener(|app, _, _, cx| { let _ = app.tx.try_send(Command::Action("mech-refresh".into(), String::new())); cx.notify(); })));
+        Some(div().id("mech-error").flex().items_start().gap_2().px_3().py(px(7.)).bg(c("raise")).border_t_1().border_color(c("bad")).text_size(crate::scale::tpx(11.5))
+            .child(crate::art::icon("circle-alert", 14., c("bad")))
+            .child(div().flex_1().min_w_0().flex().flex_col()
+                .child(div().text_color(c("text")).child(tf("gpui.mech.broken.head", &[("name", name.into())])))
+                .child(div().mt(px(2.)).text_color(c("dim")).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.5)).child(detail))
+                .children(still.map(|t| div().mt(px(4.)).text_color(c("warn")).child(t)))
+                .child(acts)).into_any_element())
+    } else { None };
+    Some(div().id("mech-strip").flex_none().flex().flex_col().border_b_1().border_color(c("rule")).child(row).children(note).into_any_element())
+}
+fn mech_refs_menu(cx: &mut Context<Backplane>, light: bool, links: &[Ref], used: &[Ref]) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let mut menu = div().id("mech-refs-menu").occlude().mt(px(4.)).w(px(360.)).max_h(px(420.)).overflow_y_scroll().p_1().border_1().border_color(c("line")).bg(c("panel"))
+        .on_mouse_down_out(cx.listener(|app, _, _, cx| { app.screens.plots[0].mech_refs_open = false; cx.notify(); }));
+    for (head, rows) in [(t("gpui.mech.in.assembly"), links), (t("gpui.mech.used.in"), used)] {
+        if rows.is_empty() { continue }
+        menu = menu.child(div().px_2().pt(px(6.)).pb(px(3.)).font(crate::art::mono_font()).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(format!("{} {}", head.to_uppercase(), rows.len())));
+        for r in rows {
+            let gone = r.state == "missing"; let value = r.value.clone();
+            let tag = match r.state.as_str() { "missing" => t("gpui.mech.state.missing"), "stale" => t("gpui.mech.state.stale"), _ => r.kind.clone() };
+            menu = menu.child(div().id(SharedString::from(format!("mech-ref-{}", r.value))).flex().items_center().gap_2().px_2().py(px(4.)).text_size(crate::scale::tpx(12.))
+                .child(icon_of(if gone { "circle-x" } else { &r.icon }, "box", 13., if gone { c("bad") } else { c("dim") }))
+                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(gone, |d| d.text_color(c("faint"))).child(r.label.clone()))
+                .when(r.uses > 1, |d| d.child(div().text_color(c("faint")).text_size(crate::scale::tpx(10.5)).child(format!("×{}", r.uses))))
+                .when(!tag.is_empty(), |d| d.child(kind_tag(light, &tag, gone || r.state == "stale")))
+                .when(!gone, |d| d.cursor_pointer().hover(|s| s.bg(c("raise"))).on_click(cx.listener(move |app, _, _, cx| pick_part(app, value.clone(), cx))))
+                .when(gone, |d| d.tooltip(crate::keys::tip(&tf("gpui.mech.gone", &[("path", r.value.clone().into())]), "", light))));
+        }
+    }
+    menu.into_any_element()
 }
 
 /// A row's icon by what it opens as.
@@ -1228,6 +1425,9 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
                 if say == "Loading…" {
                     let secs = pv.loading.track_now("mech:list");
                     super::panestate::view(light, &super::panestate::PaneState::loading(super::panestate::loading_line(&trs("Loading…"), secs, 0)), None)
+                } else if !say.is_empty() {
+                    // no CAD file in the project: what to do about it, and no SolidCraft started for an empty window
+                    super::panestate::view(light, &super::panestate::mech_empty(&say, &string(mech, "note")), None)
                 } else {
                     super::panestate::view(light, &super::panestate::PaneState::loading(trs("Opening SolidCraft…")), None)
                 }
@@ -1859,6 +2059,33 @@ mod tests {
         assert_eq!(down_of(&v["mech"]), Some(("/files/get?thread=t&path=mech%2Fa.step".into(), "a.step".into())));
         assert_eq!(arr(&v["mech"], "parts").map(down_of).collect::<Vec<_>>(), [Some(("/files/get?thread=t&path=mech%2Fa.step".into(), "a.step".into())), None]);
         assert_eq!(down_of(&Value::Null), None);
+    }
+    #[test] fn the_mech_picker_groups_as_the_hub_orders_and_folds_exports_until_asked() {
+        let v = j(r#"{"mech":{"parts":[
+            {"label":"robot","value":"mech/robot.sc","group":"Assemblies","kind":"Assembly","role":"assembly"},
+            {"label":"arm","value":"mech/arm.sc","group":"Sub-assemblies","kind":"Sub-assembly","role":"subassembly","on":true},
+            {"label":"plate","value":"mech/plate.sc","group":"Parts","kind":"Part","role":"part"},
+            {"label":"plate","value":"mech/plate.step","group":"Exports","kind":"Export","role":"export","folded":true},
+            {"label":"robot","value":"build/v1/robot.sc","group":"Build outputs","kind":"Build","role":"variant","folded":true}]}}"#);
+        let none = std::collections::HashSet::new();
+        let rows = pick_rows(&v, "", &none);
+        let heads: Vec<(String, usize, bool)> = rows.iter().filter_map(|r| match r { PickRow::Head { label, count, shut, .. } => Some((label.clone(), *count, *shut)), _ => None }).collect();
+        assert_eq!(heads, [("Assemblies".into(), 1, false), ("Sub-assemblies".into(), 1, false), ("Parts".into(), 1, false), ("Exports".into(), 1, true), ("Build outputs".into(), 1, true)]);
+        assert_eq!(rows.iter().filter(|r| matches!(r, PickRow::Item(_))).count(), 3, "exports and build outputs are out of the way");
+        let opened: std::collections::HashSet<String> = ["Exports".to_string()].into();
+        assert_eq!(pick_rows(&v, "", &opened).iter().filter(|r| matches!(r, PickRow::Item(_))).count(), 4, "a heading opens its group");
+        let found = pick_rows(&v, "robot", &none);
+        assert_eq!(found.iter().filter_map(|r| match r { PickRow::Item(p) => Some(p.value.as_str()), _ => None }).collect::<Vec<_>>(), ["mech/robot.sc"], "a search finds the designs first");
+        assert!(matches!(found.last(), Some(PickRow::Head { count: 1, shut: true, .. })), "the matching build output waits under its folded heading");
+        assert_eq!(pick_rows(&v, "sub-assembly", &none).len(), 2, "a kind's word finds its files");
+        let many: Vec<Value> = (0..PICK_GROUP_MAX + 5).map(|i| serde_json::json!({"label":format!("p{i}"),"value":format!("mech/p{i}.sc"),"group":"Parts"})).collect();
+        let rows = pick_rows(&serde_json::json!({"mech":{"parts":many}}), "", &none);
+        assert_eq!(rows.last(), Some(&PickRow::More(5)));
+    }
+    #[test] fn long_paths_are_cut_in_the_middle_keeping_the_name() {
+        assert_eq!(middle("mech/a.sc", 40), "mech/a.sc");
+        let m = middle("build/amr_robot/fixed_k_side_anchor_trial/sub/very/deep/part_name.sc", 32);
+        assert!(m.ends_with("/part_name.sc") && m.starts_with("build/") && m.contains('…') && m.chars().count() <= 32, "{m}");
     }
     #[test] fn mech_parts_parse_from_the_pages_choices() {
         let v = j(r#"{"mech":{"parts":[{"label":"bracket","value":"mech/bracket.step","on":true},{"label":"lid","value":"mech/lid.step","on":false}],"say":"","rel":"mech/bracket.step"}}"#);

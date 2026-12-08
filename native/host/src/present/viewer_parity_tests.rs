@@ -86,7 +86,9 @@ fn strip_additive_2a(mut v: Value) -> Value {
         // the downloads (files/share.rs) are additive too: a part's file and the Files page's way to mfg/
         if let Some(m) = o.get_mut("mech").and_then(Value::as_object_mut) {
             m.remove("down"); m.remove("downName");
-            for p in m.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten() { if let Some(po) = p.as_object_mut() { po.remove("down"); po.remove("downName"); } }
+            // and the catalog's (solidcraft/catalog.rs): what each file is, where the one on show sits, the picker's groups
+            for k in ["role", "kind", "icon", "info", "trail", "links", "usedBy", "exportOf", "groups", "summary", "single", "truncated", "back"] { m.remove(k); }
+            for p in m.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten() { if let Some(po) = p.as_object_mut() { po.retain(|k, _| matches!(k.as_str(), "label" | "value" | "on")); } }
         }
         if let Some(f) = o.get_mut("files").and_then(Value::as_object_mut) { f.remove("mfg"); }
         if let Some(rail) = o.get_mut("rail").and_then(Value::as_array_mut) {
@@ -105,7 +107,7 @@ fn strip_additive_2a(mut v: Value) -> Value {
 fn snap_step(st: &State, sess: &Value, cmds: &[Value], root: &str) -> Value {
     // `@rp.last` (the Review tab last on show) is additive since the rail's Review follows its badge: main's snapshot has none
     let mut drafts = normalize(&sess["drafts"], root);
-    if let Some(o) = drafts.as_object_mut() { o.retain(|k, _| !k.starts_with("@rp.last:")); }
+    if let Some(o) = drafts.as_object_mut() { o.retain(|k, _| !k.starts_with("@rp.last:") && !k.starts_with("@mech.prev:")); } // (and Mech's way back, additive)
     let v = viewer::viewer_json(st, &json!({}), sess).expect("viewer_json must succeed");
     json!({
         "cmds": normalize(&Value::Array(cmds.to_vec()), root),

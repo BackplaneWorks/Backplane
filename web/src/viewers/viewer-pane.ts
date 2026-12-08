@@ -14,6 +14,7 @@ import { aeLayerSwatchRgb } from "./ae-theme";
 import { Solid3DViewer } from "./solid3d";
 import { canPopOut } from "../viewer-popout-model";
 import { isSolidCraftCad, SolidCraftWebEmbed, type SolidCraftWebStatus } from "./solidcraft-web";
+import { newMechPickerState, renderMechPicker, renderMechStrip, type MechCatalog } from "./mech-picker";
 import {
   HistoryStripState,
   matchesCompareKey,
@@ -281,7 +282,12 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   historyBarEl.setAttribute("data-testid", "viewer-history-bar");
   historyBarEl.hidden = true;
 
-  container.replaceChildren(header, solidBarEl, scInstallBarEl, bannerEl, stageWrap, historyBarEl);
+  // Mech: what the file on show is and where it sits (mech-picker.ts renderMechStrip)
+  const mechStripEl = document.createElement("div");
+  mechStripEl.className = "bp-mech-strip-host";
+  mechStripEl.hidden = true;
+
+  container.replaceChildren(header, mechStripEl, solidBarEl, scInstallBarEl, bannerEl, stageWrap, historyBarEl);
 
   let threadId = "";
   let page = "";
@@ -295,6 +301,47 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   let filesInfo: ViewerFilesReply = {};
   let mechParts: string[] = [];
   let selectedMech = "";
+  /** The hub's catalog of the project's CAD files (`mech.list`'s `catalog`): kinds, groups, the file on show and where it sits. */
+  let mechCat: MechCatalog | null = null;
+  const mechUi = newMechPickerState();
+  /** The last design that opened here, for "Back to …" from one that does not. */
+  let lastGoodMech = "";
+  /** The Mech file a person chose in this thread, kept per thread on this browser so a reload opens it again (not the hub's default). */
+  const mechKey = (th: string) => `bp.mech.part:${th}`;
+  const keptMech = (th: string): string => {
+    try {
+      return localStorage.getItem(mechKey(th)) || "";
+    } catch {
+      return "";
+    }
+  };
+  const keepMech = (th: string, rel: string): void => {
+    try {
+      if (rel) localStorage.setItem(mechKey(th), rel);
+    } catch {}
+  };
+  /** The files the design on show links that the project has (`written` as the design names them, the project path): SolidCraft Web
+   * stages them beside it, so its links resolve as they do on disk. Names with folders in them are left to the engine. */
+  function mechLinks(): [string, string][] {
+    if (!mechCat || mechCat.rel !== selectedMech) return [];
+    return (mechCat.links || [])
+      .filter((l) => l.state !== "missing" && l.written && !/[\\/]/.test(l.written) && l.file)
+      .map((l) => [l.written as string, l.file as string]);
+  }
+  /** A press in the picker, the trail or the linked files: that file, kept; an agent's earlier viewer_show no longer pins the page. */
+  function pickMech(value: string): void {
+    if (!value || value === selectedMech) {
+      renderHeader();
+      return;
+    }
+    selectedMech = value;
+    selectedPath = "";
+    keepMech(threadId, value);
+    mechUi.open = false;
+    mechUi.refsOpen = false;
+    renderHeader();
+    void startWatch(false);
+  }
   let selectedPath = "";
   let filesTarget: { path?: string; line?: number } | undefined;
 
@@ -797,6 +844,50 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     overlayEl.replaceChildren(card);
   }
 
+  /** A design the hub could not read: what happened in words, the reason (file, line) below it, and the ways on: back to the design
+   * shown before it, or the picker. No editor is loaded for it. */
+  function showBrokenMech(cat: MechCatalog): void {
+    solidBarEl.hidden = true;
+    scInstallBarEl.hidden = true;
+    overlayEl.hidden = false;
+    overlayEl.className = "bp-v-overlay is-error";
+    const card = document.createElement("div");
+    card.className = "bp-v-state-card bp-mech-broken";
+    const head = document.createElement("div");
+    head.className = "bp-v-state-msg";
+    head.textContent = t("gpui.mech.broken.head", "{name} can't be opened", { name: basename(cat.rel || "") });
+    const detail = document.createElement("div");
+    detail.className = "bp-mech-broken-detail";
+    detail.textContent = (cat.err || "").replace(/^Cannot open [^:]+: /, "");
+    const acts = document.createElement("div");
+    acts.className = "bp-mech-broken-acts";
+    if (lastGoodMech && lastGoodMech !== cat.rel) {
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "bp-v-btn is-primary";
+      back.textContent = t("gpui.mech.broken.back", "Back to {name}", { name: basename(lastGoodMech) });
+      back.addEventListener("click", () => pickMech(lastGoodMech));
+      acts.append(back);
+    }
+    const other = document.createElement("button");
+    other.type = "button";
+    other.className = "bp-v-btn";
+    other.textContent = t("gpui.mech.broken.other", "Open another file");
+    other.addEventListener("click", () => {
+      mechUi.open = true;
+      renderHeader();
+    });
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "bp-v-btn";
+    retry.textContent = t("tools.retry", "Retry");
+    // a design mid-write reads again (the catalog re-reads a file whose size or time changed)
+    retry.addEventListener("click", () => void startWatch(true));
+    acts.append(other, retry);
+    card.append(head, detail, acts);
+    overlayEl.replaceChildren(card);
+  }
+
   function setBanner(note: string, warn: boolean): void {
     bannerEl.textContent = note;
     bannerEl.style.whiteSpace = warn ? "pre-wrap" : "";
@@ -870,7 +961,15 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       }
     }
 
-    if (page === "mech" && mechParts.length > 1) {
+    mechStripEl.hidden = true;
+    if (page === "mech" && mechCat && (mechCat.parts || []).length > 0) {
+      const picker = renderMechPicker(mechCat, mechUi, pickMech, renderHeader);
+      if (picker) controlsEl.append(picker);
+      const strip = renderMechStrip(mechCat, mechUi, pickMech, renderHeader);
+      mechStripEl.replaceChildren(...(strip ? [strip] : []));
+      mechStripEl.hidden = !strip;
+    } else if (page === "mech" && mechParts.length > 1) {
+      // a hub with no catalog: the files by name
       const sel = document.createElement("select");
       sel.className = "bp-v-select";
       sel.setAttribute("aria-label", t("viewer.mech", "Mech"));
@@ -881,11 +980,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         opt.selected = p === selectedMech;
         sel.append(opt);
       }
-      sel.addEventListener("change", () => {
-        selectedMech = sel.value;
-        renderHeader();
-        void startWatch(false);
-      });
+      sel.addEventListener("change", () => pickMech(sel.value));
       controlsEl.append(sel);
     }
 
@@ -904,7 +999,9 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       controlsEl.append(layersBtn);
     }
 
-    if (page === "mech" && selectedMech && isSolidCraftCad(selectedMech) && scWebStatus?.installed) {
+    // a design that does not open has no editor and no view to fit: only the picker and the way on
+    const mechBroken = page === "mech" && mechCat?.role === "broken" && mechCat.rel === selectedMech;
+    if (page === "mech" && selectedMech && isSolidCraftCad(selectedMech) && scWebStatus?.installed && !mechBroken) {
       if (scWebEmbed !== null) {
         const saveBtn = document.createElement("button");
         saveBtn.type = "button";
@@ -940,7 +1037,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       controlsEl.append(toggleBtn);
     }
 
-    if (page === "board" || page === "schematic" || page === "3d" || page === "mech" || page === "gerbers") {
+    if ((page === "board" || page === "schematic" || page === "3d" || page === "mech" || page === "gerbers") && !mechBroken) {
       const fitBtn = document.createElement("button");
       fitBtn.type = "button";
       fitBtn.className = "bp-v-btn";
@@ -1378,16 +1475,31 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     const light = isLight();
     if (page === "mech") {
       try {
-        const ml = await api.hub.rpc<{ parts?: string[]; primary?: string }>("mech.list", { thread: threadId });
+        // an agent's viewer_show (selectedPath) names the file; else the one chosen here (this session, then this browser's last
+        // for the thread); the hub's catalog answers with the file it shows: that one if listed, else the project's default
+        if (selectedPath && isSolidCraftCad(selectedPath)) selectedMech = selectedPath;
+        const want = selectedMech || keptMech(threadId);
+        const ml = await api.hub.rpc<{ parts?: string[]; primary?: string; catalog?: MechCatalog | null }>("mech.list", {
+          thread: threadId,
+          path: want,
+        });
         if (gen !== watchGen) return;
-        mechParts = Array.isArray(ml.parts) ? ml.parts : [];
-        if (selectedPath && isSolidCraftCad(selectedPath)) {
-          selectedMech = selectedPath;
-          if (!mechParts.includes(selectedPath)) {
+        mechCat = ml.catalog && Array.isArray(ml.catalog.parts) ? ml.catalog : null;
+        if (mechCat) {
+          mechParts = (mechCat.parts || []).map((p) => p.value);
+          selectedMech = mechCat.rel || "";
+          if (selectedPath && isSolidCraftCad(selectedPath) && !mechParts.includes(selectedPath)) {
+            selectedMech = selectedPath;
             mechParts = [selectedPath, ...mechParts];
           }
-        } else if (!selectedMech || !mechParts.includes(selectedMech)) {
-          selectedMech = ml.primary || mechParts[0] || "";
+        } else {
+          mechParts = Array.isArray(ml.parts) ? ml.parts : [];
+          if (selectedPath && isSolidCraftCad(selectedPath)) {
+            selectedMech = selectedPath;
+            if (!mechParts.includes(selectedPath)) mechParts = [selectedPath, ...mechParts];
+          } else if (!selectedMech || !mechParts.includes(selectedMech)) {
+            selectedMech = ml.primary || mechParts[0] || "";
+          }
         }
         renderHeader();
       } catch (err) {
@@ -1401,6 +1513,13 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         setOverlay("empty", t("gpui.rail.no.mech", "No mechanical parts in this project"), false);
         return;
       }
+      // a design the hub could not read: its reason (file and line) in the page, never handed to the editor to fail again; the
+      // picker and the strip stay usable above it
+      if (mechCat && mechCat.role === "broken" && mechCat.rel === selectedMech) {
+        showBrokenMech(mechCat);
+        return;
+      }
+      lastGoodMech = selectedMech;
       if (isSolidCraftCad(selectedMech)) {
         try {
           scWebStatus = await api.hub.rpc<SolidCraftWebStatus>("solidcraft.web.status", {});
@@ -1424,18 +1543,21 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
                   text = t("solidcraft.web.stage.fetch", "Loading {name}…", { name });
                   break;
                 case "engine":
-                  text = t("solidcraft.web.stage.engine", "Loading CAD engine…");
+                  text = t("solidcraft.web.stage.engine.for", "Loading the CAD engine for {name}…", { name: basename(selectedMech) });
                   break;
                 case "wasm":
                   if (total > 0) {
                     const pct = Math.min(100, Math.max(0, Math.round((done / total) * 100)));
-                    text = t("solidcraft.web.stage.wasm", "Loading CAD engine ({pct}%)…", { pct });
+                    text = t("solidcraft.web.stage.wasm.for", "Loading the CAD engine for {name} ({pct}%)…", { name: basename(selectedMech), pct });
                   } else {
-                    text = t("solidcraft.web.stage.engine", "Loading CAD engine…");
+                    text = t("solidcraft.web.stage.engine.for", "Loading the CAD engine for {name}…", { name: basename(selectedMech) });
                   }
                   break;
                 case "init":
                   text = t("solidcraft.web.stage.init", "Starting SolidCraft…");
+                  break;
+                case "links":
+                  text = t("solidcraft.web.stage.links", "Loading the files {name} links ({done} of {total})…", { name: basename(selectedMech), done, total });
                   break;
                 case "open":
                   text = t("solidcraft.web.stage.open", "Opening {name}…", { name });
@@ -1468,7 +1590,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
               setBanner(msg, true);
               if (op === "boot") setOverlay("error", msg, true);
             },
-          });
+          }, mechLinks());
           renderHeader();
           return;
         }
@@ -1701,6 +1823,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         filesInfo = {};
         mechParts = [];
         selectedMech = "";
+        mechCat = null;
         heldChunks.clear();
         followOn = false;
         followPaused = false;

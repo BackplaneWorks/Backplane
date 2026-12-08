@@ -85,6 +85,14 @@ impl Identity {
         Self { grip: None, refusal: None, tile_focus: None, corner: false, has_source: !field(source, "name").is_empty() || !rel.is_empty(), page: page.into(), label, rel, name, version, detail, picker: None }
     }
 
+    /// Mech: the file on show by its name and kind ("fd_sys_assembly · Assembly"), the whole path in the tooltip, so the title says which
+    /// file it is without the folder taking its room.
+    pub fn mech_file(&mut self, name: &str, kind: &str, path: &str) {
+        if name.is_empty() { return }
+        self.rel.clear(); self.name = name.to_owned(); self.version = trs(kind); self.has_source = true;
+        if !path.is_empty() { self.detail = path.to_owned(); }
+    }
+
     pub fn with_set_note(mut self, note: &str) -> Self {
         if !note.is_empty() {
             if !self.detail.is_empty() { self.detail.push('\n'); }

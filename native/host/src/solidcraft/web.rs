@@ -823,6 +823,53 @@ async function writeOpfsViaWorker(name, bytes) {{
   }}
 }}
 
+// The design is staged under its own name when no other frame holds that name, so SolidCraft's tab and tree say the file's name, not
+// a staging name (building on Participant #1's basename staging); the name is held until the frame closes. Another frame on a file of
+// the same name gets the unique staging name.
+async function stageProjectFile(path, bytes) {{
+  const name = baseOf(path);
+  const fallback = safeOpfsName(`bp-active-${{Date.now()}}-${{INSTANCE_ID}}-`, path);
+  if (!navigator.locks || !name || /[\/\\]/.test(name)) {{
+    await writeBridgeFile(fallback, bytes);
+    return fallback;
+  }}
+  return new Promise((resolve, reject) => {{
+    navigator.locks.request("backplane-cad:" + name, {{ ifAvailable: true }}, async (lock) => {{
+      const key = lock ? name : fallback;
+      try {{ await writeBridgeFile(key, bytes); }} catch (err) {{ reject(err); return; }}
+      resolve(key);
+      if (!lock) return;
+      await new Promise((done) => window.addEventListener("pagehide", (ev) => {{ if (!ev.persisted) done(); }}));
+      await removeBridgeFile(key);
+    }}).catch(reject);
+  }});
+}}
+
+// The files the design links (`links`: [name as the design writes it, project path], from the hub's catalog), staged beside it under
+// those names so SolidCraft resolves its links as on disk instead of marking every occurrence missing. A name another frame holds, or
+// one already there, is left as it is; each is removed when the frame closes.
+async function stageLinkedFiles(thread, mainName) {{
+  let links = [];
+  try {{ links = JSON.parse(params.get("links") || "[]"); }} catch {{ links = []; }}
+  if (!Array.isArray(links) || !links.length || !navigator.locks) return;
+  let done = 0;
+  for (const pair of links.slice(0, 200)) {{
+    const [name, rel] = Array.isArray(pair) ? pair : [];
+    if (typeof name !== "string" || typeof rel !== "string" || !name || name === mainName || /[\/\\]/.test(name)) continue;
+    reportStage("links", name, done, links.length);
+    await new Promise((resolve) => {{
+      navigator.locks.request("backplane-cad:" + name, {{ ifAvailable: true }}, async (lock) => {{
+        if (!lock || (await readBridgeEntry(name))) {{ resolve(); return; }}
+        try {{ await writeBridgeFile(name, await fetchProjectFile(thread, rel)); }} catch {{ resolve(); return; }}
+        resolve();
+        await new Promise((closed) => window.addEventListener("pagehide", (ev) => {{ if (!ev.persisted) closed(); }}));
+        await removeBridgeFile(name);
+      }}).catch(() => resolve());
+    }});
+    done++;
+  }}
+}}
+
 async function writeBridgeFile(name, bytes) {{
   const dir = await opfsRoot();
   if (dir) {{
@@ -1201,8 +1248,8 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
       reportStage("fetch", baseOf(currentPath));
       try {{
         const bytes = await fetchProjectFile(currentThread, currentPath);
-        stagedName = safeOpfsName(`bp-active-${{Date.now()}}-${{INSTANCE_ID}}-`, currentPath);
-        await writeBridgeFile(stagedName, bytes);
+        stagedName = await stageProjectFile(currentPath, bytes);
+        await stageLinkedFiles(currentThread, stagedName === baseOf(currentPath) ? stagedName : "");
       }} catch (err) {{
         preloadError = err instanceof Error ? err.message : String(err);
       }}
@@ -1221,7 +1268,7 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
       reportStage("open", baseOf(currentPath));
       await openStagedOpfs(api, stagedName, 15000);
       await api.request("ui.view", {{ view: "fit", animate: false }}).catch(() => {{}});
-      await removeBridgeFile(stagedName);
+      if (stagedName.startsWith("bp-active-")) await removeBridgeFile(stagedName);
     }} else if (preloadError) {{
       notifyHost({{ type: "bp:solidcraft:error", op: "open", error: preloadError }});
     }}

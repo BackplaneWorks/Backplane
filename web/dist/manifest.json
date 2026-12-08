@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 449465,
+  "totalAssetGzipBytes": 455295,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -163,6 +163,7 @@
     "gpui.b.replying.to",
     "gpui.bots.recall.off",
     "gpui.bots.recall.on",
+    "gpui.c.boards.find.ph",
     "gpui.c.kicad.exit.full.screen",
     "gpui.c.kicad.full.screen",
     "gpui.c.solid.big.next",
@@ -190,6 +191,22 @@
     "gpui.goal.notes",
     "gpui.improvements",
     "gpui.jump.to.a.thread.run",
+    "gpui.mech.broken.back",
+    "gpui.mech.broken.head",
+    "gpui.mech.broken.other",
+    "gpui.mech.current",
+    "gpui.mech.gone",
+    "gpui.mech.in.assembly",
+    "gpui.mech.links",
+    "gpui.mech.matches",
+    "gpui.mech.missing",
+    "gpui.mech.more",
+    "gpui.mech.nomatch",
+    "gpui.mech.open.parent",
+    "gpui.mech.state.missing",
+    "gpui.mech.state.stale",
+    "gpui.mech.used.in",
+    "gpui.mech.usedin",
     "gpui.mgmt.bom.alts",
     "gpui.mgmt.bom.alts.filter.ph",
     "gpui.mgmt.bom.alts.looking",
@@ -749,11 +766,12 @@
     "solidcraft.web.save",
     "solidcraft.web.saved",
     "solidcraft.web.saving",
-    "solidcraft.web.stage.engine",
+    "solidcraft.web.stage.engine.for",
     "solidcraft.web.stage.fetch",
     "solidcraft.web.stage.init",
+    "solidcraft.web.stage.links",
     "solidcraft.web.stage.open",
-    "solidcraft.web.stage.wasm",
+    "solidcraft.web.stage.wasm.for",
     "synthesis",
     "task.action.cancel",
     "task.action.check.result",
@@ -930,7 +948,7 @@
     "web.usage.empty",
     "web.usage.loading"
   ],
-  "i18nSubsetSha256": "0f01edecdefe7ba0ac17d66810fc1e11fc5258d8d24bcc9996e8c5a45a301933",
+  "i18nSubsetSha256": "e85b810a537a4417553b1545d65aeab37dca504a73db00668f62dc5e5d45f2ef",
   "inputs": {
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "3211bddb56caa47924cb2fb924d99a568bebf7fd1b0e286de325c92de5034718",
@@ -1011,15 +1029,16 @@
     "web/src/viewers/browser-input.ts": "245ac2ca5c94c70e486c6364da9611169aca157547382286ab29e9d3c03f3666",
     "web/src/viewers/browser.ts": "ca86fbe0a349ad2164840cc0e8c08858b9a59c2174930e5d751c7dff470d7746",
     "web/src/viewers/cbor.ts": "b38de524ebeb12543a78c7728f70063140da500a7923ad28c0cf1e53e72ac8a5",
+    "web/src/viewers/mech-picker.ts": "6c576aa5c96b398d5e39d417c104fab8e294aaf79d0f25545711819b099db724",
     "web/src/viewers/mesh-worker.ts": "b7a5094d136cdcba42132ab54615a1518b7e6a13eb232e055065d9d00ba1f4ab",
     "web/src/viewers/panes.ts": "90681d84ed1d41eba0538e681e66f46e1f29007b7295ea5124c55d74d47f9a50",
     "web/src/viewers/plot2d.ts": "414aa4202dbb3982d52f7f711d31ec3469ab3d987f9680446ae5789298576593",
-    "web/src/viewers/responsive.css": "8700902be1294c654d6af039415424e1b8d29794387ee8892660a2456f27c5b8",
+    "web/src/viewers/responsive.css": "a386e6cdac565cb5abeca8ce034a67c116fe1c9b3a9ba539ba26e7dc90f2fea9",
     "web/src/viewers/solid3d.ts": "1ec460f5b4bc2fac50b51f3bb3bdd3403842de02470d139dbea2e41808d81cb0",
-    "web/src/viewers/solidcraft-web.ts": "babae0bd2bfca57b306de35e9e8a79842621007d466173bc9d0504d1b6ea13a2",
+    "web/src/viewers/solidcraft-web.ts": "9bfe267c03313481016b46803ea1be7dd32867e849c26e8d18b26ee474843f48",
     "web/src/viewers/terminal-state.ts": "c3c2559d3de076d6da10938885cd941a20e1a39256e89ca512d76ce7cec6f5bf",
     "web/src/viewers/terminal.ts": "a231ff7b200cbaa7a1256410472f1e05e4e1019f8af7af481bb32cdfc53e13d0",
-    "web/src/viewers/viewer-pane.ts": "abf0f0cc3d72bf5611812412f7f8d4a792720edf587f24c842c9042fabc51260",
+    "web/src/viewers/viewer-pane.ts": "00e12bfb2c6305593b7f27af2ddca3a35b006e1bd2784812d1b353f457ba89e9",
     "web/src/viewers/viewer-tools.ts": "7d2655899facf7d350cc5288358b27dab387f9fc9595d6181d0155e195404243",
     "web/src/voice.ts": "ed64db3a91f7d487cb4a719332f386ded3f64e931c72557f981d8acb93bd5ffb",
     "web/src/work-strip.ts": "8c6100a1c70dfd4e73b4339450db6a5feae6d74ad412a2985fa600f5bdf9962a",
@@ -1044,9 +1063,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1021656,
-      "gzipBytes": 288898,
-      "sha256": "3dc6b463e77e090a20cc6cb1cb064893068291fb59a7356b259389c2e36b5b35"
+      "bytes": 1035877,
+      "gzipBytes": 293383,
+      "sha256": "e96e216c3bc3765e1f9399723ace2aafe2c8d88f808cbd35f165409adeb4dada"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -1069,14 +1088,14 @@
       "sha256": "23c849480377ea9b365a8c7bf83d83c598ab1c77410a96d2a1a371c5625e56d8"
     },
     "assets/pair.js": {
-      "bytes": 167006,
-      "gzipBytes": 47933,
-      "sha256": "79f4be66f753cc7c5d5a9ae38ab535c10e85ea13a77452d510f5873df03f3437"
+      "bytes": 169630,
+      "gzipBytes": 48672,
+      "sha256": "c94054a0c7a17e4120f9d2f43e44187e8af3e5fc1d666a441f23f2068e7cac8b"
     },
     "assets/style.css": {
-      "bytes": 195652,
-      "gzipBytes": 31244,
-      "sha256": "fb279f9c85f08fbdbf34538b5c06cd5763501517a16bbefe7f0e603bcbd11343"
+      "bytes": 199791,
+      "gzipBytes": 31850,
+      "sha256": "5c63370b07c950b43aac6e3c89d7eeec2d4b960ca4ff871f03c6355c6aeebd7f"
     },
     "assets/terminal.js": {
       "bytes": 304529,

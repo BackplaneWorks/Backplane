@@ -65,6 +65,8 @@ export async function browserTasks({ temp, context, origin, rpc, thread, canary,
 
   await testId('thread-row-' + thread).click();
   await testId('timeline').waitFor();
+  // BP_WEB_MECH_FIXTURE: the Mech page on that copy of a real project (BP_WEB_MECH_MODE multi, single or empty), each state shot
+  if (process.env.BP_WEB_MECH_FIXTURE) { await mechShots(page, testId, screenshot, process.env.BP_WEB_MECH_MODE || 'multi'); return; }
   await testId('timeline').getByText('Mask check: ' + '•'.repeat(canary.length), {exact:true}).waitFor({timeout:5000});
   const earliest = testId('timeline').getByText('History entry 0', {exact:true});
   assert.equal(await earliest.count(), 0);
@@ -198,4 +200,60 @@ export async function browserTasks({ temp, context, origin, rpc, thread, canary,
   for (const address of urls) {
     assert.ok(!address.includes(session) && !new URL(address).searchParams.has('token'), 'credential in a browser URL');
   }
+}
+
+/** The Mech page's states as a person meets them, shot as `web-<n>-<state>`: the picker open on the whole project, the assembly the hub
+ * opens on, a part picked in the picker, a sub-assembly opened from its parent's linked files, a design that does not open, the loading
+ * line of a big assembly; or, for a one-file or empty project, that page. */
+async function mechShots(page, testId, screenshot, mode) {
+  const settle = async (ms = 90000) => {
+    // SolidCraft Web is drawn (its Save button enabled) or the hub said the design cannot be opened
+    await page.waitForFunction(() => document.querySelector('[data-testid="viewer-sc-save"]')?.disabled === false || document.querySelector('.bp-mech-broken'), null, {timeout: ms}).catch(() => {});
+    await page.waitForTimeout(2500);
+  };
+  const pick = async value => {
+    await page.locator('[data-testid="mech-picker"]').click();
+    await page.locator('.bp-mech-search').fill(value.split('/').pop().replace(/\.sc$/, ''));
+    await page.locator(`.bp-mech-row[data-value="${value}"]`).click();
+  };
+  if (mode === 'empty') {
+    // no CAD file: the rail offers no Mech (as the desktop's), and nothing is started for it
+    await page.waitForTimeout(2500); assert.equal(await testId('rail-mech').count(), 0); await screenshot(page, 'web-7-empty'); return;
+  }
+  await testId('rail-mech').click();
+  if (mode === 'single') { await page.locator('[data-testid="mech-picker"]').waitFor({timeout: 30000}); await settle(); await screenshot(page, 'web-8-single'); return; }
+  await page.locator('.bp-mech-strip').waitFor({timeout: 30000});
+  await page.waitForTimeout(1200);
+  await screenshot(page, 'web-6-loading');
+  await settle(180000);
+  await screenshot(page, 'web-2-assembly');
+  await page.locator('[data-testid="mech-picker"]').click();
+  await page.locator('.bp-mech-menu').waitFor();
+  await page.waitForTimeout(500);
+  await screenshot(page, 'web-1-picker');
+  await page.locator('.bp-mech-group.is-foldable').first().click();
+  await page.waitForTimeout(400);
+  await screenshot(page, 'web-1b-picker-exports-open');
+  await page.locator('.bp-mech-search').fill('fd_bk');
+  await page.waitForTimeout(400);
+  await screenshot(page, 'web-1c-picker-search');
+  await page.keyboard.press('Escape');
+  await pick('mech/v2_hd_backplate.sc');
+  await settle();
+  await screenshot(page, 'web-3-part');
+  await page.locator('button.bp-mech-crumb', {hasText: 'v2_hd_assembly'}).first().click();
+  await settle(180000);
+  await page.locator('.bp-mech-refs').click();
+  await page.waitForTimeout(500);
+  await screenshot(page, 'web-4a-linked-files');
+  await page.locator('.bp-mech-refs-menu button.bp-mech-row', {hasText: 'v2_hd_head'}).first().click();
+  await settle(180000);
+  await screenshot(page, 'web-4-subassembly');
+  await pick('mech/v2_hd_window_bezel_merge.sc');
+  await page.locator('.bp-mech-broken').waitFor({timeout: 30000});
+  await page.waitForTimeout(1500);
+  await screenshot(page, 'web-5-broken');
+  await page.locator('.bp-mech-broken button.is-primary').click();
+  await settle();
+  await screenshot(page, 'web-5b-back');
 }
