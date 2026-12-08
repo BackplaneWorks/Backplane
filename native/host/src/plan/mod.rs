@@ -1115,9 +1115,12 @@ pub fn reverted_proposed_ids(before: &[String], after: &Value) -> Vec<String> {
         .collect()
 }
 
+/// The floorplanner's MCP tool set (`plan_*`), for both the full hub and standalone `--mcp-serve`.
+pub fn tools(hub: &Arc<Hub>) -> Arc<dyn ToolSet> { Arc::new(Tools(hub.clone())) }
+
 pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
     hub.register_rpc(Arc::new(Rpc));
-    if let Some(ag) = ag { ag.add_tools(Arc::new(Tools(hub.clone()))) }
+    if let Some(ag) = ag { ag.add_tools(tools(hub)) }
     events::start(hub);
     crate::files::kicad::mgmt::register(Arc::new(panel::PlanPanel)); // the Plan tab beside the design
 }

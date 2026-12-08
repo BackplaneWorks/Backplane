@@ -8,7 +8,7 @@
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
-pub mod ask; pub mod context; pub mod solidcad;
+pub mod ask; pub mod context; pub mod mcp_serve; pub mod solidcad;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
 
@@ -129,6 +129,27 @@ impl Agents {
     pub fn run_home(&self) -> std::path::PathBuf { if self.host.home.as_os_str().is_empty() { self.hub.cfg.home.clone() } else { self.host.home.clone() } }
     pub async fn start(hub: Arc<Hub>) -> Result<Arc<Agents>> { let h = host::HostInfo::probe(&hub.cfg.home); Agents::start_host(hub, Cli::from_env(), h).await }
     pub async fn start_with(hub: Arc<Hub>, cli: Cli) -> Result<Arc<Agents>> { Agents::start_host(hub, cli, host::HostInfo::default()).await }
+    /// Lightweight headless `Agents` handle for `backplane-hub --mcp-serve` (#2101): provides KiCad locks,
+    /// snapshots, `kicad_edit` / `kicad_ipc` / `kicad_sim`, and `plan_*` tools without starting agent threads,
+    /// recovery, account managers, orphan reaping, or background UI helpers.
+    pub async fn start_standalone(hub: Arc<Hub>) -> Result<Arc<Agents>> {
+        let mut world = World::load(&hub.store).unwrap_or_default();
+        world.home = hub.cfg.home.to_string_lossy().into_owned();
+        Ok(Arc::new(Agents {
+            lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(),
+            hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(),
+            carry_gone: Default::default(), carrying: Default::default(), hub,
+            cli: Cli::from_env(), host: host::HostInfo::default(), world: Mutex::new(world),
+            actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
+            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(),
+            cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()),
+            order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()),
+            tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()),
+            copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()),
+            mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()),
+            parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
+        }))
+    }
     pub async fn start_host(hub: Arc<Hub>, cli: Cli, host: host::HostInfo) -> Result<Arc<Agents>> {
         let no_dir = cli.dir().is_none();
         let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: Mutex::new(crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default()), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
