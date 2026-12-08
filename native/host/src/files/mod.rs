@@ -153,14 +153,16 @@ impl HttpHandler for Downloads {
 
 struct Files;
 impl RpcHandler for Files {
-    fn methods(&self) -> &'static [&'static str] { &["files.dir", "files.op", "files.read", "files.git", "files.reveal"] }
-    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
+    fn methods(&self) -> &'static [&'static str] { &["files.dir", "files.op", "files.read", "files.git", "files.reveal", "files.video", "files.tree"] }
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             match method {
                 "files.dir" => vec![files_dir(hub, id, p).await],
                 "files.op" | "files.read" => vec![files_op(hub, id, method, p).await],
                 "files.git" => vec![files_git(hub, id, p).await],
                 "files.reveal" => vec![files_reveal(hub, id, p).await],
+                "files.video" => vec![files_video(hub, id, p).await],
+                "files.tree" => vec![files_tree(hub, who, id, p).await],
                 _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
             }
         })
@@ -334,6 +336,12 @@ mod boundary_tests {
         assert_eq!(call("files.op", json!({"thread":"ok","op":"duplicate","path":"sub/m.txt"})).await["result"]["path"], "sub/m copy.txt");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"newfile","path":"sub/new.rs"})).await["result"]["path"], "sub/new.rs");
         assert_eq!(call("files.git", json!({"thread":"ok"})).await["ok"], true);
+        // the tree: a folder's rows as the listing has them, and every project file for the filter's search
+        let t = call("files.tree", json!({"thread":"ok","path":"sub"})).await; let rows = t["result"]["rows"].as_array().unwrap();
+        let m = rows.iter().find(|r| r["label"] == "m.txt").unwrap(); assert_eq!((m["value"].as_str(), m["action"].as_str(), m["kind"].as_str()), (Some("sub/m.txt"), Some("fm-open"), Some("text")), "{t}");
+        assert_eq!(call("files.tree", json!({"thread":"ok","path":"../x"})).await["ok"], false);
+        let f = call("files.tree", json!({"thread":"ok","find":true})).await; let found = f["result"]["rows"].as_array().unwrap();
+        let n = found.iter().find(|r| r["value"] == "sub/new.rs").unwrap_or_else(|| panic!("{f}")); assert_eq!((n["label"].as_str(), n["detail"].as_str()), (Some("new.rs"), Some("sub")));
         // a committed secret's text never comes back as the Diff's `head`; an ordinary file's does
         std::fs::write(proj.join("tls.key"), "SECRET").unwrap(); std::fs::write(proj.join("plain.rs"), "fn a() {}\n").unwrap();
         let cwd = proj.to_string_lossy().into_owned();
@@ -343,6 +351,24 @@ mod boundary_tests {
         assert_eq!(call("files.reveal", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         assert_eq!(call("files.reveal", json!({"thread":"l1~t","path":"a.txt"})).await["ok"], false, "a linked machine's file is never revealed here");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"delete","path":"sub"})).await["ok"], true); assert!(!proj.join("sub").exists());
+    }
+    #[tokio::test] async fn files_video_decodes_a_project_clip_once_and_refuses_what_is_not_one() {
+        let (hub, proj) = world().await;
+        let call = |p: Value| { let hub = hub.clone(); async move { hub.rpc_for("files.video").unwrap().call(&hub, &Caller { gen: "g".into(), client: 1 }, &json!(9), "files.video", &p).await.remove(0) } };
+        assert_eq!(call(json!({"thread":"l1~t","path":"a.mp4"})).await["ok"], false, "a linked machine's video is not decoded here");
+        assert_eq!(call(json!({"thread":"ok","path":"../a.mp4"})).await["ok"], false);
+        assert_eq!(call(json!({"thread":"ok","path":"tls.key"})).await["ok"], false);
+        let missing = call(json!({"thread":"ok","path":"none.mp4"})).await; assert_eq!(missing["ok"], false, "{missing}");
+        // a real 1.5 s clip, where this machine has ffmpeg (CI images without it skip the decode)
+        let cwd = proj.to_string_lossy().into_owned();
+        let made = git::proc_ro("ffmpeg", &["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24", "-t", "1.5", "-pix_fmt", "yuv420p", "clip.mp4"], &cwd, &[]).await;
+        if made.code != 0 { return }
+        let v = call(json!({"thread":"ok","path":"clip.mp4"})).await; assert_eq!(v["ok"], true, "{v}");
+        let r = &v["result"]; let n = r["frames"].as_u64().unwrap(); assert!((11..=13).contains(&n), "{r}"); assert_eq!(r["fps"], 8); assert_eq!(r["capped"], false);
+        assert!(r["durationMs"].as_u64().is_some_and(|d| (1400..=1600).contains(&d)), "{r}");
+        let dir = std::path::PathBuf::from(r["dir"].as_str().unwrap()); assert!(dir.starts_with(hub.cfg.home.join("video")) && dir.join("f00001.jpg").is_file(), "{r}");
+        // the same version again: the cached frames, not a second decode
+        let again = call(json!({"thread":"ok","path":"clip.mp4"})).await; assert_eq!(again["result"]["dir"], r["dir"]);
     }
     #[tokio::test] async fn downloads_and_viewer_sources_keep_the_boundary() {
         let (hub, _proj) = world().await;
@@ -424,6 +450,53 @@ async fn files_git(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     } else { Value::Null };
     let b = git::run_ro(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
     json!({"t":"reply","id":id,"ok":true,"result":{"badges":explore::badges(&r.out),"repo":true,"branch":b.out.trim(),"head":head,"path":rel,"root":cwd,"thread":thread}})
+}
+
+/// `files.tree {thread, path}` -> `{path, rows}`: a folder's rows exactly as the Files listing has them (present/viewer.rs `rows_of`: kind,
+/// open action, size, download), for a folder the desktop's tree expands in place. `{thread, find: true}` -> `{find, rows}`: every project
+/// file (files.list: git's view, else a bounded walk; 3000 at most) as a row with its folder, for the filter's search of the whole project.
+/// A reply only: the Files page on show stays where it is (files.dir's reply moves it).
+async fn files_tree(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Value {
+    let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
+    if p.get("find") == Some(&Value::Bool(true)) {
+        let Some(h) = hub.rpc_for("files.list") else { return json!({"t":"reply","id":id,"ok":false,"error":"no file list"}) };
+        let mut r = h.call(hub, who, id, "files.list", &json!({"thread": thread})).await.remove(0);
+        if r["ok"] != true { return r }
+        let rows: Vec<Value> = r["result"]["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| fm::files_safe(f)).map(|f| crate::present::viewer::found_row(thread, f)).collect();
+        r["result"] = json!({"find": true, "rows": rows, "thread": thread});
+        return r
+    }
+    if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"}) }
+    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let (r, rel_o) = (root.clone(), rel.to_string());
+    match tokio::task::spawn_blocking(move || dir::list(&r, &rel_o)).await.unwrap_or(Err(dir::UNAVAILABLE)) {
+        Ok(text) => json!({"t":"reply","id":id,"ok":true,"result":{"path":rel,"rows":crate::present::viewer::rows_of(&text, thread, rel),"thread":thread}}),
+        Err(e) => json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"path":rel,"thread":thread}}),
+    }
+}
+
+/// One video decoded at a time (a decode takes every core for seconds); the next waits its turn.
+static VIDEO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+const VIDEO_SH: &str = include_str!("scripts/video.sh");
+/// `files.video {thread, path}` -> `{path, dir, frames, fps, durationMs|null, capped}`: a project video's first minute as JPEG frames (8 a second, at
+/// most 640 px wide, ffmpeg once per file version, kept in the hub's `video/` cache, the 12 newest), which the desktop plays in the pane
+/// through `/img`. Local files only: a linked machine's video plays after Download. No ffmpeg: a reply saying so (the client offers the system player).
+async fn files_video(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
+    let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
+    let no = |e: &str| json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"path":rel,"thread":thread}});
+    if crate::net::far::is(thread) { return no("that video is on another machine: download it to play it here") }
+    if !fm::files_safe(rel) || rel.is_empty() || ops::read_forbidden(rel) { return no("that path is not in this project") }
+    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(abs) = fm::contained(&root, &fm::parent(rel)).map(|d| d.join(fm::last(rel))) else { return no(dir::UNAVAILABLE) };
+    let cache = hub.cfg.home.join("video");
+    let Ok(_turn) = VIDEO.acquire().await else { return no("busy") };
+    let (a, c) = (abs.to_string_lossy().into_owned(), cache.to_string_lossy().into_owned());
+    let Ok(r) = tokio::time::timeout(std::time::Duration::from_secs(120), git::proc_ro("sh", &["-c", VIDEO_SH, "sh", &a, &c], "/", &[])).await else { return no("the video took too long to decode") };
+    if r.code != 0 { return no(if r.out.contains("noffmpeg") { "videos play here with ffmpeg (the ffmpeg package); open it in the system's player instead" } else { r.out.trim() }) }
+    let f: Vec<&str> = r.out.trim_end().split('\t').collect();
+    let secs = f.get(3).and_then(|d| d.trim().parse::<f64>().ok()).filter(|d| d.is_finite() && *d > 0.);
+    json!({"t":"reply","id":id,"ok":true,"result":{"path":rel,"thread":thread,"dir":f.first().copied().unwrap_or(""),"frames":f.get(1).and_then(|n| n.parse::<u32>().ok()).unwrap_or(0),
+        "fps":8,"durationMs":secs.map(|d| (d * 1000.).round() as u64),"capped":secs.map_or(false, |d| d > 60.)}})
 }
 
 /// `files.reveal {thread, path, how: "reveal"|"open"}`: the file shown in this machine's file manager (selected), or opened with its

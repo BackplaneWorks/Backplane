@@ -1375,6 +1375,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
         }
     }
     else if diff_on { let a = header(cx); diff_page(cx, reg, light, &thread["diff"], a) }
+        else if open == "files" && viewer["files"].is_object() && files_ui.video.is_some() { let a = acts(cx); super::filesui::video::page(cx, light, files_ui.video.as_ref().unwrap(), images, target, &files_ui.video_box, a) }
         else if open == "files" && viewer["files"].is_object() { let a = header(cx); super::filesui::files_page(cx, light, &viewer["files"], files_ui, a) }
         else if matches!(open, "image" | "pdf" | "text") && viewer["file"].is_object() { let a = acts(cx); super::filesui::preview_page(cx, reg, light, open, viewer, files_ui, images, target, a) }
         else if open == "review" && viewer["review"].is_object() { let a = header(cx); review_page(cx, reg, light, &viewer["review"], &mut pv.loading, a, review_panel) }

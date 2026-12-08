@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import PDFKit
 import WebKit
 
@@ -132,6 +133,9 @@ extension DataClient {
         return d
     }
     func fileBytes(_ thread: String, _ path: String) async -> Data? { await fetch("/files/get", query: [URLQueryItem(name: "thread", value: thread), URLQueryItem(name: "path", value: path)]) }
+    /// The Files editor over data/1 (the hub's files/explore.rs): a text file with its SHA-256, and the save guarded by it.
+    func fileLoad(_ thread: String, _ path: String) async -> DFileLoaded? { try? await call("files.load", ["thread": thread, "path": path], as: DFileLoaded.self) }
+    func fileSave(_ thread: String, _ path: String, text: String, base: String) async throws -> DFileSaved { try await call("files.act", ["thread": thread, "op": "save", "path": path, "text": text, "base": base], as: DFileSaved.self) }
     func screenBytes(_ thread: String) async -> Data? { await fetch("/bots/\(thread)/screen.jpg") }
 }
 
@@ -2031,6 +2035,64 @@ struct DataFilesTab: View {
     }
 }
 
+struct DFileLoaded: Decodable { let text: String; let sha: String; let binary: Bool?; let truncated: Bool? }
+struct DFileSaved: Decodable { let sha: String?; let conflict: Bool? }
+
+/// A text file read, or edited and saved: Edit turns it into a text editor, "Unsaved" shows while it differs from what was loaded, Save
+/// writes through the hub's guarded save (the SHA it was loaded at); a file changed on disk since is never overwritten without asking.
+struct DataQuickEdit: View {
+    let client: DataClient
+    let thread: DThread
+    let path: String
+    let initial: String
+    @State private var loaded: DFileLoaded?
+    @State private var text = ""
+    @State private var editing = false
+    @State private var note = ""
+    @State private var conflict: String?
+    @State private var busy = false
+    private var base: String { loaded?.text ?? initial }
+    private var dirty: Bool { text != base }
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Picker("", selection: $editing) { Text(Tr.t("Read")).tag(false); Text(Tr.t("Edit")).tag(true) }.pickerStyle(.segmented).frame(maxWidth: 160).accessibilityIdentifier("data.edit.mode")
+                Spacer()
+                if dirty { Text("● " + Tr.t("Unsaved")).dui(12).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.edit.dirty") }
+                Button(Tr.t("Save")) { Task { await save(over: false) } }.buttonStyle(DButton(primary: true, compact: true))
+                    .disabled(!dirty || loaded == nil || loaded?.truncated == true || busy).accessibilityIdentifier("data.edit.save")
+            }.padding(.horizontal, 12).padding(.vertical, 6)
+            if conflict != nil {
+                HStack {
+                    Text(Tr.t("The file changed on disk since it was opened")).dui(12).foregroundStyle(BackplaneDesign.bad)
+                    Spacer()
+                    Button(Tr.t("Reload")) { Task { loaded = await client.fileLoad(thread.id, path); if let l = loaded { text = l.text }; conflict = nil } }.buttonStyle(DButton(compact: true))
+                    Button(Tr.t("Overwrite")) { Task { await save(over: true) } }.buttonStyle(DButton(compact: true))
+                }.padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.bad.opacity(0.12))
+            } else if !note.isEmpty { Text(note).dui(11).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12) }
+            Divider()
+            if editing {
+                TextEditor(text: $text).font(.system(.footnote, design: .monospaced)).autocorrectionDisabled().textInputAutocapitalization(.never).padding(8).accessibilityIdentifier("data.edit.field")
+            } else {
+                ScrollView {
+                    if ["md", "markdown"].contains((path as NSString).pathExtension.lowercased()) { DataMarkdown(text: text, thread: thread.id).padding(12) }
+                    else { Text(text).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
+                }.accessibilityIdentifier("data.preview.text")
+            }
+        }
+        .task(id: path) { text = initial; loaded = await client.fileLoad(thread.id, path); if let l = loaded, l.binary != true { text = l.text } }
+    }
+    private func save(over: Bool) async {
+        guard let l = loaded else { return }
+        busy = true; defer { busy = false }
+        do {
+            let r = try await client.fileSave(thread.id, path, text: text, base: over ? (conflict ?? "") : l.sha)
+            if r.conflict == true { conflict = r.sha ?? ""; return }
+            loaded = DFileLoaded(text: text, sha: r.sha ?? "", binary: false, truncated: false); conflict = nil; note = Tr.t("Saved")
+        } catch { note = error.localizedDescription }
+    }
+}
+
 struct DataFilePreview: View {
     let client: DataClient
     let thread: DThread
@@ -2053,6 +2115,8 @@ struct DataFilePreview: View {
                 Spacer()
                 // the file itself, to keep or open in another app (docs/file-links.md: the Files tab's Download, `/files/get`)
                 Button(Tr.t("Download")) { DDownloads.shared.project(thread: thread.id, path: path) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.download")
+                // the OS share sheet with the file itself (Open in / Share)
+                if let d = data { ShareLink(item: DSharedFile(name: path.split(separator: "/").last.map(String.init) ?? path, data: d), preview: SharePreview(path.split(separator: "/").last.map(String.init) ?? path)) { Text(Tr.t("Share")) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.share") }
             }
             .padding(.horizontal, 12).background(BackplaneDesign.panel)
             Divider()
@@ -2065,15 +2129,7 @@ struct DataFilePreview: View {
                 else if d.count < 200_000, !d.contains(0) {
                     let t = String(decoding: d, as: UTF8.self)
                     if line > 0 { DataLinedText(text: t, line: line).accessibilityIdentifier("data.preview.text") }
-                    else {
-                        ScrollView {
-                            if ext(path) == "md" || ext(path) == "markdown" {
-                                DataMarkdown(text: t, thread: thread.id).padding(12)
-                            } else {
-                                Text(t).font(.system(.footnote, design: .monospaced)).frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                            }
-                        }.accessibilityIdentifier("data.preview.text")
-                    }
+                    else { DataQuickEdit(client: client, thread: thread, path: path, initial: t) }
                 } else { Text(Tr.ios_preview_none(size: sizeText(d.count))).foregroundStyle(.secondary).padding(16) }
             } else { ProgressView().padding(24) }
             Spacer(minLength: 0)
@@ -2546,4 +2602,17 @@ func pageUrl(_ t: String) -> String {
     let host = String(u.split(separator: "/", omittingEmptySubsequences: false).first ?? "")
     let local = host.hasPrefix("localhost") || host.range(of: "^(127|10)\\.[0-9.]+(:[0-9]+)?$|^192\\.168\\.[0-9.]+(:[0-9]+)?$", options: .regularExpression) != nil || host.range(of: ":[0-9]+$", options: .regularExpression) != nil
     return (local ? "http://" : "https://") + u
+}
+
+/// A project file handed to the share sheet as itself (its name and bytes; a temporary file for the receiving app).
+struct DSharedFile: Transferable {
+    let name: String
+    let data: Data
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .data) { f in
+            let u = FileManager.default.temporaryDirectory.appendingPathComponent(f.name)
+            try f.data.write(to: u, options: .atomic)
+            return SentTransferredFile(u)
+        }
+    }
 }

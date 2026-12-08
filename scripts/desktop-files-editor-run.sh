@@ -90,7 +90,7 @@ H, P = sys.argv[1], sys.argv[2]; NOW = int(time.time())
 ev = [{"$": "ProjectCreated", "id": "p1", "title": "driver", "root": P, "at": NOW}, {"$": "ThreadCreated", "id": "t1", "project": "p1", "title": "driver bring-up", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": NOW}]
 open(H + "/events.jsonl", "w").write("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in ev))
 PY
-  sed -e "s#@SHOTS@#$OUT/$TH#g" $ME/test/files/$SCRIPT > $R/script-$TH.json
+  sed -e "s#@SHOTS@#$OUT/gpui-$TH#g" $ME/test/files/$SCRIPT > $R/script-$TH.json
   systemd-run --user --scope -q -- nice -n 19 sh -c '
   set -eu
   cleanup() { for f in client i3 xvfb hub; do [ -f '$R'/$f.pid ] && kill $(cat '$R'/$f.pid) 2>/dev/null || true; done; sleep 1; }
