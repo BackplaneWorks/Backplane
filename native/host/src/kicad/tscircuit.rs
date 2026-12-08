@@ -77,6 +77,23 @@ pub async fn artifact_for(home: &Path, root: &str, source: &str, revision: &str,
     Ok(artifact)
 }
 
+/// Read the compiler's own check records from the snapshot used for this export.
+pub async fn checks(artifact: &Path) -> Result<serde_json::Value, String> {
+    let path = artifact.with_file_name("design.circuit.json");
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let records: Vec<serde_json::Value> = serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| e.to_string())?;
+        let mut errors = Vec::new();
+        let mut warnings = Vec::new();
+        for record in records {
+            let kind = record["type"].as_str().unwrap_or("");
+            if kind.ends_with("_error") { errors.push(record); }
+            else if kind.ends_with("_warning") { warnings.push(record); }
+        }
+        Ok(serde_json::json!({"errors":errors,"warnings":warnings}))
+    }).await.map_err(|e| e.to_string())?
+}
+
 async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &Path) -> Result<(), String> {
     let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Shell, cli);
     if cli == Path::new("bunx") { cmd.args(["--no-install", "tscircuit"]); }
@@ -115,6 +132,16 @@ async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn export_checks_keep_compiler_details() {
+        let root = crate::plat::tmp::dir("circuit-checks");
+        std::fs::write(root.join("design.circuit.json"), r#"[{"type":"pcb_board"},{"type":"pcb_trace_error","message":"unrouted"},{"type":"source_warning","source_component_id":"r1"}]"#).unwrap();
+        let result = checks(&root.join("fabrication.zip")).await.unwrap();
+        assert_eq!(result["errors"][0]["message"], "unrouted");
+        assert_eq!(result["warnings"][0]["source_component_id"], "r1");
+        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn accepts_tsx_and_circuit_json() {
