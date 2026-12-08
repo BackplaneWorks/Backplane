@@ -40,6 +40,7 @@ fn aggregate<'a>(snaps: impl Iterator<Item = &'a Value>) -> Agg {
             if let Some(site) = sp["site"].as_str() { a.sites.entry(name).or_insert((site.to_string(), sp["module"].as_str().unwrap_or("").to_string())); }
         }
         for (k, v) in s["counters"].as_object().into_iter().flatten() { *a.counters.entry((app.clone(), k.clone())).or_insert(0) += v.as_u64().unwrap_or(0) }
+        for (k, v) in s["counter_sites"].as_object().into_iter().flatten() { if let Some(site) = v.as_str() { a.sites.entry(k.clone()).or_insert((site.to_string(), String::new())); } }
         for t in s["slow"].as_array().into_iter().flatten() { let mut t = t.clone(); t["app"] = json!(app); t["commit"] = s["commit"].clone(); a.slow.push(t) }
         a.rss_max = a.rss_max.max(s["rss_bytes"].as_u64().unwrap_or(0));
         a.last.insert(app, s.clone());
@@ -79,7 +80,8 @@ pub fn trace_tree(t: &Value) -> Value {
     // the parts worth reading: those of 0.1 ms or more, at most eight, the rest summed
     let shown: Vec<&(String, f64)> = parts.iter().filter(|p| p.1 >= 0.1).take(8).collect(); let rest: f64 = parts.iter().map(|p| p.1).sum::<f64>() - shown.iter().map(|p| p.1).sum::<f64>();
     let line = format!("{} {:.1}ms = {}{}self {:.1}", t["name"].as_str().unwrap_or("?"), ms(total), shown.iter().map(|(n, v)| format!("{n} {v:.1} + ")).collect::<String>(), if rest >= 0.05 { format!("{} more {rest:.1} + ", parts.len() - shown.len()) } else { String::new() }, selfms);
-    json!({"name": t["name"], "app": t["app"], "commit": t["commit"], "at_ms": t["at_ms"], "total_ms": ms(total), "self_ms": selfms, "note": t["note"], "breakdown": line, "children": top,
+    let wait: u64 = nodes.iter().filter(|n| n.1 == -1 && crate::is_wait(&n.0)).map(|n| n.3).sum();
+    json!({"name": t["name"], "app": t["app"], "commit": t["commit"], "at_ms": t["at_ms"], "total_ms": ms(total), "self_ms": selfms, "wait_ms": ms(wait), "work_ms": ms(total.saturating_sub(wait)), "note": t["note"], "breakdown": line, "children": top,
         "overflow": t["overflow"].as_array().into_iter().flatten().map(|o| json!({"name": o[0], "n": o[1], "total_ms": ms(o[2].as_u64().unwrap_or(0))})).collect::<Vec<_>>()})
 }
 
@@ -107,8 +109,10 @@ pub fn report(snaps: &[Value], o: &Opts) -> Value {
             "jank_16ms": a.counters.get(&(app.clone(), "frame.jank16".into())).copied().unwrap_or_else(|| h.above(16_600_000)),
             "jank_50ms": a.counters.get(&(app.clone(), "frame.jank50".into())).copied().unwrap_or_else(|| h.above(50_000_000))})
     }).collect();
-    let mut repaint: Vec<Value> = a.counters.iter().filter(|((_, k), _)| k.starts_with("repaint.")).map(|((app, k), n)| json!({"app": app, "cause": &k[8..], "n": n, "per_s": r2(*n as f64 * 1000.0 / cov(app).max(1) as f64)})).collect();
-    repaint.sort_by(|x, y| y["n"].as_u64().cmp(&x["n"].as_u64()));
+    // a source asking for frames on its own (no input, no hub event) more than 10 times a second is a runaway loop
+    let mut repaint: Vec<Value> = a.counters.iter().filter(|((_, k), _)| k.starts_with("repaint.")).map(|((app, k), n)| { let per_s = r2(*n as f64 * 1000.0 / cov(app).max(1) as f64); let cause = &k[8..];
+        json!({"app": app, "cause": cause, "site": a.sites.get(k.as_str()).map(|s| s.0.clone()), "n": n, "per_s": per_s, "runaway": per_s > 10.0 && !cause.starts_with("input.") && !cause.starts_with("ws.")}) }).collect();
+    repaint.sort_by(|x, y| y["per_s"].as_f64().unwrap_or(0.0).total_cmp(&x["per_s"].as_f64().unwrap_or(0.0)));
     let mut locks: BTreeMap<(String, String), (Option<Value>, Option<Value>)> = BTreeMap::new();
     for ((app, n), h) in &a.hists {
         if let Some(l) = n.strip_prefix("lock.wait.") { locks.entry((app.clone(), l.into())).or_default().0 = Some(stat(app, n, h, cov(app), None)) }
@@ -117,7 +121,9 @@ pub fn report(snaps: &[Value], o: &Opts) -> Value {
     let mut locks: Vec<Value> = locks.into_iter().map(|((app, l), (w, h))| { let g = |v: &Option<Value>, k: &str| v.as_ref().map_or(json!(0), |v| v[k].clone());
         json!({"app": app, "lock": l, "n": g(&h, "n"), "wait_total_ms": g(&w, "total_ms"), "wait_p95_ms": g(&w, "p95_ms"), "wait_max_ms": g(&w, "max_ms"), "hold_total_ms": g(&h, "total_ms"), "hold_p95_ms": g(&h, "p95_ms"), "hold_max_ms": g(&h, "max_ms")}) }).collect();
     locks.sort_by(|x, y| y["wait_total_ms"].as_f64().unwrap_or(0.0).total_cmp(&x["wait_total_ms"].as_f64().unwrap_or(0.0)));
-    let mut slow = a.slow.clone(); slow.sort_by(|x, y| y["dur_ns"].as_u64().cmp(&x["dur_ns"].as_u64()));
+    // slowest by the work in them (a frame that waited 200 ms on vsync is not slow work): total minus their top-level waits
+    let work = |t: &Value| t["dur_ns"].as_u64().unwrap_or(0).saturating_sub(t["nodes"].as_array().into_iter().flatten().filter(|n| n[1].as_i64() == Some(-1) && crate::is_wait(n[0].as_str().unwrap_or(""))).map(|n| n[3].as_u64().unwrap_or(0)).sum());
+    let mut slow = a.slow.clone(); slow.sort_by(|x, y| work(y).cmp(&work(x)));
     let mut seen: HashMap<String, usize> = HashMap::new(); // at most 3 of one root, so one hot path cannot fill the list
     let traces: Vec<Value> = slow.iter().filter(|t| { let c = seen.entry(t["name"].as_str().unwrap_or("").to_string()).or_insert(0); *c += 1; *c <= 3 }).take(o.traces).map(trace_tree).collect();
     let mut by_root: BTreeMap<String, (u64, u64)> = BTreeMap::new(); for t in &a.slow { let e = by_root.entry(t["name"].as_str().unwrap_or("").into()).or_insert((0, 0)); e.0 += 1; e.1 = e.1.max(t["dur_ns"].as_u64().unwrap_or(0)) }
@@ -142,7 +148,7 @@ pub fn diff(snaps: &[Value], base: Option<&str>, head: Option<&str>, o: &DiffOpt
     let pick = |c: &str| aggregate(snaps.iter().filter(|s| s["commit"].as_str() == Some(c) && o.app.as_deref().map_or(true, |a| s["app"] == a)));
     let (b, h) = (pick(&base), pick(&head));
     let mut keys: Vec<&(String, String)> = b.hists.keys().chain(h.hists.keys()).collect(); keys.sort(); keys.dedup();
-    let mut rows = vec![]; let (mut reg, mut imp, mut noise, mut thin) = (0, 0, 0, 0);
+    let mut rows = vec![]; let (mut reg, mut imp, mut noise, mut thin, mut waits) = (0, 0, 0, 0, 0);
     for k in keys {
         let (hb, hh) = (b.hists.get(k), h.hists.get(k));
         let st = |x: Option<&Hist>| x.map_or(json!(null), |x| json!({"n": x.n, "p50_ms": ms(x.q(0.5)), "p95_ms": ms(x.q(0.95)), "mean_ms": r2(x.sum as f64 / x.n.max(1) as f64 / 1e6), "max_ms": ms(x.max)}));
@@ -152,7 +158,9 @@ pub fn diff(snaps: &[Value], base: Option<&str>, head: Option<&str>, o: &DiffOpt
                 d95 = r2((y.q(0.95) as f64 - x.q(0.95) as f64) / 1e6); d50 = r2((y.q(0.5) as f64 - x.q(0.5) as f64) / 1e6);
                 dmean = r2((y.sum as f64 / y.n.max(1) as f64 - x.sum as f64 / x.n.max(1) as f64) / 1e6);
                 let base95 = x.q(0.95) as f64 / 1e6; pct = if base95 > 0.0 { r2(d95 / base95 * 100.0) } else { 0.0 };
-                verdict = if x.n < o.min_samples || y.n < o.min_samples { thin += 1; "insufficient" }
+                // a wait (vsync/present, the hub, a queue) moves with the machine and the other side: shown, never a regression
+                verdict = if crate::is_wait(&k.1) { waits += 1; "wait" }
+                    else if x.n < o.min_samples || y.n < o.min_samples { thin += 1; "insufficient" }
                     else if d95.abs() < o.abs_ms || d95.abs() < base95 * o.rel { noise += 1; "noise" }
                     else if d95 > 0.0 { reg += 1; "regressed" } else { imp += 1; "improved" };
             }
@@ -160,19 +168,19 @@ pub fn diff(snaps: &[Value], base: Option<&str>, head: Option<&str>, o: &DiffOpt
             (Some(_), None) => verdict = "gone",
             (None, None) => continue,
         }
-        rows.push(json!({"app": k.0, "name": k.1, "category": category(&k.1), "verdict": verdict, "base": st(hb), "head": st(hh), "delta_p95_ms": d95, "delta_p50_ms": d50, "delta_mean_ms": dmean, "delta_p95_pct": pct}));
+        rows.push(json!({"app": k.0, "name": k.1, "category": category(&k.1), "verdict": verdict, "wait": crate::is_wait(&k.1), "site": h.sites.get(&k.1).or(b.sites.get(&k.1)).map(|s| s.0.clone()), "base": st(hb), "head": st(hh), "delta_p95_ms": d95, "delta_p50_ms": d50, "delta_mean_ms": dmean, "delta_p95_pct": pct}));
     }
-    let rank = |v: &Value| match v["verdict"].as_str() { Some("regressed") => 0, Some("improved") => 1, Some("noise") => 2, Some("new") | Some("gone") => 3, _ => 4 };
+    let rank = |v: &Value| match v["verdict"].as_str() { Some("regressed") => 0, Some("improved") => 1, Some("noise") => 2, Some("new") | Some("gone") => 3, Some("insufficient") => 4, _ => 5 };
     rows.sort_by(|x, y| rank(x).cmp(&rank(y)).then(y["delta_p95_ms"].as_f64().unwrap_or(0.0).abs().total_cmp(&x["delta_p95_ms"].as_f64().unwrap_or(0.0).abs())));
     rows.truncate(o.top);
     json!({"schema_version": crate::SCHEMA, "kind": "bp-prof.diff", "base": base, "head": head, "base_snapshots": b.n, "head_snapshots": h.n,
         "thresholds": {"min_samples": o.min_samples, "rel": o.rel, "abs_ms": o.abs_ms},
-        "summary": {"regressed": reg, "improved": imp, "noise": noise, "insufficient": thin}, "pass": reg == 0 && b.n > 0 && h.n > 0, "rows": rows})
+        "summary": {"regressed": reg, "improved": imp, "noise": noise, "insufficient": thin, "wait": waits}, "pass": reg == 0 && b.n > 0 && h.n > 0, "rows": rows})
 }
 
 // ------------------------------------------------------------------------------------------------ text
 
-fn f(v: &Value) -> String { match v.as_f64() { Some(x) if x >= 100.0 => format!("{x:.0}"), Some(x) => format!("{x:.2}"), None => v.as_u64().map_or("-".into(), |n| n.to_string()) } }
+fn f(v: &Value) -> String { if let Some(n) = v.as_u64() { return n.to_string() } match v.as_f64() { Some(x) if x >= 100.0 => format!("{x:.0}"), Some(x) => format!("{x:.2}"), None => v.as_u64().map_or("-".into(), |n| n.to_string()) } }
 fn trunc(s: &str, n: usize) -> String { if s.chars().count() <= n { s.to_string() } else { let mut t: String = s.chars().take(n - 1).collect(); t.push('…'); t } }
 
 pub fn text_report(r: &Value) -> String {
@@ -190,13 +198,13 @@ pub fn text_report(r: &Value) -> String {
     let ob = r["over_budget"].as_array().cloned().unwrap_or_default();
     if !ob.is_empty() { let _ = writeln!(o, "\nOVER BUDGET (p95 vs budget)"); for s in &ob { let _ = writeln!(o, "  {:<5} {:<34} p95 {:>7} ms / budget {} ms = {}%  ({} of {} over)", s["app"].as_str().unwrap_or(""), trunc(s["name"].as_str().unwrap_or(""), 34), f(&s["p95_ms"]), s["budget_ms"], f(&s["pct_budget"]), s["over_budget"], s["n"]); } }
     let rp = r["repaint"].as_array().cloned().unwrap_or_default();
-    if !rp.is_empty() { let _ = writeln!(o, "\nREPAINT TRIGGERS"); for x in rp.iter().take(12) { let _ = writeln!(o, "  {:<5} {:<28} {:>8}  {:>7}/s", x["app"].as_str().unwrap_or(""), x["cause"].as_str().unwrap_or(""), x["n"], f(&x["per_s"])); } }
+    if !rp.is_empty() { let _ = writeln!(o, "\nREPAINT SOURCES (what asked for each frame; RUNAWAY: over 10/s on its own)"); for x in rp.iter().take(12) { let _ = writeln!(o, "  {:<5} {:<26} {:>7}  {:>7}/s  {:<32}{}", x["app"].as_str().unwrap_or(""), x["cause"].as_str().unwrap_or(""), x["n"], f(&x["per_s"]), x["site"].as_str().unwrap_or("-"), if x["runaway"] == true { "  RUNAWAY" } else { "" }); } }
     let lk = r["locks"].as_array().cloned().unwrap_or_default();
     if !lk.is_empty() { let _ = writeln!(o, "\nLOCKS (wait / hold)\n  {:<5} {:<20} {:>8} {:>10} {:>8} {:>8} {:>10} {:>8} {:>8}", "app", "lock", "n", "wait tot", "p95", "max", "hold tot", "p95", "max");
         for l in lk.iter().take(12) { let _ = writeln!(o, "  {:<5} {:<20} {:>8} {:>10} {:>8} {:>8} {:>10} {:>8} {:>8}", l["app"].as_str().unwrap_or(""), trunc(l["lock"].as_str().unwrap_or(""), 20), l["n"], f(&l["wait_total_ms"]), f(&l["wait_p95_ms"]), f(&l["wait_max_ms"]), f(&l["hold_total_ms"]), f(&l["hold_p95_ms"]), f(&l["hold_max_ms"])); } }
     let tr = r["slow_traces"].as_array().cloned().unwrap_or_default();
     if !tr.is_empty() { let _ = writeln!(o, "\nSLOWEST TRACES");
-        for t in &tr { let _ = writeln!(o, "  [{}] {}{}", t["app"].as_str().unwrap_or(""), t["breakdown"].as_str().unwrap_or(""), t["note"].as_str().filter(|n| !n.is_empty()).map_or(String::new(), |n| format!("   ({n})")));
+        for t in &tr { let _ = writeln!(o, "  [{}] {}  (work {} ms, waiting {} ms){}", t["app"].as_str().unwrap_or(""), t["breakdown"].as_str().unwrap_or(""), f(&t["work_ms"]), f(&t["wait_ms"]), t["note"].as_str().filter(|n| !n.is_empty()).map_or(String::new(), |n| format!("   ({n})")));
             fn walk(o: &mut String, c: &[Value], d: usize) { for x in c.iter().filter(|x| x["total_ms"].as_f64().unwrap_or(0.0) >= 0.05).take(10) { let _ = writeln!(o, "    {}{:<w$} {:>8} ms  self {:>7}{}", "  ".repeat(d), trunc(x["name"].as_str().unwrap_or(""), 30), f(&x["total_ms"]), f(&x["self_ms"]), if x["n"].as_u64().unwrap_or(1) > 1 { format!("  x{}", x["n"]) } else { String::new() }, w = 30 - 2 * d.min(6)); if d < 5 { walk(o, x["children"].as_array().map_or(&[][..], |v| v), d + 1) } } }
             walk(&mut o, t["children"].as_array().map_or(&[][..], |v| v), 0); } }
     o
@@ -206,10 +214,10 @@ pub fn text_diff(d: &Value) -> String {
     let mut o = String::new(); use std::fmt::Write;
     let s = &d["summary"];
     let _ = writeln!(o, "dev-profile diff  base {} ({} snapshots) -> head {} ({} snapshots)  {}", d["base"].as_str().unwrap_or("?"), d["base_snapshots"], d["head"].as_str().unwrap_or("?"), d["head_snapshots"], if d["pass"] == true { "PASS" } else { "FAIL" });
-    let _ = writeln!(o, "  regressed {}  improved {}  noise {}  insufficient {}   (p95 must move > {}% and > {} ms with >= {} samples a side)", s["regressed"], s["improved"], s["noise"], s["insufficient"], d["thresholds"]["rel"].as_f64().unwrap_or(0.0) * 100.0, d["thresholds"]["abs_ms"], d["thresholds"]["min_samples"]);
-    let _ = writeln!(o, "\n  {:<12} {:<5} {:<34} {:>8} {:>8} {:>9} {:>8} {:>7} {:>7}", "verdict", "app", "span", "base p95", "head p95", "Δp95 ms", "Δ%", "n base", "n head");
+    let _ = writeln!(o, "  regressed {}  improved {}  noise {}  insufficient {}  waits {}   (p95 must move > {}% and > {} ms with >= {} samples a side)", s["regressed"], s["improved"], s["noise"], s["insufficient"], s["wait"], d["thresholds"]["rel"].as_f64().unwrap_or(0.0) * 100.0, d["thresholds"]["abs_ms"], d["thresholds"]["min_samples"]);
+    let _ = writeln!(o, "\n  {:<12} {:<5} {:<34} {:>8} {:>8} {:>9} {:>8} {:>7} {:>7}", "verdict", "app", "span", "base p95", "head p95", "Δp95 ms", "Δ%", "n base", "n head  site");
     for r in d["rows"].as_array().into_iter().flatten() {
-        let _ = writeln!(o, "  {:<12} {:<5} {:<34} {:>8} {:>8} {:>+9.2} {:>+7.1}% {:>7} {:>7}", r["verdict"].as_str().unwrap_or(""), r["app"].as_str().unwrap_or(""), trunc(r["name"].as_str().unwrap_or(""), 34), f(&r["base"]["p95_ms"]), f(&r["head"]["p95_ms"]), r["delta_p95_ms"].as_f64().unwrap_or(0.0), r["delta_p95_pct"].as_f64().unwrap_or(0.0), f(&r["base"]["n"]), f(&r["head"]["n"]));
+        let _ = writeln!(o, "  {:<12} {:<5} {:<34} {:>8} {:>8} {:>+9.2} {:>+7.1}% {:>7} {:>7}", r["verdict"].as_str().unwrap_or(""), r["app"].as_str().unwrap_or(""), trunc(r["name"].as_str().unwrap_or(""), 34), f(&r["base"]["p95_ms"]), f(&r["head"]["p95_ms"]), r["delta_p95_ms"].as_f64().unwrap_or(0.0), r["delta_p95_pct"].as_f64().unwrap_or(0.0), f(&r["base"]["n"]), f(&r["head"]["n"])); if let Some(site) = r["site"].as_str() { o.pop(); let _ = writeln!(o, "  {site}"); }
     }
     o
 }
@@ -238,5 +246,18 @@ mod tests {
         let v = |n: &str| d["rows"].as_array().unwrap().iter().find(|r| r["name"] == n).unwrap()["verdict"].clone();
         assert_eq!(v("rpc.a"), "regressed"); assert_eq!(v("rpc.b"), "noise"); assert_eq!(v("rpc.c"), "insufficient"); assert_eq!(d["pass"], false);
         assert!(text_diff(&d).contains("FAIL"));
+    }
+    #[test] fn waits_are_never_regressions_and_runaway_repaints_are_flagged() {
+        let mut base = snap("a", 1, "frame.present", &[5_000_000; 50]); base["counters"] = json!({"repaint.anim.cat": 900, "repaint.input.key": 900});
+        base["counter_sites"] = json!({"repaint.anim.cat": "src/art.rs:360"});
+        let head = snap("b", 2, "frame.present", &[60_000_000; 50]);
+        let d = diff(&[base.clone(), head], None, None, &DiffOpts::default());
+        assert_eq!(d["rows"][0]["verdict"], "wait"); assert_eq!(d["pass"], true, "a slower vsync on another machine is not a regression");
+        let r = report(&[base], &Opts { commit: Some("a".into()), ..Opts::default() });
+        let cat = r["repaint"].as_array().unwrap().iter().find(|x| x["cause"] == "anim.cat").unwrap();
+        assert_eq!(cat["runaway"], true); assert_eq!(cat["site"], "src/art.rs:360");
+        assert_eq!(r["repaint"].as_array().unwrap().iter().find(|x| x["cause"] == "input.key").unwrap()["runaway"], false, "a person typing is no runaway");
+        assert!(r["hotspots"].as_array().unwrap().iter().all(|h| h["name"] != "frame.present") && r["waits"][0]["name"] == "frame.present");
+        assert!(text_report(&r).contains("RUNAWAY"));
     }
 }

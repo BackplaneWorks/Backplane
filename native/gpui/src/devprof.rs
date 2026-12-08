@@ -7,7 +7,7 @@
 //!   background loop shows up by name and rate.
 //! - **interaction-to-paint**: input to the frame that showed its result, as one trace with its parts: a key or click to the frame
 //!   (`interact.input.*`), and the hub round trips a press starts (`interact.thread_switch`, `interact.sigil_popup`, `interact.action.<a>`,
-//!   `interact.send`...) = `ui.input_to_send` + `hub.wait` + `ui.apply_to_frame` + `frame.render`.
+//!   `interact.send`...) = `ui.input_to_send` + `hub.wait` + `ui.apply_to_frame` + `frame.cpu` + `frame.present`.
 //! - **hub events**: each kind's handling (`ws.<kind>`), a picture's rtt/decode/merge/apply, frames and bytes off the wire, the event queue.
 //! - **the HUD** (Ctrl+Alt+P or the palette's "Dev profiler HUD"): a corner panel with the last 5 s and the hub's top RPCs.
 //! Snapshots go to `<hub home>/dev-profile/gpui.jsonl`, beside the hub's, so `backplane-hub dev-profile report` covers both.
@@ -82,12 +82,13 @@ pub fn frame_end() {
     if ms > 16.6 { bp_prof::count("frame.jank16", 1) } if ms > 50.0 { bp_prof::count("frame.jank50", 1) }
     // the input this frame answers (none older than a second: an input that changed nothing is not charged to a later frame)
     if let Some((kind, at)) = inp.filter(|(_, at)| end.duration_since(*at) < Duration::from_secs(1)) {
-        bp_prof::record_trace(bp_prof::intern("interact.input", kind), at, end, &[("ui.input_to_frame", at, start.saturating_duration_since(at)), ("frame.render", start, end.duration_since(start))], "");
+        let n = bp_prof::intern("interact.input", kind); bp_prof::note_site(n, file!(), line!(), module_path!());
+        bp_prof::record_trace(n, at, end, &[("ui.input_to_frame", at, start.saturating_duration_since(at)), ("frame.cpu", start, paint.saturating_duration_since(start)), ("frame.present", paint, end.saturating_duration_since(paint))], "");
     }
     // panel spans under the prepaint/paint they ran in, views built during layout under layout: the frame reads as a tree
     bp_prof::regroup(&["frame.build", "frame.layout", "frame.prepaint", "frame.paint", "frame.present"]);
     note_sites();
-    close_interactions(start, end);
+    close_interactions(start, paint, end);
     drop(f.trace);
 }
 
@@ -131,12 +132,13 @@ pub fn arrived(what: Await, at: Option<Instant>) {
     let now = Instant::now();
     for x in PENDING.lock().unwrap().iter_mut().filter(|x| x.awaits == what && x.applied.is_none()) { x.arrived = Some(at.unwrap_or(now).max(x.sent)); x.applied = Some(now); }
 }
-fn close_interactions(start: Instant, end: Instant) {
+fn close_interactions(start: Instant, paint: Instant, end: Instant) {
     let done: Vec<Pending> = { let mut p = PENDING.lock().unwrap(); let (d, k): (Vec<_>, Vec<_>) = p.drain(..).partition(|x| x.applied.is_some_and(|a| a <= start)); *p = k; d };
     for x in done {
         let (arr, app) = (x.arrived.unwrap_or(x.sent), x.applied.unwrap_or(start));
         bp_prof::record_trace(x.name, x.input, end, &[("ui.input_to_send", x.input, x.sent.saturating_duration_since(x.input)), ("hub.wait", x.sent, arr.saturating_duration_since(x.sent)),
-            ("ui.apply", arr, app.saturating_duration_since(arr)), ("ui.apply_to_frame", app, start.saturating_duration_since(app)), ("frame.render", start, end.duration_since(start))], "");
+            ("ui.apply", arr, app.saturating_duration_since(arr)), ("ui.apply_to_frame", app, start.saturating_duration_since(app)), ("frame.cpu", start, paint.saturating_duration_since(start)), ("frame.present", paint, end.saturating_duration_since(paint))], "");
+        bp_prof::note_site(x.name, file!(), line!(), module_path!());
     }
 }
 /// The interaction a command starts, if it is one a person waits on.

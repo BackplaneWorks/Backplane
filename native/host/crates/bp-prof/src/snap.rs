@@ -110,7 +110,7 @@ fn snapshot(cfg: &Config, started_ms: u64, window_ms: u64, hists: &HashMap<&'sta
         "schema_version": crate::SCHEMA, "kind": "bp-prof.snapshot", "app": cfg.app, "commit": cfg.commit, "dirty": cfg.dirty, "ts_ms": crate::now_ms(), "started_ms": started_ms, "window_ms": window_ms,
         "pid": std::process::id(), "platform": {"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "debug": cfg!(debug_assertions)},
         "rss_bytes": crate::rss_bytes(), "scale": cfg.scale.as_ref().map_or(Value::Null, |f| f()),
-        "spans": spans, "counters": c, "gauges": g, "slow": slow.iter().map(slow_json).collect::<Vec<_>>(),
+        "spans": spans, "counters": c, "counter_sites": counters.keys().filter_map(|k| site_of(k).map(|(f, l, _)| (k.to_string(), json!(format!("{f}:{l}"))))).collect::<Map<String, Value>>(), "gauges": g, "slow": slow.iter().map(slow_json).collect::<Vec<_>>(),
     })
 }
 
