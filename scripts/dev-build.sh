@@ -87,13 +87,14 @@ winstep() {
 }
 # `backplane`, the guard (native/guard): a small crate of its own, built first
 guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail guard; }
-# the four builds, side by side: four crates, four target dirs, so no cargo lock is shared; the window (the longest when it changed) runs here, the other three beside it with a log each
+# the four builds, side by side: four crates, four target dirs, so no cargo lock is shared; the window (the longest when it changed) runs here, the other three beside it with a log each.
+# Split -j across the parallel cargo processes so host+gpui+voice+guard do not multiply rustc concurrency by 4x.
 buildall() {
-  mark "builds"; local i; BL=$(mktemp -d "$DEV/.bl.XXXX"); local -a bp=() bn=()
-  ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
-  ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
-  ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
-  winstep
+  mark "builds"; local i jp=$(( (J + 1) / 2 )); [ "$jp" -lt 1 ] && jp=1; BL=$(mktemp -d "$DEV/.bl.XXXX"); local -a bp=() bn=()
+  ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
+  ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
+  ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
+  local saved_j=$J; J=$jp; winstep; J=$saved_j
   for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
   rm -rf "$BL"; }
 # On a Boat box (every local slot taken, lib-boat.sh): this same script runs there with BP_REMOTE_CORE=1 (the tests and the four builds, no stage, no publish), its output

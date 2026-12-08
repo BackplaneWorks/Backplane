@@ -25,7 +25,11 @@ pub struct Support { pub ok: bool, pub why: String, pub version: Option<u32>, pu
 /// releases this changes no outcome, only how many probe scopes run; a 249-251 build with a distribution's own backport would lose OOMPolicy.
 pub fn since(prop: &str) -> Option<u32> {
     match prop.split('=').next().unwrap_or("") {
-        "OOMPolicy" => Some(252), "ManagedOOMPreference" => Some(248), "MemorySwapMax" => Some(232), "MemoryMax" => Some(231), _ => None,
+        "OOMPolicy" => Some(252),
+        "ManagedOOMPreference" | "ManagedOOMMemoryPressure" => Some(248),
+        "MemorySwapMax" => Some(232),
+        "MemoryMax" | "MemoryHigh" => Some(231),
+        _ => None,
     }
 }
 /// Those of `wanted` this systemd's version could take in a scope (all of them when the version is unknown): what the probe tries.
@@ -126,7 +130,10 @@ mod tests {
         assert_eq!(parse_version("systemd 249 (249.11-0ubuntu3.12)\n+PAM +AUDIT"), Some(249));
         assert_eq!(parse_version("systemd 239 (239-58.el8)"), Some(239));
         assert_eq!(parse_version("garbage"), None);
-        assert_eq!(since("OOMPolicy=continue"), Some(252)); assert_eq!(since("ManagedOOMPreference=none"), Some(248));
+        assert_eq!(since("OOMPolicy=continue"), Some(252));
+        assert_eq!(since("ManagedOOMPreference=none"), Some(248));
+        assert_eq!(since("ManagedOOMMemoryPressure=kill"), Some(248));
+        assert_eq!(since("MemoryHigh=34%"), Some(231));
         assert!(scope_failure("Unknown assignment: OOMPolicy=continue\nFailed to start transient scope unit: Invalid argument"));
         assert!(scope_failure("Failed to create bus connection: No such file or directory"));
         assert!(scope_failure("Unknown assignment: OOMPolicy=continue"), "systemd 249's whole answer (#1312)");

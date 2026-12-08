@@ -150,6 +150,45 @@ fn scrubbed(kind: Kind) -> bool { matches!(kind, Kind::Agent | Kind::PersonTurn 
 pub fn background_qos(kind: Kind) -> bool {
     matches!(kind, Kind::Agent | Kind::PersonTurn | Kind::Shell | Kind::Browser)
 }
+/// Kinds whose process trees get conservative default build parallelism (`CMAKE_BUILD_PARALLEL_LEVEL`,
+/// `CARGO_BUILD_JOBS`) when not already set in the environment, so concurrent agent C++/Rust builds
+/// never spawn `nproc` compiler processes simultaneously and exhaust RAM.
+/// `Kind::Terminal` (the user's own interactive shell) and `Kind::Local`/`Kind::Browser`/`Kind::Net` are untouched.
+pub fn cap_build_parallelism(kind: Kind) -> bool {
+    matches!(kind, Kind::Agent | Kind::PersonTurn | Kind::Shell)
+}
+/// Default build parallelism for an agent/shell child, scaled to machine RAM (~6 GiB budget per job so
+/// 2-3 concurrent C++/Rust builds stay under the cgroup memory cap) and half of logical CPUs, clamped to `1..=12`.
+pub fn default_build_jobs_for(total_ram: Option<u64>, cpus: usize) -> usize {
+    const GIB: u64 = 1 << 30;
+    let by_cpu = (cpus / 2).max(1);
+    let by_ram = match total_ram {
+        Some(bytes) if bytes > 0 => ((bytes / (6 * GIB)) as usize).max(1),
+        _ => by_cpu.min(4),
+    };
+    by_cpu.min(by_ram).clamp(1, 12)
+}
+/// Effective default build parallelism for agent/shell children on this machine (`BACKPLANE_BUILD_JOBS`
+/// overrides when set to a positive integer).
+pub fn default_build_jobs() -> usize {
+    if let Some(n) = std::env::var("BACKPLANE_BUILD_JOBS").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n > 0) {
+        return n;
+    }
+    static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        default_build_jobs_for(crate::plat::proc::total_ram(), cpus)
+    })
+}
+fn build_parallelism_env(kind: Kind) -> Vec<(&'static str, String)> {
+    if !cap_build_parallelism(kind) { return Vec::new(); }
+    let jobs = default_build_jobs().to_string();
+    ["CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS"]
+        .into_iter()
+        .filter(|k| std::env::var_os(k).is_none_or(|v| v.is_empty()))
+        .map(|k| (k, jobs.clone()))
+        .collect()
+}
 fn hub_only_present() -> Vec<std::ffi::OsString> { std::env::vars_os().map(|(k, _)| k).filter(|k| k.to_str().map_or(false, hub_only)).collect() }
 
 fn dead(program: &str, why: &str) -> String { eprintln!("{why}"); format!("/nonexistent/backplane-copy-refused/{}", program.rsplit('/').next().unwrap_or(program)) }
@@ -166,6 +205,7 @@ pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Com
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
+    for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
 /// `tokio_cmd`, in a memory scope of its own when `wrap` is given (memscope.rs: systemd-run's arguments, the program after them). A refused
@@ -184,6 +224,7 @@ pub fn tokio_cmd_in<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<St
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
+    for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
 /// A probe of a KiCad (`--version`, `api-server --describe`): its settings go to a throwaway folder (`KICAD_CONFIG_HOME`), never the
@@ -612,6 +653,7 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
     if let Some(d) = documents_for(kind) { c.env("KICAD_DOCUMENTS_HOME", d); }
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
+    for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
 
@@ -1272,5 +1314,40 @@ mod tests {
         assert!(loc_out.status.success());
         let local_nice: i32 = String::from_utf8_lossy(&loc_out.stdout).trim().parse().unwrap();
         assert_eq!(local_nice, parent_nice, "Local child keeps parent nice");
+    }
+
+    #[test]
+    fn build_parallelism_defaults_scale_with_ram_and_cpus() {
+        const G: u64 = 1 << 30;
+        assert!(cap_build_parallelism(Kind::Agent));
+        assert!(cap_build_parallelism(Kind::PersonTurn));
+        assert!(cap_build_parallelism(Kind::Shell));
+        assert!(!cap_build_parallelism(Kind::Terminal));
+        assert!(!cap_build_parallelism(Kind::Local));
+        assert!(!cap_build_parallelism(Kind::Browser));
+        assert!(!cap_build_parallelism(Kind::Net));
+
+        assert_eq!(default_build_jobs_for(Some(8 * G), 4), 1);
+        assert_eq!(default_build_jobs_for(Some(16 * G), 8), 2);
+        assert_eq!(default_build_jobs_for(Some(32 * G), 16), 5);
+        assert_eq!(default_build_jobs_for(Some(63_812_534_272), 32), 9); // 59.4 GiB desktop
+        assert_eq!(default_build_jobs_for(Some(64 * G), 32), 10);
+        assert_eq!(default_build_jobs_for(Some(128 * G), 64), 12); // clamped at 12
+        assert_eq!(default_build_jobs_for(Some(64 * G), 4), 2); // CPU-limited
+        assert_eq!(default_build_jobs_for(Some(1 * G), 1), 1); // floor 1
+        assert_eq!(default_build_jobs_for(None, 32), 4); // unknown RAM fallback
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_child_receives_build_parallelism_defaults() {
+        let mut sh = tokio_cmd(Kind::Shell, "sh");
+        sh.args(["-c", "printf '%s|%s' \"$CMAKE_BUILD_PARALLEL_LEVEL\" \"$CARGO_BUILD_JOBS\""]);
+        let out = output(&mut sh).await.unwrap();
+        assert!(out.status.success());
+        let s = String::from_utf8_lossy(&out.stdout);
+        let (cmake, cargo) = s.split_once('|').unwrap();
+        assert!(cmake.parse::<usize>().is_ok_and(|n| n >= 1), "CMAKE_BUILD_PARALLEL_LEVEL={cmake:?}");
+        assert!(cargo.parse::<usize>().is_ok_and(|n| n >= 1), "CARGO_BUILD_JOBS={cargo:?}");
     }
 }
