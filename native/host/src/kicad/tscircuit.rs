@@ -99,7 +99,10 @@ async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &P
                 if let Some(location) = detail.lines().find_map(|l| l.trim().strip_prefix("at ")) {
                     let relative = location.strip_prefix(&*root.to_string_lossy()).unwrap_or(location).trim_start_matches(['/', '\\']);
                     let excerpt = detail.lines().find(|l| l.contains(" | ")).unwrap_or("");
-                    return Err(format!("{relative}: Syntax error\n{excerpt}"))
+                    let column = relative.rsplit(':').next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
+                    let gutter = excerpt.find(" | ").map_or(0, |i| i + 3);
+                    let offset = gutter + column.saturating_sub(1).min(excerpt.chars().count());
+                    return Err(format!("{relative}: Syntax error\n{excerpt}\n{}^", " ".repeat(offset)))
                 }
             }
         }
