@@ -292,12 +292,41 @@ impl Bots {
             let provider = gsd(p, "provider", &default_prov).to_string();
             let default_model = if gs(p, "provider").is_empty() || provider == default_prov { w.setting("agent.model", "") } else { String::new() };
             let model = crate::settings::models::sanitize_model_now(&provider, gsd(p, "model", &default_model));
+            let effort = gs(p, "effort").trim().to_ascii_lowercase();
+            let effort = if effort == "auto" { String::new() } else { effort };
+            if !effort.is_empty() && !["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(&effort.as_str()) {
+                return vec![err(id, "unknown thinking level")];
+            }
+            let daily_usd = match p.get("daily_usd").and_then(Value::as_str) {
+                Some(raw) => match crate::agents::budget::validate_input(raw) { Ok(v) => Some(v), Err(e) => return vec![err(id, e)] },
+                None => None,
+            };
+            let daily_tokens = match p.get("daily_tokens").and_then(Value::as_str) {
+                Some(raw) => match crate::agents::budget::validate_tokens(raw) { Ok(v) => Some(v), Err(e) => return vec![err(id, e)] },
+                None => None,
+            };
+            let max_turns = match p.get("max_turns_10m").and_then(Value::as_str) {
+                Some(raw) => match crate::agents::budget::validate_loop_turns(raw) { Ok(v) => Some(v), Err(e) => return vec![err(id, e)] },
+                None => None,
+            };
             let (bot, th) = (self.id("b", now), self.id("t", now));
             // the cat: a look given is the person's pick (kept whatever the name), else the name's; `color` the fur's ("#rrggbb", "" the coat's own)
             let (look, auto) = match gnat(p, "look") { Some(l) => (l % super::cat::LOOKS, false), None => (super::cat::look_of(&name), true) };
             let color = gs(p, "color"); let color = super::cat::parse_color(color).map(super::cat::color_hex).unwrap_or_default();
-            let evs = vec![json!({"$":"ThreadCreated","id":th,"project":"","title":name,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now}),
+            let mut evs = vec![json!({"$":"ThreadCreated","id":th,"project":"","title":name,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now}),
                 super::catrig::with(json!({"$":"BotSet","id":bot,"name":name,"thread":th,"look":look,"persona":gs(p, "persona"),"at":now}), look, auto, &color)];
+            if !effort.is_empty() {
+                evs.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now}));
+            }
+            if let Some(v) = daily_usd {
+                evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_daily_usd_key(&bot),"value":v,"at":now}));
+            }
+            if let Some(v) = daily_tokens {
+                evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_daily_tokens_key(&bot),"value":v,"at":now}));
+            }
+            if let Some(v) = max_turns {
+                evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_loop_turns_key(&bot),"value":v,"at":now}));
+            }
             (bot, th, evs)
         };
         let evs = self.accounts_created(evs).await;
@@ -343,21 +372,97 @@ impl Bots {
                 let v = if r == "off" { "off" } else { "on" };
                 vec![json!({"$":"SettingSet","key":format!("recall.bot.{bot}"),"value":v,"at":now})]
             } else {
-                // a new name (Settings, setup's Your uberbot): free and well formed; the bot's chat is titled with it too
-                let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty() && *n != b.name).map(str::to_string);
-                if let Some(n) = &name {
-                    if !name_ok(n) { return vec![err(id, "a bot's name is 1 to 24 letters, digits, - or _")] }
-                    if w.named(n).map_or(false, |o| o.id != b.id) { return vec![err(id, &format!("a bot named {n} already exists"))] }
+                // Brain (provider / model / thinking effort) and whole-bot guardrails (daily_usd, daily_tokens, max_turns_10m, pause)
+                let has_runtime = ["provider", "model", "effort", "daily_usd", "daily_tokens", "max_turns_10m", "pause"].iter().any(|k| p.get(*k).is_some());
+                let has_profile = ["name", "persona", "look", "color", "auto"].iter().any(|k| p.get(*k).is_some());
+                let mut extra_evs: Vec<Value> = vec![];
+                if has_runtime {
+                    let th = if w.uber_is(bot) { w.ub_chat() } else { b.thread.clone() };
+                    let cur_prov = crate::statehost::policies()
+                        .and_then(|pol| pol.with_state(|st| st.threads.get(&th).map(|t| (t.provider.clone(), t.model.clone()))))
+                        .flatten()
+                        .unwrap_or_else(|| (w.setting("agent.provider", "claude"), String::new()));
+                    let want_prov = p.get("provider").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                    if let Some(pv) = want_prov {
+                        if !["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp"].contains(&pv) {
+                            return vec![err(id, "unknown provider")];
+                        }
+                    }
+                    if want_prov.is_some() || p.get("model").is_some() {
+                        let pv = want_prov.unwrap_or(&cur_prov.0).to_string();
+                        let raw_model = match p.get("model").and_then(Value::as_str) {
+                            Some(m) => m.to_string(),
+                            None if pv != cur_prov.0 => String::new(),
+                            None => cur_prov.1.clone(),
+                        };
+                        let model = crate::settings::models::sanitize_model_now(&pv, &raw_model);
+                        if !th.is_empty() {
+                            extra_evs.push(json!({"$":"ProviderSet","id":th,"provider":pv,"model":model,"at":now}));
+                            // Switching provider resets stale thinking level unless an explicit effort was sent alongside
+                            if pv != cur_prov.0 && p.get("effort").is_none() {
+                                extra_evs.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":"","at":now}));
+                            }
+                        }
+                    }
+                    if let Some(raw_eff) = p.get("effort").and_then(Value::as_str) {
+                        let eff = raw_eff.trim().to_ascii_lowercase();
+                        let eff = if eff == "auto" { String::new() } else { eff };
+                        if !eff.is_empty() && !["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(&eff.as_str()) {
+                            return vec![err(id, "unknown thinking level")];
+                        }
+                        if !th.is_empty() {
+                            extra_evs.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":eff,"at":now}));
+                        }
+                    }
+                    let mut clear_pause = false;
+                    if let Some(raw) = p.get("daily_usd").and_then(Value::as_str) {
+                        let v = match crate::agents::budget::validate_input(raw) { Ok(v) => v, Err(e) => return vec![err(id, e)] };
+                        extra_evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_daily_usd_key(bot),"value":v,"at":now}));
+                        clear_pause = true;
+                    }
+                    if let Some(raw) = p.get("daily_tokens").and_then(Value::as_str) {
+                        let v = match crate::agents::budget::validate_tokens(raw) { Ok(v) => v, Err(e) => return vec![err(id, e)] };
+                        extra_evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_daily_tokens_key(bot),"value":v,"at":now}));
+                        clear_pause = true;
+                    }
+                    if let Some(raw) = p.get("max_turns_10m").and_then(Value::as_str) {
+                        let v = match crate::agents::budget::validate_loop_turns(raw) { Ok(v) => v, Err(e) => return vec![err(id, e)] };
+                        extra_evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_loop_turns_key(bot),"value":v,"at":now}));
+                        clear_pause = true;
+                    }
+                    match p.get("pause").and_then(Value::as_bool) {
+                        Some(true) => {
+                            extra_evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_paused_key(bot),"value":crate::agents::budget::bot_paused_value("manual", "Paused manually.", now),"at":now}));
+                        }
+                        Some(false) => {
+                            extra_evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_paused_key(bot),"value":"","at":now}));
+                        }
+                        None if clear_pause => {
+                            extra_evs.push(json!({"$":"SettingSet","key":crate::agents::budget::bot_paused_key(bot),"value":"","at":now}));
+                        }
+                        None => {}
+                    }
                 }
-                let new_name = name.clone().unwrap_or_else(|| b.name.clone());
-                // the cat: `look` picks one (Different cat), `auto: true` gives it back to the name, `color` sets the fur ("" the coat's own); unsaid, each stays
-                let (look, auto) = if p["auto"] == true { (super::cat::look_of(&new_name), true) } else if let Some(l) = gnat(p, "look") { (l % super::cat::LOOKS, false) }
-                    else if b.auto { (super::cat::look_of(&new_name), true) } else { (b.look, false) };
-                let color = match p.get("color").and_then(Value::as_str) { Some(c) => super::cat::parse_color(c).map(super::cat::color_hex).unwrap_or_default(), None => b.color.clone() };
-                let ev = super::catrig::with(json!({"$":"BotSet","id":b.id,"name":new_name,"thread":"","look":look,"persona":gsd(p, "persona", &b.persona),"at":now}), look, auto, &color);
-                let mut evs = vec![ev];
-                if name.is_some() && !b.thread.is_empty() { evs.push(json!({"$":"ThreadRenamed","id":b.thread,"title":new_name,"at":now})) }
-                w.also(now, evs)
+                if has_runtime && !has_profile {
+                    extra_evs
+                } else {
+                    // a new name (Settings, setup's Your uberbot): free and well formed; the bot's chat is titled with it too
+                    let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty() && *n != b.name).map(str::to_string);
+                    if let Some(n) = &name {
+                        if !name_ok(n) { return vec![err(id, "a bot's name is 1 to 24 letters, digits, - or _")] }
+                        if w.named(n).map_or(false, |o| o.id != b.id) { return vec![err(id, &format!("a bot named {n} already exists"))] }
+                    }
+                    let new_name = name.clone().unwrap_or_else(|| b.name.clone());
+                    // the cat: `look` picks one (Different cat), `auto: true` gives it back to the name, `color` sets the fur ("" the coat's own); unsaid, each stays
+                    let (look, auto) = if p["auto"] == true { (super::cat::look_of(&new_name), true) } else if let Some(l) = gnat(p, "look") { (l % super::cat::LOOKS, false) }
+                        else if b.auto { (super::cat::look_of(&new_name), true) } else { (b.look, false) };
+                    let color = match p.get("color").and_then(Value::as_str) { Some(c) => super::cat::parse_color(c).map(super::cat::color_hex).unwrap_or_default(), None => b.color.clone() };
+                    let ev = super::catrig::with(json!({"$":"BotSet","id":b.id,"name":new_name,"thread":"","look":look,"persona":gsd(p, "persona", &b.persona),"at":now}), look, auto, &color);
+                    let mut evs = vec![ev];
+                    if name.is_some() && !b.thread.is_empty() { evs.push(json!({"$":"ThreadRenamed","id":b.thread,"title":new_name,"at":now})) }
+                    evs.extend(extra_evs);
+                    w.also(now, evs)
+                }
             }
         };
         self.commit_reply(id, evs).await

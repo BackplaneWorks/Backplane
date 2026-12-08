@@ -255,6 +255,190 @@ pub fn settings_act(value: &str, typed: &str) -> Result<String, &'static str> {
     }
 }
 
+// ── Whole-bot dual-rail guardrails (USD/day + tokens/day + 10-min loop breaker) ─────────────────
+
+/// Default safety caps suggested when creating a new bot (users can raise or turn any of them Off).
+pub const BOT_DEFAULT_DAILY_USD: &str = "5";
+pub const BOT_DEFAULT_DAILY_TOKENS: &str = "2M";
+pub const BOT_DEFAULT_LOOP_TURNS: &str = "15";
+/// Sliding window for autonomous loop detection (10 minutes).
+pub const BOT_LOOP_WINDOW_S: u64 = 600;
+/// Maximum configurable tokens/day cap (10 billion tokens).
+pub const MAX_DAILY_TOKENS: u64 = 10_000_000_000;
+/// Maximum configurable loop-breaker turns per 10-minute window.
+pub const MAX_LOOP_TURNS: u64 = 500;
+pub const BAD_TOKENS: &str = "Enter a token count such as 500k, 2M, or 2000000, or leave empty for unlimited.";
+pub const BAD_LOOP: &str = "Enter a positive turn count (1 to 500) per 10 minutes, or leave empty for off.";
+
+pub fn bot_daily_usd_key(bot: &str) -> String { format!("bot.budget.daily_usd.{bot}") }
+pub fn bot_daily_tokens_key(bot: &str) -> String { format!("bot.budget.daily_tokens.{bot}") }
+pub fn bot_loop_turns_key(bot: &str) -> String { format!("bot.budget.max_turns_10m.{bot}") }
+pub fn bot_paused_key(bot: &str) -> String { format!("bot.budget.paused.{bot}") }
+
+/// Parse a token cap string (e.g. "500k", "2M", "2.5M", "2000000", "off", "") into a token count.
+pub fn parse_tokens(raw: &str) -> Result<Option<u64>, &'static str> {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("unlimited") {
+        return Ok(None);
+    }
+    let clean = t.replace([',', '_', ' '], "");
+    let (num_s, mult): (&str, f64) = match clean.as_bytes().last().copied() {
+        Some(b'k' | b'K') => (&clean[..clean.len() - 1], 1_000.0),
+        Some(b'm' | b'M') => (&clean[..clean.len() - 1], 1_000_000.0),
+        Some(b'b' | b'B') => (&clean[..clean.len() - 1], 1_000_000_000.0),
+        _ => (clean.as_str(), 1.0),
+    };
+    if num_s.is_empty() || num_s.starts_with('-') || num_s.starts_with('+') {
+        return Err(BAD_TOKENS);
+    }
+    let v: f64 = num_s.parse().map_err(|_| BAD_TOKENS)?;
+    if !v.is_finite() || v < 0.0 {
+        return Err(BAD_TOKENS);
+    }
+    let n = (v * mult).round();
+    if n <= 0.0 {
+        return Ok(None);
+    }
+    if n > MAX_DAILY_TOKENS as f64 {
+        return Err(BAD_TOKENS);
+    }
+    Ok(Some(n as u64))
+}
+
+/// Lenient token cap parser for stored settings.
+pub fn parse_tokens_opt(raw: &str) -> Option<u64> { parse_tokens(raw).ok().flatten() }
+
+/// Canonical short token cap label (e.g. "500k", "2M", "1.5M").
+pub fn canonical_tokens(n: u64) -> String { tokstats::short(n) }
+
+/// Validate user input for a bot's daily token cap.
+pub fn validate_tokens(raw: &str) -> Result<String, &'static str> {
+    match parse_tokens(raw)? {
+        None => Ok(String::new()),
+        Some(n) => Ok(canonical_tokens(n)),
+    }
+}
+
+/// Parse a loop-breaker turn cap ("15", "30", "off", "").
+pub fn parse_loop_turns(raw: &str) -> Result<Option<u64>, &'static str> {
+    let t = raw.trim();
+    if t.is_empty() || t.eq_ignore_ascii_case("off") || t.eq_ignore_ascii_case("unlimited") {
+        return Ok(None);
+    }
+    if !t.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BAD_LOOP);
+    }
+    let n: u64 = t.parse().map_err(|_| BAD_LOOP)?;
+    if n == 0 { return Ok(None) }
+    if n > MAX_LOOP_TURNS { return Err(BAD_LOOP) }
+    Ok(Some(n))
+}
+
+/// Lenient loop-turn parser for stored settings.
+pub fn parse_loop_turns_opt(raw: &str) -> Option<u64> { parse_loop_turns(raw).ok().flatten() }
+
+/// Validate user input for a bot's 10-minute loop-breaker cap.
+pub fn validate_loop_turns(raw: &str) -> Result<String, &'static str> {
+    match parse_loop_turns(raw)? {
+        None => Ok(String::new()),
+        Some(n) => Ok(n.to_string()),
+    }
+}
+
+/// Count how many turns in a bot's sliding ring (`tok.bh.<bot>`, space-separated `at:tok`) fall within `window_s` of `now`.
+pub fn turns_in_window(ring: &str, now: u64, window_s: u64) -> (u64, u64) {
+    let cutoff = now.saturating_sub(window_s);
+    let (mut turns, mut toks) = (0u64, 0u64);
+    for item in ring.split_whitespace() {
+        let mut it = item.split(':');
+        let at = it.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let t = it.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        if at >= cutoff && at <= now.saturating_add(60) {
+            turns += 1;
+            toks = toks.saturating_add(t);
+        }
+    }
+    (turns, toks)
+}
+
+/// Append one `(at, tokens)` sample to a bot's sliding history ring, keeping the newest 32 turns.
+pub fn push_bot_ring(old: &str, at: u64, tokens: u64) -> String {
+    let mut items: Vec<&str> = old.split_whitespace().collect();
+    let entry = format!("{at}:{tokens}");
+    let keep = items.len().saturating_sub(31);
+    let mut out: Vec<String> = items.drain(keep..).map(str::to_string).collect();
+    out.push(entry);
+    out.join(" ")
+}
+
+/// Whether `paused_raw` (`bot.budget.paused.<bot>`) records an active manual pause.
+pub fn bot_manually_paused(paused_raw: &str) -> bool {
+    serde_json::from_str::<Value>(paused_raw)
+        .ok()
+        .and_then(|v| v["why"].as_str().map(|w| w == "manual"))
+        .unwrap_or(false)
+}
+
+/// Check whether a bot's whole-bot guardrails are currently breached.
+/// Returns `Some((why, human_summary))` where `why` is `"daily_usd"`, `"daily_tokens"`, or `"loop"`.
+pub fn bot_breach(
+    daily_usd_raw: &str,
+    daily_tok_raw: &str,
+    loop_turns_raw: &str,
+    today_cost_nano: u64,
+    today_tokens: u64,
+    recent_turns_10m: u64,
+) -> Option<(&'static str, String)> {
+    if let Some(lim) = parse_usd_nano(daily_usd_raw) {
+        if today_cost_nano >= lim {
+            return Some((
+                "daily_usd",
+                format!(
+                    "Daily budget of {} reached ({} spent today). Autonomous turns paused.",
+                    format_cap(lim),
+                    tokstats::money(today_cost_nano)
+                ),
+            ));
+        }
+    }
+    if let Some(lim) = parse_tokens_opt(daily_tok_raw) {
+        if today_tokens >= lim {
+            return Some((
+                "daily_tokens",
+                format!(
+                    "Daily token cap of {} reached ({} tokens today). Autonomous turns paused.",
+                    canonical_tokens(lim),
+                    tokstats::short(today_tokens)
+                ),
+            ));
+        }
+    }
+    if let Some(lim) = parse_loop_turns_opt(loop_turns_raw) {
+        if recent_turns_10m >= lim {
+            return Some((
+                "loop",
+                format!(
+                    "Loop guard tripped: {recent_turns_10m} turns in 10 minutes (limit {lim}). Autonomous turns paused."
+                ),
+            ));
+        }
+    }
+    None
+}
+
+/// Serialized JSON stored in `bot.budget.paused.<bot>`.
+pub fn bot_paused_value(why: &str, detail: &str, at: u64) -> String {
+    json!({"why": why, "detail": detail, "at": at}).to_string()
+}
+
+/// Events emitted when a bot trips a guardrail (pauses the bot and logs a warning activity on its thread).
+pub fn bot_pause_events(bot: &str, thread: &str, why: &str, detail: &str, at: u64, act_id: String) -> Vec<Value> {
+    vec![
+        json!({"$": "SettingSet", "key": bot_paused_key(bot), "value": bot_paused_value(why, detail, at), "at": at}),
+        json!({"$": "ActivityLogged", "thread": thread, "act": act_id, "tone": "warn", "kind": "budget", "summary": detail, "at": at}),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +505,40 @@ mod tests {
     fn next_raise_always_exceeds_spend_and_limit() {
         assert_eq!(next_raise_usd(5 * NANO_PER_USD, 5 * NANO_PER_USD), "10");
         assert_eq!(next_raise_usd(12_300_000_000, 5 * NANO_PER_USD), "14");
+    }
+
+    #[test]
+    fn bot_token_and_loop_caps_parse_and_trigger_cleanly() {
+        assert_eq!(parse_tokens(""), Ok(None));
+        assert_eq!(parse_tokens("off"), Ok(None));
+        assert_eq!(parse_tokens("500k"), Ok(Some(500_000)));
+        assert_eq!(parse_tokens("2M"), Ok(Some(2_000_000)));
+        assert_eq!(parse_tokens("1.5m"), Ok(Some(1_500_000)));
+        assert_eq!(parse_tokens("2,500,000"), Ok(Some(2_500_000)));
+        assert!(parse_tokens("-100").is_err());
+        assert!(parse_tokens("nope").is_err());
+        assert_eq!(validate_tokens("2000000"), Ok("2M".into()));
+
+        assert_eq!(parse_loop_turns("15"), Ok(Some(15)));
+        assert_eq!(parse_loop_turns("off"), Ok(None));
+        assert!(parse_loop_turns("999").is_err());
+
+        // Sliding 10-minute ring counts only recent turns
+        let mut ring = String::new();
+        for (at, tok) in [(1000, 10_000), (1400, 20_000), (1800, 30_000), (1950, 40_000)] {
+            ring = push_bot_ring(&ring, at, tok);
+        }
+        assert_eq!(turns_in_window(&ring, 2000, BOT_LOOP_WINDOW_S), (3, 90_000));
+
+        // Dual-rail breach: token cap fires even when cost == 0 (e.g. unpriced OpenCode model!)
+        let b = bot_breach("5", "2M", "15", 0, 2_100_000, 4).unwrap();
+        assert_eq!(b.0, "daily_tokens");
+        // Loop guard fires even when spend and tokens are small
+        let b2 = bot_breach("5", "2M", "15", 100_000_000, 50_000, 15).unwrap();
+        assert_eq!(b2.0, "loop");
+        // Daily USD cap fires first when spend hits limit
+        let b3 = bot_breach("5", "2M", "15", 5 * NANO_PER_USD, 50_000, 3).unwrap();
+        assert_eq!(b3.0, "daily_usd");
+        assert!(bot_breach("5", "2M", "15", 1_000_000_000, 500_000, 3).is_none());
     }
 }

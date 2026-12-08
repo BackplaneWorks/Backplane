@@ -26,7 +26,13 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
     let mut cmds = vec![];
     let provider = { let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or(""); let p = crate::settings::models::default_now(get("agent.provider"), get("accounts.inventory")); if PROVIDERS.contains(&p.as_str()) { p } else { "claude".into() } };
     let patch = match action {
-        "bot-new" => json!({"drafts": {"@bnew": "1", "@rnew": "", "@f.name": "", "@f.persona": "", "@f.berr": "", "@bnew.provider": provider}}),
+        "bot-new" => json!({"drafts": {
+            "@bnew": "1", "@rnew": "", "@f.name": "", "@f.persona": "", "@f.berr": "",
+            "@bnew.provider": provider, "@bnew.model": "", "@bnew.effort": "",
+            "@bnew.daily_usd": crate::agents::budget::BOT_DEFAULT_DAILY_USD,
+            "@bnew.daily_tokens": crate::agents::budget::BOT_DEFAULT_DAILY_TOKENS,
+            "@bnew.max_turns": crate::agents::budget::BOT_DEFAULT_LOOP_TURNS,
+        }}),
         "room-new" => json!({"drafts": {"@rnew": "1", "@bnew": "", "@f.rname": "", "@rnew.members": ""}}),
         "form-close" => match value { "@bnew" => json!({"drafts": {"@bnew": ""}}), "@rnew" => json!({"drafts": {"@rnew": ""}}), "@onew" => json!({"drafts": {"@onew": ""}}), _ => return None },
         "bfield" => {
@@ -39,7 +45,12 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
                 "ocron" => json!({"drafts": {"@f.ocron": text, "@f.oerr": ""}}),
                 "persona" | "rname" | "rpost" | "oname" | "oprompt" | "todonew" | "title" => json!({"drafts": {format!("@f.{name}"): text}}),
                 n if n.starts_with("todo.") && n.len() > 5 && n.len() < 100 => json!({"drafts": {format!("@f.{n}"): text}}),
-                "provider" if PROVIDERS.contains(&text) => json!({"drafts": {"@bnew.provider": text}}),
+                "provider" if PROVIDERS.contains(&text) => json!({"drafts": {"@bnew.provider": text, "@bnew.model": "", "@bnew.effort": ""}}),
+                "bmodel" => json!({"drafts": {"@bnew.model": text, "@bnew.effort": ""}}),
+                "beffort" => json!({"drafts": {"@bnew.effort": text}}),
+                "bdaily" => json!({"drafts": {"@bnew.daily_usd": text, "@f.berr": ""}}),
+                "btokcap" => json!({"drafts": {"@bnew.daily_tokens": text, "@f.berr": ""}}),
+                "bloop" => json!({"drafts": {"@bnew.max_turns": text, "@f.berr": ""}}),
                 _ => return None,
             }
         }
@@ -54,10 +65,34 @@ pub fn act(st: &State, hub: &str, session: &Value, action: &str, value: &str) ->
             if name.is_empty() { return Some(Out { patch: json!({}), cmds }) }
             // a name the hub would refuse (a space, a 25th letter) keeps the form and what was typed, and says the rule: the form used to close with nothing made
             if !crate::bots::rpc::name_ok(name) { return Some(Out { patch: json!({"drafts": {"@f.berr": NAME_RULE}}), cmds }) }
+            let daily_usd = match crate::agents::budget::validate_input(draft(session, "@bnew.daily_usd")) {
+                Ok(v) => v,
+                Err(e) => return Some(Out { patch: json!({"drafts": {"@f.berr": e}}), cmds }),
+            };
+            let daily_tokens = match crate::agents::budget::validate_tokens(draft(session, "@bnew.daily_tokens")) {
+                Ok(v) => v,
+                Err(e) => return Some(Out { patch: json!({"drafts": {"@f.berr": e}}), cmds }),
+            };
+            let max_turns = match crate::agents::budget::validate_loop_turns(draft(session, "@bnew.max_turns")) {
+                Ok(v) => v,
+                Err(e) => return Some(Out { patch: json!({"drafts": {"@f.berr": e}}), cmds }),
+            };
+            let mut payload = json!({
+                "name": name,
+                "persona": draft(session, "@f.persona"),
+                "provider": draft(session, "@bnew.provider"),
+            });
+            let model = draft(session, "@bnew.model");
+            if !model.is_empty() { payload["model"] = json!(model); }
+            let effort = draft(session, "@bnew.effort");
+            if !effort.is_empty() { payload["effort"] = json!(effort); }
+            if !daily_usd.is_empty() { payload["daily_usd"] = json!(daily_usd); }
+            if !daily_tokens.is_empty() { payload["daily_tokens"] = json!(daily_tokens); }
+            if !max_turns.is_empty() { payload["max_turns_10m"] = json!(max_turns); }
             let req = rid;
-            send(session, hub, "bots.create", json!({"name": name, "persona": draft(session, "@f.persona"), "provider": draft(session, "@bnew.provider")}), &mut cmds, &mut rid);
+            send(session, hub, "bots.create", payload, &mut cmds, &mut rid);
             // the reply opens the bot just made (session/pages.rs `apply_reads` → `@go.bot`, present/screen.rs `go_made`)
-            json!({"drafts": {"@bnew": "", "@f.name": "", "@f.persona": "", "@f.berr": "", format!("@b.req:{req}"): name}})
+            json!({"drafts": {"@bnew": "", "@f.name": "", "@f.persona": "", "@f.berr": "", "@bnew.model": "", "@bnew.effort": "", format!("@b.req:{req}"): name}})
         }
         "room-save" if on(session, "@rnew") => {
             let m = members(session);
@@ -112,12 +147,65 @@ pub fn routine_form(session: &Value) -> Value {
     json!({"open": on(session, "@onew"), "id": draft(session, "@f.oid"), "name": draft(session, "@f.oname"), "cron": draft(session, "@f.ocron"), "prompt": draft(session, "@f.oprompt"), "hint": hint, "error": draft(session, "@f.oerr")})
 }
 
+/// Suggest a valid bot name when the user typed spaces or invalid characters (e.g. "DRC Bot" -> "DRC-Bot").
+pub fn suggest_name(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for c in raw.trim().chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c);
+            prev_dash = c == '-';
+        } else if c.is_whitespace() && !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 24 { break }
+    }
+    let clean = out.trim_end_matches('-').to_string();
+    if crate::bots::rpc::name_ok(&clean) { clean } else { String::new() }
+}
+
 /// The screen's `newBot` object: None while the form is shut.
 pub fn new_bot(session: &Value) -> Option<Value> {
+    let agents = super::keys::picker_agents(None);
+    new_bot_with(session, None, &agents)
+}
+/// `new_bot` enriched with the hub's detected models and per-model thinking effort levels.
+pub fn new_bot_with(session: &Value, models_info: Option<&Value>, agents: &Value) -> Option<Value> {
     if !on(session, "@bnew") { return None }
     let cur = draft(session, "@bnew.provider");
-    Some(json!({"hint": "Name", "name": draft(session, "@f.name"), "persona": draft(session, "@f.persona"), "error": draft(session, "@f.berr"),
-        "providers": PROVIDERS.iter().map(|p| json!({"label": provider_name(p), "provider": p, "on": *p == cur})).collect::<Vec<_>>()}))
+    let cur_p = if PROVIDERS.contains(&cur) { cur } else { "claude" };
+    let cur_model = draft(session, "@bnew.model");
+    let cur_effort = draft(session, "@bnew.effort");
+    let cur_daily = draft(session, "@bnew.daily_usd");
+    let cur_tok = draft(session, "@bnew.daily_tokens");
+    let cur_loop = draft(session, "@bnew.max_turns");
+    let models: Vec<Value> = agents[cur_p]["models"].as_array().into_iter().flatten().map(|m| {
+        let v = s(m, "value");
+        json!({"label": m["label"], "value": v, "note": m["note"], "on": v == cur_model})
+    }).collect();
+    let efforts: Vec<Value> = super::keys::model_efforts(models_info, cur_p, cur_model).into_iter().map(|e| {
+        json!({"label": if e.is_empty() { "Auto" } else { e }, "value": e, "on": e == cur_effort})
+    }).collect();
+    let name = draft(session, "@f.name");
+    let err = draft(session, "@f.berr");
+    let suggested = if !err.is_empty() && !crate::bots::rpc::name_ok(name.trim()) { suggest_name(name) } else { String::new() };
+    Some(json!({
+        "hint": "Name",
+        "name": name,
+        "persona": draft(session, "@f.persona"),
+        "error": err,
+        "suggestedName": suggested,
+        "provider": cur_p,
+        "model": cur_model,
+        "effort": cur_effort,
+        "dailyUsd": cur_daily,
+        "dailyTokens": cur_tok,
+        "maxTurns10m": cur_loop,
+        "providers": PROVIDERS.iter().map(|p| json!({"label": provider_name(p), "provider": p, "on": *p == cur_p, "ok": agents[*p]["ok"] != false})).collect::<Vec<_>>(),
+        "models": models,
+        "efforts": efforts,
+    }))
 }
 /// A provider's name as setup lists it (onboard.rs `AGENTS`: Claude Code, Codex, Grok Build…), not its id; setup names Antigravity's CLI `agy`.
 pub(crate) fn provider_name(p: &str) -> &str { let id = if p == "antigravity" { "agy" } else { p }; super::onboard::AGENTS.iter().find(|a| a.id == id).map_or(p, |a| a.name) }
@@ -252,5 +340,29 @@ mod tests {
         let o = act(&st, "h", &s, "bfield", "title\u{1f}mechanical new rev").expect("taken");
         assert_eq!(o.patch, json!({"drafts": {"@f.title": "mechanical new rev"}})); assert!(o.cmds.is_empty());
         assert!(act(&st, "h", &s, "bfield", "nosuchfield\u{1f}x").is_none(), "other names stay refused here");
+    }
+    #[test] fn new_bot_form_carries_model_effort_and_guardrail_defaults() {
+        let st = State::default();
+        let mut s = sess(json!({}));
+        let o = act(&st, "h", &s, "bot-new", "").unwrap();
+        crate::session::patch::merge(&mut s, &o.patch);
+        let nb = new_bot(&s).unwrap();
+        assert_eq!(nb["dailyUsd"], "5");
+        assert_eq!(nb["dailyTokens"], "2M");
+        assert_eq!(nb["maxTurns10m"], "15");
+        for (k, v) in [("name", "DRC-Bot"), ("provider", "antigravity"), ("bmodel", "gemini-4-neon"), ("beffort", "xhigh"), ("bdaily", "10"), ("btokcap", "5M"), ("bloop", "30")] {
+            let o = act(&st, "h", &s, "bfield", &format!("{k}\u{1f}{v}")).unwrap();
+            crate::session::patch::merge(&mut s, &o.patch);
+        }
+        let o = act(&st, "h", &s, "bot-create", "").unwrap();
+        let req: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(req["m"], "bots.create");
+        assert_eq!(req["p"]["provider"], "antigravity");
+        assert_eq!(req["p"]["model"], "gemini-4-neon");
+        assert_eq!(req["p"]["effort"], "xhigh");
+        assert_eq!(req["p"]["daily_usd"], "10");
+        assert_eq!(req["p"]["daily_tokens"], "5M");
+        assert_eq!(req["p"]["max_turns_10m"], "30");
+        assert_eq!(suggest_name("DRC Bot  v2"), "DRC-Bot-v2");
     }
 }

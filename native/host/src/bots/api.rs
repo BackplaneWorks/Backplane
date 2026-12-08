@@ -119,7 +119,14 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
     // Delete bot: any bot of this hub but the uberbot (it is taken back first); the clients ask before they send it
     if !uber { v["delete"] = json!({"label":"Delete bot","action":"bot-delete","value":bot,"ask":delete_ask(&me.name)}); }
     // Settings: its name and cat, the control setup's Your uberbot draws (present/onboard_uber.rs), its presses `bot-cat` (present/screen.rs)
-    if on == "settings" { v["catpick"] = crate::present::onboard_uber::cat_row(&format!("bcn.{bot}"), &format!("bcc.{bot}"), &me.name, "", (!me.auto).then_some(me.look), &me.color, "bot-cat", Some("Save name"), ""); }
+    if on == "settings" {
+        v["catpick"] = crate::present::onboard_uber::cat_row(&format!("bcn.{bot}"), &format!("bcc.{bot}"), &me.name, "", (!me.auto).then_some(me.look), &me.color, "bot-cat", Some("Save name"), "");
+        let (brain, budget) = crate::statehost::policies()
+            .and_then(|pol| pol.with_state(|st| bot_runtime_json(st, bot, &chat, now)))
+            .unwrap_or_else(|| { let st = b.state_folded(); bot_runtime_json(&st, bot, &chat, now) });
+        v["brain"] = brain;
+        v["budget"] = budget;
+    }
     if tab_of_world(&w, bot, on, now, from, &mut v) {
         // Routines: the one whose turn is running now says so (its Run does nothing until it ends: routines.rs `routine_run`)
         if on == "routines" && !uber { let busy = turn_running(&me.thread); if let Some(rs) = v["routines"].as_array_mut() { for r in rs { let last = w.routines.get(r["id"].as_str().unwrap_or("")).map_or(0, |x| x.last); r["running"] = json!(routine_running(busy, last, now)); } } }
@@ -184,6 +191,109 @@ fn tab_of_world(w: &super::world::World, bot: &str, on: &str, now: u64, from: us
         _ => return false,
     }
     true
+}
+
+/// Brain (provider/model/thinking effort) and whole-bot budget/activity snapshot for Bot Settings and the Usage Monitor.
+pub fn bot_runtime_json(st: &crate::state::State, bot: &str, chat_thread: &str, now: u64) -> (Value, Value) {
+    use crate::agents::budget;
+    use crate::present::{botforms, keys, tokstats};
+    let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
+    let (provider, model) = st.threads.get(chat_thread)
+        .map(|t| (t.provider.clone(), t.model.clone()))
+        .unwrap_or_else(|| (crate::settings::models::default_now(get("agent.provider"), get("accounts.inventory")), String::new()));
+    let provider = if provider.is_empty() { "claude".to_string() } else { provider };
+    let effort = get(&format!("effort.{chat_thread}")).to_string();
+    let raw_info = crate::agents::speed::info_now();
+    let models_opt = raw_info.is_object().then_some(&raw_info);
+    let agents = keys::picker_agents(models_opt);
+    let providers: Vec<Value> = keys::AGENTS.iter().map(|(p, _)| {
+        json!({"label": botforms::provider_name(p), "value": p, "on": *p == provider, "ok": agents[*p]["ok"] != false})
+    }).collect();
+    let models: Vec<Value> = agents[&provider]["models"].as_array().into_iter().flatten().map(|m| {
+        let val = m["value"].as_str().unwrap_or("");
+        json!({"label": m["label"], "value": val, "note": m["note"], "on": val == model})
+    }).collect();
+    let efforts: Vec<Value> = keys::model_efforts(models_opt, &provider, &model).into_iter().map(|e| {
+        let label = if e.is_empty() { "Auto" } else { e };
+        json!({"label": label, "value": e, "on": e == effort})
+    }).collect();
+    let brain = json!({
+        "provider": provider,
+        "providerLabel": botforms::provider_name(&provider),
+        "model": model,
+        "modelLabel": if model.is_empty() { "Default".to_string() } else { keys::model_short(&model) },
+        "effort": effort,
+        "effortLabel": if effort.is_empty() { "auto".to_string() } else { effort.clone() },
+        "providers": providers,
+        "models": models,
+        "efforts": efforts,
+    });
+
+    // Whole-bot rollup (fallback to chat_thread's own totals for pre-existing logs before tok.bot.* was recorded).
+    let ep = format!("{}{}", get("tok.epoch"), get("tok.recount"));
+    let pre = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
+    let bot_tot = get(&format!("{pre}bot.{bot}"));
+    let tot_s = if !bot_tot.is_empty() { bot_tot } else { get(&format!("{pre}t.{chat_thread}")) };
+    let (total_tok, total_cost) = tokstats::totals(tot_s);
+    let total_turns = tot_s.split('/').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let total_cost_known = tot_s.split('/').nth(7).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) > 0;
+
+    let day = crate::state::fam::day_of(now);
+    let parse_today = |v: &str| -> String {
+        let mut it = v.splitn(3, '|');
+        if it.next() == Some(day.as_str()) { it.next().unwrap_or("").to_string() } else { String::new() }
+    };
+    let bd = parse_today(get(&format!("{pre}bd.{bot}")));
+    let today_s = if !bd.is_empty() { bd } else { parse_today(get(&format!("{pre}td.{chat_thread}"))) };
+    let (today_tok, today_cost) = tokstats::totals(&today_s);
+    let today_turns = today_s.split('/').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let today_cost_known = today_s.split('/').nth(7).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0) > 0;
+
+    let ring = get(&format!("{pre}bh.{bot}"));
+    let (recent_turns, recent_toks) = budget::turns_in_window(ring, now, budget::BOT_LOOP_WINDOW_S);
+
+    let daily_usd_raw = get(&budget::bot_daily_usd_key(bot));
+    let daily_tok_raw = get(&budget::bot_daily_tokens_key(bot));
+    let loop_raw = get(&budget::bot_loop_turns_key(bot));
+    let paused_raw = get(&budget::bot_paused_key(bot));
+    let paused_v = serde_json::from_str::<Value>(paused_raw).ok();
+    let paused = paused_v.is_some();
+    let paused_why = paused_v.as_ref().and_then(|v| v["why"].as_str()).unwrap_or("").to_string();
+    let paused_detail = paused_v.as_ref().and_then(|v| v["detail"].as_str()).unwrap_or("").to_string();
+
+    let usd_lim = budget::parse_usd_nano(daily_usd_raw);
+    let tok_lim = budget::parse_tokens_opt(daily_tok_raw);
+    let usd_frac = usd_lim.map(|l| (today_cost as f64 / l.max(1) as f64).clamp(0.0, 1.0)).unwrap_or(0.0);
+    let tok_frac = tok_lim.map(|l| (today_tok as f64 / l.max(1) as f64).clamp(0.0, 1.0)).unwrap_or(0.0);
+
+    let budget_json = json!({
+        "dailyUsd": daily_usd_raw,
+        "dailyUsdLabel": usd_lim.map(budget::format_cap).unwrap_or_else(|| "Off".into()),
+        "dailyTokens": daily_tok_raw,
+        "dailyTokensLabel": tok_lim.map(budget::canonical_tokens).unwrap_or_else(|| "Off".into()),
+        "maxTurns10m": loop_raw,
+        "maxTurns10mLabel": budget::parse_loop_turns_opt(loop_raw).map(|n| format!("{n}/10m")).unwrap_or_else(|| "Off".into()),
+        "todayTurns": today_turns,
+        "todayTokens": today_tok,
+        "todayTokensText": tokstats::short(today_tok),
+        "todayCostNano": today_cost,
+        "todayCostText": if today_cost_known { tokstats::money(today_cost) } else { String::new() },
+        "todayCostKnown": today_cost_known,
+        "totalTurns": total_turns,
+        "totalTokens": total_tok,
+        "totalTokensText": tokstats::short(total_tok),
+        "totalCostNano": total_cost,
+        "totalCostText": if total_cost_known { tokstats::money(total_cost) } else { String::new() },
+        "totalCostKnown": total_cost_known,
+        "recentTurns10m": recent_turns,
+        "recentTokens10m": recent_toks,
+        "dailyUsdFrac": usd_frac,
+        "dailyTokFrac": tok_frac,
+        "paused": paused,
+        "pausedWhy": paused_why,
+        "pausedDetail": paused_detail,
+    });
+    (brain, budget_json)
 }
 
 /// A linked machine's bot, read-only from its mirror: its chat (its thread there, which takes messages through the link), space, memory, routines and
