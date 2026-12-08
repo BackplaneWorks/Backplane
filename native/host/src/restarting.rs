@@ -77,7 +77,7 @@ pub fn announce() {
 }
 
 /// What runs on SIGTERM, SIGINT, SIGHUP (and Ctrl+C on Windows): the clients told, the tray icon removed, then the KiCad sessions ended.
-pub fn on_exit() { announce(); crate::tray::shutdown(); crate::files::kicad::embed::shutdown_all(); crate::solidcraft::embed::shutdown_all(); }
+pub fn on_exit() { prof_only! { let _ = bp_prof::flush_now(); } announce(); crate::tray::shutdown(); crate::files::kicad::embed::shutdown_all(); crate::solidcraft::embed::shutdown_all(); }
 
 /// Whether `/proc/<pid>/cmdline` bytes belong to `fresh-watch.sh`.
 pub fn cmdline_is_watcher(cmdline: &[u8]) -> bool {
