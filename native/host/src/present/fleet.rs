@@ -737,13 +737,17 @@ mod tests {
             }
         });
         let conn = tokio::spawn(peerws::connect_outbound(a.hub.clone(), sa, link_id.clone(), url_b));
-        for _ in 0..50 {
-            if peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id) {
+        for _ in 0..150 {
+            if peerws::connected(&a.home, &link_id)
+                && peerws::connected(&b.home, &link_id)
+                && peerver::get(&a.home, &link_id).is_some()
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         assert!(peerws::connected(&a.home, &link_id));
+        assert!(peerver::get(&a.home, &link_id).is_some(), "peer hello version not recorded on A");
 
         // Register B's human name on A's mirrors (as mirror sync does) and verify all-current fleet_now.
         let lid = link_id.clone();
@@ -779,12 +783,13 @@ mod tests {
 
         // B announces planned restart over /far/ws -> A's fleet_now reports fleet.draining naming Lab Mac.
         peerws::announce_draining(&b.home, "build", "20261205-abc1234", 1000, 30_000);
-        for _ in 0..50 {
+        for _ in 0..150 {
             if peerws::is_draining(&a.home, &link_id) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        assert!(peerws::is_draining(&a.home, &link_id), "peer draining notice not received on A");
         let v_drain = fleet_now(&a.hub).await;
         assert_eq!(v_drain["label_key"], "fleet.draining", "{v_drain}");
         assert_eq!(v_drain["args"][0]["k"], "machine");
