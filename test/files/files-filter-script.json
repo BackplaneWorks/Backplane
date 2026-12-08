@@ -1,0 +1,4 @@
+[{"select":0},{"wait":2500},
+ {"open_viewer":"files"},{"wait":3000},
+ {"files":"filter:bom"},{"wait":1500},{"files":"shot:@SHOTS@-e-filter-1500.png"},{"wait":4000},{"files":"shot:@SHOTS@-e-filter-5500.png"},
+ {"wait":300}]

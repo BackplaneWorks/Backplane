@@ -2169,6 +2169,7 @@ gpui.a.folder.name.is.one = El nombre de carpeta debe ser un nombre simple que n
 gpui.a.name.is.one.plain = Un nombre debe ser simple y no empezar por punto
 gpui.b.files.no.preview = {name} no tiene vista previa aquí
 gpui.b.files.playing = Reproduciendo {name} en el reproductor de vídeo del sistema
+gpui.b.files.search = Buscar archivos
 gpui.b.files.newfile = Nuevo archivo
 gpui.b.files.menu.newfile = Nuevo archivo…
 gpui.b.files.menu.newfolder = Nueva carpeta…

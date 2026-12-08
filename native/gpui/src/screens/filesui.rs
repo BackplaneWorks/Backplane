@@ -96,6 +96,7 @@ pub struct FilesUi {
     /// Every project file as a row (`files.tree` find), for a filter's search of the whole project; asked once per listing version.
     pub found: Option<Vec<FileRow>>,
     found_asked: bool,
+    found_for: String,
 }
 
 // ------------------------------------------------------------------ pure rules
@@ -269,6 +270,12 @@ fn git_badge(b: &str) -> (&'static str, String) {
 }
 /// A video the system's player plays (GPUI has no decoder of its own).
 pub fn is_video(name: &str) -> bool { let l = name.to_ascii_lowercase(); [".mp4", ".mov", ".m4v", ".webm", ".mkv"].iter().any(|e| l.ends_with(e)) }
+/// The whole project's files as rows, for the filter (once per project version; not for a linked machine's project).
+fn ask_found(this: &mut Backplane) {
+    if this.screens.files.found_asked || this.screens.files.far { return }
+    this.screens.files.found_asked = true;
+    let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "find": true})), "files-tree"));
+}
 /// The folder a project path is in ("" at the top).
 fn fm_parent(rel: &str) -> &str { rel.rsplit_once('/').map_or("", |(p, _)| p) }
 fn thread_id_of(data: &Value) -> String { let t = data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
@@ -284,8 +291,10 @@ fn filter_text(this: &Backplane, cx: &App) -> String { this.screens.files.filter
 pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.files.filter.is_none() {
         let f = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.max_lines = 1.0; c });
-        f.update(cx, |i, _| i.set_placeholder(&trs("Filter this folder")));
-        cx.observe(&f, |this, _, cx| { this.screens.files.sel = None; cx.notify(); }).detach();
+        f.update(cx, |i, _| i.set_placeholder(&trs("Search files")));
+        // typed text searches the whole project: its file list is asked for at the first letter (sync runs only when the hub's data
+        // comes, so asking there waited for the next update)
+        cx.observe(&f, |this, f, cx| { this.screens.files.sel = None; if !f.read(cx).content.trim().is_empty() { ask_found(this); } cx.notify(); }).detach();
         let n = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.max_lines = 1.0; c });
         cx.subscribe(&n, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { commit_name(this, cx); }).detach();
         this.screens.files.filter = Some(f); this.screens.files.name = Some(n); this.screens.files.focus = Some(cx.focus_handle());
@@ -298,15 +307,13 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         if f["rows"].is_array() && sig != this.screens.files.git_asked {
             this.screens.files.git_asked = sig;
             let _ = this.tx.try_send(Command::Rpc("files.git".into(), Secret(json!({"thread": thread_id(this)})), "files-git"));
-            // the project changed (a save, a trash, the watcher): the open folders and the search list are asked for again
-            this.screens.files.found = None; this.screens.files.found_asked = false;
+            // the project changed (a save, a trash, the watcher): the open folders and the search list are asked for again (the old
+            // list stays on show until the new one comes)
+            this.screens.files.found_asked = false;
+            if this.screens.files.found_for != thread_id_of(&this.data) { this.screens.files.found = None; }
             for d in this.screens.files.open_dirs.clone() { let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "path": d})), "files-tree")); }
         }
-        let typed = this.screens.files.filter.as_ref().is_some_and(|f| !f.read(cx).content.trim().is_empty());
-        if typed && !this.screens.files.found_asked && !this.screens.files.far {
-            this.screens.files.found_asked = true;
-            let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "find": true})), "files-tree"));
-        }
+        if this.screens.files.filter.as_ref().is_some_and(|f| !f.read(cx).content.trim().is_empty()) { ask_found(this); }
     }
     let viewer = &this.data["thread"]["viewer"];
     let open = viewer["open"].as_str().unwrap_or("").to_string();
@@ -379,7 +386,7 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
             let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
             if !ok { return }
             let rows = viewer::file_rows(&v);
-            if v["find"] == true { this.screens.files.found = Some(rows) } else if let Some(p) = v["path"].as_str() { this.screens.files.kids.insert(p.to_string(), rows); }
+            if v["find"] == true { this.screens.files.found = Some(rows); this.screens.files.found_for = v["thread"].as_str().unwrap_or("").to_string(); } else if let Some(p) = v["path"].as_str() { this.screens.files.kids.insert(p.to_string(), rows); }
             cx.notify();
         }
         "files-git" => {

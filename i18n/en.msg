@@ -2168,6 +2168,7 @@ gpui.a.folder.name.is.one = A folder name is one plain name, not starting with a
 gpui.a.name.is.one.plain = A name is one plain name, not starting with a dot
 gpui.b.files.no.preview = {name} has no preview here
 gpui.b.files.playing = Playing {name} in the system's video player
+gpui.b.files.search = Search files
 gpui.b.files.newfile = New file
 gpui.b.files.menu.newfile = New File…
 gpui.b.files.menu.newfolder = New Folder…

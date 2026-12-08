@@ -2191,6 +2191,7 @@ gpui.a.folder.name.is.one = フォルダ名はドットで始まらない単一�
 gpui.a.name.is.one.plain = 名前はドットで始まらない単一の名前にしてください
 gpui.b.files.no.preview = {name} はここではプレビューできません
 gpui.b.files.playing = {name} をシステムの動画プレーヤーで再生しています
+gpui.b.files.search = ファイルを検索
 gpui.b.files.newfile = 新しいファイル
 gpui.b.files.menu.newfile = 新規ファイル…
 gpui.b.files.menu.newfolder = 新規フォルダー…
