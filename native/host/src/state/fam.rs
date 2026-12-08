@@ -180,15 +180,46 @@ impl State {
             let o = self.get(&format!("mail.private.owner.{th}"), "");
             if o.is_empty() { None } else { Some((o, "office")) }
         };
-        if let Some((bot, l)) = lane {
+        if let Some((bot, l)) = &lane {
             let acct = serde_json::from_str::<Value>(&self.get(&format!("account.thread.{th}.{pv}"), "")).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
             self.tok_today(&format!("{x}bl.{bot}|{l}"), &day, p, ck, kk, &format!("{pv}|{acct}"));
             let bmk = format!("{x}bm.{bot}|{l}");
             let bmv = mix_add(&self.get(&bmk, ""), &pm, p, ck, kk, known.contains('e'));
             self.set(&bmk, &bmv);
         }
+        // Whole-bot rollup: chat + routines + mailroom runs + back-office + delegated child threads all roll up under the owning bot.
+        let owner_bot = lane.as_ref().map(|(b, _)| b.clone()).or_else(|| self.owning_bot_of(th));
+        if let Some(bot) = owner_bot {
+            self.tok_sum(&format!("{x}bot.{bot}"), p, ck, kk);
+            self.tok_today(&format!("{x}bd.{bot}"), &day, p, ck, kk, "");
+            let bhk = format!("{x}bh.{bot}");
+            let ring = crate::agents::budget::push_bot_ring(&self.get(&bhk, ""), at, p[0] + p[1] + p[2] + p[3]);
+            self.set(&bhk, &ring);
+        }
         self.set(&format!("tok.key.{th}"), key); self.set(&format!("tok.basis.{th}"), basis);
         self.set(&format!("turn.last.{th}"), &format!("{}/{}/{}/{}/{}/{}/{at}/{known}/{pm}", p[0], p[1], p[2], p[3], p[4], p[5]));
+    }
+    /// Resolve the bot that owns `th`: its main chat thread, a mailroom run, a private back-office thread, or an ancestor thread (delegated child).
+    pub fn owning_bot_of(&self, th: &str) -> Option<String> {
+        let mut cur = th.to_string();
+        for _ in 0..6 {
+            if cur.is_empty() { return None }
+            if let Some(b) = self.bot_of_thread(&cur) { return Some(b) }
+            if let Some(b) = self.runs.get(&cur) { return Some(b.clone()) }
+            let o = self.get(&format!("mail.private.owner.{cur}"), "");
+            if !o.is_empty() { return Some(o) }
+            let next = {
+                let p = self.get(&format!("thread.parent.{cur}"), "");
+                if !p.is_empty() {
+                    p
+                } else {
+                    self.tasks.values().find(|(_, c, _, _)| c == &cur).map(|(p, _, _, _)| p.clone()).unwrap_or_default()
+                }
+            };
+            if next.is_empty() || next == cur { return None }
+            cur = next;
+        }
+        None
     }
 }
 
@@ -377,5 +408,22 @@ mod tests {
         // rust reminded_files_an_act_under_its_thread
         let st = fold_all(&[ev(json!({"$":"Reminded","id":"r","bot":"b","thread":"t1","text":"x","at":7}))]);
         assert_eq!(st.entries["t1"], vec!["remind:r:7".to_string()]); assert_eq!(st.seq, 1);
+    }
+    #[test] fn whole_bot_rollup_aggregates_chat_mailroom_and_delegated_children() {
+        let u = |th: &str, inp: u64, cost: u64, at: u64| ev(json!({"$":"TurnUsage","thread":th,"provider":"opencode","model":"openrouter/deepseek/deepseek-r1","key":"k","input":inp,"cread":0,"cwrite":0,"output":10,"reasoning":0,"cost":cost,"known":"co","basis":"b","at":at}));
+        let st = fold_all(&[
+            ev(json!({"$":"ThreadCreated","id":"t-chat","project":"","title":"DRC","provider":"opencode","model":"","at":1})),
+            ev(json!({"$":"BotSet","id":"b1","name":"DRC","thread":"t-chat","look":1,"persona":"","at":1})),
+            ev(json!({"$":"RunSet","thread":"t-run","bot":"b1","conv":"c1","mail":"m1","at":2})),
+            ev(json!({"$":"ThreadCreated","id":"t-child","project":"","title":"sub","provider":"opencode","model":"","at":3})),
+            ev(json!({"$":"ThreadParentSet","id":"t-child","parent":"t-chat","at":3})),
+            u("t-chat", 100, 500, 1_793_900_000),
+            u("t-run", 200, 700, 1_793_900_060),
+            u("t-child", 300, 800, 1_793_900_120),
+        ]);
+        assert_eq!(st.settings["tok.bot.b1"], "3/600/0/0/30/0/2000/3/3", "all three lanes roll up to tok.bot.b1");
+        assert_eq!(st.settings["tok.bd.b1"], "2026-11-05|3/600/0/0/30/0/2000/3/3|");
+        let (turns_10m, toks_10m) = crate::agents::budget::turns_in_window(&st.settings["tok.bh.b1"], 1_793_900_200, 600);
+        assert_eq!((turns_10m, toks_10m), (3, 630));
     }
 }

@@ -45,9 +45,9 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, seen: usize }
+pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, /** mailroom run thread -> owning bot id */ #[serde(default)] pub run_bot: HashMap<String, String>, /** whole-bot daily rollup: bot_id -> (utc_day, cost_nano, tokens) */ #[serde(default)] pub bot_day: HashMap<String, (String, u64, u64)>, /** whole-bot sliding 32-turn timestamp/token ring for 10-min loop detection */ #[serde(default)] pub bot_ring: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, seen: usize }
 
-const KEYS: &[&str] = &["halt.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
+const KEYS: &[&str] = &["halt.", "task.budget.", "bot.budget.", "mail.private.owner.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") }
 
 pub const CARRY_TEXT: &str = "Backplane restarted while you were working. Continue where you left off.";
@@ -77,6 +77,34 @@ impl World {
     pub fn seen(&self) -> usize { self.seen }
     /// The bot a thread belongs to ("" for a thread that is no bot's).
     pub fn bot(&self, th: &str) -> &str { self.bot_of.get(th).map(String::as_str).unwrap_or("") }
+    /// Whole-bot owner of `th`: main chat thread, mailroom run, private back-office thread, or delegated descendant thread.
+    pub fn owning_bot(&self, th: &str) -> String {
+        let mut cur = th.to_string();
+        for _ in 0..6 {
+            if cur.is_empty() { return String::new() }
+            if let Some(b) = self.bot_of.get(&cur) { return b.clone() }
+            if let Some(b) = self.run_bot.get(&cur) { return b.clone() }
+            let o = self.setting(&format!("mail.private.owner.{cur}"));
+            if !o.is_empty() { return o.into_owned() }
+            let next = {
+                let p = self.tree_raw(&cur);
+                if !p.is_empty() {
+                    p
+                } else {
+                    self.tasks.values().find(|k| k.child == cur).map(|k| k.parent.clone()).unwrap_or_default()
+                }
+            };
+            if next.is_empty() || next == cur { return String::new() }
+            cur = next;
+        }
+        String::new()
+    }
+    /// A bot's accumulated `(cost_nano, tokens)` for the UTC day `day` across all its threads.
+    pub fn bot_today(&self, bot: &str, day: &str) -> (u64, u64) {
+        self.bot_day.get(bot).filter(|(d, _, _)| d == day).map_or((0, 0), |(_, c, t)| (*c, *t))
+    }
+    /// A bot's sliding turn ring (`at:tok ...`) across all its threads.
+    pub fn bot_ring(&self, bot: &str) -> &str { self.bot_ring.get(bot).map(String::as_str).unwrap_or("") }
     pub fn setting(&self, k: &str) -> std::borrow::Cow<'_, str> { self.st.get(k).unwrap_or(std::borrow::Cow::Borrowed("")) }
 
     /// Catch up with the store (whole lines past what was seen). A cheap substring test skips lines no rule reads.
@@ -103,7 +131,7 @@ impl World {
 
     pub fn apply(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: &[&str] = &["WorktreeSkipped", "ThreadSettled", "ThreadUnsettled", "ThreadWoke", "LockChanged", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "TurnQueued", "QueueTaken", "QueueRemoved", "QueueTakenOne", "ThreadParentSet", "ProjectRemoved", "ThreadLaunched", "TaskDelegated", "TaskStateSet", "TaskDelivered", "WorkSet", "AskOpened", "AskClosed", "ThreadRenamed", "ThreadProjectSet", "ProjectCreated", "ThreadCreated", "WorktreeSet", "ProviderSet", "ModesSet", "SessionSet", "TurnChanged", "MessagePosted", "ActivityLogged", "UsageSet", "SettingSet", "TurnUsage", "ThreadArchived", "ThreadDeleted", "ThreadForked", "QueueTaken", "TurnQueued", "ThreadWoke"];
+        const READ: &[&str] = &["WorktreeSkipped", "ThreadSettled", "ThreadUnsettled", "ThreadWoke", "LockChanged", "BotSet", "BotDeleted", "RunSet", "RoomSet", "RoomDeleted", "TurnQueued", "QueueTaken", "QueueRemoved", "QueueTakenOne", "ThreadParentSet", "ProjectRemoved", "ThreadLaunched", "TaskDelegated", "TaskStateSet", "TaskDelivered", "WorkSet", "AskOpened", "AskClosed", "ThreadRenamed", "ThreadProjectSet", "ProjectCreated", "ThreadCreated", "WorktreeSet", "ProviderSet", "ModesSet", "SessionSet", "TurnChanged", "MessagePosted", "ActivityLogged", "UsageSet", "SettingSet", "TurnUsage", "ThreadArchived", "ThreadDeleted", "ThreadForked", "QueueTaken", "TurnQueued", "ThreadWoke"];
         if !READ.contains(&t) { return }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
         let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -117,6 +145,7 @@ impl World {
             "ProjectRemoved" => if let Some(p) = self.projects.get_mut(&g("id")) { p.1 = true },
             "BotSet" => { let th = g("thread"); if !th.is_empty() { self.bot_of.insert(th.clone(), g("id")); } let old = self.bots.get(&g("id")).cloned(); let (name, thread, _) = old.unwrap_or_default(); self.bots.insert(g("id"), (if g("name").is_empty() { name } else { g("name") }, if th.is_empty() { thread } else { th }, false)); }
             "BotDeleted" => { let e = self.bots.entry(g("id")).or_default(); e.2 = true; }
+            "RunSet" => { let th = g("thread"); let b = g("bot"); if !th.is_empty() && !b.is_empty() { self.run_bot.insert(th, b); } }
             "RoomSet" => { let id = g("id"); let gone = self.rooms.get(&id).map_or(true, |r| r.1); let e = self.rooms.entry(id.clone()).or_default(); if !g("name").is_empty() { e.0 = g("name") } e.1 = false;
                 match v.get("ephemeral").and_then(Value::as_bool) { Some(true) => { self.eph_rooms.insert(id); } Some(false) => { self.eph_rooms.remove(&id); } None => if gone { self.eph_rooms.remove(&id); } } }
             "RoomDeleted" => { let e = self.rooms.entry(g("id")).or_default(); e.1 = true; }
@@ -168,8 +197,27 @@ impl World {
                 let ps: Vec<u64> = old.split('/').map(num).collect(); self.st.insert(k, format!("{}/{}", keep(u, *ps.first().unwrap_or(&0)), keep(w, *ps.get(1).unwrap_or(&0)))); }
             "TurnUsage" => {
                 let th = g("thread");
+                let cost = v.get("cost").and_then(Value::as_u64).unwrap_or(0);
+                let toks = v.get("input").and_then(Value::as_u64).unwrap_or(0)
+                    .saturating_add(v.get("cread").and_then(Value::as_u64).unwrap_or(0))
+                    .saturating_add(v.get("cwrite").and_then(Value::as_u64).unwrap_or(0))
+                    .saturating_add(v.get("output").and_then(Value::as_u64).unwrap_or(0));
+                let at = v.get("at").and_then(Value::as_u64).unwrap_or(0);
                 if let Some(x) = self.threads.get_mut(&th) {
-                    x.spent_nano = x.spent_nano.saturating_add(v.get("cost").and_then(Value::as_u64).unwrap_or(0));
+                    x.spent_nano = x.spent_nano.saturating_add(cost);
+                }
+                let owner = self.owning_bot(&th);
+                if !owner.is_empty() {
+                    let day = crate::state::fam::day_of(at);
+                    let entry = self.bot_day.entry(owner.clone()).or_default();
+                    if entry.0 != day {
+                        *entry = (day, cost, toks);
+                    } else {
+                        entry.1 = entry.1.saturating_add(cost);
+                        entry.2 = entry.2.saturating_add(toks);
+                    }
+                    let next_ring = super::budget::push_bot_ring(self.bot_ring.get(&owner).map(String::as_str).unwrap_or(""), at, toks);
+                    self.bot_ring.insert(owner, next_ring);
                 }
                 self.st.insert(format!("tok.key.{th}"), g("key"));
                 self.st.insert(format!("tok.basis.{th}"), g("basis"));

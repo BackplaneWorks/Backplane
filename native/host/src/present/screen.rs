@@ -732,6 +732,24 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
             cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"bots.edit","p":q}).to_string()}));
             session["rid"]=json!(rid+1);
         },
+        // Bot Settings -> Brain (provider/model/effort) & Budget/Loop guardrails (`<field>\u{1f}<value>`) -> `bots.edit`
+        "bot-runtime" if bot_page.is_object() => {
+            let bot=text(&p["target"],"id"); if bot.is_empty() { return refused("action.bot-runtime-unoffered") }
+            let (k,v)=value.split_once('\u{1f}').unwrap_or((value,""));
+            let q=match k {
+                "provider" => json!({"bot":bot,"provider":v}),
+                "model" => json!({"bot":bot,"model":v}),
+                "effort" => json!({"bot":bot,"effort":v}),
+                "daily_usd" => json!({"bot":bot,"daily_usd":v}),
+                "daily_tokens" => json!({"bot":bot,"daily_tokens":v}),
+                "max_turns_10m" => json!({"bot":bot,"max_turns_10m":v}),
+                "pause" => json!({"bot":bot,"pause":v=="1"||v=="true"}),
+                _ => return refused("action.bot-runtime-unknown"),
+            };
+            let rid=session["rid"].as_u64().unwrap_or(0);
+            cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"bots.edit","p":q}).to_string()}));
+            session["rid"]=json!(rid+1);
+        },
         "hook-refresh" if bot_page.is_object() => {},
         "task-run"|"task-del" if bot_page.is_object() => {
             let bot=text(&p["target"],"id"); let rid=session["rid"].as_u64().unwrap_or(0);
@@ -1038,8 +1056,9 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
     let del=text(&session["drafts"],"@del");
     let deleting=if del.is_empty() { Value::Null }else{json!({"id":if del.contains('|'){del.to_string()}else{format!("{hub}|{del}")},"title":"Delete thread","body":st.threads.get(del.strip_prefix(&format!("{hub}|" )).unwrap_or(del)).map(|t|t.title.as_str()).unwrap_or(""),"yes":"Delete","no":"Cancel"})};
     let pages=json!([{"version":1,"hub":hub,"projects":projects_page,"active":null,"legacy":null}]);
+    let (nb_models, nb_agents) = super::keys::picker_agents_of(p["hubInfo"]["models"].as_str());
     let shown=json!({"projects":projects,"sidebarPages":pages,"nativeSidebar":1,"active":[],"legacy":[],"thread":shown_thread,"rooms":rooms(st,far,un,hub),"bots":bots(st,far,un,hub,opts.now),"theme":setting(st,"ui.theme"),"notifySound":crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str)),"mouse":json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert")}),"browserStart":crate::settings::browser_start::url(setting(st,crate::settings::browser_start::KEY)),
-        "renaming":renaming,"deleting":deleting,"bot":null,"settings":if super::settings::is_open(&session) { super::settings::view(st,&session,p.get("hubInfo").unwrap_or(&Value::Null)) }else{Value::Null},"newRoom":super::botforms::new_room(st,hub,&session).unwrap_or(Value::Null),"newBot":super::botforms::new_bot(&session).unwrap_or(Value::Null),"projectHome":null});
+        "renaming":renaming,"deleting":deleting,"bot":null,"settings":if super::settings::is_open(&session) { super::settings::view(st,&session,p.get("hubInfo").unwrap_or(&Value::Null)) }else{Value::Null},"newRoom":super::botforms::new_room(st,hub,&session).unwrap_or(Value::Null),"newBot":super::botforms::new_bot_with(&session, nb_models.as_deref(), &nb_agents).unwrap_or(Value::Null),"projectHome":null});
     let mut shown=shown;
     shown["settingsPages"]=super::settings::palette_pages(); // Ctrl+K finds a Settings page by its name or another one while Settings is shut
     shown["focusEnabled"]=json!(setting(st, crate::bots::focus::SETTING_ENABLED) == "on");
