@@ -48,7 +48,7 @@ pub struct Site { pub name: &'static str, pub file: &'static str, pub line: u32,
 impl Site {
     pub const fn new(name: &'static str, file: &'static str, line: u32, module: &'static str) -> Site { Site { name, file, line, module, seen: AtomicBool::new(false) } }
     #[inline]
-    fn note(&'static self) { if !self.seen.load(Relaxed) { self.seen.store(true, Relaxed); sites().lock().unwrap().entry(self.name).or_insert((self.file, self.line, self.module)); } }
+    pub fn note(&'static self) { if !self.seen.load(Relaxed) { self.seen.store(true, Relaxed); sites().lock().unwrap().entry(self.name).or_insert((self.file, self.line, self.module)); } }
 }
 type SiteMap = HashMap<&'static str, (&'static str, u32, &'static str)>;
 fn sites() -> &'static Mutex<SiteMap> { static S: OnceLock<Mutex<SiteMap>> = OnceLock::new(); S.get_or_init(Default::default) }
@@ -130,6 +130,15 @@ impl Trace {
         if let Some(p) = self.stack.iter().rposition(|x| *x == i) { self.stack.remove(p); }
         if let Some(n) = self.nodes.get_mut(i as usize) { n.dur_ns += dur; n.open = false; }
     }
+    /// Top-level nodes that started inside one of the `phases` (top-level nodes too) become its children: a frame's panel spans under the
+    /// prepaint or paint they ran in, the views built during layout under layout.
+    pub fn regroup(&mut self, phases: &[&str]) {
+        let ph: Vec<(usize, u64, u64)> = self.nodes.iter().enumerate().filter(|(_, n)| n.parent == -1 && !n.open && phases.contains(&n.name)).map(|(i, n)| (i, n.start_ns, n.start_ns + n.dur_ns)).collect();
+        for (i, n) in self.nodes.iter_mut().enumerate() {
+            if n.parent != -1 || n.open || phases.contains(&n.name) { continue }
+            if let Some(p) = ph.iter().find(|p| p.0 != i && n.start_ns >= p.1 && n.start_ns < p.2) { n.parent = p.0 as i32 }
+        }
+    }
     fn fold(&mut self, name: &'static str, dur: u64) { let e = self.overflow.entry(name).or_insert((0, 0)); e.0 += 1; e.1 += dur; }
     /// A finished child measured elsewhere (an input's wait before this frame, a hub reply's round trip) under the current parent.
     pub fn add_done(&mut self, name: &'static str, start: Instant, dur_ns: u64) {
@@ -161,6 +170,8 @@ fn slow_overrides() -> &'static Mutex<Vec<(String, f64)>> {
 }
 /// Sets the slow-trace threshold for a name prefix (`rpc`, `frame`, `*`) at run time (the HUD, tests).
 pub fn set_slow_ms(prefix: &str, ms: f64) { let mut o = slow_overrides().lock().unwrap(); o.retain(|(k, _)| k != prefix); o.push((prefix.to_string(), ms)); }
+/// A span that is waiting (for vsync and the compositor, the hub, a queue), not working: kept apart from the hotspots, never "over budget".
+pub fn is_wait(name: &str) -> bool { [".present", ".wait", ".queue", ".apply_to_frame", ".input_to_frame"].iter().any(|s| name.ends_with(s)) }
 /// The latency budget a span is judged against (the report's `% of budget`).
 pub fn budget_ms(name: &str) -> f64 {
     match name.split('.').next().unwrap_or("") {
@@ -222,6 +233,8 @@ impl Drop for TraceGuard {
 }
 /// Adds a child measured elsewhere to the trace running here (e.g. an input event's queueing before the frame that painted it).
 pub fn add_done(name: &'static str, start: Instant, dur_ns: u64) { record(name, dur_ns); if let Some(t) = current() { t.lock().unwrap().add_done(name, start, dur_ns) } }
+/// Regroups the trace running here ([`Trace::regroup`]).
+pub fn regroup(phases: &[&str]) { if let Some(t) = current() { t.lock().unwrap().regroup(phases) } }
 /// Notes a fact on the trace running here.
 pub fn note(s: &str) { if let Some(t) = current() { let mut g = t.lock().unwrap(); if g.note.len() < 200 { if !g.note.is_empty() { g.note.push_str("; ") } g.note.push_str(s) } } }
 
@@ -274,6 +287,9 @@ pub struct LockTimer { wait: &'static str, hold: &'static str, t0: Instant }
 impl LockTimer {
     #[inline]
     pub fn start(wait: &'static str, hold: &'static str) -> LockTimer { LockTimer { wait, hold, t0: Instant::now() } }
+    /// As `start`, with the call site noted for both names (the report's file:line).
+    #[inline]
+    pub fn sited(wait: &'static Site, hold: &'static Site) -> LockTimer { wait.note(); hold.note(); LockTimer::start(wait.name, hold.name) }
     #[inline]
     pub fn acquired<G>(self, g: G) -> Held<G> {
         let now = Instant::now(); let ns = now.duration_since(self.t0).as_nanos() as u64; record(self.wait, ns);

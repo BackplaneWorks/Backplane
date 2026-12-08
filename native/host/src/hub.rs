@@ -605,7 +605,7 @@ impl Hub {
     pub async fn request(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
         // a view session that names the accounts wire version may manage accounts (settings/accounts_hub.rs `note_request`)
         crate::settings::accounts_hub::note_request(&c.gen, c.client, !c.view_id.is_empty() || msg.get("m").and_then(Value::as_str).map_or(false, |m| m.starts_with("view.")), msg);
-        let out = prof_trace!(bp_prof::intern("rpc", msg.get("m").and_then(Value::as_str).unwrap_or("")), self.request_one(c, msg)).await;
+        let out = prof_trace!({ let n = bp_prof::intern("rpc", msg.get("m").and_then(Value::as_str).unwrap_or("")); bp_prof::note_site(n, file!(), line!(), module_path!()); n }, self.request_one(c, msg)).await;
         // a read sent to a linked machine is answered later (net/rpc.rs pushes it): kept, so it is recorded for the view when it comes (`far_replied`)
         if out.is_empty() && !c.view_id.is_empty() && matches!(msg.get("m").and_then(Value::as_str).unwrap_or(""), "git.diff" | "git.status" | "git.act" | "git.revert" | "files.dir" | "boards.list" | "history.refs")
             && !crate::net::far::params_link(msg.get("p").unwrap_or(&Value::Null)).is_empty() {

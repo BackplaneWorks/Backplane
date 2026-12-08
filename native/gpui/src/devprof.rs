@@ -84,6 +84,9 @@ pub fn frame_end() {
     if let Some((kind, at)) = inp.filter(|(_, at)| end.duration_since(*at) < Duration::from_secs(1)) {
         bp_prof::record_trace(bp_prof::intern("interact.input", kind), at, end, &[("ui.input_to_frame", at, start.saturating_duration_since(at)), ("frame.render", start, end.duration_since(start))], "");
     }
+    // panel spans under the prepaint/paint they ran in, views built during layout under layout: the frame reads as a tree
+    bp_prof::regroup(&["frame.build", "frame.layout", "frame.prepaint", "frame.paint", "frame.present"]);
+    note_sites();
     close_interactions(start, end);
     drop(f.trace);
 }
@@ -183,14 +186,15 @@ pub fn hud_lines() -> Vec<(String, u8)> {
             let (j16, j50) = (c("frame.jank16"), c("frame.jank50"));
             l.push((format!("jank >16.6ms {j16}  >50ms {j50}"), if j50 > 0 { 2 } else { 0 })); // i18n-ok: developer-only HUD and tags (dev-profile builds)
             let part = |n: &str| get(n).map_or(0.0, |x| x.sum as f64 / 1e6 / h.n.max(1) as f64);
-            l.push((format!("per frame: build {} layout {} prepaint {} paint {} present {} ms", f1(part("frame.build")), f1(part("frame.layout")), f1(part("frame.prepaint")), f1(part("frame.paint")), f1(part("frame.present"))), 0)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
+            l.push((format!("cpu p95 {} ms: build {} layout {} prep {} paint {}", f1(get("frame.cpu").map_or(0.0, |c| c.q(0.95) as f64 / 1e6)), f1(part("frame.build")), f1(part("frame.layout")), f1(part("frame.prepaint")), f1(part("frame.paint"))), 0)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
+            l.push((format!("present/vsync wait {} ms a frame", f1(part("frame.present"))), 0)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
         }
         None => l.push(("no frames in the last 5 s (idle)".into(), 0)), // i18n-ok: developer-only HUD and tags (dev-profile builds)
     }
-    let mut top: Vec<_> = spans.iter().filter(|(k, _)| !k.starts_with("frame") && !k.starts_with("interact") && !k.starts_with("lock.hold")).collect();
+    let mut top: Vec<_> = spans.iter().filter(|(k, _)| !k.starts_with("frame") && !k.starts_with("interact") && !k.starts_with("lock.hold") && !bp_prof::is_wait(k)).collect();
     top.sort_by(|a, b| b.1.sum.cmp(&a.1.sum));
-    l.push(("top spans            n   p95 ms  total ms".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
-    for (k, h) in top.iter().take(5) { l.push((format!("{:<18} {:>4} {:>7} {:>8}", trunc(k, 18), h.n, f1(h.q(0.95) as f64 / 1e6), f1(h.sum as f64 / 1e6)), 0)); }
+    l.push(("top spans                n  p95 ms  total ms".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
+    for (k, h) in top.iter().take(5) { l.push((format!("{:<22} {:>4} {:>7} {:>8}", trunc(k, 22), h.n, f1(h.q(0.95) as f64 / 1e6), f1(h.sum as f64 / 1e6)), 0)); }
     let mut rp: Vec<_> = counters.iter().filter(|(k, _)| k.starts_with("repaint.")).collect(); rp.sort_by(|a, b| b.1.cmp(&a.1));
     l.push(("repaint triggers".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
     if rp.is_empty() { l.push(("none".into(), 0)) }
@@ -199,8 +203,8 @@ pub fn hud_lines() -> Vec<(String, u8)> {
     if let Some((k, h)) = it.first() { l.push((format!("slowest input>paint: {} {} ms", trunc(&k[9..], 22), f1(h.max as f64 / 1e6)), if h.max > 100_000_000 { 2 } else { 0 })); } // i18n-ok: developer-only HUD and tags (dev-profile builds)
     let hub = ui(|u| u.hub.clone());
     if hub["hotspots"].is_array() {
-        l.push(("hub rpc            n   p95 ms  total ms".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
-        for s in hub["hotspots"].as_array().into_iter().flatten().take(4) { l.push((format!("{:<18} {:>4} {:>7} {:>8}", trunc(s["name"].as_str().unwrap_or("").trim_start_matches("rpc."), 18), s["n"], f1(s["p95_ms"].as_f64().unwrap_or(0.0)), f1(s["total_ms"].as_f64().unwrap_or(0.0))), 0)); }
+        l.push(("hub rpc                  n  p95 ms  total ms".into(), 1)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
+        for s in hub["hotspots"].as_array().into_iter().flatten().filter(|s| !s["name"].as_str().unwrap_or("").starts_with("rpc.dev.profile")).take(4) { l.push((format!("{:<22} {:>4} {:>7} {:>8}", trunc(s["name"].as_str().unwrap_or("").trim_start_matches("rpc."), 22), s["n"], f1(s["p95_ms"].as_f64().unwrap_or(0.0)), f1(s["total_ms"].as_f64().unwrap_or(0.0))), 0)); }
     } else if hub.is_object() { l.push(("hub: not a dev-profile build".into(), 2)) } // i18n-ok: developer-only HUD and tags (dev-profile builds)
     l.push((format!("{} hides · backplane-hub dev-profile report", crate::keys::show(HUD_KEY, cfg!(target_os = "macos"))), 0)); // i18n-ok: developer-only HUD and tags (dev-profile builds)
     l
@@ -219,6 +223,11 @@ pub fn hud(light: bool) -> Option<AnyElement> {
     Some(deferred(div().absolute().left(px(12.)).bottom(px(12.)).max_w(px(420.)).overflow_hidden().px_2().py_1().bg(c("raise")).border_1().border_color(c("line")).rounded_md()
         .text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(15.)).font(art::mono_font()).whitespace_nowrap()
         .children(lines.into_iter().map(move |(s, t)| div().overflow_hidden().text_ellipsis().text_color(match t { 1 => c("dim"), 2 => c("bad"), _ => c("text") }).child(s)))).with_priority(1001).into_any_element())
+}
+/// Where the frame's measured-from-outside spans are taken (the report's site column), once.
+fn note_sites() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| for n in ["frame", "frame.build", "frame.layout", "frame.prepaint", "frame.paint", "frame.present", "frame.cpu"] { bp_prof::note_site(n, file!(), line!(), module_path!()) });
 }
 /// The input listeners (capture phase, so the time starts before anything handles the event), on an empty element drawn last every frame.
 pub fn probe() -> AnyElement {

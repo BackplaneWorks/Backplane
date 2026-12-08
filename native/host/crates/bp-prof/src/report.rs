@@ -52,7 +52,7 @@ pub fn category(name: &str) -> &str { name.split('.').next().unwrap_or(name) }
 
 fn stat(app: &str, name: &str, h: &Hist, covered_ms: u64, site: Option<&(String, String)>) -> Value {
     let budget = crate::budget_ms(name);
-    json!({"app": app, "name": name, "category": category(name), "site": site.map(|s| s.0.as_str()), "module": site.map(|s| s.1.as_str()),
+    json!({"app": app, "name": name, "category": category(name), "wait": crate::is_wait(name), "site": site.map(|s| s.0.as_str()), "module": site.map(|s| s.1.as_str()),
         "n": h.n, "total_ms": ms(h.sum), "mean_ms": if h.n > 0 { r2(h.sum as f64 / h.n as f64 / 1e6) } else { 0.0 },
         "p50_ms": ms(h.q(0.5)), "p95_ms": ms(h.q(0.95)), "p99_ms": ms(h.q(0.99)), "max_ms": ms(h.max),
         "budget_ms": budget, "pct_budget": r2(h.q(0.95) as f64 / 1e6 / budget * 100.0), "over_budget": h.above((budget * 1e6) as u64),
@@ -66,16 +66,19 @@ pub fn trace_tree(t: &Value) -> Value {
     let nodes: Vec<(String, i64, u64, u64, u64)> = t["nodes"].as_array().into_iter().flatten().map(|n| (n[0].as_str().unwrap_or("?").into(), n[1].as_i64().unwrap_or(-1), n[2].as_u64().unwrap_or(0), n[3].as_u64().unwrap_or(0), n[4].as_u64().unwrap_or(1))).collect();
     let total = t["dur_ns"].as_u64().unwrap_or(0);
     fn kids(nodes: &[(String, i64, u64, u64, u64)], p: i64) -> Vec<Value> {
-        nodes.iter().enumerate().filter(|(_, n)| n.1 == p).map(|(i, n)| {
+        let mut v: Vec<Value> = nodes.iter().enumerate().filter(|(_, n)| n.1 == p).map(|(i, n)| {
             let ch = kids(nodes, i as i64); let child: u64 = nodes.iter().filter(|m| m.1 == i as i64).map(|m| m.3).sum();
             json!({"name": n.0, "start_ms": ms(n.2), "total_ms": ms(n.3), "self_ms": ms(n.3.saturating_sub(child)), "n": n.4, "children": ch})
-        }).collect()
+        }).collect();
+        v.sort_by(|a, b| b["total_ms"].as_f64().unwrap_or(0.0).total_cmp(&a["total_ms"].as_f64().unwrap_or(0.0))); v
     }
     let top = kids(&nodes, -1); let child: u64 = nodes.iter().filter(|n| n.1 == -1).map(|n| n.3).sum();
     let mut parts: Vec<(String, f64)> = top.iter().map(|c| (c["name"].as_str().unwrap_or("").to_string() + &if c["n"].as_u64().unwrap_or(1) > 1 { format!(" x{}", c["n"]) } else { String::new() }, c["total_ms"].as_f64().unwrap_or(0.0))).collect();
     parts.sort_by(|a, b| b.1.total_cmp(&a.1));
     let selfms = ms(total.saturating_sub(child));
-    let line = format!("{} {:.1}ms = {}{}self {:.1}", t["name"].as_str().unwrap_or("?"), ms(total), parts.iter().map(|(n, v)| format!("{n} {v:.1} + ")).collect::<String>(), "", selfms);
+    // the parts worth reading: those of 0.1 ms or more, at most eight, the rest summed
+    let shown: Vec<&(String, f64)> = parts.iter().filter(|p| p.1 >= 0.1).take(8).collect(); let rest: f64 = parts.iter().map(|p| p.1).sum::<f64>() - shown.iter().map(|p| p.1).sum::<f64>();
+    let line = format!("{} {:.1}ms = {}{}self {:.1}", t["name"].as_str().unwrap_or("?"), ms(total), shown.iter().map(|(n, v)| format!("{n} {v:.1} + ")).collect::<String>(), if rest >= 0.05 { format!("{} more {rest:.1} + ", parts.len() - shown.len()) } else { String::new() }, selfms);
     json!({"name": t["name"], "app": t["app"], "commit": t["commit"], "at_ms": t["at_ms"], "total_ms": ms(total), "self_ms": selfms, "note": t["note"], "breakdown": line, "children": top,
         "overflow": t["overflow"].as_array().into_iter().flatten().map(|o| json!({"name": o[0], "n": o[1], "total_ms": ms(o[2].as_u64().unwrap_or(0))})).collect::<Vec<_>>()})
 }
@@ -90,13 +93,17 @@ pub fn report(snaps: &[Value], o: &Opts) -> Value {
     let scoped = |n: &str| o.prefix.as_deref().map_or(true, |p| n.starts_with(p));
     // a span that cost under 0.01 ms in all is not a hotspot: counted, not listed
     let idle = a.hists.iter().filter(|((_, n), h)| scoped(n) && h.sum < 10_000).count();
-    let mut hot: Vec<Value> = a.hists.iter().filter(|((_, n), h)| scoped(n) && h.sum >= 10_000).map(|((app, n), h)| stat(app, n, h, cov(app), a.sites.get(n))).collect();
+    let mut waits: Vec<Value> = a.hists.iter().filter(|((_, n), h)| scoped(n) && h.sum >= 10_000 && crate::is_wait(n)).map(|((app, n), h)| stat(app, n, h, cov(app), a.sites.get(n))).collect();
+    waits.sort_by(|x, y| y["total_ms"].as_f64().unwrap_or(0.0).total_cmp(&x["total_ms"].as_f64().unwrap_or(0.0)));
+    let mut hot: Vec<Value> = a.hists.iter().filter(|((_, n), h)| scoped(n) && h.sum >= 10_000 && !crate::is_wait(n)).map(|((app, n), h)| stat(app, n, h, cov(app), a.sites.get(n))).collect();
     hot.sort_by(|x, y| y["total_ms"].as_f64().unwrap_or(0.0).total_cmp(&x["total_ms"].as_f64().unwrap_or(0.0)));
-    let over: Vec<Value> = { let mut v: Vec<Value> = hot.iter().filter(|s| s["pct_budget"].as_f64().unwrap_or(0.0) > 100.0 && s["n"].as_u64().unwrap_or(0) >= 5 && !s["name"].as_str().unwrap_or("").starts_with("lock.hold")).cloned().collect();
+    let over: Vec<Value> = { let mut v: Vec<Value> = hot.iter().filter(|s| s["pct_budget"].as_f64().unwrap_or(0.0) > 100.0 && s["n"].as_u64().unwrap_or(0) >= 5 && !s["name"].as_str().unwrap_or("").starts_with("lock.hold") && s["wait"] != true).cloned().collect();
         v.sort_by(|x, y| y["pct_budget"].as_f64().unwrap_or(0.0).total_cmp(&x["pct_budget"].as_f64().unwrap_or(0.0))); v.truncate(o.top); v };
     let frames: Vec<Value> = a.hists.iter().filter(|((_, n), _)| n == "frame").map(|((app, _), h)| {
         let secs = cov(app) as f64 / 1000.0;
         json!({"app": app, "n": h.n, "fps": if secs > 0.0 { r2(h.n as f64 / secs) } else { 0.0 }, "p50_ms": ms(h.q(0.5)), "p95_ms": ms(h.q(0.95)), "p99_ms": ms(h.q(0.99)), "max_ms": ms(h.max),
+            "cpu_p50_ms": a.hists.get(&(app.clone(), "frame.cpu".into())).map_or(json!(null), |c| json!(ms(c.q(0.5)))), "cpu_p95_ms": a.hists.get(&(app.clone(), "frame.cpu".into())).map_or(json!(null), |c| json!(ms(c.q(0.95)))),
+            "cpu_jank_16ms": a.hists.get(&(app.clone(), "frame.cpu".into())).map_or(json!(null), |c| json!(c.above(16_600_000))),
             "jank_16ms": a.counters.get(&(app.clone(), "frame.jank16".into())).copied().unwrap_or_else(|| h.above(16_600_000)),
             "jank_50ms": a.counters.get(&(app.clone(), "frame.jank50".into())).copied().unwrap_or_else(|| h.above(50_000_000))})
     }).collect();
@@ -117,7 +124,7 @@ pub fn report(snaps: &[Value], o: &Opts) -> Value {
     let apps: Vec<Value> = a.last.iter().map(|(app, s)| json!({"app": app, "covered_s": r2(cov(app) as f64 / 1000.0), "platform": s["platform"], "scale": s["scale"], "dirty": s["dirty"], "rss_mb": r2(s["rss_bytes"].as_u64().unwrap_or(0) as f64 / 1048576.0), "gauges": s["gauges"], "last_ts_ms": s["ts_ms"]})).collect();
     hot.truncate(o.top);
     json!({"schema_version": crate::SCHEMA, "kind": "bp-prof.report", "commit": commit, "commits_seen": all, "snapshots": a.n, "apps": apps, "rss_max_mb": r2(a.rss_max as f64 / 1048576.0),
-        "hotspots": hot, "idle_spans": idle, "over_budget": over, "frames": frames, "repaint": repaint, "locks": locks, "slow_traces": traces,
+        "hotspots": hot, "waits": waits, "idle_spans": idle, "over_budget": over, "frames": frames, "repaint": repaint, "locks": locks, "slow_traces": traces,
         "slow_roots": by_root.into_iter().map(|(k, (n, m))| json!({"name": k, "n": n, "max_ms": ms(m)})).collect::<Vec<_>>()})
 }
 
@@ -172,12 +179,14 @@ pub fn text_report(r: &Value) -> String {
     let mut o = String::new(); use std::fmt::Write;
     let _ = writeln!(o, "dev-profile report  commit {}  ({} snapshots; commits seen: {})", r["commit"].as_str().unwrap_or("?"), r["snapshots"], r["commits_seen"].as_array().map_or(0, |a| a.len()));
     for a in r["apps"].as_array().into_iter().flatten() { let _ = writeln!(o, "  {:<5} {}s profiled{}  rss {} MB  {}/{}  scale {}", a["app"].as_str().unwrap_or(""), a["covered_s"], if a["dirty"] == true { "  (dirty build)" } else { "" }, a["rss_mb"], a["platform"]["os"].as_str().unwrap_or(""), a["platform"]["arch"].as_str().unwrap_or(""), a["scale"]); }
-    for fr in r["frames"].as_array().into_iter().flatten() { let _ = writeln!(o, "\nFRAMES ({})  n {}  {} fps  p50 {}  p95 {}  p99 {}  max {} ms  jank>16.6ms {}  jank>50ms {}", fr["app"].as_str().unwrap_or(""), fr["n"], f(&fr["fps"]), f(&fr["p50_ms"]), f(&fr["p95_ms"]), f(&fr["p99_ms"]), f(&fr["max_ms"]), fr["jank_16ms"], fr["jank_50ms"]); }
+    for fr in r["frames"].as_array().into_iter().flatten() { let _ = writeln!(o, "\nFRAMES ({})  n {}  {} fps  p50 {}  p95 {}  p99 {}  max {} ms  jank>16.6ms {}  jank>50ms {}\n  the window's own work (frame.cpu, without the present/vsync wait): p50 {}  p95 {} ms  over 16.6 ms {}", fr["app"].as_str().unwrap_or(""), fr["n"], f(&fr["fps"]), f(&fr["p50_ms"]), f(&fr["p95_ms"]), f(&fr["p99_ms"]), f(&fr["max_ms"]), fr["jank_16ms"], fr["jank_50ms"], f(&fr["cpu_p50_ms"]), f(&fr["cpu_p95_ms"]), fr["cpu_jank_16ms"]); }
     let _ = writeln!(o, "\nTOP HOTSPOTS (by total wall ms)\n  {:>3} {:<5} {:<34} {:>7} {:>9} {:>7} {:>7} {:>7} {:>7} {:>6}  {}", "#", "app", "span", "count", "total ms", "p50", "p95", "p99", "max", "%bud", "site");
     for (i, s) in r["hotspots"].as_array().into_iter().flatten().enumerate() {
         let _ = writeln!(o, "  {:>3} {:<5} {:<34} {:>7} {:>9} {:>7} {:>7} {:>7} {:>7} {:>5}%  {}", i + 1, s["app"].as_str().unwrap_or(""), trunc(s["name"].as_str().unwrap_or(""), 34), s["n"], f(&s["total_ms"]), f(&s["p50_ms"]), f(&s["p95_ms"]), f(&s["p99_ms"]), f(&s["max_ms"]), f(&s["pct_budget"]), s["site"].as_str().unwrap_or("-"));
     }
     if r["idle_spans"].as_u64().unwrap_or(0) > 0 { let _ = writeln!(o, "  (+{} spans under 0.01 ms in all, not listed)", r["idle_spans"]); }
+    let wt = r["waits"].as_array().cloned().unwrap_or_default();
+    if !wt.is_empty() { let _ = writeln!(o, "\nWAITS (vsync/present, the hub, queues: time spent waiting, not working)"); for s in wt.iter().take(8) { let _ = writeln!(o, "  {:<5} {:<34} {:>7} {:>9} ms  p50 {:>7}  p95 {:>7}", s["app"].as_str().unwrap_or(""), trunc(s["name"].as_str().unwrap_or(""), 34), s["n"], f(&s["total_ms"]), f(&s["p50_ms"]), f(&s["p95_ms"])); } }
     let ob = r["over_budget"].as_array().cloned().unwrap_or_default();
     if !ob.is_empty() { let _ = writeln!(o, "\nOVER BUDGET (p95 vs budget)"); for s in &ob { let _ = writeln!(o, "  {:<5} {:<34} p95 {:>7} ms / budget {} ms = {}%  ({} of {} over)", s["app"].as_str().unwrap_or(""), trunc(s["name"].as_str().unwrap_or(""), 34), f(&s["p95_ms"]), s["budget_ms"], f(&s["pct_budget"]), s["over_budget"], s["n"]); } }
     let rp = r["repaint"].as_array().cloned().unwrap_or_default();
@@ -188,7 +197,7 @@ pub fn text_report(r: &Value) -> String {
     let tr = r["slow_traces"].as_array().cloned().unwrap_or_default();
     if !tr.is_empty() { let _ = writeln!(o, "\nSLOWEST TRACES");
         for t in &tr { let _ = writeln!(o, "  [{}] {}{}", t["app"].as_str().unwrap_or(""), t["breakdown"].as_str().unwrap_or(""), t["note"].as_str().filter(|n| !n.is_empty()).map_or(String::new(), |n| format!("   ({n})")));
-            fn walk(o: &mut String, c: &[Value], d: usize) { for x in c.iter().take(12) { let _ = writeln!(o, "    {}{:<w$} {:>8} ms  self {:>7}{}", "  ".repeat(d), trunc(x["name"].as_str().unwrap_or(""), 30), f(&x["total_ms"]), f(&x["self_ms"]), if x["n"].as_u64().unwrap_or(1) > 1 { format!("  x{}", x["n"]) } else { String::new() }, w = 30 - 2 * d.min(6)); if d < 5 { walk(o, x["children"].as_array().map_or(&[][..], |v| v), d + 1) } } }
+            fn walk(o: &mut String, c: &[Value], d: usize) { for x in c.iter().filter(|x| x["total_ms"].as_f64().unwrap_or(0.0) >= 0.05).take(10) { let _ = writeln!(o, "    {}{:<w$} {:>8} ms  self {:>7}{}", "  ".repeat(d), trunc(x["name"].as_str().unwrap_or(""), 30), f(&x["total_ms"]), f(&x["self_ms"]), if x["n"].as_u64().unwrap_or(1) > 1 { format!("  x{}", x["n"]) } else { String::new() }, w = 30 - 2 * d.min(6)); if d < 5 { walk(o, x["children"].as_array().map_or(&[][..], |v| v), d + 1) } } }
             walk(&mut o, t["children"].as_array().map_or(&[][..], |v| v), 0); } }
     o
 }
