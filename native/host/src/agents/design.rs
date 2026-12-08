@@ -432,6 +432,21 @@ impl Agents {
         };
         let routed = kc::route(&abs);
         let path = if std::path::Path::new(&routed).is_file() { routed } else { abs };
+        if crate::files::kicad::tscircuit::is_source(&path) {
+            let root = self.world().await.cwd(thread);
+            let kind = match a["kind"].as_str().unwrap_or("") {
+                "" | "board" | "pcb" => 0, "schematic" | "sch" => 1, "3d" | "pcb3d" | "mech" => 2,
+                _ => return fail("Choose board, schematic, or 3d for this circuit"),
+            };
+            let cli = self.hub.setting("tscircuit.path").await.unwrap_or_default();
+            let rev = crate::files::kicad::watch::stamp(&path).rev;
+            let artifact = match crate::files::kicad::tscircuit::artifact(&self.hub.cfg.home, &root, &path, &rev, kind, &cli).await {
+                Ok(file) => file, Err(error) => return fail(&error),
+            };
+            let mut args = a.clone();
+            if kind == 2 { args["kind"] = json!("mech"); }
+            return crate::files::kicad::vrender::call(&self.hub, &artifact.to_string_lossy(), &args).await
+        }
         crate::files::kicad::vrender::call(&self.hub, &path, a).await
     }
     /// Combined `viewer_show` + `viewer_render` when `viewer_show {render: true}` is called.

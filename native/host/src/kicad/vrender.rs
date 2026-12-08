@@ -1150,9 +1150,9 @@ async fn rasterize_svg_to_png(svg_path: &Path, png_path: &Path, px_w: u32, vb: B
     }
 }
 
-struct StageDir(PathBuf);
+pub(super) struct StageDir(pub(super) PathBuf);
 impl StageDir {
-    fn new(base: &Path) -> Result<Self, String> {
+    pub(super) fn new(base: &Path) -> Result<Self, String> {
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = base.join(format!(".tmp-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir)
