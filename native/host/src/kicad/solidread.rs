@@ -240,6 +240,7 @@ pub fn part_tris(bytes: &[u8]) -> Option<(Vec<glb::Tri3>, Vec<u8>)> {
 pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> {
     let (mut ts, faces) = glb::tris_faces(bytes)?;
     if step { solid::metres(&mut ts); solid::upright(&mut ts) } // a part from STEP stands Z up, in metres
+    else if glb::is_circuit_json_glb(bytes) { solid::metres(&mut ts) } // circuit-json-to-gltf exports Y up in millimetres
     // a STEP is sent as meshed while it fits (the grid of `thin` made small holes in big assemblies jagged), with its B-rep faces when
     // its mesher said them and nothing was thinned; a board as always
     // (a board's thinned model within STEP_TRIS too: one read past its size limit on the person's word goes out in one frame)
@@ -458,5 +459,14 @@ mod tests {
         for bad in ["", ".partial", ".install-123", "settings", "data", "control", "0.50.0-rc1"] {
             assert_eq!(parse_version(bad), None, "{bad}");
         }
+    }
+    #[test] fn circuit_json_glb_scales_millimetres_to_wire_units() {
+        let j = r#"{"asset":{"version":"2.0","generator":"circuit-json-to-gltf"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"name":"GreenSideMaterial_3","pbrMetallicRoughness":{"baseColorFactor":[0.04,0.16,0.08,1]}}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
+        let bytes = glb::tests::glb(j, &glb::tests::floats(&[-12.0, 0.8, -7.0, 12.0, 0.8, -7.0, 12.0, 0.8, 7.0]));
+        let pl = plot_of(&bytes, false).unwrap();
+        let so = pl.solid.unwrap();
+        let b = so.b.map(|v| v as i32);
+        // 24 mm x 14 mm board at y=0.8 mm -> board axes x=[-1200..1200], y=[-700..700], z=80 (10 um wire units)
+        assert_eq!(b, [-1200, -700, 80, 1200, 700, 80], "tscircuit GLB must scale mm to 10 um wire units (not 1000x larger): {b:?}");
     }
 }

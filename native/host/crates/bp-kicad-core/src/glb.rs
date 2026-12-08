@@ -304,7 +304,7 @@ fn board_name<'a>(meshes: &Tbl<'a>, pcb: &'a str) -> &'a str {
 
 // Triangles ---------------------------------------------------------------------------------------------------------------------
 
-struct Gltf<'a> { accs: Tbl<'a>, views: Tbl<'a>, mats: Tbl<'a>, bin: Bin<'a>, pcb: &'a str }
+struct Gltf<'a> { accs: Tbl<'a>, views: Tbl<'a>, mats: Tbl<'a>, bin: Bin<'a>, pcb: &'a str, textured_fallback: Option<u32> }
 /// Prim.tris: a primitive's triangles onto `out` (only mode 4 draws); `name` is its mesh's
 /// `faces`: each triangle's B-rep face onto it, numbered across the file from `next` (backplane-step2glb's `extras.faces`, the first vertex
 /// of each face); it is left as it is, and `next` unmoved, for a primitive that does not say them.
@@ -313,7 +313,17 @@ fn prim(p: &J, name: &str, g: &Gltf, m: &M4, out: &mut Vec<Tri3>, faces: &mut Ve
     let vs = positions(&Acc::of(g.accs.at(p.get_obj("attributes").get_u32("POSITION", 0)), &g.views), &g.bin, m)?;
     let col = if p.get("material").is_some() {
         let mat = g.mats.at(p.get_u32("material", 0));
-        match layer_of(name, g.pcb) { (true, mask) => board_color(mat, mask), _ => color(mat) }
+        match layer_of(name, g.pcb) {
+            (true, mask) => board_color(mat, mask),
+            _ => {
+                let c = color(mat);
+                if c == 0xffffff && mat.get_obj("pbrMetallicRoughness").get("baseColorTexture").is_some() {
+                    g.textured_fallback.unwrap_or(c)
+                } else {
+                    c
+                }
+            }
+        }
     } else { 13421772 };
     let starts = p.get_obj("extras").u32s("faces");
     let (first, said) = (out.len(), !starts.is_empty() && starts.windows(2).all(|w| w[0] < w[1]));
@@ -351,6 +361,15 @@ pub fn kicad_board(bs: &[u8]) -> String {
     if !extras.get_str("generator", "").starts_with("KiCad") { return String::new() }
     board_name(&Tbl { xs: j.get_obj("meshes").elems() }, extras.get_str("pcb_name", "")).to_string()
 }
+/// Whether a GLB was exported by `circuit-json-to-gltf` (tscircuit), which writes Y-up coordinates
+/// in millimetres instead of glTF metres.
+pub fn is_circuit_json_glb(bs: &[u8]) -> bool {
+    if word_at(bs, 0) != 1179937895 { return false }
+    let jl = word_at(bs, 12) as usize;
+    let json = bs.get(20..).map(|r| &r[..jl.min(r.len())]).unwrap_or(&[]);
+    let Ok(Some(j)) = parse(&String::from_utf8_lossy(json)) else { return false };
+    j.get_obj("asset").get_str("generator", "").starts_with("circuit-json-to-gltf")
+}
 pub fn tris(bs: &[u8]) -> Result<Vec<Tri3>, TooBig> { tris_faces(bs).map(|t| t.0) }
 /// `tris`, and each triangle's B-rep face where the file says them (backplane-step2glb's GLB: `extras.faces`); else none (empty).
 pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
@@ -364,9 +383,20 @@ pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
     let body = usize::try_from(rest + 8).ok().and_then(|at| bs.get(at..)).unwrap_or(&[]);
     let bin = Bin::from_bytes(body, n);
     let (nodes, meshes) = (Tbl { xs: j.get_obj("nodes").elems() }, Tbl { xs: j.get_obj("meshes").elems() });
-    let extras = j.get_obj("asset").get_obj("extras");
+    let asset = j.get_obj("asset");
+    let extras = asset.get_obj("extras");
     let pcb = if extras.get_str("generator", "").starts_with("KiCad") { board_name(&meshes, extras.get_str("pcb_name", "")) } else { "" };
-    let g = Gltf { accs: Tbl { xs: j.get_obj("accessors").elems() }, views: Tbl { xs: j.get_obj("bufferViews").elems() }, mats: Tbl { xs: j.get_obj("materials").elems() }, bin, pcb };
+    let mats = Tbl { xs: j.get_obj("materials").elems() };
+    // circuit-json-to-gltf paints top/bottom board quads via baseColorTexture with a white baseColorFactor
+    // while writing the true soldermask colour on its sibling `*SideMaterial*`; inherit that colour in untextured views.
+    let textured_fallback = if asset.get_str("generator", "").starts_with("circuit-json-to-gltf") {
+        mats.xs.iter()
+            .find(|m| m.get_str("name", "").contains("SideMaterial") && m.get_obj("pbrMetallicRoughness").get("baseColorFactor").is_some())
+            .map(color)
+    } else {
+        None
+    };
+    let g = Gltf { accs: Tbl { xs: j.get_obj("accessors").elems() }, views: Tbl { xs: j.get_obj("bufferViews").elems() }, mats, bin, pcb, textured_fallback };
     let scenes = Tbl { xs: j.get_obj("scenes").elems() };
     let roots = scenes.at(j.get_u32("scene", 0)).u32s("nodes");
     // Walk.go: depth first over the node forest, the first child next; fuel bounds the visits
@@ -503,6 +533,15 @@ pub mod tests {
         assert_eq!(m(r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}"#), 0xffffff);
         assert_eq!(m(r#"{"pbrMetallicRoughness":{"baseColorFactor":[2,-1,0.5,0.5]},"alphaMode":"BLEND"}"#), 0x7fff0080);
         assert_eq!(m("{}"), 0xffffff);
+    }
+    #[test] fn circuit_json_glb_inherits_soldermask_for_textured_faces_and_detects_mm_generator() {
+        let j = r#"{"asset":{"version":"2.0","generator":"circuit-json-to-gltf"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"name":"TopMaterial_1","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"baseColorFactor":[1,1,1,1]}},{"name":"GreenSideMaterial_3","pbrMetallicRoughness":{"baseColorFactor":[0.04,0.16,0.08,1]}}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
+        let bytes = glb(j, &floats(&[-12.0, 0.8, -7.0, 12.0, 0.8, -7.0, 12.0, 0.8, 7.0]));
+        assert!(is_circuit_json_glb(&bytes));
+        assert!(!is_circuit_json_glb(&one()));
+        let t = tris(&bytes).unwrap();
+        assert_eq!(t.len(), 1);
+        assert_eq!(t[0].color, 0x0a2914, "textured board face should use sibling SideMaterial soldermask colour instead of solid white");
     }
     }
 }
