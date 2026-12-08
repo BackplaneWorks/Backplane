@@ -394,11 +394,11 @@ export class PlanFloorplannerCanvas {
     const items = l.items ?? [];
     const isSeed = this.state?.seed === true;
     const st = isSeed ? { key: "gpui.mgmt.plan.preview", label: "Preview", tone: "accent" } : layerStatusBadge(l);
+    const hasAwaiting = !isSeed && items.some((i) => i.state === "proposed" || i.state === "edited");
     slot.statusEl.className = `bp-plan-card-status tone-${st.tone === "warn" ? "dim" : st.tone}`;
     slot.statusEl.textContent = items.length > 0 ? t(st.key, st.label) : "";
-    slot.statusEl.classList.toggle("bp-hidden", items.length === 0);
+    slot.statusEl.classList.toggle("bp-hidden", items.length === 0 || hasAwaiting);
 
-    const hasAwaiting = !isSeed && items.some((i) => i.state === "proposed" || i.state === "edited");
     if (slot.okBtn) slot.okBtn.classList.toggle("bp-hidden", !hasAwaiting);
     if (slot.noBtn) slot.noBtn.classList.toggle("bp-hidden", !hasAwaiting);
 

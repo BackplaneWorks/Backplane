@@ -240,7 +240,7 @@ struct DataPlanFloorplannerView: View {
                 }
                 if panel.empty && !panel.seed {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("How it works: 1. Generate or let the agent propose corridors & power zones · 2. Edit, lock, and approve routes · 3. Agent routes only approved copper · 4. Verify DRC & skew.")
+                        Text(Tr.k("gpui.mgmt.plan.emptysub"))
                             .dui(12).foregroundStyle(BackplaneDesign.faint)
                         Spacer()
                     }
@@ -417,15 +417,17 @@ struct DataPlanFloorplannerView: View {
             switch guide.phase {
             case "verified": return BackplaneDesign.ok
             case "blocked", "rejected": return BackplaneDesign.bad
-            case "awaiting", "seed", "partial": return BackplaneDesign.warn
+            case "awaiting", "seed", "partial", "paused": return BackplaneDesign.warn
             case "routing", "ready", "routed": return BackplaneDesign.accent
             default: return BackplaneDesign.dim
             }
         }()
         let actorLabel: String = {
+            if !guide.actorLabel.isEmpty { return guide.actorLabel }
             switch guide.actor {
             case "you": return "Your turn"
             case "agent": return guide.phase == "routing" ? "Agent routing" : "Waiting on agent"
+            case "saved": return "Was routing when saved"
             case "done": return "Complete"
             default: return "Ready"
             }
@@ -1069,6 +1071,20 @@ struct DataPlanFloorplannerView: View {
     }
 
     private func statusMeta(_ d: PlanPanel) -> (String, Color) {
+        if let g = d.guide, !g.badgeLabel.isEmpty {
+            let col: Color = {
+                switch g.badgeTone {
+                case "ok": return BackplaneDesign.ok
+                case "warn": return BackplaneDesign.warn
+                case "bad": return BackplaneDesign.bad
+                case "accent": return BackplaneDesign.accent
+                default: return BackplaneDesign.dim
+                }
+            }()
+            return (g.badgeLabel, col)
+        }
+        if d.seed { return ("Preview", BackplaneDesign.accent) }
+        if d.paused { return ("Paused", BackplaneDesign.warn) }
         let s = d.status
         if s == "blocked" || d.blocked > 0 { return ("gpui.mgmt.plan.st.blocked", BackplaneDesign.bad) }
         if s == "routing" || d.routing { return ("gpui.mgmt.plan.st.routing", BackplaneDesign.accent) }

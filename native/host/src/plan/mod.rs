@@ -296,6 +296,10 @@ pub async fn tool(hub: &Arc<Hub>, thread: &str, name: &str, a: &Value) -> Result
             // the audit gate, here, before KiCad is asked
             let p = read_plan(hub, Some(thread), &pcb, false).await?;
             gate(&p, &ids)?;
+            // Re-check pause state immediately before dispatch in case plan.stop arrived during read_plan.
+            if is_paused(&pcb) {
+                return Err("routing is paused by the person (Stop routing); wait until they press Resume routing in the Plan panel".into());
+            }
             call(hub, Some(thread), &pcb, "RoutePlan", json!({"board": spec(&pcb), "ids": ids, "max_nets": a["max_nets"].as_i64().unwrap_or(0)})).await.map_err(|e| route_busy(&e))?
         }
         "plan_stop" => {
@@ -587,6 +591,9 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
     let target = if yes { "approved" } else { "rejected" };
     let mut changed = Vec::new();
     let keep_done = |v: &Value| matches!(v["status"].as_str(), Some("routed" | "verified"));
+    // Bulk approval ("Approve all (N)" / "Approve layer") must not silently overturn
+    // items the person explicitly rejected or items that failed routing.
+    let keep_bulk = |v: &Value| keep_done(v) || (yes && matches!(v["status"].as_str(), Some("rejected" | "failed")));
     if !layer.is_empty() && ids.is_empty() {
         if let Some(layers) = plan["layers"].as_array_mut() {
             if let Some(lv) = layers.iter_mut().find(|l| l["layer"] == layer) {
@@ -597,7 +604,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
         }
         for k in ["corridors", "planes"] {
             for it in plan[k].as_array_mut().into_iter().flatten() {
-                if it["layer"] == layer && !keep_done(it) {
+                if it["layer"] == layer && !keep_bulk(it) {
                     it["status"] = json!(target);
                     if let Some(id) = it["id"].as_str() { changed.push(id.to_string()); }
                 }
@@ -621,7 +628,7 @@ pub fn apply_person_approve(plan: &mut Value, layer: &str, ids: &[String], yes: 
         }
         for k in ["corridors", "planes"] {
             for it in plan[k].as_array_mut().into_iter().flatten() {
-                if !keep_done(it) {
+                if !keep_bulk(it) {
                     it["status"] = json!(target);
                     if let Some(id) = it["id"].as_str() { changed.push(id.to_string()); }
                 }
@@ -991,13 +998,27 @@ impl RpcHandler for Rpc {
                     "plan.seed" => seed_save(hub, &pcb, p["redo"] == true).await,
                     "plan.focus" => panel::focus(hub, if sv(p, "pro").is_empty() { sv(p, "path") } else { sv(p, "pro") }, sv(p, "id")).await,
                     "plan.stop" => {
+                        // Snapshot approved/routing IDs before StopPlanRouting (which in KiCad resets
+                        // unrouted approved corridors back to proposed; credit p2-opus) so Pause keeps
+                        // the person's approvals intact for Resume.
+                        let pre_ids = read_plan(hub, None, &pcb, false).await.ok()
+                            .map(|p| approved_or_routing_ids(&p))
+                            .unwrap_or_default();
                         set_paused(&pcb, true);
                         let r = call(hub, None, &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await;
+                        if r.is_ok() && !pre_ids.is_empty() {
+                            if let Ok(after) = read_plan(hub, None, &pcb, false).await {
+                                let reverted = reverted_proposed_ids(&pre_ids, &after);
+                                if !reverted.is_empty() {
+                                    let _ = approve(hub, &pcb, "", &reverted, true).await;
+                                }
+                            }
+                        }
                         events::settle(hub, &pcb).await;
                         if !path.is_empty() { panel::publish(hub, path).await }
                         match r {
-                            Ok(mut v) => { if v.is_object() { v["paused"] = json!(true); } Ok(v) }
-                            Err(_) => Ok(json!({"paused": true})),
+                            Ok(mut v) => { if v.is_object() { v["paused"] = json!(true); v["in_flight_stopped"] = json!(true); } Ok(v) }
+                            Err(e) => Ok(json!({"paused": true, "in_flight_stopped": false, "stop_error": e})),
                         }
                     }
                     "plan.resume" => {
@@ -1023,6 +1044,24 @@ impl RpcHandler for Rpc {
             vec![match r { Ok(v) => json!({"t": "reply", "id": id, "ok": true, "result": v}), Err(e) => json!({"t": "reply", "id": id, "ok": false, "error": e}) }]
         })
     }
+}
+
+/// IDs of corridors/planes currently approved or actively routing (snapshotted before StopPlanRouting).
+pub fn approved_or_routing_ids(plan: &Value) -> Vec<String> {
+    items(plan)
+        .into_iter()
+        .filter(|it| matches!(it.status.as_str(), "approved" | "routing"))
+        .map(|it| it.id)
+        .collect()
+}
+
+/// Subset of `before` IDs that StopPlanRouting reverted back to `proposed`.
+pub fn reverted_proposed_ids(before: &[String], after: &Value) -> Vec<String> {
+    items(after)
+        .into_iter()
+        .filter(|it| it.status == "proposed" && before.iter().any(|b| b == &it.id))
+        .map(|it| it.id)
+        .collect()
 }
 
 pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
@@ -1354,5 +1393,45 @@ mod tests {
         assert!(ms.contains(&"plan.stop"));
         assert!(ms.contains(&"plan.resume"));
         assert!(ms.contains(&"plan.seed"));
+
+        // Bulk approval must preserve explicitly rejected/failed items; explicit ID re-approval still works.
+        let mut p = json!({
+            "revision": 1,
+            "layers": [{"layer": "F.Cu", "status": "proposed"}],
+            "corridors": [
+                {"id": "c1", "layer": "F.Cu", "status": "rejected"},
+                {"id": "c2", "layer": "F.Cu", "status": "proposed"},
+                {"id": "c3", "layer": "F.Cu", "status": "failed"}
+            ]
+        });
+        let ch = apply_person_approve(&mut p, "", &[], true);
+        assert_eq!(ch, ["c2"]);
+        assert_eq!(p["corridors"][0]["status"], "rejected", "bulk approve must not overturn rejected item");
+        assert_eq!(p["corridors"][1]["status"], "approved");
+        assert_eq!(p["corridors"][2]["status"], "failed", "bulk approve must not overturn failed item");
+        let ch_explicit = apply_person_approve(&mut p, "", &["c1".into()], true);
+        assert_eq!(ch_explicit, ["c1"]);
+        assert_eq!(p["corridors"][0]["status"], "approved", "explicit per-item approve re-approves rejected item");
+
+        // StopPlanRouting approval preservation: snapshot approved/routing, restore only those reverted to proposed.
+        let before_stop = json!({
+            "corridors": [
+                {"id": "c1", "status": "routed"},
+                {"id": "c2", "status": "routing"},
+                {"id": "c3", "status": "approved"},
+                {"id": "c4", "status": "proposed"}
+            ]
+        });
+        let snap = approved_or_routing_ids(&before_stop);
+        assert_eq!(snap, ["c2", "c3"]);
+        let after_stop = json!({
+            "corridors": [
+                {"id": "c1", "status": "routed"},
+                {"id": "c2", "status": "proposed"},
+                {"id": "c3", "status": "proposed"},
+                {"id": "c4", "status": "proposed"}
+            ]
+        });
+        assert_eq!(reverted_proposed_ids(&snap, &after_stop), ["c2", "c3"], "only previously approved/routing items are restored; untouched proposed stays proposed");
     }
 }

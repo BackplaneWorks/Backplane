@@ -112,7 +112,8 @@ export class MgmtStrip {
   private planStatus = "";
   private planSelectedId = "";
   private planStackupOpen = false;
-  private planViewMode: PlanViewMode = "split";
+  private planViewMode: PlanViewMode = typeof window !== "undefined" && window.innerWidth <= 600 ? "list" : "split";
+  private planViewModePinned = false;
   private planGridMode: PlanGridMode = "pair";
   private planSyncZoom = true;
   private planExpanded = false;
@@ -1405,12 +1406,6 @@ export class MgmtStrip {
           ? t("web.plan.awaiting", "{n} awaiting approval", { n: awaiting })
           : t("gpui.mgmt.plan.nothing", "Nothing awaits your approval");
       toggleRow.appendChild(counts);
-      if (!d.live && !d.seed) {
-        const saved = document.createElement("span");
-        saved.className = "bp-mgmt-pill";
-        saved.textContent = t("gpui.mgmt.plan.saved", "saved plan");
-        toggleRow.appendChild(saved);
-      }
     } else {
       const spEmpty = document.createElement("span");
       spEmpty.className = "bp-mgmt-flex1";
@@ -1433,18 +1428,16 @@ export class MgmtStrip {
     offBtn.addEventListener("click", () => sendPlan("plan.enable", { on: false }));
     toggleRow.append(onBtn, offBtn);
     planHdr.appendChild(toggleRow);
-    if (segTotal > 0) {
+    if (!d.empty && totalN > 0 && (doneN > 0 || d.routing === true)) {
       const segBar = document.createElement("div");
       segBar.className = "bp-plan-segbar";
-      for (const s of segs) {
-        if (s.count <= 0) continue;
-        const fill = document.createElement("div");
-        fill.className = `bp-plan-seg bp-tone-bg-${s.tone}`;
-        fill.style.flexGrow = String(s.count);
-        segBar.appendChild(fill);
-      }
+      const fill = document.createElement("div");
+      fill.className = `bp-plan-seg ${d.status === "verified" || doneN === totalN ? "bp-tone-bg-ok" : "bp-tone-bg-accent"}`;
+      fill.style.width = `${Math.max(0, Math.min(100, Math.round((doneN / totalN) * 100)))}%`;
+      segBar.appendChild(fill);
       planHdr.appendChild(segBar);
     }
+    void segTotal;
     wrap.appendChild(planHdr);
 
     for (const e of d.elsewhere ?? []) {
@@ -1492,15 +1485,19 @@ export class MgmtStrip {
               ? "accent"
               : "dim";
     const actorLbl =
-      guide.actor === "you"
-        ? t("gpui.mgmt.plan.actor.you", "Your turn")
-        : guide.actor === "agent"
-          ? (guide.phase === "routing"
-              ? t("gpui.mgmt.plan.actor.routing", "Agent routing")
-              : t("gpui.mgmt.plan.actor.agent", "Waiting on agent"))
-          : guide.actor === "done"
-            ? t("gpui.mgmt.plan.actor.done", "Complete")
-            : t("gpui.mgmt.plan.actor.ready", "Ready");
+      guide.actor_label
+        ? guide.actor_label
+        : guide.actor === "you"
+          ? t("gpui.mgmt.plan.actor.you", "Your turn")
+          : guide.actor === "agent"
+            ? (guide.phase === "routing"
+                ? t("gpui.mgmt.plan.actor.routing", "Agent routing")
+                : t("gpui.mgmt.plan.actor.agent", "Waiting on agent"))
+            : guide.actor === "saved"
+              ? t("gpui.mgmt.plan.actor.saved", "Was routing when saved")
+              : guide.actor === "done"
+                ? t("gpui.mgmt.plan.actor.done", "Complete")
+                : t("gpui.mgmt.plan.actor.ready", "Ready");
     const actorTone =
       guide.actor === "you"
         ? (guide.phase === "blocked" ? "bad" : "warn")
@@ -1590,7 +1587,7 @@ export class MgmtStrip {
           const bid = guide.blocker_item?.id;
           if (bid) {
             this.planSelectedId = bid;
-            sendPlan("plan.focus", { id: bid });
+            if (d.live) sendPlan("plan.focus", { id: bid });
             this.render();
           }
           break;
@@ -1645,7 +1642,7 @@ export class MgmtStrip {
       appBtn.textContent = `${t("gpui.mgmt.plan.approveawaiting", "Approve awaiting")} (${awaiting})`;
       appBtn.addEventListener("click", () => sendPlan("plan.approve", { layer: "", ids: [], approve: true }));
       gActions.appendChild(appBtn);
-    } else if (!d.empty && !isSeed && guide.phase !== "routing" && guide.phase !== "rejected" && guide.phase !== "verified") {
+    } else if (!d.empty && !isSeed && doneN === 0 && guide.phase !== "routing" && guide.phase !== "paused" && guide.phase !== "blocked" && guide.phase !== "rejected" && guide.phase !== "verified") {
       const redoBtn = document.createElement("button");
       redoBtn.type = "button";
       redoBtn.className = "bp-mgmt-btn";
@@ -1760,18 +1757,24 @@ export class MgmtStrip {
       return b;
     };
 
+    if (!this.planViewModePinned && typeof window !== "undefined" && window.innerWidth <= 600) {
+      this.planViewMode = "list";
+    }
     const viewBar = document.createElement("div");
     viewBar.className = "bp-plan-viewbar";
     viewBar.append(
       mkChip(t("gpui.mgmt.plan.view.canvas", "Canvas"), this.planViewMode === "canvas", "mgmt-plan-view-canvas", () => {
+        this.planViewModePinned = true;
         this.planViewMode = "canvas";
         this.render();
       }),
       mkChip(t("gpui.mgmt.plan.view.split", "Split"), this.planViewMode === "split", "mgmt-plan-view-split", () => {
+        this.planViewModePinned = true;
         this.planViewMode = "split";
         this.render();
       }),
       mkChip(t("gpui.mgmt.plan.view.list", "List"), this.planViewMode === "list", "mgmt-plan-view-list", () => {
+        this.planViewModePinned = true;
         this.planViewMode = "list";
         this.render();
       }),
@@ -2445,12 +2448,12 @@ export class MgmtStrip {
           fix.type = "button";
           fix.className = "bp-mgmt-btn bp-plan-mini-btn";
           fix.setAttribute("data-testid", `mgmt-plan-fix-${it.id}`);
-          fix.textContent = t("gpui.mgmt.plan.fix", "Fix");
+          fix.textContent = t("gpui.mgmt.plan.inspect_blocker", "Inspect blocker");
           fix.title = t("gpui.mgmt.plan.fix.hint", "Open route inspector to adjust width, layer, or note");
           fix.addEventListener("click", (e) => {
             e.stopPropagation();
             this.planSelectedId = it.id;
-            sendPlan("plan.focus", { id: it.id });
+            if (d.live) sendPlan("plan.focus", { id: it.id });
             this.render();
           });
           line.appendChild(fix);
@@ -2489,7 +2492,7 @@ export class MgmtStrip {
 
         row.addEventListener("click", () => {
           this.planSelectedId = it.id;
-          sendPlan("plan.focus", { id: it.id });
+          if (d.live) sendPlan("plan.focus", { id: it.id });
           this.render();
         });
         listEl.appendChild(row);
@@ -2504,7 +2507,7 @@ export class MgmtStrip {
             this.render();
           },
           onFocusItem: (id) => {
-            sendPlan("plan.focus", { id });
+            if (d.live) sendPlan("plan.focus", { id });
           },
           onDragEnd: () => {
             if (this.planRenderDeferred) {

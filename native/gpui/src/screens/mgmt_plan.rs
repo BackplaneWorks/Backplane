@@ -362,8 +362,7 @@ fn heading(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpla
                     else if d["seed"] == true { format!("{total_n} {}", if total_n == 1 { trs("route") } else { trs("routes") }) }
                     else if awaiting > 0 { format!("{awaiting} {} · {done_n}/{total_n} {}", trs("to review"), trs("routed")) }
                     else { format!("{done_n}/{total_n} {}", trs("routed")) }
-                } else if awaiting > 0 { tf("gpui.mgmt.plan.awaiting", &[("n", awaiting.into())]) } else { trs("Nothing awaits your approval") }))
-            .when(!d["live"].as_bool().unwrap_or(false) && d["seed"] != true, |x| x.child(div().px_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(trs("saved plan"))));
+                } else if awaiting > 0 { tf("gpui.mgmt.plan.awaiting", &[("n", awaiting.into())]) } else { trs("Nothing awaits your approval") }));
     } else {
         row = row.child(div().flex_1());
     }
@@ -374,15 +373,12 @@ fn heading(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpla
 
     let mut hdr = div().flex_shrink_0().flex().flex_col().bg(c("panel")).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.)).child(row);
     if !empty {
-        let segs = progress_segments(d);
-        let seg_total: u64 = segs.iter().map(|(n, _)| *n).sum();
-        if seg_total > 0 {
-            hdr = hdr.child(div().w_full().h(px(3.)).bg(c("line")).flex()
-                .children(segs.into_iter().filter(|(n, _)| *n > 0).map(|(n, tone)| {
-                    let mut bar = div().h_full().bg(c(tone));
-                    bar.style().flex_grow = Some(n as f32);
-                    bar
-                })));
+        let done_n = d["done"].as_u64().unwrap_or(0);
+        let total_n = d["total"].as_u64().unwrap_or(0);
+        if total_n > 0 && (done_n > 0 || d["routing"] == true) {
+            let frac = (done_n as f32 / total_n as f32).clamp(0.0, 1.0);
+            let tone = if s(d, "status") == "verified" || done_n == total_n { "ok" } else { "accent" };
+            hdr = hdr.child(div().w_full().h(px(2.)).bg(c("line")).child(div().h_full().w(relative(frac)).bg(c(tone))));
         }
     }
 
@@ -505,30 +501,28 @@ fn guide_card(cx: &mut Context<Backplane>, d: &Value, guide: &Value, light: bool
         "routing" | "ready" | "routed" => "accent",
         _ => "dim",
     };
+    let actor_raw = s(guide, "actor_label");
     let (actor_lbl, actor_tone) = match actor {
-        "you" => (trs("Your turn"), if phase == "blocked" { "bad" } else { "warn" }),
-        "agent" => (if phase == "routing" { trs("Agent routing") } else { trs("Waiting on agent") }, "accent"),
-        "done" => (trs("Complete"), "ok"),
-        _ => (trs("Ready"), "dim"),
+        "you" => (if !actor_raw.is_empty() { trs(actor_raw) } else { trs("Your turn") }, if phase == "blocked" { "bad" } else { "warn" }),
+        "agent" => (if !actor_raw.is_empty() { trs(actor_raw) } else if phase == "routing" { trs("Agent routing") } else { trs("Waiting on agent") }, "accent"),
+        "saved" => (if !actor_raw.is_empty() { trs(actor_raw) } else { trs("Was routing when saved") }, "dim"),
+        "done" => (if !actor_raw.is_empty() { trs(actor_raw) } else { trs("Complete") }, "ok"),
+        _ => (if !actor_raw.is_empty() { trs(actor_raw) } else { trs("Ready") }, "dim"),
     };
 
-    let mut card = div()
+    let mut content = div()
         .id("plan-guide-card")
         .flex_shrink_0()
-        .flex()
-        .flex_row()
-        .bg(c("panel"))
-        .border_b_1()
-        .border_color(c("rule"));
-
-    let mut content = div()
-        .flex_1()
-        .min_w_0()
+        .w_full()
         .flex()
         .flex_col()
         .gap(px(4.))
         .px_2()
         .py(px(6.))
+        .bg(c("panel"))
+        .border_b_1()
+        .border_l_2()
+        .border_color(c(accent))
         .child(
             div()
                 .flex()
@@ -648,7 +642,7 @@ fn guide_card(cx: &mut Context<Backplane>, d: &Value, guide: &Value, light: bool
     } else if phase == "blocked" && awaiting > 0 {
         has_any_action = true;
         actions = actions.child(btn(cx, light, "mgmt:plan:approve-all".into(), format!("{} ({awaiting})", trs("Approve awaiting")), false, |a, cx| approve(a, "", &[], true, cx)));
-    } else if !is_empty && !is_seed && phase != "routing" && phase != "rejected" && phase != "verified" {
+    } else if !is_empty && !is_seed && d["done"].as_u64().unwrap_or(0) == 0 && phase != "routing" && phase != "paused" && phase != "blocked" && phase != "rejected" && phase != "verified" {
         has_any_action = true;
         actions = actions.child(btn(cx, light, "mgmt:plan:seed-redo".into(), trs("Regenerate"), false, |a, cx| send(a, "plan.seed", json!({"redo": true}), cx)));
     }
@@ -656,11 +650,7 @@ fn guide_card(cx: &mut Context<Backplane>, d: &Value, guide: &Value, light: bool
         content = content.child(actions);
     }
 
-    card = card
-        .border_l_2()
-        .border_color(c(accent))
-        .child(content);
-    card.into_any_element()
+    content.into_any_element()
 }
 
 pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
@@ -905,15 +895,28 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(px(6.))
-                    .child(div().size(px(10.)).bg(rgb(col)))
-                    .child(div().font_weight(FontWeight::BOLD).text_color(c("text")).child(name))
-                    .child(div().text_color(c("dim")).child(cur_layer_title.clone()))
-                    .when(edited, |x| x.child(div().px_1().border_1().border_color(c("warn")).text_size(crate::scale::tpx(10.)).text_color(c("warn")).child(trs("Edited"))))
-                    .when(locked, |x| x.child(div().px_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(trs("Locked"))))
+                    .child(div().flex_shrink_0().size(px(10.)).bg(rgb(col)))
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::BOLD).text_color(c("text")).child(name))
+                    .child(div().flex_shrink_0().text_color(c("dim")).child(cur_layer_title.clone()))
+                    .when(edited, |x| x.child(div().flex_shrink_0().px_1().border_1().border_color(c("warn")).text_size(crate::scale::tpx(10.)).text_color(c("warn")).child(trs("Edited"))))
+                    .when(locked, |x| x.child(div().flex_shrink_0().px_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(trs("Locked"))))
                     .child(div().flex_1())
+                    .child(div().id("plan-ins-close").flex_shrink_0().cursor_pointer().px_1().text_color(c("dim")).hover(|s| s.text_color(c("text"))).child("\u{d7}")
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.screens.mgmt.plan_sel = None;
+                            a.screens.mgmt.plan_ui.selected_vertex = None;
+                            a.screens.mgmt.plan_ui.move_layer_open = false;
+                            cx.notify();
+                        }))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(5.))
                     .child(btn(cx, light, "mgmt:plan:ins:lock".into(), if locked { trs("Unlock") } else { trs("Lock") }, false, move |a, cx| {
                         mgmt_plan_canvas::commit_item_fields(a, &id_lock, json!({"locked": !locked}), cx);
                     }))
@@ -929,14 +932,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                     .child(btn(cx, light, "mgmt:plan:ins:note".into(), trs("Add note"), false, |a, cx| {
                         a.screens.mgmt.plan_ui.note_open = !a.screens.mgmt.plan_ui.note_open;
                         cx.notify();
-                    }))
-                    .child(div().id("plan-ins-close").cursor_pointer().px_1().text_color(c("dim")).hover(|s| s.text_color(c("text"))).child("\u{d7}")
-                        .on_click(cx.listener(|a, _, _, cx| {
-                            a.screens.mgmt.plan_sel = None;
-                            a.screens.mgmt.plan_ui.selected_vertex = None;
-                            a.screens.mgmt.plan_ui.move_layer_open = false;
-                            cx.notify();
-                        }))),
+                    })),
             );
 
         if !locked {
@@ -1083,7 +1079,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                         .child(div().w(px(3.)).h(px(12.)).bg(c(if is_power { "warn" } else { "accent" })))
                         .child(div().flex_shrink_0().font_weight(FontWeight::BOLD).text_color(c("text")).child(layer_title))
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim"))
-                            .child(tf("gpui.mgmt.plan.done.of", &[("done", done_layer.into()), ("total", total.into())])))
+                            /* i18n-ok: layer count */ .child(format!("{done_layer}/{total} {}", trs("routed"))))
                 );
             }
         } else {
@@ -1168,7 +1164,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 top_line = top_line.child(btn(cx, light, format!("mgmt:plan:retry:{id}"), lbl, false, move |x, cx| approve(x, "", &[a.clone()], true, cx)));
             } else if !is_seed && stt == "blocked" {
                 let fix_id = id.clone();
-                top_line = top_line.child(btn(cx, light, format!("mgmt:plan:fix:{id}"), trs("Fix"), false, move |x, cx| {
+                top_line = top_line.child(btn(cx, light, format!("mgmt:plan:fix:{id}"), trs("Inspect blocker"), false, move |x, cx| {
                     x.screens.mgmt.plan_sel = Some(fix_id.clone());
                     send(x, "plan.focus", json!({"id": fix_id}), cx);
                 }));
