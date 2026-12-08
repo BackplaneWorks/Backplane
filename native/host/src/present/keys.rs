@@ -502,6 +502,15 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
     });
     let lv = live(st, id); let sess = st.ext.sess.get(id).cloned().unwrap_or_default();
     let last_dur_ms = st.ext.last_dur_ms.get(id).copied().unwrap_or(0);
+    let combo = combo_of(st, id, now);
+    let binding_win = combo["windows"].as_array().into_iter().flatten()
+        .filter(|w| w["applies"] != false && w["left"].as_u64().is_some())
+        .min_by_key(|w| w["left"].as_u64().unwrap_or(100));
+    let quota_left = binding_win.and_then(|w| w["left"].as_u64()).or_else(|| combo["left"].as_u64());
+    let quota_window = binding_win.and_then(|w| w["label"].as_str()).unwrap_or("");
+    let quota_reset = binding_win.and_then(|w| w["resets"].as_str()).unwrap_or("");
+    let quota_stop_on = crate::agents::quota::parse_pct(get(crate::agents::quota::FIVE_HOUR_KEY.into())).ok().flatten().is_some()
+        || crate::agents::quota::parse_pct(get(crate::agents::quota::WEEKLY_KEY.into())).ok().flatten().is_some();
     let x = ts::In { provider: &t.provider, model: &t.model, usage: get(format!("usage.{id}")), last: get(format!("turn.last.{id}")), tv: get(format!("{tok}t.{id}")), speed: get(format!("turn.speed.{id}")), tier: get(format!("turn.tier.{id}")),
         models: get(format!("turn.models.{id}")), live: &lv, ring: get(format!("{tok}tr.{id}")), today: get(format!("{tok}td.{id}")), day: &crate::state::fam::day_of(now),
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
@@ -509,7 +518,8 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
             (ts::tv_sum(&tvs), kids.len(), kids.iter().map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n")) },
         mix: get(format!("{tok}tm.{id}")),
         last_dur_ms,
-        price_fn: Some(&crate::agents::prices::estimate) };
+        price_fn: Some(&crate::agents::prices::estimate),
+        effort: get(format!("effort.{id}")), quota_left, quota_window, quota_reset, quota_stop_on };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(get(format!("{tok}t.{id}"))).1;
     let b = crate::agents::budget::usage_summary(
@@ -1014,5 +1024,22 @@ mod tests {
         assert!(p["chip"].as_str().unwrap().starts_with("claude / z-ai/glm-5"), "the model is kept, not sanitized away");
         assert_eq!(model_efforts(Some(&g), "claude", "openai/gpt-6"), ["", "low", "high"]); assert!(model_efforts(Some(&g), "claude", "z-ai/glm-5").is_empty(), "no effort chips for a model the CLI gave none");
         assert_eq!(crate::settings::models::sanitize_model("claude", "z-ai/glm-5", Some(&m)), "z-ai/glm-5", "kept at launch, where the hub's own list is read");
+    }
+    #[test] fn usage_wires_live_quota_effort_and_speed_into_spend_insights() {
+        let mut st = State::new();
+        for l in [
+            r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"DDR3","provider":"claude","model":"claude-opus-5-5","at":1}"#,
+            r#"{"$":"SettingSet","key":"effort.t1","value":"xhigh","at":2}"#,
+            r#"{"$":"SettingSet","key":"turn.tier.t1","value":"fast","at":2}"#,
+            r#"{"$":"SettingSet","key":"tok.t.t1","value":"4/40000/120000/0/10000/0/1200000000/4/4","at":2}"#,
+            r#"{"$":"SettingSet","key":"allowance.claude","value":"{\"provider\":\"claude\",\"windows\":[{\"scope\":\"five_hour\",\"used_percent\":88.0,\"resets_at\":1700003600}]}","at":2}"#,
+        ] { st.apply_line(l); }
+        let u = usage(&st, "t1", 1_700_000_000);
+        let ins = u["insights"].as_array().unwrap();
+        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("Fast speed")), "{ins:?}");
+        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("5-hour quota low (12% left)")), "{ins:?}");
+        assert!(ins.iter().any(|i| i["title"].as_str().unwrap().contains("High reasoning effort (xhigh)")), "{ins:?}");
+        assert!(u["efficiency"]["line"].as_str().unwrap().contains("/turn"), "{}", u["efficiency"]);
     }
 }

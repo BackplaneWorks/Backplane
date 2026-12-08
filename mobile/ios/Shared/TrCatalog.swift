@@ -4938,6 +4938,7 @@ gpui.usage.of	{a} of {b}	{b}中{a}	{a} de {b}
 gpui.usage.context	{n} context	コンテキスト{n}	{n} contexto
 gpui.usage.noread	No reading yet: the first turn's result reports it.	まだ値がありません。最初のターンの結果で分かります。	Sin lectura aún: el resultado del primer turno lo reporta.
 gpui.usage.byagent	This thread by agent	このスレッドのエージェント別	Este hilo por agente
+gpui.usage.insights	Spend insights	消費インサイト	Análisis de consumo
 gpui.usage.nocost	No cost data for {model}	{model} のコストデータはありません	Sin datos de coste para {model}
 gpui.usage.cost.unpriced	{cost} + unpriced	{cost} + コスト不明分	{cost} + sin precio
 gpui.mgmt.bom.summary	{parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}	部品{parts}点・{lines}行	{parts, plural, one {# pieza} other {# piezas}} en {lines, plural, one {# línea} other {# líneas}}

@@ -5088,6 +5088,7 @@ gpui.usage.of = {b}中{a}
 gpui.usage.context = コンテキスト{n}
 gpui.usage.noread = まだ値がありません。最初のターンの結果で分かります。
 gpui.usage.byagent = このスレッドのエージェント別
+gpui.usage.insights = 消費インサイト
 gpui.usage.nocost = {model} のコストデータはありません
 gpui.usage.cost.unpriced = {cost} + コスト不明分
 gpui.mgmt.bom.summary = 部品{parts}点・{lines}行

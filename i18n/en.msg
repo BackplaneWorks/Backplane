@@ -5065,6 +5065,7 @@ gpui.usage.of = {a} of {b}
 gpui.usage.context = {n} context
 gpui.usage.noread = No reading yet: the first turn's result reports it.
 gpui.usage.byagent = This thread by agent
+gpui.usage.insights = Spend insights
 gpui.usage.nocost = No cost data for {model}
 gpui.usage.cost.unpriced = {cost} + unpriced
 gpui.mgmt.bom.summary = {parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}

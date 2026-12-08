@@ -155,6 +155,16 @@ pub struct In<'a> {
     pub last_dur_ms: u64,
     /// optional price estimator `(model, input, cread, cwrite, output) -> Option<nano_usd>` for re-pricing historical unpriced turns
     pub price_fn: Option<&'a dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>,
+    /// the thread's configured reasoning effort (`effort.<t>`, "" for provider default)
+    pub effort: &'a str,
+    /// lowest remaining percentage across applicable plan quota windows (None when unknown)
+    pub quota_left: Option<u64>,
+    /// label of that binding quota window (e.g. "5-hour", "Weekly")
+    pub quota_window: &'a str,
+    /// formatted reset time for that quota window ("" when unknown)
+    pub quota_reset: &'a str,
+    /// whether automatic unattended Quota Stop is enabled in Settings
+    pub quota_stop_on: bool,
 }
 /// Totals ("turns/in/cread/cwrite/out/reasoning/cost/costs known/tokens known", state/fam.rs `tok_add`) of several threads, added field by field.
 pub fn tv_sum(vs: &[&str]) -> String {
@@ -600,10 +610,109 @@ pub fn usage(x: &In) -> Value {
     let mut actions = vec![];
     if x.provider == "claude" && used > 0 && !x.running { actions.push(json!({"id": "compact", "label": "Compact", "tip": "Summarize the conversation to free context (/compact)"})) }
     actions.push(json!({"id": "model", "label": "Switch model", "tip": "Pick another model or agent for this thread"}));
+    let eff = efficiency(x);
+    let ins = insights(x);
     json!({"kind": if x.bot.is_some() { "bot" } else { "thread" }, "botName": x.bot.as_ref().map(|b| b.name.as_str()).unwrap_or(""), "model": name, "window": win_words, "provider": x.provider, "ctx": ctx, "ctxNote": ctx_note,
-        "session": session, "feeds": feeds, "turns": turns, "totals": tots, "lanes": lanes, "lanesNote": lanes_note,
+        "session": session, "feeds": feeds, "turns": turns, "totals": tots, "efficiency": eff, "insights": ins, "lanes": lanes, "lanesNote": lanes_note,
         "models": models, "modelRoles": model_roles, "modelRolesTitle": model_roles_title, "modelRolesTotal": model_roles_total, "modelRolesMore": model_roles_more,
         "agents": agents, "unpriced": unpriced, "unpricedNote": unpriced_note, "note": "Costs are estimates at the model's API rates.", "actions": actions})
+}
+
+/// Compact per-thread token efficiency metrics: avg tokens/cost per turn, cache reuse %, and delegated task share %.
+/// Returns `Value::Null` when no turns have been counted yet.
+pub fn efficiency(x: &In) -> Value {
+    let turns = part(x.tv, 0);
+    if turns == 0 { return Value::Null }
+    let (tok, cost_nano) = totals(x.tv);
+    let avg_tok = tok / turns;
+    let avg_cost = if part(x.tv, 7) > 0 { cost_nano / part(x.tv, 7) } else { 0 };
+    let ins = part(x.tv, 1) + part(x.tv, 2) + part(x.tv, 3);
+    let cache_pct = (ins > 0 && (part(x.tv, 2) > 0 || part(x.tv, 3) > 0)).then(|| part(x.tv, 2) * 100 / ins);
+    let task_tok = if x.tasks.1 > 0 { totals(&x.tasks.0).0 } else { 0 };
+    let task_share = (task_tok > 0 && tok + task_tok > 0).then(|| task_tok * 100 / (tok + task_tok));
+    let mut parts_s = vec![format!("{}/turn", human(avg_tok))];
+    if avg_cost > 0 { parts_s.push(format!("{}/turn", money(avg_cost))); }
+    if let Some(cp) = cache_pct { parts_s.push(format!("{cp}% cached")); }
+    if let Some(ts) = task_share { parts_s.push(format!("tasks {ts}%")); }
+    let mut out = json!({"avgTokens": human(avg_tok), "avgTokensRaw": avg_tok, "line": parts_s.join(" · ")});
+    if avg_cost > 0 { out["avgCost"] = json!(money(avg_cost)); out["avgCostNano"] = json!(avg_cost); }
+    if let Some(cp) = cache_pct { out["cacheHitPct"] = json!(cp); }
+    if let Some(ts) = task_share { out["taskSharePct"] = json!(ts); }
+    out
+}
+
+/// Actionable spend & quota diagnostics for a thread (especially helpful on smaller plans).
+/// Returns at most 4 prioritized insights, and an empty list when nothing needs attention.
+pub fn insights(x: &In) -> Vec<Value> {
+    let mut out = vec![];
+    let push = |out: &mut Vec<Value>, tone: &str, title: String, detail: String| {
+        if out.len() < 4 { out.push(json!({"tone": tone, "title": title, "detail": detail})); }
+    };
+    // 1. Fast / UltraFast multiplier warning
+    if !x.tier.is_empty() {
+        let lbl = crate::agents::speed::label(x.tier);
+        let c = crate::agents::speed::cost(x.provider, x.tier);
+        let mult = if c.is_empty() { "extra quota".to_string() } else { c.to_string() };
+        push(&mut out, "warn", format!("{lbl} speed ({mult})"),
+            "Switch to Normal speed in the model chip when latency isn't critical to conserve plan quota.".into());
+    }
+    // 2. Low plan quota warning
+    if let Some(left) = x.quota_left {
+        if left <= 25 {
+            let win = if x.quota_window.is_empty() { "Plan" } else { x.quota_window };
+            let reset = if x.quota_reset.is_empty() { String::new() } else { format!(" (resets {})", x.quota_reset) };
+            let stop_hint = if x.quota_stop_on { "Quota Stop is armed for unattended turns." } else { "Consider enabling Quota Stop in Settings to avoid hitting 0%." };
+            push(&mut out, if left <= 10 { "bad" } else { "warn" },
+                format!("{win} quota low ({left}% left)"),
+                format!("Remaining allowance is {left}%{reset}. Lower effort or use Normal speed to stretch it. {stop_hint}"));
+        }
+    }
+    // 3. High reasoning effort warning
+    let turns = part(x.tv, 0);
+    let (tok, cost_nano) = totals(x.tv);
+    if matches!(x.effort, "xhigh" | "max") && (turns >= 3 || x.quota_left.is_some_and(|l| l <= 50)) {
+        push(&mut out, "warn", format!("High reasoning effort ({})", x.effort),
+            "Switch to medium or low effort for routine edits and checks to reduce token burn.".into());
+    }
+    // 4. Large context re-send drag
+    let (used, window) = (part(x.usage, 0), part(x.usage, 1));
+    if window > 0 && used > 0 {
+        let pc = used * 100 / window;
+        if pc >= 60 {
+            push(&mut out, if pc >= 85 { "bad" } else { "warn" },
+                format!("Large context ({pc}% full)"),
+                format!("Each turn re-sends {} of history. Run /compact or start a fresh thread to cut token burn.", human(used)));
+        }
+    }
+    // 5. Low prompt-cache reuse
+    let ins = part(x.tv, 1) + part(x.tv, 2) + part(x.tv, 3);
+    if turns >= 5 && ins >= 20_000 {
+        let cache_pct = part(x.tv, 2) * 100 / ins;
+        if cache_pct < 40 {
+            push(&mut out, "warn", format!("Low cache reuse ({cache_pct}%)"),
+                "Most input tokens are billed uncached. Avoid switching models mid-thread or resetting context frequently.".into());
+        }
+    }
+    // 6. Delegated tasks dominating spend
+    let task_tok = if x.tasks.1 > 0 { totals(&x.tasks.0).0 } else { 0 };
+    if task_tok >= 50_000 && tok + task_tok > 0 {
+        let share = task_tok * 100 / (tok + task_tok);
+        if share >= 40 {
+            push(&mut out, "info", format!("Delegated tasks used {share}% of tokens"),
+                format!("{} across {} subtask{}. Assign low/medium effort and read-only mode on routine subtasks.", human(task_tok), x.tasks.1, if x.tasks.1 == 1 { "" } else { "s" }));
+        }
+    }
+    // 7. Heavy average burn per turn
+    if turns >= 3 {
+        let avg_tok = tok / turns;
+        let avg_cost = if part(x.tv, 7) > 0 { cost_nano / part(x.tv, 7) } else { 0 };
+        if avg_tok >= 120_000 || avg_cost >= 250_000_000 {
+            let cost_s = if avg_cost > 0 { format!(" ({}/turn)", money(avg_cost)) } else { String::new() };
+            push(&mut out, "info", format!("Heavy turns ({}/turn)", human(avg_tok)),
+                format!("Averaging {} tokens{cost_s} over {} turns.", human(avg_tok), num(turns)));
+        }
+    }
+    out
 }
 
 #[cfg(test)] mod tests { use super::*;
@@ -813,5 +922,35 @@ pub fn usage(x: &In) -> Value {
         assert_eq!(v["modelRolesMore"]["count"], 2);
         assert_eq!(v["modelRolesMore"]["label"], "2 more models · 305M · —");
         assert_eq!(v["unpricedNote"], "305M tokens from earlier turns had no model recorded (not included in cost totals).");
+    }
+    #[test] fn spend_insights_flag_quota_speed_effort_cache_and_tasks_and_stay_quiet_when_healthy() {
+        // Healthy small thread: zero insights, clean efficiency summary
+        let clean = In { provider: "claude", model: "sonnet", usage: "15000/200000", tv: "2/5000/15000/1000/1000/0/40000000/2/2", effort: "medium", quota_left: Some(80), quota_window: "5-hour", ..Default::default() };
+        let cv = usage(&clean);
+        assert!(cv["insights"].as_array().unwrap().is_empty(), "healthy thread should not nag: {:?}", cv["insights"]);
+        assert_eq!(cv["efficiency"]["avgTokens"], "11k");
+        assert_eq!(cv["efficiency"]["cacheHitPct"], 71);
+        assert!(cv["efficiency"]["line"].as_str().unwrap().contains("11k/turn"), "{}", cv["efficiency"]);
+
+        // Heavy smaller-plan drain: Fast speed + 8% quota left + xhigh effort + 88% context -> capped at top 4 prioritized warnings
+        let hot = In { provider: "codex", model: "gpt-6.1-sol", usage: "176000/200000", tv: "10/500000/100000/100000/50000/0/3500000000/10/10",
+            tier: "ultrafast", effort: "xhigh", quota_left: Some(8), quota_window: "5-hour", quota_reset: "17:30", quota_stop_on: false, ..Default::default() };
+        let hv = usage(&hot);
+        let ins = hv["insights"].as_array().unwrap();
+        assert_eq!(ins.len(), 4, "capped at top 4 insights: {ins:?}");
+        assert_eq!(ins[0]["tone"], "warn"); assert!(ins[0]["title"].as_str().unwrap().contains("UltraFast"));
+        assert_eq!(ins[1]["tone"], "bad"); assert!(ins[1]["title"].as_str().unwrap().contains("5-hour quota low (8% left)"));
+        assert!(ins[1]["detail"].as_str().unwrap().contains("Quota Stop"));
+        assert!(ins[2]["title"].as_str().unwrap().contains("High reasoning effort (xhigh)"));
+        assert_eq!(ins[3]["tone"], "bad"); assert!(ins[3]["title"].as_str().unwrap().contains("Large context (88% full)"));
+
+        // Low cache reuse + delegated tasks dominating spend
+        let mut sub = In { provider: "claude", model: "opus", usage: "40000/200000", tv: "6/80000/10000/10000/5000/0/400000000/6/6", ..Default::default() };
+        sub.tasks = ("4/100000/100000/0/5000/0/600000000/4/4".into(), 2, String::new());
+        let sv = usage(&sub);
+        let sins = sv["insights"].as_array().unwrap();
+        assert!(sins.iter().any(|i| i["title"].as_str().unwrap().contains("Low cache reuse (10%)")), "{sins:?}");
+        assert!(sins.iter().any(|i| i["title"].as_str().unwrap().contains("Delegated tasks used 66%")), "{sins:?}");
+        assert_eq!(sv["efficiency"]["taskSharePct"], 66);
     }
 }
