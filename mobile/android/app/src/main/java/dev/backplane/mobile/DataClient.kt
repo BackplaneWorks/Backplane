@@ -1836,6 +1836,7 @@ object DataClient {
     }
     suspend fun planVerify(pro: String) { call("plan.verify", JSONObject().put("pro", pro.ifEmpty { mgmtProject })) }
     suspend fun planStop(pro: String) { call("plan.stop", JSONObject().put("pro", pro.ifEmpty { mgmtProject })) }
+    suspend fun planResume(pro: String) { call("plan.resume", JSONObject().put("pro", pro.ifEmpty { mgmtProject })) }
     suspend fun planEnable(pro: String, on: Boolean) { call("plan.enable", JSONObject().put("pro", pro.ifEmpty { mgmtProject }).put("on", on)) }
     suspend fun planFocus(pro: String, id: String) { call("plan.focus", JSONObject().put("pro", pro.ifEmpty { mgmtProject }).put("id", id)) }
     suspend fun planSeed(pro: String, redo: Boolean = false) {

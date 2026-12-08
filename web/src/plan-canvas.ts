@@ -41,6 +41,7 @@ export type PlanGridMode = "pair" | "all" | "single";
 export type PlanDrawTool = "select" | "group" | "zone";
 
 export interface PlanCanvasStateSnapshot {
+  seed?: boolean;
   gridMode: PlanGridMode;
   syncZoom: boolean;
   shownLayers: string[];
@@ -324,7 +325,7 @@ export class PlanFloorplannerCanvas {
     const okBtn = document.createElement("button");
     okBtn.type = "button";
     okBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
-    okBtn.textContent = "✓";
+    okBtn.textContent = t("android.hub.machines.approve", "Approve");
     okBtn.title = t("gpui.mgmt.plan.layer", "Approve layer");
     okBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -334,7 +335,7 @@ export class PlanFloorplannerCanvas {
     const noBtn = document.createElement("button");
     noBtn.type = "button";
     noBtn.className = "bp-mgmt-btn bp-plan-mini-btn";
-    noBtn.textContent = "✗";
+    noBtn.textContent = t("gpui.mgmt.plan.reject", "Reject");
     noBtn.title = t("gpui.mgmt.plan.rejectlayer", "Reject layer");
     noBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -391,12 +392,13 @@ export class PlanFloorplannerCanvas {
     slot.subtitleEl.classList.toggle("bp-hidden", !sub);
 
     const items = l.items ?? [];
-    const st = layerStatusBadge(l);
+    const isSeed = this.state?.seed === true;
+    const st = isSeed ? { key: "gpui.mgmt.plan.preview", label: "Preview", tone: "accent" } : layerStatusBadge(l);
     slot.statusEl.className = `bp-plan-card-status tone-${st.tone === "warn" ? "dim" : st.tone}`;
     slot.statusEl.textContent = items.length > 0 ? t(st.key, st.label) : "";
     slot.statusEl.classList.toggle("bp-hidden", items.length === 0);
 
-    const hasAwaiting = items.some((i) => i.state === "proposed" || i.state === "edited");
+    const hasAwaiting = !isSeed && items.some((i) => i.state === "proposed" || i.state === "edited");
     if (slot.okBtn) slot.okBtn.classList.toggle("bp-hidden", !hasAwaiting);
     if (slot.noBtn) slot.noBtn.classList.toggle("bp-hidden", !hasAwaiting);
 
