@@ -93,7 +93,7 @@ Workflow:\n\
 1. Read the matching KiStack skill before editing schematics, symbols, footprints, or boards:\n{ks_list}\n\
 2. Use `kicad_edit {{path, ops}}` (or `create: true` for a new project in its own folder with matching `.kicad_pro`/`.kicad_pcb`/`.kicad_sch`). Never write `.kicad_pcb`, `.kicad_sch`, `.kicad_pro`, or `.kicad_dru` directly while KiCad is open. Backplane opens unopened documents automatically — never ask the person to open an editor or tab.\n\
 3. Ask before touching items or areas the person selected/edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges. Inspect saves with `viewer_show` / `viewer_render`.\n\
-4. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are already in your tool list for immediate use after creating a project.\n\n\
+4. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are already in your tool list for immediate use after creating a project. Board-only tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) appear on the next session after creating a new project; tell the person if a task needs them.\n\n\
 ## Complete `kicad_edit` Op Reference\n{ops_ref}",
                 ag.host.kicad.status, ag.host.kicad.version, ag.host.kicad.cli
             )
@@ -233,6 +233,7 @@ fn concise_description(name: &str, has_kicad_files: bool) -> Option<&'static str
         // On non-KiCad projects, stub kicad_edit to save 10KB and point to harness_guide("kicad") which serves the full ops reference.
         "kicad_edit" if !has_kicad_files => Some("Create or edit a KiCad schematic/board via IPC (pass `create: true` for a new project). Call `harness_guide(topic: \"kicad\")` first for the complete ops grammar and KiStack skills."),
         "kicad_ipc" => Some("Send one raw protobuf command to KiCad IPC when `kicad_edit` lacks it (read `kicad-ipc` skill first). Pass explicit KIIDs from `GetItems`, wrap edits in `BeginCommit`/`EndCommit` + `SaveDocument` (`save: false` to batch). Backplane opens unopened docs automatically; never ask the person to open one."),
+        "kicad_ipc_status" => Some("Check KiCad IPC status, runtime version, and available capabilities for a project's board or schematic."),
         "kicad_select" => Some("Highlight/select parts, nets, or pins in the person's KiCad editor and Backplane viewers; reports `found` and `not_found`."),
         "altium_write" => Some("Create or update Altium `.PrjPcb`, `.PcbLib`, `.SchLib`, or `.SchDoc` files from a JSON spec (read `altium` skill first)."),
         "altium_script" => Some("Run a DelphiScript inside the person's running Altium Designer (Windows only). Call `Emit(S)` to print output (only `Emit(S)` lines are returned). Wrap edits in `PreProcess`/`PostProcess` and save documents so Backplane viewers update."),
@@ -512,40 +513,137 @@ fn section_breakdown(prompt: &str) -> Vec<(String, usize)> {
 }
 
 /// Measure a full assembled turn through `context::Prompt::build_scoped_tiered` (base prompt + repo instructions + skill index)
-/// on a realistic temporary workspace with bundled CAD/ordering + general skills.
+/// on a realistic temporary workspace with bundled CAD/ordering + general skills, using the SAME model ID (`gpt-6.2-astra`)
+/// and varying ONLY the tier so skill selection is held constant.
 fn measure_full_assembled_turn() -> (usize, usize) {
     let dir = crate::plat::tmp::dir("harness-audit-full");
     let home = dir.join("home");
     let hub = dir.join("hub");
     let repo = dir.join("repo");
     let _ = std::fs::create_dir_all(&home);
-    let _ = std::fs::create_dir_all(&repo);
-    let _ = std::fs::write(repo.join(".git"), "");
-    let _ = std::fs::write(repo.join(".backplane/instructions.md"), "");
     let _ = std::fs::create_dir_all(repo.join(".backplane"));
-    let _ = std::fs::write(repo.join(".backplane/instructions.md"), "# Repo Rules\nRun cargo test before landing.\n");
+    let _ = std::fs::write(repo.join(".git"), "");
+    let sentinel = "Run cargo test before landing.";
+    let _ = std::fs::write(repo.join(".backplane/instructions.md"), format!("# Repo Rules\n{sentinel}\n"));
     let _ = super::bundled::install_with_disabled(&hub, &[]);
     let env = super::skills::env_from(&home.to_string_lossy(), &hub, None);
     let cwd = repo.to_string_lossy().into_owned();
     let std_base = prompt::build(&base_fixture_env(ModelTier::Standard, false, false, false));
     let fr_base = prompt::build(&base_fixture_env(ModelTier::Frontier, false, false, false));
     let std_full = super::context::Prompt::build_scoped_tiered(
-        std_base, &env, &cwd, "codex", "gpt-5-nano", "", "", false, super::context::ClaudeFiles::default(), ModelTier::Standard, true,
+        std_base, &env, &cwd, "codex", "gpt-6.2-astra", "", "", false, super::context::ClaudeFiles::default(), ModelTier::Standard, true,
     ).text();
     let fr_full = super::context::Prompt::build_scoped_tiered(
         fr_base, &env, &cwd, "codex", "gpt-6.2-astra", "", "", false, super::context::ClaudeFiles::default(), ModelTier::Frontier, false,
     ).text();
+    assert!(std_full.contains(sentinel) && fr_full.contains(sentinel), "repo instructions sentinel must survive both tiers");
     let _ = std::fs::remove_dir_all(&dir);
     (std_full.len(), fr_full.len())
 }
 
+struct LiveCapture {
+    std_prompt: String,
+    fr_prompt: String,
+    std_tools: Vec<Value>,
+    fr_tools: Vec<Value>,
+    guide_kicad_bytes: usize,
+}
+
+async fn mcp_post(port: u16, path_and_query: &str, body: &Value) -> Result<Value, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| format!("mcp connect: {e}"))?;
+    let payload = body.to_string();
+    let req = format!(
+        "POST {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    s.write_all(req.as_bytes()).await.map_err(|e| format!("mcp write: {e}"))?;
+    let mut resp = Vec::new();
+    s.read_to_end(&mut resp).await.map_err(|e| format!("mcp read: {e}"))?;
+    let text = String::from_utf8_lossy(&resp);
+    let body_str = text.split("\r\n\r\n").nth(1).ok_or("malformed HTTP response")?;
+    serde_json::from_str(body_str).map_err(|e| format!("mcp json: {e}"))
+}
+
+/// Real temp-hub capture: spins up `Hub` + `Agents` + live HTTP `Mcp` server, creates one coding thread
+/// (`codex/gpt-6.2-astra`), and captures actual `Agents::prompt_for` + HTTP `tools/list` for Standard vs Frontier
+/// by toggling only `harness.tier`, plus verifies live `tools/call(harness_guide { topic: "kicad" })`.
+async fn capture_live_turn() -> Result<LiveCapture, String> {
+    use crate::hub::{Cfg, Hub};
+    let dir = crate::plat::tmp::dir("harness-audit-live");
+    let home = dir.join("home");
+    let work = dir.join("work");
+    std::fs::create_dir_all(&home).map_err(|e| format!("mkdir home: {e}"))?;
+    std::fs::create_dir_all(work.join(".backplane")).map_err(|e| format!("mkdir work: {e}"))?;
+    std::fs::write(work.join(".git"), "").map_err(|e| format!("write .git: {e}"))?;
+    std::fs::write(work.join(".backplane/instructions.md"), "# Repo Rules\nRun cargo test before landing.\n")
+        .map_err(|e| format!("write instructions: {e}"))?;
+    let _ = super::bundled::install_with_disabled(&home, &[]);
+    let th = "t-live-audit";
+    let log = format!(
+        "{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"live\",\"root\":{},\"at\":1700000000}}\n\
+         {{\"$\":\"ThreadCreated\",\"id\":\"{th}\",\"project\":\"p1\",\"title\":\"Live Audit\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"codex\",\"model\":\"gpt-6.2-astra\",\"at\":1700000001}}\n",
+        serde_json::to_string(&work.to_string_lossy()).unwrap()
+    );
+    std::fs::write(home.join("events.jsonl"), log).map_err(|e| format!("write events: {e}"))?;
+    struct NoopPresenter;
+    impl crate::presenter::Presenter for NoopPresenter {
+        fn name(&self) -> &'static str { "audit" }
+        fn fold<'a>(&'a self, _frame: &'a Value) -> crate::presenter::Fut<'a, ()> { Box::pin(async { Ok(()) }) }
+        fn view<'a>(&'a self, _params: &'a Value) -> crate::presenter::Fut<'a, Value> { Box::pin(async { Ok(json!({})) }) }
+        fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
+    }
+    let hub = Hub::start(
+        Cfg { home: home.clone(), version: "0.1.0-audit".into(), commit: "audit".into(), listen: "127.0.0.1:0".into(), os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into() },
+        Arc::new(NoopPresenter),
+    ).await.map_err(|e| format!("hub start: {e:#}"))?;
+    let ag = Agents::start_with(hub.clone(), super::proc::Cli::standin(&work)).await.map_err(|e| format!("agents start: {e:#}"))?;
+    let mcp_srv = ag.mcp.get().ok_or("mcp server not started")?;
+    let path_q = format!("/mcp/{th}?k={}", mcp_srv.key(th, ""));
+    let cwd = work.to_string_lossy().into_owned();
+
+    // 1. Standard tier (forced via harness.tier=standard on codex/gpt-6.2-astra)
+    hub.commit(&json!({"$":"SettingSet","key":super::tier::SETTING_TIER,"value":"standard","at":1700000002})).await.map_err(|e| format!("{e:#}"))?;
+    let std_prompt = ag.prompt_for(th, &cwd).await;
+    let std_resp = mcp_post(mcp_srv.port, &path_q, &json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})).await?;
+    let std_tools = std_resp["result"]["tools"].as_array().cloned().unwrap_or_default();
+
+    // 2. Frontier tier (forced via harness.tier=frontier on the exact same thread & model)
+    hub.commit(&json!({"$":"SettingSet","key":super::tier::SETTING_TIER,"value":"frontier","at":1700000003})).await.map_err(|e| format!("{e:#}"))?;
+    let fr_prompt = ag.prompt_for(th, &cwd).await;
+    let fr_resp = mcp_post(mcp_srv.port, &path_q, &json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).await?;
+    let fr_tools = fr_resp["result"]["tools"].as_array().cloned().unwrap_or_default();
+
+    // 3. Verify live progressive disclosure call: harness_guide(topic: "kicad")
+    let guide_resp = mcp_post(
+        mcp_srv.port,
+        &path_q,
+        &json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":TOOL_NAME,"arguments":{"topic":"kicad"}}}),
+    ).await?;
+    let guide_text = guide_resp["result"]["content"][0]["text"].as_str().unwrap_or("");
+    let guide_kicad_bytes = guide_text.len();
+
+    ag.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(LiveCapture { std_prompt, fr_prompt, std_tools, fr_tools, guide_kicad_bytes })
+}
+
 /// CLI entrypoint for `backplane-hub --harness-audit [--json] [--dump-dir DIR]`.
-pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
+pub async fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
     let modes = render_all_modes();
     let failures = verify_frontier_invariants(&modes);
     let (full_std_b, full_fr_b) = measure_full_assembled_turn();
     let full_saved = full_std_b as isize - full_fr_b as isize;
     let full_pct = if full_std_b == 0 { 0.0 } else { (full_saved as f64 / full_std_b as f64) * 100.0 };
+    let live = match capture_live_turn().await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("harness-audit: live temp-hub capture failed: {e}");
+            return 1;
+        }
+    };
+    let live_std_tb = serde_json::to_string(&live.std_tools).map(|s| s.len()).unwrap_or(0);
+    let live_fr_tb = serde_json::to_string(&live.fr_tools).map(|s| s.len()).unwrap_or(0);
 
     if let Some(dir) = dump_dir {
         let write_art = |path: std::path::PathBuf, body: &str| -> Result<(), String> {
@@ -574,6 +672,14 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
                 eprintln!("{e}");
                 return 1;
             }
+        }
+        if let Err(e) = write_art(dir.join("live.coding.standard.txt"), &live.std_prompt)
+            .and_then(|_| write_art(dir.join("live.coding.frontier.txt"), &live.fr_prompt))
+            .and_then(|_| write_art(dir.join("live.tools.standard.json"), &serde_json::to_string_pretty(&live.std_tools).unwrap_or_default()))
+            .and_then(|_| write_art(dir.join("live.tools.frontier.json"), &serde_json::to_string_pretty(&live.fr_tools).unwrap_or_default()))
+        {
+            eprintln!("{e}");
+            return 1;
         }
     }
 
@@ -619,8 +725,15 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
         })
         .collect();
 
-    let coding_sections_fr = section_breakdown(&modes[0].2);
-    let kicad_sections_fr = section_breakdown(&modes[1].2);
+    let all_sections: Vec<(&'static str, Vec<(String, usize)>)> = modes
+        .iter()
+        .map(|(name, _, fr_p)| (*name, section_breakdown(fr_p)))
+        .collect();
+
+    let live_p_saved = live.std_prompt.len() as isize - live.fr_prompt.len() as isize;
+    let live_p_pct = if live.std_prompt.is_empty() { 0.0 } else { (live_p_saved as f64 / live.std_prompt.len() as f64) * 100.0 };
+    let live_t_saved = live_std_tb as isize - live_fr_tb as isize;
+    let live_t_pct = if live_std_tb == 0 { 0.0 } else { (live_t_saved as f64 / live_std_tb as f64) * 100.0 };
 
     if as_json {
         println!(
@@ -628,6 +741,7 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
             serde_json::to_string_pretty(&json!({
                 "base_prompts": mode_rows,
                 "full_assembled_coding_turn": {
+                    "model": "codex/gpt-6.2-astra",
                     "standard_bytes": full_std_b,
                     "standard_tokens": full_std_b.div_ceil(4),
                     "frontier_bytes": full_fr_b,
@@ -635,11 +749,20 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
                     "saved_bytes": full_saved,
                     "saved_pct": (full_pct * 10.0).round() / 10.0,
                 },
-                "mcp_tools_fixture": tool_rows,
-                "sections_frontier": {
-                    "coding": coding_sections_fr,
-                    "kicad": kicad_sections_fr,
+                "live_temp_hub_capture": {
+                    "model": "codex/gpt-6.2-astra",
+                    "prompt_standard_bytes": live.std_prompt.len(),
+                    "prompt_frontier_bytes": live.fr_prompt.len(),
+                    "prompt_saved_pct": (live_p_pct * 10.0).round() / 10.0,
+                    "tools_standard_count": live.std_tools.len(),
+                    "tools_standard_bytes": live_std_tb,
+                    "tools_frontier_count": live.fr_tools.len(),
+                    "tools_frontier_bytes": live_fr_tb,
+                    "tools_saved_pct": (live_t_pct * 10.0).round() / 10.0,
+                    "harness_guide_kicad_bytes": live.guide_kicad_bytes,
                 },
+                "mcp_tools_fixture": tool_rows,
+                "sections_frontier": all_sections.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<String, Value>>(),
                 "invariant_failures": failures,
                 "dump_dir": dump_dir.map(|p| p.display().to_string()),
             }))
@@ -656,16 +779,29 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
                 r.mode, r.standard_bytes, r.standard_tokens, r.frontier_bytes, r.frontier_tokens, r.saved_bytes, r.saved_pct
             );
         }
-        println!("\n## Full Assembled Coding Turn (`context::Prompt::build_scoped_tiered`: base + repo instructions + bundled skills)\n");
+        println!("\n## Full Assembled Coding Turn (`context::Prompt::build_scoped_tiered`, same model `codex/gpt-6.2-astra`)\n");
         println!("| Mode | Standard (bytes / ~tok) | Frontier (bytes / ~tok) | Saved (bytes / %) |");
         println!("|---|---:|---:|---:|");
         println!(
             "| coding (full assembled) | {} / {} | {} / {} | -{} ({:.1}%) |",
             full_std_b, full_std_b.div_ceil(4), full_fr_b, full_fr_b.div_ceil(4), full_saved, full_pct
         );
-        println!("\n## Active Frontier Sections (bytes)\n");
-        println!("- **coding:** {}", coding_sections_fr.iter().map(|(k, v)| format!("{k}={v}B")).collect::<Vec<_>>().join(", "));
-        println!("- **kicad:** {}", kicad_sections_fr.iter().map(|(k, v)| format!("{k}={v}B")).collect::<Vec<_>>().join(", "));
+        println!("\n## Live Temp-Hub Capture (`Agents::prompt_for` + HTTP `tools/list`, same model `codex/gpt-6.2-astra`)\n");
+        println!("| Payload | Standard (bytes / ~tok) | Frontier (bytes / ~tok) | Saved (bytes / %) |");
+        println!("|---|---:|---:|---:|");
+        println!(
+            "| live prompt (`prompt_for`) | {} / {} | {} / {} | -{} ({:.1}%) |",
+            live.std_prompt.len(), live.std_prompt.len().div_ceil(4), live.fr_prompt.len(), live.fr_prompt.len().div_ceil(4), live_p_saved, live_p_pct
+        );
+        println!(
+            "| live MCP `tools/list` ({} → {} tools) | {} / {} | {} / {} | -{} ({:.1}%) |",
+            live.std_tools.len(), live.fr_tools.len(), live_std_tb, live_std_tb.div_ceil(4), live_fr_tb, live_fr_tb.div_ceil(4), live_t_saved, live_t_pct
+        );
+        println!("Live `tools/call(harness_guide {{topic: \"kicad\"}})` returned {} bytes (includes full `kicad_edit` ops grammar).", live.guide_kicad_bytes);
+        println!("\n## Active Frontier Sections (all 6 modes, bytes)\n");
+        for (name, secs) in &all_sections {
+            println!("- **{name}:** {}", secs.iter().map(|(k, v)| format!("{k}={v}B")).collect::<Vec<_>>().join(", "));
+        }
         println!("\n## MCP Tool Schemas (`mcp::TOOLS_JSON` fixture baseline)\n");
         println!("| Mode | Standard (tools / bytes / ~tok) | Frontier (tools / bytes / ~tok) | Saved (bytes / %) |");
         println!("|---|---:|---:|---:|");
@@ -768,8 +904,22 @@ mod tests {
         assert!(tu.contains("Sends no message") && tu.contains("running"));
         let sr = fr_code.iter().find(|t| t["name"] == "secret_run").unwrap()["description"].as_str().unwrap();
         assert!(sr.contains("prefer `files`"));
+        let kis = fr_code.iter().find(|t| t["name"] == "kicad_ipc_status").unwrap()["description"].as_str().unwrap();
+        assert!(kis.len() < 120 && !kis.contains("BeginCommit"), "kicad_ipc_status should be concise 1-liner: {kis}");
         // Full assembled coding turn (base + repo instructions + bundled skills) shrinks substantially
         let (full_std, full_fr) = measure_full_assembled_turn();
         assert!(full_fr < full_std * 30 / 100, "full assembled turn: std={full_std}b, frontier={full_fr}b");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_temp_hub_capture_verifies_end_to_end_prompt_tools_and_guide() {
+        let cap = capture_live_turn().await.expect("live capture");
+        assert!(cap.std_prompt.contains("Run cargo test before landing.") && cap.fr_prompt.contains("Run cargo test before landing."));
+        assert!(cap.fr_prompt.len() < cap.std_prompt.len() * 35 / 100, "live prompt: std={}b, fr={}b", cap.std_prompt.len(), cap.fr_prompt.len());
+        let std_tb = serde_json::to_string(&cap.std_tools).unwrap().len();
+        let fr_tb = serde_json::to_string(&cap.fr_tools).unwrap().len();
+        assert!(fr_tb < std_tb * 70 / 100, "live tools/list: std={std_tb}b, fr={fr_tb}b");
+        assert!(cap.fr_tools.iter().any(|t| t["name"] == TOOL_NAME));
+        assert!(cap.guide_kicad_bytes > 9000, "live harness_guide(kicad) must serve full kicad_edit ops reference (got {}B)", cap.guide_kicad_bytes);
     }
 }
