@@ -810,7 +810,31 @@ pub async fn approve(hub: &Arc<Hub>, pcb: &str, layer: &str, ids: &[String], yes
     let msg = json!({"board": spec(pcb), "layer": layer, "ids": ids, "approve": yes});
     let pro = crate::files::kicad::project::read(&Path::new(pcb).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).pro;
     let o = match crate::files::kicad::embed::gui_route(&pro) {
-        Some(r) => { let o = crate::files::kicad::embed::gui_call_as(&r, &format!("{NS}ApprovePlan"), msg, &crate::files::kicad::coedit::client_name(&crate::files::kicad::coedit::Who::Person)).await; if o["ok"].as_bool().unwrap_or(false) { o["message"].clone() } else { return Err(refused(o["error"].as_str().unwrap_or("no answer"))) } }
+        Some(r) => {
+            // For bulk approval on a live KiCad board, pass explicit pending IDs so KiCad
+            // never silently overturns items the person already rejected or that failed routing.
+            let live_msg = if yes && ids.is_empty() {
+                if let Ok(live_plan) = read_plan(hub, None, pcb, false).await {
+                    let pending: Vec<String> = items(&live_plan)
+                        .into_iter()
+                        .filter(|it| matches!(it.status.as_str(), "proposed" | "edited"))
+                        .filter(|it| layer.is_empty() || it.layer == layer)
+                        .map(|it| it.id)
+                        .collect();
+                    if pending.is_empty() {
+                        events::settle(hub, pcb).await;
+                        return Ok(json!({"changed": []}));
+                    }
+                    json!({"board": spec(pcb), "layer": "", "ids": pending, "approve": true})
+                } else {
+                    msg.clone()
+                }
+            } else {
+                msg.clone()
+            };
+            let o = crate::files::kicad::embed::gui_call_as(&r, &format!("{NS}ApprovePlan"), live_msg, &crate::files::kicad::coedit::client_name(&crate::files::kicad::coedit::Who::Person)).await;
+            if o["ok"].as_bool().unwrap_or(false) { o["message"].clone() } else { return Err(refused(o["error"].as_str().unwrap_or("no answer"))) }
+        }
         None => {
             let f = Path::new(pcb).with_extension("kicad_plan");
             if f.exists() {
@@ -998,13 +1022,13 @@ impl RpcHandler for Rpc {
                     "plan.seed" => seed_save(hub, &pcb, p["redo"] == true).await,
                     "plan.focus" => panel::focus(hub, if sv(p, "pro").is_empty() { sv(p, "path") } else { sv(p, "pro") }, sv(p, "id")).await,
                     "plan.stop" => {
-                        // Snapshot approved/routing IDs before StopPlanRouting (which in KiCad resets
-                        // unrouted approved corridors back to proposed; credit p2-opus) so Pause keeps
-                        // the person's approvals intact for Resume.
+                        // Hold future routing immediately before any await, then snapshot approved/routing
+                        // IDs before StopPlanRouting (which in KiCad resets unrouted approved corridors
+                        // back to proposed; credit p2-opus) so Pause keeps the person's approvals for Resume.
+                        set_paused(&pcb, true);
                         let pre_ids = read_plan(hub, None, &pcb, false).await.ok()
                             .map(|p| approved_or_routing_ids(&p))
                             .unwrap_or_default();
-                        set_paused(&pcb, true);
                         let r = call(hub, None, &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await;
                         if r.is_ok() && !pre_ids.is_empty() {
                             if let Ok(after) = read_plan(hub, None, &pcb, false).await {

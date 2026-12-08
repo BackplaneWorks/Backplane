@@ -1386,12 +1386,7 @@ export class MgmtStrip {
       statusPill.className = `bp-plan-status-badge tone-${badge.tone}`;
       statusPill.textContent = badge.key ? t(badge.key, badge.label) : badge.label;
       toggleRow.appendChild(statusPill);
-      if (rev > 0) {
-        const revEl = document.createElement("span");
-        revEl.className = "bp-dim";
-        revEl.textContent = `v${rev}`;
-        toggleRow.appendChild(revEl);
-      }
+      void rev;
       const counts = document.createElement("span");
       counts.className = "bp-plan-header-counts bp-mgmt-flex1 " + (awaiting > 0 && !d.seed ? "bp-tone-warn" : blocked > 0 ? "bp-tone-bad" : "bp-dim");
       counts.textContent = totalN > 0
@@ -1400,7 +1395,7 @@ export class MgmtStrip {
             : d.seed
               ? `${totalN} ${totalN === 1 ? t("gpui.mgmt.plan.route", "route") : t("gpui.mgmt.plan.routes", "routes")}`
               : awaiting > 0
-                ? `${awaiting} ${t("gpui.mgmt.plan.toreview", "to review")} · ${doneN}/${totalN} ${t("gpui.mgmt.plan.routed", "routed")}`
+                ? `${awaiting} ${t("gpui.mgmt.plan.toreview", "to review")}`
                 : `${doneN}/${totalN} ${t("gpui.mgmt.plan.routed", "routed")}`)
         : awaiting > 0
           ? t("web.plan.awaiting", "{n} awaiting approval", { n: awaiting })
@@ -1642,12 +1637,13 @@ export class MgmtStrip {
       appBtn.textContent = `${t("gpui.mgmt.plan.approveawaiting", "Approve awaiting")} (${awaiting})`;
       appBtn.addEventListener("click", () => sendPlan("plan.approve", { layer: "", ids: [], approve: true }));
       gActions.appendChild(appBtn);
-    } else if (!d.empty && !isSeed && doneN === 0 && guide.phase !== "routing" && guide.phase !== "paused" && guide.phase !== "blocked" && guide.phase !== "rejected" && guide.phase !== "verified") {
+    } else if (!d.empty && !isSeed && doneN === 0 && guide.phase !== "routing" && guide.phase !== "paused" && guide.phase !== "blocked" && guide.phase !== "ready" && guide.phase !== "rejected" && guide.phase !== "verified") {
       const redoBtn = document.createElement("button");
       redoBtn.type = "button";
       redoBtn.className = "bp-mgmt-btn";
       redoBtn.setAttribute("data-testid", "mgmt-plan-seed-redo");
       redoBtn.textContent = t("gpui.mgmt.plan.seed.redo", "Regenerate");
+      redoBtn.title = t("gpui.mgmt.plan.seed.redo.tip", "Rebuilds unlocked proposed routes while keeping locked and approved items");
       redoBtn.addEventListener("click", () => sendPlan("plan.seed", { redo: true }));
       gActions.appendChild(redoBtn);
     }

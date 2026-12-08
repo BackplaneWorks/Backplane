@@ -499,6 +499,7 @@ struct DataPlanFloorplannerView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 10).padding(.vertical, 8)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .background(BackplaneDesign.panel)
             DLine()
         }
@@ -773,6 +774,7 @@ struct DataPlanFloorplannerView: View {
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
             }
+            .fixedSize(horizontal: false, vertical: true)
             .background(BackplaneDesign.panel)
         }
     }
