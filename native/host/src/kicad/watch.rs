@@ -755,6 +755,21 @@ impl Plots {
             let out = if super::tscircuit::is_source(&file) {
                 let cli = hub.setting("tscircuit.path").await.unwrap_or_default();
                 match super::tscircuit::artifact(&me.home, &root, &file, &before.rev, kind, &cli).await {
+                    Ok(path) if kind == 1 => {
+                        let infos = me.infos(&ky);
+                        tokio::task::spawn_blocking(move || -> Result<_, String> {
+                            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                            let forms = super::sexpr::forms(&bytes).ok_or("Invalid compiled schematic")?;
+                            let mut items = plotgen::sch_items(&forms);
+                            items.retain(|item| item.key != "page" && item.layer != 0);
+                            let (plot, info) = plotgen::items_plot(items, 1);
+                            plotgen::write_infos(&infos.to_string_lossy(), &info);
+                            Ok(plot)
+                        }).await.ok().map(|result| match result {
+                            Ok(plot) => (0, String::new(), Some(plot)),
+                            Err(error) => (3, error, None),
+                        })
+                    }
                     Ok(path) => me.run_native(&hub, kind, &root, &path.to_string_lossy(), &ky, asked).await,
                     Err(error) => Some((3, error, None)),
                 }

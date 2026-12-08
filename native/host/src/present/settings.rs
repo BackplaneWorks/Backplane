@@ -33,7 +33,7 @@ pub fn page_meta(id: &str) -> (&'static str, &'static str) {
         "agents" => ("Agents & Permissions", "Default model, permissions, skills, MCP servers, and rules."),
         "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
         "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
-        "editors" => ("Hardware & Editors", "KiCad, SolidCraft, FreeCAD, and routing."),
+        "editors" => ("Hardware & Editors", "KiCad, tscircuit, SolidCraft, FreeCAD, and routing."),
         "about" => ("About & System", "Updates, privacy, licences, and setup."),
         _ => ("Settings", ""),
     }
@@ -998,7 +998,14 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
         [("auto", "Auto"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
             .map(|(key, name)| btn(name, "setting", &format!("eda.backend={key}"), backend == *key)).collect()));
     let path = session["drafts"]["@f.tsci"].as_str().unwrap_or_else(|| set(st, "tscircuit.path", ""));
-    v.push(row_f("tscircuit CLI", "Install in your project with npm install tscircuit, or choose a tsci executable.",
+    let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).and_then(|t| st.projects.get(&t.project));
+    let configured = set(st, "tscircuit.path", "");
+    let binary = if cfg!(windows) { "tsci.cmd" } else { "tsci" };
+    let candidate = if !configured.is_empty() { Some(std::path::PathBuf::from(configured)).filter(|p| p.is_file()) }
+        else { project.map(|p| std::path::Path::new(&p.root).join("node_modules/.bin").join(binary)).filter(|p| p.is_file())
+            .or_else(|| std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|p| p.join(binary)).find(|p| p.is_file()))) };
+    let status = candidate.map(|p| format!("Found {}", p.display())).unwrap_or_else(|| "Not found. Install in your project with npm install tscircuit.".into());
+    v.push(row_f("tscircuit CLI", &status,
         vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", true)]));
     v.extend([
         row("KiCad over its API", "Edit boards live in a running KiCad instance.", chips(&["on", "off"], set(st, "kicad.ipc", "on"), "kicad.ipc")),

@@ -1186,6 +1186,7 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
             v["review"]["empty"] = json!({"title":"Nothing to review yet", "next":"Add a schematic to see its parts here."});
         }
         if sources.altium { v["cad"] = json!("altium"); }
+        else if circuit_source(&sources.pcb) || circuit_source(&sources.sch) { v["cad"] = json!("tscircuit"); }
         if let Some(f) = crate::files::kicad::embed::rail_simulation(&root) { if let Some(o) = v.as_object_mut() { o.insert("simFrame".into(), json!(f)); } }
     }
     // A restored template can already show the default set before the thread has a page draft.
