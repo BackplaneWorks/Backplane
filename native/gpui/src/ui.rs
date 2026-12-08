@@ -632,8 +632,8 @@ impl Backplane {
             Item::Block(i) => pr::readme_block(cx, &reg, light, home, i, &doc),
             Item::Tail => div().flex().flex_col().gap_3().children(pr::page(cx, &reg, light, &self.data, home, &pid, &mut ctl, &doc, Part::Tail)).into_any_element(),
         };
-        // the page's column: 930 at most, centred
-        div().w_full().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().when(ix == 0, |d| d.pt_4()).when(matches!(pr::item(ix, n), Item::Tail), |d| d.pb_4()).child(el)).into_any_element()
+        // the page's column: 930 at most, centred (`min_w_0` avoids a Taffy MinContent auto-min-width pass that can poison max_w card height caches)
+        div().w_full().flex().justify_center().child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(ix == 0, |d| d.pt_4()).when(matches!(pr::item(ix, n), Item::Tail), |d| d.pb_4()).child(el)).into_any_element()
     }
     pub(crate) fn timeline_row(&mut self, ei: usize, cx: &mut Context<Self>) -> AnyElement {
         prof!("ui.timeline.row");
@@ -806,7 +806,7 @@ impl Backplane {
                 let head = div().flex().items_center().justify_between().gap_2()
                     .child(left)
                     .children((!stamp.is_empty()).then(|| div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&stamp))));
-                let mut body_col = div().flex().flex_col().gap_2();
+                let mut body_col = div().w_full().min_w_0().flex().flex_col().gap_2();
                 match e["blocks"].as_array() {
                     Some(blocks) if !blocks.is_empty() => {
                         let parsed = self.screens.parsed.get(&id, &text, blocks);
@@ -821,9 +821,10 @@ impl Backplane {
                     .flex().items_center().gap_1().child(crate::art::icon(if done { "check" } else { "copy" }, 11., c(if done { "ok" } else { "faint" })))
                     /* i18n-ok: drawn through trs */ .child(trs(if done { "Copied" } else { "Copy" }))
                     .on_click(move |_, window, cx| { cx.stop_propagation(); crate::screens::copyable::copy(&cid, &copy, window, cx) });
-                let card = div().relative().w_full().max_w(px(720.)).pl(px(14.)).pr_3().py_2().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().gap_2()
+                // Block layout on the max_w card (like wide user bubbles) so Taffy clamps width to 720 px before laying out wrapped markdown children.
+                let card = incoming_card_shell(light)
                     .child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(stripe))
-                    .child(head).child(body_col).child(div().flex().items_center().gap_2().child(copy_btn));
+                    .child(head).child(div().mt_2().child(body_col)).child(div().mt_2().flex().items_center().gap_2().child(copy_btn));
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(card).into_any_element()
             }
             "term" => { let e = e.clone(); self.term_card(&e, light, cx) }
@@ -879,7 +880,7 @@ impl Backplane {
         };
         // the message the find bar (or Find across threads) is on: a band in the accent beside it
         let marked = !id.is_empty() && id == self.screens.find.mark;
-        let inner = div().w_full().max_w(px(930.)).px_4().when(marked, |d| d.bg(c("raise")).border_l_2().border_color(c("accent"))).child(row);
+        let inner = timeline_row_shell(marked, light).child(row);
         // A row that arrives while the thread is on screen (a sent message, the reply starting) fades and slides in over 220 ms instead of popping in.
         // Only the newest rows, only within a moment of their first draw, so scrolling back to a row or opening a thread never replays it.
         let len = self.data["thread"]["entries"].as_array().map_or(0, |r| r.len());
@@ -2105,6 +2106,21 @@ impl Render for Ghost { fn render(&mut self, _: &mut Window, _: &mut Context<Sel
 /// The width a project page's README is laid out to: the list's, in the page's 930 px column less its padding.
 pub fn page_doc_w(l: &ListState) -> f32 { (f32::from(l.viewport_bounds().size.width).min(930.) - 32.).max(300.) }
 
+/// Centered 930 px timeline row shell. `min_w_0` prevents the outer `flex().justify_center()` row from running
+/// an automatic `MinContent` width pass over the row (which measures wrapped text unwrapped and poisons Taffy's
+/// `final_layout` cache for `max_w` cards inside the row).
+pub(crate) fn timeline_row_shell(marked: bool, light: bool) -> Div {
+    let c = |name: &str| theme::color(light, name);
+    div().w_full().min_w_0().max_w(px(930.)).px_4().when(marked, |d| d.bg(c("raise")).border_l_2().border_color(c("accent")))
+}
+
+/// Incoming-message card shell (720 px max). Keeps block layout (never `flex().flex_col()`) so Taffy resolves
+/// and clamps the 720 px width before laying out wrapped multi-section / nested-list markdown children.
+pub(crate) fn incoming_card_shell(light: bool) -> Div {
+    let c = |name: &str| theme::color(light, name);
+    div().relative().w_full().max_w(px(720.)).pl(px(14.)).pr_3().py_2().bg(c("panel")).border_1().border_color(c("line"))
+}
+
 /// Built-button evidence for one right-rail entry, collected where the button is constructed
 /// under `BACKPLANE_GPUI_RECTS` (inert in normal clients).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2831,5 +2847,58 @@ mod home_tests {
             }
         });
         assert!(super::solidcraft_showing(&tiled_swarm, None, "t1"), "tiled swarm room with mech tile must show SolidCraft");
+    }
+
+    #[test]
+    fn tall_nested_markdown_timeline_shells_avoid_taffy_min_content_overflow() {
+        use gpui::{Display, Length, Styled, px};
+        use serde_json::json;
+        // 1. Centered timeline row shell must set min_w_0 so the outer `flex().justify_center()`
+        //    row never triggers a MinContent auto-min-width layout pass over max_w children.
+        let mut row_shell = super::timeline_row_shell(false, true);
+        let rs = row_shell.style();
+        assert_eq!(rs.min_size.width, Some(Length::Definite(px(0.).into())), "timeline row shell must set min_w_0");
+        assert_eq!(rs.max_size.width, Some(Length::Definite(px(930.).into())));
+
+        // 2. Incoming card shell with max_w(720) must use block layout (not Display::Flex) so Taffy
+        //    clamps width to 720 px before measuring wrapped nested-list markdown children.
+        let mut card = super::incoming_card_shell(true);
+        let cs = card.style();
+        assert_ne!(cs.display, Some(Display::Flex), "incoming max_w card must stay in block layout");
+        assert_eq!(cs.max_size.width, Some(Length::Definite(px(720.).into())));
+
+        // 3. Multi-section nested-list markdown (ordered list with nested bullet items + inline code)
+        //    parses cleanly into nested Block::List items without dropping sub-items.
+        let nodes = vec![
+            json!({"tag": "h3", "kids": [{"text": "Setup"}]}),
+            json!({"tag": "ol", "start": 1, "kids": [
+                {"tag": "li", "kids": [{"text": "Read docs"}]},
+                {"tag": "li", "kids": [
+                    {"text": "Create a recurring routine that:"},
+                    {"tag": "ul", "kids": [
+                        {"tag": "li", "kids": [{"text": "Runs "}, {"tag": "code", "kids": [{"text": "dev-profile report --json"}]}]},
+                        {"tag": "li", "kids": [{"text": "Flags any runaway repaint sources"}]},
+                    ]}
+                ]},
+                {"tag": "li", "kids": [{"text": "Check running desktop build"}]},
+            ]}),
+        ];
+        let parsed = crate::screens::md::parse(&nodes);
+        assert_eq!(parsed.len(), 2);
+        match &parsed[1] {
+            crate::screens::md::Block::List { ordered, items, .. } => {
+                assert!(*ordered);
+                assert_eq!(items.len(), 3);
+                assert_eq!(items[1].sub.len(), 1);
+                match &items[1].sub[0] {
+                    crate::screens::md::Block::List { ordered: sub_ord, items: sub_items, .. } => {
+                        assert!(!*sub_ord);
+                        assert_eq!(sub_items.len(), 2);
+                    }
+                    other => panic!("expected nested list, got {other:?}"),
+                }
+            }
+            other => panic!("expected ordered list, got {other:?}"),
+        }
     }
 }
