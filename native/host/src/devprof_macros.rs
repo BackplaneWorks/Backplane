@@ -19,7 +19,8 @@ macro_rules! prof {
 macro_rules! prof_lock {
     ($name:literal, $e:expr) => {{
         #[cfg(feature = "dev-profile")]
-        { bp_prof::LockTimer::start(concat!("lock.wait.", $name), concat!("lock.hold.", $name)).acquired($e) }
+        { static W: bp_prof::Site = bp_prof::Site::new(concat!("lock.wait.", $name), file!(), line!(), module_path!()); static H: bp_prof::Site = bp_prof::Site::new(concat!("lock.hold.", $name), file!(), line!(), module_path!());
+          bp_prof::LockTimer::sited(&W, &H).acquired($e) }
         #[cfg(not(feature = "dev-profile"))]
         { $e }
     }};
