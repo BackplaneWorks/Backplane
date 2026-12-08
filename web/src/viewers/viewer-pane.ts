@@ -797,6 +797,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
 
   function setBanner(note: string, warn: boolean): void {
     bannerEl.textContent = note;
+    bannerEl.style.whiteSpace = warn ? "pre-wrap" : "";
+    bannerEl.style.fontFamily = warn && note.includes("\n") ? "monospace" : "";
     bannerEl.hidden = !note;
     bannerEl.classList.toggle("is-warn", warn);
   }

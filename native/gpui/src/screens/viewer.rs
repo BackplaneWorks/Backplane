@@ -701,6 +701,10 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
         None => {}
     }
     col = col.children(note);
+    if viewer["cad"] == "tscircuit" && frame.warn && !frame.note.is_empty() {
+        col = col.child(div().px_3().py_2().bg(c("panel")).text_color(c("warn"))
+            .text_size(crate::scale::tpx(12.)).child(frame.note.clone()));
+    }
     let mut area = div().relative().flex().flex_col().flex_1().min_h_0().child(super::plotview::canvas_el(cx, slot, pv.focus.clone(), light, frame, view, crate::viewers::layers::masks(viewer)));
     if layers { if let Some(p) = crate::viewers::layers::panel_el(cx, slot, light, &strip, pv.layers_open, pv.layers_cap.unwrap_or(0.), &pv.layers_scroll) { area = area.child(p); } }
     // the card of the piece last tapped (Insp.card): what it is, then key = value rows; a tap on nothing, or Close, puts it away
