@@ -3149,7 +3149,7 @@ mod tests {
             let weak = {
                 let (cache, cli, gate) = (cache.clone(), cli.clone(), gate.clone());
                 std::thread::spawn(move || {
-                    cache.get_or_probe_at(&cli, Duration::from_millis(200), 1, std::time::Instant::now, |_, l, a, _| {
+                    cache.get_or_probe_at(&cli, Duration::from_millis(700), 1, std::time::Instant::now, |_, l, a, _| {
                         let (lk, cv) = &*gate;
                         let mut st = lk.lock().unwrap();
                         st.0 = true;
@@ -3158,7 +3158,7 @@ mod tests {
                             st = cv.wait(st).unwrap();
                         }
                         drop(st);
-                        std::thread::sleep(Duration::from_millis(180));
+                        std::thread::sleep(Duration::from_millis(500));
                         ProbeOutcome::Timeout { limit: l, attempts: a }
                     })
                 })
@@ -3174,7 +3174,7 @@ mod tests {
                 let (cache, cli) = (cache.clone(), cli.clone());
                 std::thread::spawn(move || {
                     let started = std::time::Instant::now();
-                    let res = cache.get_or_probe_at(&cli, Duration::from_millis(300), 1, std::time::Instant::now, probe_cli_version_uncached_until);
+                    let res = cache.get_or_probe_at(&cli, Duration::from_millis(900), 1, std::time::Instant::now, probe_cli_version_uncached_until);
                     (started.elapsed(), res)
                 })
             };
@@ -3188,19 +3188,21 @@ mod tests {
             assert!(matches!(weak.join().unwrap(), ProbeOutcome::Timeout { .. }));
             let (elapsed, strong_res) = strong.join().unwrap();
             assert!(matches!(strong_res, ProbeOutcome::Timeout { .. }));
-            assert!(elapsed < Duration::from_millis(420), "continuation exceeded caller budget: {elapsed:?}");
+            // Budget is 900ms (400ms left after weak's 500ms wait); uncapped continuation would take >=1400ms.
+            // 400ms headroom absorbs ProbeHome I/O, fork/exec, reaping, and parallel cargo-test scheduling jitter.
+            assert!(elapsed < Duration::from_millis(1300), "continuation exceeded caller budget: {elapsed:?}");
 
             let followup_calls = AtomicUsize::new(0);
-            let retry = cache.get_or_probe_at(&cli, Duration::from_millis(300), 1, std::time::Instant::now, |_, _, _, _| {
+            let retry = cache.get_or_probe_at(&cli, Duration::from_millis(900), 1, std::time::Instant::now, |_, _, _, _| {
                 followup_calls.fetch_add(1, Ordering::SeqCst);
                 ok_test_out("10.99.2\n")
             });
             assert_eq!(stdout_trimmed(retry), "10.99.2");
-            assert_eq!(followup_calls.load(Ordering::SeqCst), 1, "capped continuation timeout must not cache as a full 300ms timeout");
+            assert_eq!(followup_calls.load(Ordering::SeqCst), 1, "capped continuation timeout must not cache as a full 900ms timeout");
         }
 
-        // Case E: waiter joining a LARGER-limit flight (400ms, 1) with (220ms, 2) must carry its remaining wall-clock
-        // deadline into its second attempt and must not cache a truncated continuation as a full (220ms, 2) timeout.
+        // Case E: waiter joining a LARGER-limit flight (800ms, 1) with (450ms, 2) must carry its remaining wall-clock
+        // deadline into its second attempt and must not cache a truncated continuation as a full (450ms, 2) timeout.
         {
             let cli = d.join("case-e-mock");
             std::fs::write(&cli, "e").unwrap();
@@ -3212,7 +3214,7 @@ mod tests {
             let leader = {
                 let (cache, cli, gate) = (cache.clone(), cli.clone(), gate.clone());
                 std::thread::spawn(move || {
-                    cache.get_or_probe_at(&cli, Duration::from_millis(400), 1, std::time::Instant::now, |_, l, a, _| {
+                    cache.get_or_probe_at(&cli, Duration::from_millis(800), 1, std::time::Instant::now, |_, l, a, _| {
                         let (lk, cv) = &*gate;
                         let mut st = lk.lock().unwrap();
                         st.0 = true;
@@ -3221,7 +3223,7 @@ mod tests {
                             st = cv.wait(st).unwrap();
                         }
                         drop(st);
-                        std::thread::sleep(Duration::from_millis(300));
+                        std::thread::sleep(Duration::from_millis(500));
                         ProbeOutcome::Timeout { limit: l, attempts: a }
                     })
                 })
@@ -3236,7 +3238,7 @@ mod tests {
             let waiter = {
                 let (cache, cli, rem_seen_ms, attempts_seen) = (cache.clone(), cli.clone(), rem_seen_ms.clone(), attempts_seen.clone());
                 std::thread::spawn(move || {
-                    cache.get_or_probe_at(&cli, Duration::from_millis(220), 2, std::time::Instant::now, |_, l, a, dl| {
+                    cache.get_or_probe_at(&cli, Duration::from_millis(450), 2, std::time::Instant::now, |_, l, a, dl| {
                         attempts_seen.store(a, Ordering::SeqCst);
                         let dl = dl.expect("expected continuation deadline after larger-limit flight");
                         let rem = dl.saturating_duration_since(std::time::Instant::now()).as_millis() as usize;
@@ -3256,7 +3258,7 @@ mod tests {
             assert!(matches!(waiter.join().unwrap(), ProbeOutcome::Timeout { .. }));
             assert_eq!(attempts_seen.load(Ordering::SeqCst), 1);
             let rem = rem_seen_ms.load(Ordering::SeqCst);
-            assert!(rem < 170, "expected remaining continuation deadline < 170ms (total 440ms - 300ms wait), got {rem}ms");
+            assert!(rem < 420, "expected remaining continuation deadline < 420ms (total 900ms - 500ms wait), got {rem}ms");
         }
 
         #[cfg(unix)]
@@ -3271,7 +3273,7 @@ mod tests {
             let leader = {
                 let (cache, cli, gate) = (cache.clone(), cli.clone(), gate.clone());
                 std::thread::spawn(move || {
-                    cache.get_or_probe_at(&cli, Duration::from_millis(450), 1, std::time::Instant::now, |_, l, a, _| {
+                    cache.get_or_probe_at(&cli, Duration::from_millis(1100), 1, std::time::Instant::now, |_, l, a, _| {
                         let (lk, cv) = &*gate;
                         let mut st = lk.lock().unwrap();
                         st.0 = true;
@@ -3280,7 +3282,7 @@ mod tests {
                             st = cv.wait(st).unwrap();
                         }
                         drop(st);
-                        std::thread::sleep(Duration::from_millis(360));
+                        std::thread::sleep(Duration::from_millis(1000));
                         ProbeOutcome::Timeout { limit: l, attempts: a }
                     })
                 })
@@ -3296,7 +3298,7 @@ mod tests {
                 let (cache, cli) = (cache.clone(), cli.clone());
                 std::thread::spawn(move || {
                     let started = std::time::Instant::now();
-                    let res = cache.get_or_probe_at(&cli, Duration::from_millis(250), 2, std::time::Instant::now, probe_cli_version_uncached_until);
+                    let res = cache.get_or_probe_at(&cli, Duration::from_millis(700), 2, std::time::Instant::now, probe_cli_version_uncached_until);
                     (started.elapsed(), res)
                 })
             };
@@ -3307,30 +3309,31 @@ mod tests {
                 st.1 = true;
                 cv.notify_all();
             }
-            assert!(matches!(leader.join().unwrap(), ProbeOutcome::Timeout { limit, attempts: 1 } if limit == Duration::from_millis(450)));
+            assert!(matches!(leader.join().unwrap(), ProbeOutcome::Timeout { limit, attempts: 1 } if limit == Duration::from_millis(1100)));
             let (elapsed, waiter_res) = waiter.join().unwrap();
             assert!(matches!(waiter_res, ProbeOutcome::Timeout { .. }));
-            assert!(elapsed < Duration::from_millis(560), "waiter continuation exceeded 500ms budget (incl. SIGTERM cleanup): {elapsed:?}");
+            // Budget is 1400ms (400ms left after leader's 1000ms wait); uncapped continuation + 200ms SIGTERM grace would take >=1900ms.
+            assert!(elapsed < Duration::from_millis(1800), "waiter continuation exceeded 1400ms budget (incl. SIGTERM cleanup): {elapsed:?}");
 
             let leader_followup = AtomicUsize::new(0);
-            let cached_leader = cache.get_or_probe_at(&cli, Duration::from_millis(450), 1, std::time::Instant::now, |_, _, _, _| {
+            let cached_leader = cache.get_or_probe_at(&cli, Duration::from_millis(1100), 1, std::time::Instant::now, |_, _, _, _| {
                 leader_followup.fetch_add(1, Ordering::SeqCst);
                 ok_test_out("unexpected\n")
             });
             assert!(matches!(cached_leader, ProbeOutcome::Timeout { .. }));
-            assert_eq!(leader_followup.load(Ordering::SeqCst), 0, "leader's 450ms x1 timeout must remain cached");
+            assert_eq!(leader_followup.load(Ordering::SeqCst), 0, "leader's 1100ms x1 timeout must remain cached");
 
             let followup_calls = AtomicUsize::new(0);
-            let retry = cache.get_or_probe_at(&cli, Duration::from_millis(250), 2, std::time::Instant::now, |_, _, _, _| {
+            let retry = cache.get_or_probe_at(&cli, Duration::from_millis(700), 2, std::time::Instant::now, |_, _, _, _| {
                 followup_calls.fetch_add(1, Ordering::SeqCst);
                 ok_test_out("10.99.3\n")
             });
             assert_eq!(stdout_trimmed(retry), "10.99.3");
-            assert_eq!(followup_calls.load(Ordering::SeqCst), 1, "truncated continuation must not cache as a full (250ms, 2) timeout");
+            assert_eq!(followup_calls.load(Ordering::SeqCst), 1, "truncated continuation must not cache as a full (700ms, 2) timeout");
         }
 
-        // Case F: equal-limit waiter (250ms, 2) joining a SIGTERM-ignoring (250ms, 1) flight obeys its 500ms
-        // wall-clock deadline end-to-end and does not cache a truncated continuation as (250ms, 2).
+        // Case F: equal-limit waiter (700ms, 2) joining a SIGTERM-ignoring (700ms, 1) flight obeys its 1400ms
+        // wall-clock deadline end-to-end and does not cache a truncated continuation as (700ms, 2).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -3342,7 +3345,7 @@ mod tests {
 
             let weak = {
                 let (cache, cli) = (cache.clone(), cli.clone());
-                std::thread::spawn(move || cache.get_or_probe_at(&cli, Duration::from_millis(250), 1, std::time::Instant::now, probe_cli_version_uncached_until))
+                std::thread::spawn(move || cache.get_or_probe_at(&cli, Duration::from_millis(700), 1, std::time::Instant::now, probe_cli_version_uncached_until))
             };
             let wait_start = std::time::Instant::now() + Duration::from_secs(5);
             while !log.is_file() {
@@ -3353,31 +3356,32 @@ mod tests {
                 let (cache, cli) = (cache.clone(), cli.clone());
                 std::thread::spawn(move || {
                     let started = std::time::Instant::now();
-                    let res = cache.get_or_probe_at(&cli, Duration::from_millis(250), 2, std::time::Instant::now, probe_cli_version_uncached_until);
+                    let res = cache.get_or_probe_at(&cli, Duration::from_millis(700), 2, std::time::Instant::now, probe_cli_version_uncached_until);
                     (started.elapsed(), res)
                 })
             };
             wait_for_waiters(&cache, &cli, 1);
-            assert!(matches!(weak.join().unwrap(), ProbeOutcome::Timeout { limit, attempts: 1 } if limit == Duration::from_millis(250)));
+            assert!(matches!(weak.join().unwrap(), ProbeOutcome::Timeout { limit, attempts: 1 } if limit == Duration::from_millis(700)));
             let (elapsed, strong_res) = strong.join().unwrap();
             assert!(matches!(strong_res, ProbeOutcome::Timeout { .. }));
-            assert!(elapsed < Duration::from_millis(570), "equal-limit continuation exceeded 500ms budget: {elapsed:?}");
+            // Budget is 1400ms (weak runs ~900ms incl. 200ms SIGTERM grace); uncapped continuation + grace would take ~1780ms+.
+            assert!(elapsed < Duration::from_millis(1750), "equal-limit continuation exceeded 1400ms budget: {elapsed:?}");
 
             let followup_1 = AtomicUsize::new(0);
-            let cached_1 = cache.get_or_probe_at(&cli, Duration::from_millis(250), 1, std::time::Instant::now, |_, _, _, _| {
+            let cached_1 = cache.get_or_probe_at(&cli, Duration::from_millis(700), 1, std::time::Instant::now, |_, _, _, _| {
                 followup_1.fetch_add(1, Ordering::SeqCst);
                 ok_test_out("unexpected\n")
             });
             assert!(matches!(cached_1, ProbeOutcome::Timeout { .. }));
-            assert_eq!(followup_1.load(Ordering::SeqCst), 0, "weak (250ms, 1) timeout stays cached");
+            assert_eq!(followup_1.load(Ordering::SeqCst), 0, "weak (700ms, 1) timeout stays cached");
 
             let followup_2 = AtomicUsize::new(0);
-            let retry_2 = cache.get_or_probe_at(&cli, Duration::from_millis(250), 2, std::time::Instant::now, |_, _, _, _| {
+            let retry_2 = cache.get_or_probe_at(&cli, Duration::from_millis(700), 2, std::time::Instant::now, |_, _, _, _| {
                 followup_2.fetch_add(1, Ordering::SeqCst);
                 ok_test_out("10.99.4\n")
             });
             assert_eq!(stdout_trimmed(retry_2), "10.99.4");
-            assert_eq!(followup_2.load(Ordering::SeqCst), 1, "truncated equal-limit continuation must not cache as (250ms, 2)");
+            assert_eq!(followup_2.load(Ordering::SeqCst), 1, "truncated equal-limit continuation must not cache as (700ms, 2)");
         }
     }
 
