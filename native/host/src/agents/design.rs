@@ -419,6 +419,34 @@ impl Agents {
         if let Some(why) = crate::present::viewer::show_refusal_of(&token) { return (false, json!({"error": why, "shown": shown, "viewer": now.2, "settled": settled(&now)})) }
         (true, note(json!({"shown":shown,"viewer":now.2,"settled":settled(&now)})))
     }
+    /// Resolve a `viewer_render` / `viewer_show {render: true}` target, compiling tscircuit sources
+    /// to cached KiCad/GLB artifacts before passing them to `vrender`.
+    async fn resolve_render_target(self: &Arc<Self>, thread: &str, path: &str, a: &Value) -> Result<(String, Value), String> {
+        let mut args = a.clone();
+        if crate::files::kicad::tscircuit::is_source(path) {
+            let root = self.world().await.cwd(thread);
+            let raw_kind = a.get("kind").and_then(Value::as_str).unwrap_or("").trim();
+            let (kind, render_kind) = match raw_kind.to_ascii_lowercase().as_str() {
+                "" | "board" | "pcb" => (0, "pcb"),
+                "schematic" | "sch" => (1, "schematic"),
+                "3d" | "pcb3d" | "mech" => (2, "mech"),
+                _ => return Err("Choose board, schematic, or 3d for this circuit".into()),
+            };
+            let cli = self.hub.setting("tscircuit.path").await.unwrap_or_default();
+            let rev = crate::files::kicad::tscircuit::project_revision(&root).await?;
+            let artifact = crate::files::kicad::tscircuit::artifact(&self.hub.cfg.home, &root, path, &rev, kind, &cli).await?;
+            if let Some(o) = args.as_object_mut() {
+                o.insert("kind".into(), json!(render_kind));
+            }
+            return Ok((artifact.to_string_lossy().into_owned(), args));
+        }
+        if let Some(o) = args.as_object_mut() {
+            if o.get("kind").and_then(Value::as_str).is_some_and(|k| k.eq_ignore_ascii_case("board")) {
+                o.insert("kind".into(), json!("pcb"));
+            }
+        }
+        Ok((path.to_string(), args))
+    }
     /// The MCP tool `viewer_render`: render `.kicad_sch`, `.kicad_pcb` (2D or 3D), or `.step`/`.stp`/`.glb`/`.stl` to cached PNGs for agent inspection.
     pub async fn viewer_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         let raw = a.get("path").and_then(Value::as_str).unwrap_or("").trim();
@@ -432,22 +460,11 @@ impl Agents {
         };
         let routed = kc::route(&abs);
         let path = if std::path::Path::new(&routed).is_file() { routed } else { abs };
-        if crate::files::kicad::tscircuit::is_source(&path) {
-            let root = self.world().await.cwd(thread);
-            let kind = match a["kind"].as_str().unwrap_or("") {
-                "" | "board" | "pcb" => 0, "schematic" | "sch" => 1, "3d" | "pcb3d" | "mech" => 2,
-                _ => return fail("Choose board, schematic, or 3d for this circuit"),
-            };
-            let cli = self.hub.setting("tscircuit.path").await.unwrap_or_default();
-            let rev = match crate::files::kicad::tscircuit::project_revision(&root).await { Ok(rev) => rev, Err(error) => return fail(&error) };
-            let artifact = match crate::files::kicad::tscircuit::artifact(&self.hub.cfg.home, &root, &path, &rev, kind, &cli).await {
-                Ok(file) => file, Err(error) => return fail(&error),
-            };
-            let mut args = a.clone();
-            if kind == 2 { args["kind"] = json!("mech"); }
-            return crate::files::kicad::vrender::call(&self.hub, &artifact.to_string_lossy(), &args).await
-        }
-        crate::files::kicad::vrender::call(&self.hub, &path, a).await
+        let (target, args) = match self.resolve_render_target(thread, &path, a).await {
+            Ok(v) => v,
+            Err(error) => return fail(&error),
+        };
+        crate::files::kicad::vrender::call(&self.hub, &target, &args).await
     }
     /// Combined `viewer_show` + `viewer_render` when `viewer_show {render: true}` is called.
     pub async fn viewer_show_and_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
@@ -465,13 +482,11 @@ impl Agents {
         };
         let routed = kc::route(&abs);
         let resolved = if std::path::Path::new(&routed).is_file() { routed } else { abs };
-        let mut ra = a.clone();
-        if let Some(o) = ra.as_object_mut() {
-            if raw_kind.eq_ignore_ascii_case("board") {
-                o.insert("kind".into(), json!("pcb"));
-            }
-        }
-        match crate::files::kicad::vrender::render_inner(&self.hub, &resolved, &ra).await {
+        let render_res = match self.resolve_render_target(thread, &resolved, a).await {
+            Ok((target, ra)) => crate::files::kicad::vrender::render_inner(&self.hub, &target, &ra).await,
+            Err(e) => Err(e),
+        };
+        match render_res {
             Ok((mut meta, inline)) => {
                 if let (Some(mo), Some(so)) = (meta.as_object_mut(), show_val.as_object()) {
                     for (k, v) in so {
