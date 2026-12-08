@@ -54,16 +54,58 @@ function decodeFaceIds(runs: Uint8Array | undefined, n: number): Int32Array | nu
   return pos === n ? out : null;
 }
 
-function computeSmoothNormals(
+function cornerAngle(
+  ox: number, oy: number, oz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number
+): number {
+  const u1x = ax - ox, u1y = ay - oy, u1z = az - oz;
+  const u2x = bx - ox, u2y = by - oy, u2z = bz - oz;
+  const crx = u1y * u2z - u1z * u2y;
+  const cry = u1z * u2x - u1x * u2z;
+  const crz = u1x * u2y - u1y * u2x;
+  const d = u1x * u2x + u1y * u2y + u1z * u2z;
+  return Math.atan2(Math.sqrt(crx * crx + cry * cry + crz * crz), d);
+}
+
+function isUniformRigid(
+  a0: number, a1: number, a2: number,
+  a4: number, a5: number, a6: number,
+  a8: number, a9: number, a10: number
+): boolean {
+  const n0 = a0 * a0 + a1 * a1 + a2 * a2;
+  const n1 = a4 * a4 + a5 * a5 + a6 * a6;
+  const n2 = a8 * a8 + a9 * a9 + a10 * a10;
+  if (!(n0 > 1e-12) || !Number.isFinite(n0 + n1 + n2)) return false;
+  const epsLen = n0 * 1e-3;
+  if (Math.abs(n1 - n0) > epsLen || Math.abs(n2 - n0) > epsLen) return false;
+  const epsDot = n0 * 1e-4;
+  return (
+    Math.abs(a0 * a4 + a1 * a5 + a2 * a6) <= epsDot &&
+    Math.abs(a0 * a8 + a1 * a9 + a2 * a10) <= epsDot &&
+    Math.abs(a4 * a8 + a5 * a9 + a6 * a10) <= epsDot
+  );
+}
+
+export function computeSmoothNormals(
   positions: Float32Array,
   keys: Int32Array,
   n: number,
   faces: Int32Array | null
 ): Float32Array {
-  const faceN = new Float32Array(n * 3);
-  const ang = new Float32Array(n * 3);
-  const vid = new Int32Array(n * 3);
-  const keyMap = new Map<string, number>();
+  const nCorners = n * 3;
+  const faceN = new Float32Array(nCorners);
+  const ang = new Float32Array(nCorners);
+  const vid = new Int32Array(nCorners);
+
+  // Open-addressed integer spatial hash table (<= 0.5 load factor, zero string allocations)
+  let cap = 16;
+  const minCap = nCorners * 2;
+  while (cap < minCap) cap <<= 1;
+  const mask = cap - 1;
+  const slots = new Int32Array(cap);
+  slots.fill(-1);
+  const uniqCorner = new Int32Array(nCorners);
   let nv = 0;
 
   for (let t = 0; t < n; t++) {
@@ -78,65 +120,72 @@ function computeSmoothNormals(
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
     const lenSq = nx * nx + ny * ny + nz * nz;
+    const c0 = t * 3;
     if (lenSq > 1e-24) {
       const inv = 1 / Math.sqrt(lenSq);
-      faceN[t * 3] = nx * inv;
-      faceN[t * 3 + 1] = ny * inv;
-      faceN[t * 3 + 2] = nz * inv;
+      faceN[c0] = nx * inv;
+      faceN[c0 + 1] = ny * inv;
+      faceN[c0 + 2] = nz * inv;
     }
 
-    const px = [ax, bx, cx];
-    const py = [ay, by, cy];
-    const pz = [az, bz, cz];
-    for (let k = 0; k < 3; k++) {
-      const k1 = (k + 1) % 3;
-      const k2 = (k + 2) % 3;
-      const u1x = px[k1] - px[k], u1y = py[k1] - py[k], u1z = pz[k1] - pz[k];
-      const u2x = px[k2] - px[k], u2y = py[k2] - py[k], u2z = pz[k2] - pz[k];
-      const crx = u1y * u2z - u1z * u2y;
-      const cry = u1z * u2x - u1x * u2z;
-      const crz = u1x * u2y - u1y * u2x;
-      const d = u1x * u2x + u1y * u2y + u1z * u2z;
-      ang[t * 3 + k] = Math.atan2(Math.sqrt(crx * crx + cry * cry + crz * crz), d);
+    ang[c0] = cornerAngle(ax, ay, az, bx, by, bz, cx, cy, cz);
+    ang[c0 + 1] = cornerAngle(bx, by, bz, cx, cy, cz, ax, ay, az);
+    ang[c0 + 2] = cornerAngle(cx, cy, cz, ax, ay, az, bx, by, bz);
 
-      const ki = (t * 3 + k) * 3;
-      const keyStr = `${keys[ki]},${keys[ki + 1]},${keys[ki + 2]}`;
-      let id = keyMap.get(keyStr);
-      if (id === undefined) {
-        id = nv++;
-        keyMap.set(keyStr, id);
+    for (let k = 0; k < 3; k++) {
+      const c = c0 + k;
+      const ki = c * 3;
+      const kx = keys[ki], ky = keys[ki + 1], kz = keys[ki + 2];
+      let h = (Math.imul(kx, 73856093) ^ Math.imul(ky, 19349663) ^ Math.imul(kz, 83492791)) & mask;
+      let id = -1;
+      while (true) {
+        const slot = slots[h];
+        if (slot === -1) {
+          id = nv++;
+          slots[h] = id;
+          uniqCorner[id] = ki;
+          break;
+        }
+        const ui = uniqCorner[slot];
+        if (keys[ui] === kx && keys[ui + 1] === ky && keys[ui + 2] === kz) {
+          id = slot;
+          break;
+        }
+        h = (h + 1) & mask;
       }
-      vid[t * 3 + k] = id;
+      vid[c] = id;
     }
   }
-  keyMap.clear();
 
   const start = new Uint32Array(nv + 1);
-  for (let c = 0; c < n * 3; c++) start[vid[c] + 1]++;
+  for (let c = 0; c < nCorners; c++) start[vid[c] + 1]++;
   for (let i = 0; i < nv; i++) start[i + 1] += start[i];
   const fill = new Uint32Array(start);
-  const around = new Uint32Array(n * 3);
-  for (let c = 0; c < n * 3; c++) {
+  const around = new Uint32Array(nCorners);
+  for (let c = 0; c < nCorners; c++) {
     const v = vid[c];
     around[fill[v]++] = c;
   }
 
   const out = new Float32Array(n * 9);
-  for (let c = 0; c < n * 3; c++) {
+  for (let c = 0; c < nCorners; c++) {
     const t = (c / 3) | 0;
-    const k = c % 3;
-    const ownX = faceN[t * 3], ownY = faceN[t * 3 + 1], ownZ = faceN[t * 3 + 2];
+    const k = c - t * 3;
+    const fBase = t * 3;
+    const ownX = faceN[fBase], ownY = faceN[fBase + 1], ownZ = faceN[fBase + 2];
     const v = vid[c];
     const lo = start[v];
     const hi = start[v + 1];
     let ax = 0, ay = 0, az = 0;
     if (hi - lo <= 64 && ownX * ownX + ownY * ownY + ownZ * ownZ > 0) {
+      const ownFace = faces ? faces[t] : 0;
       for (let j = lo; j < hi; j++) {
         const d = around[j];
         const dt = (d / 3) | 0;
-        const fx = faceN[dt * 3], fy = faceN[dt * 3 + 1], fz = faceN[dt * 3 + 2];
+        const dfBase = dt * 3;
+        const fx = faceN[dfBase], fy = faceN[dfBase + 1], fz = faceN[dfBase + 2];
         const blend = faces
-          ? faces[dt] === faces[t]
+          ? faces[dt] === ownFace
           : fx * ownX + fy * ownY + fz * ownZ >= CREASE_COS;
         if (blend) {
           const w = ang[d];
@@ -162,7 +211,7 @@ function computeSmoothNormals(
   return out;
 }
 
-function decodeSolid(n: number, bytes: Uint8Array, runs?: Uint8Array) {
+export function decodeSolid(n: number, bytes: Uint8Array, runs?: Uint8Array) {
   if (n === 0 || n > MAX_TRIANGLES || bytes.length < n * 10) {
     throw new Error("Invalid or oversized model");
   }
@@ -216,7 +265,7 @@ function decodeSolid(n: number, bytes: Uint8Array, runs?: Uint8Array) {
   return { positions, normals, colors, center, radius, triCount: n };
 }
 
-function decodePart(n: number, bytes: Uint8Array, atBytes: Uint8Array, runs?: Uint8Array) {
+export function decodePart(n: number, bytes: Uint8Array, atBytes: Uint8Array, runs?: Uint8Array) {
   if (n === 0 || n > MAX_TRIANGLES || bytes.length < n * 10) {
     throw new Error("Invalid or oversized part");
   }
@@ -250,8 +299,96 @@ function decodePart(n: number, bytes: Uint8Array, atBytes: Uint8Array, runs?: Ui
   const total = n * instCount;
   const positions = new Float32Array(total * 9);
   const colors = new Uint32Array(total);
-  const keys = new Int32Array(total * 9);
   const dv = new DataView(atBytes.buffer, atBytes.byteOffset, atBytes.byteLength);
+  const singleFaces = decodeFaceIds(runs, n);
+
+  // Fast path: when >= 2 instances are all uniform-scale rigid/reflected transforms,
+  // compute smooth normals once on the base part and transform via cofactor(S * M * S).
+  let allRigid = instCount >= 2;
+  if (allRigid) {
+    for (let inst = 0; inst < instCount; inst++) {
+      const off = inst * 48;
+      if (
+        !isUniformRigid(
+          dv.getFloat32(off, true), dv.getFloat32(off + 4, true), dv.getFloat32(off + 8, true),
+          dv.getFloat32(off + 16, true), dv.getFloat32(off + 20, true), dv.getFloat32(off + 24, true),
+          dv.getFloat32(off + 32, true), dv.getFloat32(off + 36, true), dv.getFloat32(off + 40, true)
+        )
+      ) {
+        allRigid = false;
+        break;
+      }
+    }
+  }
+
+  if (allRigid) {
+    const baseLen = n * 9;
+    const basePositions = new Float32Array(baseLen);
+    for (let i = 0; i < baseLen; i += 3) {
+      basePositions[i] = raw[i] * 0.01;
+      basePositions[i + 1] = -raw[i + 1] * 0.01;
+      basePositions[i + 2] = raw[i + 2] * 0.01;
+    }
+    const baseNormals = computeSmoothNormals(basePositions, raw, n, singleFaces);
+    const normals = new Float32Array(total * 9);
+
+    for (let inst = 0; inst < instCount; inst++) {
+      const off = inst * 48;
+      const a0 = dv.getFloat32(off, true);
+      const a1 = dv.getFloat32(off + 4, true);
+      const a2 = dv.getFloat32(off + 8, true);
+      const a3 = dv.getFloat32(off + 12, true);
+      const a4 = dv.getFloat32(off + 16, true);
+      const a5 = dv.getFloat32(off + 20, true);
+      const a6 = dv.getFloat32(off + 24, true);
+      const a7 = dv.getFloat32(off + 28, true);
+      const a8 = dv.getFloat32(off + 32, true);
+      const a9 = dv.getFloat32(off + 36, true);
+      const a10 = dv.getFloat32(off + 40, true);
+      const a11 = dv.getFloat32(off + 44, true);
+
+      // L = S * M * S with S = diag(1, -1, 1); cofactor(L) preserves sign on reflections (det < 0)
+      const l00 = a0, l01 = -a1, l02 = a2;
+      const l10 = -a4, l11 = a5, l12 = -a6;
+      const l20 = a8, l21 = -a9, l22 = a10;
+      const c00 = l11 * l22 - l12 * l21;
+      const c01 = l12 * l20 - l10 * l22;
+      const c02 = l10 * l21 - l11 * l20;
+      const c10 = l02 * l21 - l01 * l22;
+      const c11 = l00 * l22 - l02 * l20;
+      const c12 = l01 * l20 - l00 * l21;
+      const c20 = l01 * l12 - l02 * l11;
+      const c21 = l02 * l10 - l00 * l12;
+      const c22 = l00 * l11 - l01 * l10;
+      const invS = 1 / (Math.hypot(c00, c01, c02) || 1);
+      const n00 = c00 * invS, n01 = c01 * invS, n02 = c02 * invS;
+      const n10 = c10 * invS, n11 = c11 * invS, n12 = c12 * invS;
+      const n20 = c20 * invS, n21 = c21 * invS, n22 = c22 * invS;
+
+      // Pre-scale translation/linear rows by 0.01 (and negate Y row) once per instance
+      const p0 = a0 * 0.01, p1 = a1 * 0.01, p2 = a2 * 0.01, p3 = a3 * 0.01;
+      const p4 = -a4 * 0.01, p5 = -a5 * 0.01, p6 = -a6 * 0.01, p7 = -a7 * 0.01;
+      const p8 = a8 * 0.01, p9 = a9 * 0.01, p10 = a10 * 0.01, p11 = a11 * 0.01;
+
+      colors.set(rawCols, inst * n);
+      const dstBase = inst * baseLen;
+      for (let i = 0; i < baseLen; i += 3) {
+        const x = raw[i], y = raw[i + 1], z = raw[i + 2];
+        const o = dstBase + i;
+        positions[o] = p0 * x + p1 * y + p2 * z + p3;
+        positions[o + 1] = p4 * x + p5 * y + p6 * z + p7;
+        positions[o + 2] = p8 * x + p9 * y + p10 * z + p11;
+
+        const bnx = baseNormals[i], bny = baseNormals[i + 1], bnz = baseNormals[i + 2];
+        normals[o] = n00 * bnx + n01 * bny + n02 * bnz;
+        normals[o + 1] = n10 * bnx + n11 * bny + n12 * bnz;
+        normals[o + 2] = n20 * bnx + n21 * bny + n22 * bnz;
+      }
+    }
+    return { positions, normals, colors, triCount: total };
+  }
+
+  const keys = new Int32Array(total * 9);
   let outT = 0;
 
   for (let inst = 0; inst < instCount; inst++) {
@@ -291,7 +428,6 @@ function decodePart(n: number, bytes: Uint8Array, atBytes: Uint8Array, runs?: Ui
     }
   }
 
-  const singleFaces = decodeFaceIds(runs, n);
   let allFaces: Int32Array | null = null;
   if (singleFaces) {
     allFaces = new Int32Array(total);
@@ -309,26 +445,28 @@ function decodePart(n: number, bytes: Uint8Array, atBytes: Uint8Array, runs?: Ui
   return { positions, normals, colors, triCount: total };
 }
 
-self.onmessage = (ev: MessageEvent) => {
-  const msg = ev.data;
-  try {
-    if (msg.kind === "solid") {
-      const res = decodeSolid(msg.n, msg.mesh, msg.faces);
-      (self as unknown as Worker).postMessage(
-        { id: msg.id, kind: "solid", key: msg.key, ...res },
-        [res.positions.buffer, res.normals.buffer, res.colors.buffer]
-      );
-    } else if (msg.kind === "part") {
-      const res = decodePart(msg.n, msg.mesh, msg.at, msg.faces);
-      (self as unknown as Worker).postMessage(
-        { id: msg.id, kind: "part", key: msg.key, partId: msg.partId, refs: msg.refs, done: msg.done, ...res },
-        [res.positions.buffer, res.normals.buffer, res.colors.buffer]
-      );
+if (typeof self !== "undefined") {
+  self.onmessage = (ev: MessageEvent) => {
+    const msg = ev.data;
+    try {
+      if (msg.kind === "solid") {
+        const res = decodeSolid(msg.n, msg.mesh, msg.faces);
+        (self as unknown as Worker).postMessage(
+          { id: msg.id, kind: "solid", key: msg.key, ...res },
+          [res.positions.buffer, res.normals.buffer, res.colors.buffer]
+        );
+      } else if (msg.kind === "part") {
+        const res = decodePart(msg.n, msg.mesh, msg.at, msg.faces);
+        (self as unknown as Worker).postMessage(
+          { id: msg.id, kind: "part", key: msg.key, partId: msg.partId, refs: msg.refs, done: msg.done, ...res },
+          [res.positions.buffer, res.normals.buffer, res.colors.buffer]
+        );
+      }
+    } catch (err) {
+      (self as unknown as Worker).postMessage({
+        id: msg.id,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
-  } catch (err) {
-    (self as unknown as Worker).postMessage({
-      id: msg.id,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-};
+  };
+}
