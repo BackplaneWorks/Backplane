@@ -54,6 +54,7 @@ pub mod findings;
 pub mod checkrun;
 pub mod savegate;
 pub mod edchecks;
+pub mod drc_diff;
 pub mod geomguard;
 pub mod coedit;
 pub mod follow;
