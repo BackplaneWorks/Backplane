@@ -23,8 +23,12 @@ fn state_of(session: &Value) -> String {
     Value::Object(d).to_string()
 }
 /// The page for a session: `{rows, state}`.
-pub fn page(session: &Value) -> Value {
-    let info = json!({"devices": super::start::routes().map_or(Value::Null, |r| r.devices()), "shares": crate::files::share::listed_now()});
+pub fn page(session: &Value) -> Value { page_with(session, None) }
+pub fn page_with(session: &Value, web_status: Option<&str>) -> Value {
+    let mut info = json!({"devices": super::start::routes().map_or(Value::Null, |r| r.devices()), "shares": crate::files::share::listed_now()});
+    if let Some(ws) = web_status.filter(|s| !s.is_empty()) {
+        info["web.status"] = json!(ws);
+    }
     let rows = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::settings::devices(st, session, &info))).unwrap_or_default();
     json!({"rows": rows, "state": state_of(session)})
 }
@@ -83,8 +87,10 @@ impl RpcHandler for DevicesPage {
                 let (a, v) = (action.clone(), s("value"));
                 if matches!(a.as_str(), "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny") {
                     let result = browser_action(hub, &a, &v).await;
+                    let hub_info = hub.info_now();
+                    let ws = hub_info["web.status"].as_str();
                     return vec![match result {
-                        Ok(()) => { let mut reply = page(&session); reply["t"] = json!("reply"); reply["id"] = id.clone(); reply["ok"] = json!(true); reply }
+                        Ok(()) => { let mut reply = page_with(&session, ws); reply["t"] = json!("reply"); reply["id"] = id.clone(); reply["ok"] = json!(true); reply }
                         Err(msg) => json!({"t":"reply","id":id,"ok":false,"error":msg})
                     }]
                 }
@@ -93,7 +99,8 @@ impl RpcHandler for DevicesPage {
                 match patch { Some(patch) => crate::session::patch::merge(&mut session, &patch), None => return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown action"})] }
             }
             let mut r = json!({"t":"reply","id":id,"ok":true});
-            let pg = page(&session);
+            let hub_info = hub.info_now();
+            let pg = page_with(&session, hub_info["web.status"].as_str());
             r["rows"] = pg["rows"].clone(); r["state"] = pg["state"].clone();
             vec![r]
         })

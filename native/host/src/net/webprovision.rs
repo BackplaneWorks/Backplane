@@ -118,13 +118,68 @@ pub fn protected_directory(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Return the first ancestor directory of `path` that fails `protected_directory`'s
+/// ownership or `mode & 0o022 == 0` check, for actionable error reporting.
+#[cfg(unix)]
+fn protected_directory_offender(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = crate::plat::effective_uid();
+    for ancestor in path.ancestors() {
+        let Ok(meta) = std::fs::symlink_metadata(ancestor) else {
+            return Some(ancestor.to_path_buf());
+        };
+        if !meta.is_dir()
+            || (meta.uid() != 0 && meta.uid() != uid)
+            || meta.mode() & 0o022 != 0
+            || (ancestor == path && (meta.uid() != uid || meta.mode() & 0o777 != 0o700))
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Strip group/other write bits (`0o022`) from hub-owned directories that were
+/// created under a default Debian/Ubuntu `umask 002` (`drwxrwxr-x`). Never
+/// modifies symlinks, directories owned by another user, or unrelated ancestors
+/// such as `$HOME` itself.
+#[cfg(unix)]
+fn tighten_hub_owned_ancestors(directory: &std::path::Path) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let uid = crate::plat::effective_uid();
+    let mut candidates = Vec::new();
+    if let Some(hub_home) = directory.parent() {
+        candidates.push(hub_home);
+        if let Some(dot_bp) = hub_home.parent() {
+            if dot_bp.file_name().and_then(|n| n.to_str()) == Some(".backplane") {
+                candidates.push(dot_bp);
+            }
+        }
+    }
+    for dir in candidates {
+        if let Ok(meta) = std::fs::symlink_metadata(dir) {
+            if meta.is_dir() && !meta.file_type().is_symlink() && meta.uid() == uid {
+                let mode = meta.mode() & 0o777;
+                if mode & 0o022 != 0 {
+                    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode & !0o022));
+                }
+            }
+        }
+    }
+}
+
 fn ensure_protected_directory(directory: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        tighten_hub_owned_ancestors(directory);
         let _ = std::fs::DirBuilder::new().mode(0o700).create(directory);
         let canonical = crate::plat::fs::canonicalize(directory)?;
-        let meta = std::fs::symlink_metadata(&canonical)?;
+        let mut meta = std::fs::symlink_metadata(&canonical)?;
+        if meta.is_dir() && !meta.file_type().is_symlink() && meta.uid() == crate::plat::effective_uid() && meta.mode() & 0o777 != 0o700 {
+            let _ = std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o700));
+            meta = std::fs::symlink_metadata(&canonical)?;
+        }
         if !meta.is_dir() || meta.uid() != crate::plat::effective_uid() || meta.mode() & 0o777 != 0o700 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -253,10 +308,56 @@ pub async fn bind_private_backend(
     bind_private_socket_with(directory, authority, proxy).await
 }
 
+/// Extract this node's own Tailscale IP from `tailscale status --json` (`Self.TailscaleIPs`),
+/// preferring IPv4 and validating with `std::net::IpAddr`.
+pub fn self_tailscale_ip(status: &Value) -> Option<String> {
+    let ips = status["Self"]["TailscaleIPs"].as_array()?;
+    let mut v6 = None;
+    for item in ips {
+        let Some(raw) = item.as_str().map(str::trim) else { continue };
+        let Ok(addr) = raw.parse::<std::net::IpAddr>() else { continue };
+        match addr {
+            std::net::IpAddr::V4(ip) => return Some(ip.to_string()),
+            std::net::IpAddr::V6(ip) if v6.is_none() => v6 = Some(ip.to_string()),
+            _ => {}
+        }
+    }
+    v6
+}
+
+/// Build a `curl --resolve HOST:PORT:ADDR` argument so self-verification works
+/// even on hosts running `tailscale set --accept-dns=false` (no MagicDNS).
+pub fn curl_resolve_arg(authority: &str, ip: &str) -> Option<String> {
+    let addr: std::net::IpAddr = ip.trim().parse().ok()?;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok()?),
+        None => (authority, 443),
+    };
+    if host.is_empty()
+        || port == 0
+        || host.bytes().any(|b| b.is_ascii_control() || b.is_ascii_whitespace() || b == b':' || b == b'/')
+    {
+        return None;
+    }
+    let addr_fmt = match addr {
+        std::net::IpAddr::V4(v4) => v4.to_string(),
+        std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+    };
+    Some(format!("{host}:{port}:{addr_fmt}"))
+}
+
 /// Called with the same authority that was validated when binding the socket.
 /// The public address endpoint carries no credential. Leave proxy settings,
 /// curl config files, redirects and user credentials out of the verification.
 pub async fn https_address_answers(home: &std::path::Path, authority: &str) -> bool {
+    https_address_answers_with(home, authority, None).await
+}
+
+pub async fn https_address_answers_with(
+    home: &std::path::Path,
+    authority: &str,
+    resolve_ip: Option<&str>,
+) -> bool {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     if crate::copy::on() {
@@ -281,6 +382,9 @@ pub async fn https_address_answers(home: &std::path::Path, authority: &str) -> b
         "--max-filesize",
         "1024",
     ]);
+    if let Some(resolve) = resolve_ip.and_then(|ip| curl_resolve_arg(authority, ip)) {
+        cmd.args(["--resolve", &resolve]);
+    }
     #[cfg(windows)]
     cmd.arg("--ssl-revoke-best-effort");
     let Ok(mut child) = cmd
@@ -646,7 +750,15 @@ pub fn format_command_for(os: &str, program: &str, args: &[String]) -> String {
 }
 
 pub fn operator_guidance(os: &str, cli: &str, user_plan: &str) -> (String, &'static str) {
+    operator_guidance_for(os, cli, user_plan, false)
+}
+
+pub fn operator_guidance_for(os: &str, cli: &str, user_plan: &str, unix_target: bool) -> (String, &'static str) {
     match os {
+        "linux" if unix_target => (
+            format!("sudo {user_plan}"),
+            "Tailscale requires root to serve a Unix socket on Linux. Run this command once with sudo to set up HTTPS forwarding.",
+        ),
         "linux" => (
             r#"sudo tailscale set --operator="$(id -un)""#.to_owned(),
             "This user can manage Tailscale on this computer without sudo.",
@@ -695,6 +807,9 @@ fn is_permission_refusal(stderr: &str) -> bool {
         "permission denied",
         "access denied",
         "requires root",
+        "must be root",
+        "401 unauthorized",
+        "sudo tailscale",
         "permission is denied",
         "not authorized",
         "must be run as",
@@ -740,6 +855,7 @@ fn retry_interval(since_action: std::time::Duration, verification_failed: bool) 
 async fn publish_status(hub: &crate::hub::Hub, previous: &mut Value, next: Value) {
     if *previous != next {
         hub.set_info("web.status", &next.to_string()).await;
+        hub.bump_views();
         *previous = next;
     }
 }
@@ -775,6 +891,7 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                     .unwrap_or("")
                     .trim_end_matches('.')
                     .to_ascii_lowercase();
+                let self_ip = self_tailscale_ip(&status);
                 let service = hub
                     .setting("web.service")
                     .await
@@ -799,7 +916,14 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                             let target = if use_unix {
                                 reserved_listener = None;
                                 if protected_directory(&canon_dir).is_err() {
-                                    status_row["reason"] = Value::from("Web UI runtime directory permissions are too permissive.");
+                                    #[cfg(unix)]
+                                    let reason = match protected_directory_offender(&canon_dir) {
+                                        Some(bad) => format!("Web UI runtime directory permissions are too permissive ({}). Run chmod g-w,o-w on that directory.", bad.display()),
+                                        None => "Web UI runtime directory permissions are too permissive.".to_owned(),
+                                    };
+                                    #[cfg(not(unix))]
+                                    let reason = "Web UI runtime directory permissions are too permissive.".to_owned();
+                                    status_row["reason"] = Value::from(reason);
                                     None
                                 } else {
                                     Some(BackendTarget::Unix(canon_dir.join("browser.sock")))
@@ -870,8 +994,13 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                             }
                                         }
                                         if refused_plan.as_ref() == Some(&user_plan) {
-                                            let (op_cmd, op_note) = operator_guidance(std::env::consts::OS, &cli_str, &user_plan);
-                                            status_row["reason"] = Value::from("Tailscale refused setup. This account needs operator permission on this computer.");
+                                            let is_unix = matches!(target, BackendTarget::Unix(_));
+                                            let (op_cmd, op_note) = operator_guidance_for(std::env::consts::OS, &cli_str, &user_plan, is_unix);
+                                            status_row["reason"] = Value::from(if std::env::consts::OS == "linux" && is_unix {
+                                                "Tailscale requires root to serve a Unix socket on Linux. Run the sudo command below once to set up HTTPS forwarding."
+                                            } else {
+                                                "Tailscale refused setup. This account needs operator permission on this computer."
+                                            });
                                             status_row["operatorRequired"] = Value::Bool(true);
                                             status_row["operatorCommand"] = Value::from(op_cmd);
                                             status_row["operatorNote"] = Value::from(op_note);
@@ -886,7 +1015,7 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                             match bind_private_backend(&canon_dir, authority.clone()).await {
                                                 Ok(listener) => {
                                                     let mut task = tokio::spawn(listener.run(hub.clone()));
-                                                    if https_address_answers(&hub.cfg.home, &authority).await {
+                                                    if https_address_answers_with(&hub.cfg.home, &authority, self_ip.as_deref()).await {
                                                         let active = serde_json::json!({"available":true, "address":format!("https://{authority}")});
                                                         publish_status(&hub, &mut previous, active).await;
                                                         tokio::select! {
@@ -935,7 +1064,7 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                                 if let Ok(listener) = super::webtransport::LoopbackBrowserListener::from_listener(std::sync::Arc::clone(tcp), authority.clone()) {
                                                     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
                                                     let mut task = tokio::spawn(listener.run(hub.clone(), stop_rx));
-                                                    let verified = https_address_answers(&hub.cfg.home, &authority).await;
+                                                    let verified = https_address_answers_with(&hub.cfg.home, &authority, self_ip.as_deref()).await;
                                                     if verified {
                                                         let active = serde_json::json!({"available":true, "address":format!("https://{authority}")});
                                                         publish_status(&hub, &mut previous, active).await;
@@ -1656,5 +1785,66 @@ mod tests {
             Some("box.tail1.ts.net:8444")
         );
         assert_eq!(spare_node_port(&config), Some(8445));
+    }
+
+    #[test]
+    fn linux_unix_socket_permission_refusal_and_sudo_guidance() {
+        let ts_err = "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket";
+        assert!(is_permission_refusal(ts_err), "must recognize Tailscale 401/root refusal for unix sockets");
+
+        let plan = "/usr/bin/tailscale 'serve' '--bg' '--https=8443' 'unix:/home/u/.backplane/hub/web/browser.sock'";
+        let (cmd, note) = operator_guidance_for("linux", "/usr/bin/tailscale", plan, true);
+        assert_eq!(cmd, format!("sudo {plan}"));
+        assert!(note.contains("Unix socket") && note.contains("sudo"));
+
+        let (op_cmd, _) = operator_guidance_for("linux", "/usr/bin/tailscale", plan, false);
+        assert!(op_cmd.contains("set --operator="), "non-unix fallback keeps operator guidance");
+    }
+
+    #[test]
+    fn tailscale_self_ip_and_curl_resolve_arg_work_without_magicdns() {
+        let status = json!({"Self": {"DNSName": "hub.tail1.ts.net.", "TailscaleIPs": ["fd7a:115c:a1e0::1", "100.64.10.5"]}});
+        assert_eq!(self_tailscale_ip(&status).as_deref(), Some("100.64.10.5"), "prefers IPv4");
+        assert_eq!(
+            curl_resolve_arg("hub.tail1.ts.net:8443", "100.64.10.5").as_deref(),
+            Some("hub.tail1.ts.net:8443:100.64.10.5")
+        );
+        assert_eq!(
+            curl_resolve_arg("hub.tail1.ts.net", "100.64.10.5").as_deref(),
+            Some("hub.tail1.ts.net:443:100.64.10.5")
+        );
+        assert_eq!(
+            curl_resolve_arg("hub.tail1.ts.net:8443", "fd7a:115c:a1e0::1").as_deref(),
+            Some("hub.tail1.ts.net:8443:[fd7a:115c:a1e0::1]")
+        );
+        assert!(curl_resolve_arg("hub.tail1.ts.net:8443", "not-an-ip").is_none());
+        assert!(curl_resolve_arg("hub.tail1.ts.net:0", "100.64.10.5").is_none());
+        assert!(curl_resolve_arg("bad host:8443", "100.64.10.5").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_protected_directory_tightens_umask_002_hub_owned_ancestors() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let scratch = crate::plat::tmp::dir("web-umask-002");
+        let dot_bp = scratch.join(".backplane");
+        let hub = dot_bp.join("hub");
+        let web = hub.join("web");
+        std::fs::create_dir_all(&hub).unwrap();
+        // Simulate default Debian/Ubuntu umask 002 (0775) on .backplane and .backplane/hub
+        std::fs::set_permissions(&dot_bp, std::fs::Permissions::from_mode(0o775)).unwrap();
+        std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let canon = ensure_protected_directory(&web).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&dot_bp).unwrap().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::symlink_metadata(&hub).unwrap().mode() & 0o777, 0o755);
+        assert_eq!(std::fs::symlink_metadata(&canon).unwrap().mode() & 0o777, 0o700);
+        // Tighten scratch itself to 0755 so protected_directory(&canon) verifies the full chain on Linux/macOS
+        std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if let Some(bad) = protected_directory_offender(&canon) {
+            // Only ancestors above scratch (e.g. a non-standard $TMPDIR) could still fail
+            assert!(!bad.starts_with(&scratch), "unexpected offender inside test tree: {}", bad.display());
+        } else {
+            assert!(protected_directory(&canon).is_ok());
+        }
     }
 }
