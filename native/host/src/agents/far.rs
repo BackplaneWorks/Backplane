@@ -32,7 +32,7 @@ fn remote_task_title_key(tool: &str, args: &Value) -> (&'static str, Vec<(String
 /// The tools that take a thread, and so may name one elsewhere
 const ON_THREAD: &[&str] = &["thread_send", "thread_read", "thread_wait", "thread_interrupt", "thread_update", "thread_settle"];
 /// The tools that need the file they name on this machine
-const LOCAL_THINGS: &[&str] = &["kicad_ipc", "kicad_edit", "kicad_sim", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "kicad_export10", "altium_status", "altium_script", "altium_write", "viewer_show", "viewer_render"];
+const LOCAL_THINGS: &[&str] = &["kicad_ipc", "kicad_edit", "kicad_sim", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "kicad_export10", "altium_status", "altium_script", "altium_write", "viewer_show", "viewer_render", "checkpoint", "restore"];
 /// SolidCraft's tools (agents/solidcad.rs) work on the project's files and the SolidCraft open on this machine: local like KiCad's.
 fn local_thing(name: &str) -> bool { LOCAL_THINGS.contains(&name) || name.starts_with(super::solidcad::harness::PREFIX) }
 /// The tools that take a `machine`
