@@ -14,7 +14,11 @@ pub mod kicad { pub mod checkrun { pub fn open_findings(_: &str) -> (usize, bool
     #[derive(Default)] pub struct Backends { pub available: Vec<&'static str>, pub active: &'static str }
     pub fn read(_: &str) -> Files { Files { pcb: String::new(), sch: String::new() } }
     pub fn backends(_: &str) -> Backends { Backends::default() }
-    pub fn is_altium(_: &Files) -> bool { false } } pub use super::follow_real as follow; pub use super::watch; }
+    pub fn is_altium(_: &Files) -> bool { false } } pub use super::follow_real as follow; pub use super::watch;
+    /// Every path counts as inside its project here: the audit follows no board written outside one.
+    pub fn allowed(_: &[String], _: &str, _: &str) -> bool { true } }
+// (kicad/follow.rs names its sibling `super::project`; its parent here is this file)
+pub use kicad::project;
 #[path="../kicad/follow.rs"] #[allow(dead_code)] pub mod follow_real;
 /// What follow.rs's embedded-KiCad part reaches for (its `super::`): the audit has no KiCad, so no pane holds one and nothing is sent.
 #[allow(dead_code)] pub mod ipc { pub fn pro_of(_: &str) -> String { String::new() } }

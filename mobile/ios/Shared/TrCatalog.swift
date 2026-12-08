@@ -3768,7 +3768,11 @@ gpui.follow.edit	Following: {page} · edited {what}	追従中: {page} · {what} 
 gpui.follow.near	near {ref}	{ref} の近く	cerca de {ref}
 gpui.follow.wait	Following: waiting for the agent's next edit	追従中: エージェントの次の編集を待っています	Siguiendo: esperando la próxima edición del agente
 gpui.follow.paused	Following paused	追従を一時停止中	Seguimiento en pausa
+gpui.follow.paused.moved	Following paused · you moved the view	追従を一時停止中 · 表示を移動しました	Seguimiento en pausa · moviste la vista
+gpui.follow.paused.watch	Following paused · file could not be read	追従を一時停止中 · ファイルを読み込めませんでした	Seguimiento en pausa · no se pudo leer el archivo
 gpui.follow.resume	Resume	再開	Reanudar
+gpui.follow.banner	Agent is editing {board}, which isn't shown	エージェントは表示されていない {board} を編集中です	El agente está editando {board}, que no se muestra
+gpui.follow.switch	Switch	切り替え	Cambiar
 gpui.follow.held	Following: {page} · waiting while you have something selected	追従中: {page} · 選択中のものがあるため待機しています	Siguiendo: {page} · en espera mientras tienes algo seleccionado
 android.mgmt.all	All	すべて	Todo
 android.mgmt.judged	agent-judged	エージェント判定	juzgado por agente
@@ -8361,6 +8365,9 @@ eda.auto	Either (auto)	自動（両方）	Cualquiera (auto)
 
     /// gpui.follow.near = near {ref}
     static func gpui_follow_near(ref: String) -> String { f("gpui.follow.near", ["ref": ref]) }
+
+    /// gpui.follow.banner = Agent is editing {board}, which isn't shown
+    static func gpui_follow_banner(board: String) -> String { f("gpui.follow.banner", ["board": board]) }
 
     /// gpui.follow.held = Following: {page} · waiting while you have something selected
     static func gpui_follow_held(page: String) -> String { f("gpui.follow.held", ["page": page]) }

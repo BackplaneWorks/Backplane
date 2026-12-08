@@ -357,6 +357,28 @@ fn link_file_of(st: &State,p: &Value,href: &str) -> LinkFile {
     let base=super::filelink::root_of(st,&shown);
     let bare=crate::data::link::split_line(href.trim()).0.to_string();
     let found=if !base.is_empty() && !bare.contains('/') && !std::path::Path::new(&format!("{base}/{bare}")).is_file() { super::filelink::find_named(&base,&bare) } else { None };
+    // a `.kicad_pcb` the agent wrote outside the project root (e.g. a sibling rev folder): clicking its chat link opens it in the viewer
+    if found.is_none() && bare.to_ascii_lowercase().ends_with(".kicad_pcb") {
+        let boards = crate::files::kicad::follow::boards_of(&shown);
+        let bare_norm = bare.replace('\\', "/");
+        let bare_tail = format!("/{}", bare_norm.trim_start_matches("./").trim_start_matches("../"));
+        let hit = boards.iter().rev().find(|b| {
+            crate::files::kicad::follow::same_path(b, &bare)
+                || std::path::Path::new(b).file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&bare))
+                || (bare_norm.contains('/') && {
+                    let bn = b.replace('\\', "/");
+                    if cfg!(windows) { bn.to_ascii_lowercase().ends_with(&bare_tail.to_ascii_lowercase()) } else { bn.ends_with(&bare_tail) }
+                })
+        });
+        if let Some(abs) = hit {
+            session["sel"] = json!(shown);
+            if let Some(o) = super::viewer::show_agent_board(st, &hub, &session, abs) {
+                crate::session::patch::merge(&mut session, &o.patch);
+                session["drafts"]["@ppage"] = json!("");
+                return LinkFile::Open { thread: shown.clone(), shown, session, cmds: o.before };
+            }
+        }
+    }
     let href=found.as_deref().unwrap_or(href);
     let (thread,out)=match plan(st,&shown,href,&home,&|x| std::path::Path::new(x).is_file()) {
         Plan::Note(n) => return LinkFile::Note(n),
@@ -837,6 +859,14 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
         "follow" => {
             let sel=session["sel"].as_str().unwrap_or("").to_string();
             if sel.is_empty() || sel.contains('~') || !crate::files::kicad::follow::act(&sel,value) { return refused("action.follow-unported") }
+        },
+        // the banner's Switch: the board the agent wrote, including one outside the project (present/viewer.rs `show_agent_board`)
+        "follow-switch" => {
+            if let Some(o)=super::viewer::show_agent_board(sel_st,hub,&session,value) {
+                crate::session::patch::merge(&mut session,&o.patch); cmds=o.before;
+            } else {
+                cmds.push(json!({"type":"say","tone":"note","text":"That board is not one this agent has written."}));
+            }
         },
         // a sheet of the schematic (present/viewer.rs `sheet_action_for`)
         "view-sheet" => {

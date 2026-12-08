@@ -3202,6 +3202,16 @@ impl Actor {
         // Stock mode close: check modified documents unless "discard", save them on "save", then terminate captured group.
         let known_frames = s.frames.clone();
         tokio::spawn(async move {
+            if save_norm == "save" {
+                for f in &s.frames {
+                    if f.modified && (f.doc.ends_with(".kicad_pcb") || f.doc.ends_with(".kicad_sch")) {
+                        if let Some(why) = super::savegate::refuse_over_newer(&f.doc, true) {
+                            let _ = reply.send(Err(why));
+                            return;
+                        }
+                    }
+                }
+            }
             if save_norm != "discard" && !s.sock.is_empty() {
                 let (docs, modified, _) = stock_modified_docs(&me, &s.sock, &s.desc, &known_frames).await;
                 if !modified.is_empty() {
@@ -3214,6 +3224,7 @@ impl Actor {
                                 return;
                             }
                         }
+                        for f in &s.frames { if f.doc.ends_with(".kicad_pcb") || f.doc.ends_with(".kicad_sch") { super::savegate::remember_disk(&f.doc); } }
                     } else {
                         let _ = reply.send(Ok(json!({"closed":false,"error":"unsaved changes in KiCad","unsaved":modified})));
                         return;
@@ -3573,6 +3584,10 @@ impl Actor {
                 s.settle_first_show();
                 let snap = s.clone();
                 self.publish(&snap, None);
+                // the files KiCad just loaded: a later save must not replace a newer copy an agent wrote on disk after this
+                let files = project::read(&snap.root);
+                super::savegate::remember_disk(&files.pcb);
+                super::savegate::remember_disk(&files.sch);
                 self.finish_attach_waiters(&pro, Ok(snap.info_json()));
                 if snap.mode == "fork" && !snap.events_sock.is_empty() {
                     spawn_fork_events_loop(self.me.clone(), snap.pro.clone(), snap.gen, snap.events_sock.clone(), snap.desc.clone(), ev_since);

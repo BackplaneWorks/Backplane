@@ -14,7 +14,22 @@ struct Follow { on: bool, paused: bool, seq: u64, focus: Value,
     /// when it was last turned on or resumed: the person's input or selection before it never pauses or holds it
     since: Option<Instant>,
     /// the project of the last edit followed, and what the embedded KiCad did with it: "" (not in a pane), "here", "elsewhere", "held"
-    pro: String, pane: &'static str }
+    pro: String, pane: &'static str,
+    /// why following is paused: "" , "moved" (the person panned, zoomed or pressed the canvas), "watch" (the file on show could not be read)
+    why: String, detail: String,
+    /// absolute `.kicad_pcb` files this thread's agent has written, newest last, including a shell write outside the project
+    boards: Vec<String>,
+    /// the one of those the viewer is not showing, and the board file the viewer is showing
+    banner: String, shown: String,
+    /// a switch to `banner` was already asked, so a later tool end does not ask again
+    asked: bool,
+    /// thread history was already scanned once after hub start for agent-written boards outside the project
+    seeded: bool,
+    /// the last shell or edit command, so a tool end that arrives after the write can be checked again
+    cmd: String }
+/// How long after a command a `.kicad_pcb` it names still counts as written by it.
+const WROTE_FOR: Duration = Duration::from_secs(20);
+fn wrote_at() -> &'static Mutex<HashMap<String, std::time::SystemTime>> { static W: OnceLock<Mutex<HashMap<String, std::time::SystemTime>>> = OnceLock::new(); W.get_or_init(Default::default) }
 fn map() -> &'static Mutex<HashMap<String, Follow>> { static M: OnceLock<Mutex<HashMap<String, Follow>>> = OnceLock::new(); M.get_or_init(Default::default) }
 
 /// The toggle's presses: "on" (also after "off": starts again), "off", "pause" (a person moved the view), "resume". False for any other word.
@@ -23,10 +38,10 @@ pub fn act(thread: &str, what: &str) -> bool {
     if m.len() > 512 && !m.contains_key(thread) { m.clear(); }
     let f = m.entry(thread.to_string()).or_default();
     match what {
-        "on" | "resume" => { f.on = true; f.paused = false; f.since = Some(Instant::now()); }
-        "off" => { f.on = false; f.paused = false; f.focus = Value::Null; }
-        // pausing something that is not on is nothing
-        "pause" => { if f.on { f.paused = true } }
+        "on" | "resume" => { f.on = true; f.paused = false; f.why.clear(); f.detail.clear(); f.since = Some(Instant::now()); }
+        "off" => { f.on = false; f.paused = false; f.why.clear(); f.detail.clear(); f.focus = Value::Null; f.banner.clear(); f.asked = false; }
+        // pausing something that is not on is nothing; the reason is the person's hand unless a watcher error already said why
+        "pause" => { if f.on { f.paused = true; if f.why.is_empty() { f.why = "moved".into(); } } }
         _ => return false,
     }
     true
@@ -37,7 +52,249 @@ pub fn following(thread: &str) -> bool { map().lock().unwrap().get(thread).is_so
 /// `thread.viewer.follow`: `{on, paused, seq, focus}`; the focus is `{page, sheet, box: [x0, y0, x1, y1] mm, net, kind, refs}` of the last edit.
 pub fn picture(thread: &str) -> Value {
     let f = map().lock().unwrap().get(thread).cloned().unwrap_or_default();
-    json!({"on": f.on, "paused": f.paused, "seq": f.seq, "focus": f.focus, "pane": f.pane})
+    json!({"on": f.on, "paused": f.paused, "why": f.why, "detail": f.detail, "seq": f.seq, "focus": f.focus, "pane": f.pane, "boards": f.boards, "banner": f.banner})
+}
+/// Two paths name one file: `/` and `\` are the same, and on Windows so is case.
+pub fn same_path(a: &str, b: &str) -> bool {
+    if a.is_empty() || b.is_empty() { return false }
+    let n = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+    let (a, b) = (n(a), n(b));
+    if cfg!(windows) { a.eq_ignore_ascii_case(&b) } else { a == b }
+}
+fn norm_key(p: &str) -> String { let s = p.replace('\\', "/").trim_end_matches('/').to_string(); if cfg!(windows) { s.to_ascii_lowercase() } else { s } }
+/// The board file the viewer is showing for this thread, so a write of that same file is a reload, not a different board.
+pub fn mark_shown(thread: &str, path: &str) {
+    if thread.is_empty() || !path.to_ascii_lowercase().ends_with(".kicad_pcb") { return }
+    let mut m = map().lock().unwrap();
+    if m.len() > 512 && !m.contains_key(thread) { m.clear(); }
+    let f = m.entry(thread.to_string()).or_default();
+    if same_path(&f.shown, path) { return }
+    f.shown = path.to_string();
+    if same_path(&f.banner, path) { f.banner.clear(); f.asked = false; }
+}
+/// When the file on show could not be read: following pauses, and the line says why.
+pub fn watch_failed(path: &str, why: &str) -> bool {
+    let mut m = map().lock().unwrap(); let mut any = false;
+    for f in m.values_mut() {
+        if f.on && (same_path(&f.shown, path) || same_path(&f.banner, path)) {
+            f.paused = true; f.why = "watch".into(); f.detail = why.chars().take(160).collect(); any = true;
+        }
+    }
+    any
+}
+/// Absolute `.kicad_pcb` files this thread's agent has written, newest last.
+pub fn boards_of(thread: &str) -> Vec<String> { map().lock().unwrap().get(thread).map(|f| f.boards.clone()).unwrap_or_default() }
+/// Whether any thread's agent wrote this board (the watch of it is then allowed outside the project root).
+pub fn is_written_board(path: &str) -> bool {
+    !path.is_empty() && map().lock().unwrap().values().any(|f| f.boards.iter().any(|b| same_path(b, path)))
+}
+/// Whether `path` is a `.kicad_sch` (root or sub-sheet) under the folder of any outside written board.
+pub fn is_written_sibling(path: &str) -> bool {
+    if path.is_empty() || !path.to_ascii_lowercase().ends_with(".kicad_sch") || path.split(['/', '\\']).any(|s| s == "..") { return false }
+    let p_norm = norm_key(path);
+    map().lock().unwrap().values().any(|f| {
+        f.boards.iter().any(|b| {
+            let Some(dir) = std::path::Path::new(b).parent() else { return false };
+            let mut d = norm_key(&dir.to_string_lossy());
+            if d.is_empty() { return false }
+            d.push('/');
+            p_norm.starts_with(&d)
+        })
+    })
+}
+/// The schematic beside an outside `.kicad_pcb` (same stem `.kicad_sch`, or the folder's KiCad project schematic).
+pub fn sibling_schematic(board: &str) -> Option<String> {
+    if board.is_empty() || !board.to_ascii_lowercase().ends_with(".kicad_pcb") { return None }
+    let stem = &board[..board.len() - ".kicad_pcb".len()];
+    let direct = format!("{stem}.kicad_sch");
+    if std::path::Path::new(&direct).is_file() { return Some(direct) }
+    let dir = std::path::Path::new(board).parent()?;
+    let proj = super::project::read(&dir.to_string_lossy());
+    if !proj.sch.is_empty() && std::path::Path::new(&proj.sch).is_file() { Some(proj.sch) } else { None }
+}
+/// When an agent write of `path` was noted, if one was.
+pub fn wrote_time(path: &str) -> Option<std::time::SystemTime> { wrote_at().lock().unwrap().get(&norm_key(path)).copied() }
+/// The viewer loaded or itself saved `path` at `at` (savegate refuses a later save over a newer agent write).
+pub fn viewer_loaded(path: &str, at: std::time::SystemTime) { wrote_at().lock().unwrap().insert(format!("loaded:{}", norm_key(path)), at); }
+/// The time the viewer last loaded or saved `path`.
+pub fn loaded_time(path: &str) -> Option<std::time::SystemTime> { wrote_at().lock().unwrap().get(&format!("loaded:{}", norm_key(path))).copied() }
+/// A shell or edit command, kept so the tool's end (which may arrive after the write) can be checked again.
+pub fn remember_command(thread: &str, summary: &str) {
+    if thread.is_empty() || summary.is_empty() { return }
+    let mut m = map().lock().unwrap();
+    if m.len() > 512 && !m.contains_key(thread) { m.clear(); }
+    let f = m.entry(thread.to_string()).or_default();
+    f.cmd = summary.chars().take(16_000).collect();
+}
+fn last_command(thread: &str) -> String { map().lock().unwrap().get(thread).map(|f| f.cmd.clone()).unwrap_or_default() }
+
+/// One board a command wrote. `open`: Follow is on and not paused, and this is not the file already on show, so the viewer should switch to it.
+#[derive(Debug)]
+pub struct Noted { pub path: String, pub open: bool }
+/// An agent wrote `path` (a real `.kicad_pcb`). The banner names it until the viewer shows it. Returns whether Follow should switch to it now.
+pub fn note_board(thread: &str, path: &str) -> bool {
+    if thread.is_empty() || !path.to_ascii_lowercase().ends_with(".kicad_pcb") || !std::path::Path::new(path).is_file() { return false }
+    let path = path.to_string();
+    wrote_at().lock().unwrap().insert(norm_key(&path), std::time::SystemTime::now());
+    let mut m = map().lock().unwrap();
+    if m.len() > 512 && !m.contains_key(thread) { m.clear(); }
+    let f = m.entry(thread.to_string()).or_default();
+    f.boards.retain(|b| !same_path(b, &path));
+    if f.boards.len() >= 32 { f.boards.remove(0); }
+    f.boards.push(path.clone());
+    if same_path(&f.shown, &path) { f.banner.clear(); f.asked = false; return false }
+    let again = same_path(&f.banner, &path) && f.asked;
+    f.banner = path;
+    if again || !f.on || f.paused { return false }
+    f.asked = true; true
+}
+/// One-time scan of a thread's stored tool/message history after hub start so an existing thread whose agent already edited a board outside
+/// the project root immediately offers it in the Boards dropdown and the Switch banner (without auto-switching on open).
+pub fn seed_from_history<'a>(thread: &str, root: &str, texts: impl Iterator<Item = &'a str>) {
+    if thread.is_empty() || root.is_empty() { return }
+    {
+        let mut m = map().lock().unwrap();
+        if m.len() > 512 && !m.contains_key(thread) { m.clear(); }
+        let f = m.entry(thread.to_string()).or_default();
+        if f.seeded { return }
+        f.seeded = true;
+    }
+    let root_p = std::path::Path::new(root);
+    let sibling_dirs: Vec<std::path::PathBuf> = root_p.parent()
+        .and_then(|p| std::fs::read_dir(p).ok())
+        .into_iter().flatten().flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && !same_path(&p.to_string_lossy(), root))
+        .take(64).collect();
+    let mut found: Vec<String> = Vec::new();
+    for text in texts {
+        if !text.to_ascii_lowercase().contains(".kicad_pcb") && !text.contains("cd ") && !text.contains("pushd ") { continue }
+        for p in board_mentions(text, root) {
+            if !path_under(&p, root) {
+                found.retain(|q| !same_path(q, &p));
+                found.push(p);
+            }
+        }
+        // Also resolve bare `<file>.kicad_pcb` tokens against immediate sibling directories of `root` (e.g. a sibling rev folder).
+        let lower = text.to_ascii_lowercase();
+        let needle = ".kicad_pcb";
+        let mut search = 0;
+        while let Some(rel) = lower[search..].find(needle) {
+            let end = search + rel + needle.len();
+            let after_ok = text[end..].chars().next().map_or(true, token_end);
+            if after_ok {
+                let start = text[..search + rel].char_indices().rev().find(|(_, c)| token_end(*c)).map(|(i, c)| i + c.len_utf8()).unwrap_or(0);
+                let raw = text[start..end].trim().trim_matches(|c: char| c == '"' || c == '\'' || c == '`');
+                if !raw.is_empty() && !raw.contains('/') && !raw.contains('\\') {
+                    for d in &sibling_dirs {
+                        let cand = d.join(raw);
+                        if cand.is_file() {
+                            let s = cand.to_string_lossy().into_owned();
+                            found.retain(|q| !same_path(q, &s));
+                            found.push(s);
+                        }
+                    }
+                }
+            }
+            search = end;
+        }
+    }
+    if found.is_empty() { return }
+    let mut m = map().lock().unwrap();
+    let f = m.entry(thread.to_string()).or_default();
+    for p in &found {
+        f.boards.retain(|b| !same_path(b, p));
+        if f.boards.len() >= 32 { f.boards.remove(0); }
+        f.boards.push(p.clone());
+    }
+    if f.banner.is_empty() {
+        // Prefer the newest non-backup board (`*.stepN.kicad_pcb` / `*.bak*.kicad_pcb` are backups) as the banner target.
+        let pick = found.iter().rev().find(|p| {
+            let l = p.to_ascii_lowercase();
+            !same_path(&f.shown, p) && !l.contains(".bak") && !l.contains(".step")
+        }).or_else(|| found.iter().rev().find(|p| !same_path(&f.shown, p)));
+        if let Some(p) = pick { f.banner = p.clone(); }
+    }
+}
+fn path_under(path: &str, root: &str) -> bool {
+    let p = norm_key(path);
+    let r = norm_key(root);
+    p == r || p.starts_with(&format!("{r}/"))
+}
+
+/// After a tool call: boards the command names that were written in the last few seconds. `summary` empty checks the command remembered at its start.
+pub fn notice_tool(thread: &str, summary: &str, cwd: &str) -> Vec<Noted> {
+    if !summary.is_empty() { remember_command(thread, summary); }
+    let summary = if summary.is_empty() { last_command(thread) } else { summary.to_string() };
+    if summary.is_empty() { return vec![] }
+    let now = std::time::SystemTime::now();
+    board_mentions(&summary, cwd).into_iter().filter(|p| fresh(p, now)).map(|p| { let open = note_board(thread, &p); Noted { path: p, open } }).collect()
+}
+fn fresh(path: &str, now: std::time::SystemTime) -> bool {
+    let Ok(t) = std::fs::metadata(path).and_then(|m| m.modified()) else { return false };
+    match now.duration_since(t) { Ok(age) => age <= WROTE_FOR, Err(_) => true }
+}
+fn token_end(c: char) -> bool { c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&' | '(' | ')' | ',' | '=' | '<' | '>' | '\n') }
+fn tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new(); let mut cur = String::new(); let mut quote = '\0';
+    for c in text.chars() {
+        if quote != '\0' { if c == quote { quote = '\0'; } else { cur.push(c); } continue }
+        if c == '"' || c == '\'' { quote = c; continue }
+        if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '\n' | '(' | ')') { if !cur.is_empty() { out.push(std::mem::take(&mut cur)); } }
+        else { cur.push(c); }
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+/// Directories a command `cd`s or `pushd`s into (absolute), when they exist.
+pub fn cd_dirs(text: &str, cwd: &str) -> Vec<String> {
+    let t = tokens(text); let mut out = Vec::new(); let mut i = 0;
+    while i < t.len() {
+        if t[i] == "cd" || t[i] == "pushd" {
+            let mut j = i + 1;
+            if t.get(j).is_some_and(|s| s.eq_ignore_ascii_case("/d")) { j += 1; }
+            if let Some(dir) = t.get(j).filter(|d| !d.starts_with('-')) {
+                let p = if crate::plat::fs::is_abs(dir) { dir.clone() } else { std::path::Path::new(cwd).join(dir).to_string_lossy().into_owned() };
+                if std::path::Path::new(&p).is_dir() && !out.iter().any(|q: &String| same_path(q, &p)) { out.push(p); }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+fn push_file(v: &mut Vec<String>, p: String) {
+    if std::path::Path::new(&p).is_file() && !v.iter().any(|q| same_path(q, &p)) { v.push(p); }
+}
+/// `.kicad_pcb` files a command names, plus every `.kicad_pcb` in a directory it cds into. Existing files only.
+pub fn board_mentions(text: &str, cwd: &str) -> Vec<String> {
+    let cds = cd_dirs(text, cwd);
+    let mut out = Vec::new();
+    let lower = text.to_ascii_lowercase();
+    let needle = ".kicad_pcb";
+    let mut search = 0;
+    while let Some(rel) = lower[search..].find(needle) {
+        let end = search + rel + needle.len();
+        let after_ok = text[end..].chars().next().map_or(true, token_end);
+        if after_ok {
+            let start = text[..search + rel].char_indices().rev().find(|(_, c)| token_end(*c)).map(|(i, c)| i + c.len_utf8()).unwrap_or(0);
+            let raw = text[start..end].trim().trim_matches(|c: char| c == '"' || c == '\'' || c == '`');
+            if crate::plat::fs::is_abs(raw) { push_file(&mut out, raw.to_string()); }
+            else if !raw.is_empty() {
+                push_file(&mut out, std::path::Path::new(cwd).join(raw).to_string_lossy().into_owned());
+                for d in &cds { push_file(&mut out, std::path::Path::new(d).join(raw).to_string_lossy().into_owned()); }
+            }
+        }
+        search = end;
+    }
+    for d in &cds {
+        if let Ok(rd) = std::fs::read_dir(d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("kicad_pcb")) { push_file(&mut out, p.to_string_lossy().into_owned()); }
+            }
+        }
+    }
+    out
 }
 
 /// A saved edit of `path` with this result: the focus is kept when the thread follows; returns it for the caller to show.
@@ -424,5 +681,77 @@ mod tests {
         assert!(!tool_shows(true, true, true), "kicad_edit / kicad_sim saving while the page holds KiCad: no push, the frame stays");
         assert!(!tool_shows(true, false, false), "show: false");
         assert!(!tool_shows(false, false, true), "nothing saved");
+    }
+    #[test] fn a_shell_write_of_another_boards_file_is_followed_and_a_pause_says_why() {
+        let d = crate::plat::tmp::dir("follow-sibling");
+        let a = d.join("proj"); let b = d.join("sibling");
+        std::fs::create_dir_all(&a).unwrap(); std::fs::create_dir_all(&b).unwrap();
+        let (board_a, board_b) = (a.join("a.kicad_pcb"), b.join("b.kicad_pcb"));
+        std::fs::write(&board_a, "(kicad_pcb (version 1))\n").unwrap();
+        std::fs::write(&board_b, "(kicad_pcb (version 1))\n").unwrap();
+        let ago = std::time::SystemTime::now() - Duration::from_secs(120);
+        std::fs::File::options().write(true).open(&board_b).unwrap().set_modified(ago).unwrap();
+        let th = "t-follow-sibling";
+        mark_shown(th, &board_a.to_string_lossy());
+        act(th, "on");
+        let cmd = format!("cd /d {} && python edit.py", b.display());
+        // the sibling file is old: naming it is not a write
+        let old = notice_tool(th, &cmd, &a.to_string_lossy());
+        assert!(old.is_empty(), "a file the command did not just write is not followed: {old:?}");
+        std::fs::write(&board_b, "(kicad_pcb (version 1) (gr_line (start 0 0) (end 1 0)))\n").unwrap();
+        let noted = notice_tool(th, &cmd, &a.to_string_lossy());
+        assert_eq!(noted.len(), 1, "{noted:?}");
+        assert!(noted[0].open && same_path(&noted[0].path, &board_b.to_string_lossy()), "follow is on: switch to the file just written");
+        let pic = picture(th);
+        assert!(same_path(pic["banner"].as_str().unwrap(), &board_b.to_string_lossy()));
+        assert!(pic["boards"].as_array().unwrap().iter().any(|p| same_path(p.as_str().unwrap(), &board_b.to_string_lossy())));
+        assert!(is_written_board(&board_b.to_string_lossy()));
+        // a second look at the same command does not ask to switch again
+        assert!(!notice_tool(th, "", &a.to_string_lossy()).iter().any(|n| n.open), "already asked");
+        act(th, "pause");
+        assert_eq!(picture(th)["why"], json!("moved"), "a hand on the view says why");
+        mark_shown(th, &board_b.to_string_lossy());
+        assert_eq!(picture(th)["banner"], json!(""), "showing that file clears the banner");
+        // a write of the file on show is a reload, not another board
+        std::fs::write(&board_b, "(kicad_pcb (version 1) (gr_line (start 0 0) (end 2 0)))\n").unwrap();
+        act(th, "resume");
+        let again = notice_tool(th, &format!("python -c \"open(r'{}','w').write('x')\"", board_b.display()), &a.to_string_lossy());
+        assert!(again.iter().all(|n| !n.open), "the file on show reloads in place: {again:?}");
+        watch_failed(&board_b.to_string_lossy(), "cannot read");
+        assert_eq!((picture(th)["paused"].clone(), picture(th)["why"].clone()), (json!(true), json!("watch")));
+        act(th, "off");
+    }
+    #[test] fn a_command_names_a_board_and_a_directory_it_enters() {
+        let d = crate::plat::tmp::dir("follow-mentions");
+        let pcb = d.join("sub").join("coil.kicad_pcb");
+        std::fs::create_dir_all(pcb.parent().unwrap()).unwrap();
+        std::fs::write(&pcb, "(kicad_pcb)\n").unwrap();
+        let cmd = format!("cd {} && echo hi", d.join("sub").display());
+        let found = board_mentions(&cmd, &d.to_string_lossy());
+        assert!(found.iter().any(|p| same_path(p, &pcb.to_string_lossy())), "{found:?}");
+        let named = board_mentions(&format!("python w.py {}", pcb.display()), &d.to_string_lossy());
+        assert!(named.iter().any(|p| same_path(p, &pcb.to_string_lossy())), "{named:?}");
+        assert!(cd_dirs("cd /d C:\\no\\such && echo", "").is_empty());
+    }
+    #[test] fn existing_thread_history_seeds_sibling_board_and_skips_backup_for_banner() {
+        let d = crate::plat::tmp::dir("follow-seed");
+        let proj = d.join("revE"); let sib = d.join("revF_flex");
+        std::fs::create_dir_all(&proj).unwrap(); std::fs::create_dir_all(&sib).unwrap();
+        let own = proj.join("revE.kicad_pcb");
+        let live = sib.join("revF_flex.kicad_pcb");
+        let bak = sib.join("revF_flex.step5.kicad_pcb");
+        for f in [&own, &live, &bak] { std::fs::write(f, "(kicad_pcb (version 1))\n").unwrap(); }
+        let th = "t-follow-seed-history";
+        mark_shown(th, &own.to_string_lossy());
+        let msgs = [
+            "1. Backup: revF_flex.step5.kicad_pcb",
+            "2. Refill + save: kicad-cli pcb drc --save-board revF_flex.kicad_pcb",
+        ];
+        seed_from_history(th, &proj.to_string_lossy(), msgs.iter().copied());
+        let pic = picture(th);
+        assert!(same_path(pic["banner"].as_str().unwrap_or(""), &live.to_string_lossy()), "banner picks live sibling board over backup: {pic}");
+        assert!(is_written_board(&live.to_string_lossy()));
+        assert!(boards_of(th).iter().any(|b| same_path(b, &live.to_string_lossy())));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

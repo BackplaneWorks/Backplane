@@ -328,6 +328,9 @@ impl Agents {
                     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), crate::files::kicad::follow::pane(&self.hub, thread, path)).await;
                     self.hub.bump_views();
                 }
+                if v["saved"].as_str() == Some(path) && path.to_ascii_lowercase().ends_with(".kicad_pcb") {
+                    crate::files::kicad::follow::note_board(thread, path);
+                }
                 if crate::files::kicad::follow::tool_shows(v["saved"].as_str() == Some(path), in_pane, followed || a["show"].as_bool().unwrap_or(true)) { if self.viewer_show(thread, path, "", false, false).await.0 { v["shown"] = json!(true) } }
                 kedit::cap_response(&mut v, kedit::RESPONSE_MAX_CHARS, Some(&spill_dir));
                 (true, v)

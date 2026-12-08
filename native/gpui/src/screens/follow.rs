@@ -30,10 +30,16 @@ pub fn person_input(app: &mut Backplane, slot: usize) {
     if let Some(c) = hand(app.screens.pv(slot), &f) { let _ = app.tx.try_send(c); }
 }
 
-/// The text of the line under the toggle: what it follows, or that it is paused. "" when it is off.
+/// The text of the line under the toggle: what it follows, or that it is paused (and why). "" when it is off.
 pub fn line(f: &Value) -> String {
     if f["on"] != true { return String::new() }
-    if f["paused"] == true { return t("gpui.follow.paused") }
+    if f["paused"] == true {
+        return match f["why"].as_str().unwrap_or("") {
+            "moved" => t("gpui.follow.paused.moved"),
+            "watch" => t("gpui.follow.paused.watch"),
+            _ => t("gpui.follow.paused"),
+        }
+    }
     let focus = &f["focus"];
     if !focus.is_object() { return t("gpui.follow.wait") }
     let page = if focus["page"] == "schematic" { trs("Schematic") } else { trs("Board") };
@@ -46,6 +52,13 @@ pub fn line(f: &Value) -> String {
     }
     let what = if refs.is_empty() { focus["net"].as_str().unwrap_or("").to_string() } else { refs.join(", ") };
     tf("gpui.follow.edit", &[("page", page.into()), ("what", what.into())])
+}
+/// When the agent is editing a `.kicad_pcb` the viewer is not showing: `(banner text, full path)` for the Switch button.
+pub fn banner(f: &Value) -> Option<(String, String)> {
+    let path = f["banner"].as_str().filter(|s| !s.is_empty())?;
+    let parts: Vec<&str> = path.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    let short = match parts.len() { 0 => path.to_string(), 1 => parts[0].to_string(), n => format!("{}/{}", parts[n - 2], parts[n - 1]) };
+    Some((tf("gpui.follow.banner", &[("board", short.into())]), path.to_string()))
 }
 
 /// The focus box in plot micrometres (the hub's box is millimetres).
@@ -145,6 +158,14 @@ mod tests {
         assert_eq!(line(&held), "Following: Board · waiting while you have something selected", "the embedded KiCad holds it for the person");
         let elsewhere = json!({"on": true, "pane": "elsewhere", "focus": {"page": "board", "kind": "edit", "refs": ["U5"]}});
         assert_eq!(line(&elsewhere), "Following: Board · edited U5", "an edit in the frame not on show: the line says where");
+        assert!(line(&json!({"on": true, "paused": true, "why": "moved"})).contains("Following paused"));
+        assert!(line(&json!({"on": true, "paused": true, "why": "moved"})).contains("moved"));
+        assert!(line(&json!({"on": true, "paused": true, "why": "watch"})).contains("Following paused"));
+        assert!(line(&json!({"on": true, "paused": true, "why": "watch"})).contains("read"));
+        let (msg, p) = banner(&json!({"banner": r"D:\proj\sibling\revF.kicad_pcb"})).expect("banner");
+        assert_eq!(p, r"D:\proj\sibling\revF.kicad_pcb");
+        assert!(msg.contains("sibling/revF.kicad_pcb"), "{msg}");
+        assert!(banner(&json!({"banner": ""})).is_none());
     }
     #[test] fn a_focus_is_taken_by_the_plot_of_its_page_and_sheet_only() {
         let focus = json!({"page": "schematic", "sheet": "/p/sub.kicad_sch", "box": [0.0, 0.0, 10.0, 10.0]});

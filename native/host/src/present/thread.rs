@@ -936,6 +936,14 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
     let t = st.threads.get(thread).ok_or("thread.missing")?;
     static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
+    // Seed follow with any outside `.kicad_pcb` files this thread's agent already edited (runs once per thread after hub start).
+    if !thread.contains('~') {
+        let root = super::viewer::root_of(st, thread);
+        if !root.is_empty() {
+            let start = es.len().saturating_sub(250);
+            crate::files::kicad::follow::seed_from_history(thread, &root, es[start..].iter().map(|e| e.text.as_str()));
+        }
+    }
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
     let mut viewer = super::viewer::viewer_json(st, &o["viewer"], session).ok_or("viewer.page-not-ported")?;
     // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page, its terminals (present/rail.rs)
