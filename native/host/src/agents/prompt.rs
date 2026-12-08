@@ -22,10 +22,29 @@ pub struct PromptEnv {
     pub kistack: Option<crate::agents::kistack::Copy>,
     /// SolidCraft on this machine (solidcraft/runtime.rs): "ok" names its tools and skill, "missing" says where it is installed, "" says nothing
     pub solidcraft: &'static str,
+    /// Model tier: Standard keeps full legacy scaffolding; Frontier renders the unhobbled prompt with progressive disclosure.
+    pub tier: super::tier::ModelTier,
+    /// Whether the project has mechanical CAD files (`mech/`, `.sc`, `.FCStd`, `.step`/`.stp`).
+    pub has_mech: bool,
 }
 impl Default for PromptEnv {
     fn default() -> Self { PromptEnv { fc: String::new(), render: String::new(), kicad: Kicad { status: "missing".into(), ..Default::default() }, kicad_ipc: true, models: String::new(), may_delegate: true, orders_on: true, routing_plan: false,
-        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), skills: vec![], kistack: None, solidcraft: "" } }
+        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), skills: vec![], kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false } }
+}
+
+/// Detect whether `root` contains mechanical CAD artifacts (`mech/` directory or `.sc`/`.FCStd`/`.step`/`.stp` files).
+pub fn has_mech_files(root: &str) -> bool {
+    let p = std::path::Path::new(root);
+    if p.join("mech").is_dir() { return true }
+    let Ok(rd) = std::fs::read_dir(p) else { return false };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let low = name.to_string_lossy().to_ascii_lowercase();
+        if low.ends_with(".sc") || low.ends_with(".fcstd") || low.ends_with(".step") || low.ends_with(".stp") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Prompt.runtime
@@ -230,6 +249,9 @@ pub fn altium(windows: bool) -> String {
 }
 /// Hub.prompt.base then Prompt.lang.add
 pub fn build(e: &PromptEnv) -> String {
+    if e.tier.is_frontier() {
+        return build_frontier(e);
+    }
     let canonical_altium = is_altium(&e.pro);
     let has_altium_files = canonical_altium || !e.altium_projects.is_empty();
     let kicad_board = e.pcb.ends_with(".kicad_pcb");
@@ -286,6 +308,208 @@ pub fn build(e: &PromptEnv) -> String {
     }
     if e.buy { s += "\n\n"; s += T::ORDER_PROMPT_BUY[0]; }
     let l = lang_line(&e.lang); if l.is_empty() { s } else { s + "\n" + l }
+}
+
+/// Concise, conflict-free frontier prompt with progressive disclosure for inactive domains.
+/// Preserves every hard invariant (security, secrets, approvals, one-writer KiCad IPC, never-order, worktrees).
+fn build_frontier(e: &PromptEnv) -> String {
+    let canonical_altium = is_altium(&e.pro);
+    let has_altium_files = canonical_altium || !e.altium_projects.is_empty();
+    let kicad_board = e.pcb.ends_with(".kicad_pcb");
+    let kicad_schematic = e.sch.ends_with(".kicad_sch");
+    let has_kicad_files = !e.all.is_empty() || e.pro.ends_with(".kicad_pro") || kicad_board || kicad_schematic;
+    let canonical_tscircuit = crate::files::kicad::tscircuit::is_source(&e.pro);
+    let has_cad = has_kicad_files || has_altium_files || canonical_tscircuit || e.has_mech;
+
+    let mut blocks: Vec<String> = Vec::new();
+
+    // 1. Runtime, UI interaction, images, and browser (single unified block, zero duplication)
+    blocks.push(
+        "<runtime>Backplane harness. After `wake_on`, `work_run`, or delegation, end your turn instead of polling. \
+Embed images/videos by writing their absolute path on its own line (no spaces). \
+Use `ask_user` for structured choices/trade-offs instead of plain-text numbered lists. \
+Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime>".into(),
+    );
+
+    // 2. Project root & active CAD/hardware context (progressive disclosure: omitted on pure coding projects)
+    if has_cad {
+        let mut cad_lines: Vec<String> = vec![format!("Project root: `{}`.", e.root)];
+        if canonical_tscircuit {
+            cad_lines.push(format!(
+                "tscircuit entry: `{}`. Edit TypeScript directly; inspect with `viewer_show`/`viewer_render` and export with `tscircuit_export`.",
+                e.pro
+            ));
+        } else if has_kicad_files {
+            let mut files = Vec::new();
+            if !e.pro.is_empty() { files.push(format!("project `{}`", e.pro)); }
+            if !e.pcb.is_empty() { files.push(format!("board `{}`", e.pcb)); }
+            if !e.sch.is_empty() { files.push(format!("schematic `{}`", e.sch)); }
+            if !files.is_empty() {
+                cad_lines.push(format!("Canonical KiCad: {}.", files.join(", ")));
+            }
+            let ls: Vec<&str> = e.all.lines().collect();
+            if ls.len() > 1 {
+                cad_lines.push(format!("All KiCad projects: {}. Keep canonical unless asked.", ls.join(", ")));
+            }
+            if !e.design.is_empty() {
+                cad_lines.push(e.design.clone());
+            } else {
+                cad_lines.push("Design files live in main checkout (committed on save); code/firmware/docs stay in your worktree.".into());
+            }
+            let k_status = match (e.kicad.status.as_str(), e.kicad_ipc) {
+                ("ok", true) => format!("KiCad {} (CLI `{}`; IPC active).", e.kicad.version, e.kicad.cli),
+                ("ok", false) => format!("KiCad {} (CLI `{}`; IPC off — enable in Settings).", e.kicad.version, e.kicad.cli),
+                ("stock", _) => format!("Stock KiCad (CLI `{}`; install Backplane KiCad in Settings for IPC).", e.kicad.cli),
+                ("old", _) => format!("Old KiCad (CLI `{}`; update to ≥{} in Settings for IPC).", e.kicad.cli, min_version()),
+                ("broken", _) => format!("KiCad CLI broken ({}); repair in Settings.", why(&e.kicad.why)),
+                ("checking", _) => "KiCad runtime checking.".into(),
+                _ => "KiCad not installed (Settings).".into(),
+            };
+            cad_lines.push(k_status);
+            cad_lines.push(
+                "KiCad invariants: follow the matching KiStack skill before editing schematics/symbols/footprints/boards; \
+use `kicad_edit` (or `kicad_ipc`) — never write `.kicad_pcb`/`.kicad_sch`/`.kicad_pro`/`.kicad_dru` directly while KiCad is open; \
+one writer per document (IPC locks auto-release on turn end); respect recent `person` edits and `ISC_DEFERRED`/`IDS_DEFERRED`; \
+save milestones and inspect with `viewer_show`/`viewer_render`.".into(),
+            );
+        }
+        if has_altium_files {
+            let mut line = format!("Altium projects: {}. Use `altium_write`", if e.altium_projects.is_empty() { e.pro.clone() } else { e.altium_projects.join(", ") });
+            if cfg!(windows) {
+                line.push_str(" or `altium_status`/`altium_script` (full paths, PreProcess/PostProcess, save after edits).");
+            } else {
+                line.push_str(" (board edits/ERC/DRC require Altium on Windows).");
+            }
+            line.push_str(" Read the `altium` skill first; never write binary Altium files directly.");
+            cad_lines.push(line);
+        }
+        // Mechanical CAD (conflict-free: SolidCraft primary when installed, FreeCAD fallback for .FCStd/scripts)
+        if e.has_mech || has_kicad_files || has_altium_files {
+            match e.solidcraft {
+                "ok" => {
+                    let fc = if e.fc.is_empty() { String::new() } else { format!(" FreeCAD (`{}`) only for existing `.FCStd`/scripts.", e.fc) };
+                    cad_lines.push(format!("Mechanical CAD: use SolidCraft (`solidcraft_*`, read `solidcraft-cad` skill; save `mech/<part>.sc` and export `mech/<part>.step`).{fc}"));
+                }
+                "missing" => {
+                    cad_lines.push("Mechanical CAD: SolidCraft not installed ([Open Settings › CAD](backplane://settings/cad)); FreeCAD fallback in `mech/` (`freecad` skill).".into());
+                }
+                _ if e.has_mech => {
+                    let fc = if e.fc.is_empty() { "FreeCAD missing ([Open Settings › CAD](backplane://settings/cad)).".into() } else { format!("FreeCAD console: `{}` (`freecad` skill).", e.fc) };
+                    cad_lines.push(format!("Mechanical CAD: `mech/` — {fc}"));
+                }
+                _ => {}
+            }
+        }
+        // Ordering invariant (concise, only on hardware/CAD projects)
+        if e.orders_on {
+            cad_lines.push(
+                "Ordering: never order, upload, or fill manufacturer sites unprompted (only when explicitly asked; Buy it button handles quotes/orders). \
+Never ask for payment details unprompted. Use `jlc_search`/`jlc_stock_check` for basic/preferred parts, set `MPN` on BOM lines, maintain `<name>.fab.json` (`fab-spec` skill), and refer to the manufacturer as \"the fab\" / \"the fab's stock\" (never by brand name).".into(),
+            );
+        } else {
+            cad_lines.push("Ordering is off (Settings → Ordering).".into());
+        }
+        blocks.push(format!("<cad>\n{}\n</cad>", cad_lines.join("\n")));
+    } else {
+        blocks.push(format!("<project>Project root: `{}`.</project>", e.root));
+    }
+
+    // 3. Orchestration & background work (single crisp block)
+    let orch = if e.may_delegate {
+        let models = if e.models.is_empty() { String::new() } else { format!(" Models: {}.", e.models) };
+        format!(
+            "<orchestration>Delegate via `thread_launch` (continuing) or `delegate_task` (bounded); never spawn provider-native subagents. \
+Use `model_list` to resolve loose model names. Remote threads (`machine_list`): `<link>~<id>`.{models} \
+Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquire`/`lock_release`).</orchestration>"
+        )
+    } else {
+        "<orchestration>At delegation depth limit: complete the task yourself. Background jobs: `work_run`/`work_watch`.</orchestration>".into()
+    };
+    blocks.push(orch);
+
+    // 4. Secrets / API keys (preserve all hard security invariants, compact form)
+    if !e.keys.is_empty() {
+        blocks.push(compact_keys_block(&e.keys));
+    }
+
+    // 5. Paired machines (already compact)
+    if !e.machines.is_empty() {
+        blocks.push(e.machines.clone());
+    }
+
+    // 6. macOS TCC privacy guardrail (OS-specific hard invariant)
+    let mac_note = macos_privacy(cfg!(target_os = "macos"));
+    if !mac_note.is_empty() {
+        blocks.push(mac_note.into());
+    }
+
+    // 7. Active KiCad routing plan & simulation (only when KiCad board/sch + runtime supports it)
+    if has_kicad_files && e.kicad.status == "ok" && e.kicad_ipc {
+        let runtime = crate::files::kicad::ipc::read_runtime(std::path::Path::new(&e.kicad.cli));
+        if kicad_board && crate::plan::plans(&e.kicad.status, &e.kicad.version, &runtime.caps) {
+            blocks.push(crate::plan::guidance_for_tier(e.tier, e.routing_plan));
+        }
+        if kicad_schematic && runtime.caps.iter().any(|c| c == crate::files::kicad::ksim::CAP) {
+            blocks.push(T::PROMPT_SIM.into());
+        }
+    }
+
+    // 8. KiStack skills (only on KiCad/Altium projects; concise list without repeated preamble)
+    if has_kicad_files || has_altium_files {
+        if let Some(k) = e.kistack.as_ref().filter(|k| !k.skills.is_empty()) {
+            let list = k.skills.iter().map(|(n, _, p)| format!("- {n}: `{p}`")).collect::<Vec<_>>().join("\n");
+            blocks.push(format!("<kistack_skills root=\"{}\">\n{list}\n</kistack_skills>", k.dir));
+        }
+    }
+
+    // 9. Bundled skills if explicitly passed
+    if !e.skills.is_empty() {
+        let list = e.skills.iter().map(|(n, d, p)| format!("- {n}: {d} (`{p}`)")).collect::<Vec<_>>().join("\n");
+        blocks.push(format!("<backplane_skills>\n{list}\n</backplane_skills>"));
+    }
+
+    // 10. Progressive disclosure trigger (actionable MCP tool pointer for omitted domains)
+    if has_cad {
+        blocks.push("<on_demand>Call `harness_guide(topic)` if you need detailed guides for `ordering`, `browser`, `plan`, `swarm`, or `skills`.</on_demand>".into());
+    } else {
+        blocks.push("<on_demand>Hardware/CAD/ordering guides are omitted on coding projects. Call `harness_guide(topic)` before acting on `kicad`, `cad`, `ordering`, `browser`, or `skills`.</on_demand>".into());
+    }
+
+    // 11. Buy thread workflow
+    if e.buy {
+        blocks.push(T::ORDER_PROMPT_BUY[0].into());
+    }
+
+    let s = blocks.join("\n\n");
+    let l = lang_line(&e.lang);
+    if l.is_empty() { s } else { format!("{s}\n{l}") }
+}
+
+/// Compact `<secrets>` / `<api_keys>` for frontier tier while preserving every security invariant and key name.
+fn compact_keys_block(raw: &str) -> String {
+    let mut parts = Vec::new();
+    // Preserve <api_keys> verbatim if present (rare, contains shell sourcing recipe)
+    if let Some(start) = raw.find("<api_keys>") {
+        if let Some(end) = raw.find("</api_keys>") {
+            parts.push(raw[start..end + "</api_keys>".len()].to_string());
+        }
+    }
+    if let Some(start) = raw.find("<secrets>") {
+        if let Some(end) = raw.find("</secrets>") {
+            let inner = &raw[start + "<secrets>".len()..end];
+            let set_part = if let Some(i) = inner.find("Set now: ") {
+                let rest = &inner[i + "Set now: ".len()..];
+                let list = rest.split(". ").next().unwrap_or("");
+                format!("Set: {list}. ")
+            } else {
+                "None set. ".into()
+            };
+            parts.push(format!(
+                "<secrets>Vault secrets (opaque to you). {set_part}Use only via `secret_run` (`env`/`files`, output masked). Never ask to paste secrets in chat or write values to files/commands/messages; call `secret_request {{name, purpose}}` and end your turn.</secrets>"
+            ));
+        }
+    }
+    if parts.is_empty() { raw.to_string() } else { parts.join("\n\n") }
 }
 
 /// Prompt guidance injected on macOS so agents never run unfiltered recursive searches over `$HOME`

@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::{handshake::server::ErrorResponse, protocol::WebSocketConfig, Message};
 
-const USAGE: &str = "usage: backplane-hub --home DIR --port N [--host ADDR] [--no-tailscale | --tailscale | --tailscale-https | --tailnet-only] [--foreground] [--headless] [--no-tray]\n       backplane-hub --render MODEL...\n       backplane-hub --dump-tray-icons DIR\n       backplane-hub --help | --version\n";
+const USAGE: &str = "usage: backplane-hub --home DIR --port N [--host ADDR] [--no-tailscale | --tailscale | --tailscale-https | --tailnet-only] [--foreground] [--headless] [--no-tray]\n       backplane-hub --render MODEL...\n       backplane-hub --harness-audit [--json] [--dump-dir DIR]\n       backplane-hub --dump-tray-icons DIR\n       backplane-hub --help | --version\n";
 
 struct Args { window: Option<PathBuf>, home: PathBuf, port: u16, host: String, version: String, commit: String, tailscale: bool, https: bool }
 
@@ -158,6 +158,12 @@ async fn hub_main(inherited: Option<String>) {
     if std::env::args().nth(1).as_deref() == Some("--mcp-run") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-headers") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::headers_main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--render") { std::process::exit(render_cli()) }
+    if std::env::args().nth(1).as_deref() == Some("--harness-audit") {
+        let a: Vec<String> = std::env::args().skip(2).collect();
+        let as_json = a.iter().any(|x| x == "--json");
+        let dump_dir = a.windows(2).find(|w| w[0] == "--dump-dir").map(|w| PathBuf::from(&w[1]));
+        std::process::exit(agents::harness_guide::run_audit(as_json, dump_dir.as_deref()));
+    }
     #[cfg(feature = "dev-profile")] if std::env::args().nth(1).as_deref() == Some("dev-profile") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(devprof::cli(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--dump-tray-icons") { let d = std::env::args().nth(2).unwrap_or_default(); std::process::exit(tray::dump_icons_cli(&d)) }
     let args = match parse() { Ok(a) => a, Err(code) => std::process::exit(code) };

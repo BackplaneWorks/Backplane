@@ -283,9 +283,16 @@ impl Mcp {
         match sv(&o, "method") {
             "initialize" => { let pv = if sv(&p, "protocolVersion").is_empty() { "2025-06-18" } else { sv(&p, "protocolVersion") }; Some(result(&id, json!({"protocolVersion":pv,"capabilities":{"tools":{}},"serverInfo":{"name":"backplane","version":ag.hub.cfg.version}}))) }
             "tools/list" => { let mut tools = self.tools.clone(); tools.extend(crate::settings::order::listed(&ag, thread).await); for s in ag.tool_sets() { tools.extend(s.list(thread)) }
-                let cwd = ag.world().await.cwd(thread);
-                let (alt_tools, has_design) = if cwd.is_empty() {
-                    (AltiumTools::None, false)
+                let (cwd, tier) = {
+                    let w = ag.world().await;
+                    let cwd = w.cwd(thread);
+                    let (prov, raw_model) = w.threads.get(thread).map(|t| (t.provider.clone(), t.model.clone())).unwrap_or_default();
+                    let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
+                    let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
+                    (cwd, tier)
+                };
+                let (alt_tools, has_design, has_ki, has_alt, alt_inst) = if cwd.is_empty() {
+                    (AltiumTools::None, false, false, false, false)
                 } else {
                     let main = crate::files::kicad::canonical::main_of(&cwd);
                     let altium_override = ag.host.altium_installed;
@@ -310,7 +317,7 @@ impl Mcp {
                         };
                         !c2.canonical.pcb.is_empty() || !c2.canonical.sch.is_empty()
                     } else { false };
-                    (at, hd)
+                    (at, hd, has_ki, has_alt, installed)
                 };
                 let project = cwd.clone();
                 if !project.is_empty() && tokio::task::spawn_blocking(move || crate::files::kicad::project::circuit_entry(std::path::Path::new(&project)).is_some()).await.unwrap_or(false) {
@@ -329,6 +336,8 @@ impl Mcp {
                     if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
                 if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
+                // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on non-CAD projects, and compact verbose tool descriptions
+                if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, has_ki, has_alt, alt_inst); }
                 Some(result(&id, json!({"tools":tools}))) }
             "tools/call" => self.call(&ag, thread, gen, &id, &p, sock).await,
             "ping" => Some(result(&id, json!({}))),
@@ -380,6 +389,7 @@ impl Mcp {
         // a tool that needs a local thing (a board, a file of a project) asked by a thread of no project here: what it names is on another machine (agents/far.rs)
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
         let (ok, body) = match name {
+            super::harness_guide::TOOL_NAME => super::harness_guide::call(ag, thread, &a).await,
             "machine_list" => ag.tool_machines(thread).await,
             "orchestrator_capabilities" => ag.tool_caps(thread).await,
             // the exact model ids and efforts per agent, so a loose name ("sol6.2medium") is never passed on as a model (settings/model_find.rs)
