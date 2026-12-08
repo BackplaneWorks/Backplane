@@ -787,7 +787,7 @@ impl Plots {
                           plot = s.plot.take().map(|mut previous| {
                               let frame = Arc::make_mut(&mut previous);
                               frame.warn = true;
-                              frame.note = text.trim().to_owned();
+                              frame.note = format!("Showing last successful build\n{}", text.trim());
                               previous
                           });
                       }

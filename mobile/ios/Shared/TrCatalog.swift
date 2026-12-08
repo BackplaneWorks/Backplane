@@ -5913,7 +5913,7 @@ settings.sub.notifications	Alerts, sounds, quiet hours, and webhooks.	通知、�
 settings.sub.agents	Default model, permissions, skills, MCP servers, and rules.	既定モデル、権限、スキル、MCP サーバー、ルール。	Modelo predeterminado, permisos, habilidades, servidores MCP y reglas.
 settings.sub.voice	Dictation, microphone, and ring recordings.	音声入力、マイク、リング録音。	Dictado, micrófono y grabaciones del anillo.
 settings.sub.machines	Paired phones, browsers, and linked computers.	ペアリング済みのスマートフォン、ブラウザ、接続マシン。	Teléfonos vinculados, navegadores y equipos enlazados.
-settings.sub.editors	KiCad, SolidCraft, FreeCAD, and routing.	KiCad、SolidCraft、FreeCAD、配線設定。	KiCad, SolidCraft, FreeCAD y enrutado.
+settings.sub.editors	KiCad, tscircuit, SolidCraft, FreeCAD, and routing.	KiCad, tscircuit、SolidCraft、FreeCAD、配線設定。	KiCad, tscircuit, SolidCraft, FreeCAD y enrutado.
 settings.sub.about	Updates, privacy, licences, and setup.	更新、プライバシー、ライセンス、初期設定。	Actualizaciones, privacidad, licencias y configuración.
 settings.accounts.notsetup	Providers not set up	未設定のプロバイダー	Proveedores sin configurar
 settings.about.pkg	Updates install with your system package.	アップデートはシステムパッケージでインストールされます。	Las actualizaciones se instalan con el paquete del sistema.
