@@ -302,7 +302,7 @@ pub fn primary_bot_name(hub: &Hub) -> Option<String> {
 
 async fn primary_bot_name_async(hub: &Arc<Hub>) -> Option<String> {
     if let Some(bots) = crate::bots::api::of(hub) {
-        let w = bots.world().await;
+        let w = bots.world_read().await;
         let uber_id = w.uber_bot();
         if !uber_id.is_empty() {
             if let Some(b) = w.bots.get(&uber_id).filter(|b| !b.deleted && !b.name.is_empty()) {

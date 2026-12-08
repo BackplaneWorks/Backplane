@@ -248,17 +248,21 @@ impl Bots {
     pub(crate) async fn agenda_refresh(&self) {
         const REMINDERS: usize = 4; const TASKS: usize = 5;
         let now = super::rpc::now_s();
-        let w = self.world().await;
-        let z = super::clock::Zones { settings: &w.settings }; let rule = super::sched_text::person_rule(&z, now);
-        let mut rs: Vec<&super::world::Routine> = w.routines.values().filter(|r| !r.deleted && r.on && !r.done && r.kind == "remind" && r.once > 0).collect();
-        rs.sort_by(|a, b| a.once.cmp(&b.once).then(a.id.cmp(&b.id)));
-        let mut rows: Vec<Value> = rs.into_iter().take(REMINDERS).map(|r| {
-            let text = if trim(&r.prompt).is_empty() { r.name.as_str() } else { r.prompt.as_str() };
-            json!({"id":format!("reminder:{}",r.id),"kind":"reminder","title":take(trim(text.lines().next().unwrap_or("")), 140),"when":format!("{} ({})", rule.show(r.once), super::sched_text::rel(now, r.once)),
-                "status":if r.once <= now { "due" } else { "" },"project":"","owner":w.bot(&r.bot).map_or(String::new(), |b| b.name.clone()),"nav":w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone())}) }).collect();
+        // Read board items from model/store BEFORE taking `bots.world` so we never hold `bots.world` across store IO.
         let mut xs = self.board_all().await; xs.retain(|t| rank(&t.status) < 3); order(&mut xs);
-        rows.extend(xs.iter().take(TASKS).map(|t| json!({"id":format!("task:{}",t.id),"kind":"task","title":take(trim(&t.title), 140),"when":if t.due.is_empty() { String::new() } else { format!("due {}", t.due) },
-            "status":t.status,"project":Self::proj_name(&w, &t.project),"owner":Self::owner_name(&w, &t.owner),"nav":""})));
+        let rows = {
+            let w = self.world_read().await;
+            let z = super::clock::Zones { settings: &w.settings }; let rule = super::sched_text::person_rule(&z, now);
+            let mut rs: Vec<&super::world::Routine> = w.routines.values().filter(|r| !r.deleted && r.on && !r.done && r.kind == "remind" && r.once > 0).collect();
+            rs.sort_by(|a, b| a.once.cmp(&b.once).then(a.id.cmp(&b.id)));
+            let mut rows: Vec<Value> = rs.into_iter().take(REMINDERS).map(|r| {
+                let text = if trim(&r.prompt).is_empty() { r.name.as_str() } else { r.prompt.as_str() };
+                json!({"id":format!("reminder:{}",r.id),"kind":"reminder","title":take(trim(text.lines().next().unwrap_or("")), 140),"when":format!("{} ({})", rule.show(r.once), super::sched_text::rel(now, r.once)),
+                    "status":if r.once <= now { "due" } else { "" },"project":"","owner":w.bot(&r.bot).map_or(String::new(), |b| b.name.clone()),"nav":w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone())}) }).collect();
+            rows.extend(xs.iter().take(TASKS).map(|t| json!({"id":format!("task:{}",t.id),"kind":"task","title":take(trim(&t.title), 140),"when":if t.due.is_empty() { String::new() } else { format!("due {}", t.due) },
+                "status":t.status,"project":Self::proj_name(&w, &t.project),"owner":Self::owner_name(&w, &t.owner),"nav":""})));
+            rows
+        };
         crate::present::home::agenda_set(rows);
     }
     /// Told.all: every record, newest first
@@ -288,96 +292,153 @@ impl Bots {
         format!("[{}] {} ({})", t.status, t.title, parts.join("; "))
     }
 
-    /// One tools/call of a ledger tool from the agent of `thread`, a bot's or not (Ledger.call)
-    pub(super) async fn ledger_call(&self, w: &World, thread: &str, name: &str, a: &Value, now: u64) -> Res {
-        let bot = w.bots.values().find(|b| !b.deleted && b.thread == thread).map_or(String::new(), |b| b.id.clone());
-        let by = if bot.is_empty() { format!("thread:{thread}") } else { bot.clone() };
+    /// One tools/call of a ledger tool from the agent of `thread`, a bot's or not (Ledger.call).
+    /// Runs `told_all()` / `board_all()` and `commit_many()` outside `bots.world` (using `tx_lock()` for writes).
+    pub(super) async fn ledger_call_unlocked(&self, thread: &str, name: &str, a: &Value, now: u64) -> Res {
         let id = trim(gs(a, "id")).to_string();
         match name {
             "told_check" => {
                 if trim(gs(a, "key")).is_empty() && trim(gs(a, "text")).is_empty() { return fail("give a key or a text to check") }
                 let all = self.told_all().await;
+                let w = self.world_read().await;
                 let rows: Vec<Value> = check(&all, now, gs(a, "key"), gs(a, "text"), gnat(a, "days", 0)).into_iter().map(|t| {
                     let name = if t.bot.is_empty() { String::new() } else { w.bot(&t.bot).map_or(String::new(), |b| b.name.clone()) };
                     json!({"key":t.key,"text":t.text,"channel":t.channel,"bot":name,"at":t.at,"ago":ago(now, t.at)}) }).collect();
                 (true, json!({"told":!rows.is_empty(),"matches":rows}))
             }
+            "task_board_list" => {
+                let status = trim(gs(a, "status")); let all = a.get("all").and_then(Value::as_bool).unwrap_or(false);
+                let items = self.board_all().await;
+                let w = self.world_read().await;
+                let bot = w.bots.values().find(|b| !b.deleted && b.thread == thread).map_or(String::new(), |b| b.id.clone());
+                let (ow, pr) = (own(&w, &bot, gs(a, "owner")), proj_res(&w, trim(gs(a, "project"))));
+                let err = first(&[&ow.1, &pr.1]); if !err.is_empty() { return fail(&err) }
+                let mut xs = filter(items, status, &ow.0, &pr.0, trim(gs(a, "group")));
+                if status.is_empty() && !all { xs.retain(|t| rank(&t.status) < 3) } // Tb.open
+                order(&mut xs);
+                (true, json!({"text":xs.iter().map(|t| Self::tb_line(&w, t)).collect::<Vec<_>>().join("\n"),"items":xs.iter().map(|t| Self::tb_json(&w, t)).collect::<Vec<_>>()}))
+            }
             "told_mark" => {
                 let (key, text) = (gs(a, "key"), gs(a, "text"));
                 if trim(text).is_empty() { return fail("a text is needed") }
-                let k = key_pick(key, text); let rid = self.hub_id("k", now);
-                let rec = json!({"key":k,"text":text_cut(text),"channel":channel_ok(gs(a, "channel")),"bot":bot,"at":now});
-                self.ledger_save(w, now, vec![json!({"$":"SettingSet","key":format!("told.{rid}"),"value":rec.to_string(),"at":now})], json!({"key":k})).await
-            }
-            "task_board_list" => {
-                let (ow, pr) = (own(w, &bot, gs(a, "owner")), proj_res(w, trim(gs(a, "project"))));
-                let err = first(&[&ow.1, &pr.1]); if !err.is_empty() { return fail(&err) }
-                let status = trim(gs(a, "status")); let all = a.get("all").and_then(Value::as_bool).unwrap_or(false);
-                let mut xs = filter(self.board_all().await, status, &ow.0, &pr.0, trim(gs(a, "group")));
-                if status.is_empty() && !all { xs.retain(|t| rank(&t.status) < 3) } // Tb.open
-                order(&mut xs);
-                (true, json!({"text":xs.iter().map(|t| Self::tb_line(w, t)).collect::<Vec<_>>().join("\n"),"items":xs.iter().map(|t| Self::tb_json(w, t)).collect::<Vec<_>>()}))
+                let _tx = self.tx_lock().await;
+                let (evs, k) = {
+                    let w = self.world_read().await;
+                    let bot = w.bots.values().find(|b| !b.deleted && b.thread == thread).map_or(String::new(), |b| b.id.clone());
+                    let k = key_pick(key, text); let rid = self.hub_id("k", now);
+                    let rec = json!({"key":k,"text":text_cut(text),"channel":channel_ok(gs(a, "channel")),"bot":bot,"at":now});
+                    (w.also(now, vec![json!({"$":"SettingSet","key":format!("told.{rid}"),"value":rec.to_string(),"at":now})]), k)
+                };
+                self.ledger_commit(evs, json!({"key":k})).await
             }
             "task_board_add" => {
-                let old = Item { id: self.hub_id("b", now), status: "todo".into(), at: now, updated: now, ..Default::default() }; // Tb.blank
-                match make(w, now, &by, &me(a, &bot), &old) { Ok(t) => self.ledger_save(w, now, vec![t.set()], json!({"id":old.id})).await, Err(e) => fail(&e) }
+                let _tx = self.tx_lock().await;
+                let (evs, body) = {
+                    let w = self.world_read().await;
+                    let bot = w.bots.values().find(|b| !b.deleted && b.thread == thread).map_or(String::new(), |b| b.id.clone());
+                    let by = if bot.is_empty() { format!("thread:{thread}") } else { bot.clone() };
+                    let old = Item { id: self.hub_id("b", now), status: "todo".into(), at: now, updated: now, ..Default::default() }; // Tb.blank
+                    match make(&w, now, &by, &me(a, &bot), &old) { Ok(t) => (w.also(now, vec![t.set()]), json!({"id":old.id})), Err(e) => return fail(&e) }
+                };
+                self.ledger_commit(evs, body).await
             }
             "task_board_update" => {
                 if id.is_empty() { return fail("an id is needed") }
+                let _tx = self.tx_lock().await;
                 let Some(old) = self.board_all().await.into_iter().find(|t| t.id == id) else { return fail(&format!("no item {id}")) };
-                match make(w, now, &by, &me(a, &bot), &old) { Ok(t) => self.ledger_save(w, now, vec![t.set()], json!({"id":id})).await, Err(e) => fail(&e) }
+                let evs = {
+                    let w = self.world_read().await;
+                    let bot = w.bots.values().find(|b| !b.deleted && b.thread == thread).map_or(String::new(), |b| b.id.clone());
+                    let by = if bot.is_empty() { format!("thread:{thread}") } else { bot.clone() };
+                    match make(&w, now, &by, &me(a, &bot), &old) { Ok(t) => w.also(now, vec![t.set()]), Err(e) => return fail(&e) }
+                };
+                self.ledger_commit(evs, json!({"id":id})).await
             }
             "task_board_remove" => {
                 if id.is_empty() { return fail("an id is needed") }
+                let _tx = self.tx_lock().await;
                 if !self.board_all().await.iter().any(|t| t.id == id) { return fail(&format!("no item {id}")) }
-                self.ledger_save(w, now, vec![json!({"$":"SettingSet","key":format!("board.{id}"),"value":"","at":now})], json!({"id":id})).await
+                let evs = {
+                    let w = self.world_read().await;
+                    w.also(now, vec![json!({"$":"SettingSet","key":format!("board.{id}"),"value":"","at":now})])
+                };
+                self.ledger_commit(evs, json!({"id":id})).await
             }
-            "task_board_import" => self.tb_import(w, now, &by, &bot, a).await,
+            "task_board_import" => self.tb_import_unlocked(thread, now, a).await,
             _ => fail("unknown tool"),
         }
     }
     /// The person's own edits of the board and the standing rules (`board.set {item}`, `board.drop {id}`, `rules.set {rule}`, `rules.drop {id}`): with an `id` a set changes
     /// that record (only the fields given), without one it makes a new one. `bot`, `owner` and `project` may be names. A refusal is the validation's words.
-    pub(super) async fn person_call(&self, w: &World, method: &str, p: &Value, now: u64) -> Res {
+    pub(super) async fn person_call_unlocked(&self, method: &str, p: &Value, now: u64) -> Res {
         let body = |k: &str| if p.get(k).map_or(false, Value::is_object) { p[k].clone() } else { p.clone() };
         match method {
             "board.set" => {
                 let o = body("item"); let id = trim(gs(&o, "id")).to_string();
+                let _tx = self.tx_lock().await;
                 let old = if id.is_empty() { Item { id: self.hub_id("b", now), status: "todo".into(), at: now, updated: now, ..Default::default() } }
                     else { match self.board_all().await.into_iter().find(|t| t.id == id) { Some(t) => t, None => return fail(&format!("no item {id}")) } };
-                match make(w, now, "person", &me(&o, ""), &old) { Ok(t) => { let id = t.id.clone(); self.ledger_save(w, now, vec![t.set()], json!({"id":id,"item":Self::tb_json(w, &t)})).await } Err(e) => fail(&e) }
+                let (evs, reply) = {
+                    let w = self.world_read().await;
+                    match make(&w, now, "person", &me(&o, ""), &old) {
+                        Ok(t) => { let id = t.id.clone(); let item = Self::tb_json(&w, &t); (w.also(now, vec![t.set()]), json!({"id":id,"item":item})) }
+                        Err(e) => return fail(&e),
+                    }
+                };
+                self.ledger_commit(evs, reply).await
             }
-            "board.drop" => self.ledger_call(w, "", "task_board_remove", p, now).await,
+            "board.drop" => self.ledger_call_unlocked("", "task_board_remove", p, now).await,
             "rules.set" => {
                 let o = body("rule"); let id = trim(gs(&o, "id")).to_string();
+                let _tx = self.tx_lock().await;
                 let old: Value = if id.is_empty() { json!({"id":self.hub_id("r", now),"on":true,"enforce":false,"at":now}) } else {
                     match self.family("rule.").await.into_iter().find(|(k, _)| k[5..] == id) { Some((_, v)) => serde_json::from_str(&v).unwrap_or(json!({"id":id,"at":now})), None => return fail(&format!("no rule {id}")) } };
-                match rule_make(w, now, &o, &old) { Ok(r) => { let id = gs(&r, "id").to_string(); self.ledger_save(w, now, vec![json!({"$":"SettingSet","key":format!("rule.{id}"),"value":r.to_string(),"at":now})], json!({"id":id,"rule":r})).await } Err(e) => fail(&e) }
+                let (evs, reply) = {
+                    let w = self.world_read().await;
+                    match rule_make(&w, now, &o, &old) {
+                        Ok(r) => { let id = gs(&r, "id").to_string(); (w.also(now, vec![json!({"$":"SettingSet","key":format!("rule.{id}"),"value":r.to_string(),"at":now})]), json!({"id":id,"rule":r})) }
+                        Err(e) => return fail(&e),
+                    }
+                };
+                self.ledger_commit(evs, reply).await
             }
             "rules.drop" => {
                 let id = trim(gs(p, "id")); if id.is_empty() { return fail("an id is needed") }
+                let _tx = self.tx_lock().await;
                 if !self.family("rule.").await.iter().any(|(k, _)| k[5..] == *id) { return fail(&format!("no rule {id}")) }
-                self.ledger_save(w, now, vec![json!({"$":"SettingSet","key":format!("rule.{id}"),"value":"","at":now})], json!({"id":id})).await
+                let evs = {
+                    let w = self.world_read().await;
+                    w.also(now, vec![json!({"$":"SettingSet","key":format!("rule.{id}"),"value":"","at":now})])
+                };
+                self.ledger_commit(evs, json!({"id":id})).await
             }
             _ => fail("unknown request"),
         }
     }
-    async fn ledger_save(&self, w: &World, now: u64, evs: Vec<Value>, body: Value) -> Res { match self.hub.commit_many(&w.also(now, evs)).await { Ok(_) => (true, body), Err(e) => fail(&format!("{e:#}")) } }
+    async fn ledger_commit(&self, evs: Vec<Value>, body: Value) -> Res { match self.hub.commit_many(&evs).await { Ok(_) => (true, body), Err(e) => fail(&format!("{e:#}")) } }
 
     /// Tb.import: an item whose group and title are already on the board, or earlier in the list, is not added again
-    async fn tb_import(&self, w: &World, now: u64, by: &str, bot: &str, a: &Value) -> Res {
+    async fn tb_import_unlocked(&self, thread: &str, now: u64, a: &Value) -> Res {
         let md = gs(a, "markdown"); if trim(md).is_empty() { return fail("the markdown list is needed") }
-        let project = trim(gs(a, "project")); let o = me(a, bot);
-        let (pr, ow) = (proj_res(w, project), owner_res(w, trim(gs(&o, "owner"))));
-        let err = first(&[&pr.1, &ow.1]); if !err.is_empty() { return fail(&err) }
-        let (items, skipped) = parse(md, w, &pr.0, !project.is_empty());
+        let project = trim(gs(a, "project"));
+        let _tx = self.tx_lock().await;
         let mut seen: Vec<String> = self.board_all().await.iter().map(|t| dupkey(&t.group, &t.title)).collect();
-        let base = self.hub_id("b", now); let (mut evs, mut added, mut dups) = (vec![], 0u64, 0u64);
-        for (idx, i) in items.into_iter().enumerate() {
-            let t = Item { id: format!("{base}-{idx}"), title: i.title, status: i.status, owner: ow.0.clone(), project: i.project, due: i.due, group: take(&i.group, 80), links: vec![], notes: take(&i.notes, 4000), at: now, updated: now, by: by.into() };
-            let k = dupkey(&t.group, &t.title);
-            if seen.contains(&k) { dups += 1 } else { seen.push(k); evs.push(t.set()); added += 1 }
-        }
-        self.ledger_save(w, now, evs, json!({"added":added,"duplicates":dups,"skipped":skipped})).await
+        let (evs, added, dups, skipped) = {
+            let w = self.world_read().await;
+            let bot = w.bots.values().find(|b| !b.deleted && b.thread == thread).map_or(String::new(), |b| b.id.clone());
+            let by = if bot.is_empty() { format!("thread:{thread}") } else { bot.clone() };
+            let o = me(a, &bot);
+            let (pr, ow) = (proj_res(&w, project), owner_res(&w, trim(gs(&o, "owner"))));
+            let err = first(&[&pr.1, &ow.1]); if !err.is_empty() { return fail(&err) }
+            let (items, skipped) = parse(md, &w, &pr.0, !project.is_empty());
+            let base = self.hub_id("b", now); let (mut evs, mut added, mut dups) = (vec![], 0u64, 0u64);
+            for (idx, i) in items.into_iter().enumerate() {
+                let t = Item { id: format!("{base}-{idx}"), title: i.title, status: i.status, owner: ow.0.clone(), project: i.project, due: i.due, group: take(&i.group, 80), links: vec![], notes: take(&i.notes, 4000), at: now, updated: now, by: by.clone() };
+                let k = dupkey(&t.group, &t.title);
+                if seen.contains(&k) { dups += 1 } else { seen.push(k); evs.push(t.set()); added += 1 }
+            }
+            (w.also(now, evs), added, dups, skipped)
+        };
+        self.ledger_commit(evs, json!({"added":added,"duplicates":dups,"skipped":skipped})).await
     }
 }

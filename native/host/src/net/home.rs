@@ -86,6 +86,16 @@ pub async fn now(hub: &Arc<Hub>) -> Value {
     }
     h
 }
+pub(crate) async fn now_with_facts(hub: &Arc<Hub>, facts: &Facts, has_local_uber: bool, bot_name: &str) -> Value {
+    let mut h = home_of(facts);
+    if let Some(p) = crate::net::start::peering() {
+        let rows = super::machinespage::page_now_with_uber(hub, &p, has_local_uber, bot_name).await;
+        let (steps, machines) = super::machinespage::mirror(&rows, &p.page_data(), &hub.info_now());
+        if steps.as_array().is_some_and(|a| !a.is_empty()) { h["steps"] = steps }
+        if machines.as_array().is_some_and(|a| !a.is_empty()) { h["machines"] = machines }
+    }
+    h
+}
 
 #[cfg(test)]
 mod tests {

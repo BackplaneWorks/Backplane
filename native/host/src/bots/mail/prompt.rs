@@ -36,7 +36,11 @@ impl Bots {
     /// Bots.prompt (the language line is the base prompt's, once)
     pub(crate) async fn bot_prompt(self: &Arc<Self>, thread: &str) -> String {
         if !self.is_bot_thread(thread) { return String::new() }
-        let w = self.world().await; let f = self.facts(&w, &[], crate::bots::rpc::now_s()).await; let home = crate::bots::relocate::root(&self.hub.cfg.home).to_string_lossy().to_string();
+        let now = crate::bots::rpc::now_s();
+        let input = { let w = self.world_read().await; super::run::FactsInput::from_world(&w) };
+        let f = self.facts_from(input, &[], now).await;
+        let home = crate::bots::relocate::root(&self.hub.cfg.home).to_string_lossy().to_string();
+        let w = self.world_read().await;
         Ctx::new(&w, &f, now_s(), 0).bot_prompt(thread, &home)
     }
 }

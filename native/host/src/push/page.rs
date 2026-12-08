@@ -39,7 +39,7 @@ const TOGGLES: [&str; 10] = [
 
 /// The rows, for a client that asks, the rarely needed ones marked and last as on the desktop (`present::settings::mark_adv`).
 pub async fn rows(hub: &Arc<Hub>, bots: &Bots) -> Vec<Value> {
-    let devices = { let w = bots.world().await; devices_info(w.devices.values()) };
+    let devices = { let w = bots.world_read().await; devices_info(w.devices.values()) };
     let info = json!({"push.devices": devices});
     let rows = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::settings::notifications(st, &json!({}), &info))).unwrap_or_default();
     crate::present::settings::mark_adv("notifications", rows)
@@ -74,7 +74,7 @@ pub async fn act(hub: &Arc<Hub>, bots: &Bots, action: &str, value: &str, fields:
         },
         "notify-mute" => {
             let (h, v) = value.split_once('=').ok_or("notify-mute: handle=on|off")?;
-            let token = { let w = bots.world().await; w.devices.values().find(|d| handle(&d.token) == h).map(|d| d.token.clone()) }.ok_or("that phone is not registered any more")?;
+            let token = { let w = bots.world_read().await; w.devices.values().find(|d| handle(&d.token) == h).map(|d| d.token.clone()) }.ok_or("that phone is not registered any more")?;
             crate::net::devices::prefs(&json!({"token": token, "mute": v == "on"}), now).ok_or("bad device")?
         }
         "notify-desk-timeout" => {

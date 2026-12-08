@@ -31,15 +31,37 @@ impl Router for MailRouter {
     }
 }
 
-impl Bots {
-    /// The facts a step reads from the hub model: threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error
-    pub(crate) async fn facts(&self, w: &World, report: &[String], now: u64) -> Facts {
-        let names = self.names_for(w).await; let ub = w.uber_bot();
+/// Minimal snapshot extracted from `World` so `facts_from` can gather model/store data without holding `bots.world`.
+pub(crate) struct FactsInput {
+    th: String,
+    bot_threads: Vec<String>,
+    bot_names: std::collections::HashMap<String, String>,
+    open_ask_threads: std::collections::HashSet<String>,
+}
+impl FactsInput {
+    pub(crate) fn from_world(w: &World) -> Self {
+        let ub = w.uber_bot();
         let th = w.bots.get(&ub).map(|b| b.thread.clone()).unwrap_or_default();
+        let mut bot_threads = Vec::new();
+        let mut bot_names = std::collections::HashMap::new();
+        for b in w.bots.values().filter(|b| !b.deleted) {
+            bot_names.insert(b.id.clone(), b.name.clone());
+            if !b.thread.is_empty() { bot_threads.push(b.thread.clone()); }
+        }
+        let open_ask_threads = w.asks.values().filter(|a| a.2).map(|a| a.0.clone()).collect();
+        Self { th, bot_threads, bot_names, open_ask_threads }
+    }
+}
+
+impl Bots {
+    /// The facts a step reads from the hub model: threads, project roots, the coordinator's recent messages, and of the threads in `report` their last reply and error.
+    /// Runs completely outside `bots.world` and releases `model.read()` before hydrating store pages.
+    pub(crate) async fn facts_from(&self, input: FactsInput, report: &[String], now: u64) -> Facts {
+        let th = input.th;
         let viewed = self.hub.viewed_threads(now);
         let mut set = std::collections::HashMap::new();
         let mut keys: Vec<String> = vec!["notify.needs".into(), "notify.settled".into()];
-        keys.extend(w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty()).map(|b| format!("alert.{}", b.thread)));
+        keys.extend(input.bot_threads.into_iter().map(|t| format!("alert.{t}")));
         if !th.is_empty() { keys.push(format!("effort.{th}")); for p in ["claude", "codex"] { keys.push(format!("account.thread.{th}.{p}")) } }
         for t in report {
             if viewed.contains(t) && !crate::net::far::is(t) {
@@ -48,16 +70,35 @@ impl Bots {
             }
         }
         for k in keys { if let Some(v) = self.hub.setting(&k).await { set.insert(k, v); } }
-        let m = self.hub.model().await;
-        let threads = m.threads.iter().map(|(k, t)| (k.clone(), Th { title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(), model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(), last_entry: t.last_entry.clone(), activity: t.activity })).collect();
-        let roots = m.projects.iter().map(|(k, p)| (k.clone(), p.root.clone())).collect();
-        let recent = if th.is_empty() { vec![] } else { m.page(&self.hub.store, &th, 0, 32).map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| r.text).collect()).unwrap_or_default() };
+        let (names, threads, roots, th_picks, report_picks, live_report) = {
+            let m = self.hub.model().await;
+            let mut thread_titles = std::collections::HashMap::with_capacity(m.threads.len());
+            let mut threads = std::collections::HashMap::with_capacity(m.threads.len());
+            for (k, t) in &m.threads {
+                thread_titles.insert(k.clone(), t.title.clone());
+                threads.insert(k.clone(), Th { title: t.title.clone(), project: t.project.clone(), provider: t.provider.clone(), model: t.model.clone(), worktree: t.worktree.clone(), turn: t.turn.clone(), last_entry: t.last_entry.clone(), activity: t.activity });
+            }
+            let names = super::file::Names { bots: input.bot_names, threads: thread_titles };
+            let roots = m.projects.iter().map(|(k, p)| (k.clone(), p.root.clone())).collect();
+            let th_picks = (!th.is_empty()).then(|| m.page_picks(&th, 0, 32));
+            let mut report_picks = Vec::with_capacity(report.len());
+            let mut live_report = std::collections::HashSet::new();
+            for t in report {
+                report_picks.push((t.clone(), m.page_picks(t, 0, 32)));
+                if m.threads.get(t).is_some_and(|x| !x.deleted) { live_report.insert(t.clone()); }
+            }
+            (names, threads, roots, th_picks, report_picks, live_report)
+        };
+        let recent = match th_picks {
+            Some(picks) => crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| r.text).collect()).unwrap_or_default(),
+            None => vec![],
+        };
         let mut last = std::collections::HashMap::new();
         let mut last_output = std::collections::HashMap::new();
         let mut status = std::collections::HashMap::new();
         let mut need_local_state: Vec<String> = vec![];
-        for t in report {
-            let rows = m.page(&self.hub.store, t, 0, 32).map(|p| p.rows).unwrap_or_default();
+        for (t, picks) in report_picks {
+            let rows = crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows).unwrap_or_default();
             let reply_row = rows.iter().find(|r| r.kind == "msg" && r.role == "assistant");
             let reply = reply_row.map(|r| r.text.clone()).unwrap_or_default();
             let reply_id = set.get(&format!("autosettle.output.{t}")).filter(|s| !s.is_empty()).cloned()
@@ -66,17 +107,16 @@ impl Bots {
             if !reply_id.is_empty() { last_output.insert(t.clone(), reply_id); }
             let error = rows.iter().find(|r| r.kind != "msg" && r.role == "error").map(|r| r.text.clone()).unwrap_or_default();
             last.insert(t.clone(), (reply, error));
-            if crate::net::far::is(t) {
-                if let Some(st) = self.hub.mirrors().with_thread(t, |st| crate::state::visible::status(st, t).to_string()) {
+            if crate::net::far::is(&t) {
+                if let Some(st) = self.hub.mirrors().with_thread(&t, |st| crate::state::visible::status(st, &t).to_string()) {
                     status.insert(t.clone(), st);
                 }
-            } else if let Some(st) = crate::statehost::with_state_of(&self.hub, |st| crate::state::visible::status(st, t).to_string()) {
+            } else if let Some(st) = crate::statehost::with_state_of(&self.hub, |st| crate::state::visible::status(st, &t).to_string()) {
                 status.insert(t.clone(), st);
-            } else if m.threads.get(t).is_some_and(|x| !x.deleted) {
-                need_local_state.push(t.clone());
+            } else if live_report.contains(&t) {
+                need_local_state.push(t);
             }
         }
-        drop(m);
         if !need_local_state.is_empty() {
             let n = self.hub.store.len();
             if n <= 4096 {
@@ -92,7 +132,7 @@ impl Bots {
                 for t in need_local_state {
                     let has_val = |v: Option<String>| v.is_some_and(|s| !s.is_empty());
                     let bg_active = |v: Option<String>| v.map_or(false, |s| crate::agents::bg::lines(&s).iter().any(|l| !crate::agents::bg::ended(l)));
-                    let st = if w.asks.values().any(|a| a.0 == t && a.2) || has_val(self.hub.setting(&format!("auth.wait.{t}")).await) {
+                    let st = if input.open_ask_threads.contains(&t) || has_val(self.hub.setting(&format!("auth.wait.{t}")).await) {
                         "needs"
                     } else if has_val(self.hub.setting(&format!("provider.resume.{t}")).await) {
                         "limit"
@@ -120,9 +160,15 @@ impl Bots {
         self.decide_acc_at(report, accounts, now_s(), f).await
     }
     async fn decide_acc_at<T>(self: &Arc<Self>, report: &[String], accounts: bool, now: u64, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
-        let w = self.world().await; let facts = self.facts(&w, report, now).await;
-        let seq = self.hub.store.len() as u64;
-        let mut ctx = Ctx::new(&w, &facts, now, seq); let (t, st) = f(&mut ctx);
+        let _tx = self.tx_lock().await;
+        let input = { let w = self.world_read().await; FactsInput::from_world(&w) };
+        let facts = self.facts_from(input, report, now).await;
+        let (t, st) = {
+            let w = self.world_read().await;
+            let seq = self.hub.store.len() as u64;
+            let mut ctx = Ctx::new(&w, &facts, now, seq);
+            f(&mut ctx)
+        };
         let cs = if accounts { self.accounts_created(st.cs).await } else { st.cs }; // Accounts.created: a run's thread starts on the default account
         if !cs.is_empty() && self.hub.commit_many(&cs).await.is_err() { eprintln!("mail: routing could not be committed"); return (t, vec![]) }
         (t, st.outs)

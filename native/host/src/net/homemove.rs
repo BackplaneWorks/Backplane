@@ -20,7 +20,7 @@ use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mu
 
 fn now_s() -> u64 { now_ms() / 1000 }
 /// The uberbot of this hub, as the bots lane folds it (UberSet is not a SettingSet: `Hub::setting` does not have it); "" for none.
-pub async fn uber(hub: &Arc<Hub>) -> String { match crate::bots::api::of(hub) { Some(b) => b.world().await.uber_bot(), None => String::new() } }
+pub async fn uber(hub: &Arc<Hub>) -> String { match crate::bots::api::of(hub) { Some(b) => b.world_read().await.uber_bot(), None => String::new() } }
 /// Whether this hub has an uberbot and whether it is an untouched/empty default vs an active one with user history or config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UberStatus {

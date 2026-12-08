@@ -149,7 +149,10 @@ pub fn pressed<'a>(now: &'a Value, id: &str, revision: &str) -> Result<Result<&'
 /// The facts as this hub has them now.
 pub async fn read(hub: &Arc<Hub>) -> Facts {
     let home = super::home::read(hub).await;
-    let (bid, bot) = crate::bots::api::uber_named(hub).await;
+    let uber = crate::bots::api::uber_named(hub).await;
+    read_with(hub, home, uber).await
+}
+pub(crate) async fn read_with(hub: &Arc<Hub>, home: super::home::Facts, (bid, bot): (String, String)) -> Facts {
     let info = hub.info_now();
     let mut machines = vec![];
     if let Some(p) = super::start::peering() {
@@ -176,6 +179,9 @@ pub async fn read(hub: &Arc<Hub>) -> Facts {
 }
 /// The presence object now (`hello.presence`, `k:"presence"`, `shown.presence`); null when this hub has no uberbot.
 pub async fn now(hub: &Arc<Hub>) -> Value { presence_of(&read(hub).await) }
+pub(crate) async fn now_with(hub: &Arc<Hub>, home: super::home::Facts, uber: (String, String)) -> Value {
+    presence_of(&read_with(hub, home, uber).await)
+}
 
 /// `presence.act {id, revision}`: a press on the presence line or the bot's page. A press on a state that has changed does nothing and
 /// answers `{stale: true, label_key, presence}`; else it does what the action is and answers `{presence}`.

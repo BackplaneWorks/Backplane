@@ -138,7 +138,7 @@ pub fn alert_order_id(thread: &str, kind: &str, key: &str, ask: &str, at: u64) -
 pub async fn alert(hub: &Arc<Hub>, thread: &str, kind: &str, key: &str, body: &str, ask: &str, at: u64) {
     let reason = match kind { "ask" => "needs_you", "reminder" => "reminder", "" => return, _ => "done" };
     // the mailroom's own work and the uberbot's own thread never reach a phone this way (`alert_may`); a hub with no bots lane has neither
-    if let Some(b) = crate::bots::api::of(hub) { if !alert_may(&*b.world().await, thread, kind) { return } }
+    if let Some(b) = crate::bots::api::of(hub) { if !alert_may(&*b.world_read().await, thread, kind) { return } }
     let id = alert_order_id(thread, kind, key, ask, at);
     let mut e = Source::alert().order(&id, reason, thread, ask, body, at); e["kind"] = json!(kind);
     let _ = hub.commit(&e).await;
@@ -497,7 +497,7 @@ impl Push {
         } else {
             ("unconfigured", "")
         };
-        let raw_devices: Vec<Device> = { let w = self.bots.world().await; w.devices.values().cloned().collect() };
+        let raw_devices: Vec<Device> = { let w = self.bots.world_read().await; w.devices.values().cloned().collect() };
         let (dev_diags, mut last) = {
             let g = self.diag.lock().unwrap();
             (g.devices.clone(), g.last.clone())
@@ -599,7 +599,7 @@ impl Push {
                 "message": "Held because you are active on desktop or web"
             });
         }
-        let devices: Vec<Device> = { let w = self.bots.world().await; w.devices.values().filter(|d| d.kind == "alert").cloned().collect() };
+        let devices: Vec<Device> = { let w = self.bots.world_read().await; w.devices.values().filter(|d| d.kind == "alert").cloned().collect() };
         let gate = if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(hub).await.is_none() { enterprise::credentials(hub).await } else { None };
         let ios_devices: Vec<Device> = devices.iter().filter(|d| d.platform == "ios").cloned().collect();
         let android_devices: Vec<Device> = devices.iter().filter(|d| d.platform == "android").cloned().collect();
@@ -837,7 +837,7 @@ impl Worker {
         }
     }
     /// The phones that hear a push, for the Notifications page (`info["push.devices"]`: handles, never tokens).
-    async fn publish_devices(&self) { let v = { let w = self.bots.world().await; page::devices_info(w.devices.values()) }; self.hub.set_info("push.devices", &v).await; }
+    async fn publish_devices(&self) { let v = { let w = self.bots.world_read().await; page::devices_info(w.devices.values()) }; self.hub.set_info("push.devices", &v).await; }
     async fn on(&mut self, m: Msg) {
         match m {
             Msg::Devices => self.publish_devices().await,
@@ -856,7 +856,7 @@ impl Worker {
                 let provider = key.strip_prefix(SIGNIN).unwrap_or("").to_string();
                 if v.is_empty() { let pre = format!("signin-{provider}-"); return self.deal(move |i| i.id.starts_with(&pre)).await }
                 let rec: Value = serde_json::from_str(&v).unwrap_or(Value::Null);
-                let e = { let w = self.bots.world().await; signin_order(&w, &key, &rec, now_s()) };
+                let e = { let w = self.bots.world_read().await; signin_order(&w, &key, &rec, now_s()) };
                 match e { Some(e) => { let _ = self.hub.commit(&e).await; } None => eprintln!("push: a sign-in expired and there is no uberbot to say so") }
             }
             Msg::Prefs => {
@@ -898,7 +898,7 @@ impl Worker {
         let (thread, purpose) = (b["thread"].as_str().unwrap_or("").to_string(), b["purpose"].as_str().unwrap_or("").to_string());
         let at = b["at"].as_u64().filter(|a| *a > 0).unwrap_or_else(now_s);
         let title = { let m = self.hub.model.read().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
-        let (e, home) = { let w = self.bots.world().await; (secret_order(&w, name, &thread, &secret_say(name, &purpose, &title, false), at), w.triage_thread()) };
+        let (e, home) = { let w = self.bots.world_read().await; (secret_order(&w, name, &thread, &secret_say(name, &purpose, &title, false), at), w.triage_thread()) };
         let Some(e) = e else { eprintln!("push: an agent asked for the secret {name} and there is no uberbot to alert the phones"); return };
         // the uberbot's conversation: the ask in its own words, linking to the masked box (a `tell:` line, as notify_person writes from a private turn)
         if !home.is_empty() && home != thread {
@@ -913,7 +913,7 @@ impl Worker {
     async fn quiet(&self, now: u64) -> (Option<u64>, bool) {
         let spec = self.hub.setting(QUIET).await.unwrap_or_default();
         let spec = if spec.is_empty() { QUIET_DEFAULT.to_string() } else { spec };
-        let rule = { let w = self.bots.world().await; let z = crate::bots::clock::Zones { settings: &w.settings }; let n = z.person();
+        let rule = { let w = self.bots.world_read().await; let z = crate::bots::clock::Zones { settings: &w.settings }; let n = z.person();
             if n == "UTC" { crate::bots::clock::TzRule::parse(ZONE_DEFAULT) } else { z.rule(&n).or_else(|| crate::bots::clock::TzRule::parse(ZONE_DEFAULT)) } };
         let wall = rule.map_or(now, |r| r.wall(now));
         (quiet_left(&spec, wall).map(|left| now + left), self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on"))
@@ -1011,7 +1011,7 @@ impl Worker {
     }
     async fn deliver(&mut self, mut items: Vec<Item>) {
         let now = now_s();
-        let (devices, home) = { let w = self.bots.world().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
+        let (devices, home) = { let w = self.bots.world_read().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
         let title = { let m = self.hub.model.read().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
         let say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
         for i in &mut items { i.key = say.key.clone(); i.deferred = false; self.book.remember(&i.id, now); }
@@ -1070,7 +1070,7 @@ impl Worker {
         let badge = self.book.badge(asks);
         // If only deferred (never-delivered) items were cancelled and the phone badge did not change, no silent clear push is needed.
         if keys.is_empty() && badge == old_badge { return }
-        let devices = { let w = self.bots.world().await; w.devices.values().cloned().collect::<Vec<_>>() };
+        let devices = { let w = self.bots.world_read().await; w.devices.values().cloned().collect::<Vec<_>>() };
         let frame = apns::Frame::clear(&keys, badge);
         // recorded first: a socket (Android, the desktop) hears the clear no later than an iOS phone does
         let _ = self.hub.commit(&json!({"$":"PushCleared","keys":keys,"badge":badge,"at":now})).await;
