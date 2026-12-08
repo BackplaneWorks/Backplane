@@ -203,10 +203,22 @@ mod e2e {
         }
         o
     }
+    /// `codex.rs` includes the timestamp in `{id}-{at}-{seq}` and drops the redundant `-{seq}` on `hub_id` (`c{at}-{seq}` vs JS's `c{at}-{seq}-{seq}`):
+    /// collapse trailing `-S` runs on `msg`/`act` ids so Rust events and JS hub recordings compare on prefix and shape.
+    fn norm_id(s: &str) -> String { let mut d = digits(s); while d.ends_with("-S-S") { d.truncate(d.len() - 2); } d }
     const KEEP: &[&str] = &["MessagePosted", "TurnChanged", "ActivityLogged", "AskOpened", "AskClosed", "SessionSet", "UsageSet", "TurnUsage", "PendingChanged"];
     fn core(ev: &[Value]) -> Vec<String> {
         ev.iter().filter(|e| !crate::agents::snapguard::is_guard_event(e) && KEEP.contains(&e["$"].as_str().unwrap_or("")) && e["thread"].as_str().map_or(true, |t| t == T1) && !(e["$"] == "MessagePosted" && e["role"] == "user" && false))
-            .map(|e| { let mut e = e.clone(); if let Some(o) = e.as_object_mut() { o.remove("at"); } digits(&e.to_string()) }).collect()
+            .map(|e| {
+                let mut e = e.clone();
+                if let Some(o) = e.as_object_mut() {
+                    o.remove("at");
+                    for k in ["msg", "act"] {
+                        if let Some(Value::String(s)) = o.get(k) { let n = norm_id(s); o.insert(k.into(), Value::String(n)); }
+                    }
+                }
+                digits(&e.to_string())
+            }).collect()
     }
     /// One scene: provider, stand-in, runtime, message, the answer to give an ask (None: no ask), the JS hub's events.
     async fn scene(prov: &str, standin: &str, runtime: &str, msg: &str, answer: Option<&str>, js: &str) {
