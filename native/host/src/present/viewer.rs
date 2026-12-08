@@ -3308,8 +3308,10 @@ pub fn viewer_show_action(
 
 /// Choose the surface for this connection and the document the frame would open.
 pub fn surface(st: &State, viewer: &Value, params: &Value, thread: &str) -> Value {
+    surface_with_session(st, viewer, params, &params["session"], thread)
+}
+pub fn surface_with_session(st: &State, viewer: &Value, params: &Value, session: &Value, thread: &str) -> Value {
     use super::design_mode::*;
-    let session = &params["session"];
     let page = s(viewer, "open");
     let linked = thread.contains('~');
     let document = if !matches!(page, "board" | "schematic") || viewer["gerbers"] == true || pages::diff_on(session, thread) {

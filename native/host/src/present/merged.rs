@@ -173,10 +173,12 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
     // this machine's, oldest first (so of two local projects of one repository the older names the row)
     let mut lp: Vec<_> = st.projects.iter().filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id)).collect();
     lp.sort_by(|a, b| a.1.created.cmp(&b.1.created).then(a.0.cmp(b.0)));
-    let keys = local_keys(st, here, local_origin, local_rel);
-    for (id, p) in lp {
-        let o = local_origin(&p.root);
-        let was = key_of(&o, set(st, format!("project.link.{id}")), "", here, id);
+    let lp_meta: Vec<(String, u64, String, String, String)> = lp.iter()
+        .map(|(id, p)| ((*id).clone(), p.created, local_origin(&p.root), local_rel(&p.root), set(st, format!("project.link.{id}")).to_string()))
+        .collect();
+    let keys = keys_of(&lp_meta, "", here);
+    for ((id, p), (_, _, o, _, link)) in lp.into_iter().zip(lp_meta) {
+        let was = key_of(&o, &link, "", here, id);
         put(keys[id].clone(), Copy { machine: String::new(), id: id.clone(), st: Some(st), name: p.title.clone(), folder: p.root.clone(), origin: o, activity: live_act(st, id, p.created), was });
     }
     let live_names: Vec<&str> = far.iter().map(|(n, _)| n.as_str()).collect();

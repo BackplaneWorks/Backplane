@@ -97,6 +97,10 @@ pub struct PebbleIndex {
     // --- O(1) secondary indexes for tasks, asks, bots, projects ---
     /// parent_thread -> (total_tasks, active_non_terminal_tasks)
     tasks_by_parent: HashMap<String, (usize, usize)>,
+    /// parent_thread -> { child_thread -> total task count } (for O(subtree) task_tree)
+    task_all_children: HashMap<String, HashMap<String, usize>>,
+    /// parent_thread -> { child_thread -> active non-terminal task count } (for O(descendants) signal::of_thread)
+    task_active_children: HashMap<String, HashMap<String, usize>>,
     /// child_thread -> { task_id -> parent_thread }
     task_parents_by_child: HashMap<String, HashMap<String, String>>,
     /// task_id -> (parent, child, terminal) for exact incremental delta on TaskDelegated/TaskStateSet
@@ -125,12 +129,20 @@ pub struct PebbleIndex {
     // --- Fast per-thread hot-setting indexes (avoids format! + 140k BTreeMap lookup per thread) ---
     auth_wait: HashSet<String>,
     order_wait: HashSet<String>,
+    order_state: HashMap<String, String>,
     provider_resume: HashSet<String>,
     carry_wait: HashSet<String>,
     sidebar_cut: HashSet<String>,
     pagehost: HashSet<String>,
     active_bg: HashSet<String>,
+    nonempty_bg: HashSet<String>,
     active_watch: HashSet<String>,
+    watching_watch: HashSet<String>,
+    nonempty_watch: HashSet<String>,
+    thread_parent: HashMap<String, String>,
+    thread_children: HashMap<String, HashSet<String>>,
+    launch_parent: HashMap<String, String>,
+    launch_children: HashMap<String, HashSet<String>>,
     pending_threads: HashSet<String>,
     looked_at: HashMap<String, u64>,
     read_at: HashMap<String, u64>,
@@ -193,6 +205,17 @@ fn has_active_work_line(v: &str) -> bool {
     v.split('\n')
         .filter(|l| !l.is_empty())
         .any(|l| !l.split('\t').nth(1).unwrap_or("").starts_with(ENDED))
+}
+
+fn has_watching_line(v: &str) -> bool {
+    v.split('\n').filter(|l| !l.is_empty()).any(|l| {
+        let d = l.split('\t').nth(1).unwrap_or("");
+        !d.starts_with(ENDED) && (d.starts_with("watching") || d == "cancelling")
+    })
+}
+
+fn has_nonempty_line(v: &str) -> bool {
+    v.split('\n').any(|l| !l.is_empty())
 }
 
 /// Sigil score matching `session::mention::score` identically:
@@ -430,6 +453,32 @@ impl PebbleIndex {
                     self.tasks_by_parent.remove(&old_p);
                 }
             }
+            if !old_p.is_empty() && !old_c.is_empty() {
+                if let Some(m) = self.task_all_children.get_mut(&old_p) {
+                    if let Some(c) = m.get_mut(&old_c) {
+                        *c = c.saturating_sub(1);
+                        if *c == 0 {
+                            m.remove(&old_c);
+                        }
+                    }
+                    if m.is_empty() {
+                        self.task_all_children.remove(&old_p);
+                    }
+                }
+                if !old_term {
+                    if let Some(m) = self.task_active_children.get_mut(&old_p) {
+                        if let Some(c) = m.get_mut(&old_c) {
+                            *c = c.saturating_sub(1);
+                            if *c == 0 {
+                                m.remove(&old_c);
+                            }
+                        }
+                        if m.is_empty() {
+                            self.task_active_children.remove(&old_p);
+                        }
+                    }
+                }
+            }
             if let Some(m) = self.task_parents_by_child.get_mut(&old_c) {
                 m.remove(task_id);
                 if m.is_empty() {
@@ -443,6 +492,12 @@ impl PebbleIndex {
             e.0 += 1;
             if !terminal {
                 e.1 += 1;
+            }
+            if !child.is_empty() {
+                *self.task_all_children.entry(parent.to_string()).or_default().entry(child.to_string()).or_default() += 1;
+                if !terminal {
+                    *self.task_active_children.entry(parent.to_string()).or_default().entry(child.to_string()).or_default() += 1;
+                }
             }
         }
         if !child.is_empty() {
@@ -499,6 +554,41 @@ impl PebbleIndex {
             if v.is_empty() { self.order_wait.remove(id); } else { self.order_wait.insert(id.to_string()); }
             return;
         }
+        if let Some(id) = k.strip_prefix("order.state.") {
+            if v.is_empty() { self.order_state.remove(id); } else { self.order_state.insert(id.to_string(), v.to_string()); }
+            return;
+        }
+        if let Some(child) = k.strip_prefix("thread.parent.") {
+            if let Some(old_parent) = self.thread_parent.remove(child) {
+                if let Some(set) = self.thread_children.get_mut(&old_parent) {
+                    set.remove(child);
+                    if set.is_empty() {
+                        self.thread_children.remove(&old_parent);
+                    }
+                }
+            }
+            if !v.is_empty() {
+                self.thread_parent.insert(child.to_string(), v.to_string());
+                self.thread_children.entry(v.to_string()).or_default().insert(child.to_string());
+            }
+            return;
+        }
+        if let Some(child) = k.strip_prefix("launch.") {
+            if let Some(old_by) = self.launch_parent.remove(child) {
+                if let Some(set) = self.launch_children.get_mut(&old_by) {
+                    set.remove(child);
+                    if set.is_empty() {
+                        self.launch_children.remove(&old_by);
+                    }
+                }
+            }
+            let by = v.get(1..).unwrap_or("");
+            if !by.is_empty() {
+                self.launch_parent.insert(child.to_string(), by.to_string());
+                self.launch_children.entry(by.to_string()).or_default().insert(child.to_string());
+            }
+            return;
+        }
         if let Some(id) = k.strip_prefix("provider.resume.") {
             if v.is_empty() { self.provider_resume.remove(id); } else { self.provider_resume.insert(id.to_string()); }
             return;
@@ -531,10 +621,13 @@ impl PebbleIndex {
         }
         if let Some(id) = k.strip_prefix("bg.") {
             if has_active_work_line(v) { self.active_bg.insert(id.to_string()); } else { self.active_bg.remove(id); }
+            if has_nonempty_line(v) { self.nonempty_bg.insert(id.to_string()); } else { self.nonempty_bg.remove(id); }
             return;
         }
         if let Some(id) = k.strip_prefix("watch.") {
             if has_active_work_line(v) { self.active_watch.insert(id.to_string()); } else { self.active_watch.remove(id); }
+            if has_watching_line(v) { self.watching_watch.insert(id.to_string()); } else { self.watching_watch.remove(id); }
+            if has_nonempty_line(v) { self.nonempty_watch.insert(id.to_string()); } else { self.nonempty_watch.remove(id); }
             return;
         }
         if k.starts_with("secret.ask.") {
@@ -766,6 +859,61 @@ impl PebbleIndex {
     #[inline]
     pub fn has_active_task(&self, parent: &str) -> bool {
         self.tasks_by_parent.get(parent).map_or(false, |(_, act)| *act > 0)
+    }
+
+    pub fn task_all_children(&self, parent: &str) -> Option<&HashMap<String, usize>> {
+        self.task_all_children.get(parent)
+    }
+
+    pub fn task_active_children(&self, parent: &str) -> Option<&HashMap<String, usize>> {
+        self.task_active_children.get(parent)
+    }
+
+    #[inline]
+    pub fn thread_parent(&self, child: &str) -> Option<&str> {
+        self.thread_parent.get(child).map(String::as_str)
+    }
+
+    #[inline]
+    pub fn has_thread_parent(&self, child: &str) -> bool {
+        self.thread_parent.contains_key(child)
+    }
+
+    pub fn thread_parents(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.thread_parent.iter().map(|(c, p)| (c.as_str(), p.as_str()))
+    }
+
+    pub fn thread_children(&self, parent: &str) -> Option<&HashSet<String>> {
+        self.thread_children.get(parent)
+    }
+
+    pub fn launch_children(&self, parent: &str) -> Option<&HashSet<String>> {
+        self.launch_children.get(parent)
+    }
+
+    #[inline]
+    pub fn order_state(&self, thread: &str) -> Option<&str> {
+        self.order_state.get(thread).map(String::as_str)
+    }
+
+    #[inline]
+    pub fn has_any_order_signal(&self) -> bool {
+        !self.order_state.is_empty() || !self.order_wait.is_empty()
+    }
+
+    #[inline]
+    pub fn has_nonempty_bg(&self, thread: &str) -> bool {
+        self.nonempty_bg.contains(thread)
+    }
+
+    #[inline]
+    pub fn has_watching_watch(&self, thread: &str) -> bool {
+        self.watching_watch.contains(thread)
+    }
+
+    #[inline]
+    pub fn has_nonempty_watch(&self, thread: &str) -> bool {
+        self.nonempty_watch.contains(thread)
     }
 
     #[inline]

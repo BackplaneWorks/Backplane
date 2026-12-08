@@ -95,7 +95,7 @@ pub fn pin_place(st: &State, id: &str) -> u64 {
 
 // ---- the thread tree -------------------------------------------------------------------------------
 fn parent_raw<'a>(st: &'a State, id: &str) -> &'a str {
-    let p = st.settings.get(&format!("thread.parent.{id}")).map(|s| s.as_str()).unwrap_or("");
+    let p = st.pebble.thread_parent(id).unwrap_or("");
     if p.is_empty() || p == id { return "" }
     match (st.threads.get(id), st.threads.get(p)) {
         (Some(a), Some(b)) if !a.deleted && !b.deleted && a.project == b.project => p,
@@ -157,7 +157,7 @@ fn tree_rows<'a>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &Has
 // ---- one project ---------------------------------------------------------------------------------------------------------
 fn swipe(label: &str, action: &str, value: String, tone: &str, options: Vec<Value>) -> Value { json!({"label": label, "action": action, "value": value, "tone": tone, "options": options}) }
 
-fn thread_json(st: &State, o: &Opts, ix: &HashMap<String, u8>, r: &Row, shelf: u8, until: u64) -> Value {
+fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
     let id = r.id; let t = r.t; let qid = q(o, id);
     let when = if shelf == 2 { ago(until, o.now) } else { ago(o.now, t.activity) };
     let lead = match shelf {
@@ -171,8 +171,10 @@ fn thread_json(st: &State, o: &Opts, ix: &HashMap<String, u8>, r: &Row, shelf: u
     let snooze = vec![json!({"label": "1 hour", "value": format!("{qid}|1h")}), json!({"label": "Tomorrow", "value": format!("{qid}|tomorrow")}), json!({"label": "1 week", "value": format!("{qid}|1w")})];
     let trail = vec![swipe("Delete", "row-delete", qid.clone(), "danger", vec![]), swipe("Snooze", "row-snooze", String::new(), "", snooze)];
     let title = if t.title == "New thread" { "New thread".to_string() } else { t.title.clone() };
+    let sig = signal::of_thread(st, id).unwrap_or(0);
+    let disp = signal::display_name(st, sig, id);
     json!({"depth": r.depth, "expanded": r.expanded, "children": r.children, "id": qid, "title": title, "state": state_word(t), "ago": when,
-           "agents": agents_note(st, id), "pinned": t.pinned, "status": signal::display_name(st, ix[id], id), "want": want(st, id, signal::display_name(st, ix[id], id)), "canChild": !t.deleted, "lead": lead, "trail": trail})
+           "agents": agents_note(st, id), "pinned": t.pinned, "status": disp, "want": want(st, id, disp), "canChild": !t.deleted, "lead": lead, "trail": trail})
 }
 
 /// Side.want (0.14): what a red row wants, said where its age goes: "approval" (a permission waits), "question" (an ask is open), "failed"
@@ -301,7 +303,7 @@ fn shelves_from<'a>(st: &'a State, ids: &[&'a str], now: u64) -> Shelves<'a> {
 
 /// Tree.shelves.k: the subtree sits on the earliest shelf of any of its conversations: each shelf lists the ROOTS of what it holds, once
 fn tree_shelves<'a>(st: &'a State, s: &Shelves<'a>) -> Shelves<'a> {
-    let any_kid = [&s.pinned, &s.active, &s.settled, &s.hidden, &s.snoozed].iter().any(|v| v.iter().any(|id| st.settings.contains_key(&format!("thread.parent.{id}"))));
+    let any_kid = [&s.pinned, &s.active, &s.settled, &s.hidden, &s.snoozed].iter().any(|v| v.iter().any(|id| st.pebble.has_thread_parent(id)));
     let alive = |v: &Vec<&'a str>| -> Vec<&'a str> { v.iter().copied().filter(|id| !st.threads[*id].deleted).collect() };
     if !any_kid { return Shelves { pinned: alive(&s.pinned), active: alive(&s.active), settled: alive(&s.settled), hidden: alive(&s.hidden), snoozed: alive(&s.snoozed) } }
     let roots = |v: &Vec<&'a str>, seen: &mut HashSet<&'a str>| -> Vec<&'a str> {
@@ -315,13 +317,13 @@ fn tree_shelves<'a>(st: &'a State, s: &Shelves<'a>) -> Shelves<'a> {
     Shelves { pinned, active, settled, hidden, snoozed }
 }
 
-fn project_json(st: &State, o: &Opts, ix: &HashMap<String, u8>, pid: &str, sh: &Shelves, kids_by: &HashMap<&str, Vec<&str>>, quiet: bool) -> Value {
+fn project_json(st: &State, o: &Opts, pid: &str, sh: &Shelves, kids_by: &HashMap<&str, Vec<&str>>, quiet: bool) -> Value {
     let p = &st.projects[pid];
     let rows = |ids: &[&str], shelf_of: &dyn Fn(&str) -> u8| -> Vec<Value> {
         let roots: Vec<&str> = ids.to_vec();
         tree_rows(st, &roots, o.selected, kids_by).iter().map(|r| {
             let until = st.snooze_until.get(r.id).copied().unwrap_or(0);
-            thread_json(st, o, ix, r, shelf_of(r.id), until)
+            thread_json(st, o, r, shelf_of(r.id), until)
         }).collect()
     };
     let shelf_num = |id: &str| -> u8 { let t = &st.threads[id]; let until = st.snooze_until.get(id).copied().unwrap_or(0); match shelf_at(t, until, o.now) { Shelf::Settled => 1, Shelf::Snoozed => 2, Shelf::Hidden => 3, _ => 0 } };
@@ -339,16 +341,17 @@ struct Planned<'a> { id: &'a str, created: u64, latest: u64, key: Vec<bool>, sh:
 /// A borrowed sidebar plan: existing ordering, shelves and tree metadata, with no row JSON yet.
 /// The caller pages its project identities first, then pages each visible list before rendering rows.
 pub struct Plan<'a> {
-    st: &'a State, o: &'a Opts<'a>, ix: HashMap<String,u8>, kids_by: HashMap<&'a str,Vec<&'a str>>,
+    st: &'a State, o: &'a Opts<'a>, kids_by: HashMap<&'a str,Vec<&'a str>>,
     projects: Vec<Planned<'a>>, order: Vec<(usize,bool)>, older_n: usize,
 }
 
 pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
     prof!("present.sidebar.plan");
-    let ix = signal::index(st);
     let mut kids_by: HashMap<&str, Vec<&str>> = HashMap::new();
     {
-        let mut all: Vec<(&str, &Thread)> = st.threads.iter().map(|(i, t)| (i.as_str(), t)).collect();
+        let mut all: Vec<(&str, &Thread)> = st.pebble.thread_parents()
+            .filter_map(|(i, _)| st.threads.get_key_value(i).map(|(k, t)| (k.as_str(), t)))
+            .collect();
         all.sort_by(|a, b| tree_before(*a, *b));
         for (id, _) in all { let p = display_parent(st, id); if !p.is_empty() { kids_by.entry(p).or_default().push(id); } }
     }
@@ -377,18 +380,22 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
         }
     });
     let (mut live, mut quiet, mut older) = (vec![], vec![], vec![]);
-    for p in &ps {
+    for (i, p) in ps.iter().enumerate() {
         let is_live = !(p.sh.pinned.is_empty() && p.sh.active.is_empty() && p.sh.snoozed.is_empty());
-        if is_live { live.push(p) } else if p.latest + QUIET_DAYS > o.now { quiet.push(p) } else { older.push(p) }
+        if is_live { live.push(i) } else if p.latest + QUIET_DAYS > o.now { quiet.push(i) } else { older.push(i) }
     }
-    let mut order=vec![];
-    for p in &live { order.push((ps.iter().position(|x| x.id==p.id).unwrap(),false)); }
-    for p in &quiet { order.push((ps.iter().position(|x| x.id==p.id).unwrap(),true)); }
+    let mut order = Vec::with_capacity(ps.len());
+    for i in live { order.push((i, false)); }
+    for i in quiet { order.push((i, true)); }
     // the project holding the open thread stays in the list even among the older ones (Side.cur.held)
     let held=st.threads.get(o.selected).map(|t|t.project.as_str()).unwrap_or("");
-    for p in &older { if o.older_open || p.id==held { order.push((ps.iter().position(|x| x.id==p.id).unwrap(),true)); } }
-    let older_n=older.iter().filter(|p|o.older_open || p.id!=held).count();
-    Plan { st, o, ix, kids_by, projects:ps, order, older_n }
+    let mut older_n = 0;
+    for i in older {
+        let is_held = ps[i].id == held;
+        if o.older_open || is_held { order.push((i, true)); }
+        if o.older_open || !is_held { older_n += 1; }
+    }
+    Plan { st, o, kids_by, projects:ps, order, older_n }
 }
 
 /// The Scratch chats (Conversation history), newest first, each with whether it wants attention (Legacy.live): the open one, one with an ask or a running turn,
@@ -427,7 +434,7 @@ impl Plan<'_> {
             if !live { if history.len() < JUMP_MAX { history.push(json!({"id": q(o, id), "title": t.title})); } }
             if !word_hit(&t.title, o.query) || !(live || open) { continue }
             let r = Row { id, t, depth: 0, expanded: false, children: self.kids_by.get(id).map_or(0, |k| k.len()) };
-            let mut j = thread_json(st, o, &self.ix, &r, 0, 0); j["project"] = json!(NO_PROJECT); rows.push(j);
+            let mut j = thread_json(st, o, &r, 0, 0); j["project"] = json!(NO_PROJECT); rows.push(j);
         }
         (rows, history)
     }
@@ -476,7 +483,7 @@ impl Plan<'_> {
             let values: Vec<Value>=indices.into_iter().filter_map(|i|rows.get(i)).map(|r| {
                 let until=st.snooze_until.get(r.id).copied().unwrap_or(0);
                 let shelf=match shelf_at(r.t,until,o.now) { Shelf::Settled=>1,Shelf::Snoozed=>2,Shelf::Hidden=>3,_=>0 };
-                thread_json(st,o,&self.ix,r,shelf,until)
+                thread_json(st,o,r,shelf,until)
             }).collect();
             project[kind]=json!(values); project[page]=pager;
         }
@@ -489,7 +496,7 @@ impl Plan<'_> {
     fn urgency(&self, id: &str, t: &Thread) -> u64 {
         let pin = u64::from(t.pinned);
         if signal::stalled(self.st, id) { return 12 + pin }
-        let n = self.ix.get(id).copied().unwrap_or(0);
+        let n = signal::of_thread(self.st, id).unwrap_or(0);
         let word = signal::shown_k(signal::dot_name(signal::name(n), t.turn, t.pending), t.turn, t.pending);
         // a waiting approval (a permission or an approval ask: Side.want's word) above a question
         let rank = match word { "blocked" => if want(self.st, id, "blocked") == "approval" { 8 } else { 7 }, "failed" => 6, "finished" => 5, "stopped" => 4, "active" | "waiting" => 2, _ => 0 };
@@ -515,7 +522,7 @@ impl Plan<'_> {
         let row = |id: &str, pid: &str, shelf: u8| {
             let t = &st.threads[id]; let kids = self.kids_by.get(id).map_or(0, |k| k.len());
             let r = Row { id, t, depth: 0, expanded: false, children: kids };
-            let mut j = thread_json(st, o, &self.ix, &r, shelf, 0);
+            let mut j = thread_json(st, o, &r, shelf, 0);
             j["project"] = json!(st.projects[pid].title); j["projectId"] = json!(q(o, pid)); j["faded"] = json!(shelf == 1);
             j
         };
@@ -546,7 +553,7 @@ pub fn order_of(st: &State, now: u64, kind: &str, id: &str) -> Option<(String, V
 /// The full projection remains the parity oracle for the bounded API.
 pub fn projects(st: &State, o: &Opts) -> Vec<Value> {
     let plan=plan(st,o);
-    plan.order.iter().map(|(i,quiet)| { let p=&plan.projects[*i]; project_json(st,o,&plan.ix,p.id,&p.sh,&plan.kids_by,*quiet) }).collect()
+    plan.order.iter().map(|(i,quiet)| { let p=&plan.projects[*i]; project_json(st,o,p.id,&p.sh,&plan.kids_by,*quiet) }).collect()
 }
 
 // ---- one project across machines ----------------------------------------------------------------------------------------

@@ -32,14 +32,6 @@ pub fn shown_k(name: &'static str, turn: Turn, pending: u64) -> &'static str {
 /// Signal.dot.name: a failed turn keeps the interaction colour with its own truthful name
 pub fn dot_name(name: &'static str, turn: Turn, pending: u64) -> &'static str { if shown_k(name, turn, pending) == "failed" { "failed" } else { name } }
 
-// ---- background rows ("bg.<thread>", "watch.<thread>"): lines of tab-separated fields, the second says what the row does
-const ENDED: &str = "\u{1}ended:";
-fn lines(text: &str) -> Vec<&str> { text.split('\n').filter(|l| !l.is_empty()).collect() }
-fn doing(l: &str) -> &str { l.split('\t').nth(1).unwrap_or("") }
-fn ended(l: &str) -> bool { doing(l).starts_with(ENDED) }
-fn running(ls: &[&str]) -> usize { ls.iter().filter(|l| !ended(l)).count() }
-/// Signal.watch: watching/cancelling rows confirm an owned process; launching/queued/unknown do not
-fn watching(ls: &[&str]) -> bool { ls.iter().any(|l| !ended(l) && (doing(l).starts_with("watching") || doing(l) == "cancelling")) }
 fn held(q: &[(String, String)]) -> bool { q.iter().any(|(id, _)| id.starts_with("fallback:held:")) }
 
 /// Liveness.read: the stalled flag of "liveness.<thread>"
@@ -48,33 +40,84 @@ pub fn stalled(st: &State, id: &str) -> bool {
     !hidden && st.settings.get(&format!("liveness.{id}")).and_then(|v| serde_json::from_str::<Value>(v).ok()).and_then(|v| v.get("stalled").and_then(|b| b.as_bool())).unwrap_or(false)
 }
 
-/// The setting `<prefix><id>`, its key written into `key` (one buffer for a whole pass over the threads: the index asks five settings of every thread).
+/// The setting `<prefix><id>`, its key written into `key` (one buffer for a whole pass over the threads).
 fn setting_in<'a>(st: &'a State, key: &mut String, prefix: &str, id: &str) -> &'a str { key.clear(); key.push_str(prefix); key.push_str(id); st.settings.get(key.as_str()).map(|s| s.as_str()).unwrap_or("") }
 
-/// Signal.own: one thread's value from its own state
-fn own(st: &State, asks: &HashMap<&str, u8>, kids: &HashMap<&str, u32>, id: &str, t: &Thread, key: &mut String) -> u8 {
+/// Signal.own via PebbleIndex: O(1), zero allocations, zero BTreeMap lookups.
+fn own_pebble(st: &State, id: &str, t: &Thread) -> u8 {
     if t.deleted { return 0 }
-    let bg = lines(setting_in(st, key, "bg.", id)); let watch = lines(setting_in(st, key, "watch.", id));
-    let owned = running(&bg) > 0 || watching(&watch);
+    let owned = st.pebble.has_active_bg(id) || st.pebble.has_watching_watch(id);
     let q: &[(String, String)] = st.queue.get(id).map(|v| v.as_slice()).unwrap_or(&[]);
-    let is_blocked = t.turn == Turn::Failed || t.pending > 0 || blocked(asks.get(id).copied().unwrap_or(0)) || !setting_in(st, key, "auth.wait.", id).is_empty() || crate::state::visible::secret_asks(st, id) || held(q);
+    let is_blocked = t.turn == Turn::Failed
+        || t.pending > 0
+        || st.pebble.has_open_ask(id)
+        || st.pebble.has_auth_wait(id)
+        || st.pebble.has_secret_ask(id)
+        || held(q);
     let is_active = owned || (t.turn == Turn::Running && !is_blocked);
     let settled = shelf_of(t) == Shelf::Settled;
     let base = done(t.turn == Turn::Completed && q.is_empty(), compose(is_blocked, is_active, settled));
-    // Signal.out: what the hub still waits on, confirmed running or not
-    let out = kids.get(id).copied().unwrap_or(0) > 0 || !bg.is_empty() || !watch.is_empty() || !setting_in(st, key, "order.wait.", id).is_empty();
+    let out = st.pebble.active_task_count(id) > 0
+        || st.pebble.has_nonempty_bg(id)
+        || st.pebble.has_nonempty_watch(id)
+        || st.pebble.has_order_wait(id);
     out_k(out, base)
+}
+
+/// Signal for a single thread, identical to `signal::index(st).get(id).copied()`, computed in O(reachable descendants)
+/// instead of O(all threads) by walking only active task children and non-bot launched children via `PebbleIndex`.
+pub fn of_thread(st: &State, id: &str) -> Option<u8> {
+    let t = st.threads.get(id)?;
+    let val = own_pebble(st, id, t);
+    let mut combined = bits(val);
+    let is_bot = |x: &str| st.bot_threads_has(x) || st.bots_nav.values().any(|b| b.thread == x);
+    let has_tasks = st.pebble.task_active_children(id).is_some();
+    let has_launches = !is_bot(id) && st.pebble.launch_children(id).is_some();
+    if combined < 3 && (has_tasks || has_launches) {
+        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        visited.insert(id);
+        let mut stack: Vec<&str> = vec![id];
+        while let Some(u) = stack.pop() {
+            if combined == 3 { break }
+            if let Some(kids) = st.pebble.task_active_children(u) {
+                for c in kids.keys() {
+                    let cs = c.as_str();
+                    if let Some(ct) = st.threads.get(cs) {
+                        if visited.insert(cs) {
+                            combined |= bits(own_pebble(st, cs, ct));
+                            if combined == 3 { break }
+                            stack.push(cs);
+                        }
+                    }
+                }
+            }
+            if combined == 3 { break }
+            if !is_bot(u) {
+                if let Some(kids) = st.pebble.launch_children(u) {
+                    for c in kids {
+                        let cs = c.as_str();
+                        if let Some(ct) = st.threads.get(cs) {
+                            if visited.insert(cs) {
+                                combined |= bits(own_pebble(st, cs, ct));
+                                if combined == 3 { break }
+                                stack.push(cs);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let merged = merge(val, combined);
+    let pre_waits = if bits(val) != merged { merged } else { val };
+    Some(waits(pre_waits, t.turn == Turn::Running))
 }
 
 /// Signal.index: every thread's signal. Own values first, then bits flow from children (delegated tasks, launches) to their parents.
 pub fn index(st: &State) -> HashMap<String, u8> {
-    let mut asks: HashMap<&str, u8> = HashMap::new();
-    for (th, open) in st.asks.values() { if *open { asks.insert(th.as_str(), 2); } }
-    let mut kids: HashMap<&str, u32> = HashMap::new();
-    for (p, _, term, _) in st.tasks.values() { if !*term { *kids.entry(p.as_str()).or_default() += 1; } }
     let mut ids: Vec<&String> = st.threads.keys().collect(); ids.sort();
     let mut m: HashMap<String, u8> = HashMap::with_capacity(ids.len()); let mut key = String::new();
-    for id in &ids { m.insert((*id).clone(), own(st, &asks, &kids, id, &st.threads[*id], &mut key)); }
+    for id in &ids { m.insert((*id).clone(), own_pebble(st, id, &st.threads[*id])); }
     // edges child -> parents (newest edge first, as Signal.edge prepends)
     let mut parents: HashMap<String, Vec<String>> = HashMap::new();
     let mut tasks: Vec<_> = st.tasks.values().collect(); tasks.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
@@ -223,5 +266,47 @@ mod tests {
         assert_eq!(display_name(&s_par_run, index(&s_par_run)["t1"], "t1"), "active");
         let s_par_done = fold(&[PC, &tc("t1"), &tc("t2"), d, child_ask, r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":15}"#]);
         assert_eq!(display_name(&s_par_done, index(&s_par_done)["t1"], "t1"), "blocked");
+    }
+
+    #[test] fn of_thread_matches_index_across_tasks_launches_bots_cycles_and_work() {
+        let mut s = State::new();
+        s.apply(&serde_json::json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":1}));
+        for i in 0..20 {
+            s.apply(&serde_json::json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p1","title":format!("T{i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10 + i}));
+        }
+        // Bot thread, active & terminal tasks, launches (both from bot and non-bot), and a cycle
+        s.apply(&serde_json::json!({"$":"BotSet","id":"b1","name":"Bot","thread":"t0","look":"a","color":"blue","about":"","created":10,"at":10}));
+        s.apply(&serde_json::json!({"$":"ThreadLaunched","id":"t1","by":"t0","report":true,"at":20}));
+        s.apply(&serde_json::json!({"$":"ThreadLaunched","id":"t2","by":"t3","report":true,"at":21}));
+        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k1","parent":"t3","child":"t4","depth":1,"provider":"claude","model":"","at":22}));
+        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k2","parent":"t4","child":"t5","depth":2,"provider":"claude","model":"","at":23}));
+        // Cycle: t6 -> t7 -> t6 via active tasks
+        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k3","parent":"t6","child":"t7","depth":1,"provider":"claude","model":"","at":24}));
+        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k4","parent":"t7","child":"t6","depth":1,"provider":"claude","model":"","at":25}));
+        // Terminal task should not propagate
+        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k5","parent":"t8","child":"t9","depth":1,"provider":"claude","model":"","at":26}));
+        s.apply(&serde_json::json!({"$":"TaskStateSet","task":"k5","state":"done","summary":"ok","at":27}));
+        // Diverse states
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t1","state":"failed","at":30}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t2","state":"running","at":31}));
+        s.apply(&serde_json::json!({"$":"AskOpened","id":"a1","thread":"t5","kind":"approval","tool":"Bash","detail":"","options":"","at":32}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t3","state":"completed","at":33}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t6","state":"completed","at":34}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t7","state":"running","at":35}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t9","state":"running","at":36}));
+        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t10","kind":"bg","rows":"a\tworking","at":37}));
+        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t11","kind":"bg","rows":"a\t\u{1}ended:0","at":38}));
+        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t12","kind":"watch","rows":"w\twatching","at":39}));
+        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t13","kind":"watch","rows":"w\tlaunching","at":40}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"auth.wait.t14","value":"1","at":41}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"order.wait.t15","value":"1","at":42}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"secret.ask.s1","value":"{\"thread\":\"t16\",\"purpose\":\"k\"}","at":43}));
+        s.apply(&serde_json::json!({"$":"ThreadSettled","thread":"t17","at":44}));
+        s.apply(&serde_json::json!({"$":"ThreadDeleted","thread":"t18","at":45}));
+        let ix = index(&s);
+        for id in s.threads.keys() {
+            assert_eq!(of_thread(&s, id), ix.get(id).copied(), "mismatch for thread {id}");
+        }
+        assert_eq!(of_thread(&s, "nonexistent"), None);
     }
 }
