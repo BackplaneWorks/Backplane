@@ -22,12 +22,32 @@ pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kin
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
     let artifact = dir.join(format!("design.{format}"));
     if artifact.is_file() { return Ok(artifact) }
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let output = dir.join(format!("building-{}-{next}.{format}", std::process::id()));
+    // Several clients may open the board, schematic and 3D together. Publish one complete
+    // Circuit JSON snapshot, then derive each view from exactly that compilation.
+    static COMPILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = COMPILE.lock().await;
+    if artifact.is_file() { return Ok(artifact) }
+    let stage = super::vrender::StageDir::new(&dir)?;
+    let snapshot = dir.join("design.circuit.json");
+    if !snapshot.is_file() {
+        let temporary = stage.0.join("input.circuit.json");
+        if source.extension().is_some_and(|ext| ext == "json") {
+            tokio::fs::copy(&source, &temporary).await.map_err(|e| e.to_string())?;
+        } else {
+            export(&cli, &root, &source, "circuit-json", &temporary).await?;
+        }
+        tokio::fs::rename(&temporary, &snapshot).await.map_err(|e| e.to_string())?;
+    }
+    let output = stage.0.join(format!("design.{format}"));
+    export(&cli, &root, &snapshot, format, &output).await?;
+    tokio::fs::rename(output, &artifact).await.map_err(|e| e.to_string())?;
+    Ok(artifact)
+}
+
+async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &Path) -> Result<(), String> {
     let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Shell, cli);
-    cmd.current_dir(&root).arg("export").arg(&source)
-        .args(["--disable-parts-engine", "--format", format, "--output"]).arg(&output)
+    cmd.current_dir(root).arg("export").arg(source)
+        .args(["--disable-parts-engine", "--format", format, "--output"]).arg(output)
         .stdin(std::process::Stdio::null()).kill_on_drop(true);
     let result = tokio::time::timeout(Duration::from_secs(120), cmd.output()).await
         .map_err(|_| "tscircuit compilation exceeded two minutes".to_string())?
@@ -37,6 +57,35 @@ pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kin
         let message = error.lines().rev().find(|s| !s.trim().is_empty()).unwrap_or("Compilation failed");
         return Err(format!("{}: {message}", source.file_name().unwrap_or_default().to_string_lossy()))
     }
-    tokio::fs::rename(output, &artifact).await.map_err(|e| e.to_string())?;
-    Ok(artifact)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires an installed tscircuit compiler in TSCI_TEST_CLI"]
+    async fn real_tsx_and_json_render_as_native_plots() {
+        let cli = std::env::var("TSCI_TEST_CLI").expect("path to tsci");
+        let project = crate::plat::tmp::dir("tscircuit-project");
+        let cache = crate::plat::tmp::dir("tscircuit-cache");
+        let source = project.join("test.circuit.tsx");
+        std::fs::write(&source, r#"export default () => <board width="20mm" height="10mm"><resistor name="R1" resistance="1k" footprint="0402"/></board>"#).unwrap();
+        let root = project.to_str().unwrap();
+        for kind in [0, 1, 2] {
+            let output = artifact(&cache, root, source.to_str().unwrap(), "first", kind, &cli).await.unwrap();
+            if kind == 2 {
+                assert!(std::fs::read(output).unwrap().starts_with(b"glTF"));
+            } else {
+                match super::super::plotread::read_in(kind, output.to_str().unwrap(), None) {
+                    super::super::plotgen::Read::Plot(p, _) => assert!(!p.cs.is_empty()),
+                    _ => panic!("compiled file did not produce a plot"),
+                }
+                let json = project.join("circuit.json");
+                std::fs::copy(output.with_file_name("design.circuit.json"), &json).unwrap();
+                assert!(artifact(&cache, root, json.to_str().unwrap(), "json", kind, &cli).await.unwrap().is_file());
+            }
+        }
+    }
 }
