@@ -326,7 +326,8 @@ impl Mcp {
                 // behind a tool search, a request of its own before the first edit)
                 if has_design { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render");
                     // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
-                    if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
+                    if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) }
+                    tools.push(crate::files::kicad::copy_items::def()); }
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
                 if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
                 Some(result(&id, json!({"tools":tools}))) }
@@ -492,6 +493,7 @@ impl Mcp {
                 }
             }
             "viewer_render" => ag.viewer_render(thread, &a).await,
+            "copy_items" => { let cwd = ag.world().await.cwd(thread); crate::files::kicad::copy_items::call(&cwd, &a) }
             n if ag.tool_sets().iter().any(|s| s.owns(n)) => {
                 // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits
                 let gate = if matches!(n, "files_write" | "files_rename" | "files_delete") {
