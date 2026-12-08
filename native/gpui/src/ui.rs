@@ -1910,7 +1910,7 @@ impl Render for Backplane {
                         .children(crate::screens::provider_notice::view(cx, light, &self.data["noProvider"], self.data["tour"].is_object() || (self.project_page.is_none() && thread["mark"].is_object())))
                         .when(chrome, |d| d.children(crate::screens::review::view(cx, light, &thread["review"]))
                         .children(crate::screens::planmode::bar(cx, light, thread))
-                        .children(crate::screens::order::view(cx, light, &thread["order"]))
+                        .children(crate::screens::order::view(cx, light, &thread["order"], &self.screens.mgmt.data("bom")))
                         // Optional per-task spend budget prompt (screens/budget.rs; null when off)
                         .children(crate::screens::budget::view(cx, light, &thread["budget"]))
                         // Optional unattended usage-window stop prompt (screens/budget.rs; null when off)

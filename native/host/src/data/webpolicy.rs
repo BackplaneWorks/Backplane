@@ -138,6 +138,8 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "mentions.resolve"
         | "message.image"
         | "mgmt.bom.alts"
+        | "mgmt.bom.search"
+        | "mgmt.bom.recheck"
         | "mgmt.life.part"
         | "mgmt.watch"
         | "models.list"

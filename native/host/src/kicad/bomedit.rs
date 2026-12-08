@@ -399,7 +399,7 @@ pub async fn edit(hub: &Arc<Hub>, pro: &str, sch: &str, p: &Value) -> Result<Val
 
 pub struct BomEditRpc;
 impl crate::api::RpcHandler for BomEditRpc {
-    fn methods(&self) -> &'static [&'static str] { &["mgmt.bom.edit", "mgmt.bom.alts"] }
+    fn methods(&self) -> &'static [&'static str] { &["mgmt.bom.edit", "mgmt.bom.alts", "mgmt.bom.search", "mgmt.bom.recheck"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a crate::api::Caller, id: &'a Value, _m: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let err = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
@@ -410,6 +410,31 @@ impl crate::api::RpcHandler for BomEditRpc {
                 let fab = p["fab"].as_str().unwrap_or("").trim().to_ascii_uppercase();
                 if fab.is_empty() || !fab.starts_with('C') { return err("fab: the line's fab part number") }
                 return match super::parts::alternatives(hub, &fab, p["need"].as_u64().unwrap_or(1)).await { Ok(v) => vec![json!({"t":"reply","id":id,"ok":true,"result":v})], Err(e) => err(&e) }
+            }
+            if _m == "mgmt.bom.search" {
+                let query = p["query"].as_str().unwrap_or("").trim();
+                if query.is_empty() || query.len() > 200 { return err("query: 1 to 200 characters") }
+                let pkg = p["package"].as_str().unwrap_or("");
+                let lt = p["library_type"].as_str().unwrap_or("all");
+                let min_stock = p["min_stock"].as_u64().unwrap_or(10);
+                let need = p["need"].as_u64().unwrap_or(1);
+                let limit = p["limit"].as_u64().unwrap_or(20);
+                return match super::parts::search(hub, query, pkg, lt, min_stock, need, limit).await {
+                    Ok(v) => vec![json!({"t":"reply","id":id,"ok":true,"result":v})],
+                    Err(e) => err(&e),
+                }
+            }
+            if _m == "mgmt.bom.recheck" {
+                let pro2 = pro.clone();
+                let keys = tokio::task::spawn_blocking(move || super::bompanel::project_keys(&pro2)).await.unwrap_or_default();
+                return match super::parts::recheck_batch(hub, &keys).await {
+                    Ok(v) => {
+                        let (h, pr) = (hub.clone(), pro.clone());
+                        tokio::spawn(async move { super::bompanel::publish(&h, &pr).await });
+                        vec![json!({"t":"reply","id":id,"ok":true,"result":v})]
+                    }
+                    Err(e) => err(&e),
+                }
             }
             let sch = super::bompanel::sch_of(&pro);
             match edit(hub, &pro, &sch, p).await {
