@@ -22,11 +22,12 @@ if [ "$mode" = "--check" ]; then
     && ok ".gitignore ignores native/*/target-wincheck" \
     || bad ".gitignore must ignore native/*/target-wincheck so land.sh sees a clean tree"
 
-  grep -q 'test --locked --offline -- --skip e2e' scripts/land-gate.sh \
-    && grep -q 'test --all-targets --locked --offline -- --skip e2e' scripts/land-gate.sh \
+  grep -q 'test --locked --offline' scripts/land-gate.sh \
+    && grep -q 'test --all-targets --locked --offline' scripts/land-gate.sh \
     && ! grep -q 'cargo check --all-targets' scripts/land-gate.sh \
-    && ok "land-gate.sh uses single-pass cargo test (respecting host test=false helper bins, --all-targets for voice examples)" \
-    || bad "land-gate.sh must use single-pass cargo test without redundant cargo check or overriding host test=false"
+    && ! grep -q -- '--skip e2e' scripts/land-gate.sh \
+    && ok "land-gate.sh uses single-pass cargo test matching dev-build.sh --gate (respecting host test=false helper bins, --all-targets for voice examples, no --skip e2e)" \
+    || bad "land-gate.sh must use single-pass cargo test matching dev-build.sh --gate without redundant cargo check or --skip e2e"
 
   ! grep -q 'id="${c}_local"' scripts/land-gate.sh \
     && ok "land-gate.sh runs Linux tests and Windows cross-check in parallel locally and on Boat" \

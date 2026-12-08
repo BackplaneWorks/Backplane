@@ -293,6 +293,9 @@ mod e2e {
     fn ended(ev: &[Value]) -> usize { ev.iter().filter(|e| e["$"] == "TurnChanged" && e["state"] != "running").count() }
 
     fn digits(s: &str) -> String { let mut o = String::new(); let mut run = false; for c in s.chars() { if c.is_ascii_digit() { if !run { o.push('N'); run = true } } else { run = false; o.push(c) } } o }
+    /// `codex.rs` includes the timestamp in `{id}-{at}-{seq}` and drops the redundant `-{seq}` on `hub_id` (`c{at}-{seq}` vs JS's `c{at}-{seq}-{seq}`):
+    /// collapse trailing `-N` runs on `msg`/`act` ids so Rust events and JS hub recordings compare on prefix and shape.
+    fn norm_id(s: &str) -> String { let mut d = digits(s); while d.ends_with("-N-N") { d.truncate(d.len() - 2); } d }
     /// Ids and clocks only: `at`, the digits in ids, sessions, keys of per-message settings.
     fn norm(v: &Value) -> String {
         let setting = v["$"] == "SettingSet"; let skey = if setting { v["key"].as_str().unwrap_or("") } else { "" };
@@ -300,7 +303,8 @@ mod e2e {
         for (k, x) in v.as_object().unwrap() {
             let nx = match (k.as_str(), x) {
                 ("at", _) => json!(0),
-                ("msg" | "act" | "id" | "session" | "key", Value::String(s)) => json!(digits(s)),
+                ("msg" | "act", Value::String(s)) => json!(norm_id(s)),
+                ("id" | "session" | "key", Value::String(s)) => json!(digits(s)),
                 ("value", Value::String(s)) if skey.starts_with("turn.from.") || skey.starts_with("tok.basis.") || skey.starts_with("failed.") => json!(digits(s)),
                 _ => x.clone(),
             };

@@ -5,7 +5,8 @@
 # For each touched crate of native/{host,gpui,guard,voice}, through scripts/cargo-q on a Boat box (BUILD_SLOTS=0, BQ_OFFLOAD_AFTER=0):
 #   1. cargo test --locked --offline: compiles & checks every lib, bin, unit test, and integration test in one pass while respecting `test = false`
 #      on helper binaries (e.g. native/host's 7 helper bins, avoiding 7 duplicate `--test` compiles & 1,273 duplicate tests; `voice` adds `--all-targets`
-#      for its `examples/`), skipping every test whose name contains "e2e" (and, for the hub, scripts/gate-skip.txt).
+#      for its `examples/`), matching scripts/dev-build.sh --gate (every in-crate test including `::e2e::` stand-in suites, minus scripts/gate-skip.txt
+#      for the hub) so a PR cannot pass land.sh and then break main-build.sh.
 #   2. host, gpui and guard: the Windows cross-compile check (scripts/windows-check.sh: cargo check --target x86_64-pc-windows-gnu --all-targets, with
 #      llvm-mingw; on a Boat box, which fetches it once): runs in parallel with the Linux tests on Boat (and across touched crates + i18n).
 # Not here (the release-candidate pass, docs/release-playbook.md): Windows and macOS runs, the e2e suites, the screenshot and size matrix,
@@ -53,9 +54,9 @@ run_task() { # run_task ID LABEL CMD...
 }
 run_crate_test() {
   local c=$1 d=$2
-  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- --skip e2e "${skips[@]}")
-  elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline -- --skip e2e)
-  else (cd "$d" && "$cargo" test --locked --offline -- --skip e2e); fi
+  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- "${skips[@]}")
+  elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline)
+  else (cd "$d" && "$cargo" test --locked --offline); fi
 }
 run_wincheck() {
   local c=$1
