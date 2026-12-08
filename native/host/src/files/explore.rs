@@ -60,6 +60,8 @@ impl SaveErr { pub fn text(&self) -> String { match self { SaveErr::Conflict(_) 
 /// filesystem); the old file's permissions are kept.
 pub fn save(root: &Path, rel: &str, bytes: &[u8], base: &str) -> Result<String, SaveErr> {
     if bytes.len() > MAX_EDIT { return Err(SaveErr::Other(format!("a file over {} MB is not saved from the editor", MAX_EDIT >> 20))) }
+    // a secret (tls.key, auth.json, token...) is never served, so never written from the editor either
+    if ops::read_forbidden(rel) { return Err(SaveErr::Other("that file is never served".into())) }
     let p = target(root, rel).map_err(SaveErr::Other)?;
     fm::check_win_path(rel).map_err(SaveErr::Other)?;
     let now = match std::fs::symlink_metadata(&p) {
@@ -219,6 +221,8 @@ mod tests {
             assert!(save(&r, p, b"x", "").is_err(), "{p}"); assert!(load(&r, p).is_err(), "{p}"); assert!(trash(&r, p).is_err(), "{p}");
         }
         #[cfg(unix)] { crate::plat::fs::symlink("/etc/hostname", r.join("link")).unwrap(); assert!(matches!(save(&r, "link", b"x", ""), Err(SaveErr::Other(_)))); }
+        // a secret is never written from the editor, dotted or not
+        for p in ["tls.key", "auth.json", "token", "certs/server.pem", "id_ed25519"] { assert_eq!(save(&r, p, b"x", ""), Err(SaveErr::Other("that file is never served".into())), "{p}"); assert!(!r.join(p).exists(), "{p}"); }
     }
     #[test] fn binary_files_load_without_text() {
         let r = tmp("bin"); std::fs::write(r.join("x.png"), [0x89, b'P', 0, 1, 2]).unwrap();
