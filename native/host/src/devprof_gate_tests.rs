@@ -3,6 +3,8 @@
 //! really has none of it: this very test binary is scanned for the marker.
 use std::path::Path;
 fn root() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap() }
+/// The marker, put together at run time so this test's own binary does not hold it (`concat!` would make it one literal).
+fn marker() -> String { [std::hint::black_box("backplane-dev-profile"), "-enabled"].concat() }
 fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_else(|e| panic!("{p}: {e}")) }
 
 #[test] fn the_feature_is_off_by_default_in_both_apps() {
@@ -26,12 +28,12 @@ fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_e
     let rel = read(".github/workflows/release.yml");
     assert!(rel.contains("scripts/check-no-dev-profile.sh \"native/host/target/release/backplane-hub") && rel.contains("native/gpui/target/release/backplane-gpui"), "release.yml scans the hub and the window");
     assert!(read(".github/workflows/nightly.yml").contains("uses: ./.github/workflows/release.yml"), "nightly builds through release.yml, so its guard covers nightlies");
-    assert!(read("scripts/check-no-dev-profile.sh").contains("backplane-dev-profile-enabled"));
+    assert!(read("scripts/check-no-dev-profile.sh").contains(&marker()));
 }
 /// The binary these tests run in was built with the same features as the hub: without dev-profile it holds no trace of the profiler.
 #[test] fn this_build_carries_the_marker_only_with_the_feature() {
     let me = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let marker = concat!("backplane-dev-profile", "-enabled").as_bytes(); // (split, so this test's own text is not the marker)
+    let marker = marker(); let marker = marker.as_bytes();
     let has = me.windows(marker.len()).any(|w| w == marker);
     assert_eq!(has, cfg!(feature = "dev-profile"), "marker present: {has}");
     #[cfg(feature = "dev-profile")] assert!(bp_prof::enabled());
