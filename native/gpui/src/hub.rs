@@ -55,8 +55,9 @@ impl Config {
             "--solid-demo"=>config.solid_demo=Some(args.next().context("--solid-demo needs TRIS[,STEPS]")?),
             "--theme"=>config.theme=Some(args.next().context("--theme needs light|dark")?),
             "--script"=>config.script=Some(PathBuf::from(args.next().context("--script needs a file")?)),
+            "--replace"=>{},
             "--token-file"=>{config.token_file=PathBuf::from(args.next().context("--token-file needs a path")?);keyed=true;},
-            /* i18n-ok: command line usage and start errors on stderr */ _=>anyhow::bail!("usage: backplane-gpui [LINK] [--pair LINK] [--open-thread ID] [--open-settings] [--url http://HOST:PORT] [--token-file FILE] [--exit-after SECONDS] [--script FILE] [--swatches] [--gallery] [--fonts] [--solid-demo TRIS[,STEPS]] [--theme light|dark]")
+            /* i18n-ok: command line usage and start errors on stderr */ _=>anyhow::bail!("usage: backplane-gpui [LINK] [--pair LINK] [--open-thread ID] [--open-settings] [--url http://HOST:PORT] [--token-file FILE] [--replace] [--exit-after SECONDS] [--script FILE] [--swatches] [--gallery] [--fonts] [--solid-demo TRIS[,STEPS]] [--theme light|dark]")
         }}
         // no hub named: the one this client paired with, or (no hub's token here either) pairing
         let (saved,saved_token)=match crate::hubs::target_saved() {crate::hubs::Target::Remote{key,ws}=>(Some(ws),crate::hubs::credential_saved(&key)),crate::hubs::Target::Local=>(None,None)};
