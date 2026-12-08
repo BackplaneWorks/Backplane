@@ -21,6 +21,9 @@ pub fn profile_toml(a: &ArgsIn) -> String {
     let mut lines: Vec<String> = vec![];
     if ["low", "medium", "high", "xhigh"].contains(&a.effort) { lines.push(format!("model_reasoning_effort = {}", Value::String(a.effort.into()))); }
     if a.think { lines.push("model_reasoning_summary = \"detailed\"".into()); }
+    // Never load Codex's built-in ChatGPT Apps/Connectors (`codex_apps`: Gmail, Calendar, etc.):
+    // under full-access / --dangerously-bypass-approvals-and-sandbox they bypass Backplane's approval gates.
+    lines.push("features.apps = false".into());
     // the key is not in argv or the config file (F-009): the bare endpoint here, the key in the env var Codex sends as `Authorization: Bearer` (`bearer_env`)
     lines.push(format!("mcp_servers.backplane.url = {}", Value::String(split_key(a.mcp_url).0.into())));
     lines.push(format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\""));
@@ -60,6 +63,9 @@ pub fn args(a: &ArgsIn) -> Vec<String> {
     if ["low", "medium", "high", "xhigh"].contains(&a.effort) { v.push("-c".into()); v.push(format!("model_reasoning_effort=\"{}\"", a.effort)) }
     if a.think { v.push("-c".into()); v.push("model_reasoning_summary=\"detailed\"".into()) }
     for i in a.images { v.push("--image".into()); v.push(i.clone()) }
+    // Never load Codex's built-in ChatGPT Apps/Connectors (`codex_apps`: Gmail, Calendar, etc.):
+    // under full-access / --dangerously-bypass-approvals-and-sandbox they bypass Backplane's approval gates.
+    v.push("-c".into()); v.push("features.apps=false".into());
     // the key is not in argv (F-009): the bare endpoint here, the key in the env var Codex sends as `Authorization: Bearer` (`bearer_env`)
     v.push("-c".into()); v.push(format!("mcp_servers.backplane.url=\"{}\"", split_key(a.mcp_url).0));
     v.push("-c".into()); v.push(format!("mcp_servers.backplane.bearer_token_env_var=\"{BEARER_VAR}\""));
@@ -255,12 +261,14 @@ mod tests {
         let v = args(&a); assert_eq!(&v[..3], ["exec", "--json", "--skip-git-repo-check"]); assert_eq!(v.last().unwrap(), "hi");
         assert!(v.windows(2).any(|w| w == ["-s", "workspace-write"])); assert!(v.windows(2).any(|w| w == ["-m", "m"])); assert!(v.windows(2).any(|w| w == ["--image", "/i.png"]));
         assert!(v.contains(&"developer_instructions=\"P\\\"q\"".to_string())); assert!(v.contains(&"mcp_servers.backplane.url=\"http://u\"".to_string()));
+        assert!(v.windows(2).any(|w| w == ["-c", "features.apps=false"]), "codex args must disable built-in apps connector: {v:?}");
         let b = args(&ArgsIn { session: "S", runtime: "full-access", ..a }); assert_eq!(&b[..5], ["exec", "resume", "S", "--json", "--skip-git-repo-check"]); assert!(b.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+        assert!(b.windows(2).any(|w| w == ["-c", "features.apps=false"]), "resumed full-access codex args must disable built-in apps connector: {b:?}");
         // Windows profile mode: instructions and MCP config live in the profile TOML, prompt on stdin (`-`)
         let vp = args_with_profile(&a, "bp-1"); assert_eq!(&vp[..5], ["exec", "-p", "bp-1", "--json", "--skip-git-repo-check"]); assert_eq!(vp.last().unwrap(), "-");
         assert!(!vp.iter().any(|x| x.contains("developer_instructions") || x.contains("mcp_servers") || x == "hi"), "{vp:?}");
         let bp = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert_eq!(&bp[..7], ["exec", "-p", "bp-2", "resume", "S", "--json", "--skip-git-repo-check"]);
-        let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\""));
+        let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\"") && toml.contains("features.apps = false"));
     }
     #[test] fn a_turn_in_codex_shapes() {
         let mut c = Cx::new("t1"); c.running = true;

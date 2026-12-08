@@ -7,6 +7,14 @@ use anyhow::Result;
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// Tools that must NEVER be auto-approved by a session grant, timebox grant, mailroom charter,
+/// or `focus.enabled == off`: every invocation requires an explicit per-message human click.
+pub fn never_auto_approve(tool: &str) -> bool {
+    matches!(tool, "gmail_send")
+        || tool.ends_with("__gmail_send")
+        || tool.ends_with("gmail_send_email")
+}
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct T {
     pub act: u64, pub project: String, pub provider: String, pub model: String, pub session: String, pub worktree: String,
@@ -132,7 +140,7 @@ impl World {
             "ThreadRenamed" => if let Some(x) = self.threads.get_mut(&g("id")) { x.title = g("title") },
             "ThreadProjectSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.project = g("project"); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); },
             "AskOpened" => { self.asks.insert(g("id"), Ask { thread: g("thread"), kind: g("kind"), tool: g("tool"), detail: g("detail"), options: g("options") }); }
-            "AskClosed" => if let Some(a) = self.asks.remove(&g("id")) { if a.kind == "approval" && g("answer") == "session" { self.sessions.insert((a.thread, a.tool)); } },
+            "AskClosed" => if let Some(a) = self.asks.remove(&g("id")) { if a.kind == "approval" && g("answer") == "session" && !never_auto_approve(&a.tool) { self.sessions.insert((a.thread, a.tool)); } },
             // an archive is read as a manual settle (state/mod.rs says why); what the thread held goes as before, until it is brought back
             "ThreadArchived" => if let Some(x) = self.threads.get_mut(&g("id")) { x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true; x.last_assistant = String::new(); } },
             "ThreadDeleted" => if let Some(x) = self.threads.get_mut(&g("id")) { x.deleted = true; x.last_assistant = String::new(); },
