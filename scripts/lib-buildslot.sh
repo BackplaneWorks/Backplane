@@ -5,9 +5,11 @@
 # Env: BUILD_SLOTS (fixed count), BUILD_LOCK_DIR, SCCACHE_DIR (default $BP_DATA/sccache: /data/sccache with a data drive), SCCACHE_CACHE_SIZE (default 80G there, else 20G), NO_SCCACHE=1 (no compiler cache).
 . "$(dirname "${BASH_SOURCE[0]}")/lib-boat.sh"   # builds on a Boat sandbox when every slot is taken (BQ_OFFLOAD=1 asks for it; BP_NO_BOAT=1 never)
 bq_mem_gb() { awk '/^MemAvailable:/ {print int($2 / 1048576)}' /proc/meminfo 2>/dev/null || echo 16; }
-# slots: one per 10 cores and per 6 GB free, between 1 and 4 (this desktop, 32 cores and ~42 GB free: 3). The person's rule (Nov 11): this machine is used fully before a Boat.
+# slots: at most 2 concurrent local builds (1 when MemAvailable < 20 GiB or fewer than 20 cores), so heavy rustc compiles never pile up on the desktop.
 bq_slots() { [ -n "${BUILD_SLOTS:-}" ] && { echo "$BUILD_SLOTS"; return; }
-  local c m n; c=$(( $(nproc) / 10 )); m=$(( $(bq_mem_gb) / 6 )); n=$(( c < m ? c : m )); [ "$n" -lt 1 ] && n=1; [ "$n" -gt 4 ] && n=4; echo "$n"; }
+  local avail c n; avail=$(bq_mem_gb)
+  if [ "$avail" -lt 20 ]; then echo 1; return; fi
+  c=$(( $(nproc) / 10 )); n=$c; [ "$n" -lt 1 ] && n=1; [ "$n" -gt 2 ] && n=2; echo "$n"; }
 # a build goes to a Boat only when every local slot is taken AND (it has already waited BQ_OFFLOAD_AFTER seconds, default 420, or free memory is under BQ_LOW_GB, default 8)
 bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-420}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
 # cargo -j for one build holding a slot: about 2 GB a job from this slot's share of what is free (every slot may fill at once: each sizing itself from all the free memory
@@ -16,16 +18,28 @@ bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-420}" ] || [ "$(bq_mem_gb)" -
 bq_jobs() { local n s g c j maxj=${BQ_MAX_JOBS:-12}; n=$(bq_slots); s=$n; [ -n "${BQ_MAIN:-}" ] && s=$((n + 1)); [ "$s" -lt 1 ] && s=1
   g=$(( $(bq_mem_gb) / (2 * s) )); c=$(( $(nproc) / s )); j=$g; [ "$c" -lt "$j" ] && j=$c; [ "$j" -gt "$maxj" ] && j=$maxj; [ "$j" -lt 1 ] && j=1; echo "$j"; }
 # Dynamic slice headroom in MiB (same formula as native/host/src/memscope.rs `slice_limits_for`):
-# MemoryHigh = total - max(12 GiB, 20% of total), floored at 55%; MemoryMax = total - max(6 GiB, 10% of total), floored at 75%.
+# MemoryHigh = 40% of total RAM (capped so >= 24 GiB stays free on >= 48 GiB machines);
+# MemoryMax  = 50% of total RAM (capped so >= 24 GiB stays free on >= 48 GiB machines, >= MemoryHigh).
+# Env overrides: BACKPLANE_BUILD_MEM_HIGH_PCT / BACKPLANE_BUILD_MEM_MAX_PCT, BACKPLANE_BUILD_MEM_HIGH_MB / BACKPLANE_BUILD_MEM_MAX_MB.
 bq_slice_limits_mb() {
-  local tot rh rm hi mx hf mf
+  local tot hi mx cap hp mp
   tot=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)
   [ -n "$tot" ] && [ "$tot" -gt 0 ] || { echo "0 0"; return; }
-  rh=$((tot / 5)); [ "$rh" -lt 12288 ] && rh=12288
-  rm=$((tot / 10)); [ "$rm" -lt 6144 ] && rm=6144
-  hf=$((tot * 55 / 100)); mf=$((tot * 75 / 100))
-  hi=$((tot > rh ? tot - rh : 0)); [ "$hi" -lt "$hf" ] && hi=$hf
-  mx=$((tot > rm ? tot - rm : 0)); [ "$mx" -lt "$mf" ] && mx=$mf; [ "$mx" -lt "$hi" ] && mx=$hi
+  hp=${BACKPLANE_BUILD_MEM_HIGH_PCT:-40}; mp=${BACKPLANE_BUILD_MEM_MAX_PCT:-50}
+  hi=$((tot * hp / 100)); mx=$((tot * mp / 100))
+  if [ -z "${BACKPLANE_BUILD_MEM_HIGH_PCT:-}" ] && [ -z "${BACKPLANE_BUILD_MEM_MAX_PCT:-}" ] && [ "$tot" -ge 49152 ]; then
+    cap=$((tot - 24576))
+    [ "$hi" -gt "$cap" ] && hi=$cap
+    [ "$mx" -gt "$cap" ] && mx=$cap
+  fi
+  if [ -n "${BACKPLANE_BUILD_MEM_HIGH_MB:-}" ] && [ "${BACKPLANE_BUILD_MEM_HIGH_MB}" -gt 0 ] 2>/dev/null; then
+    hi=$BACKPLANE_BUILD_MEM_HIGH_MB
+  fi
+  if [ -n "${BACKPLANE_BUILD_MEM_MAX_MB:-}" ] && [ "${BACKPLANE_BUILD_MEM_MAX_MB}" -gt 0 ] 2>/dev/null; then
+    mx=$BACKPLANE_BUILD_MEM_MAX_MB
+  fi
+  [ "$hi" -lt 1 ] && hi=1
+  [ "$mx" -lt "$hi" ] && mx=$hi
   echo "$hi $mx"
 }
 # BQ_SCOPE: a build runs in a transient scope of its own in bpbuild.slice, never in the scope of whoever started it. An agent's build used to run inside the hub's scope
@@ -37,17 +51,19 @@ bq_slice_limits_mb() {
 # killed rustc there and systemd then sent the rest of the build SIGTERM (exit 143 at about 55 s, Nov 20, bp-build-1 23:21:58).
 bq_scope() { BQ_SCOPE=()
   [ -z "${BQ_NO_SCOPE:-}" ] && [ -z "${BP_ON_BOAT:-}" ] && command -v systemd-run > /dev/null 2>&1 && [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ] || return 0
-  local hi mx sd_ver swap_slice=${BQ_SLICE_SWAP_MAX:-2G} swap_scope=${BQ_SWAP_MAX:-2G}
+  local hi mx sd_ver swap_slice=${BQ_SLICE_SWAP_MAX:-512M} swap_scope=${BQ_SWAP_MAX:-512M} sh sm
   read -r hi mx < <(bq_slice_limits_mb)
+  sh=${BQ_SLICE_MEM_HIGH:-${hi}M}
+  sm=${BQ_SLICE_MEM_MAX:-${mx}M}
   sd_ver=$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')
   if [ "${hi:-0}" -gt 0 ] && [ "${mx:-0}" -gt 0 ]; then
     if [ "${sd_ver:-0}" -ge 248 ]; then
-      systemctl --user set-property --runtime bpbuild.slice "MemoryHigh=${hi}M" "MemoryMax=${mx}M" "MemorySwapMax=${swap_slice}" ManagedOOMMemoryPressure=kill 2>/dev/null || true
+      systemctl --user set-property --runtime bpbuild.slice "MemoryHigh=${sh}" "MemoryMax=${sm}" "MemorySwapMax=${swap_slice}" ManagedOOMMemoryPressure=kill 2>/dev/null || true
     else
-      systemctl --user set-property --runtime bpbuild.slice "MemoryHigh=${hi}M" "MemoryMax=${mx}M" "MemorySwapMax=${swap_slice}" 2>/dev/null || true
+      systemctl --user set-property --runtime bpbuild.slice "MemoryHigh=${sh}" "MemoryMax=${sm}" "MemorySwapMax=${swap_slice}" 2>/dev/null || true
     fi
   fi
-  BQ_SCOPE=(systemd-run --user --scope -q --collect --slice=bpbuild.slice -p "MemoryHigh=${BQ_MEM_HIGH:-50%}" -p "MemoryMax=${BQ_MEM_MAX:-60%}" -p "MemorySwapMax=${swap_scope}" -p ManagedOOMPreference=none)
+  BQ_SCOPE=(systemd-run --user --scope -q --collect --slice=bpbuild.slice -p "MemoryHigh=${BQ_MEM_HIGH:-35%}" -p "MemoryMax=${BQ_MEM_MAX:-45%}" -p "MemorySwapMax=${swap_scope}" -p ManagedOOMPreference=none)
   [ "${sd_ver:-0}" -ge 248 ] && BQ_SCOPE+=(-p ManagedOOMMemoryPressure=kill)
   BQ_SCOPE+=(--); }
 # bq_run CALLBACK CMD...: run CMD holding a slot, waiting for a free one (CALLBACK, if any, is run once when it has to wait, with the number of local builds ahead of it). `flock -o` closes the lock's descriptor in CMD,

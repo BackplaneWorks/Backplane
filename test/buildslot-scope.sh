@@ -19,4 +19,14 @@ rc=0; BQ_NO_SCOPE=1 bq_run '' sh -c 'cat /proc/self/cgroup > "$1"' sh "$T/cg2" |
 # -j: three slots and 30 GB free give 5 jobs each (2 GB a job from a third of it), never all 15
 J=$(BUILD_SLOTS=3 bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_mem_gb() { echo 30; }; nproc() { echo 32; }; bq_jobs")
 [ "$J" = 5 ] || fail "bq_jobs gave $J with 3 slots and 30 GB, not 5"
-echo "ok: a build runs in its own scope in bpbuild.slice, keeps its exit code, holds no slot lock, and -j is its slot's share of free memory"
+# slots: capped at 2 on large desktops, and drops to 1 when MemAvailable < 20 GiB
+S_HI=$(BUILD_SLOTS= bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_mem_gb() { echo 40; }; nproc() { echo 32; }; bq_slots")
+[ "$S_HI" = 2 ] || fail "bq_slots gave $S_HI with 32 cores and 40 GB, not 2"
+S_LO=$(BUILD_SLOTS= bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_mem_gb() { echo 19; }; nproc() { echo 32; }; bq_slots")
+[ "$S_LO" = 1 ] || fail "bq_slots gave $S_LO with 19 GB free, not 1"
+# slice limits: ~40% high / ~50% max and env overrides work
+read -r HI MX < <(bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_slice_limits_mb")
+[ "${HI:-0}" -gt 0 ] && [ "${MX:-0}" -ge "${HI:-0}" ] || fail "bq_slice_limits_mb invalid: $HI $MX"
+read -r HI_O MX_O < <(BACKPLANE_BUILD_MEM_HIGH_MB=12345 BACKPLANE_BUILD_MEM_MAX_MB=23456 bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_slice_limits_mb")
+[ "$HI_O" = 12345 ] && [ "$MX_O" = 23456 ] || fail "env overrides failed: $HI_O $MX_O"
+echo "ok: a build runs in its own scope in bpbuild.slice, keeps its exit code, holds no slot lock, and caps slots & slice limits"
