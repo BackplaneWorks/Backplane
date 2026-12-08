@@ -1445,7 +1445,10 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     assert!(ev.iter().any(|e| is(e, "ThreadCreated") && e["id"] == child.as_str() && e["title"] == "Child"));
     assert!(ev.iter().any(|e| is(e, "TaskStateSet") && e["state"] == "done"), "{ev:?}");
     let m = ev.iter().find(|e| is(e, "MessagePosted") && e["thread"] == T1 && e["role"] == "system").expect("the result message");
-    assert_eq!(m["msg"], format!("t:{child}:td-{task}")); assert!(m["text"].as_str().unwrap().starts_with(&format!("[Backplane] Delegated task {task} (codex) finished:\n\nre: do the child work")), "{}", m["text"]);
+    assert_eq!(m["msg"], format!("t:{child}:td-{task}")); { // who ran it now also says what it spent ("codex · 110 tok"), so the name and the ending are read apart
+        let t = m["text"].as_str().unwrap(); let rest = t.strip_prefix(&format!("[Backplane] Delegated task {task} (codex")).unwrap_or_else(|| panic!("{t}"));
+        let (who, said) = rest.split_once(") finished:\n\n").unwrap_or_else(|| panic!("{t}"));
+        assert!((who.is_empty() || who.starts_with(" · ")) && said.starts_with("re: do the child work"), "{t}"); }
     tokio::time::sleep(Duration::from_millis(1500)).await; let all = log_from(&hub, from).await;
     let at = |f: &dyn Fn(&Value) -> bool| all.iter().position(|e| f(e)).unwrap();
     assert!(at(&|e| is(e, "TaskStateSet") && e["state"] == "done") < at(&|e| is(e, "MessagePosted") && e["role"] == "system") && at(&|e| is(e, "MessagePosted") && e["role"] == "system") < at(&|e| is(e, "TaskDelivered")), "task_finish_delivered_last");

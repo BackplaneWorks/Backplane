@@ -34,6 +34,10 @@ pub struct T {
     #[serde(default)] pub wt_skipped: bool,
     /// accumulated estimated spend in nano-dollars from TurnUsage events (for optional per-task budgets, agents/budget.rs)
     #[serde(default)] pub spent_nano: u64,
+    /// accumulated tokens from TurnUsage events (input + cache read + cache write + output)
+    #[serde(default)] pub tokens: u64,
+    /// completed turns counted from TurnUsage events
+    #[serde(default)] pub turns: u64,
 }
 
 /// A delegated task: its state is one of queued, running, done, failed, cancelled; a terminal state sticks (TaskState.next).
@@ -170,6 +174,11 @@ impl World {
                 let th = g("thread");
                 if let Some(x) = self.threads.get_mut(&th) {
                     x.spent_nano = x.spent_nano.saturating_add(v.get("cost").and_then(Value::as_u64).unwrap_or(0));
+                    let tok = ["input", "cread", "cwrite", "output"].iter()
+                        .map(|k| v.get(*k).and_then(Value::as_u64).unwrap_or(0))
+                        .fold(0u64, u64::saturating_add);
+                    x.tokens = x.tokens.saturating_add(tok);
+                    x.turns = x.turns.saturating_add(1);
                 }
                 self.st.insert(format!("tok.key.{th}"), g("key"));
                 self.st.insert(format!("tok.basis.{th}"), g("basis"));
@@ -221,6 +230,8 @@ impl World {
     }
     pub fn running(&self, th: &str) -> bool { self.threads.get(th).map_or(false, |t| t.turn == "running") }
     pub fn spent_nano(&self, th: &str) -> u64 { self.threads.get(th).map_or(0, |t| t.spent_nano) }
+    /// Thread usage summary: (turns, tokens, spent_nano).
+    pub fn usage_of(&self, th: &str) -> (u64, u64, u64) { self.threads.get(th).map_or((0, 0, 0), |t| (t.turns, t.tokens, t.spent_nano)) }
 
     /// The thread's slice for `Cx`.
     pub fn cx(&self, th: &str) -> Cx {
@@ -274,6 +285,7 @@ mod tests {
         w.apply(r#"{"$":"ProviderSet","id":"t","provider":"codex","model":"m","at":10}"#);
         assert_eq!(w.cx("t").tok_basis, "x:S1:9/0/0/1/0/0", "back on Codex: its session's totals");
         assert_eq!(w.spent_nano("t"), 530, "spend counts every agent's turns");
+        assert_eq!(w.usage_of("t"), (3, 18, 530), "turns, total tokens, and spend accumulate across turns");
     }
     #[test] fn a_turn_reads_its_threads_speed() { assert!(tracked("speed.t1") && tracked("turn.tier.t1"), "the speed dial's setting reaches the turn (agents/speed.rs)"); }
     #[test] fn carry_continues() { assert!(carry_will(&th("running"), "")); assert!(carry_will(&th("running"), "on")); }
