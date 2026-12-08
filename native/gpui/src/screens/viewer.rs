@@ -102,7 +102,7 @@ pub fn page_document(viewer: &Value, page: &str) -> Option<bool> {
 /// a board or a schematic). Never on Files, Review, Mech, Browser, Split: since KiCad was embedded (Nov 11) it opens only over a design
 /// page, and the control the tab bar's removal (25c7d352a) left on every page was a press that did nothing.
 pub fn edit_design(viewer: &Value, page: &str) -> bool {
-    matches!(page, "board" | "schematic" | "3d") && page_document(viewer, page).unwrap_or_else(|| has_design(viewer)) // i18n-ok: rail page kinds
+    viewer["cad"] != "tscircuit" && matches!(page, "board" | "schematic" | "3d") && page_document(viewer, page).unwrap_or_else(|| has_design(viewer)) // i18n-ok: rail page kinds
 }
 /// Where an Edit asked for from `page` goes (#1347: a context menu's, the boards menu's, a script's, one kept until the viewer's
 /// picture): `Here` on a design page; from a page with no editor of its own, `To` the design page whose document the project has (the
@@ -401,7 +401,7 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
         tool.active = gerbers;
         tools.push(hint(tool, trs("Gerbers"), "G"));
     }
-    if !diff_on && viewer["open"] == "schematic" && offered("simulation") && crate::viewers::kicad_pane::rail_simulation(viewer, crate::viewers::kicad_pane::can_embed(addr, thread)).is_some() {
+    if viewer["cad"] != "tscircuit" && !diff_on && viewer["open"] == "schematic" && offered("simulation") && crate::viewers::kicad_pane::rail_simulation(viewer, crate::viewers::kicad_pane::can_embed(addr, thread)).is_some() {
         tools.push(hint(button(cx, "rail-simulation", trs("Simulation"), Press::Simulate), trs("Simulation"), "I"));
     }
     match kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, false, crate::viewers::kicad_pane::can_embed(addr, thread)) {

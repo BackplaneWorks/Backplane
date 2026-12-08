@@ -8,6 +8,21 @@ pub fn is_source(path: &str) -> bool {
 
 pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kind: u32, configured: &str) -> Result<PathBuf, String> {
     let format = match kind { 0 => "kicad_pcb", 1 => "kicad_sch", 2..=4 => "glb", _ => return Err("Unsupported circuit view".into()) };
+    artifact_for(home, root, source, revision, format, configured).await
+}
+
+pub async fn artifact_for(home: &Path, root: &str, source: &str, revision: &str, format: &str, configured: &str) -> Result<PathBuf, String> {
+    let name = match format {
+        "circuit-json" => "design.circuit.json",
+        "schematic-svg" => "schematic.svg",
+        "pcb-svg" => "pcb.svg",
+        "gerbers" => "fabrication.zip",
+        "glb" => "design.glb",
+        "kicad_pcb" => "design.kicad_pcb",
+        "kicad_sch" => "design.kicad_sch",
+        "kicad_zip" => "kicad.zip",
+        _ => return Err("Unsupported tscircuit export format".into()),
+    };
     let source = tokio::fs::canonicalize(source).await.map_err(|e| e.to_string())?;
     let root = tokio::fs::canonicalize(root).await.map_err(|e| e.to_string())?;
     if !source.starts_with(&root) { return Err("Circuit source is outside the project".into()) }
@@ -20,7 +35,7 @@ pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kin
     }
     let dir = home.join("cache/tscircuit").join(format!("{:x}", digest.finalize()));
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
-    let artifact = dir.join(format!("design.{format}"));
+    let artifact = dir.join(name);
     if artifact.is_file() { return Ok(artifact) }
     // Several clients may open the board, schematic and 3D together. Publish one complete
     // Circuit JSON snapshot, then derive each view from exactly that compilation.
@@ -38,7 +53,8 @@ pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kin
         }
         tokio::fs::rename(&temporary, &snapshot).await.map_err(|e| e.to_string())?;
     }
-    let output = stage.0.join(format!("design.{format}"));
+    if format == "circuit-json" { return Ok(snapshot) }
+    let output = stage.0.join(name);
     export(&cli, &root, &snapshot, format, &output).await?;
     tokio::fs::rename(output, &artifact).await.map_err(|e| e.to_string())?;
     Ok(artifact)
@@ -54,6 +70,21 @@ async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &P
         .map_err(|e| format!("Cannot start tsci ({e}). Install with npm install tscircuit in the project."))?;
     if !result.status.success() {
         let error = String::from_utf8_lossy(&result.stderr);
+        // Some CLI releases discard the location carried by Bun's parser. Reparse only the
+        // failing entry (without bundling imports) so the viewer can identify the edit.
+        if error.contains("Syntax Error") && source.extension().is_some_and(|ext| ext == "tsx") {
+            let mut parser = crate::proc::tokio_cmd(crate::proc::Kind::Shell, "bun");
+            parser.arg("build").arg(source).args(["--no-bundle", "--target", "bun", "--outdir"])
+                .arg(output.parent().unwrap_or(root)).kill_on_drop(true);
+            if let Ok(Ok(detail)) = tokio::time::timeout(Duration::from_secs(5), parser.output()).await {
+                let detail = String::from_utf8_lossy(&detail.stderr);
+                if let Some(location) = detail.lines().find_map(|l| l.trim().strip_prefix("at ")) {
+                    let relative = location.strip_prefix(&*root.to_string_lossy()).unwrap_or(location).trim_start_matches(['/', '\\']);
+                    let excerpt = detail.lines().find(|l| l.contains(" | ")).unwrap_or("");
+                    return Err(format!("{relative}: Syntax error\n{excerpt}"))
+                }
+            }
+        }
         let message = error.lines().rev().find(|s| !s.trim().is_empty()).unwrap_or("Compilation failed");
         return Err(format!("{}: {message}", source.file_name().unwrap_or_default().to_string_lossy()))
     }

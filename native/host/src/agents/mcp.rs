@@ -285,6 +285,11 @@ impl Mcp {
                     } else { false };
                     (at, hd)
                 };
+                let project = cwd.clone();
+                if !project.is_empty() && tokio::task::spawn_blocking(move || crate::files::kicad::project::circuit_entry(std::path::Path::new(&project)).is_some()).await.unwrap_or(false) {
+                    tools.push(json!({"name":"tscircuit_export","description":"Compile a project TSX or Circuit JSON file and return its cached export path. Gerbers include fabrication and assembly files.",
+                        "inputSchema":{"type":"object","properties":{"path":{"type":"string"},"format":{"type":"string","enum":["circuit-json","schematic-svg","pcb-svg","glb","gerbers","kicad_pcb","kicad_sch","kicad_zip"]}},"required":["path","format"]}}));
+                }
                 match alt_tools {
                     AltiumTools::All => {}
                     AltiumTools::WriteOnly => tools.retain(|t| { let n = sv(t, "name"); !n.starts_with("altium_") || n == "altium_write" }),
@@ -441,6 +446,17 @@ impl Mcp {
             "order_review" | "order_ask" | "order_quote" | "order_status" => crate::settings::order::call(ag, thread, name, &a).await,
             n if crate::term::tools::NAMES.contains(&n) => crate::term::tools::call(&ag.hub, thread, n, &a).await.unwrap_or_else(|| fail("unknown tool")),
             "viewer_show" => if a.get("render").and_then(Value::as_bool) == Some(true) { ag.viewer_show_and_render(thread, &a).await } else { ag.viewer_show(thread, sv(&a, "path"), sv(&a, "kind"), true, true).await },
+            "tscircuit_export" => {
+                let root = ag.world().await.cwd(thread);
+                let path = std::path::Path::new(&root).join(sv(&a, "path"));
+                let path = path.to_string_lossy();
+                let rev = crate::files::kicad::watch::stamp(&path).rev;
+                let cli = ag.hub.setting("tscircuit.path").await.unwrap_or_default();
+                match crate::files::kicad::tscircuit::artifact_for(&ag.hub.cfg.home, &root, &path, &rev, sv(&a, "format"), &cli).await {
+                    Ok(file) => (true, json!({"path": file})),
+                    Err(error) => (false, json!({"error":error})),
+                }
+            }
             "viewer_render" => ag.viewer_render(thread, &a).await,
             n if ag.tool_sets().iter().any(|s| s.owns(n)) => {
                 // a board or schematic written/renamed/deleted directly holds its document's lock and refuses over unsaved KiCad edits
