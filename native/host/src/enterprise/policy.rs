@@ -2351,7 +2351,7 @@ impl PolicyState {
             },
 
             // Terminals & shell execution
-            "machine.term.new" | "machine.term.write" | "term.open" | "term.new" | "term.input" | "term.write" | "term.restart" => {
+            "machine.term.new" | "machine.term.signin" | "machine.term.write" | "term.open" | "term.new" | "term.input" | "term.write" | "term.restart" => {
                 self.check_capability(Capability::ToolsShellExec)
             }
 

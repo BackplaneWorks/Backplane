@@ -169,6 +169,18 @@ object Terms {
         return key
     }
 
+    suspend fun openMachineSignin(link: String, provider: String, name: String = provider): String {
+        require(DataClient.has("machineTerminal") && link.isNotBlank() && '~' !in link && provider.isNotBlank()) { Msg.android_failed_generic }
+        val reply = DataClient.call("machine.term.signin", JSONObject().put("on", link).put("provider", provider).put("cols", 80).put("rows", 24))
+        val key = reply.optString("key")
+        require(reply.optString("on") == link && key == "$link~q:signin-$provider") { Msg.android_failed_generic }
+        machines[key] = link
+        machineNames[key] = name
+        screen(key).read(frame(reply))
+        bump(key)
+        return key
+    }
+
     /** A shell of its own in the project's folder (the hub's home folder without one); its key. */
     suspend fun newShell(project: String?, cols: Int, rows: Int): String {
         val r = DataClient.call("term.new", JSONObject().apply { if (!project.isNullOrEmpty()) put("project", project) }.put("cols", cols).put("rows", rows))

@@ -20,7 +20,7 @@ fn key_ok(k: &str) -> bool { !k.is_empty() && k.len() <= 256 && k.bytes().all(|b
 /// A thread's own terminal on a linked machine: its key is the thread's id there (`<link>~<id>`); the shell runs in that thread's folder over there.
 fn far_key(k: &str) -> bool { crate::net::far::is(k) && !k.contains(':') }
 fn machine_key(key: &str) -> bool {
-    key.split_once('~').is_some_and(|(link, local)| !link.is_empty() && crate::term::machine_id(local).is_some())
+    key.split_once('~').is_some_and(|(link, local)| !link.is_empty() && crate::term::machine_term_key(local))
 }
 
 /// The signed peer viewer owns its ephemeral shells independently.
@@ -30,13 +30,15 @@ pub async fn machine_owner(hub: &Arc<Hub>, client: u64, method: &str, p: &Value)
     let rows = size(p, "rows", 24);
     let key = if method == "machine.term.new" {
         t.new_machine_shell(client, cols, rows).await.map_err(|e| err(&e))?
+    } else if method == "machine.term.signin" {
+        t.attach_machine_signin(client, s(p, "provider"), cols, rows).await.map_err(|e| err(&e))?
     } else {
         let key = s(p, "thread");
         if !t.owns_machine_shell(client, key).await { return Err(err("This remote terminal is closed")) }
         key.to_string()
     };
     match method {
-        "machine.term.new" | "machine.term.read" => t.stream_read(&key, p["g"].as_u64().unwrap_or(0), p["from"].as_u64()).await.ok_or_else(|| err("Remote terminal closed")),
+        "machine.term.new" | "machine.term.signin" | "machine.term.read" => t.stream_read_owned(&key, p["g"].as_u64().unwrap_or(0), p["from"].as_u64()).await.ok_or_else(|| err("Remote terminal closed")),
         "machine.term.write" => {
             let bytes = if let Some(b) = p["b"].as_str() {
                 if b.len() > term::MAX_INPUT.div_ceil(3) * 4 { return Err(err("Too much input")) }
@@ -48,7 +50,14 @@ pub async fn machine_owner(hub: &Arc<Hub>, client: u64, method: &str, p: &Value)
             Ok(json!({"sent":n}))
         }
         "machine.term.resize" => { t.resize(&key, cols, rows).await; Ok(json!({})) }
-        "machine.term.stop" => { t.kill(&key).await; Ok(json!({})) }
+        "machine.term.stop" => {
+            if crate::term::signin_key_ok(&key) {
+                t.detach_machine_shell(client, &key).await;
+            } else {
+                t.kill(&key).await;
+            }
+            Ok(json!({}))
+        }
         _ => Err(err("Unknown machine terminal action")),
     }
 }
@@ -58,6 +67,9 @@ async fn machine_call(hub: &Arc<Hub>, client: u64, m: &str, p: &Value) -> Result
     let mut q = json!({"thread":key});
     let method = match m {
         "machine.term.new" if !s(p, "on").is_empty() && !s(p, "on").contains('~') => { q = json!({"on":s(p,"on"),"cols":size(p,"cols",80),"rows":size(p,"rows",24)}); m }
+        "machine.term.signin" if !s(p, "on").is_empty() && !s(p, "on").contains('~') && !s(p, "provider").is_empty() => {
+            q = json!({"on":s(p,"on"),"provider":s(p,"provider"),"cols":size(p,"cols",80),"rows":size(p,"rows",24)}); m
+        }
         "term.watch" | "term.read" => {
             q["g"] = p["g"].clone(); q["from"] = p["from"].clone();
             "machine.term.read"
@@ -76,7 +88,7 @@ async fn machine_call(hub: &Arc<Hub>, client: u64, m: &str, p: &Value) -> Result
     let r = hub.far_ask(client, method, &q).await.ok_or_else(|| err("Remote terminal unavailable"))?;
     if r["ok"] != true { return Err(err(r["error"].as_str().unwrap_or("Remote terminal request failed"))) }
     let result = r["result"].clone();
-    if m == "machine.term.new" {
+    if matches!(m, "machine.term.new" | "machine.term.signin") {
         let k = s(&result,"key");
         if !machine_key(k) || k.split_once('~').map(|x| x.0) != Some(s(p,"on")) || result["on"] != p["on"] { return Err(err("Unexpected terminal destination")) }
     } else if matches!(m, "term.read" | "term.watch") {
@@ -85,12 +97,12 @@ async fn machine_call(hub: &Arc<Hub>, client: u64, m: &str, p: &Value) -> Result
     Ok(result)
 }
 /// Requests about such a terminal that wait on the other machine (a phone's socket runs them off its loop; the rest answer from what the socket already holds).
-pub fn far_wait(m: &str, p: &Value) -> bool { m == "machine.term.new" || (machine_key(s(p,"key")) && matches!(m, "term.read" | "term.write" | "term.resize" | "term.stop")) || matches!(m, "term.new" | "term.write" | "term.resize") && (far_key(s(p, "key")) || far_key(s(p, "thread")) || far_key(s(p, "chat"))) }
+pub fn far_wait(m: &str, p: &Value) -> bool { matches!(m, "machine.term.new" | "machine.term.signin") || (machine_key(s(p,"key")) && matches!(m, "term.read" | "term.write" | "term.resize" | "term.stop")) || matches!(m, "term.new" | "term.write" | "term.resize") && (far_key(s(p, "key")) || far_key(s(p, "thread")) || far_key(s(p, "chat"))) }
 /// What a phone is told when it opens or watches a far terminal: nothing yet. The owner's screen arrives as pushes (net/rpc.rs pull loop) and the first one resets it.
 fn far_open(key: &str, p: &Value) -> Value { let (c, r) = (size(p, "cols", 80), size(p, "rows", 24)); json!({"key":key,"g":0,"o":0,"state":"running","cols":c,"rows":r,"title":"shell","running":true,"reset":[c, r],"b":""}) }
 /// The requests of a far terminal that go to the owner: `term.open`, `term.input` (bytes as numbers) and `term.resize` of its viewer methods (net/farview.rs).
 pub async fn far_call(hub: &Arc<Hub>, client: u64, m: &str, p: &Value) -> Result<Value, Value> {
-    if m == "machine.term.new" || machine_key(s(p, "key")) { return machine_call(hub, client, m, p).await }
+    if matches!(m, "machine.term.new" | "machine.term.signin") || machine_key(s(p, "key")) { return machine_call(hub, client, m, p).await }
     let key = if far_key(s(p, "key")) { s(p, "key") } else if far_key(s(p, "chat")) { s(p, "chat") } else { s(p, "thread") };
     let (q, method) = match m {
         "term.new" => (json!({"thread":key,"cols":size(p, "cols", 80),"rows":size(p, "rows", 24)}), "term.open"),
@@ -126,7 +138,7 @@ async fn chat_known(hub: &Arc<Hub>, chat: &str) -> bool {
 
 /// The requests; None: not one of these. `watch` is the socket's set of watched keys.
 pub async fn call(hub: &Arc<Hub>, client: u64, watch: &mut HashSet<String>, m: &str, p: &Value) -> Option<Result<Value, Value>> {
-    if m == "machine.term.new" { return Some(machine_call(hub, client, m, p).await) }
+    if matches!(m, "machine.term.new" | "machine.term.signin") { return Some(machine_call(hub, client, m, p).await) }
     if m == "term.new" && (p.get("on").is_some() || p.get("link").is_some()) { return Some(Err(err("Use machine.term.new for remote shells"))) }
     if machine_key(s(p,"key")) && m == "term.watch" {
         let key = s(p,"key");

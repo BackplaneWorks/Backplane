@@ -50,6 +50,16 @@ object DataMachines {
                 error = ""
                 return true
             }
+            if (action == "machine-signin-term") {
+                if (openingTerminal) return false
+                val parts = value.split("\u001f", limit = 2)
+                if (parts.size != 2) return false
+                openingTerminal = true
+                try { requireNotNull(openTerm)(Terms.openMachineSignin(parts[0], parts[1], "${parts[1]} · ${parts[0]}")) }
+                finally { openingTerminal = false }
+                error = ""
+                return true
+            }
             val reply = DataClient.call("machines.page.act", JSONObject().put("action", action).put("value", value).put("fields", JSONObject(sendFields as Map<*, *>)))
             machinesActOpenUrl(reply)?.let { openUrl?.invoke(it) }
             error = ""

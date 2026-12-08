@@ -55,21 +55,20 @@ pub fn provider_row(link: &str, name: &str, p: &Value, keymode: bool) -> Value {
             r["fields"] = json!([masked("sikeys", "The code the page shows")]);
             return r
         }
-        if id == "agy" {
-            let output = sess["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n");
-            return row(&format!("{title}: signing in on {name}"), &format!("Press Enter to start Google sign-in. The authorization link will appear here.\n{output}"),
-                vec![btn("Enter","machine-signin-key",&format!("{v}\u{1f}enter"),true),btn("Stop","machine-signin-stop",&v,false)])
-        }
-        let mut note = vec![];
-        if !s(p, "hint").is_empty() { note.push(s(p, "hint").to_string()) }
-        let lines: Vec<&str> = sess["lines"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        if !lines.is_empty() { note.push(lines.join("\n")) }
-        if note.is_empty() { note.push(format!("Starting the sign-in on {name}.")) }
-        let mut b = vec![btn("This is a key", "machine-signin-keymode", &v, keymode), send];
-        for (k, l) in [("enter", "Enter"), ("up", "↑"), ("down", "↓"), ("esc", "Esc")] { b.push(btn(l, "machine-signin-key", &format!("{v}\u{1f}{k}"), false)) }
-        b.push(btn("Stop", "machine-signin-stop", &v, false));
-        let mut r = row(&format!("{title}: signing in on {name}"), &note.join("\n"), b);
-        r["fields"] = json!([masked("sikeys", if keymode { "The key: kept in that machine's vault and typed from there" } else { "Type there (a code, an answer), then Send" })]);
+        // No OAuth link on screen yet (Antigravity's login menu, Grok, Muse, OpenCode, Pi, Oh My Pi, etc.):
+        // attach a real interactive terminal directly to the running sign-in PTY on that machine.
+        let note = if !s(p, "hint").is_empty() { s(p, "hint").to_string() } else { format!("Complete sign-in in the terminal below on {name}.") };
+        let mut r = row(&format!("{title}: signing in on {name}"), &note, vec![
+            btn("Open terminal", "machine-signin-term", &v, true),
+            btn("Stop", "machine-signin-stop", &v, false),
+        ]);
+        r["signinTerm"] = json!({
+            "link": link,
+            "provider": id,
+            "key": format!("{link}~{}", crate::settings::accounts_there::key_of(id)),
+            "machineName": name,
+            "title": title,
+        });
         return r
     }
     if s(inst, "state") == "running" { return toned(row(title, &format!("Installing on {name}: {}", s(inst, "note")), vec![]), "warn") }
@@ -243,7 +242,7 @@ mod tests {
         let absent = provider_row("p1", "hub-b", &json!({"id":"muse", "installed":false}), false);
         assert_eq!(absent["buttons"][0], btn("Open a terminal there", "machine-terminal-open", "p1", false));
         assert_eq!(open_rows(&i).len(), r.len());
-        assert!(r.iter().flat_map(|x| x["buttons"].as_array().unwrap()).all(|b| ACTIONS.contains(&b["action"].as_str().unwrap()) || matches!(b["action"].as_str().unwrap(), "open-url" | "copy" | "machine-terminal-open")), "every press is the panel's or the client's own");
+        assert!(r.iter().flat_map(|x| x["buttons"].as_array().unwrap()).all(|b| ACTIONS.contains(&b["action"].as_str().unwrap()) || matches!(b["action"].as_str().unwrap(), "open-url" | "copy" | "machine-terminal-open" | "machine-signin-term")), "every press is the panel's or the client's own");
     }
     #[test] fn each_provider_says_signed_in_sign_in_there_or_not_installed() {
         let r = rows("p1", &info(data(), json!({}), ""));
@@ -278,15 +277,14 @@ mod tests {
         assert_eq!(actions(paste), ["open-url", "copy", "secret-save", "machine-signin-stop"]);
         assert_eq!(paste["fields"][0], json!({"name":"sikeys","hint":"The code the page shows","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
         assert!(paste["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}codex"));
-        // no link: the CLI signs in in its own terminal, so its last lines and the keys are shown
+        // no link: the CLI signs in interactively in an embedded terminal attached to the remote sign-in PTY
         let mut d = data(); d["providers"][1]["session"]["url"] = json!(""); d["providers"][1]["session"]["code"] = json!("");
-        let mut i = info(d, json!({}), "");
+        let i = info(d, json!({}), "");
         let t = rows("p1", &i)[3].clone();
-        assert_eq!(t["note"], "Open the link\nEnter this code"); assert!(t["buttons"].as_array().unwrap().iter().any(|b| b["value"] == "p1\u{1f}codex\u{1f}enter"));
-        let mut p = of(&i); p["keymode"] = json!(["codex"]); i["signin.there"] = json!(p.to_string());
-        let k = &rows("p1", &i)[3];
-        assert!(k["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "machine-signin-keymode" && b["on"] == true), "the toggle is lit");
-        assert!(k["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin-key\u{1f}p1\u{1f}codex"), "its Send goes through the vault there");
+        assert_eq!(t["note"], "Open the link");
+        assert_eq!(actions(&t), ["machine-signin-term", "machine-signin-stop"]);
+        assert_eq!(t["signinTerm"], json!({"link":"p1","provider":"codex","key":"p1~q:signin-codex","machineName":"boat-hub","title":"Codex"}));
+        assert!(t["fields"].is_null(), "interactive terminal sign-in has no fake key box");
     }
     #[test] fn the_sync_token_is_made_here_and_said_to_reach_that_machine() {
         let none = sync_row("p1", "boat-hub", &json!({"sync":[]}), &json!({}));

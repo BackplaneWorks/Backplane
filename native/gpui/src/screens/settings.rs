@@ -1036,17 +1036,20 @@ const CHIPS_PER_LINE: usize = 6;
 /// type is a paragraph. The last text box and the row's buttons share a line (`field_beside`). A row the hub (or `mark_device`) says is
 /// `changed` has a mark after its label, and Reset when it says how (`reset`).
 /// `avail`: the width the row is laid out in (`Fit::rows`); `row_fit` decides from it whether the controls go beside the words or under them.
-pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, r: &Row, i: usize, avail: f32) -> AnyElement {
+pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, term: &super::term::Term, r: &Row, i: usize, avail: f32) -> AnyElement {
     // a row that is the body of the one above it (the hub's `sub`: a machine's sign-in panel under its step): the row as usual, set in by the
     // step's mark with a rule down its left
-    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - SUB_IN - 13.);
+    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, term, &inner, i, avail - SUB_IN - 13.);
         return div().ml(px(6.)).pl(px(SUB_IN)).border_l_1().border_color(theme::color(light, "rule")).child(e).into_any_element() }
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
-    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
+    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, term, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, r, i, avail) { return e } }
     let mut display = std::borrow::Cow::Borrowed(r);
     if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty()) {
         display.to_mut().buttons.retain(|b| !(b.action == "copy" && b.value == code));
+    }
+    if r.raw["signinTerm"].is_object() {
+        display.to_mut().buttons.retain(|b| b.action != "machine-signin-term");
     }
     if r.raw["scope"] == "synced" && r.raw["provider"] == "claude" && display.note.is_empty() {
         display.to_mut().note = crate::i18n::t("machines.setup.ui.sync");
@@ -1210,7 +1213,21 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         }
     }
     let line = if stack { div().flex().flex_col().gap_2() } else { div().flex().items_center().justify_between().gap(px(GAP)) };
-    line.py_3().border_b_1().border_color(c("line")).child(left).child(right).into_any_element()
+    let head = line.child(left).child(right);
+    if let Some(st) = r.raw["signinTerm"].as_object() {
+        let (key, title, machine) = (
+            st.get("key").and_then(Value::as_str).unwrap_or(""),
+            st.get("title").and_then(Value::as_str).unwrap_or(""),
+            st.get("machineName").and_then(Value::as_str).unwrap_or(""),
+        );
+        if !key.is_empty() {
+            return div().flex().flex_col().py_3().border_b_1().border_color(c("line"))
+                .child(head)
+                .child(super::term::signin_term_el(cx, term, light, key, title, machine))
+                .into_any_element();
+        }
+    }
+    head.py_3().border_b_1().border_color(c("line")).into_any_element()
 }
 /// A note through the catalog line by line when its lines are messages of their own (the hub puts a sentence on a line under a status: CAD's
 /// "Empty looks for it."; whole, a status template would take the sentence for part of its path), else whole.
@@ -1340,7 +1357,7 @@ pub fn page_rows(settings: &Value, ui: &SettingsUi, local: &crate::local::Local,
     PageRows { page, on_page, title_now, list, more }
 }
 
-pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>) -> Option<AnyElement> {
+pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, term: &super::term::Term, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>) -> Option<AnyElement> {
     let hub_on = settings.is_object();
     if !hub_on && !ui.open_local { return None; }
     let on_acct = ui.accounts;
@@ -1371,14 +1388,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let on_notify = !on_hubs && !on_acct && !on_perms && !on_keys && page == "notifications";
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
         let mut head_items = super::enterprise::section(cx, light, &acct.enterprise);
-        head_items.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), r, i, fit.rows)));
+        head_items.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), term, r, i, fit.rows)));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
+        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
         out
     } else if on_acct || page == "accounts" {
         let head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }));
+        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], k, fit.rows); lit_el(i, e) }));
         out
     } else if on_perms {
         crate::approval_cards_view::render_permissions_page(cx, light)
@@ -1386,11 +1403,11 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let mut v = super::notify_diag::render_page(cx, light);
         let local_notify = device_section("notifications", &dev_rows);
         for (k, r) in local_notify.iter().enumerate() {
-            v.push(row_el(cx, light, fields, Some(&ui.select), r, 100 + k, fit.rows));
+            v.push(row_el(cx, light, fields, Some(&ui.select), term, r, 100 + k, fit.rows));
         }
         v
     } else {
-        let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], k, fit.rows); lit_el(i, e) }).collect();
+        let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], k, fit.rows); lit_el(i, e) }).collect();
         if page == "agents" {
             out.push(div().pt_4().pb_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Permissions").to_uppercase()).into_any_element());
             out.extend(crate::approval_cards_view::render_permissions_page(cx, light));
@@ -1400,7 +1417,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     if !on_hubs && !on_acct && !on_perms && !on_notify && !folded.is_empty() {
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
-        if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
+        if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
     }
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
     if more > 0 { els.push(words(cx, light, div().py_2().text_color(c("dim")), tf("gpui.settings.more", &[("n", more.into())])).into_any_element()); }

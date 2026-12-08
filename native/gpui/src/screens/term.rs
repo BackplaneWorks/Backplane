@@ -19,6 +19,9 @@ actions!(term, [Copy, Paste]);
 pub const MAX_SCREENS: usize = 24;
 /// A chat terminal's card shows this many rows until it is expanded.
 pub const CARD_ROWS: usize = 8;
+/// Default grid dimensions for an inline sign-in terminal embedded inside a Settings/Machines row.
+pub const SIGNIN_COLS: u16 = 80;
+pub const SIGNIN_ROWS: u16 = 16;
 /// One term.input request carries at most this many bytes (the hub takes up to 256 KB); a long paste goes as several.
 const MAX_INPUT: usize = 65536;
 pub const FONT_PX: f32 = 13.;
@@ -48,6 +51,15 @@ fn remote_key<'a>(link: &str, reply: &'a serde_json::Value) -> Option<&'a str> {
         && session.strip_prefix("rterm:").is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))).then_some(key)
 }
 
+struct SigninConn {
+    link: String,
+    provider: String,
+    ready: bool,
+    status: String,
+    tag: u64,
+    in_flight: bool,
+}
+
 pub struct Term {
     remote: Option<String>,
     remote_status: String,
@@ -55,6 +67,8 @@ pub struct Term {
     remote_ready: bool,
     remote_tag: u64,
     pending: HashMap<u64, String>,
+    signin_conns: HashMap<String, SigninConn>,
+    signin_pending: HashMap<u64, String>,
     pub open: bool,
     /// The thread whose shell is on show ("" before the first).
     pub key: String,
@@ -238,7 +252,7 @@ pub fn shown_runs(runs: &[vt::VRun]) -> std::borrow::Cow<'_, [vt::VRun]> {
 impl Term {
     pub fn new(focus: FocusHandle) -> Term { Term { focus: Some(focus), ..Term::new_detached() } }
     pub fn new_detached() -> Term {
-        Term { remote: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, scroll: 0, tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
+        Term { remote: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, scroll: 0, tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
     }
     pub fn focused(&self, window: &Window) -> bool { self.focus.as_ref().is_some_and(|f| f.is_focused(window)) }
     pub fn take_keys(&self, window: &mut Window) { if let Some(f) = &self.focus { f.focus(window) } }
@@ -250,7 +264,7 @@ impl Term {
         self.tick += 1; let tick = self.tick;
         if let Some(s) = self.screens.get_mut(key) { s.used = tick; return false }
         while self.screens.len() >= MAX_SCREENS {
-            let Some(old) = self.screens.iter().filter(|(k, _)| *k != &self.key).min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) else { break };
+            let Some(old) = self.screens.iter().filter(|(k, _)| *k != &self.key && !self.signin_conns.contains_key(*k)).min_by_key(|(_, s)| s.used).map(|(k, _)| k.clone()) else { break };
             self.screens.remove(&old);
         }
         self.screens.insert(key.into(), Screen { vt: Vt::new(self.size.0 as usize, self.size.1 as usize), pid: 0, used: tick, state: String::new(), focus: None, open: false, home: (0, 0), title: String::new() });
@@ -287,6 +301,8 @@ impl Term {
         if key == self.key {
             if self.scroll > 0 { self.scroll = self.scroll.min(s.vt.history()); }
             (if self.open { replies } else { vec![] }, off)
+        } else if self.signin_conns.contains_key(key) {
+            (replies, false)
         } else { (vec![], false) }
     }
     /// The panel's grid changed to `cols` x `rows`: the screen on show is cut to it (a card keeps its own size). True when that is news for the hub.
@@ -382,6 +398,36 @@ impl Backplane {
         cx.notify();
     }
     pub(crate) fn remote_answer(&mut self, tag: u64, reply: &serde_json::Value, cx: &mut Context<Self>) -> bool {
+        if let Some(key) = self.screens.term.signin_pending.remove(&tag) {
+            let Some(conn) = self.screens.term.signin_conns.get_mut(&key) else {
+                if reply["ok"] == true {
+                    if let Some(k) = reply["result"]["key"].as_str() {
+                        self.term_rpc("machine.term.stop", json!({"thread": k}));
+                    }
+                }
+                return true;
+            };
+            if conn.tag != tag { return true }
+            conn.in_flight = false;
+            let result = &reply["result"];
+            let link = conn.link.clone();
+            if reply["ok"] == true && result["key"].as_str() == Some(key.as_str()) && result["on"].as_str() == Some(link.as_str()) {
+                let st = result["state"].as_str().unwrap_or("");
+                conn.ready = st == "running";
+                conn.status = remote_state(st);
+                let cols = result["cols"].as_u64().unwrap_or(SIGNIN_COLS as u64).clamp(20, vt::MAX_COLS as u64) as usize;
+                let rows = result["rows"].as_u64().unwrap_or(SIGNIN_ROWS as u64).clamp(3, vt::MAX_ROWS as u64) as usize;
+                let bytes = result["b"].as_str().filter(|s| s.len() <= 4 * 1024 * 1024).and_then(|s| STANDARD.decode(s).ok()).unwrap_or_default();
+                self.screens.term.ensure(&key);
+                self.screens.term.frame(&key, None, &bytes, Some((cols, rows)), Some(st));
+            } else {
+                conn.ready = false;
+                let reason = if reply["ok"] == false { crate::hub::rpc_error(reply) } else { crate::i18n::t("remote.reply.failed") };
+                conn.status = tf("machines.setup.ui.disconnected", &[("reason", reason.into())]);
+            }
+            cx.notify();
+            return true;
+        }
         let t = &mut self.screens.term;
         let Some(link) = t.pending.remove(&tag) else { return false };
         let result = &reply["result"];
@@ -496,13 +542,17 @@ impl Backplane {
         if self.screens.term.remote.is_some() && key == self.screens.term.key {
             if let Some(st) = &state { self.screens.term.remote_ready = st == "running"; self.screens.term.remote_status = remote_state(st); }
         }
+        if let Some(conn) = self.screens.term.signin_conns.get_mut(key) {
+            if let Some(st) = &state { conn.ready = st == "running"; conn.status = remote_state(st); }
+        }
         let rows_before = self.screens.term.card(key).map(|c| card_window(c.vt, c.open).1);
         let (replies, off) = self.screens.term.frame(key, pid, bytes, reset, state.as_deref());
         // the panel puts a screen of another size back to its own, only while it shows it (a phone may hold it at another size meanwhile)
         if off && key == self.screens.term.key && self.screens.term.open { let (c, r) = self.screens.term.size; self.screens.term.resize(c, r); self.term_rpc(if self.screens.term.remote.is_some() && self.screens.term.key == key { "machine.term.resize" } else { "term.resize" }, json!({"thread": key, "cols": c, "rows": r})); }
         if key == self.screens.term.key { self.term_send(replies); }
+        else if self.screens.term.signin_conns.contains_key(key) && !replies.is_empty() { self.signin_send(key, replies); }
         if self.screens.term.prefill.as_ref().is_some_and(|p| p.0 == key) { self.term_prefill(cx); }
-        if (key == self.screens.term.key && self.screens.term.open) || self.screens.term.has_card(key) {
+        if (key == self.screens.term.key && self.screens.term.open) || self.screens.term.has_card(key) || self.screens.term.signin_conns.contains_key(key) {
             // a card that grew or shrank is measured again
             if rows_before.is_some() && rows_before != self.screens.term.card(key).map(|c| card_window(c.vt, c.open).1) { self.card_remeasure(key); }
             cx.notify();
@@ -558,10 +608,14 @@ impl Backplane {
     pub(crate) fn remote_disconnected(&mut self) {
         let t = &mut self.screens.term;
         t.pending.clear();
+        t.signin_pending.clear();
         if t.remote.is_some() { t.remote_ready = false; t.remote_status = trs("Disconnected"); }
+        for conn in t.signin_conns.values_mut() { conn.ready = false; conn.in_flight = false; conn.status = trs("Disconnected"); }
     }
     pub(crate) fn term_rejoin(&mut self, cx: &mut Context<Self>) {
         if self.screens.term.remote.is_some() && !self.screens.term.key.is_empty() { self.remote_request(cx); }
+        let signin_keys: Vec<String> = self.screens.term.signin_conns.keys().cloned().collect();
+        for k in signin_keys { self.signin_request(&k, cx); }
         // the cards' screens are drawn again from snapshots: what they printed meanwhile reached no screen here
         let cards: Vec<String> = self.screens.term.card_keys().map(|(k, _)| k.clone()).filter(|k| *k != self.screens.term.key || !self.screens.term.open).collect();
         for k in cards { self.term_rpc("term.snap", json!({"key": k})); }
@@ -583,6 +637,7 @@ impl Backplane {
         if let Some(k) = self.screens.term.focus_card.take() { if let Some(f) = self.screens.term.card_focus(&k) { self.solidcraft_reclaim_to(window, cx); f.focus(window) } }
         if std::mem::take(&mut self.screens.term.focus_panel) { self.solidcraft_reclaim_to(window, cx); self.screens.term.take_keys(window) }
         let focused = self.screens.term.card_keys().find(|(_, f)| f.is_focused(window)).map(|(k, _)| k.clone()); self.screens.term.card_focused = focused;
+        self.signin_sync(cx);
         if !self.screens.term.open { return }
         let key = self.term_chat();
         // the panel follows the thread on screen: its own shell, or a card of it popped out
@@ -721,6 +776,228 @@ impl Backplane {
         }
         crate::ui::with_rect(div().id(SharedString::from(format!("e-{id}"))), move || format!("term:{}", e_id(&key))).w_full().py_2().child(card).into_any_element()
     }
+
+    /// Synchronize inline sign-in terminals with any `signinTerm` rows currently shown in Settings or Setup.
+    fn signin_sync(&mut self, cx: &mut Context<Self>) {
+        let mut active: Vec<(String, String, String, String)> = Vec::new();
+        for page in ["settings", "tour"] {
+            let Some(rows) = self.data[page]["rows"].as_array() else { continue };
+            for r in rows {
+                let st = &r["signinTerm"];
+                if !st.is_object() { continue }
+                let (key, link, prov) = (
+                    st["key"].as_str().unwrap_or(""),
+                    st["link"].as_str().unwrap_or(""),
+                    st["provider"].as_str().unwrap_or(""),
+                );
+                if key.is_empty() || link.is_empty() || prov.is_empty() { continue }
+                let title = st["title"].as_str().unwrap_or(prov);
+                if !active.iter().any(|x| x.0 == key) {
+                    active.push((key.to_string(), link.to_string(), prov.to_string(), title.to_string()));
+                }
+            }
+        }
+        // Detach any sign-in terminals whose row is no longer shown.
+        let stale: Vec<String> = self.screens.term.signin_conns.keys()
+            .filter(|k| !active.iter().any(|a| &a.0 == *k))
+            .cloned()
+            .collect();
+        for k in stale {
+            self.screens.term.signin_conns.remove(&k);
+            self.screens.term.screens.remove(&k);
+            self.term_rpc("machine.term.stop", json!({"thread": k}));
+        }
+        // Attach any newly-visible sign-in terminals.
+        for (key, link, prov, title) in active {
+            if !self.screens.term.signin_conns.contains_key(&key) {
+                self.screens.term.ensure_card(&key, &title, SIGNIN_COLS, SIGNIN_ROWS, || cx.focus_handle());
+                self.screens.term.signin_conns.insert(key.clone(), SigninConn {
+                    link, provider: prov, ready: false, status: trs("Connecting…"), tag: 0, in_flight: false,
+                });
+                self.signin_request(&key, cx);
+            }
+        }
+    }
+
+    fn signin_request(&mut self, key: &str, cx: &mut Context<Self>) {
+        let t = &mut self.screens.term;
+        let Some(conn) = t.signin_conns.get_mut(key) else { return };
+        if conn.in_flight { return }
+        t.remote_tag += 1;
+        let tag = t.remote_tag;
+        conn.tag = tag;
+        conn.ready = false;
+        conn.in_flight = true;
+        conn.status = trs("Connecting…");
+        let params = json!({"on": conn.link, "provider": conn.provider, "cols": SIGNIN_COLS, "rows": SIGNIN_ROWS});
+        if self.tx.try_send(Command::Ask("machine.term.signin".into(), params, tag)).is_ok() {
+            t.signin_pending.insert(tag, key.to_string());
+        } else {
+            conn.in_flight = false;
+            conn.status = trs("Disconnected");
+        }
+        cx.notify();
+    }
+
+    fn signin_send(&mut self, key: &str, bytes: Vec<u8>) {
+        if bytes.is_empty() { return }
+        if !self.screens.term.signin_conns.get(key).is_some_and(|c| c.ready) { return }
+        for chunk in bytes.chunks(MAX_INPUT) {
+            self.term_rpc("machine.term.write", json!({"thread": key, "b": STANDARD.encode(chunk)}));
+        }
+    }
+
+    fn signin_key(&mut self, key: &str, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        if !self.screens.term.signin_conns.get(key).is_some_and(|c| c.ready) { cx.stop_propagation(); return }
+        let Some(c) = self.screens.term.card(key) else { return };
+        let bytes = bytes_for(&e.keystroke, c.vt);
+        if bytes.is_empty() { return }
+        self.signin_send(key, bytes);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn signin_paste(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        self.signin_paste_text(key, &text, cx);
+    }
+
+    fn signin_paste_text(&mut self, key: &str, text: &str, cx: &mut Context<Self>) {
+        let Some(c) = self.screens.term.card(key) else { return };
+        let bytes = c.vt.paste(text);
+        self.signin_send(key, bytes);
+        cx.notify();
+    }
+}
+
+/// An inline interactive terminal embedded directly inside a Settings/Machines sign-in row.
+pub(crate) fn signin_term_el(
+    cx: &mut Context<Backplane>,
+    t: &Term,
+    light: bool,
+    key: &str,
+    title: &str,
+    machine_name: &str,
+) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let conn = t.signin_conns.get(key);
+    let ready = conn.is_some_and(|x| x.ready);
+    let in_flight = conn.is_some_and(|x| x.in_flight);
+    let status = conn.map(|x| x.status.clone()).unwrap_or_else(|| trs("Connecting…"));
+    let focused = t.card_focused.as_deref() == Some(key);
+    let focus = t.card_focus(key);
+    let (cw, lh) = t.cell;
+    let mut body = div()
+        .relative()
+        .w_full()
+        .h(px(SIGNIN_ROWS as f32 * lh))
+        .font(crate::art::mono_font())
+        .text_size(px(FONT_PX))
+        .line_height(px(lh))
+        .text_color(rgb(vt::DEFAULT_FG))
+        .whitespace_nowrap()
+        .overflow_hidden();
+    if let Some(card) = t.card(key) {
+        let lines = card.vt.lines(0);
+        let cur = card.vt.cursor();
+        for (i, line) in lines.iter().take(SIGNIN_ROWS as usize).enumerate() {
+            let mut row = div().h(px(lh)).flex();
+            for r in shown_runs(&line.runs).iter() {
+                row = row.child(
+                    div()
+                        .text_color(rgb(r.fg))
+                        .when(r.bg != vt::DEFAULT_BG, |d| d.bg(rgb(r.bg)))
+                        .when(r.bold, |d| d.font_weight(FontWeight::BOLD))
+                        .when(r.underline, |d| d.underline())
+                        .child(r.text.clone()),
+                );
+            }
+            body = body.child(row);
+            let _ = i;
+        }
+        if cur.visible && cur.y < SIGNIN_ROWS as usize {
+            let cur_el = div()
+                .absolute()
+                .left(px(cur.x as f32 * cw))
+                .top(px(cur.y as f32 * lh))
+                .w(px(cw))
+                .h(px(lh));
+            body = body.child(if focused {
+                cur_el.bg(rgba(0xd9dce4aa))
+            } else {
+                cur_el.border_1().border_color(rgb(vt::DEFAULT_FG))
+            });
+        }
+    }
+    let state_color = if ready { c("ok") } else if in_flight { rgb(0x8a90a0).into() } else { c("bad") };
+    let id_slug = key.replace(['~', ':', '/'], "-");
+    let k_paste = key.to_string();
+    let k_reconn = key.to_string();
+    let k_key = key.to_string();
+    let k_act_paste = key.to_string();
+    let k_focus = key.to_string();
+    let k_mid = key.to_string();
+    let btn = |tag: &str, text: String| {
+        div()
+            .id(SharedString::from(format!("siterm-{tag}-{id_slug}")))
+            .px_1()
+            .cursor_pointer()
+            .text_color(rgb(0x8a90a0))
+            .hover(|s| s.text_color(rgb(vt::DEFAULT_FG)))
+            .child(text)
+    };
+    /* i18n-ok: provider and machine name */ let label = format!("{title} · {machine_name}");
+    let head = div()
+        .h(crate::scale::tpx(26.))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_3()
+        .border_b_1()
+        .border_color(rgb(0x2a2f3a))
+        .text_size(crate::scale::tpx(11.))
+        .child(div().flex_shrink_0().child(crate::ui::ic(light, "terminal", 12., "dim")))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(vt::DEFAULT_FG)).child(label))
+        .child(div().whitespace_nowrap().text_color(state_color).child(status))
+        .child(btn("paste", trs("Paste")).on_click(cx.listener(move |this, _, _, cx| { this.signin_paste(&k_paste, cx); cx.stop_propagation(); })))
+        .when(!ready && !in_flight, |d| {
+            d.child(btn("reconn", trs("Reconnect")).on_click(cx.listener(move |this, _, _, cx| { this.signin_request(&k_reconn, cx); cx.stop_propagation(); })))
+        });
+    let mut box_el = div()
+        .id(SharedString::from(format!("signin-term-{id_slug}")))
+        .w_full()
+        .mt_2()
+        .flex()
+        .flex_col()
+        .bg(rgb(vt::DEFAULT_BG))
+        .border_1()
+        .border_color(if focused { c("accent") } else { c("line") })
+        .child(head)
+        .child(div().p(px(6.)).child(body));
+    if let Some(f) = focus {
+        box_el = box_el
+            .track_focus(&f)
+            .key_context("Terminal")
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| this.signin_key(&k_key, ev, cx)))
+            .on_action(cx.listener(move |this, _: &Paste, _, cx| this.signin_paste(&k_act_paste, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                this.card_take_keys(&k_focus, Some(window), cx);
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                #[cfg(target_os = "linux")]
+                {
+                    cx.stop_propagation();
+                    this.card_take_keys(&k_mid, Some(window), cx);
+                    if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) {
+                        this.signin_paste_text(&k_mid, &text, cx);
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                let _ = (this, window, cx, &k_mid);
+            }));
+    }
+    box_el.into_any_element()
 }
 fn e_id(key: &str) -> String { key.rsplit(':').next().unwrap_or("").to_string() }
 
