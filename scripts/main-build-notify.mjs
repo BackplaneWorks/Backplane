@@ -1,6 +1,9 @@
 #!/usr/bin/env bun
-// Notify the local Backplane hub's uberbot (or create a fix thread if no uberbot is present)
-// when scripts/main-build.sh fails to build, test, or promote a commit on main.
+// Launch a dedicated fix thread in the Backplane project on the local hub when
+// scripts/main-build.sh fails to build, test, or promote a commit on main.
+// Never posts via bot.say into the uberbot's chat (which renders as a user message
+// sent by the person); instead the launched thread fixes the failure and reports
+// through Backplane's native mailroom pipeline.
 //
 // Usage:
 //   bun scripts/main-build-notify.mjs <sha> <rc> <summary> [log_file] [subject]
@@ -8,7 +11,7 @@
 // Env:
 //   FRESH_DIR (~/.backplane-gpui-fresh), FRESH_PORT (3797)
 //   MAIN_NOTIFY_URL (ws://127.0.0.1:$FRESH_PORT), MAIN_NOTIFY_TOKEN ($FRESH_DIR/home/token)
-//   MAIN_NOTIFY_BOT (optional bot id or name override)
+//   MAIN_NOTIFY_PROJECT (optional project id override)
 //   MAIN_NOTIFY_TIMEOUT_MS (default 15000)
 import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
@@ -26,7 +29,7 @@ const port = process.env.FRESH_PORT || '3797';
 const baseUrl = (process.env.MAIN_NOTIFY_URL || `ws://127.0.0.1:${port}`).replace(/\/$/, '');
 const tokenPath = process.env.MAIN_NOTIFY_TOKEN || join(freshDir, 'home', 'token');
 const timeoutMs = Number(process.env.MAIN_NOTIFY_TIMEOUT_MS || 15000);
-const botOverride = (process.env.MAIN_NOTIFY_BOT || '').trim();
+const projectOverride = (process.env.MAIN_NOTIFY_PROJECT || '').trim();
 
 if (!existsSync(tokenPath)) {
   console.error(`main-build-notify: token not found at ${tokenPath}`);
@@ -61,7 +64,6 @@ parts.push(
   'Action required: diagnose why scripts/main-build.sh failed, fix the root cause (or run `scripts/main-build.sh retry` if transient), land the fix on main if needed, and verify `scripts/main-build.sh status` promotes cleanly onto latest main.'
 );
 const text = parts.join('\n\n');
-const clientId = `main-build-fail-${shortSha}`;
 
 const wsUrl = `${baseUrl}/ws?data=1&enc=json&token=${encodeURIComponent(token)}`;
 const ws = new WebSocket(wsUrl);
@@ -108,45 +110,30 @@ ws.onerror = (err) => {
 
 ws.onopen = async () => {
   try {
-    const listReply = await rpc('bots.list', {});
-    const bots = listReply?.result?.bots || listReply?.bots || [];
-    let target = null;
-    if (botOverride) {
-      target = bots.find((b) => b.id === botOverride || (b.name && b.name.toLowerCase() === botOverride.toLowerCase()));
-    }
-    if (!target) {
-      // Prefer local uberbot, then any uberbot.
-      target = bots.find((b) => b.uber === true && typeof b.id === 'string' && !b.id.includes('~'))
-        || bots.find((b) => b.uber === true);
+    let project = projectOverride;
+    if (!project) {
+      const projReply = await rpc('projects.list', {});
+      const projects = projReply?.result?.projects || projReply?.projects || [];
+      const bp = projects.find((p) => typeof p.root === 'string' && p.root.endsWith('/Backplane'))
+        || projects.find((p) => typeof p.title === 'string' && p.title.toLowerCase() === 'backplane');
+      project = bp ? bp.id : 'chats';
     }
 
-    if (target) {
-      const sayReply = await rpc('bot.say', {bot: target.id, text, clientId});
-      if (sayReply?.ok === false) {
-        throw new Error(sayReply.error || 'bot.say failed');
-      }
-      clearTimeout(timer);
-      console.log(`notified bot ${target.name || target.id} (${target.id}) for ${shortSha}`);
-      ws.close();
-      process.exit(0);
-    }
-
-    // Fallback: no uberbot configured on this hub, create a fix thread in Backplane or chats.
-    const projReply = await rpc('projects.list', {});
-    const projects = projReply?.result?.projects || projReply?.projects || [];
-    const bp = projects.find((p) => typeof p.root === 'string' && p.root.endsWith('/Backplane'))
-      || projects.find((p) => typeof p.title === 'string' && p.title.toLowerCase() === 'backplane');
-    const createReply = await rpc('thread.create', {
-      project: bp ? bp.id : 'chats',
+    const params = {
+      project,
       title: `Fix main-build failure (${shortSha})`,
+      runtime: 'full-access',
       text,
-    });
+    };
+    if (project !== 'chats') params.env = 'worktree';
+
+    const createReply = await rpc('thread.create', params);
     if (createReply?.ok === false) {
       throw new Error(createReply.error || 'thread.create failed');
     }
     clearTimeout(timer);
     const tid = createReply?.result?.thread?.id || createReply?.result?.id || createReply?.id || 'thread';
-    console.log(`created fix thread ${tid} for ${shortSha}`);
+    console.log(`launched fix thread ${tid} in project ${project} for ${shortSha}`);
     ws.close();
     process.exit(0);
   } catch (err) {

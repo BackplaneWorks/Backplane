@@ -111,7 +111,7 @@ wait "$MPID" 2>/dev/null || true
 [ ! -e "$D3/notified.log" ] || { echo "FAIL case3: notified despite transient retry succeeding"; cat "$D3/notified.log"; exit 1; }
 [ "$(cat "$D3/dev/.fake-count")" = 2 ] || { echo "FAIL case3: expected 2 attempts, got $(cat "$D3/dev/.fake-count")"; exit 1; }
 
-# 4. scripts/main-build-notify.mjs against a mock WebSocket hub (uberbot + thread.create fallback).
+# 4. scripts/main-build-notify.mjs against a mock WebSocket hub (launches dedicated Backplane fix thread, never bot.say).
 bun -e '
 import {writeFileSync} from "node:fs";
 
@@ -120,7 +120,7 @@ const logFile = process.argv[1] + "/fail.log";
 writeFileSync(tokFile, "test-token\n");
 writeFileSync(logFile, "line1\ntest foo ... FAILED\n");
 
-async function runCase(bots, expectMethod) {
+async function runCase(projects, expectProject, expectEnv) {
   const seen = [];
   const server = Bun.serve({
     port: 0,
@@ -132,14 +132,12 @@ async function runCase(bots, expectMethod) {
       message(ws, msg) {
         const req = JSON.parse(String(msg));
         seen.push(req);
-        if (req.m === "bots.list") {
-          ws.send(JSON.stringify({t: "reply", id: req.id, ok: true, result: {bots}}));
-        } else if (req.m === "projects.list") {
-          ws.send(JSON.stringify({t: "reply", id: req.id, ok: true, result: {projects: [{id: "p1", title: "Backplane", root: "/home/user/Backplane"}]}}));
-        } else if (req.m === "bot.say") {
-          ws.send(JSON.stringify({t: "reply", id: req.id, ok: true, result: {}}));
+        if (req.m === "projects.list") {
+          ws.send(JSON.stringify({t: "reply", id: req.id, ok: true, result: {projects}}));
         } else if (req.m === "thread.create") {
           ws.send(JSON.stringify({t: "reply", id: req.id, ok: true, result: {thread: {id: "t-fix-1"}}}));
+        } else {
+          ws.send(JSON.stringify({t: "reply", id: req.id, ok: false, error: `unexpected method ${req.m}`}));
         }
       },
     },
@@ -169,21 +167,26 @@ async function runCase(bots, expectMethod) {
       console.error("notify exited", status, stdout, stderr);
       process.exit(1);
     }
-    const call = seen.find((r) => r.m === expectMethod);
-    if (!call) {
-      console.error("expected", expectMethod, "got", seen);
+    if (seen.some((r) => r.m === "bot.say" || r.m === "bots.say")) {
+      console.error("must never post via bot.say into uberbot chat", seen);
       process.exit(1);
     }
-    if (expectMethod === "bot.say") {
-      if (call.p.bot !== "b-local" || call.p.clientId !== "main-build-fail-abcdef1234") {
-        console.error("unexpected bot.say params", call.p);
-        process.exit(1);
-      }
-    } else if (expectMethod === "thread.create") {
-      if (call.p.project !== "p1" || !String(call.p.title).includes("abcdef1234")) {
-        console.error("unexpected thread.create params", call.p);
-        process.exit(1);
-      }
+    const call = seen.find((r) => r.m === "thread.create");
+    if (!call) {
+      console.error("expected thread.create, got", seen);
+      process.exit(1);
+    }
+    if (call.p.project !== expectProject || call.p.runtime !== "full-access" || !String(call.p.title).includes("abcdef1234")) {
+      console.error("unexpected thread.create params", call.p);
+      process.exit(1);
+    }
+    if (expectEnv && call.p.env !== expectEnv) {
+      console.error("expected env", expectEnv, "got", call.p.env);
+      process.exit(1);
+    }
+    if (!expectEnv && call.p.env !== undefined) {
+      console.error("expected no env for chats fallback, got", call.p.env);
+      process.exit(1);
     }
   } finally {
     server.stop(true);
@@ -191,14 +194,10 @@ async function runCase(bots, expectMethod) {
 }
 
 await runCase([
-  {id: "p999~b-remote", name: "Bub", uber: true},
-  {id: "b-local", name: "Bub", uber: true},
-  {id: "b-other", name: "Helper", uber: false},
-], "bot.say");
+  {id: "p1", title: "Backplane", root: "/home/user/Backplane"},
+], "p1", "worktree");
 
-await runCase([
-  {id: "b-other", name: "Helper", uber: false},
-], "thread.create");
+await runCase([], "chats", null);
 
 console.log("notify.mjs mock WS tests passed");
 ' "$T" "$ROOT/scripts/main-build-notify.mjs"
