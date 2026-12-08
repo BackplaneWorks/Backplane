@@ -165,7 +165,13 @@ pub fn setup_rows(l: &Value, f: &Facts) -> Vec<Value> {
         // (a move back says so in words: its step word and the name of the machine it leaves read "Moving now: back hub-b")
         "moving" if s(&mv, "step") == "back" => { m["note"] = json!("Moving back to this computer now."); m["buttons"] = json!([]); }
         "moving" => { m["note"] = json!(format!("Moving now: {}", [s(&mv, "step"), s(&mv, "note")].join(" ").trim())); m["buttons"] = json!([]); }
-        "failed" => { m["note"] = json!(format!("The move did not finish: {}\nNothing was lost: Uberbot still runs on this computer.", s(&mv, "note"))); m["tone"] = json!("bad"); }
+        "failed" => {
+            m["note"] = json!(format!("The move did not finish: {}\nNothing was lost: Uberbot still runs on this computer.", s(&mv, "note")));
+            m["tone"] = json!("bad");
+            if mv["replace_needed"] == true && (s(&mv, "link").is_empty() || s(&mv, "link") == id) {
+                m["buttons"] = json!([btn(&format!("Replace and move to {name}"), "alwayson-move-replace", id, true), btn("Not now", "machine-steps-hide", id, false)]);
+            }
+        }
         _ => {}
     } }
     m["readiness"] = readiness;
@@ -434,6 +440,7 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
             r
         }
         "machine-home" => super::homemove::start(hub, value).await,
+        "machine-home-replace" => super::homemove::start_with(hub, value, true).await,
         // the set-up list of a machine put away ("Not now"); the Machines page opened: the linked machines are asked about their agents
         "machine-steps-hide" => { hub.commit(&json!({"$":"SettingSet","key":hide_key(value),"value":"1","at":crate::hub::now_ms() / 1000})).await.map_err(|e| format!("{e:#}"))?; Ok(json!({})) }
         // the bot may, or may no longer, run builds and tools on a linked machine: the two values the second-machine prompt writes
@@ -800,5 +807,45 @@ mod tests {
         let rs_out = page(&facts(&d, &signed_out, ""), &|_| String::new());
         assert!(!labels(&rs_out).contains(&"Cloud Hubs"));
         assert!(!labels(&rs_out).contains(&"Backplane Enterprise"));
+    }
+
+    #[test]
+    fn setup_step_offers_replace_and_move_when_target_has_active_uberbot() {
+        let d = paired();
+        let info = inf(json!({
+            "signin.summary": summary(json!([{"id": "claude", "title": "Claude", "installed": true, "signed": "yes"}])),
+            "home.move": json!({
+                "state": "failed",
+                "step": "checking",
+                "note": "cloud-vm already has an active Uberbot (2 messages). Remove it on cloud-vm first, or use Replace and move.",
+                "link": "p1",
+                "to": "cloud-vm",
+                "replace_needed": true
+            }).to_string()
+        }));
+        let rs = page(&facts(&d, &info, ""), &|_| String::new());
+        let step3 = rs.iter().find(|r| s(r, "label") == "3. Move Uberbot to cloud-vm").expect("step 3");
+        assert_eq!(step3["tone"], "bad");
+        assert_eq!(
+            step3["buttons"][0],
+            json!({"label": "Replace and move to cloud-vm", "action": "alwayson-move-replace", "value": "p1", "on": true})
+        );
+        assert_eq!(step3["buttons"][1]["action"], "machine-steps-hide");
+
+        // Failure for a different link keeps the normal alwayson-move button.
+        let other = inf(json!({
+            "signin.summary": summary(json!([{"id": "claude", "title": "Claude", "installed": true, "signed": "yes"}])),
+            "home.move": json!({
+                "state": "failed",
+                "step": "checking",
+                "note": "other already has an active Uberbot",
+                "link": "p2",
+                "to": "other",
+                "replace_needed": true
+            }).to_string()
+        }));
+        let rs_other = page(&facts(&d, &other, ""), &|_| String::new());
+        let step3_other = rs_other.iter().find(|r| s(r, "label") == "3. Move Uberbot to cloud-vm").expect("step 3");
+        assert_eq!(step3_other["buttons"][0]["action"], "alwayson-move");
     }
 }

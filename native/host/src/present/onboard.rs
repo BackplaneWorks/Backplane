@@ -816,7 +816,7 @@ pub fn land(st: &State) -> Option<String> {
 pub fn land_uber(st: &State) -> Option<String> { uber_of(st) }
 
 /// Step 4's own presses that are not `ob-*` (present/onboard_alwayson.rs answers them): setup's while it is up, the Machines page's otherwise.
-fn step4_press(action: &str) -> bool { action.starts_with("alwayson-") || action.starts_with("machine-signin") || action == "machine-home" }
+fn step4_press(action: &str) -> bool { action.starts_with("alwayson-") || action.starts_with("machine-signin") || action == "machine-home" || action == "machine-home-replace" }
 
 /// A press in setup. None for what is not setup's.
 pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, user_home: &str, action: &str, value: &str) -> Option<Out> {

@@ -32,7 +32,7 @@ test("setup status uses host provider and Cloud Hub phases", async () => {
 });
 
 test("Cloud controls and readiness fixes keep their offered destination", () => {
-  for (const action of ["enterprise-vm-connect","enterprise-vm-disconnect","machine-signin-open"]) {
+  for (const action of ["enterprise-vm-connect","enterprise-vm-disconnect","machine-signin-open","alwayson-move-replace","machine-home-replace"]) {
     const button = {action,value:"west",destination:"west",label:"Fix"};
     expect(setupRequest(button,{}).destination).toBe("west");
     expect(() => setupRequest({...button,destination:"east"},{})).toThrow("mismatch");
@@ -55,7 +55,9 @@ describe("optimistic pending action feedback", () => {
   test("maps slow remote Settings actions to immediate pending labels", async () => {
     const { pendingActionLabel } = await import("../src/machine-setup");
     expect(pendingActionLabel("machine-home", "p1")).toBe("Moving…");
+    expect(pendingActionLabel("machine-home-replace", "p1")).toBe("Moving…");
     expect(pendingActionLabel("alwayson-move", "p1")).toBe("Moving…");
+    expect(pendingActionLabel("alwayson-move-replace", "p1")).toBe("Moving…");
     expect(pendingActionLabel("secret-save", "@signin\u001fp1\u001fclaude")).toBe("Sending…");
     expect(pendingActionLabel("secret-save", "@signin-sync")).toBe("Sending…");
     expect(pendingActionLabel("secret-save", "mcp-gh\u001ftoken")).toBeNull();

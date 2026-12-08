@@ -289,9 +289,10 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
         }
         // Move your uberbot there: a fresh setup has no uberbot yet at this step; it is made here first (as setup makes Bub on the way to Done),
         // then moved by the home move like any other. Any refusal is kept for the row.
-        "alwayson-move" => {
+        "alwayson-move" | "alwayson-move-replace" => {
             sh.st.lock().unwrap().move_err.clear();
-            let r = move_there(hub, value).await;
+            let replace = action == "alwayson-move-replace";
+            let r = move_there_with(hub, value, replace).await;
             if let Err(e) = &r { sh.st.lock().unwrap().move_err = e.clone(); }
             r
         }
@@ -303,7 +304,9 @@ pub async fn act(hub: &Arc<Hub>, sh: &Arc<Shared>, action: &str, value: &str, fi
 }
 
 /// Make the uberbot here when there is none (the `onboard.uber` request setup sends on the way to Done), wait for it, then start the home move to `link`.
-pub async fn move_there(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
+pub async fn move_there(hub: &Arc<Hub>, link: &str) -> Result<Value, String> { move_there_with(hub, link, false).await }
+/// Like `move_there`, with an explicit `replace` flag to replace an active Uberbot on `link`.
+pub async fn move_there_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<Value, String> {
     if link.is_empty() { return Err("which machine?".into()) }
     if crate::net::homemove::uber(hub).await.is_empty() {
         if crate::bots::api::of(hub).is_none() { return Err("bots are not running on this computer, so there is no uberbot to move".into()) }
@@ -313,7 +316,7 @@ pub async fn move_there(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
         for _ in 0..100 { if !crate::net::homemove::uber(hub).await.is_empty() { made = true; break } tokio::time::sleep(std::time::Duration::from_millis(100)).await }
         if !made { return Err("the uberbot could not be made here, so there was nothing to move".into()) }
     }
-    crate::net::homemove::start(hub, link).await
+    crate::net::homemove::start_with(hub, link, replace).await
 }
 
 /// The browser sign-in, polled every 2 s for ten minutes; the token goes to the vault and the account is read.

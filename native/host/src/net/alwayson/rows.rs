@@ -125,7 +125,13 @@ pub fn after_rows_with(link: &str, name: &str, v: &Value) -> Vec<Value> {
     m["step"] = json!("todo");
     match (s(mv, "state"), s(v, "move_err")) {
         (_, e) if !e.is_empty() => { m["note"] = json!(format!("The move did not start: {e}")); m["tone"] = json!("bad"); }
-        ("failed", _) => { m["note"] = json!(format!("The move failed{}: {}", if s(mv, "step").is_empty() { String::new() } else { format!(" at {}", s(mv, "step")) }, if s(mv, "note").is_empty() { "no reason was given" } else { s(mv, "note") })); m["tone"] = json!("bad"); }
+        ("failed", _) => {
+            m["note"] = json!(format!("The move failed{}: {}", if s(mv, "step").is_empty() { String::new() } else { format!(" at {}", s(mv, "step")) }, if s(mv, "note").is_empty() { "no reason was given" } else { s(mv, "note") }));
+            m["tone"] = json!("bad");
+            if mv["replace_needed"] == true && (s(mv, "link").is_empty() || s(mv, "link") == link) {
+                m["buttons"] = json!([btn(&format!("Replace and move to {name}"), "alwayson-move-replace", link, true)]);
+            }
+        }
         ("moving", _) => { m["note"] = json!(format!("Moving to {name}: {}", if s(mv, "step").is_empty() { "starting" } else { s(mv, "step") })); m["buttons"] = json!([]); }
         ("done", _) => { m["note"] = json!(format!("Uberbot runs on {name} now.")); m["buttons"] = json!([]); m["step"] = json!("done"); m["tone"] = json!("ok"); }
         _ => {}
@@ -306,5 +312,11 @@ mod tests {
         assert!(r.iter().any(|x| s(x, "note") == "It runs while that machine is on."));
         let r = other_rows(&json!({"link": "p1", "name": "nas", "server": true, "asked": true}), &linked, &n, &d);
         assert!(r.iter().any(|x| s(x, "note") == "Always-on: it runs as a server.") && acts(&r).contains(&"alwayson-move:p1".to_string()));
+    }
+    #[test] fn after_rows_offers_replace_and_move_when_target_has_active_uberbot() {
+        let v = json!({"move": {"state": "failed", "step": "checking", "note": "bot-home already has an active Uberbot (2 messages).", "link": "p1", "to": "bot-home", "replace_needed": true}});
+        let r = after_rows_with("p1", "bot-home", &v);
+        assert_eq!(r[1]["tone"], "bad");
+        assert_eq!(r[1]["buttons"], json!([{"label": "Replace and move to bot-home", "action": "alwayson-move-replace", "value": "p1", "on": true}]));
     }
 }

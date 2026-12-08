@@ -20,9 +20,11 @@ fn destination<'a>(
         "machine-home" if v == "back" && !home.is_empty() => Some(home),
         "machine-pair"
         | "machine-home"
+        | "machine-home-replace"
         | "enterprise-vm-connect"
         | "enterprise-vm-disconnect"
         | "alwayson-move"
+        | "alwayson-move-replace"
         | "machine-approve"
         | "machine-deny"
         | "machine-signin-open"
@@ -181,6 +183,8 @@ mod tests {
                 {"action":"machine-remove","value":"a"},
                 {"action":"machine-steps-hide","value":"a"},
                 {"action":"machine-home","value":"back"},
+                {"action":"machine-home-replace","value":"a"},
+                {"action":"alwayson-move-replace","value":"a"},
                 {"action":"machine-pair","value":""}
             ]})],
             "a",
@@ -193,6 +197,10 @@ mod tests {
         assert!(validate(&rows, &request("machine-remove", "a", "a")).is_err());
         assert!(validate(&rows, &request("machine-home", "back", "b")).is_ok());
         assert!(validate(&rows, &request("machine-home", "back", "a")).is_err());
+        assert!(validate(&rows, &request("machine-home-replace", "a", "a")).is_ok());
+        assert!(validate(&rows, &request("machine-home-replace", "a", "b")).is_err());
+        assert!(validate(&rows, &request("alwayson-move-replace", "a", "a")).is_ok());
+        assert!(validate(&rows, &request("alwayson-move-replace", "a", "b")).is_err());
         assert!(validate(&rows, &request("machine-steps-hide", "a", "a")).is_ok());
         assert!(validate(&rows, &request("machine-steps-hide", "a", "b")).is_err());
         assert!(validate(&rows, &request("machine-steps-hide", "b", "b")).is_err());

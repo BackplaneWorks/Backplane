@@ -18,7 +18,7 @@ internal fun machinesActFields(action: String, fields: Map<String, String>): Map
 
 /** Pending label for an async Settings/Machines action while its hub round-trip is in flight, or null for instant actions. */
 internal fun machinesPendingLabel(action: String, value: String): String? = when (action) {
-    "machine-home", "alwayson-move" -> "Moving…"
+    "machine-home", "machine-home-replace", "alwayson-move", "alwayson-move-replace" -> "Moving…"
     "secret-save" -> if (value.startsWith("@signin")) "Sending…" else null
     "machine-signin", "machine-signin-sync" -> "Starting…"
     "machine-signin-install" -> "Installing…"
