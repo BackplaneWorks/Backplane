@@ -257,7 +257,15 @@ pub struct Opts { pub width: f64, /** copper layers to route on (indices); empty
     /// copper inside the caller's tool limit instead of being killed whole). None: no budget.
     pub deadline: Option<std::time::Instant> }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Routed { pub tracks: Vec<(P, P, usize)>, pub vias: Vec<(P, Span)>, pub length: f64 }
+pub struct Routed {
+    pub tracks: Vec<(P, P, usize)>,
+    /// Optional per-track widths (mm) parallel to `tracks`, used when an external solver
+    /// (such as tscircuit's `PowerTraceExpansionSolver`) widens open segments and necks down at pads.
+    /// Empty means uniform width from the net's width map.
+    pub track_widths: Vec<f64>,
+    pub vias: Vec<(P, Span)>,
+    pub length: f64,
+}
 
 const TRACK: u8 = 1; const VIA: u8 = 2; const POUR: u8 = 4; const OWNPAD: u8 = 8; const UVIA: u8 = 16; const NEAR: u8 = 32; const COURT: u8 = 64;
 /// How much room a track is given over its clearance where there is room (a cell nearer than this to other copper costs more).
@@ -518,6 +526,263 @@ pub fn place(b: &Board, reference: &str, pad: &str, at: P, to: P, within: f64, t
     Err(format!("{reference}: no place within {within} mm of that point ({}): give a larger `within`, or move it yourself", top.iter().take(if std::env::var_os("KROUTE_DEBUG").is_some() { 12 } else { 3 }).map(|x| if std::env::var_os("KROUTE_DEBUG").is_some() { format!("{} x{}", x.0, x.1) } else { x.0.clone() }).collect::<Vec<_>>().join("; ")))
 }
 
+// ---- post-route comb cleanup (rip-up and re-route if strictly cheaper) -----------------------------------------------------
+
+/// One net improved by `comb_nets`.
+#[derive(Clone, Debug)]
+pub struct CombEntry {
+    pub net: String,
+    pub routed: Routed,
+    pub length_before: f64,
+    pub length_after: f64,
+    pub vias_before: usize,
+    pub vias_after: usize,
+}
+
+/// Summary of a whole-board or subset `comb_nets` cleanup run.
+#[derive(Clone, Debug, Default)]
+pub struct CombSummary {
+    pub improved: Vec<CombEntry>,
+    pub unchanged: usize,
+    pub skipped: usize,
+    pub budgeted: bool,
+}
+
+/// Measure a routed net's existing track length, via count, and minimum spanning tree length across its pads (mm).
+pub fn net_metrics(b: &Board, net: &str) -> (f64, usize, f64) {
+    let mut track_len = 0.0;
+    let mut vias = 0usize;
+    let mut pads: Vec<P> = Vec::new();
+    for it in &b.items {
+        if it.net != net { continue }
+        match it.kind {
+            Kind::Track => {
+                if let Shape::Capsule(a, z, _) = it.shape {
+                    track_len += a.dist(z);
+                }
+            }
+            Kind::Via => vias += 1,
+            Kind::Pad => pads.push(it.shape.anchor(P(0.0, 0.0))),
+            _ => {}
+        }
+    }
+    let mst = if pads.len() < 2 {
+        0.0
+    } else {
+        let n = pads.len();
+        let mut used = vec![false; n];
+        let mut best = vec![f64::MAX; n];
+        best[0] = 0.0;
+        let mut total = 0.0;
+        for _ in 0..n {
+            let Some((u, d)) = (0..n).filter(|&i| !used[i]).map(|i| (i, best[i])).min_by(|a, z| a.1.partial_cmp(&z.1).unwrap_or(std::cmp::Ordering::Equal)) else { break };
+            used[u] = true;
+            if d.is_finite() { total += d; }
+            for v in 0..n {
+                if !used[v] {
+                    let w = pads[u].dist(pads[v]);
+                    if w < best[v] { best[v] = w; }
+                }
+            }
+        }
+        total
+    };
+    (track_len, vias, mst)
+}
+
+/// Rip-up-and-re-route cleanup pass (`kicad_edit`'s `comb` op):
+/// sorts routed candidate nets by worst detour ratio (`routed_length / mst_length`), lifts each
+/// net's tracks & vias in turn, re-routes against current obstacles, and keeps the new route ONLY
+/// when `length + via_weight * vias` strictly improves (reducing detours and vias after DRC pass).
+#[allow(clippy::too_many_arguments)]
+pub fn comb_nets(
+    b: &mut Board,
+    nets: &[String],
+    wof: &HashMap<String, f64>,
+    layers: &[usize],
+    vias: bool,
+    via: Option<(f64, f64)>,
+    via_weight: f64,
+    passes: usize,
+    deadline: Option<std::time::Instant>,
+) -> CombSummary {
+    let via_weight = via_weight.max(0.0);
+    let passes = passes.clamp(1, 3);
+    let mut summary = CombSummary::default();
+    let mut best_map: HashMap<String, CombEntry> = HashMap::new();
+    let mut eligible: Vec<String> = Vec::new();
+    for net in nets {
+        let (len, _, mst) = net_metrics(b, net);
+        let pad_n = b.items.iter().filter(|it| it.net == *net && it.kind == Kind::Pad).count();
+        if pad_n < 2 || len <= 1e-4 || mst <= 1e-4 || wof.get(net).copied().unwrap_or(0.0) <= 0.0 {
+            summary.skipped += 1;
+        } else {
+            eligible.push(net.clone());
+        }
+    }
+
+    let out_of = |d: Option<std::time::Instant>| d.map_or(false, |t| std::time::Instant::now() >= t);
+
+    for _pass in 0..passes {
+        if deadline.is_some_and(|t| std::time::Instant::now() >= t) {
+            summary.budgeted = true;
+            break;
+        }
+        // Worst detour ratio first so untangling the longest detours frees corridors for later nets.
+        let mut ranked: Vec<(f64, String)> = eligible.iter().map(|n| {
+            let (len, vc, mst) = net_metrics(b, n);
+            let ratio = (len + via_weight * (vc as f64)) / mst.max(0.1);
+            (ratio, n.clone())
+        }).collect();
+        ranked.sort_by(|a, z| z.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut pass_improved = 0usize;
+        for (_, net) in ranked {
+            if deadline.is_some_and(|t| std::time::Instant::now() >= t) {
+                summary.budgeted = true;
+                break;
+            }
+            let (cur_len, cur_vias, _) = net_metrics(b, &net);
+            if cur_len <= 1e-4 { continue }
+            let old_score = cur_len + via_weight * (cur_vias as f64);
+            let width = wof[&net];
+            let snap = b.items.clone();
+            b.items.retain(|it| !(it.net == net && matches!(it.kind, Kind::Track | Kind::Via)));
+            let o = Opts {
+                width,
+                layers: layers.to_vec(),
+                vias,
+                via,
+                planes: false,
+                deadline,
+            };
+            match route_net(b, &net, &o) {
+                Ok(r) if !r.tracks.is_empty() => {
+                    let new_vias = r.vias.len();
+                    let new_score = r.length + via_weight * (new_vias as f64);
+                    let better = (new_score + 0.25 < old_score)
+                        || (new_vias < cur_vias && new_score <= old_score + 0.05);
+                    if better {
+                        pass_improved += 1;
+                        let (orig_len, orig_vias) = best_map.get(&net)
+                            .map(|e| (e.length_before, e.vias_before))
+                            .unwrap_or((cur_len, cur_vias));
+                        best_map.insert(net.clone(), CombEntry {
+                            net: net.clone(),
+                            length_before: orig_len,
+                            length_after: r.length,
+                            vias_before: orig_vias,
+                            vias_after: new_vias,
+                            routed: r,
+                        });
+                    } else {
+                        b.items = snap;
+                    }
+                }
+                _ => {
+                    b.items = snap;
+                    if deadline.is_some_and(|t| std::time::Instant::now() >= t) {
+                        summary.budgeted = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if pass_improved == 0 || summary.budgeted {
+            break;
+        }
+    }
+
+    summary.unchanged = eligible.len().saturating_sub(best_map.len());
+    summary.improved = best_map.into_values().collect();
+    summary.improved.sort_by(|a, z| {
+        let sa = (a.length_before - a.length_after) + via_weight * (a.vias_before as f64 - a.vias_after as f64);
+        let sz = (z.length_before - z.length_after) + via_weight * (z.vias_before as f64 - z.vias_after as f64);
+        sz.partial_cmp(&sa).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    summary
+}
+
+/// Compute a clean copper pour polygon outline (4 corners in mm) for either a full-board plane
+/// (`full_board == true`) or a regional supply pour supplying a specific net / component cluster,
+/// automatically clamped inside the board's `Edge.Cuts` inset by `edge_inset`.
+pub fn compute_pour_outline(
+    b: &Board,
+    net: &str,
+    parts: &[String],
+    full_board: bool,
+    margin: f64,
+    edge_inset: f64,
+) -> Result<Vec<P>, String> {
+    let inset = edge_inset.max(b.edge_clearance).max(0.0);
+    let edge_bb = b.items.iter()
+        .filter(|it| it.kind == Kind::Edge)
+        .map(|it| it.shape.bbox())
+        .fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, x| {
+            (m.0.min(x.0), m.1.min(x.1), m.2.max(x.2), m.3.max(x.3))
+        });
+    let has_edge = edge_bb.0 < edge_bb.2 && edge_bb.1 < edge_bb.3;
+    let board_lim = if has_edge {
+        let x0 = edge_bb.0 + inset;
+        let y0 = edge_bb.1 + inset;
+        let x1 = edge_bb.2 - inset;
+        let y1 = edge_bb.3 - inset;
+        if x1 > x0 + 0.2 && y1 > y0 + 0.2 { Some((x0, y0, x1, y1)) } else { Some(edge_bb) }
+    } else {
+        None
+    };
+
+    if full_board {
+        let (x0, y0, x1, y1) = board_lim.ok_or("full-board pour requires a closed board outline on Edge.Cuts")?;
+        return Ok(vec![P(x0, y0), P(x1, y0), P(x1, y1), P(x0, y1)]);
+    }
+
+    let part_match = |refdes: &str| -> bool {
+        parts.is_empty() || parts.iter().any(|p| p == refdes)
+    };
+    let mut pads_bb = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    let mut matched = 0usize;
+    for it in &b.items {
+        if it.kind == Kind::Pad && it.net == net && part_match(&it.of.0) {
+            let bb = it.shape.bbox();
+            pads_bb = (pads_bb.0.min(bb.0), pads_bb.1.min(bb.1), pads_bb.2.max(bb.2), pads_bb.3.max(bb.3));
+            matched += 1;
+        }
+    }
+    // If specific parts were named to define a regional supply island but their pads are on a nearby
+    // net (e.g. placing a pour under a regulator + passives cluster), fall back to those parts' pads.
+    if matched == 0 && !parts.is_empty() {
+        for it in &b.items {
+            if it.kind == Kind::Pad && part_match(&it.of.0) {
+                let bb = it.shape.bbox();
+                pads_bb = (pads_bb.0.min(bb.0), pads_bb.1.min(bb.1), pads_bb.2.max(bb.2), pads_bb.3.max(bb.3));
+                matched += 1;
+            }
+        }
+    }
+    if matched == 0 {
+        return Err(format!("pour could not find any pads for net `{net}` (provide `outline`, `box`, `parts`, or `board: true`)"));
+    }
+    let m = margin.clamp(0.2, 20.0);
+    let (mut x0, mut y0, mut x1, mut y1) = (pads_bb.0 - m, pads_bb.1 - m, pads_bb.2 + m, pads_bb.3 + m);
+    if let Some((bx0, by0, bx1, by1)) = board_lim {
+        x0 = x0.max(bx0);
+        y0 = y0.max(by0);
+        x1 = x1.min(bx1);
+        y1 = y1.min(by1);
+    }
+    if x1 <= x0 + 0.1 || y1 <= y0 + 0.1 {
+        return Err(format!("computed pour region for `{net}` collapsed inside board edge inset"));
+    }
+    let r3 = |v: f64| (v * 1000.0).round() / 1000.0;
+    Ok(vec![
+        P(r3(x0), r3(y0)),
+        P(r3(x1), r3(y0)),
+        P(r3(x1), r3(y1)),
+        P(r3(x0), r3(y1)),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -627,5 +892,61 @@ mod tests {
         assert!(moved[0].anchor(P(0.0, 0.0)).dist(P(0.0, 0.0)) <= 2.0 + 1e-9);
         assert!(place(&b, "C1", "1", P(20.5, 20.0), P(0.0, 0.0), 0.3, &[0.0]).unwrap_err().contains("no place within 0.3"));
         assert!(place(&b, "C1", "9", P(20.5, 20.0), P(0.0, 0.0), 2.0, &[0.0]).is_err());
+    }
+    #[test] fn comb_nets_shortens_detoured_trace_and_removes_unnecessary_vias() {
+        // Net A has two pads 6 mm apart on F.Cu with nothing between them, but an ugly 26 mm detour
+        // using 2 unnecessary vias down to B.Cu and back.
+        let mut b = board(vec![
+            pad("R1", "1", "A", P(0.0, 0.0), 0.25, 0.25, 0.0),
+            pad("R2", "1", "A", P(6.0, 0.0), 0.25, 0.25, 0.0),
+            Item { shape: Shape::Capsule(P(0.0, 0.0), P(0.0, 10.0), 0.1), layers: 1, net: "A".into(), kind: Kind::Track, of: Default::default(), smd: false },
+            Item { shape: Shape::Circle(P(0.0, 10.0), 0.25), layers: 3, net: "A".into(), kind: Kind::Via, of: Default::default(), smd: false },
+            Item { shape: Shape::Capsule(P(0.0, 10.0), P(6.0, 10.0), 0.1), layers: 2, net: "A".into(), kind: Kind::Track, of: Default::default(), smd: false },
+            Item { shape: Shape::Circle(P(6.0, 10.0), 0.25), layers: 3, net: "A".into(), kind: Kind::Via, of: Default::default(), smd: false },
+            Item { shape: Shape::Capsule(P(6.0, 10.0), P(6.0, 0.0), 0.1), layers: 1, net: "A".into(), kind: Kind::Track, of: Default::default(), smd: false },
+        ]);
+        let mut wof = HashMap::new();
+        wof.insert("A".into(), 0.2);
+        let sum = comb_nets(&mut b, &["A".into()], &wof, &[], true, None, 10.0, 2, None);
+        assert_eq!(sum.improved.len(), 1, "{sum:?}");
+        let e = &sum.improved[0];
+        assert!(e.length_before > 25.0 && e.length_after < 6.5, "expected major length drop: {e:?}");
+        assert_eq!(e.vias_before, 2);
+        assert_eq!(e.vias_after, 0);
+        assert!(clean(&b, "A", &e.routed, 0.2));
+    }
+    #[test] fn comb_nets_keeps_already_direct_route_unchanged() {
+        let mut b = board(vec![
+            pad("R1", "1", "A", P(0.0, 0.0), 0.25, 0.25, 0.0),
+            pad("R2", "1", "A", P(5.0, 0.0), 0.25, 0.25, 0.0),
+            Item { shape: Shape::Capsule(P(0.0, 0.0), P(5.0, 0.0), 0.1), layers: 1, net: "A".into(), kind: Kind::Track, of: Default::default(), smd: false },
+        ]);
+        let mut wof = HashMap::new();
+        wof.insert("A".into(), 0.2);
+        let sum = comb_nets(&mut b, &["A".into()], &wof, &[], true, None, 10.0, 2, None);
+        assert!(sum.improved.is_empty(), "direct 5 mm route should not churn: {sum:?}");
+        assert_eq!(sum.unchanged, 1);
+    }
+    #[test] fn compute_pour_outline_builds_full_board_and_regional_clamped_pours() {
+        let mut b = board(vec![
+            Item { shape: Shape::Capsule(P(0.0, 0.0), P(40.0, 0.0), 0.0), layers: 3, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false },
+            Item { shape: Shape::Capsule(P(40.0, 0.0), P(40.0, 30.0), 0.0), layers: 3, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false },
+            Item { shape: Shape::Capsule(P(40.0, 30.0), P(0.0, 30.0), 0.0), layers: 3, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false },
+            Item { shape: Shape::Capsule(P(0.0, 30.0), P(0.0, 0.0), 0.0), layers: 3, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false },
+            pad("U1", "1", "+3V3", P(10.0, 10.0), 0.5, 0.5, 0.0),
+            pad("C1", "1", "+3V3", P(14.0, 12.0), 0.5, 0.5, 0.0),
+            pad("U2", "1", "+3V3", P(39.0, 28.0), 0.5, 0.5, 0.0),
+        ]);
+        b.edge_clearance = 0.3;
+        // Full-board GND plane inset by 0.3 mm
+        let full = compute_pour_outline(&b, "GND", &[], true, 1.5, 0.3).unwrap();
+        assert_eq!(full, vec![P(0.3, 0.3), P(39.7, 0.3), P(39.7, 29.7), P(0.3, 29.7)]);
+        // Regional supply pour scoped to U1 + C1 only (does NOT span over to U2 at x=39;
+        // Shape::Rect::bbox() pads by hx.hypot(hy) = 0.7071 mm + 1.0 mm margin)
+        let reg = compute_pour_outline(&b, "+3V3", &["U1".into(), "C1".into()], false, 1.0, 0.3).unwrap();
+        assert!(reg[0].0 > 8.0 && reg[0].0 < 8.6 && reg[1].0 > 15.4 && reg[1].0 < 16.0, "regional pour should tightly cover U1+C1: {reg:?}");
+        // Regional pour near edge clamps cleanly inside 39.7 / 29.7
+        let edge_reg = compute_pour_outline(&b, "+3V3", &["U2".into()], false, 2.0, 0.3).unwrap();
+        assert!(edge_reg[1].0 <= 39.7 + 1e-6 && edge_reg[2].1 <= 29.7 + 1e-6, "must clamp inside Edge.Cuts inset: {edge_reg:?}");
     }
 }

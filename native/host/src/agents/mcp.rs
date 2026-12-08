@@ -326,7 +326,21 @@ impl Mcp {
                 // behind a tool search, a request of its own before the first edit)
                 if has_design { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render");
                     // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
-                    if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
+                    if crate::files::kicad::ksim_tool::available(&ag).await { tools.push(crate::files::kicad::ksim_tool::def()) }
+                    // dynamically advertise tscircuit autorouter on `kicad_edit` only when installed and not disabled
+                    let ar_setting = ag.hub.setting("kicad.autorouter").await.unwrap_or_else(|| "builtin".into());
+                    if ar_setting != "off" && crate::files::kicad::tscircuit_router::is_available().await {
+                        if let Some(ke) = tools.iter_mut().find(|t| sv(t, "name") == "kicad_edit") {
+                            let note = if ar_setting == "tscircuit" {
+                                " External tscircuit autorouter is active (default for multi-net `route` ops; pass `\"engine\": \"builtin\"` to override). Customize rules via `rules: {clearance, net_rules, power_rails, priority_nets, keepouts, solver_options, hook}` or `.backplane/tscircuit-rules.json` instead of writing a router from scratch; detected power rails auto-thicken with PowerTraceExpansionSolver by default."
+                            } else {
+                                " External tscircuit autorouter is installed: pass `\"engine\": \"tscircuit\"` on a `route` op for dense multi-net boards, and customize rules via `rules: {clearance, net_rules, power_rails, priority_nets, keepouts, solver_options, hook}` or `.backplane/tscircuit-rules.json` instead of writing a router from scratch."
+                            };
+                            if let Some(d) = ke.get("description").and_then(Value::as_str).map(|s| format!("{s}{note}")) {
+                                ke["description"] = json!(d);
+                            }
+                        }
+                    } }
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
                 if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
                 Some(result(&id, json!({"tools":tools}))) }
@@ -463,7 +477,16 @@ impl Mcp {
                     }
                 }
             }
-            "kicad_ipc_status" => match crate::files::kicad::ipc::kicad_ipc_status_in(&ag.hub, Some(thread), &crate::files::kicad::canonical::route(sv(&a, "path"))).await { Ok(v) => (true, v), Err(e) => fail(&e) },
+            "kicad_ipc_status" => match crate::files::kicad::ipc::kicad_ipc_status_in(&ag.hub, Some(thread), &crate::files::kicad::canonical::route(sv(&a, "path"))).await {
+                Ok(mut v) => {
+                    if let Some(o) = v.as_object_mut() {
+                        let ar_setting = ag.hub.setting("kicad.autorouter").await.unwrap_or_else(|| "builtin".into());
+                        o.insert("autorouter".into(), crate::files::kicad::tscircuit_router::status_json(&ar_setting).await);
+                    }
+                    (true, v)
+                }
+                Err(e) => fail(&e),
+            },
             "kicad_export10" => crate::files::export10::mcp(&ag.hub, &crate::files::kicad::canonical::route(sv(&a, "path")), a.get("force").and_then(Value::as_bool).unwrap_or(false)).await,
             "settings_inspect" => crate::settings::proposal::tool_inspect(&ag.hub, &ag.host.models).await,
             "settings_propose" => { let now = now_s(); let id = hub_id("settings", now, ag.seq_n()); crate::settings::proposal::tool_propose(ag, thread, &ag.host.models, &a, now, &id).await }
@@ -653,7 +676,7 @@ mod tests {
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");
         assert!(!desc.contains("do not read or render the sheet to find room or to check the result"), "{desc}");
-        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close"] {
+        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close", "comb", "pour"] {
             assert!(desc.contains(op), "kicad_edit description should document `{op}`");
         }
     }
