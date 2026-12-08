@@ -8,7 +8,7 @@
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
-pub mod ask; pub mod context; pub mod solidcad;
+pub mod ask; pub mod context; pub mod guardrails; pub mod solidcad;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
 
@@ -196,7 +196,8 @@ impl Agents {
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt(th).await, None => String::new() };
-        let base = format!("{}{bot_prompt}", self.prompt_base(th, cwd).await);
+        let scratch = guardrails::scratch_prompt(cwd);
+        let base = format!("{}{bot_prompt}{scratch}", self.prompt_base(th, cwd).await);
         let (project, bot_id) = {
             let w = self.world().await;
             (
@@ -1371,6 +1372,7 @@ impl Actor {
             }
         }
         let gen = format!("{now}-{}", self.ag.seq()); self.ag.set_gen(&th, &gen);
+        guardrails::reset_turn(&th);
         let session = if self.person { String::new() } else { session_over.unwrap_or(session_w) }; // a copied session is never resumed in side-by-side mode; another login's is not either (`account_route`)
         let session = if fresh { String::new() } else { session };
         let resumed_session = session.clone();
