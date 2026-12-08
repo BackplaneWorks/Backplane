@@ -120,7 +120,7 @@ async fn spawn(c: &mut tokio::process::Command) -> std::io::Result<Child> {
     }
 }
 fn unset_env(k: &str) -> bool {
-    const EXACT: &[&str] = &["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL", "ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID", "OPENAI_ORGANIZATION_ID", "CODEX_AUTH_TOKEN",
+    const EXACT: &[&str] = &["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL", "ACCESS_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID", "OPENAI_ORGANIZATION_ID", "CODEX_AUTH_TOKEN",
         "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_SCOPES", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
         "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
         "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_AWS_API_KEY", "CLAUDE_CODE_API_KEY_HELPER", "CLAUDE_CODE_PROJECT_DIR_NAME",
@@ -161,12 +161,17 @@ pub struct Profile { pub id: String, pub provider: String, pub label: String, pu
 pub const SYNC: &str = "sync";
 /// The vault name of a sync account's token (`hub.`: the hub's own, never listed, run or set through the secret box).
 pub fn token_name(id: &str) -> String { format!("hub.account.{id}.token") }
-/// The account kind of an Anthropic-compatible gateway (OpenRouter, a local proxy): a base URL and an API key, no sign-in and no usage limits to read. Claude Code
-/// runs on it through `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` in a store of its own; the key is kept in the vault under [`token_name`], as a sync token is,
-/// never in the registry, the snapshot, an event or a log.
+/// The account kind of a gateway (OpenRouter, a local proxy): a base URL and an API key, no sign-in and no usage limits to read. Claude Code
+/// runs on an Anthropic-compatible gateway through `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, and Codex runs on an OpenAI-compatible
+/// gateway through `OPENAI_BASE_URL`, `OPENAI_API_KEY` and `model_providers.gateway`, each in a store of its own; the key is kept in the vault
+/// under [`token_name`], as a sync token is, never in the registry, the snapshot, an event or a log.
 pub const GATEWAY: &str = "gateway";
-/// The base URL a gateway account gets when none is given.
+/// The base URL a Claude gateway account gets when none is given.
 pub const GATEWAY_URL: &str = "https://openrouter.ai/api";
+/// The base URL a Codex gateway account gets when none is given.
+pub const CODEX_GATEWAY_URL: &str = "https://openrouter.ai/api/v1";
+/// Default gateway base URL for a provider when the caller omits `baseUrl`.
+pub fn default_gateway_url(provider: &str) -> &'static str { if provider == "codex" { CODEX_GATEWAY_URL } else { GATEWAY_URL } }
 /// Why a gateway account cannot run: its key is not in the vault (a locked vault, or it was removed).
 pub const GATEWAY_NO_KEY: &str = "This gateway account's API key is not available (the vault may be locked). Delete the account and add it again with its key.";
 /// A gateway's base URL as it is kept: https, or http to this machine only (a local proxy); no credentials, query, fragment, quote or space; no trailing slash.
@@ -234,7 +239,7 @@ pub trait Tokens: Send + Sync {
 pub struct VaultTokens;
 impl Tokens for VaultTokens {
     fn get(&self, id: &str) -> Option<String> { super::vault::own_get(&token_name(id)) }
-    fn put(&self, id: &str, label: &str, token: &str) -> bool { !super::vault::own_put(&token_name(id), token, &format!("Claude account credential: {label}")).starts_with("fail") }
+    fn put(&self, id: &str, label: &str, token: &str) -> bool { !super::vault::own_put(&token_name(id), token, &format!("Account credential: {label}")).starts_with("fail") }
     fn del(&self, id: &str) { if super::vault::own_get(&token_name(id)).is_some() { let _ = super::vault::own_del(&token_name(id)); } }
     fn open(&self) -> bool { super::vault::status()["locked"] != true }
 }
@@ -340,9 +345,26 @@ fn claude_pre(p: Option<&Profile>) -> &'static [&'static str] {
     // a gateway's key is no claude.ai login either: forcing one would make the CLI refuse it
     if p.map_or(false, |p| p.kind == SYNC || p.kind == GATEWAY) { &["--setting-sources", "user"] } else { &["--setting-sources", "user", "--settings", "{\"forceLoginMethod\":\"claudeai\"}"] }
 }
-/// A registry entry's kind is one this hub knows: a CLI login, a Claude sync token, or a Claude gateway with a base URL it can use.
+/// What goes before a Codex child's own arguments: file-backed auth store, and either the built-in `openai` provider (ChatGPT login)
+/// or an explicit `gateway` provider pointing at the account's base URL with its API key read from `OPENAI_API_KEY` (never in argv).
+pub fn codex_pre(p: &Profile) -> Vec<String> {
+    if p.kind == GATEWAY {
+        let base = Value::String(p.base_url.clone()).to_string();
+        return vec![
+            "-c".into(), "cli_auth_credentials_store=\"file\"".into(),
+            "-c".into(), "model_provider=\"gateway\"".into(),
+            "-c".into(), "model_providers.gateway.name=\"gateway\"".into(),
+            "-c".into(), format!("model_providers.gateway.base_url={base}"),
+            "-c".into(), "model_providers.gateway.env_key=\"OPENAI_API_KEY\"".into(),
+            "-c".into(), "model_providers.gateway.wire_api=\"responses\"".into(),
+            "-c".into(), "model_providers.gateway.supports_websockets=false".into(),
+        ];
+    }
+    vec!["-c".into(), "cli_auth_credentials_store=\"file\"".into(), "-c".into(), "model_provider=\"openai\"".into()]
+}
+/// A registry entry's kind is one this hub knows: a CLI login, a Claude sync token, or a Claude/Codex gateway with a base URL it can use.
 fn kind_ok(p: &Value) -> bool { match p["kind"].as_str().unwrap_or("") { "" => true, SYNC => p["provider"] == "claude" && p["origin"].as_str().map_or(true, |o| o.len() <= 128),
-    GATEWAY => p["provider"] == "claude" && !gateway_url(p["baseUrl"].as_str().unwrap_or("")).is_empty(), _ => false } }
+    GATEWAY => matches!(p["provider"].as_str(), Some("claude" | "codex")) && !gateway_url(p["baseUrl"].as_str().unwrap_or("")).is_empty(), _ => false } }
 /// What a registry entry keeps of its kind (the rest of a profile is the caller's).
 fn saved_kind(p: &Value) -> Profile {
     if p["kind"] == GATEWAY { let url = gateway_url(p["baseUrl"].as_str().unwrap_or("")); return Profile { kind: GATEWAY.into(), identity: gateway_identity(&url), base_url: url, ..Profile::default() } }
@@ -369,7 +391,7 @@ fn write_gateway_models(dir: &Path, rows: &[Value]) {
 /// #1162: a Codex sign-in that finished while the hub never took it (the hub stopped, or it missed the end) left the login in the attempt's store and the
 /// profile on none. On open such a profile takes that store (the newest, if several); the check after a restart then verifies it like any saved login.
 fn stranded_store(root: &Path, p: &Profile) -> Option<String> {
-    if p.provider != "codex" || !p.store.is_empty() || p.kind == SYNC { return None }
+    if p.provider != "codex" || !p.store.is_empty() || p.kind == SYNC || p.kind == GATEWAY { return None }
     let base = root.join(&p.id);
     if std::fs::symlink_metadata(&base).map_or(true, |m| !m.is_dir() || m.file_type().is_symlink()) { return None }
     std::fs::read_dir(&base).ok()?.flatten().filter_map(|e| {
@@ -421,12 +443,18 @@ impl Rpc {
     /// Killed, and its exit waited for a moment only: a missed exit (#1108) must not hold the op that closes it.
     async fn close(self) { crate::proc::kill_wait(self.child, Duration::from_secs(3)).await }
 }
-/// What a gateway account's child gets on top of its store: Claude Code talks to `url` with `key` as its bearer token (`ANTHROPIC_AUTH_TOKEN`), with no API key
-/// (an empty `ANTHROPIC_API_KEY`, so none the CLI finds elsewhere is sent there), and lists the gateway's own models (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`).
-/// The hub's own `ANTHROPIC_*` are removed first (`scrub_for`, `env_plan`), so only these reach it.
-pub fn gateway_env(url: &str, key: &str) -> Vec<(String, String)> {
+/// What a gateway account's child gets on top of its store, by provider:
+/// - Claude: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, empty `ANTHROPIC_API_KEY`, and `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`.
+/// - Codex: `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and `CODEX_API_KEY`.
+/// The hub's own `ANTHROPIC_*` / `OPENAI_*` / `CODEX_*` are removed first (`scrub_for`, `env_plan`), so only these reach the child.
+pub fn gateway_env_for(provider: &str, url: &str, key: &str) -> Vec<(String, String)> {
+    if provider == "codex" {
+        return vec![("OPENAI_BASE_URL".into(), url.into()), ("OPENAI_API_KEY".into(), key.into()), ("CODEX_API_KEY".into(), key.into())];
+    }
     vec![("ANTHROPIC_BASE_URL".into(), url.into()), ("ANTHROPIC_AUTH_TOKEN".into(), key.into()), ("ANTHROPIC_API_KEY".into(), String::new()), ("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(), "1".into())]
 }
+/// Claude gateway child variables (`gateway_env_for("claude", url, key)`).
+pub fn gateway_env(url: &str, key: &str) -> Vec<(String, String)> { gateway_env_for("claude", url, key) }
 /// The variables that point a CLI at one profile's store (`environment` sets them). The default login never inherits them: a hub started from a shell that
 /// ran under a profile (an agent's own Bash, after failover moved it) would otherwise run every default-login thread, and read its usage, under that profile.
 pub const STORE_ENV: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME"];
@@ -560,7 +588,7 @@ impl Accounts {
         let Some(p) = p else { return Ok(vec![]) };
         let mut env = self.store_environment(p)?;
         if p.kind == SYNC { env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), self.token(&p.id).filter(|t| !t.is_empty()).ok_or(())?)); }
-        if p.kind == GATEWAY { env.extend(gateway_env(&p.base_url, &self.token(&p.id).filter(|k| !k.is_empty()).ok_or(())?)); }
+        if p.kind == GATEWAY { env.extend(gateway_env_for(&p.provider, &p.base_url, &self.token(&p.id).filter(|k| !k.is_empty()).ok_or(())?)); }
         Ok(env)
     }
     /// `environment` without the token (the sign-in that makes one).
@@ -720,7 +748,11 @@ impl Accounts {
         let get = self.gateway_get.lock().unwrap().clone();
         let api = match get { Some(g) => Some(g(p.base_url.clone(), key.to_string()).await), None => None };
         if let Some(Ok((code @ (401 | 403), _))) = &api { return Err(super::claude_usage::gateway_refusal(*code)) }
-        let cli = self.claude_control(Some(p), "models").await.and_then(|r| r["models"].as_array().cloned()).unwrap_or_default();
+        let cli = if p.provider == "claude" {
+            self.claude_control(Some(p), "models").await.and_then(|r| r["models"].as_array().cloned()).unwrap_or_default()
+        } else {
+            vec![]
+        };
         let (body, answered, why) = match api {
             Some(Ok((200, b))) => (b, true, String::new()),
             Some(Ok((code, _))) => (Value::Null, false, super::claude_usage::gateway_refusal(code)),
@@ -1082,21 +1114,25 @@ impl Accounts {
         drop(job);
         res.map(|_| self.snapshot()).map_err(|_| refused.load(std::sync::atomic::Ordering::Relaxed).then(|| TURN_RUNNING.to_string()))
     }
-    /// Add a gateway account (`{op: add, provider: claude, kind: gateway, label, baseUrl, key}`): its URL in the registry, its key in the vault, then checked at once (its
+    /// Add a gateway account (`{op: add, provider: claude|codex, kind: gateway, label, baseUrl, key}`): its URL in the registry, its key in the vault, then checked at once (its
     /// models list). The key is never in the reply, the registry or a log; a refusal says only which part was wrong.
     async fn add_gateway(self: &Arc<Self>, r: &Value) -> Result<Value, Option<String>> {
-        let given = r["baseUrl"].as_str().map(str::trim).filter(|u| !u.is_empty()).unwrap_or(GATEWAY_URL);
+        let provider = match r["provider"].as_str().unwrap_or("claude") {
+            "" | "claude" => "claude",
+            "codex" => "codex",
+            _ => return Err(None),
+        };
+        let given = r["baseUrl"].as_str().map(str::trim).filter(|u| !u.is_empty()).unwrap_or_else(|| default_gateway_url(provider));
         let url = gateway_url(given);
         if url.is_empty() { return Err(Some("The gateway address must be an https:// URL (http:// only on this computer), with no user, query or fragment in it.".into())) }
         let key = r["key"].as_str().unwrap_or("").trim().to_string();
         if !gateway_key_ok(&key) { return Err(Some("Paste the gateway's API key (no spaces).".into())) }
-        if r["provider"].as_str().map_or(false, |p| p != "claude") { return Err(None) }
         let lab = label(r["label"].as_str().unwrap_or(""));
         let lab = if lab.is_empty() { if gateway_host(&url) == "openrouter.ai" { "OpenRouter".to_string() } else { gateway_host(&url) } } else { lab };
         let p = {
             let mut g = self.inner.lock().unwrap();
             if g.profiles.len() >= 12 { return Err(None) }
-            let p = Profile { id: new_id(), provider: "claude".into(), label: lab, epoch: 1, state: "unchecked".into(), identity: gateway_identity(&url), kind: GATEWAY.into(), base_url: url, ..Profile::default() };
+            let p = Profile { id: new_id(), provider: provider.into(), label: lab, epoch: 1, state: "unchecked".into(), identity: gateway_identity(&url), kind: GATEWAY.into(), base_url: url, ..Profile::default() };
             self.directory(&p).map_err(|_| None)?;
             g.profiles.push(p.clone()); if self.save(&mut g).is_err() { g.profiles.pop(); return Err(None) } p
         };
@@ -1427,7 +1463,7 @@ impl Accounts {
             if np.state == "expired" { return Err(EXPIRED.into()) }
             if np.epoch.to_string() != epoch || np.state != "connected" { return Err("Account identity changed; select this account again".to_string()) }
             let program = (self.resolve)(cmd)?;
-            let args: Vec<String> = if np.provider == "codex" { vec!["-c".into(), "cli_auth_credentials_store=\"file\"".into(), "-c".into(), "model_provider=\"openai\"".into()] }
+            let args: Vec<String> = if np.provider == "codex" { codex_pre(&np) }
                 else { claude_pre(Some(&np)).iter().map(|a| a.to_string()).collect() };
             Ok(LaunchPlan { program, env: self.environment(Some(&np)).map_err(|_| NO.to_string())?, args })
         }.await;
@@ -2170,6 +2206,100 @@ for l in sys.stdin:
         assert_eq!(p["state"], "disconnected"); assert!(p["message"].as_str().unwrap().contains("refused this API key"), "{p}");
         assert!(!s.to_string().contains("WRONG0000"));
         assert!(a.launch_plan(&id, &p["epoch"].as_u64().unwrap().to_string(), "claude").await.is_err());
+        let _ = std::fs::remove_dir_all(&h);
+    }
+    #[test] fn a_codex_gateway_child_runs_on_its_url_and_key_and_never_on_the_hubs_openai_variables() {
+        let h = crate::plat::tmp::dir("cgwenv");
+        let a = Arc::new(Accounts::open(&h, Arc::new(|p: &str| Ok(PathBuf::from(p)))));
+        let mem = Arc::new(MemTokens::default()); a.set_tokens(mem.clone());
+        let gw = Profile { id: new_id(), provider: "codex".into(), label: "Local Proxy".into(), epoch: 2, state: "connected".into(), kind: GATEWAY.into(), base_url: "http://localhost:8317/v1".into(), ..Profile::default() };
+        assert!(a.environment(Some(&gw)).is_err(), "no key: no child, never the person's own login");
+        let key = "sk-proxy-SECRET9988";
+        mem.put(&gw.id, "Local Proxy", key);
+        let e = a.environment(Some(&gw)).unwrap();
+        for (k, v) in [("OPENAI_BASE_URL", "http://localhost:8317/v1"), ("OPENAI_API_KEY", key), ("CODEX_API_KEY", key), ("RUST_LOG", "error")] {
+            assert!(e.contains(&(k.into(), v.into())), "{k}");
+        }
+        assert!(e.iter().any(|(k, v)| k == "CODEX_HOME" && v.contains(&gw.id)), "a store of its own: ~/.codex is never touched");
+        assert!(!e.iter().any(|(k, _)| k.starts_with("ANTHROPIC_")), "Codex gateway sets no Anthropic variables");
+        let args = codex_pre(&gw);
+        assert!(args.contains(&"model_provider=\"gateway\"".to_string()), "{args:?}");
+        assert!(args.contains(&"model_providers.gateway.base_url=\"http://localhost:8317/v1\"".to_string()), "{args:?}");
+        assert!(args.contains(&"model_providers.gateway.env_key=\"OPENAI_API_KEY\"".to_string()), "{args:?}");
+        assert!(args.contains(&"model_providers.gateway.wire_api=\"responses\"".to_string()), "{args:?}");
+        assert!(args.contains(&"model_providers.gateway.supports_websockets=false".to_string()), "{args:?}");
+        assert!(!args.join(" ").contains(key), "the API key must never appear in argv");
+        let cli = Profile { id: new_id(), kind: String::new(), base_url: String::new(), ..gw.clone() };
+        assert!(!a.environment(Some(&cli)).unwrap().iter().any(|(k, _)| k.starts_with("OPENAI_") || k == "CODEX_API_KEY"), "a ChatGPT Codex account gets no gateway env");
+        assert!(codex_pre(&cli).contains(&"model_provider=\"openai\"".to_string()));
+        // the hub's own OpenAI/Codex credentials (including CODEX_API_KEY) are scrubbed first, then the gateway's set
+        let host = || ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "CODEX_API_KEY", "CODEX_AUTH_TOKEN", "PATH"].iter().map(|s| s.to_string());
+        let (rm, set) = env_plan(host(), &e, true);
+        assert_eq!(rm.len(), 5, "{rm:?}"); assert!(!rm.contains(&"PATH".to_string())); assert_eq!(set, e);
+        let mut child: HashMap<String, String> = host().map(|k| (k.clone(), format!("hub-{k}"))).collect();
+        for k in &rm { child.remove(k); }
+        for (k, v) in &set { child.insert(k.clone(), v.clone()); }
+        assert_eq!((child["OPENAI_BASE_URL"].as_str(), child["OPENAI_API_KEY"].as_str(), child["CODEX_API_KEY"].as_str()), ("http://localhost:8317/v1", key, key));
+        assert!(!child.contains_key("OPENAI_ORG_ID") && !child.contains_key("CODEX_AUTH_TOKEN") && child["PATH"] == "hub-PATH");
+        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("OPENAI_BASE_URL", "https://hub.example/v1"); std::env::set_var("CODEX_API_KEY", "hub-codex-key");
+        let gone = scrub_for(&e);
+        assert!(gone.contains(&"OPENAI_BASE_URL".to_string()) && gone.contains(&"CODEX_API_KEY".to_string()), "scrub_for strips inherited Codex/OpenAI vars");
+        std::env::remove_var("OPENAI_BASE_URL"); std::env::remove_var("CODEX_API_KEY");
+        let _ = std::fs::remove_dir_all(&h);
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_codex_gateway_account_keeps_its_key_in_the_vault_lists_its_models_and_survives_a_restart() {
+        let h = crate::plat::tmp::dir("cgwadd");
+        let a = Arc::new(Accounts::open(&h, Arc::new(|p: &str| Ok(PathBuf::from(p)))));
+        let mem = Arc::new(MemTokens::default()); a.set_tokens(mem.clone());
+        let seen: Arc<Mutex<Vec<(String, String)>>> = Default::default();
+        a.set_gateway_get(fake_gateway(200, seen.clone()));
+        let key = "sk-or-v1-CODEXSECRET012345";
+        // empty baseUrl defaults to OpenRouter's OpenAI-compatible /api/v1 base
+        let s = a.request(&json!({"op":"add","provider":"codex","kind":"gateway","label":"","key":key})).await;
+        assert_eq!(s["error"], "", "{s}");
+        let id = s["made"].as_str().unwrap().to_string(); let p = prof(&s, &id);
+        assert_eq!((p["provider"].as_str().unwrap(), p["kind"].as_str().unwrap(), p["state"].as_str().unwrap(), p["label"].as_str().unwrap(), p["baseUrl"].as_str().unwrap(), p["identity"]["host"].as_str().unwrap()),
+            ("codex", GATEWAY, "connected", "OpenRouter", CODEX_GATEWAY_URL, "openrouter.ai"));
+        assert!(p["allowance"].is_null(), "no ChatGPT usage reading, nor a failed one");
+        assert_eq!(p["catalog"], json!([
+            {"id":"openai/gpt-6","label":"OpenAI: GPT-6 \u{b7} openai/gpt-6","efforts":[]},
+            {"id":"anthropic/claude-opus-5.5","label":"Anthropic: Claude Opus 5.5 \u{b7} anthropic/claude-opus-5.5","efforts":[]}
+        ]));
+        assert_eq!(seen.lock().unwrap().clone(), [(CODEX_GATEWAY_URL.to_string(), key.to_string())]);
+        assert_eq!(mem.get(&id).as_deref(), Some(key), "key kept only in vault");
+        let reg = std::fs::read_to_string(a.root().join("profiles.json")).unwrap();
+        assert!(!reg.contains(key) && !a.snapshot().to_string().contains(key) && reg.contains(CODEX_GATEWAY_URL));
+        // launch_plan works for codex, refuses claude, and passes gateway provider flags + env without key in argv
+        let epoch = p["epoch"].as_u64().unwrap();
+        assert!(a.launch_plan(&id, &epoch.to_string(), "claude").await.is_err());
+        let plan = a.launch_plan(&id, &epoch.to_string(), "codex").await.unwrap();
+        assert!(plan.env.contains(&("OPENAI_BASE_URL".into(), CODEX_GATEWAY_URL.into())));
+        assert!(plan.env.contains(&("OPENAI_API_KEY".into(), key.into())));
+        assert!(plan.env.contains(&("CODEX_API_KEY".into(), key.into())));
+        assert!(plan.args.contains(&"model_provider=\"gateway\"".to_string()) && !plan.args.join(" ").contains(key));
+        // local OpenAI-compatible proxy (e.g. CLIProxyAPI / Ollama shape with no supported_parameters)
+        a.set_gateway_get(Arc::new(|_url: String, _key: String| Box::pin(async {
+            Ok((200, json!({"object":"list","data":[{"id":"gpt-5.4","object":"model"},{"id":"o3","object":"model"}]})))
+        })));
+        let local = a.request(&json!({"op":"add","provider":"codex","kind":"gateway","label":"","baseUrl":"http://localhost:8317/v1","key":"sk-local-proxy-0001"})).await;
+        assert_eq!(local["error"], "", "{local}");
+        let lid = local["made"].as_str().unwrap().to_string(); let lp = prof(&local, &lid);
+        assert_eq!((lp["provider"].as_str().unwrap(), lp["label"].as_str().unwrap(), lp["state"].as_str().unwrap()), ("codex", "localhost", "connected"));
+        assert_eq!(lp["catalog"], json!([{"id":"gpt-5.4","label":"gpt-5.4","efforts":[]},{"id":"o3","label":"o3","efforts":[]}]));
+        // restart preserves Codex gateway provider, baseUrl, and cached models without leaking keys
+        let again = Accounts::open(&h, Arc::new(|p: &str| Ok(PathBuf::from(p))));
+        let sp = again.snapshot(); let q = prof(&sp, &id);
+        assert_eq!((q["provider"].as_str().unwrap(), q["kind"].as_str().unwrap(), q["baseUrl"].as_str().unwrap(), q["catalog"].as_array().unwrap().len()), ("codex", GATEWAY, CODEX_GATEWAY_URL, 2));
+        assert!(!std::fs::read_to_string(a.root().join(&id).join(GATEWAY_MODELS)).unwrap().contains(key));
+        // refusal marks disconnected without leaking key and blocks launch_plan
+        a.set_gateway_get(fake_gateway(401, Default::default()));
+        let bad = a.request(&json!({"op":"add","provider":"codex","kind":"gateway","label":"Bad","baseUrl":"http://127.0.0.1:8317/v1","key":"sk-bad-CODEX9999"})).await;
+        let bid = bad["made"].as_str().unwrap().to_string(); let bp = prof(&bad, &bid);
+        assert_eq!(bp["state"], "disconnected"); assert!(!bad.to_string().contains("CODEX9999"));
+        assert!(a.launch_plan(&bid, &bp["epoch"].as_u64().unwrap().to_string(), "codex").await.is_err());
+        // remove drops key from vault
+        assert_eq!(a.request(&json!({"op":"remove","profile":id})).await["error"], ""); assert!(mem.get(&id).is_none());
         let _ = std::fs::remove_dir_all(&h);
     }
 

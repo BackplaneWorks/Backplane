@@ -3,6 +3,7 @@
 //! installed (a stand-in test hub, a fresh machine) they are empty. The hub's detection (models_probe.rs) replaces the built-in value
 //! with what the machine's CLIs report (`set_live`); `info` and `all` answer the value in force.
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 
 pub use super::model_compat::{model_compatible, sanitize_model};
@@ -13,25 +14,32 @@ pub const CLAUDE: &[&str] = &["fable", "opus", "sonnet", "haiku"];
 /// The detected info as detected, as served (with `accepts`), its `models.all`, the served info parsed, and `models.all` parsed, once the hub has detected (or read its cache), or a gateway
 /// account's models were accepted; None: the built-in value.
 static LIVE: RwLock<Option<(String, String, String, Arc<Value>, Arc<Value>)>> = RwLock::new(None);
-/// The models Claude threads may run beyond the detected list: those of the hub's Claude gateway accounts (accounts_io.rs `GATEWAY`, `set_accepts`). The info in force carries
-/// them as `accepts: {claude: [...]}` only when there are some, so every sanitizer (`model_compatible`) keeps a gateway thread's model; the picker never lists them
-/// from there (a thread on the gateway gets its account's catalog, present/keys.rs `info_for_thread`).
-static ACCEPTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// The models Claude and Codex threads may run beyond the detected list: those of the hub's gateway accounts (accounts_io.rs `GATEWAY`, `set_accepts_map`). The info in force carries
+/// them as `accepts: {claude: [...], codex: [...]}` (omitting empty providers) only when there are some, so every sanitizer (`model_compatible`) keeps a gateway thread's model;
+/// the picker never lists them from there (a thread on the gateway gets its account's catalog, present/keys.rs `info_for_thread`).
+static ACCEPTS: RwLock<BTreeMap<String, Vec<String>>> = RwLock::new(BTreeMap::new());
 fn served(raw: &str) -> (String, String, String, Arc<Value>, Arc<Value>) {
     let accepts = ACCEPTS.read().map(|a| a.clone()).unwrap_or_default();
     let mut parsed = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
-    let text = if accepts.is_empty() || !parsed.is_object() { raw.to_string() } else { parsed["accepts"] = json!({"claude": accepts}); parsed.to_string() };
+    let text = if accepts.is_empty() || !parsed.is_object() { raw.to_string() } else { parsed["accepts"] = json!(accepts); parsed.to_string() };
     let all_val = all_value_of(&parsed);
     let all = all_val.to_string();
     (raw.to_string(), text, all, Arc::new(parsed), Arc::new(all_val))
 }
-/// The gateway accounts' models become the ones Claude threads may run beyond the detected list (`ACCEPTS`); answers whether that changed.
-pub fn set_accepts(mut ids: Vec<String>) -> bool {
-    ids.sort(); ids.dedup();
-    { let mut a = ACCEPTS.write().unwrap_or_else(|e| e.into_inner()); if *a == ids { return false } *a = ids; }
+/// The gateway accounts' models per provider become the ones threads of that provider may run beyond the detected list (`ACCEPTS`); answers whether that changed.
+pub fn set_accepts_map(mut map: BTreeMap<String, Vec<String>>) -> bool {
+    for ids in map.values_mut() { ids.sort(); ids.dedup(); }
+    map.retain(|k, ids| !k.is_empty() && !ids.is_empty());
+    { let mut a = ACCEPTS.write().unwrap_or_else(|e| e.into_inner()); if *a == map { return false } *a = map; }
     let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
     let raw = g.as_ref().map(|x| x.0.clone()).unwrap_or_else(builtin);
     *g = Some(served(&raw)); true
+}
+/// The gateway accounts' models become the ones Claude threads may run beyond the detected list (`ACCEPTS`); answers whether that changed.
+pub fn set_accepts(ids: Vec<String>) -> bool {
+    let mut map = BTreeMap::new();
+    if !ids.is_empty() { map.insert("claude".to_string(), ids); }
+    set_accepts_map(map)
 }
 static BUILTIN_VAL: OnceLock<Arc<Value>> = OnceLock::new();
 static BUILTIN_ALL_VAL: OnceLock<Arc<Value>> = OnceLock::new();
