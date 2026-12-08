@@ -795,6 +795,32 @@ pub async fn plan_shown(hub: &Arc<Hub>, pcb: &str) -> (Value, bool, bool) {
     if !plan.is_null() { plan["placements"] = json!(super::placements_now(pcb).await); plan["seed"] = json!(seeded); }
     (plan, live, seeded)
 }
+/// Overlay host-tracked in-flight `plan_route` activity onto a live, unpaused panel so clients
+/// immediately show `Routing` + `Stop routing` while KiCad's synchronous `RoutePlan` executes.
+pub fn apply_in_flight(d: &mut Value, pcb: &str) {
+    if d["live"] != true || d["paused"] == true { return }
+    let Some(ids) = super::in_flight_ids(pcb) else { return };
+    d["routing"] = json!(true);
+    let mut marked = false;
+    if let Some(layers) = d.get_mut("layers").and_then(Value::as_array_mut) {
+        for layer in layers.iter_mut() {
+            if let Some(items) = layer.get_mut("items").and_then(Value::as_array_mut) {
+                for it in items.iter_mut() {
+                    if it["state"].as_str() == Some("routing") { marked = true; continue }
+                    if it["state"].as_str() != Some("approved") { continue }
+                    let id = it["id"].as_str().unwrap_or("");
+                    let matches = ids.is_empty() || ids.iter().any(|x| x == id);
+                    if matches && !marked {
+                        it["state"] = json!("routing");
+                        it["state_label"] = json!("Routing");
+                        marked = true;
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Publish the panel for a project (its .kicad_pro): the open KiCad's plan, else the saved one.
 pub async fn publish(hub: &Arc<Hub>, pro: &str) {
     let pcb = pcb_of(pro); if pcb.is_empty() { return }
@@ -803,6 +829,7 @@ pub async fn publish(hub: &Arc<Hub>, pro: &str) {
     // the person's switch, pause state, and plans an agent asked about on the project's other boards
     d["on"] = json!(super::is_on(hub.setting(super::SETTING).await.as_deref().unwrap_or("")));
     d["paused"] = json!(super::is_paused(&pcb));
+    apply_in_flight(&mut d, &pcb);
     d["guide"] = build_guide(&d);
     let top = project_top(pro);
     d["elsewhere"] = json!(elsewhere(&super::events::asking_boards(), &pcb, &top));

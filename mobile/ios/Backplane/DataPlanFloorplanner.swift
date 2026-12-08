@@ -152,6 +152,7 @@ struct DataPlanFloorplannerView: View {
     @State private var selectedVertex: (id: String, idx: Int)? = nil
     @State private var inspectorOpen = false
     @State private var stackupOpen = false
+    @State private var showCanvas = false
     @State private var cam: PlanCamera? = nil
     @State private var cameraIsFitted = true
     @State private var canvasSize: CGSize = .zero
@@ -247,7 +248,22 @@ struct DataPlanFloorplannerView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                 } else {
-                    layerStripView(layers: layers, copper: panel.copperLayers, curLayer: curLayer, layerObj: layerObj, board: board, pro: pro)
+                    HStack(spacing: 6) {
+                        Button(Tr.k("gpui.mgmt.plan.view.list")) { showCanvas = false }
+                            .buttonStyle(DButton(primary: !showCanvas, compact: true))
+                        Button(Tr.k("gpui.mgmt.plan.view.canvas")) { showCanvas = true }
+                            .buttonStyle(DButton(primary: showCanvas, compact: true))
+                        Spacer(minLength: 4)
+                        if !panel.stackupSummary.isEmpty || !panel.impedances.isEmpty {
+                            Button(Tr.k("gpui.mgmt.plan.stackup.short") + (stackupOpen ? " ▾" : " ▸")) {
+                                stackupOpen.toggle()
+                            }
+                            .buttonStyle(DButton(primary: stackupOpen, compact: true))
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(BackplaneDesign.panel)
+                    DLine()
                     if stackupOpen && (!panel.stackupSummary.isEmpty || !panel.impedances.isEmpty) {
                         VStack(alignment: .leading, spacing: 2) {
                             if !panel.stackupSummary.isEmpty {
@@ -262,11 +278,16 @@ struct DataPlanFloorplannerView: View {
                         .background(BackplaneDesign.background)
                         DLine()
                     }
-                    canvasArea(panel: panel, pro: pro, layers: layers, curLayer: curLayer, board: board, draw: draw)
-                    if !selectedId.isEmpty {
-                        steeringBar(panel: panel, pro: pro, layerObj: layerObj, draw: draw)
+                    if showCanvas {
+                        layerStripView(layers: layers, copper: panel.copperLayers, curLayer: curLayer, layerObj: layerObj, board: board, pro: pro)
+                        canvasArea(panel: panel, pro: pro, layers: layers, curLayer: curLayer, board: board, draw: draw)
+                        if !selectedId.isEmpty {
+                            steeringBar(panel: panel, pro: pro, layerObj: layerObj, draw: draw)
+                        } else {
+                            quickPickStrip(layerObj: layerObj, pro: pro)
+                        }
                     } else {
-                        quickPickStrip(layerObj: layerObj, pro: pro)
+                        routeListView(panel: panel, layers: layers, pro: pro)
                     }
                 }
             }
@@ -340,14 +361,16 @@ struct DataPlanFloorplannerView: View {
                         .foregroundStyle(stCol)
                         .padding(.horizontal, 4).padding(.vertical, 1)
                         .overlay(Rectangle().strokeBorder(stCol, lineWidth: 1))
-                    if panel.revision > 0 {
-                        let revStr = "v" + String(panel.revision)
-                        Text(revStr).dmono(10).foregroundStyle(BackplaneDesign.dim)
-                    }
                     if panel.total > 0 {
-                        Text(Tr.gpui_mgmt_plan_done_of(done: "\(panel.done)", total: "\(panel.total)"))
+                        let countTxt: String = {
+                            if panel.status == "verified" { return "\(panel.total)/\(panel.total) verified" }
+                            if panel.seed { return "\(panel.total) \(panel.total == 1 ? "route" : "routes")" }
+                            if panel.awaiting > 0 { return "\(panel.awaiting) to review" }
+                            return "\(panel.done)/\(panel.total) routed"
+                        }()
+                        Text(countTxt)
                             .dmono(10)
-                            .foregroundStyle(panel.awaiting > 0 ? BackplaneDesign.warn : BackplaneDesign.dim)
+                            .foregroundStyle(panel.awaiting > 0 && !panel.seed ? BackplaneDesign.warn : BackplaneDesign.dim)
                             .lineLimit(1)
                     } else if panel.awaiting > 0 {
                         Text(Tr.gpui_mgmt_plan_awaiting_short(n: "\(panel.awaiting)"))
@@ -541,6 +564,121 @@ struct DataPlanFloorplannerView: View {
         .frame(height: 3)
     }
 
+    private func statePillColor(_ st: String) -> Color {
+        switch st {
+        case "blocked", "failed": return BackplaneDesign.bad
+        case "routing", "approved": return BackplaneDesign.accent
+        case "routed", "verified": return BackplaneDesign.ok
+        case "proposed", "edited": return BackplaneDesign.warn
+        default: return BackplaneDesign.dim
+        }
+    }
+
+    private func routeListView(panel: PlanPanel, layers: [PlanLayer], pro: String) -> some View {
+        let nonEmpty = layers.filter { !$0.items.isEmpty }
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(nonEmpty, id: \.layer) { l in
+                    let title = PlanFloorplannerLogic.layerDisplayTitle(l.layer, copper: panel.copperLayers, allLayers: layers)
+                    let hasAwait = !panel.seed && l.items.contains { $0.state == "proposed" || $0.state == "edited" }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(title).dmono(11, bold: true).foregroundStyle(BackplaneDesign.text)
+                            Text("\(l.done)/\(l.total) routed").dmono(10).foregroundStyle(BackplaneDesign.dim)
+                            Spacer(minLength: 4)
+                            if hasAwait {
+                                Button(Tr.k("gpui.mgmt.plan.layer")) {
+                                    Task { try? await client.planApprove(pro, layer: l.layer, ids: [], approve: true) }
+                                }
+                                .buttonStyle(DButton(compact: true))
+                                Button(Tr.k("gpui.mgmt.plan.reject")) {
+                                    Task { try? await client.planApprove(pro, layer: l.layer, ids: [], approve: false) }
+                                }
+                                .buttonStyle(DButton(compact: true))
+                            }
+                        }
+                        if !l.subtitle.isEmpty {
+                            Text(l.subtitle).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(BackplaneDesign.panel)
+                    DLine()
+
+                    ForEach(l.items) { it in
+                        let colRgb = it.kind == "plane"
+                            ? PlanFloorplannerLogic.railColorRGB(it.name, fallback: it.color)
+                            : PlanFloorplannerLogic.busColorRGB(it.name, fallback: it.color)
+                        let pillCol = statePillColor(it.state)
+                        let pillTxt = it.stateLabel.isEmpty ? it.state.capitalized : it.stateLabel
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Rectangle().fill(Color(rgb: colRgb)).frame(width: 10, height: 10)
+                                Text(it.name.isEmpty ? it.id : it.name)
+                                    .dui(13, weight: .medium)
+                                    .foregroundStyle(BackplaneDesign.text)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(pillTxt)
+                                    .dmono(10, bold: true)
+                                    .foregroundStyle(pillCol)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .overlay(Capsule().strokeBorder(pillCol, lineWidth: 1))
+                            }
+                            if !it.why.isEmpty {
+                                Text(it.why).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(2)
+                            }
+                            if !it.problemText.isEmpty || it.state == "failed" {
+                                Text(it.problemText.isEmpty ? "Routing failed — adjust width/layer or add a note, then retry" : it.problemText)
+                                    .dmono(10).foregroundStyle(BackplaneDesign.bad)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !panel.seed && (it.state == "proposed" || it.state == "edited" || it.state == "blocked" || it.state == "failed" || it.state == "rejected") {
+                                HStack(spacing: 6) {
+                                    if it.state == "proposed" || it.state == "edited" {
+                                        Button(Tr.k("android.hub.machines.approve")) {
+                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
+                                        }
+                                        .buttonStyle(DButton(compact: true))
+                                        Button(Tr.k("gpui.mgmt.plan.reject")) {
+                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: false) }
+                                        }
+                                        .buttonStyle(DButton(compact: true))
+                                    } else if it.state == "blocked" {
+                                        Button("Inspect blocker") {
+                                            selectedId = it.id; inspectorOpen = true
+                                        }
+                                        .buttonStyle(DButton(compact: true))
+                                    } else if it.state == "failed" {
+                                        Button("Retry") {
+                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
+                                        }
+                                        .buttonStyle(DButton(compact: true))
+                                    } else if it.state == "rejected" {
+                                        Button(Tr.k("android.hub.machines.approve")) {
+                                            Task { try? await client.planApprove(pro, layer: "", ids: [it.id], approve: true) }
+                                        }
+                                        .buttonStyle(DButton(compact: true))
+                                    }
+                                    Spacer()
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(selectedId == it.id ? BackplaneDesign.raised : BackplaneDesign.background)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            selectedId = it.id
+                            inspectorOpen = true
+                        }
+                        DLine()
+                    }
+                }
+            }
+        }
+        .background(BackplaneDesign.background)
+    }
+
     private func layerStripView(layers: [PlanLayer], copper: [PlanCopperLayer], curLayer: String, layerObj: PlanLayer?, board: PlanBoardGeom, pro: String) -> some View {
         let hasAwaiting = layerObj?.items.contains(where: { $0.state == "proposed" || $0.state == "edited" }) == true
         let subtitle = (layerObj?.subtitle.isEmpty == false ? layerObj?.subtitle : layerObj?.stackup) ?? ""
@@ -593,18 +731,14 @@ struct DataPlanFloorplannerView: View {
                 .buttonStyle(DButton(compact: true))
                 .accessibilityIdentifier("plan.fit")
                 if hasAwaiting {
-                    Button {
+                    Button(Tr.k("android.hub.machines.approve")) {
                         Task { try? await client.planApprove(pro, layer: curLayer, ids: [], approve: true) }
-                    } label: {
-                        Text("✓").dmono(12, bold: true).foregroundStyle(BackplaneDesign.ok).frame(width: 28, height: 28)
-                            .background(BackplaneDesign.raised).overlay(Rectangle().strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                    }.buttonStyle(.plain).accessibilityLabel(Tr.t("Approve layer"))
-                    Button {
+                    }
+                    .buttonStyle(DButton(compact: true))
+                    Button(Tr.k("gpui.mgmt.plan.reject")) {
                         Task { try? await client.planApprove(pro, layer: curLayer, ids: [], approve: false) }
-                    } label: {
-                        Text("✗").dmono(12, bold: true).foregroundStyle(BackplaneDesign.bad).frame(width: 28, height: 28)
-                            .background(BackplaneDesign.raised).overlay(Rectangle().strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                    }.buttonStyle(.plain).accessibilityLabel(Tr.k("gpui.mgmt.plan.rejectlayer"))
+                    }
+                    .buttonStyle(DButton(compact: true))
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 4)

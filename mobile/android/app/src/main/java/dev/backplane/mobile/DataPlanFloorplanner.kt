@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -318,23 +319,19 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 DText(Msg.gpui_mgmt_plan_before, dcs.onSurface, 13, bold = true, lines = 1)
-                if (!panel.empty) {
-                    DMono(stLabel, stColor, 10, Modifier.border(BorderStroke(1.dp, stColor), androidx.compose.foundation.shape.CircleShape).padding(horizontal = 7.dp, vertical = 1.dp), bold = true)
-                    if (panel.revision > 0) {
-                        val revTag = "v" + panel.revision
-                        DMono(revTag, dfaint, 10)
-                    }
-                    val countStr = when {
-                        panel.total > 0 -> Msg.gpui_mgmt_plan_done_of(panel.done, panel.total)
-                        panel.awaiting > 0 -> Msg.gpui_mgmt_plan_awaiting_short(panel.awaiting)
-                        else -> ""
-                    }
-                    if (countStr.isNotEmpty()) {
-                        DMono(countStr, if (panel.awaiting > 0) dwarn else dcs.onSurfaceVariant, 10, Modifier.weight(1f))
+                    if (!panel.empty) {
+                        DMono(stLabel, stColor, 10, Modifier.border(BorderStroke(1.dp, stColor), androidx.compose.foundation.shape.CircleShape).padding(horizontal = 7.dp, vertical = 1.dp), bold = true)
+                        val countStr = when {
+                            panel.awaiting > 0 && !panel.seed -> Msg.gpui_mgmt_plan_awaiting_short(panel.awaiting)
+                            panel.total > 0 -> Msg.gpui_mgmt_plan_done_of(panel.done, panel.total)
+                            else -> ""
+                        }
+                        if (countStr.isNotEmpty()) {
+                            DMono(countStr, if (panel.awaiting > 0 && !panel.seed) dwarn else dcs.onSurfaceVariant, 10, Modifier.weight(1f))
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
                     } else {
-                        Spacer(Modifier.weight(1f))
-                    }
-                } else {
                     Spacer(Modifier.weight(1f))
                 }
                 PlanMiniChip(Msg.gpui_bots_recall_on, panel.on) { scope.launch { runCatching { DataClient.planEnable(pro, true) } } }
@@ -478,6 +475,117 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
             return@Column
         }
 
+        var showCanvas by remember { mutableStateOf(false) }
+        Row(
+            Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            PlanMiniChip(Msg.gpui_mgmt_plan_view_list, !showCanvas) { showCanvas = false }
+            PlanMiniChip(Msg.gpui_mgmt_plan_view_canvas, showCanvas) { showCanvas = true }
+            Spacer(Modifier.weight(1f))
+            if (panel.stackupSummary.isNotEmpty() || panel.impedances.isNotEmpty()) {
+                val stTxt = Msg.gpui_mgmt_plan_stackup_short + (if (stackupOpen) " ▾" else " ▸")
+                PlanMiniChip(stTxt, stackupOpen) { stackupOpen = !stackupOpen }
+            }
+        }
+        DLine()
+        if (stackupOpen && (panel.stackupSummary.isNotEmpty() || panel.impedances.isNotEmpty())) {
+            Column(Modifier.fillMaxWidth().background(dcs.background).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (panel.stackupSummary.isNotEmpty()) DMono(panel.stackupSummary, dcs.onSurfaceVariant, 10, lines = 3)
+                panel.impedances.forEach { imp -> DMono("· $imp", dfaint, 10) }
+            }
+            DLine()
+        }
+
+        if (!showCanvas) {
+            val nonEmptyLayers = remember(layers) { layers.filter { it.items.isNotEmpty() } }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                nonEmptyLayers.forEach { l ->
+                    val lTitle = PlanFloorplannerModel.layerDisplayTitle(l.layer, panel.copperLayers, layers)
+                    val lAwait = !panel.seed && l.items.any { it.state == "proposed" || it.state == "edited" }
+                    Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            DMono(lTitle, dcs.onSurface, 11, bold = true)
+                            DMono(Msg.gpui_mgmt_plan_done_of(l.done, l.total), dcs.onSurfaceVariant, 10, Modifier.weight(1f))
+                            if (lAwait) {
+                                PlanMiniChip(Msg.gpui_mgmt_plan_layer, false) {
+                                    scope.launch { runCatching { DataClient.planApprove(pro, l.layer, emptyList(), true) } }
+                                }
+                                PlanMiniChip(Msg.gpui_mgmt_plan_reject, false) {
+                                    scope.launch { runCatching { DataClient.planApprove(pro, l.layer, emptyList(), false) } }
+                                }
+                            }
+                        }
+                        if (l.subtitle.isNotEmpty()) DMono(l.subtitle, dfaint, 10)
+                    }
+                    DLine()
+                    l.items.forEach { it ->
+                        val colInt = if (it.kind == "plane") PlanFloorplannerModel.railColorRgb(it.name, it.color) else PlanFloorplannerModel.busColorRgb(it.name, it.color)
+                        val pillCol = when (it.state) {
+                            "blocked", "failed" -> dcs.error
+                            "routing", "approved" -> dcs.primary
+                            "routed", "verified" -> dok
+                            "proposed", "edited" -> dwarn
+                            else -> dfaint
+                        }
+                        val pillTxt = it.stateLabel.ifEmpty { it.state }
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .background(if (selectedId == it.id) dcs.surfaceVariant else dcs.background)
+                                .clickable { selectedId = it.id; inspectorOpen = true }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(Modifier.size(10.dp).background(Color(0xFF000000 or (colInt.toLong() and 0xFFFFFF))))
+                                DText(it.name.ifEmpty { it.id }, dcs.onSurface, 13, Modifier.weight(1f), bold = true, lines = 1)
+                                DMono(
+                                    pillTxt, pillCol, 10,
+                                    Modifier.border(BorderStroke(1.dp, pillCol), androidx.compose.foundation.shape.CircleShape).padding(horizontal = 7.dp, vertical = 1.dp),
+                                    bold = true,
+                                )
+                            }
+                            if (it.why.isNotEmpty()) DMono(it.why, dcs.onSurfaceVariant, 10, lines = 2)
+                            if (it.problemText.isNotEmpty()) DMono(it.problemText, dcs.error, 10, lines = 3)
+                            if (!panel.seed && (it.state == "proposed" || it.state == "edited" || it.state == "blocked" || it.state == "failed" || it.state == "rejected")) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    when (it.state) {
+                                        "proposed", "edited" -> {
+                                            PlanMiniChip(Msg.android_hub_machines_approve, false) {
+                                                scope.launch { runCatching { DataClient.planApprove(pro, "", listOf(it.id), true) } }
+                                            }
+                                            PlanMiniChip(Msg.gpui_mgmt_plan_reject, false) {
+                                                scope.launch { runCatching { DataClient.planApprove(pro, "", listOf(it.id), false) } }
+                                            }
+                                        }
+                                        "blocked" -> {
+                                            val inspectLbl = if (panel.guide?.primaryAction == "inspect_blocker" && panel.guide.primaryLabel.isNotEmpty()) panel.guide.primaryLabel else Msg.gpui_mgmt_plan_st_blocked
+                                            PlanMiniChip(inspectLbl, false) {
+                                                selectedId = it.id; inspectorOpen = true
+                                            }
+                                        }
+                                        "failed" -> {
+                                            PlanMiniChip(Msg.tools_retry, false) {
+                                                scope.launch { runCatching { DataClient.planApprove(pro, "", listOf(it.id), true) } }
+                                            }
+                                        }
+                                        "rejected" -> {
+                                            PlanMiniChip(Msg.android_hub_machines_approve, false) {
+                                                scope.launch { runCatching { DataClient.planApprove(pro, "", listOf(it.id), true) } }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        DLine()
+                    }
+                }
+            }
+            return@Column
+        }
+
         // Single horizontal canonical layer chip bar
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 5.dp),
@@ -526,17 +634,13 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                 PlanMiniChip(stTxt, stackupOpen) { stackupOpen = !stackupOpen }
             }
             PlanMiniChip(Msg.gpui_mgmt_plan_fit, false, onClick = fitCameraNow)
-            if (hasAwaiting) {
-                Box(
-                    Modifier.size(28.dp).clip(dShape).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
-                        .clickable { scope.launch { runCatching { DataClient.planApprove(pro, curLayer, emptyList(), true) } } },
-                    contentAlignment = Alignment.Center,
-                ) { DMono("✓", dok, 12, bold = true) }
-                Box(
-                    Modifier.size(28.dp).clip(dShape).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
-                        .clickable { scope.launch { runCatching { DataClient.planApprove(pro, curLayer, emptyList(), false) } } },
-                    contentAlignment = Alignment.Center,
-                ) { DMono("✗", dcs.error, 12, bold = true) }
+            if (hasAwaiting && !panel.seed) {
+                PlanMiniChip(Msg.android_hub_machines_approve, false) {
+                    scope.launch { runCatching { DataClient.planApprove(pro, curLayer, emptyList(), true) } }
+                }
+                PlanMiniChip(Msg.gpui_mgmt_plan_reject, false) {
+                    scope.launch { runCatching { DataClient.planApprove(pro, curLayer, emptyList(), false) } }
+                }
             }
         }
         if (stackupOpen && (panel.stackupSummary.isNotEmpty() || panel.impedances.isNotEmpty())) {
