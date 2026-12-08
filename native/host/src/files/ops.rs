@@ -69,6 +69,17 @@ pub fn read(root: &Path, rel: &str) -> Result<Vec<u8>, String> {
     if lm.len() as usize > MAX_WRITE { return Err("too large to download here".into()) }
     std::fs::read(&p).map_err(|e| e.to_string())
 }
+/// The file `/files/get?inline=1` shows in place (a PDF, a picture, a video): checked as `read` checks, then served by the caller
+/// from disk with ranges (serve::send), so a long video plays without being read whole. Only media types: an inline page never runs a script.
+pub fn inline_path(root: &Path, rel: &str) -> Result<(PathBuf, &'static str), String> {
+    if !fm::files_safe(rel) || rel.is_empty() { return Err("that path is not in this project".into()) }
+    if read_forbidden(rel) { return Err("that file is never served".into()) }
+    let l = rel.to_ascii_lowercase();
+    let media = [".pdf", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".mp4", ".mov", ".m4v", ".webm"];
+    if !media.iter().any(|e| l.ends_with(e)) { return Err("not a file shown in place".into()) }
+    let d = fm::contained(root, &fm::parent(rel)).ok_or_else(|| dir::UNAVAILABLE.to_string())?;
+    Ok((d.join(fm::last(rel)), fm::ctype(rel)))
+}
 /// The first lines of a text file for the preview, bounded.
 pub fn read_text(root: &Path, rel: &str, max: usize) -> Result<String, String> {
     let b = read(root, rel)?; let cut = b.len().min(max);

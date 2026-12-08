@@ -307,7 +307,7 @@ pub async fn is_repo(cwd: &str) -> bool { let r = run_ro(cwd, &["rev-parse", "--
 pub async fn status(cwd: &str) -> String { flat(seq(run_ro(cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "--branch", "-uall"]).await, true)) }
 
 /// Run `git args` in `cwd` and return raw stdout bytes (no stderr merged, no UTF-8 lossy conversion) on exit 0.
-async fn run_stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+pub(crate) async fn run_stdout_bytes(cwd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
     if let Some(why) = write_refused(crate::copy::on(), true, "git") { return Err(why) }
     if cwd.is_empty() { return Err("No working folder: refusing to use the hub working directory".into()) }
     if crate::copy::refused("git", args) { return Err(crate::copy::refusal("git")) }

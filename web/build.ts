@@ -355,6 +355,10 @@ function buildCss(): string {
   if (existsSync(respCss)) {
     parts.push(readFileSync(respCss, "utf8"));
   }
+  const filesCss = join(SRC_DIR, "viewers/files.css");
+  if (existsSync(filesCss)) {
+    parts.push(readFileSync(filesCss, "utf8"));
+  }
   const botTasksCss = join(SRC_DIR, "bot-tasks.css");
   if (existsSync(botTasksCss)) {
     parts.push(readFileSync(botTasksCss, "utf8"));
@@ -459,6 +463,9 @@ async function buildInto(outDir: string): Promise<void> {
   if (existsSync(workerEntry)) entrypoints.push(workerEntry);
   const termEntry = join(SRC_DIR, "viewers/terminal.ts");
   if (existsSync(termEntry)) entrypoints.push(termEntry);
+  // the side explorer's editor (CodeMirror 6, vendored): its own lazy chunk, loaded when a text file first opens
+  const editorEntry = join(SRC_DIR, "viewers/editor.ts");
+  if (existsSync(editorEntry)) entrypoints.push(editorEntry);
 
   const res = await Bun.build({
     entrypoints,

@@ -56,7 +56,7 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
         }
@@ -1211,6 +1211,8 @@ fn static_asset_built(path: &str, paired: bool) -> Option<(&'static str, &'stati
         "/assets/app.js" if paired => asset!("application/javascript", "assets/app.js"),
         "/assets/mesh-worker.js" if paired => asset!("application/javascript", "assets/mesh-worker.js"),
         "/assets/terminal.js" if paired => asset!("application/javascript", "assets/terminal.js"),
+        // the Files page's editor (CodeMirror 6, MIT), loaded when a text file first opens
+        "/assets/editor.js" if paired => asset!("application/javascript", "assets/editor.js"),
         "/assets/xterm.css" if paired => asset!("text/css", "assets/xterm.css"),
         "/assets/style.css" => asset!("text/css", "assets/style.css"),
         "/assets/favicon.svg" => asset!("image/svg+xml", "assets/favicon.svg"),

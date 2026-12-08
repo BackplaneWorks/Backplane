@@ -1,6 +1,7 @@
 //! M6 files stream: the Files tab (`files.dir`), `/img`, and what follows (plots, git, KiCad IPC).
 //! Registers its handlers with the hub through api.rs; the one line in main.rs is `files::start`.
 pub mod dir;
+pub mod explore;
 pub mod export10;
 pub mod attach;
 pub mod attach_http;
@@ -121,6 +122,14 @@ impl HttpHandler for Downloads {
                 // /view/*: Hub.bot.view's refusal; /files/*: FilesHttp.root
                 return if req.route().starts_with("/view/") { err("403 Forbidden", "not a thread of this machine, or not a file the viewers read") } else { err("404 Not Found", "no such thread") };
             }
+            if req.route() == "/files/get" && req.param("inline") == "1" {
+                // the explorer's viewers: a PDF, picture or video in place, with ranges (serve::send keeps the sandbox CSP on every reply)
+                let (root, rel, range) = (root_of(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")), req.header("range").to_string());
+                return match ops::inline_path(&root, &rel) {
+                    Ok((p, ct)) => tokio::task::spawn_blocking(move || serve::send(&p.to_string_lossy(), ct, &range)).await.unwrap_or_else(|_| err("500 Internal Server Error", "cannot read file")),
+                    Err(e) => err("404 Not Found", &e),
+                };
+            }
             if req.route() == "/files/get" {
                 let (root, rel) = (root_of(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")));
                 return match tokio::task::spawn_blocking(move || ops::read(&root, &rel).map(|b| (b, rel))).await {
@@ -144,12 +153,14 @@ impl HttpHandler for Downloads {
 
 struct Files;
 impl RpcHandler for Files {
-    fn methods(&self) -> &'static [&'static str] { &["files.dir", "files.op", "files.read"] }
+    fn methods(&self) -> &'static [&'static str] { &["files.dir", "files.op", "files.read", "files.git", "files.reveal"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             match method {
                 "files.dir" => vec![files_dir(hub, id, p).await],
                 "files.op" | "files.read" => vec![files_op(hub, id, method, p).await],
+                "files.git" => vec![files_git(hub, id, p).await],
+                "files.reveal" => vec![files_reveal(hub, id, p).await],
                 _ => vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})],
             }
         })
@@ -311,6 +322,20 @@ mod boundary_tests {
         let g = dl("/files/get", "sub/m.txt").await; assert!(g.status.starts_with("200") && g.body == b"hello", "{}", g.status);
         let z = dl("/files/zip", "sub").await; assert!(z.status.starts_with("200") && z.body.starts_with(b"PK"), "{}", z.status);
         assert!(dl("/files/get", "..%2Fetc").await.status.starts_with("400"));
+        // inline: media only, with its type, ranges and the sandbox; a text file is never shown in place
+        std::fs::write(proj.join("sub/p.pdf"), b"%PDF-1.4 hello").unwrap();
+        let i = dl("/files/get", "sub/p.pdf&inline=1").await; assert!(i.status.starts_with("200") && i.ctype == "application/pdf" && i.extra.contains("sandbox"), "{} {}", i.status, i.ctype);
+        assert!(dl("/files/get", "sub/m.txt&inline=1").await.status.starts_with("404"));
+        // the explorer's ops: guarded save, duplicate, new file, trash (into a test folder), git badges answer outside a repository
+        let l = call("files.op", json!({"thread":"ok","op":"load","path":"sub/m.txt"})).await; let base = l["result"]["sha"].as_str().unwrap().to_string();
+        let sv = call("files.op", json!({"thread":"ok","op":"save","path":"sub/m.txt","text":"bye","base":base})).await; assert_eq!(sv["ok"], true, "{sv}"); assert!(sv["result"]["conflict"].is_null());
+        let cf = call("files.op", json!({"thread":"ok","op":"save","path":"sub/m.txt","text":"lost","base":base})).await; assert_eq!(cf["result"]["conflict"], true, "{cf}");
+        assert_eq!(std::fs::read_to_string(proj.join("sub/m.txt")).unwrap(), "bye");
+        assert_eq!(call("files.op", json!({"thread":"ok","op":"duplicate","path":"sub/m.txt"})).await["result"]["path"], "sub/m copy.txt");
+        assert_eq!(call("files.op", json!({"thread":"ok","op":"newfile","path":"sub/new.rs"})).await["result"]["path"], "sub/new.rs");
+        assert_eq!(call("files.git", json!({"thread":"ok"})).await["ok"], true);
+        assert_eq!(call("files.reveal", json!({"thread":"ok","path":"../x"})).await["ok"], false);
+        assert_eq!(call("files.reveal", json!({"thread":"l1~t","path":"a.txt"})).await["ok"], false, "a linked machine's file is never revealed here");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"delete","path":"sub"})).await["ok"], true); assert!(!proj.join("sub").exists());
     }
     #[tokio::test] async fn downloads_and_viewer_sources_keep_the_boundary() {
@@ -368,9 +393,44 @@ async fn files_op(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value 
     let r = tokio::task::spawn_blocking(move || if m == "files.read" {
         let rel = p2.get("path").and_then(Value::as_str).unwrap_or("");
         ops::read_text(&root, rel, p2.get("max").and_then(Value::as_u64).unwrap_or(65536).min(1 << 20) as usize).map(|t| json!({"text":t,"path":rel}))
-    } else { ops::run(&root, &p2).map(|path| json!({"path":path,"op":p2.get("op").cloned().unwrap_or(Value::Null)})) }).await.unwrap_or(Err("failed".into()));
+    } else if let Some(r) = explore::run(&root, &p2) { r } else { ops::run(&root, &p2).map(|path| json!({"path":path,"op":p2.get("op").cloned().unwrap_or(Value::Null)})) }).await.unwrap_or(Err("failed".into()));
     match r {
         Ok(mut v) => { v["thread"] = json!(thread); json!({"t":"reply","id":id,"ok":true,"result":v}) }
         Err(e) => json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"thread":thread}}),
     }
+}
+
+/// `files.git {thread}` -> `{badges: {path: letter}, branch}`: the explorer's git badges (explore::badges); a folder that is not a
+/// repository answers no badges.
+async fn files_git(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
+    let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
+    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let cwd = root.to_string_lossy().into_owned();
+    if !git::is_repo(&cwd).await { return json!({"t":"reply","id":id,"ok":true,"result":{"badges":{},"repo":false,"root":cwd,"head":null,"thread":thread}}) }
+    let r = git::run_ro_env(&cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"], &[("GIT_OPTIONAL_LOCKS", "0")]).await;
+    if r.code != 0 { return json!({"t":"reply","id":id,"ok":false,"error":r.out.trim(),"result":{"text":r.out.trim(),"thread":thread}}) }
+    // `path`: the editor's Diff also wants the file as the last commit has it (`head`, null for a file git does not hold)
+    let rel = p.get("path").and_then(Value::as_str).unwrap_or("");
+    let head = if !rel.is_empty() && fm::files_safe(rel) && !rel.starts_with('-') {
+        match git::run_stdout_bytes(&cwd, &["show", &format!("HEAD:./{rel}")]).await { Ok(b) if !explore::is_binary(&b) && b.len() <= explore::MAX_EDIT => json!(String::from_utf8_lossy(&b)), _ => Value::Null }
+    } else { Value::Null };
+    let b = git::run_ro(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    json!({"t":"reply","id":id,"ok":true,"result":{"badges":explore::badges(&r.out),"repo":true,"branch":b.out.trim(),"head":head,"path":rel,"root":cwd,"thread":thread}})
+}
+
+/// `files.reveal {thread, path, how: "reveal"|"open"}`: the file shown in this machine's file manager (selected), or opened with its
+/// default app: `file.open` on the path from the thread's folder, checked inside the project first. Never sent to a linked machine
+/// (net/far.rs does not list it): a file there has no window here; the clients offer Download for it instead.
+async fn files_reveal(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
+    let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
+    if crate::net::far::is(thread) { return json!({"t":"reply","id":id,"ok":false,"error":"that file is on another machine: download it to open it here"}) }
+    if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that path is not in this project"}) }
+    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(abs) = fm::contained(&root, &fm::parent(rel)).map(|d| if rel.is_empty() { d } else { d.join(fm::last(rel)) }) else { return json!({"t":"reply","id":id,"ok":false,"error":dir::UNAVAILABLE}) };
+    let how = if p.get("how").and_then(Value::as_str) == Some("open") { "open" } else { "reveal" };
+    let m = "file.open"; let who = Caller { gen: "files".into(), client: 0 };
+    let Some(h) = hub.rpc_for(m) else { return json!({"t":"reply","id":id,"ok":false,"error":"no opener"}) };
+    let mut r = h.call(hub, &who, id, m, &json!({"path": abs.to_string_lossy(), "how": how})).await.remove(0);
+    if r["ok"] != true { let t = r["result"]["text"].clone(); r["error"] = t; }
+    r
 }
