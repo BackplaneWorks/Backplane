@@ -101,6 +101,8 @@ pub trait Call: Sync {
     fn export_netlist<'a>(&'a self, _sch_path: &'a str) -> Fut<'a> { Box::pin(async { Err("netlist export from schematic is not available here".into()) }) }
     /// KiCad's own check of the saved document (kicad-cli's DRC report of a board, ERC of a schematic, as JSON); Null: none to be had.
     fn check<'a>(&'a self) -> Fut<'a> { Box::pin(async { Ok(Value::Null) }) }
+    /// The hub's `kicad.autorouter` setting (`"builtin"`, `"tscircuit"`, or `"off"`).
+    fn autorouter(&self) -> &str { "builtin" }
     /// The "before" check of the document before an edit: may reuse a fresh background check report (`checkrun::report_of_cached`),
     /// while `check` (used after the save) always runs kicad-cli on the just-saved file.
     fn check_before<'a>(&'a self) -> Fut<'a> { self.check() }
@@ -112,6 +114,9 @@ pub trait Call: Sync {
     fn routed(&self, path: &str) -> String { path.to_string() }
     /// A new sheet's folder, made before KiCad is to write the sheet's file there (KiCad makes one level at most).
     fn make_dir(&self, _dir: &str) {}
+    /// Called after each individual net is committed & saved during a multi-net `tscircuit` batch so live
+    /// viewers and playback history capture traces one-by-one with automatic layer & zoom following.
+    fn on_trace_commit<'a>(&'a self, _net: &'a str, _row: &'a Value) -> Fut<'a> { Box::pin(async { Ok(Value::Null) }) }
 }
 /// KiCad's task gate (a check or refill is running: AS_BUSY "a task is running: ...") is waited out, asked again every BUSY_STEP for at most
 /// BUSY_WAIT, so a check that happens to run does not fail a whole edit. Any other refusal (an open dialog, which the answer names) is the answer.
@@ -164,10 +169,12 @@ impl Call for Patient<'_> {
     fn nets<'a>(&'a self) -> Fut<'a> { self.c.nets() }
     fn export_netlist<'a>(&'a self, sch_path: &'a str) -> Fut<'a> { self.c.export_netlist(sch_path) }
     fn caps(&self) -> Vec<String> { self.c.caps() }
+    fn autorouter(&self) -> &str { self.c.autorouter() }
     fn served(&self) -> Option<&'static str> { self.c.served() }
     fn exists(&self, path: &str) -> Option<bool> { self.c.exists(path) }
     fn routed(&self, path: &str) -> String { self.c.routed(path) }
     fn make_dir(&self, dir: &str) { self.c.make_dir(dir) }
+    fn on_trace_commit<'a>(&'a self, net: &'a str, row: &'a Value) -> Fut<'a> { self.c.on_trace_commit(net, row) }
 }
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
@@ -1981,41 +1988,54 @@ impl Run<'_> {
                 let ws: Vec<f64> = nets.iter().map(|n| width(n)).collect(); if let Some(k) = ws.iter().position(|w| *w <= 0.0) { return Err(format!("{} has no track width: give width", nets[k])) }
                 let wof: std::collections::HashMap<String, f64> = nets.iter().cloned().zip(ws).collect(); let copper = board.layers.clone();
                 let stands: Vec<kr::Item> = board.items.iter().filter(|i| matches!(i.kind, kr::Kind::Pad | kr::Kind::Via) && self.vacated.iter().any(|v| v.0 == i.net)).cloned().collect();
-                let route_limit = self.timeouts.route.min(self.deadline.saturating_duration_since(std::time::Instant::now()));
-                if route_limit.is_zero() { return Err(format!("kicad_edit timed out after {} before board routing", fmt_dur(self.timeouts.total))) }
-                // the route's time budget (seconds; default 210, at most 300, bounded by route_limit): when it runs out, the copper
-                // routed by then is committed and the rest named, so a long job is never lost whole (the 2026-11-23 run's first
-                // route call ran past the limit and saved nothing)
-                let budget = op["budget"].as_f64().unwrap_or(210.0).clamp(0.0, 300.0);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(budget).min(route_limit);
+                let engine = super::tscircuit_router::resolve_engine(op["engine"].as_str(), self.c.autorouter(), nets.len())?;
+                let tune_mode = engine == "tscircuit" && (op["mode"].as_str() == Some("tune") || op["length_match"].as_bool() == Some(true));
+                let timeout_secs = op["timeout"].as_u64().unwrap_or(120);
                 type Res = Vec<(String, Result<kr::Routed, (kr::Routed, String)>)>;
-                let (res, wof, budgeted, unrouted) = tokio::time::timeout(route_limit + std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || { let mut order = nets; let all = order.clone();
-                    let mut best: Option<Res> = None; let mut budgeted = false; let mut attempted: std::collections::HashSet<String> = Default::default();
-                    let out_of = |d: Option<std::time::Instant>| d.map_or(false, |d| std::time::Instant::now() >= d);
-                    // how many nets a pass has routed, then how few it failed: a budget cut mid-pass keeps the most-routed attempt
-                    let score = |r: &Res| (r.iter().filter(|x| x.1.is_ok()).count(), std::cmp::Reverse(r.iter().filter(|x| x.1.is_err()).count()));
-                    'passes: for _ in 0..4 { let mut b = board.clone();
-                        let mut res: Res = vec![]; let mut cut = false;
-                        // a net with no way on the signal layers is tried once more with the plane layers too
-                        for n in &order {
-                            if out_of(Some(deadline)) { cut = true; break }
-                            attempted.insert(n.clone());
-                            let snap = b.clone(); let o = kr::Opts { width: wof[n], layers: layers.clone(), vias, via, planes: false, deadline: Some(deadline) };
-                            let r = match kr::route_net(&mut b, n, &o) { Err(_) if layers.is_empty() && b.planes != 0 => { b = snap; kr::route_net(&mut b, n, &kr::Opts { planes: true, ..o }) } r => r };
-                            res.push((n.clone(), r));
-                            if out_of(Some(deadline)) { cut = true; break }
-                        }
-                        let n = res.iter().filter(|x| x.1.is_err()).count();
-                        let took = best.as_ref().map_or(true, |x| score(&res) > score(x));
-                        let mut next: Vec<String> = res.iter().filter(|x| x.1.is_err()).map(|x| x.0.clone()).collect(); next.extend(res.iter().filter(|x| x.1.is_ok()).map(|x| x.0.clone()));
-                        if took { best = Some(res) }
-                        if cut { budgeted = true; break 'passes } // (the pass's routed nets went into best above)
-                        if order.len() < 2 { break }
-                        if n == 0 || next == order { break } order = next }
-                    let unrouted: Vec<String> = all.into_iter().filter(|n| !attempted.contains(n)).collect();
-                    (best.unwrap_or_default(), wof, budgeted, unrouted) })).await
-                    .map_err(|_| format!("board routing timed out after {} (try routing fewer nets per kicad_edit call)", fmt_dur(route_limit)))?
-                    .map_err(|e| format!("the router stopped: {e}"))?;
+                let (res, wof, budgeted, unrouted, tsci_meta) = if tune_mode {
+                    let o = super::tscircuit_router::tune_board(&board, &nets, &wof, via, &layers, op, timeout_secs, Some(&self.path)).await?;
+                    (o.results, wof, false, vec![], Some((o.elapsed_ms, o.solver, o.outliers)))
+                } else if engine == "tscircuit" {
+                    let o = super::tscircuit_router::route_board(&board, &nets, &wof, via, &layers, op, timeout_secs).await?;
+                    (o.results, wof, false, vec![], Some((o.elapsed_ms, o.solver, o.outliers)))
+                } else {
+                    let route_limit = self.timeouts.route.min(self.deadline.saturating_duration_since(std::time::Instant::now()));
+                    if route_limit.is_zero() { return Err(format!("kicad_edit timed out after {} before board routing", fmt_dur(self.timeouts.total))) }
+                    // the route's time budget (seconds; default 210, at most 300, bounded by route_limit): when it runs out, the copper
+                    // routed by then is committed and the rest named, so a long job is never lost whole (the 2026-11-23 run's first
+                    // route call ran past the limit and saved nothing)
+                    let budget = op["budget"].as_f64().unwrap_or(210.0).clamp(0.0, 300.0);
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(budget).min(route_limit);
+                    let board_snap = board.clone();
+                    let (r, w, bud, unr) = tokio::time::timeout(route_limit + std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || { let mut order = nets; let all = order.clone();
+                        let mut best: Option<Res> = None; let mut budgeted = false; let mut attempted: std::collections::HashSet<String> = Default::default();
+                        let out_of = |d: Option<std::time::Instant>| d.map_or(false, |d| std::time::Instant::now() >= d);
+                        // how many nets a pass has routed, then how few it failed: a budget cut mid-pass keeps the most-routed attempt
+                        let score = |r: &Res| (r.iter().filter(|x| x.1.is_ok()).count(), std::cmp::Reverse(r.iter().filter(|x| x.1.is_err()).count()));
+                        'passes: for _ in 0..4 { let mut b = board_snap.clone();
+                            let mut res: Res = vec![]; let mut cut = false;
+                            // a net with no way on the signal layers is tried once more with the plane layers too
+                            for n in &order {
+                                if out_of(Some(deadline)) { cut = true; break }
+                                attempted.insert(n.clone());
+                                let snap = b.clone(); let o = kr::Opts { width: wof[n], layers: layers.clone(), vias, via, planes: false, deadline: Some(deadline) };
+                                let r = match kr::route_net(&mut b, n, &o) { Err(_) if layers.is_empty() && b.planes != 0 => { b = snap; kr::route_net(&mut b, n, &kr::Opts { planes: true, ..o }) } r => r };
+                                res.push((n.clone(), r));
+                                if out_of(Some(deadline)) { cut = true; break }
+                            }
+                            let n = res.iter().filter(|x| x.1.is_err()).count();
+                            let took = best.as_ref().map_or(true, |x| score(&res) > score(x));
+                            let mut next: Vec<String> = res.iter().filter(|x| x.1.is_err()).map(|x| x.0.clone()).collect(); next.extend(res.iter().filter(|x| x.1.is_ok()).map(|x| x.0.clone()));
+                            if took { best = Some(res) }
+                            if cut { budgeted = true; break 'passes } // (the pass's routed nets went into best above)
+                            if order.len() < 2 { break }
+                            if n == 0 || next == order { break } order = next }
+                        let unrouted: Vec<String> = all.into_iter().filter(|n| !attempted.contains(n)).collect();
+                        (best.unwrap_or_default(), wof, budgeted, unrouted) })).await
+                        .map_err(|_| format!("board routing timed out after {} (try routing fewer nets per kicad_edit call)", fmt_dur(route_limit)))?
+                        .map_err(|e| format!("the router stopped: {e}"))?;
+                    (r, w, bud, unr, None)
+                };
                 let (mut items, mut routed, mut failed) = (vec![], vec![], vec![]); self.touched.extend(wof.keys().cloned());
                 for (net, r) in res { let (r, why) = match r { Ok(r) => (r, None), Err((r, e)) => (r, Some(e)) };
                     for (a, z, l) in &r.tracks { items.push(json!({"@type": format!("{BT}Track"), "start": to_xy(a.0, a.1), "end": to_xy(z.0, z.1), "width": {"value_nm": nm(wof[&net])}, "layer": layer_enum(&copper[*l]), "net": {"name": net}})) }
@@ -2066,9 +2086,11 @@ impl Run<'_> {
                         if !gone.is_empty() { self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": gone})).await?; } }
                 }
                 // a new track that ends part way along another of its net: that one is broken there, as KiCad's own router breaks a track at a
-                // junction (an end on the middle of a track is a dangling end to KiCad's check)
+                // junction (an end on the middle of a track is a dangling end to KiCad's check).
+                // Skip in tune_mode because tune_mode replaces each tuned net's existing tracks cleanly below;
+                // splitting against old tracks beforehand would re-inject sliced copies of the straight bypass segments.
                 let mut broken: Vec<Value> = vec![];
-                if !items.is_empty() {
+                if !items.is_empty() && !tune_mode {
                     let pt = |v: &Value| kr::P(mm(&v["x_nm"]), mm(&v["y_nm"])); let is_track = |i: &Value| i["@type"].as_str().is_some_and(|t| t.ends_with(".Track"));
                     let ends: Vec<(kr::P, String, String)> = items.iter().filter(|i| is_track(i)).flat_map(|i| [(pt(&i["start"]), i["net"]["name"].as_str().unwrap_or("").to_string(), i["layer"].as_str().unwrap_or("").to_string()), (pt(&i["end"]), i["net"]["name"].as_str().unwrap_or("").to_string(), i["layer"].as_str().unwrap_or("").to_string())]).collect();
                     let mut lines: Vec<(Value, bool)> = self.items("track").await?.into_iter().map(|(r, _)| (r, true)).filter(|(r, _)| ends.iter().any(|e| r["net"]["name"] == e.1.as_str())).collect();
@@ -2084,13 +2106,147 @@ impl Run<'_> {
                     let n_new = items.iter().filter(|i| is_track(i)).count(); let old_n = lines.len() - n_new - extra.len();
                     let mut fresh: Vec<Value> = lines[old_n..old_n + n_new].iter().map(|l| l.0.clone()).collect(); fresh.extend(extra); fresh.extend(items.iter().filter(|i| !is_track(i)).cloned()); items = fresh;
                 }
-                if !items.is_empty() { self.begin().await?; self.refill_all = true;
-                    if !broken.is_empty() { let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&Value::Null), "items": broken})).await?; if let Some(bad) = status_bad(&r, "updated_items") { return Err(bad) } }
-                    let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": items})).await?; if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) } }
+                if !items.is_empty() {
+                    self.refill_all = true;
+                    let active_routed: Vec<&Value> = routed.iter().filter(|r| r["length"] != 0.0).collect();
+                    let per_net = engine == "tscircuit" && active_routed.len() > 1;
+                    if !broken.is_empty() {
+                        self.begin().await?;
+                        let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&Value::Null), "items": broken})).await?;
+                        if let Some(bad) = status_bad(&r, "updated_items") { return Err(bad) }
+                    }
+                    if tune_mode {
+                        // In standalone length-tune mode, replace only the old tracks/arcs of each tuned net
+                        // (preserving vias/dogbones and all other nets) one net at a time.
+                        let mut existing_tracks = self.items("track").await?;
+                        if let Ok(arcs) = self.items("arc").await {
+                            existing_tracks.extend(arcs);
+                        }
+                        let mut remaining = items;
+                        for row in &active_routed {
+                            let net = row["net"].as_str().unwrap_or("");
+                            let (mine, rest): (Vec<Value>, Vec<Value>) = remaining
+                                .into_iter()
+                                .partition(|it| it["net"]["name"].as_str() == Some(net));
+                            remaining = rest;
+                            if mine.is_empty() { continue; }
+                            let pt_xy = |v: &Value| kr::P(mm(&v["x_nm"]), mm(&v["y_nm"]));
+                            // Collect endpoints of newly created tracks for `net` so we never delete an
+                            // outer-layer dogbone fanout stub touching a pad that the new tracks don't cover.
+                            let new_ends: Vec<(kr::P, &str)> = mine.iter()
+                                .filter(|it| it["@type"].as_str().is_some_and(|t| t.ends_with(".Track")))
+                                .flat_map(|it| {
+                                    let l = it["layer"].as_str().unwrap_or("");
+                                    [(pt_xy(&it["start"]), l), (pt_xy(&it["end"]), l)]
+                                })
+                                .collect();
+                            let net_pads: Vec<kr::P> = board.items.iter()
+                                .filter(|it| it.kind == kr::Kind::Pad && it.net == net)
+                                .map(|it| {
+                                    let (x0, y0, x1, y1) = it.shape.bbox();
+                                    kr::P((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+                                })
+                                .collect();
+                            let net_vias: Vec<kr::P> = board.items.iter()
+                                .filter(|it| it.kind == kr::Kind::Via && it.net == net)
+                                .map(|it| {
+                                    let (x0, y0, x1, y1) = it.shape.bbox();
+                                    kr::P((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+                                })
+                                .collect();
+                            let net_tracks: Vec<&Value> = existing_tracks.iter()
+                                .filter(|(r, _)| r["net"]["name"].as_str() == Some(net))
+                                .map(|(r, _)| r)
+                                .collect();
+                            // Protect entire multi-segment outer-layer dogbone chains (e.g. 2-segment
+                            // Pad -> Mid -> Via stubs) whenever the new tuned tracks do not already
+                            // land on that pad on the same outer layer, stopping expansion at vias.
+                            let mut protected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+                            for layer in ["BL_F_Cu", "BL_B_Cu"] {
+                                let mut frontier: Vec<kr::P> = net_pads.iter()
+                                    .copied()
+                                    .filter(|&pp| !new_ends.iter().any(|&(np, nl)| nl == layer && np.dist(pp) <= 0.15))
+                                    .collect();
+                                if frontier.is_empty() { continue; }
+                                loop {
+                                    let mut added = false;
+                                    for r in &net_tracks {
+                                        if r["layer"].as_str() != Some(layer) { continue; }
+                                        let Some(id_s) = r.get("id").and_then(|v| v.get("value")).and_then(Value::as_str) else { continue };
+                                        if protected_ids.contains(id_s) { continue; }
+                                        let a = pt_xy(&r["start"]);
+                                        let b = pt_xy(&r["end"]);
+                                        if a.dist(b) > 1.50 { continue; }
+                                        if frontier.iter().any(|&fp| fp.dist(a) <= 0.15 || fp.dist(b) <= 0.15) {
+                                            protected_ids.insert(id_s.to_string());
+                                            // Expand through intermediate stub vertices, stopping once a
+                                            // segment reaches an existing via or new track endpoint.
+                                            for end_p in [a, b] {
+                                                let at_new = new_ends.iter().any(|&(np, nl)| nl == layer && np.dist(end_p) <= 0.15);
+                                                let at_via = net_vias.iter().any(|&vp| vp.dist(end_p) <= 0.20);
+                                                if !at_new && !at_via && !frontier.iter().any(|&fp| fp.dist(end_p) <= 0.05) {
+                                                    frontier.push(end_p);
+                                                }
+                                            }
+                                            added = true;
+                                        }
+                                    }
+                                    if !added { break; }
+                                }
+                            }
+                            let old_ids: Vec<Value> = net_tracks.iter()
+                                .filter(|r| {
+                                    r.get("id")
+                                        .and_then(|v| v.get("value"))
+                                        .and_then(Value::as_str)
+                                        .map_or(true, |id_s| !protected_ids.contains(id_s))
+                                })
+                                .filter_map(|r| r.get("id").cloned())
+                                .collect();
+                            self.begin().await?;
+                            if !old_ids.is_empty() {
+                                let _ = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&Value::Null), "item_ids": old_ids})).await;
+                            }
+                            let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": mine})).await?;
+                            if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+                            self.end("CMA_COMMIT", &format!("tscircuit length-match {net}")).await?;
+                            let _ = self.c.call(&format!("{C}SaveDocument"), json!({"document": self.doc})).await;
+                            let _ = self.c.on_trace_commit(net, row).await;
+                        }
+                    } else if per_net {
+                        // Commit & save each routed net individually so live view and playback history
+                        // show every tscircuit trace appearing one by one with layer + zoom following.
+                        let mut remaining = items;
+                        for row in &active_routed {
+                            let net = row["net"].as_str().unwrap_or("");
+                            let (mine, rest): (Vec<Value>, Vec<Value>) = remaining
+                                .into_iter()
+                                .partition(|it| it["net"]["name"].as_str() == Some(net));
+                            remaining = rest;
+                            if mine.is_empty() { continue; }
+                            self.begin().await?;
+                            let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": mine})).await?;
+                            if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+                            self.end("CMA_COMMIT", &format!("tscircuit route {net}")).await?;
+                            let _ = self.c.call(&format!("{C}SaveDocument"), json!({"document": self.doc})).await;
+                            let _ = self.c.on_trace_commit(net, row).await;
+                        }
+                        if !remaining.is_empty() {
+                            self.begin().await?;
+                            let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": remaining})).await?;
+                            if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+                        }
+                    } else {
+                        self.begin().await?;
+                        let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": items})).await?;
+                        if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
+                    }
+                }
                 // nets that were already whole are counted, not listed
                 let whole = routed.iter().filter(|r| r["length"] == 0.0).count(); routed.retain(|r| r["length"] != 0.0);
                 let routed_total = routed.len();
-                let mut out = if routed_total > CAP_ITEMS { routed.truncate(CAP_ITEMS); json!({"routed": routed, "routed_total": routed_total, "routed_truncated": routed_total - CAP_ITEMS}) } else { json!({"routed": routed}) };
+                let mut out = if routed_total > CAP_ITEMS { routed.truncate(CAP_ITEMS); json!({"routed": routed, "routed_total": routed_total, "routed_truncated": routed_total - CAP_ITEMS, "engine": engine}) } else { json!({"routed": routed, "engine": engine}) };
+                if let Some((ms, sv, outliers)) = tsci_meta { out["elapsed_ms"] = json!(ms); if !sv.is_empty() { out["solver"] = json!(sv); } if !outliers.is_empty() { out["bus_outliers"] = json!(outliers); } }
                 if ripped > 0 { out["ripped_up"] = json!(ripped) }
                 if !crossing.is_empty() {
                     let ct = crossing.len();
