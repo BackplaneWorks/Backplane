@@ -44,6 +44,7 @@ pub mod altium_hook {
 pub mod vrender;
 pub mod solidread;
 pub mod project;
+pub mod tscircuit;
 pub mod watch;
 pub mod xprobe;
 pub mod reload;

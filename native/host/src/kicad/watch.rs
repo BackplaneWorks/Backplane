@@ -723,6 +723,16 @@ impl Plots {
         let (kind, root, file, asked, my_gen) = { let mut st = self.st.lock().unwrap(); let Some(s) = st.srcs.get_mut(ky) else { return }; if s.busy { s.again = true; return } s.busy = true; s.read_gen = s.read_gen.wrapping_add(1); (s.kind, s.root.clone(), s.file.clone(), s.asked, s.read_gen) };
         let (me, hub, ky) = (self.clone(), hub.clone(), ky.to_string());
         tokio::spawn(async move {
+            let file = if ky.ends_with('|') && !root.is_empty() {
+                let preference = hub.setting("eda.backend").await.unwrap_or_default();
+                if matches!(preference.as_str(), "kicad" | "tscircuit") {
+                    let r = root.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let f = project::read_with(&r, &preference);
+                        if kind == 1 { f.sch } else { f.pcb }
+                    }).await.unwrap_or_default()
+                } else { file }
+            } else { file };
             let t0 = std::time::Instant::now();
             let solid3 = solid_kind(kind);
             let about = if solid3 { me.st.lock().unwrap().took.get(&file).copied().unwrap_or_else(|| first_estimate(kind, &file, &stepglb::machine(&me.home))) } else { 0 };
@@ -742,7 +752,13 @@ impl Plots {
             let rt = (!root.is_empty()).then(|| std::path::Path::new(&root));
             let before = if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let mut parts = None;
-            let out = if native3d { me.run_board3d(&hub, kind, &file, &ky).await.map(|r| match r { Ok((p, plan)) => { parts = plan; (0, String::new(), Some(p)) } Err(e) => (3, e, None) }) }
+            let out = if super::tscircuit::is_source(&file) {
+                let cli = hub.setting("tscircuit.path").await.unwrap_or_default();
+                match super::tscircuit::artifact(&me.home, &root, &file, &before.rev, kind, &cli).await {
+                    Ok(path) => me.run_native(&hub, kind, &root, &path.to_string_lossy(), &ky, asked).await,
+                    Err(error) => Some((3, error, None)),
+                }
+            } else if native3d { me.run_board3d(&hub, kind, &file, &ky).await.map(|r| match r { Ok((p, plan)) => { parts = plan; (0, String::new(), Some(p)) } Err(e) => (3, e, None) }) }
                 else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) } else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
             let after = if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };

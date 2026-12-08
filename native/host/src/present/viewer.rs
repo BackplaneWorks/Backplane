@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn jstr(x: &str) -> String { serde_json::to_string(x).unwrap_or_else(|_| "\"\"".into()) }
+fn circuit_source(path: &str) -> bool { path.ends_with(".tsx") || path.rsplit(['/', '\\']).next() == Some("circuit.json") }
 fn drawing(kind: &str) -> bool { matches!(kind, "board" | "schematic" | "3d" | "split" | "mech") }
 
 /// Mech's listing (`mech.list`, files/scripts/mech_list.sh): every SolidCraft CAD/3D file under `<root>/mech`, four folders deep, sorted bytewise, at most 400, as paths from the root.
@@ -53,7 +54,7 @@ pub fn show_refusal(kind: &str, path: &str, roots: &[String]) -> Option<String> 
         "mech" => Some(format!("Mech shows CAD/3D files (.step, .stp, .sc, .solidcraft, .iges, .stl, .3mf, .obj, .glb), not {path}")),
         "board" | "pcb" | "schematic" | "sch" | "3d" | "split" | "browser" | "files" | "review" | "gerbers" => None,
         "" if is_model(path) => (!there()).then(|| format!("no such file: {path}")),
-        "" if l.ends_with(".kicad_pcb") || l.ends_with(".kicad_sch") || l.ends_with(".pcbdoc") || l.ends_with(".schdoc") => None,
+        "" if circuit_source(&l) || l.ends_with(".kicad_pcb") || l.ends_with(".kicad_sch") || l.ends_with(".pcbdoc") || l.ends_with(".schdoc") => None,
         "" => Some(format!("the viewer has no page for {path}: give a kind (board, schematic, 3d, mech, files) or a .kicad_pcb, .kicad_sch, .sc, .step or .glb")),
         k => Some(format!("unknown viewer kind {k:?} (board, schematic, 3d, mech, split, files, review)")),
     }
@@ -1557,7 +1558,7 @@ pub fn show_kind(kind: &str, path: &str) -> String {
         "board" | "pcb" => "board",
         "schematic" | "sch" => "schematic",
         "3d" if model => "mech",
-        "" if l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc") => "board",
+        "" if circuit_source(&l) || l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc") => "board",
         "" if l.ends_with(".kicad_sch") || l.ends_with(".schdoc") => "schematic",
         "" if model => "mech",
         k => k,
@@ -1584,8 +1585,8 @@ fn url_path(url: &str) -> String {
 pub fn show_want(kind: &str, shown: &str, root: &str, d: &ShowDefaults) -> ShowWant {
     let mut nk = show_kind(kind, shown);
     let l = shown.to_ascii_lowercase();
-    let pcb = l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc");
-    let sch = l.ends_with(".kicad_sch") || l.ends_with(".schdoc");
+    let pcb = circuit_source(&l) || l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc");
+    let sch = circuit_source(&l) || l.ends_with(".kicad_sch") || l.ends_with(".schdoc");
     let source = match nk.as_str() {
         "board" | "3d" | "split" => if pcb { trim_end(&abs_of(root, shown)) } else { d.pcb.clone() },
         "schematic" => if sch { trim_end(&abs_of(root, shown)) } else { d.sch.clone() },
@@ -3126,7 +3127,7 @@ fn layout_action_inner(
 pub fn split_sources(session: &Value, root: &str, linked: bool, path: &str) -> (String, String) {
     let sel = s(session, "sel");
     let l = path.to_ascii_lowercase();
-    let named = if l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc") { super::layout::sanitize_rel(root, path) } else { String::new() };
+    let named = if circuit_source(&l) || l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc") { super::layout::sanitize_rel(root, path) } else { String::new() };
     let pick = if named.is_empty() { chosen_board(&session["drafts"], sel, root) } else { named };
     if !pick.is_empty() { let sch = schematic_for_board(&pick); return (pick, sch) }
     if linked || root.is_empty() { return (String::new(), String::new()) }
@@ -3223,8 +3224,8 @@ pub fn viewer_show_action(
     let named_file = matches!(pk, Some(PageKind::Files)) && !path.is_empty();
     if !named_file {
         let l = path.to_ascii_lowercase();
-        let pcb_path = l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc");
-        let sch_path = l.ends_with(".kicad_sch") || l.ends_with(".schdoc");
+        let pcb_path = circuit_source(&l) || l.ends_with(".kicad_pcb") || l.ends_with(".pcbdoc");
+        let sch_path = circuit_source(&l) || l.ends_with(".kicad_sch") || l.ends_with(".schdoc");
         let abs = if path.is_empty() { String::new() } else { trim_end(&abs_of(&root, path)) };
         let mut base = session.clone();
         let mut extra = serde_json::Map::new();

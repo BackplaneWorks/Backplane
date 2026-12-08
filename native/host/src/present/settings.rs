@@ -993,6 +993,13 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     v.push(row_f("FreeCAD", &free, vec![field("fpath", "Path to freecadcmd", fpath)], vec![btn("Set", "freecad-path", "", true)]));
     v.extend(freecad_install_row(session, info, fc_here));
     v.extend(solidcraft_rows(st, session, info));
+    let backend = set(st, "eda.backend", "auto");
+    v.push(row("EDA backend", "Choose the source for the Board, Schematic, and 3D tabs.",
+        [("auto", "Auto"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
+            .map(|(key, name)| btn(name, "setting", &format!("eda.backend={key}"), backend == *key)).collect()));
+    let path = session["drafts"]["@f.tsci"].as_str().unwrap_or_else(|| set(st, "tscircuit.path", ""));
+    v.push(row_f("tscircuit CLI", "Install in your project with npm install tscircuit, or choose a tsci executable.",
+        vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", true)]));
     v.extend([
         row("KiCad over its API", "Edit boards live in a running KiCad instance.", chips(&["on", "off"], set(st, "kicad.ipc", "on"), "kicad.ipc")),
         row("Plan before routing", "Require routing plan approval on complex boards.", chips(&["on", "off"], onoff(crate::plan::is_on(set(st, crate::plan::SETTING, ""))), crate::plan::SETTING)),
@@ -1498,6 +1505,11 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "freecad-install" => {
             if draft(session, "@finstall") != "ask" { return Some(Out { patch: json!({"drafts": {"@finstall": "ask"}}), cmds }) }
             send(session, hub, "onboard.install", json!({"tool": "freecad"}), &mut cmds, &mut rid); json!({"drafts": {"@finstall": ""}})
+        }
+        "tscircuit-path" => {
+            let raw = session["drafts"]["@f.tsci"].as_str()?.trim();
+            send(session, hub, "setting.set", json!({"key":"tscircuit.path", "value":raw}), &mut cmds, &mut rid);
+            json!({"drafts":{"@f.tsci":raw}})
         }
         "freecad-path" => {
             if !session["drafts"]["@f.fpath"].is_string() { return Some(Out { patch: json!({}), cmds }) }
@@ -2485,7 +2497,7 @@ mod tests {
     }
 
     /// Every setting, action and field Settings had before its pages were regrouped (night n1128), frozen: a fresh hub's pages must still reach each one.
-    const INVENTORY: &[&str] = &["board-add", "browser-start", "dev-star", "device-invite", "device-web-access", "freecad-install-ask", "freecad-path", "hook-secret", "hook-url",
+    const INVENTORY: &[&str] = &["board-add", "browser-start", "dev-star", "device-invite", "device-web-access", "freecad-install-ask", "freecad-path", "tscircuit-path", "hook-secret", "hook-url",
         "kicad-install-ask", "kicad-path", "machine-code", "machine-pair", "notify-quiet", "ob-replay", "open-url", "ring-op", "ring-search", "rule-add", "secret-save",
         "setting:agent.model", "setting:agent.provider", "setting:agent.thinking", "setting:fallback.chain", "setting:fallback.on", "setting:files.max.mb",
         "setting:git.auto_push", "setting:git.off_branch", "setting:kicad.ipc", "setting:mouse.2d", "setting:mouse.3d", "setting:mouse.invert",

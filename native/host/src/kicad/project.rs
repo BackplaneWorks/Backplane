@@ -94,7 +94,14 @@ pub fn circuit_entry(root: &Path) -> Option<String> {
     None
 }
 
-pub fn read(root: &str) -> Files {
+pub fn read(root: &str) -> Files { read_with(root, "auto") }
+
+pub fn read_with(root: &str, backend: &str) -> Files {
+    let circuit = || circuit_entry(Path::new(root)).map(|entry| {
+        let source = abs(root, &entry);
+        Files { pro: source.clone(), pcb: source.clone(), sch: source, all: vec![] }
+    });
+    if backend == "tscircuit" { return circuit().unwrap_or_default() }
     let cfg: serde_json::Value = std::fs::read_to_string(format!("{root}/.backplane.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
     let g = |k: &str| cfg.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     let all = found(Path::new(root));
@@ -112,12 +119,9 @@ pub fn read(root: &str) -> Files {
     let ns = names(Path::new(&folder));
     let stem = last_of(&pro).strip_suffix(".kicad_pro").unwrap_or(last_of(&pro)).to_string();
     let (pcb, sch) = (g("pcb"), g("schematic"));
-    if pro.is_empty() && pcb.is_empty() && sch.is_empty()
+    if backend == "auto" && pro.is_empty() && pcb.is_empty() && sch.is_empty()
         && pick(&ns, ".kicad_pcb").is_empty() && pick(&ns, ".kicad_sch").is_empty() {
-        if let Some(entry) = circuit_entry(Path::new(root)) {
-            let source = abs(root, &entry);
-            return Files { pro: source.clone(), pcb: source.clone(), sch: source, all }
-        }
+        if let Some(files) = circuit() { return files }
     }
     Files { pro: abs(root, &pro),
         pcb: abs(root, &if pcb.is_empty() { in_dir(dir_of(&pro), &named(&ns, &stem, ".kicad_pcb")) } else { pcb }),
