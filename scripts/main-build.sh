@@ -4,9 +4,11 @@
 #   scripts/main-build.sh --once     build the tip now if it is new, then leave
 #   scripts/main-build.sh ensure     start it detached unless one is already running (what the main hook calls; see install-hooks.sh)
 #   scripts/main-build.sh status     running or not, the tip it built last, the tip that failed
+#   scripts/main-build.sh retry      clear the failed mark so the current tip is built again
 # It builds in a checkout of its own (default <repo>/.backplane/worktrees/main-build, detached at the tip: a worktree of the one clone, like every lane), so no worker's untracked files or half edits are in a build, with one shared
 # target directory per crate (default ~/.cache/main-build). Always the newest tip, never a dropped build: a merge while a build runs lets it finish (and publish if it passed), then the newest tip is built. A tip that failed is not
-# tried again; the bar says why until a newer tip lands. It fetches origin every MAIN_FETCH s (default 60), so a push made elsewhere (jlcjak's) is built too. Env: MAIN_BRANCH (main), MAIN_REMOTE (origin), MAIN_WT, MAIN_TARGET, GPUI_DEV_DIR, MAIN_POLL (s, default 3), MAIN_MIN_FREE_GB (20), MAIN_JANITOR_EVERY (s, 3600), MAIN_JANITOR_FREE_GB (150), and dev-build.sh's
+# tried again (except transient SIGKILL/SIGTERM kills, retried MAIN_TRANSIENT_RETRIES times, default 2); when a tip fails, the bar says why and main-build-notify.mjs notifies the local hub's uberbot (once per failing SHA; MAIN_NOTIFY=0 disables).
+# It fetches origin every MAIN_FETCH s (default 60), so a push made elsewhere (jlcjak's) is built too. Env: MAIN_BRANCH (main), MAIN_REMOTE (origin), MAIN_WT, MAIN_TARGET, GPUI_DEV_DIR, MAIN_POLL (s, default 3), MAIN_MIN_FREE_GB (20), MAIN_JANITOR_EVERY (s, 3600), MAIN_JANITOR_FREE_GB (150), MAIN_TRANSIENT_RETRIES (2), MAIN_RETRY_WAIT (30), MAIN_NOTIFY (1), MAIN_NOTIFY_CMD, and dev-build.sh's
 # (BACKPLANE_DEV_PROFILE=1 scripts/main-build.sh: your own main builds with developer profiling, docs/DEV-PROFILE.md; never a nightly or release).
 # The disk janitor (worktree-gc.sh --apply: landed worktrees, idle target dirs, stale bp-tmp entries, sccache over its cap) runs every MAIN_JANITOR_EVERY s, and every 5 minutes
 # while the disk has under MAIN_JANITOR_FREE_GB (150 GB) free, so it acts long before the guard's "Disk nearly full" (under 75 GB on a machine with this janitor, BACKPLANE_DISK_WARN_GB); what it frees goes to $DEV/janitor.log.
@@ -18,8 +20,28 @@ HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(git -C "$HERE" worktree list --porce
 BR=${MAIN_BRANCH:-main}; WT=${MAIN_WT:-$REPO/.backplane/worktrees/main-build}; DATA=${BP_DATA:-$([ -d /data ] && [ -w /data ] && echo /data || echo "$HOME/.cache")}; TG=${MAIN_TARGET:-$DATA/main-build}
 DEV=${GPUI_DEV_DIR:-$HOME/.backplane-gpui-dev}; POLL=${MAIN_POLL:-3}; ST=$DEV/BUILD; FREE=${MAIN_MIN_FREE_GB:-20}; PIDF=$DEV/.main-build.pid
 say() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
-status() { printf '{"phase":"%s","text":"%s","done":0,"total":0}\n' "$1" "$2" > "$ST.n" && mv -f "$ST.n" "$ST"; }
+status() { local msg; msg=$(printf '%s' "$2" | tr '\r\n' '  ' | sed 's/\\/\\\\/g; s/"/\\"/g'); printf '{"phase":"%s","text":"%s","done":0,"total":0}\n' "$1" "$msg" > "$ST.n" && mv -f "$ST.n" "$ST"; }
 RM=${MAIN_REMOTE:-origin}; FETCH=${MAIN_FETCH:-60}; fetched=0
+RETRY_MAX=${MAIN_TRANSIENT_RETRIES:-2}; RETRY_WAIT=${MAIN_RETRY_WAIT:-30}; retry_sha=; retry_n=0
+notify_failure() {
+  local sha=$1 rc=$2 why=$3 short subj logf helper out
+  [ "${MAIN_NOTIFY:-1}" != 0 ] || return 0
+  [ "$(cat "$DEV/.main-notified" 2>/dev/null)" = "$sha" ] && return 0
+  short=$(printf '%s' "$sha" | cut -c1-10)
+  subj=$(git -C "$WT" log -1 --format=%s "$sha" 2>/dev/null || git -C "$REPO" log -1 --format=%s "$sha" 2>/dev/null || true)
+  logf=$DEV/.last-failure.log; [ -s "$logf" ] || logf=$DEV/main-build.log
+  if [ -n "${MAIN_NOTIFY_CMD:-}" ]; then
+    out=$("$MAIN_NOTIFY_CMD" "$sha" "$rc" "$why" "$logf" "$subj" 2>&1) && { printf '%s\n' "$sha" > "$DEV/.main-notified"; say "notified for $short${out:+: $out}"; return 0; }
+    say "notify failed for $short: $out"; return 0
+  fi
+  command -v bun >/dev/null 2>&1 || { [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ] && PATH=${BUN_INSTALL:-$HOME/.bun}/bin:$PATH; }
+  helper=$WT/scripts/main-build-notify.mjs; [ -f "$helper" ] || helper=$HERE/main-build-notify.mjs
+  if ! command -v bun >/dev/null 2>&1 || [ ! -f "$helper" ]; then
+    say "notify skipped for $short: bun or $helper missing"; return 0
+  fi
+  out=$(timeout 20 bun "$helper" "$sha" "$rc" "$why" "$logf" "$subj" 2>&1) && { printf '%s\n' "$sha" > "$DEV/.main-notified"; say "notified for $short: $out"; return 0; }
+  say "notify failed for $short: $out"; return 0
+}
 tip() { git -C "$REPO" rev-parse --verify -q "refs/remotes/$RM/$BR" 2>/dev/null; }   # never local main: a commit not pushed is never built
 fetch() { now=$(date +%s); [ $((now - fetched)) -ge "$FETCH" ] || return 0; fetched=$now; timeout 60 git -C "$REPO" fetch -q "$RM" "$BR" 2>/dev/null || say "fetch $RM $BR failed (offline?): building what was fetched last"; }
 built() { cat "$DEV/.main-built" 2>/dev/null; }
@@ -38,7 +60,9 @@ case "${1:-}" in
           LOGF=$DEV/main-build.log
           setsid nohup "$HERE/main-build.sh" >> "$LOGF" 2>&1 < /dev/null & exit 0;;
   status) if running; then echo "running (pid $(cat "$PIDF"))"; else echo "not running"; fi
-          echo "main:  $(tip | cut -c1-10) ($RM/$BR)"; echo "built: $(built | cut -c1-10)"; echo "bad:   $(cat "$DEV/.main-bad" 2>/dev/null | cut -c1-10)"; exit 0;;
+          echo "main:  $(tip | cut -c1-10) ($RM/$BR)"; echo "built: $(built | cut -c1-10)"; echo "bad:   $(cat "$DEV/.main-bad" 2>/dev/null | cut -c1-10)"
+          [ -s "$DEV/.main-notified" ] && echo "notified: $(cat "$DEV/.main-notified" 2>/dev/null | cut -c1-10)"; exit 0;;
+  retry)  rm -f "$DEV/.main-bad" "$DEV/.main-notified"; say "cleared failed mark; main-build will retry $(tip | cut -c1-10)"; exit 0;;
 esac
 SELF=$(sha256sum < "$0")   # (what this loop runs: the tip's copy, when it differs, replaces it; see the checkout below)
 running && { echo "main-build: already running (pid $(cat "$PIDF"))" >&2; exit 1; }
@@ -65,7 +89,7 @@ while :; do
   say "building $BR $(printf %s "$t" | cut -c1-10) (tests first)"
   # (the checkout too can vanish under a running loop: make it again rather than fail every tip)
   [ -e "$WT/.git" ] || { git -C "$REPO" worktree prune 2>/dev/null; git -C "$REPO" worktree add --detach "$WT" "$t" > /dev/null 2>&1; } || { say "cannot make the checkout $WT"; status failed "Not building $BR $(printf %s "$t" | cut -c1-10): cannot make the checkout $WT"; sleep 30; continue; }
-  git -C "$WT" checkout -q --detach "$t" && git -C "$WT" clean -qfd -e Cargo.lock || { say "cannot check out $t"; sleep "$POLL"; continue; }
+  git -C "$WT" checkout -qf --detach "$t" && git -C "$WT" clean -qfd -e Cargo.lock || { say "cannot check out $t"; sleep "$POLL"; continue; }
   # this loop runs the tip's own main-build.sh: one started from a checkout that is behind (the main checkout's working tree) re-runs itself from the tip it just
   # checked out, so an old copy never keeps building main (an old one published builds without the embedded browser, the guard, voice and the browser helper)
   # (only into a copy that does this too: an older one takes its own pid for another builder and leaves)
@@ -73,6 +97,8 @@ while :; do
   # the iOS app follows main too (ios-testflight-auto.sh: a tip that changes mobile/ios or i18n goes to TestFlight from the Mac mini, one upload per burst of
   # merges); detached, with the gate or without it, and never holds up this loop
   [ -x "$WT/scripts/ios-testflight-auto.sh" ] && "$WT/scripts/ios-testflight-auto.sh" ensure
+  # clear any previous commit's failure record so an abnormal exit (e.g. OOM SIGKILL) never reports a stale reason
+  rm -f "$DEV/.last-failure" "$DEV/.last-failure.log"
   # the build script of the commit being built, not this one's: a gate main adds (the guard, the smoke start) takes effect with the next build, not when this loop is restarted
   DB=$WT/scripts/dev-build.sh; [ -x "$DB" ] || DB=$HERE/dev-build.sh
   ( exec setsid env BQ_MAIN=1 MAIN_PREV="$b" BUILD_ROOT="$WT" HOST_TARGET="$TG/host" GPUI_TARGET="$TG/gpui" VOICE_TARGET="$TG/voice" "$DB" --gate ) &
@@ -85,9 +111,32 @@ while :; do
     sleep 2
   done
   wait "$PID"; rc=$?; PID=
-  if [ "$rc" = 0 ]; then printf '%s\n' "$t" > "$DEV/.main-built"; say "published $(printf %s "$t" | cut -c1-10)"; rm -f "$DEV/.main-bad"
+  if [ "$rc" = 0 ]; then printf '%s\n' "$t" > "$DEV/.main-built"; say "published $(printf %s "$t" | cut -c1-10)"; rm -f "$DEV/.main-bad" "$DEV/.main-notified"; retry_sha=; retry_n=0
     # the always-on Boat hub follows main too (docs/BOAT-HUB.md): copied there and run on probation by its own guard; never holds up this loop
     if [ -s "$HOME/.config/backplane/boat-hub/id" ] && [ "${BP_BOAT_HUB_UPDATE:-1}" != 0 ]; then ( setsid timeout 1200 "$HERE/boat-hub.sh" update --quiet >> "$DEV/boat-hub-update.log" 2>&1 < /dev/null & ); fi
-  else printf '%s\n' "$t" > "$DEV/.main-bad"; say "FAILED $(printf %s "$t" | cut -c1-10): $(cat "$DEV/.last-failure" 2>/dev/null)"; fi
+  else
+    if [ ! -s "$DEV/.last-failure" ]; then
+      case "$rc" in
+        137) printf '%s\n' "killed by SIGKILL (exit 137, likely OOM / systemd-oomd)" > "$DEV/.last-failure";;
+        143) printf '%s\n' "killed by SIGTERM (exit 143)" > "$DEV/.last-failure";;
+        *)   printf '%s\n' "dev-build exited with code $rc (no .last-failure written)" > "$DEV/.last-failure";;
+      esac
+    fi
+    why=$(cat "$DEV/.last-failure" 2>/dev/null)
+    short=$(printf '%s' "$t" | cut -c1-10)
+    if [ "${1:-}" != --once ] && { [ "$rc" = 137 ] || [ "$rc" = 143 ]; }; then
+      [ "$retry_sha" = "$t" ] || { retry_sha=$t; retry_n=0; }
+      if [ "$retry_n" -lt "$RETRY_MAX" ]; then
+        retry_n=$((retry_n + 1))
+        say "transient failure (exit $rc) on $short: retry $retry_n/$RETRY_MAX in ${RETRY_WAIT}s ($why)"
+        status building "Retrying $BR $short after exit $rc ($retry_n/$RETRY_MAX)"
+        sleep "$RETRY_WAIT"; continue
+      fi
+    fi
+    printf '%s\n' "$t" > "$DEV/.main-bad"
+    say "FAILED $short (exit $rc): $why"
+    status failed "$BR $short failed in $(cut -c1-120 "$DEV/.last-failure")"
+    notify_failure "$t" "$rc" "$why"
+  fi
   [ "${1:-}" = --once ] && exit "$rc"
 done
