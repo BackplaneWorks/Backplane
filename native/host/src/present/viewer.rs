@@ -9,28 +9,80 @@ fn jstr(x: &str) -> String { serde_json::to_string(x).unwrap_or_else(|_| "\"\"".
 fn circuit_source(path: &str) -> bool { path.ends_with(".tsx") || path.rsplit(['/', '\\']).next() == Some("circuit.json") }
 fn drawing(kind: &str) -> bool { matches!(kind, "board" | "schematic" | "3d" | "split" | "mech") }
 
-/// Mech's listing (`mech.list`, files/scripts/mech_list.sh): every SolidCraft CAD/3D file under `<root>/mech`, four folders deep, sorted bytewise, at most 400, as paths from the root.
-pub fn mech_parts(root: &str) -> Vec<String> {
-    fn walk(base: &std::path::Path, rel: &str, depth: usize, out: &mut Vec<String>) {
-        let Ok(rd) = std::fs::read_dir(base) else { return };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') { continue }
-            let (r, ft) = (format!("{rel}/{name}"), e.file_type());
-            match ft { Ok(t) if t.is_dir() && depth < 3 => walk(&e.path(), &r, depth + 1, out), Ok(t) if t.is_file() => { if is_model(&name) { out.push(r.trim_start_matches('/').to_string()) } }, _ => {} }
-        }
-    }
-    if root.is_empty() { return vec![] }
-    let mut out = vec![]; walk(&std::path::Path::new(root).join("mech"), "mech", 0, &mut out);
-    out.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes())); out.truncate(400); out
-}
+/// Mech's listing: every SolidCraft CAD/3D file under the root's source folders (`mech/`, `cad/`, `extra/`) and build folders
+/// (`build/`, `out/`, `dist/`), as paths from the root, in the catalog's order: assemblies, sub-assemblies, parts, models, broken
+/// designs, then exports and build outputs (solidcraft/catalog.rs reads each design's links to tell them apart).
+pub fn mech_parts(root: &str) -> Vec<String> { crate::solidcraft::catalog::scan(root).rels() }
 fn stem(p: &str) -> String { let f = p.rsplit('/').next().unwrap_or(p); f.rsplit_once('.').map_or(f, |x| x.0).to_string() }
-/// Mech.is_asm / Mech.default: the part Mech opens on when none was asked for: an assembly (a name with "assembl" in it or ending "-asm"), else the first.
+/// Mech.is_asm / Mech.default for a listing with no catalog (another machine's): an assembly by its name ("assembl" in it or ending "-asm"), else the first.
 fn default_part(ps: &[String]) -> Option<&String> {
     ps.iter().find(|p| { let n = stem(p).to_ascii_lowercase(); n.contains("assembl") || n.ends_with("-asm") }).or_else(|| ps.first())
 }
+/// The project's own choice of the file Mech opens on (`.backplane.json` `"mech"`, a path from the root).
+pub fn mech_primary(root: &str) -> String {
+    if root.is_empty() { return String::new() }
+    std::fs::read_to_string(format!("{root}/.backplane.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("mech").and_then(Value::as_str).map(str::to_string)).unwrap_or_default()
+}
+/// The file on show here: the one chosen while the listing still has it; else the project's primary; else the top-level assembly the
+/// catalog finds holding the most (from the designs' links); else a file named like an assembly, skipping exports, build outputs and
+/// broken designs; else the first. Never a file the listing does not have.
+pub fn mech_pick(root: &str, ps: &[String], chosen: &str) -> Option<String> {
+    if let Some(p) = ps.iter().find(|p| p.as_str() == chosen) { return Some(p.clone()) }
+    let c = crate::solidcraft::catalog::scan(root);
+    let primary = mech_primary(root);
+    if let Some(p) = ps.iter().find(|p| !primary.is_empty() && p.as_str() == primary) { return Some(p.clone()) }
+    if let Some(top) = c.default_rel("").filter(|r| c.get(r).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Assembly) && ps.contains(r)) { return Some(top) }
+    use crate::solidcraft::catalog::Role;
+    let own: Vec<String> = ps.iter().filter(|p| !matches!(c.get(p).map(|e| e.role), Some(Role::Export | Role::Variant | Role::Broken))).cloned().collect();
+    default_part(&own).or_else(|| default_part(ps)).cloned()
+}
 /// The part on show: the one chosen (`@mech.part:<thread>`) while the listing still has it, else the default.
-pub fn mech_current(ps: &[String], chosen: &str) -> Option<String> { ps.iter().find(|p| p.as_str() == chosen).or_else(|| default_part(ps)).cloned() }
+/// The Mech page's picture of the project's CAD files (`viewer.mech`, and `mech.catalog` for Web and the phones): every file as a
+/// row saying what it is in words and by icon (`role`, `kind`, `icon`, `group`, `note`), the groups in the picker's order (exports and
+/// build outputs folded), and for the file on show its kind, the way down to it from its top-level assembly (`trail`), the files it
+/// links (`links`, each `ok`, `stale` or `missing`) and the designs that use it (`usedBy`). A design that does not open says so in `err`
+/// with the file and the reason. `single`: one file, so the picker has nothing to offer.
+/// A design that does not open: the way back (`back`: the file shown before it, when that one is still listed and opens).
+pub fn mech_back(m: &mut Value, root: &str, ps: &[String], prev: &str) {
+    if m["role"] != "broken" || prev.is_empty() || m["rel"] == prev || !ps.iter().any(|p| p == prev) { return }
+    let c = crate::solidcraft::catalog::scan(root);
+    if c.get(prev).is_some_and(|e| e.role == crate::solidcraft::catalog::Role::Broken) { return }
+    m["back"] = json!({"value": prev, "label": stem(prev)});
+}
+pub fn mech_json(root: &str, sel: &str, ps: &[String], chosen: &str) -> Value {
+    use crate::solidcraft::catalog::{self, Role};
+    let c = if sel.contains('~') { catalog::Catalog::default() } else { catalog::scan(root) };
+    let cur = mech_pick(root, ps, chosen);
+    let row = |p: &str| -> Value {
+        let mut r = match c.get(p) { Some(e) => catalog::entry_json(&c, e), None => {
+            let label = stem(p); json!({"value": p, "label": label, "file": crate::files::fm::last(p), "dir": p.rsplit_once('/').map_or("", |x| x.0), "role": "file", "kind": "File", "icon": "box", "group": "Files", "note": "", "error": "", "links": [], "usedBy": [], "exportOf": "", "instances": 0, "bytes": 0}) } };
+        let o = r.as_object_mut().unwrap();
+        o.insert("on".into(), json!(cur.as_deref() == Some(p))); o.insert("folded".into(), json!(c.get(p).is_some_and(|e| e.role.folded())));
+        o.insert("down".into(), json!(down_url(sel, p, false))); o.insert("downName".into(), json!(crate::files::fm::last(p)));
+        r
+    };
+    // each part downloads as its file (files/share.rs streams `/files/get`, ranged, to a client on any machine)
+    let chips: Vec<Value> = ps.iter().map(|p| row(p)).collect();
+    let mut groups = catalog::groups_json(&c);
+    let unlisted = ps.iter().filter(|p| c.get(p).is_none()).count();
+    if unlisted > 0 { groups.insert(0, json!({"label": "Files", "role": "file", "folded": false, "count": unlisted})); }
+    let (say, note) = if root.is_empty() { ("Loading…", "") }
+        else if sel.contains('~') && ps.is_empty() { ("No parts in its mech/ folder on that machine yet.", "") }
+        else if ps.is_empty() { ("No mechanical parts in this project yet", "Ask an agent to model one, or add a STEP file to mech/.") }
+        else { ("", "") };
+    let e = cur.as_deref().and_then(|p| c.get(p));
+    let named = |p: &str| { let r = c.get(p); json!({"value": p, "label": stem(p), "role": r.map_or("missing", |e| e.role.key()), "kind": r.map_or("Missing", |e| e.role.label()), "icon": r.map_or("circle-x", |e| e.role.icon())}) };
+    let err = match e { Some(e) if e.role == Role::Broken => format!("Cannot open {}: {}", e.rel, e.error), _ => String::new() };
+    json!({"say": say, "note": note, "parts": chips, "rel": cur.clone().unwrap_or_default(), "busy": false, "render": "Create renders", "err": err,
+        "name": cur.as_deref().map(stem).unwrap_or_default(), "path": cur.as_deref().map(|p| abs_of(root, p)).unwrap_or_default(), "shots": [], "empty": "",
+        "down": cur.as_deref().map(|p| down_url(sel, p, false)).unwrap_or_default(), "downName": cur.as_deref().map(crate::files::fm::last).unwrap_or_default(),
+        "role": e.map_or("file", |e| e.role.key()), "kind": e.map_or("File", |e| e.role.label()), "icon": e.map_or("box", |e| e.role.icon()), "info": e.map(|e| e.note()).unwrap_or_default(),
+        "trail": cur.as_deref().map(|p| c.trail(p).iter().map(|t| named(t)).collect::<Vec<_>>()).unwrap_or_default(),
+        "links": e.map(|e| catalog::entry_json(&c, e)["links"].clone()).unwrap_or(json!([])),
+        "usedBy": e.map(|e| e.used_by.iter().map(|u| named(u)).collect::<Vec<_>>()).unwrap_or_default(),
+        "exportOf": e.map(|e| e.export_of.clone()).unwrap_or_default(),
+        "groups": groups, "summary": catalog::summary(&c), "single": ps.len() == 1, "truncated": c.truncated})
+}
 /// A model's path as Mech keeps it: from the root with `/` when it is under the root (either separator, as Windows writes it), else as given (absolute).
 pub fn rel_in(root: &str, p: &str) -> String {
     if root.is_empty() { return p.to_string() }
@@ -63,7 +115,7 @@ pub fn show_refusal(kind: &str, path: &str, roots: &[String]) -> Option<String> 
 /// A project's parts: listed from its folder here; a project on another machine from that machine's listing of its `mech/` (net/farfiles.rs:
 /// the first draw has none yet, the next has them), with the part an agent showed kept even before then. Here too a model asked for
 /// outside `mech/` (a board's GLB in build/, a vendor STEP anywhere) is kept first while it is there: viewer_show shows what it names (issue 1102).
-fn parts_of(root: &str, sel: &str, chosen: &str) -> Vec<String> {
+pub fn parts_of(root: &str, sel: &str, chosen: &str) -> Vec<String> {
     if !sel.contains('~') {
         let mut ps = mech_parts(root);
         if !chosen.is_empty() && is_model(chosen) && !ps.iter().any(|p| p == chosen) && std::path::Path::new(&abs_of(root, chosen)).is_file() { ps.insert(0, chosen.to_string()) }
@@ -80,7 +132,7 @@ fn parts_in_listing(t: &str) -> Vec<String> {
     v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes())); v
 }
 fn mech_want(root: &str, ps: &[String], chosen: &str) -> (String, String) {
-    match mech_current(ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
+    match mech_pick(root, ps, chosen) { Some(p) if !root.is_empty() => { let a = abs_of(root, &p); (format!("2|{root}|{a}"), a) }, _ => (String::new(), String::new()) }
 }
 /// a kind this panel can show: a drawing, or the Browser (the page rides the browser helper, not `kicad.watch`)
 fn shows(kind: &str) -> bool { drawing(kind) || kind == "browser" || files_kind(kind) }
@@ -640,7 +692,13 @@ pub fn mech_action(st: &State, hub: &str, session: &Value, rel: &str, refresh: b
     let ps = parts_of(&root, sel, chosen);
     let (want, abs) = mech_want(&root, &ps, chosen);
     let mut rid = session["rid"].as_u64().unwrap_or(0); let mut before = vec![]; let mut drafts = serde_json::Map::new();
-    if !refresh { drafts.insert(format!("@mech.part:{sel}"), json!(rel)); }
+    if !refresh {
+        // the file shown until now, for "Back to …" when the new one does not open
+        let was = s(&session["drafts"], &format!("@mech.part:{sel}"));
+        let was = if was.is_empty() { mech_pick(&root, &ps, "").unwrap_or_default() } else { was.to_string() };
+        if !was.is_empty() && was != rel { drafts.insert(format!("@mech.prev:{sel}"), json!(was)); }
+        drafts.insert(format!("@mech.part:{sel}"), json!(rel));
+    }
     if want != s(&session["drafts"], "@view.at") {
         let p = format!("{{\"kind\":{},\"root\":{},\"path\":{},\"tree\":\"\"}}", jstr(if want.is_empty() { "" } else { "3d" }), jstr(&root), jstr(&abs));
         before.push(json!({"type": "send", "hub": hub, "text": format!("{{\"id\":{rid},\"m\":\"kicad.watch\",\"p\":{p}}}")}));
@@ -3399,20 +3457,14 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
     let mut v = match kind {
         // Mech: the part on show as a 3D model (View.want: "2|<root>|<abs part>"), the parts as chips (Mech.json)
         "mech" => {
-            let ps = parts_of(root, sel, s(&session["drafts"], &format!("@mech.part:{sel}"))); let cur = mech_current(&ps, s(&session["drafts"], &format!("@mech.part:{sel}")));
-            let (want, _) = mech_want(root, &ps, s(&session["drafts"], &format!("@mech.part:{sel}")));
+            let chosen = s(&session["drafts"], &format!("@mech.part:{sel}")).to_string();
+            let ps = parts_of(root, sel, &chosen);
+            let (want, _) = mech_want(root, &ps, &chosen);
             let mut v = template.clone(); let o = v.as_object_mut()?;
             o.insert("open".into(), json!("mech")); o.insert("key".into(), json!(want));
-            // each part downloads as its file (files/share.rs streams `/files/get`, ranged, to a client on any machine)
-            let chips: Vec<Value> = ps.iter().map(|p| json!({"label": stem(p), "value": p, "on": cur.as_deref() == Some(p.as_str()), "down": down_url(sel, p, false), "downName": crate::files::fm::last(p)})).collect();
-            let (say, note) = if root.is_empty() { ("Loading…", "") }
-                else if sel.contains('~') && ps.is_empty() { ("No parts in its mech/ folder on that machine yet.", "") }
-                else if ps.is_empty() { ("No mechanical parts in this project yet", "Ask an agent to model one, or add a STEP file to mech/.") }
-                else { ("", "") };
-            o.insert("mech".into(), json!({"say": say,
-                "note": note, "parts": chips, "rel": cur.clone().unwrap_or_default(), "busy": false, "render": "Create renders", "err": "",
-                "name": cur.as_deref().map(stem).unwrap_or_default(), "path": cur.as_deref().map(|p| abs_of(root, p)).unwrap_or_default(), "shots": [], "empty": "",
-                "down": cur.as_deref().map(|p| down_url(sel, p, false)).unwrap_or_default(), "downName": cur.as_deref().map(crate::files::fm::last).unwrap_or_default()}));
+            let mut m = mech_json(root, sel, &ps, &chosen);
+            mech_back(&mut m, root, &ps, s(&session["drafts"], &format!("@mech.prev:{sel}")));
+            o.insert("mech".into(), m);
             v
         }
         // Split (Split.*): the schematic, the board and its 3D model, each a page of its own
@@ -3900,14 +3952,50 @@ mod tests {
         std::fs::create_dir_all(d.join("mech/sub")).unwrap();
         for f in ["mech/bracket.step", "mech/main-assembly.stp", "mech/sub/lid.glb", "mech/case.sc", "mech/plate.stl", "mech/notes.txt", "mech/.hidden.step"] { std::fs::write(d.join(f), "x").unwrap(); }
         let root = d.to_string_lossy().into_owned(); let ps = mech_parts(&root);
-        assert_eq!(ps, vec!["mech/bracket.step", "mech/case.sc", "mech/main-assembly.stp", "mech/plate.stl", "mech/sub/lid.glb"]);
-        assert_eq!(mech_current(&ps, "").as_deref(), Some("mech/main-assembly.stp"), "the assembly is the default");
-        assert_eq!(mech_current(&ps, "mech/sub/lid.glb").as_deref(), Some("mech/sub/lid.glb"));
-        assert_eq!(mech_current(&ps, "mech/gone.step").as_deref(), Some("mech/main-assembly.stp"), "a part no longer listed falls back");
+        assert_eq!(ps, vec!["mech/bracket.step", "mech/main-assembly.stp", "mech/plate.stl", "mech/sub/lid.glb", "mech/case.sc"], "models, then the design that does not open");
+        assert_eq!(mech_pick(&root, &ps, "").as_deref(), Some("mech/main-assembly.stp"), "with no design that links others, a file named as the assembly is the default");
+        assert_eq!(mech_pick(&root, &ps, "mech/sub/lid.glb").as_deref(), Some("mech/sub/lid.glb"));
+        assert_eq!(mech_pick(&root, &ps, "mech/gone.step").as_deref(), Some("mech/main-assembly.stp"), "a part no longer listed falls back");
         let (want, abs) = mech_want(&root, &ps, "mech/bracket.step");
         assert_eq!(want, format!("2|{root}|{root}/mech/bracket.step")); assert_eq!(abs, format!("{root}/mech/bracket.step"));
         assert_eq!(mech_want(&root, &[], ""), (String::new(), String::new()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn mech_reads_assemblies_from_their_links_and_says_what_is_on_show() {
+        use crate::solidcraft::catalog::tests::design;
+        let d = crate::plat::tmp::dir("mech-cat"); let root = d.to_string_lossy().into_owned();
+        design(&d.join("mech/plate.sc"), &[], 0); design(&d.join("mech/arm.sc"), &[("plate.sc", "")], 2);
+        design(&d.join("mech/zz_robot.sc"), &[("arm.sc", ""), ("lost.sc", "")], 5);
+        design(&d.join("build/v1/zz_robot.sc"), &[("../../mech/arm.sc", "")], 1);
+        std::fs::write(d.join("mech/plate.step"), "ISO").unwrap(); std::fs::write(d.join("mech/bad.sc"), "{ nope").unwrap();
+        let ps = mech_parts(&root);
+        assert_eq!(ps, ["mech/zz_robot.sc", "mech/arm.sc", "mech/plate.sc", "mech/bad.sc", "mech/plate.step", "build/v1/zz_robot.sc"]);
+        assert_eq!(mech_pick(&root, &ps, "").as_deref(), Some("mech/zz_robot.sc"), "the top-level assembly, found from its links, not its name");
+        std::fs::write(d.join(".backplane.json"), r#"{"mech":"mech/arm.sc"}"#).unwrap();
+        assert_eq!(mech_pick(&root, &ps, "").as_deref(), Some("mech/arm.sc"), "the project's own primary wins");
+        assert_eq!(mech_pick(&root, &ps, "mech/plate.sc").as_deref(), Some("mech/plate.sc"), "a choice wins over both");
+        let m = mech_json(&root, "t1", &ps, "mech/plate.sc");
+        assert_eq!((m["rel"].as_str(), m["kind"].as_str(), m["icon"].as_str()), (Some("mech/plate.sc"), Some("Part"), Some("box")));
+        let trail: Vec<&str> = m["trail"].as_array().unwrap().iter().map(|t| t["value"].as_str().unwrap()).collect();
+        assert_eq!(trail, ["mech/zz_robot.sc", "mech/arm.sc", "mech/plate.sc"], "back up to the parent assembly");
+        assert_eq!(m["usedBy"][0]["value"], "mech/arm.sc");
+        let groups: Vec<&str> = m["groups"].as_array().unwrap().iter().map(|g| g["label"].as_str().unwrap()).collect();
+        assert_eq!(groups, ["Assemblies", "Sub-assemblies", "Parts", "Cannot open", "Exports", "Build outputs"]);
+        let on: Vec<&str> = m["parts"].as_array().unwrap().iter().filter(|p| p["on"] == true).map(|p| p["value"].as_str().unwrap()).collect(); assert_eq!(on, ["mech/plate.sc"]);
+        assert_eq!(m["parts"][4]["folded"], true, "exports are out of the way");
+        let top = mech_json(&root, "t1", &ps, "mech/zz_robot.sc");
+        let links: Vec<(&str, &str)> = top["links"].as_array().unwrap().iter().map(|l| (l["value"].as_str().unwrap(), l["state"].as_str().unwrap())).collect();
+        assert_eq!(links, [("mech/arm.sc", "ok"), ("mech/lost.sc", "missing")]);
+        assert_eq!(top["kind"], "Assembly"); assert!(top["info"].as_str().unwrap().contains("1 missing"));
+        let mut bad = mech_json(&root, "t1", &ps, "mech/bad.sc");
+        mech_back(&mut bad, &root, &ps, "mech/plate.sc"); assert_eq!(bad["back"]["value"], "mech/plate.sc", "the way back to the file shown before");
+        let mut good = mech_json(&root, "t1", &ps, "mech/arm.sc"); mech_back(&mut good, &root, &ps, "mech/plate.sc"); assert!(good.get("back").is_none(), "only a design that does not open offers it");
+        assert!(bad["err"].as_str().unwrap().starts_with("Cannot open mech/bad.sc: document.json line 1"), "{}", bad["err"]);
+        assert_eq!(bad["parts"].as_array().unwrap().len(), 6, "the picker stays whole beside a broken file");
+        let one = crate::plat::tmp::dir("mech-one"); design(&one.join("mech/solo.sc"), &[], 0); let r1 = one.to_string_lossy().into_owned();
+        let m1 = mech_json(&r1, "t1", &mech_parts(&r1), ""); assert_eq!((m1["single"].as_bool(), m1["rel"].as_str()), (Some(true), Some("mech/solo.sc")));
+        let none = crate::plat::tmp::dir("mech-none"); let r0 = none.to_string_lossy().into_owned();
+        let m0 = mech_json(&r0, "t1", &mech_parts(&r0), ""); assert_eq!(m0["say"], "No mechanical parts in this project yet"); assert_eq!(m0["rel"], "");
     }
     #[test] fn split_is_three_pages_and_a_key_of_its_own() {
         let template: Value = serde_json::from_str::<Value>(include_str!("thread_static.json")).unwrap()["viewer"].clone();
@@ -4210,12 +4298,14 @@ mod tests {
         let mut s2 = session.clone(); crate::session::patch::merge(&mut s2, &o.patch);
         let template: Value = serde_json::from_str::<Value>(include_str!("thread_static.json")).unwrap()["viewer"].clone();
         let v = viewer_json(&st, &template, &s2).unwrap();
-        assert_eq!(v["mech"]["rel"], "build/f1 model/pico biscuit.glb"); assert_eq!(v["mech"]["parts"][0]["on"], true); assert_eq!(v["mech"]["parts"][1]["on"], false);
+        assert_eq!(v["mech"]["rel"], "build/f1 model/pico biscuit.glb");
+        let on: Vec<&str> = v["mech"]["parts"].as_array().unwrap().iter().filter(|p| p["on"] == true).map(|p| p["value"].as_str().unwrap()).collect();
+        assert_eq!(on, ["build/f1 model/pico biscuit.glb"], "the build output shown is the one marked, and only it");
         // a chip pressed (mech-part) and a refresh keep it too; one outside the project is kept by its absolute path
         let o = mech_action(&st, "h", &s2, &glb, true).unwrap(); assert!(o.before.is_empty(), "refresh: still that GLB");
         let far = crate::plat::tmp::file("mech-far", "far.step"); std::fs::write(&far, "x").unwrap(); let fs = far.to_string_lossy().into_owned();
         assert_eq!(parts_of(&root, th, &fs)[0], fs);
-        assert_eq!(parts_of(&root, th, "mech/gone.step"), ["mech/littelfuse.step"], "a file that is not there is not listed");
+        assert_eq!(parts_of(&root, th, "mech/gone.step"), ["mech/littelfuse.step", "build/f1 model/pico biscuit.glb"], "a file that is not there is not listed (build outputs are)");
     }
     #[test] fn paths_are_kept_from_the_root_whatever_the_separator() {
         assert_eq!(rel_in("/p/x", "/p/x/mech/a.step"), "mech/a.step"); assert_eq!(rel_in("/p/x/", "/p/x/build/b.glb"), "build/b.glb");

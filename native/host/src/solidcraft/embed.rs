@@ -62,6 +62,8 @@ pub struct Session {
     /// Open document tabs tracked for instant A→B→A activation when on-disk `(len, mtime_ns, ctime_ns)` is unchanged.
     /// Map: `path_key(file) -> (FileStamp, document_id)`. Always bypassed on `reload_file` or stamp change.
     pub open_tabs: HashMap<String, ((u64, i64, i64, i64, i64), String)>,
+    /// `open_tabs`' keys, the least recently shown first: the tabs closed first when more than [`open_limit`] designs are open.
+    pub tab_order: Vec<String>,
 }
 
 /// Resolution chosen by the user on a SolidCraft co-edit dirty-buffer banner.
@@ -275,9 +277,15 @@ pub fn exit_step(s: &mut Session, code: Option<i32>, tail: &str) {
 pub fn parked_limit(env: Option<&str>) -> u64 { env.and_then(|v| v.trim().parse().ok()).unwrap_or(600) }
 /// The roots whose programs have been parked longer than `limit` seconds: closed, so programs do not pile up across projects.
 pub fn parked_victims(sessions: &HashMap<String, Session>, now: u64, limit: u64) -> Vec<String> {
-    let mut v: Vec<String> = sessions.values().filter(|s| s.is_live() && !s.closing && s.parked_at != 0 && now.saturating_sub(s.parked_at) >= limit).map(|s| s.root.clone()).collect();
+    // parked past the limit; and of the programs parked at once only the one parked last is kept for a quick return (each holds 5 to
+    // 6 GB: a person going through three projects does not keep three windows)
+    let mut parked: Vec<&Session> = sessions.values().filter(|s| s.is_live() && !s.closing && s.parked_at != 0).collect();
+    parked.sort_by(|a, b| b.parked_at.cmp(&a.parked_at).then(a.root.cmp(&b.root)));
+    let mut v: Vec<String> = parked.iter().enumerate().filter(|(i, s)| *i >= MAX_PARKED || now.saturating_sub(s.parked_at) >= limit).map(|(_, s)| s.root.clone()).collect();
     v.sort(); v
 }
+/// How many programs may wait out of any pane at once (the most recently parked).
+pub const MAX_PARKED: usize = 1;
 fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 // Sessions ------------------------------------------------------------------------------------------------------------------
@@ -340,6 +348,33 @@ pub fn prune_stale_recovery_with(dir: &Path, is_alive: impl Fn(u32) -> bool) -> 
     removed
 }
 /// Remove stale dead-PID recovery entries from Backplane's isolated SolidCraft recovery folder.
+/// SolidCraft marks a design it holds open with `.~<name>.sc.lock` beside it (JSON with the holder's `host` and `pid`). A program that
+/// ended without closing its designs (the hub stopped it, it crashed) leaves them, and the next window opening that design says "A stale
+/// lock ... was removed". Removes the locks under the root's CAD folders held by a process of this computer that is no longer running;
+/// a live holder's, another computer's or an unreadable one is left alone. Returns how many were removed.
+pub fn prune_dead_locks_with(root: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
+    let host = crate::plat::hub::hostname();
+    let mut n = 0;
+    let mut dirs: Vec<PathBuf> = vec![root.to_path_buf()];
+    for d in super::catalog::SOURCE_DIRS.iter().chain(super::catalog::BUILD_DIRS) { dirs.push(root.join(d)); }
+    let mut i = 0;
+    while i < dirs.len() && i < 4096 {
+        let dir = dirs[i].clone(); i += 1;
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() { if !name.starts_with('.') && dir != root { dirs.push(e.path()); } continue }
+            if !(name.starts_with(".~") && name.ends_with(".lock")) { continue }
+            let Ok(v) = std::fs::read_to_string(e.path()).map(|t| serde_json::from_str::<Value>(&t).unwrap_or(Value::Null)) else { continue };
+            let pid = v["pid"].as_u64().unwrap_or(0) as u32;
+            let ours = v["host"].as_str().is_some_and(|h| h.eq_ignore_ascii_case(&host)) && v["process_exe"].as_str().is_some_and(|x| x.contains("solidcraft"));
+            if pid != 0 && ours && !is_alive(pid) && std::fs::remove_file(e.path()).is_ok() { n += 1; }
+        }
+    }
+    n
+}
+pub fn prune_dead_locks(root: &str) -> usize { prune_dead_locks_with(Path::new(root), crate::plat::proc::alive) }
 pub fn prune_stale_recovery(home: &Path) -> usize {
     prune_stale_recovery_with(&recovery_dir(home), crate::plat::proc::alive)
 }
@@ -416,7 +451,19 @@ fn new_token() -> Result<String, String> { let mut b = [0u8; 32]; crate::plat::f
 
 /// Start the window program for `root` showing `file`, and watch it: its control channel answering makes it `ready`, its exit
 /// `stopped` or `failed`. Returns once the pid is published (`starting`).
+/// Per project root: `start` is held across a start or a close (attach, bring back, close), so two requests at once can never start
+/// two programs (5 to 6 GB each) for one project; `docs` across a document switch (the eviction of old tabs and the open of the new one).
+#[derive(Default)]
+pub struct RootLocks { pub start: tokio::sync::Mutex<()>, pub docs: tokio::sync::Mutex<()> }
+pub fn root_locks(root: &str) -> Arc<RootLocks> {
+    static L: OnceLock<Mutex<HashMap<String, Arc<RootLocks>>>> = OnceLock::new();
+    L.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).entry(path_key(root)).or_default().clone()
+}
 async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container: u64, toplevel: u64) -> Result<(), String> {
+    // never a second program for a root whose program is alive (a start that lost a race, a stale request): the live one is kept
+    let live = snapshot(root); if live.is_live() && crate::plat::proc::alive(live.pid) { return Ok(()) }
+    // locks an earlier program of this computer left on the project's designs (it was killed, or crashed): removed before a new one opens them
+    { let r = root.to_string(); let _ = tokio::task::spawn_blocking(move || prune_dead_locks(&r)).await; }
     let rt = { let h = hub.cfg.home.clone(); tokio::task::spawn_blocking(move || runtime::find(&h)).await.unwrap_or_default() };
     let gui = rt.gui.clone().ok_or_else(|| if rt.cli.is_some() { "This computer has SolidCraft's command-line program but not its window program".to_string() } else { "SolidCraft is not installed".to_string() })?;
     let (port, token) = (free_port()?, new_token()?);
@@ -510,6 +557,8 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
             let h = home.clone();
             let _ = tokio::task::spawn_blocking(move || prune_pid_recovery(&h, pid)).await;
         }
+        // the design locks it left (stopped by the hub, or crashed): gone, so the next window does not report them stale
+        { let r = root.clone(); let n = tokio::task::spawn_blocking(move || prune_dead_locks(&r)).await.unwrap_or(0); if n > 0 { eprintln!("solidcraft embed: {root}: removed {n} design lock(s) left by pid {pid}"); } }
         if ours { publish(&hub, &root).await; }
     }); }
     Ok(())
@@ -627,11 +676,11 @@ async fn open_in_mode(
         if let (Some(cur_stamp), Some((old_stamp, doc_id))) = (stamp, &tracked.1) {
             if *old_stamp == cur_stamp && !doc_id.is_empty() {
                 if command(root, "document.activate", json!({"document_id": doc_id}), Duration::from_secs(5)).await.is_ok() {
-                    with(root, |s| s.file = file.to_string());
+                    with(root, |s| { s.file = file.to_string(); touch_tab(s, &key); });
                     publish(hub, root).await;
                     return Ok(());
                 }
-                with(root, |s| { s.open_tabs.remove(&key); });
+                with(root, |s| forget_tab(s, &key));
             }
         }
     }
@@ -660,10 +709,9 @@ async fn open_in_mode(
                 with(root, |s| {
                     s.file = file.to_string();
                     if let (Some(st), Some(id)) = (new_stamp, doc_id) {
-                        if s.open_tabs.len() >= 32 { s.open_tabs.clear(); }
-                        s.open_tabs.insert(key, (st, id));
+                        s.open_tabs.insert(key.clone(), (st, id)); touch_tab(s, &key);
                     } else {
-                        s.open_tabs.remove(&key);
+                        forget_tab(s, &key);
                     }
                 });
                 publish(hub, root).await;
@@ -672,24 +720,73 @@ async fn open_in_mode(
             None => {
                 // Verified absent from SolidCraft's open documents (e.g. user closed the tab):
                 // drop stale tab entry and open fresh via `doc.open`.
-                with(root, |s| { s.open_tabs.remove(&key); });
+                with(root, |s| forget_tab(s, &key));
             }
         }
     }
     let res = command(root, "doc.open", json!({"path": file}), Duration::from_secs(120)).await?;
     let doc_id = ensure_active_doc(root, &res, file).await;
+    // the new design is on show: the window's other designs past the limit are closed (the least recently shown first), so a person
+    // stepping through a project's assemblies does not keep every one of them loaded in the window's memory
+    evict_tabs(root, root_limit(root).saturating_sub(1), file, doc_id.as_deref()).await;
     let new_stamp = file_stamp(file).or(stamp);
     with(root, |s| {
         s.file = file.to_string();
         if let (Some(st), Some(id)) = (new_stamp, doc_id) {
-            if s.open_tabs.len() >= 32 { s.open_tabs.clear(); }
-            s.open_tabs.insert(key, (st, id));
+            s.open_tabs.insert(key.clone(), (st, id)); touch_tab(s, &key);
         } else {
-            s.open_tabs.remove(&key);
+            forget_tab(s, &key);
         }
     });
     publish(hub, root).await;
     Ok(())
+}
+/// How many designs Backplane keeps open in one SolidCraft window (`BACKPLANE_SOLIDCRAFT_TABS`, 1 to 16; default 1): by default the
+/// window holds the one design Mech shows, so its tab strip and Backplane's picker never disagree and a design shown before does not stay
+/// loaded (a big assembly holds hundreds of MB); more keep the ones shown last open for an instant A→B→A.
+pub fn open_limit(env: Option<&str>) -> usize { env.and_then(|v| v.trim().parse::<usize>().ok()).map_or(1, |n| n.clamp(1, 16)) }
+#[cfg(test)]
+fn test_limits() -> &'static Mutex<HashMap<String, usize>> { static L: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new(); L.get_or_init(Default::default) }
+/// A test's own limit for its root (the setting is the process's environment, shared by every test).
+#[cfg(test)]
+pub fn set_tab_limit_for_test(root: &str, n: usize) { test_limits().lock().unwrap().insert(path_key(root), n); }
+fn root_limit(root: &str) -> usize {
+    #[cfg(test)]
+    if let Some(n) = test_limits().lock().unwrap().get(&path_key(root)) { return *n }
+    let _ = root;
+    open_limit(std::env::var("BACKPLANE_SOLIDCRAFT_TABS").ok().as_deref())
+}
+fn touch_tab(s: &mut Session, key: &str) { s.tab_order.retain(|k| k != key); s.tab_order.push(key.to_string()); }
+fn forget_tab(s: &mut Session, key: &str) { s.open_tabs.remove(key); s.tab_order.retain(|k| k != key); }
+/// The tabs to close so that at most `keep` stay open, least recently shown first, never the one being opened (`opening`, a path key).
+pub fn tab_victims(order: &[String], opening: &str, keep: usize) -> Vec<String> {
+    let others: Vec<&String> = order.iter().filter(|k| k.as_str() != opening).collect();
+    let n = others.len().saturating_sub(keep);
+    others.into_iter().take(n).cloned().collect()
+}
+/// With `shown` just opened (and `shown_doc` its document): closes the window's other designs until at most `keep` stay open, the ones
+/// the window started with or Backplane did not open first (a blank design SolidCraft made when a tab closed among them), then the
+/// least recently shown. SolidCraft closes only the active design, and only a saved one (`document.close` refuses unsaved changes): each
+/// is made active and closed, one with unsaved edits stays open and is never discarded; the shown design is made active again after.
+async fn evict_tabs(root: &str, keep: usize, shown: &str, shown_doc: Option<&str>) {
+    let Ok(list) = command(root, "document.list", json!({}), Duration::from_secs(5)).await else { return };
+    let order = with(root, |s| s.tab_order.clone());
+    let docs: Vec<(String, String, bool)> = list["documents"].as_array().into_iter().flatten().filter_map(|d| {
+        let id = d["document_id"].as_str().filter(|i| !i.is_empty())?.to_string();
+        Some((id, path_key(d["path"].as_str().unwrap_or("")), d["dirty"].as_bool().unwrap_or(false)))
+    }).filter(|(id, p, _)| p != &path_key(shown) && Some(id.as_str()) != shown_doc).collect();
+    let rank: Vec<String> = docs.iter().map(|(_, p, _)| p.clone()).collect::<Vec<_>>();
+    let mut ranked: Vec<String> = rank.iter().filter(|p| !order.contains(p)).cloned().collect();
+    ranked.extend(order.iter().filter(|p| rank.contains(p)).cloned());
+    let mut closed = 0;
+    for key in tab_victims(&ranked, &path_key(shown), keep) {
+        let Some((id, _, dirty)) = docs.iter().find(|(_, p, _)| *p == key) else { continue };
+        if *dirty { continue }
+        let ok = command(root, "document.activate", json!({"document_id": id}), Duration::from_secs(5)).await.is_ok()
+            && command(root, "document.close", json!({"document_id": id}), Duration::from_secs(10)).await.is_ok();
+        if ok { closed += 1; with(root, |s| forget_tab(s, &key)); eprintln!("solidcraft: {root}: closed {} (window keeps {})", if key.is_empty() { "a blank design" } else { key.as_str() }, keep + 1); }
+    }
+    if closed > 0 { if let Some(id) = shown_doc { let _ = command(root, "document.activate", json!({"document_id": id}), Duration::from_secs(5)).await; } }
 }
 async fn open_in(hub: &Arc<Hub>, root: &str, file: &str) -> Result<(), String> {
     open_in_mode(hub, root, file, false, false).await
@@ -960,6 +1057,9 @@ impl RpcHandler for EmbedRpc {
             // a file outside the project is opened only where the hub may show it (a link the person followed); a new design need not exist yet
             if !file.is_empty() && !path_under(&file, &root) && !crate::files::kicad::known_root(hub, &root, &file).await { return err_reply(id, &format!("{file} is not in a project this hub knows")) }
             let (container, toplevel) = (p["container"].as_u64().unwrap_or(0), p["toplevel"].as_u64().unwrap_or(0));
+            let locks = root_locks(&root);
+            let _start = if matches!(method, "editor.solidcraft.attach" | "editor.solidcraft.bring_back" | "editor.solidcraft.close") { Some(locks.start.lock().await) } else { None };
+            let _docs = if method == "editor.solidcraft.open" { Some(locks.docs.lock().await) } else { None };
             match method {
                 "editor.solidcraft.attach" | "editor.solidcraft.bring_back" => {
                     let s = snapshot(&root);
@@ -1056,6 +1156,10 @@ impl RpcHandler for EmbedRpc {
                     if file.is_empty() { return err_reply(id, "No file was named") }
                     let fresh = create && super::is_design(&file) && !Path::new(&file).exists();
                     if !fresh && !Path::new(&file).is_file() { return err_reply(id, &format!("{file} does not exist")) }
+                    // a switch while the window is still starting: kept, and opened the moment its control channel answers (the start's
+                    // own file is never opened over it later); not an error and never a second program
+                    let queued = with(&root, |x| { let q = x.state == "starting" && x.is_live(); if q { x.pending_file = if same_path(&file, &x.file) { String::new() } else { file.clone() }; } q });
+                    if queued { let mut v = publish(hub, &root).await; v["queued"] = json!(true); return ok_reply(id, v) }
                     match if fresh { new_in(hub, &root, &file).await } else { open_in(hub, &root, &file).await } { Ok(()) => ok_reply(id, publish(hub, &root).await), Err(why) => err_reply(id, &why) }
                 }
                 "editor.solidcraft.detach" => {
@@ -1320,7 +1424,40 @@ mod tests {
         m.insert("/d".to_string(), Session { root: "/d".into(), parked_at: 100, closing: true, ..s.clone() });
         m.insert("/e".to_string(), Session { root: "/e".into(), parked_at: 100, ..a.clone() });
         assert_eq!(parked_victims(&m, 700, 600), vec!["/a"]); assert_eq!(parked_victims(&m, 1300, 600), vec!["/a", "/c"]);
+        assert_eq!(parked_victims(&m, 651, 600), vec!["/a"], "two parked at once: the older goes at once, the newer waits out its time");
         assert!(s.to_json(&rt, &Value::Null)["parked"] == false && m["/a"].to_json(&rt, &Value::Null)["parked"] == true);
+    }
+    #[tokio::test] async fn one_root_one_start_at_a_time() {
+        let (a, b) = (root_locks("/p/proj"), root_locks("/p/proj/"));
+        assert!(Arc::ptr_eq(&a, &b), "one lock per root, however it is spelled");
+        let held = a.start.lock().await;
+        assert!(b.start.try_lock().is_err(), "a second start waits for the first");
+        assert!(b.docs.try_lock().is_ok(), "a document switch does not wait on a start");
+        drop(held); assert!(root_locks("/p/other").start.try_lock().is_ok());
+    }
+    #[test] fn design_locks_of_a_program_gone_are_removed_and_no_other() {
+        let d = crate::plat::tmp::dir("sc-locks"); std::fs::create_dir_all(d.join("mech/sub")).unwrap();
+        let host = crate::plat::hub::hostname();
+        let lock = |p: &str, host: &str, pid: u32| std::fs::write(d.join(p), json!({"host": host, "user": "u", "app": "0.56.0", "pid": pid, "process_exe": "solidcraft"}).to_string()).unwrap();
+        lock("mech/.~a.sc.lock", &host, 111); lock("mech/sub/.~b.sc.lock", &host, 111);
+        lock("mech/.~live.sc.lock", &host, 222); lock("mech/.~far.sc.lock", "another-computer", 111);
+        std::fs::write(d.join("mech/.~junk.sc.lock"), "not json").unwrap();
+        assert_eq!(prune_dead_locks_with(&d, |p| p == 222), 2);
+        let left: Vec<bool> = [".~a.sc.lock", "sub/.~b.sc.lock", ".~live.sc.lock", ".~far.sc.lock", ".~junk.sc.lock"].iter().map(|f| d.join("mech").join(f).exists()).collect();
+        assert_eq!(left, [false, false, true, true, true], "only this computer's locks whose process is gone");
+    }
+    #[test] fn a_window_keeps_the_designs_shown_last_and_closes_the_oldest_first() {
+        assert_eq!((open_limit(None), open_limit(Some("2")), open_limit(Some("0")), open_limit(Some("99")), open_limit(Some("x"))), (1, 2, 1, 16, 1));
+        assert_eq!(tab_victims(&["/p/a.sc".to_string()], "/p/a.sc", 0), Vec::<String>::new(), "the design asked for again is not closed");
+        let order: Vec<String> = ["/p/a.sc", "/p/b.sc", "/p/c.sc", "/p/d.sc"].map(String::from).to_vec();
+        assert_eq!(tab_victims(&order, "/p/e.sc", 3), ["/p/a.sc"], "room for the next: the least recently shown goes");
+        assert_eq!(tab_victims(&order, "/p/a.sc", 1), ["/p/b.sc", "/p/c.sc"], "never the one being opened");
+        assert_eq!(tab_victims(&order, "/p/e.sc", 0), order, "the default: the window holds only the design Mech shows");
+        assert!(tab_victims(&order, "/p/e.sc", 4).is_empty() && tab_victims(&[], "", 0).is_empty());
+        let mut s = Session::default();
+        for k in ["a", "b", "a", "c"] { s.open_tabs.insert(k.into(), ((0, 0, 0, 0, 0), format!("doc-{k}"))); touch_tab(&mut s, k); }
+        assert_eq!(s.tab_order, ["b", "a", "c"], "showing a design again makes it the newest");
+        forget_tab(&mut s, "a"); assert_eq!((s.tab_order.clone(), s.open_tabs.contains_key("a")), (vec!["b".to_string(), "c".to_string()], false));
     }
     /// The whole of a session against a stand-in program: it notes its arguments and environment and waits; the test answers on the
     /// port the hub chose, as the program's control channel would.
@@ -1359,6 +1496,9 @@ mod tests {
         assert_eq!((r["state"].as_str(), r["gen"].as_u64(), r["container"].as_u64(), r["runtime"]["installed"].as_bool()), (Some("starting"), Some(1), Some(9), Some(true)), "{r}");
         let pid = r["pid"].as_u64().unwrap() as u32; assert!(pid > 0 && crate::plat::proc::alive(pid));
         assert_eq!(control(&root), None, "no channel for the agent before the window is ready");
+        // a switch while it starts (a person picking another file in Mech at once): kept for the moment it is ready, never a second program
+        let q = hub.request(&mut conn, &json!({"id": 4, "m": "editor.solidcraft.open", "p": {"project": root, "file": "mech/b.step"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
+        assert_eq!((q["ok"].as_bool(), q["queued"].as_bool(), q["pid"].as_u64(), q["gen"].as_u64()), (Some(true), Some(true), Some(pid as u64), Some(1)), "{q}");
         for _ in 0..200 { if noted.is_file() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         let text = std::fs::read_to_string(&noted).unwrap(); let mut lines = text.lines();
         let args: Vec<&str> = lines.next().unwrap().split(' ').collect(); let env: Vec<&str> = lines.next().unwrap().split(' ').collect();
@@ -1385,7 +1525,8 @@ mod tests {
             let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
         } }); }
         for _ in 0..200 { if info(&hub)["state"] == "ready" { break } tokio::time::sleep(Duration::from_millis(25)).await; }
-        let i = info(&hub); assert_eq!((i["state"].as_str(), i["file"].as_str()), (Some("ready"), proj.join("mech/a.step").to_str()), "{i}");
+        for _ in 0..200 { if info(&hub)["file"].as_str() == proj.join("mech/b.step").to_str() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        let i = info(&hub); assert_eq!((i["state"].as_str(), i["file"].as_str()), (Some("ready"), proj.join("mech/b.step").to_str()), "the file asked for while starting is the one shown once ready: {i}");
         assert_eq!(control(&root).map(|c| (c.port, c.token)), Some((port, token.clone())));
         // another part: opened in the same program (the same pid and generation)
         let r = hub.request(&mut conn, &json!({"id": 6, "m": "editor.solidcraft.attach", "p": {"project": root, "file": "mech/b.step", "container": 9, "toplevel": 8}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
@@ -1639,6 +1780,7 @@ mod tests {
             s.port = port;
             s.token = "tok".into();
         });
+        set_tab_limit_for_test(&root_str, 4); // this window keeps A and B open (the default closes the one shown before)
 
         // 1. Open A -> doc.open (active: true => no redundant document.activate!)
         open_in(&hub, &root_str, &fa_s).await.unwrap();
@@ -1669,8 +1811,8 @@ mod tests {
 
         let cmds = log.lock().unwrap().clone();
         assert_eq!(cmds, vec![
-            "doc.open",
-            "doc.open",
+            "doc.open", "document.list", // each fresh open then counts the window's designs against the limit
+            "doc.open", "document.list",
             "document.activate",
             "document.list", "document.activate", "ui.camera", "file.revert_saved", "view.apply",
             "document.list",
@@ -1679,7 +1821,23 @@ mod tests {
             "document.list",
         ]);
 
-        with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); });
+        // the default, one design per window: a design not open yet is opened, then the window's others are closed (each made active,
+        // then closed) and the new one shown again, so the window's tab strip holds the one design Mech shows
+        set_tab_limit_for_test(&root_str, 1);
+        *state.lock().unwrap() = (true, false, false, false, false);
+        let fc = proj.join("c.step"); std::fs::write(&fc, b"STEP-C").unwrap();
+        log.lock().unwrap().clear();
+        open_in(&hub, &root_str, &fc.to_string_lossy()).await.unwrap();
+        let cmds = log.lock().unwrap().clone();
+        assert_eq!(cmds.first().map(String::as_str), Some("doc.open"), "the new design opens first: {cmds:?}");
+        // (this stand-in answers C's open with B's document id, so B is the design on show and A the one other)
+        assert_eq!(cmds.iter().filter(|c| *c == "document.close").count(), 1, "then the other design is closed: {cmds:?}");
+        assert_eq!(cmds.last().map(String::as_str), Some("document.activate"), "and the new one is on show again: {cmds:?}");
+        let order = with(&root_str, |s| s.tab_order.clone());
+        assert!(order.contains(&path_key(&fc.to_string_lossy())) && !order.contains(&path_key(&fa_s)), "the closed design is no longer tracked: {order:?}");
+        assert!(cmds.windows(2).any(|w| w == ["document.activate", "document.close"]), "a design is made active to be closed: {cmds:?}");
+
+        with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); s.tab_order.clear(); });
         srv.abort();
     }
 }

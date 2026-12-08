@@ -371,8 +371,12 @@ impl RpcHandler for Misc {
                     }
                     let l = proc_ro("sh", &["-c", MECH_LIST], &cwd, &[]).await;
                     let cfg = std::fs::read_to_string(format!("{cwd}/.backplane.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.get("mech").and_then(Value::as_str).map(str::to_string)).unwrap_or_default();
-                    if method == "mech.render" { reply(true, json!({"mech":l.out,"root":cwd,"thread":thread,"rendered":rendered,"error":err,"primary":cfg})) }
-                    else if l.code == 0 { reply(true, json!({"mech":l.out,"root":cwd,"thread":thread,"primary":cfg})) } else { reply(false, json!({"text":l.out})) }
+                    // the catalog (solidcraft/catalog.rs): what each file is, read from the designs' links, and the file on show (`path`, the
+                    // client's choice; else the project's default), the same picture GPUI's Mech page gets as `viewer.mech`
+                    let (cr, th, chosen) = (cwd.clone(), thread.clone(), crate::present::viewer::rel_in(&cwd, &s("path")));
+                    let catalog = tokio::task::spawn_blocking(move || { let ps = crate::present::viewer::parts_of(&cr, &th, &chosen); crate::present::viewer::mech_json(&cr, &th, &ps, &chosen) }).await.unwrap_or(Value::Null);
+                    if method == "mech.render" { reply(true, json!({"mech":l.out,"root":cwd,"thread":thread,"rendered":rendered,"error":err,"primary":cfg,"catalog":catalog})) }
+                    else if l.code == 0 { reply(true, json!({"mech":l.out,"root":cwd,"thread":thread,"primary":cfg,"catalog":catalog})) } else { reply(false, json!({"text":l.out})) }
                 }
             }
         })

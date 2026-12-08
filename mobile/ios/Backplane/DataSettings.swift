@@ -1040,7 +1040,7 @@ struct DataSettingsPageView: View {
                             edaBackend = value
                             edaSaving = true
                             Task {
-                                _ = try? await client.call("limits.set", ["key": "eda.backend", "value": value]) as DOk
+                                _ = try? await client.call("limits.set", ["key": "eda.backend", "value": value]) as DEmpty
                                 edaSaving = false
                             }
                         } label: {
@@ -1049,7 +1049,7 @@ struct DataSettingsPageView: View {
                                 .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
-                                .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: BackplaneRadius.chip))
+                                .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.pill))
                         }
                         .buttonStyle(.plain)
                         .disabled(edaSaving)

@@ -81,17 +81,29 @@ pub fn scan(root: &Path) -> (bool, bool, bool) {
     (cad, mech, board)
 }
 
+/// A `design` argument as the absolute path of one of the project's CAD files; Err says why it is not one (never another file instead).
+pub fn design_target(root: &str, want: &str) -> Result<String, String> {
+    let w = want.trim();
+    let abs = if crate::plat::fs::is_abs(w) { w.to_string() } else { Path::new(root).join(w).to_string_lossy().into_owned() };
+    if !crate::solidcraft::is_cad(&abs) { return Err(format!("{w} is not a CAD file (.sc, .step, .stl, ...): nothing was done")) }
+    if !crate::solidcraft::embed::path_under(&abs, root) { return Err(format!("{w} is not in this project: nothing was done")) }
+    if !Path::new(&abs).is_file() { return Err(format!("{w} does not exist in this project: nothing was done")) }
+    Ok(abs)
+}
+/// The `design` argument every SolidCraft tool takes (solidcraft_status describes it; the others act on it).
+pub fn design_prop() -> Value { json!({"type":"string","description":"the project CAD file to act on (from the project root, e.g. mech/arm.sc); opened first if another is open; an error, never another file, when it is not one of the project's"}) }
 fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value { json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":req}}) }
 /// The harness's own tools.
 pub fn own_defs() -> Vec<Value> { vec![
     def("solidcraft_look", "Draw the open SolidCraft design from several sides at once (default iso, front, top, right) and return the pictures with a digest (bodies, volume, bounding box, failing features). Call it after every stage of modelling and compare with the intent before going on.",
-        json!({"views":{"type":"array","items":{"type":"string"},"description":"iso, top, front, back, bottom, left, right, home, fit, or a saved view's name; at most 6"},"width":{"type":"number"},"height":{"type":"number"}}), &[]),
-    def("solidcraft_summary", "The open SolidCraft design in brief: its file, the user parameters (name, expression, value, unit), the timeline's features (failing ones carry their error) and each body's mass properties (volume, area, mass, density, centre of mass, bounding box).", json!({}), &[]),
+        json!({"views":{"type":"array","items":{"type":"string"},"description":"iso, top, front, back, bottom, left, right, home, fit, or a saved view's name; at most 6"},"width":{"type":"number"},"height":{"type":"number"},"design":design_prop()}), &[]),
+    def("solidcraft_summary", "The open SolidCraft design in brief: its file, the user parameters (name, expression, value, unit), the timeline's features (failing ones carry their error) and each body's mass properties (volume, area, mass, density, centre of mass, bounding box). `design` names the file to sum up.", json!({"design": design_prop()}), &[]),
     def("solidcraft_checkpoint", "Checkpoints of the design's file, kept outside the project. One is taken by itself before every change. list shows them (newest first); save keeps the design as it is now (saving it first); restore puts one back as the design's file and reopens it (the newest without id), keeping the current state as a checkpoint of its own.",
         json!({"action":{"type":"string","enum":["list","save","restore"]},"id":{"type":"number","description":"restore: the checkpoint's id"},"note":{"type":"string","description":"save: what this state is"}}), &["action"]),
-    def("solidcraft_status", "The CAD session of this project: whether SolidCraft is installed, whether the session is headless or acts on the SolidCraft window open in Backplane, the design's file, checkpoints, restarts.", json!({}), &[]),
+    def("solidcraft_status", "The CAD session of this project: whether SolidCraft is installed, whether the session is headless or acts on the SolidCraft window open in Backplane, the design's file and what it is (assembly, sub-assembly, part, export, build output, or broken, with the assembly it sits in and the files it links), the file the window shows, the project's assemblies and broken designs, checkpoints, restarts. Give `path` to ask about another file.",
+        json!({"path":{"type":"string","description":"a CAD file of the project to describe (from the project root or absolute)"}}), &[]),
     def("solidcraft_call", "Call a SolidCraft MCP tool by its own name with its own arguments: for tools not listed here (an installed plugin's `<plugin>.<entry>`), or when the solidcraft_* list has not loaded.",
-        json!({"tool":{"type":"string","description":"the tool's upstream name, e.g. inspect_design"},"arguments":{"type":"object"}}), &["tool"]),
+        json!({"tool":{"type":"string","description":"the tool's upstream name, e.g. inspect_design"},"arguments":{"type":"object"},"design":design_prop()}), &["tool"]),
 ] }
 
 impl Cad {
@@ -173,16 +185,55 @@ impl Cad {
             let Some(ag) = ag.upgrade() else { return Ok(()) };
             let ps: Vec<&str> = paths.iter().map(String::as_str).collect(); ag.files_write_guard(&th, &ps).await }) };
         if name == "solidcraft_checkpoint" { return s.checkpoint(&self.seam, a, &guard).await }
+        // `design`: the project CAD file this call acts on. Opened first when another is open; never a silent fallback to another file
+        let mut targeted = None;
+        let a_owned;
+        let a = if let Some(want) = a.get("design").and_then(Value::as_str).filter(|w| !w.trim().is_empty()).map(str::to_string) {
+            if name != "solidcraft_status" {
+                let r = root.to_string_lossy().into_owned();
+                let abs = match design_target(&r, &want) { Ok(p) => p, Err(e) => {
+                    let (r2, w2) = (r.clone(), want.clone());
+                    let project = tokio::task::spawn_blocking(move || { let _ = w2; crate::solidcraft::catalog::brief(&r2, &crate::present::viewer::mech_primary(&r2)) }).await.unwrap_or(Value::Null);
+                    return (false, json!({"error": e, "project": project}))
+                } };
+                let st = s.status(&self.seam).await;
+                let open_now = [crate::solidcraft::embed::open_file_of(&r), st["design"].as_str().unwrap_or("").to_string(), st["opened"].as_str().unwrap_or("").to_string()];
+                let live = (self.seam.control)(&r).is_some();
+                let current = if live { open_now[0].clone() } else { open_now.iter().skip(1).find(|p| !p.is_empty()).cloned().unwrap_or_default() };
+                if !crate::solidcraft::embed::same_path(&current, &abs) {
+                    let (ok, v) = s.call(&self.seam, "open", &json!({"path": abs}), &guard).await;
+                    if !ok { return (false, json!({"error": format!("{want} could not be opened, so nothing was done on it"), "detail": v})) }
+                }
+                let (r2, p2) = (r.clone(), abs.clone());
+                targeted = tokio::task::spawn_blocking(move || crate::solidcraft::catalog::describe(&r2, &p2)).await.ok().flatten().or(Some(json!({"value": abs})));
+            }
+            let mut c = a.clone(); if let Some(o) = c.as_object_mut() { o.remove("design"); } a_owned = c; &a_owned
+        } else { a };
+        let mark = |(ok, mut v): (bool, Value)| -> (bool, Value) { if let Some(t) = &targeted { if v.is_object() { v["design_file"] = t.clone(); } } (ok, v) };
         let (tool, args) = match name {
-            "solidcraft_status" => { let mut v = s.status(&self.seam).await; let cli = (self.seam.cli)(); v["installed"] = json!(cli.is_some()); if let Some(p) = cli { v["cli"] = json!(p.to_string_lossy()) } return (true, v) }
-            "solidcraft_summary" => return s.summary(&self.seam).await,
-            "solidcraft_look" => return s.look(&self.seam, a).await,
+            "solidcraft_status" => {
+                let mut v = s.status(&self.seam).await; let cli = (self.seam.cli)(); v["installed"] = json!(cli.is_some()); if let Some(p) = cli { v["cli"] = json!(p.to_string_lossy()) }
+                // what the open file is and what the project holds (solidcraft/catalog.rs), so a tool call names the right file: the design
+                // open in the session, the one the pane's window shows, or the `path` asked about
+                let r = root.to_string_lossy().into_owned();
+                let asked = a.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+                let open = [asked.clone(), v["design"].as_str().unwrap_or("").to_string(), v["opened"].as_str().unwrap_or("").to_string()].into_iter().find(|p| !p.is_empty()).unwrap_or_default();
+                let pane = crate::solidcraft::embed::open_file_of(&r);
+                let (r2, o2, p2) = (r.clone(), open.clone(), pane.clone());
+                let (file, window, project) = tokio::task::spawn_blocking(move || (crate::solidcraft::catalog::describe(&r2, &o2), crate::solidcraft::catalog::describe(&r2, &p2),
+                    crate::solidcraft::catalog::brief(&r2, &crate::present::viewer::mech_primary(&r2)))).await.unwrap_or((None, None, Value::Null));
+                if !asked.is_empty() && file.is_none() { v["file_error"] = json!(format!("{asked} is not one of this project's CAD files (mech/, cad/, extra/, build/)")) }
+                v["file"] = file.unwrap_or(Value::Null); v["window"] = json!({"file": pane, "about": window}); v["project"] = project;
+                return (true, v)
+            }
+            "solidcraft_summary" => return mark(s.summary(&self.seam).await),
+            "solidcraft_look" => return mark(s.look(&self.seam, a).await),
             "solidcraft_call" => { let t = a.get("tool").and_then(Value::as_str).unwrap_or("").trim_start_matches(h::PREFIX).to_string(); if t.is_empty() { return (false, json!({"error":"tool is required"})) } (t, a.get("arguments").cloned().unwrap_or(json!({}))) }
             n => match h::upstream(n) { Some(t) => (t.to_string(), a.clone()), None => return (false, json!({"error":"unknown tool"})) },
         };
         if h::HIDDEN.contains(&tool.as_str()) { return (false, json!({"error": format!("{tool} acts on the person's SolidCraft app, not the design: it is not offered here")})) }
         if self.defs.lock().unwrap().is_none() { if let Ok(t) = s.tools(&self.seam).await { self.learned(&t) } }
-        s.call(&self.seam, &tool, &args, &guard).await
+        mark(s.call(&self.seam, &tool, &args, &guard).await)
     }
 }
 

@@ -117,6 +117,9 @@ fn cad_to_cached_glb(path: &str) -> Option<String> {
         .env("SOLIDCRAFT_UPDATE_CHECK", "0")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY");
+    // the mesh of a big assembly takes gigabytes and minutes: it dies with the hub (Linux: when the thread that started it ends)
+    #[cfg(target_os = "linux")]
+    unsafe { use std::os::unix::process::CommandExt; c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
     let ok = crate::proc::probe_output(c, std::time::Duration::from_secs(120))
         .map(|o| o.status.success() && stepglb::have(&tmp_glb.to_string_lossy()))
         .unwrap_or(false);

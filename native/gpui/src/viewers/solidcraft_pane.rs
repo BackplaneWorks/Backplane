@@ -242,6 +242,21 @@ pub fn mech_tile(viewer: &Value) -> Option<&str> {
         .map(|(id, _)| id.as_str())
 }
 
+/// Whether the hub lists any CAD file for the Mech page (or is still listing them): none, and the page shows its empty state instead of
+/// starting SolidCraft.
+pub fn has_mech_files(viewer: &Value) -> bool {
+    let m = &viewer["mech"];
+    m["parts"].as_array().is_some_and(|p| !p.is_empty()) || m["say"].as_str().map_or(true, str::is_empty) || m["say"] == "Loading…"
+}
+/// The name of the file the pane asked for while the window does not show it yet: starting with it, or still showing another (the hub's
+/// `file` follows only once SolidCraft has opened it). None when it shows it, or when no window is coming.
+pub fn opening_file(info: &Value, want: &str) -> Option<String> {
+    let have = info["file"].as_str().unwrap_or("");
+    let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+    // while the window starts it is opening that file too (never "Ready" before it is)
+    (!want.is_empty() && (info["state"].as_str() == Some("starting") || (info["state"].as_str() == Some("ready") && norm(have) != norm(want))))
+        .then(|| want.rsplit(['/', '\\']).next().unwrap_or(want).to_string())
+}
 /// Pure status summary derived from hub `editor.solidcraft.<digest>` info and native child state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneStatus {
@@ -2251,13 +2266,18 @@ impl Render for SolidCraftPane {
         } else {
             "Co-edit · Ready" // i18n-ok: solidcraft status strip
         };
+        // a file asked for that the window does not show yet (a switch, a big assembly loading): which file, while it opens
+        let opening = if self.remote.is_none() { opening_file(&self.info, &self.file) } else { None };
         let banner_el: AnyElement = coedit_el.or(remote_el).unwrap_or_else(|| {
             bar_base(crate::ui::with_rect(
                 div().id("solidcraft-coedit-idle"),
                 || "solidcraft:coedit_idle".to_string(),
             ))
-            .border_color(c("rule"))
-            .child(div().text_color(c("dim")).child(idle_label))
+            .border_color(if opening.is_some() { c("accent") } else { c("rule") })
+            .child(match &opening {
+                Some(name) => div().text_color(c("accent")).child(tf("gpui.mech.opening", &[("name", name.clone().into())])),
+                None => div().text_color(c("dim")).child(idle_label),
+            })
             .into_any_element()
         });
 
@@ -2650,6 +2670,15 @@ impl Backplane {
         let Some((root, file)) = mech_target(&self.data, thread) else {
             return;
         };
+        // a project with no CAD file: no SolidCraft program is started for it (5 to 6 GB for an empty window); the page says so
+        if !has_mech_files(viewer) && file.is_empty() {
+            return;
+        }
+        // a design the hub could not read is not handed to the window to fail in it: the window keeps the last design that opened, and
+        // the page says why with the way back
+        if viewer["mech"]["role"] == "broken" && self.screens.solidcraft.is_some() {
+            return;
+        }
         self.ensure_solidcraft_pane(root, pid, None, file, cx);
     }
 
@@ -2750,7 +2779,8 @@ impl Backplane {
         if let Some(rem) = remote_project_id(&self.data, thread) {
             return (pane.read(cx).remote.as_deref() == Some(rem.as_str())).then(|| pane.clone());
         }
-        let (root, _) = mech_target(&self.data, thread)?;
+        let (root, file) = mech_target(&self.data, thread)?;
+        if !has_mech_files(&thread["viewer"]) && file.is_empty() { return None }
         (pane.read(cx).remote.is_none() && norm_path(&pane.read(cx).root) == norm_path(&root))
             .then(|| pane.clone())
     }
@@ -3684,6 +3714,20 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn an_empty_project_starts_no_solidcraft() {
+        assert!(!has_mech_files(&json!({"mech": {"parts": [], "say": "No mechanical parts in this project yet"}})));
+        assert!(has_mech_files(&json!({"mech": {"parts": [{"value": "mech/a.sc"}], "say": ""}})));
+        assert!(has_mech_files(&json!({"mech": {"parts": [], "say": "Loading…"}})), "still listing: not yet known to be empty");
+    }
+    #[test]
+    fn a_switch_names_the_file_until_the_window_shows_it() {
+        let info = json!({"state": "ready", "file": "/p/mech/a.sc"});
+        assert_eq!(opening_file(&info, "/p/mech/big_assembly.sc").as_deref(), Some("big_assembly.sc"));
+        assert_eq!(opening_file(&info, "/p/mech/a.sc"), None);
+        assert_eq!(opening_file(&json!({"state": "starting", "file": ""}), "/p/mech/a.sc").as_deref(), Some("a.sc"), "starting is opening it, not ready");
+        assert_eq!(opening_file(&json!({"state": "stopped", "file": ""}), "/p/mech/a.sc"), None);
+    }
     #[test]
     fn coedit_banner_maps_editing_waiting_save_and_conflict() {
         assert_eq!(coedit_banner(&json!({"state": "ready"})), None);

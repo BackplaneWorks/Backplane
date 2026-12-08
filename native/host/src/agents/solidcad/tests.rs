@@ -467,3 +467,15 @@ async fn real_solidcraft_models_a_part() {
     let (ok, v) = call("execute", json!({"command":"solid.fillet","params":{"radius":500}})).await; assert!(!ok, "{v}");
     s.stop().await;
 }
+
+#[test]
+fn a_design_argument_names_a_project_cad_file_or_is_refused() {
+    let d = crate::plat::tmp::dir("sc-design-arg"); std::fs::create_dir_all(d.join("mech")).unwrap();
+    std::fs::write(d.join("mech/arm.sc"), "x").unwrap(); std::fs::write(d.join("notes.md"), "x").unwrap();
+    let root = d.to_string_lossy().into_owned();
+    assert_eq!(super::design_target(&root, "mech/arm.sc"), Ok(format!("{root}/mech/arm.sc")));
+    assert_eq!(super::design_target(&root, &format!("{root}/mech/arm.sc")), Ok(format!("{root}/mech/arm.sc")));
+    for (bad, why) in [("mech/gone.sc", "does not exist"), ("notes.md", "not a CAD file"), ("/elsewhere/x.sc", "not in this project")] {
+        let e = super::design_target(&root, bad).unwrap_err(); assert!(e.contains(why) && e.contains("nothing was done"), "{bad}: {e}");
+    }
+}

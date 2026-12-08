@@ -6127,6 +6127,44 @@ gpui.mgmt.plan.editswin	Your edits & locks win — the agent will not overwrite 
 gpui.mgmt.plan.failedhint	Routing failed — adjust width/layer or add a note, then retry	配線に失敗しました — 幅やレイヤーを調整するかメモを追加して再試行してください	Falló el enrutado — ajusta ancho/capa o añade una nota y reintenta
 gpui.mgmt.plan.inspectblocker	Inspect blocker	ブロッカーを確認	Inspeccionar bloqueo
 gpui.mgmt.plan.noteprefix	Note:	メモ:	Nota:
+gpui.mech.more	{n} more: type to find them	ほか{n}件：入力して検索	{n} más: escribe para encontrarlos
+gpui.mech.open.parent	Open {name}	{name} を開く	Abrir {name}
+gpui.mech.links	{n, plural, one {# file in it} other {# files in it}}	含まれるファイル {n}	{n, plural, one {# archivo dentro} other {# archivos dentro}}
+gpui.mech.usedin	Used in {n}	使用先 {n}	Usado en {n}
+gpui.mech.missing	{n} missing	{n}件が見つかりません	{n} faltan
+gpui.mech.gone	Not found: {path}	見つかりません: {path}	No encontrado: {path}
+gpui.mech.in.assembly	In this assembly	このアセンブリ内	En este ensamblaje
+gpui.mech.used.in	Used in	使用先	Usado en
+gpui.mech.state.missing	Missing	なし	Falta
+gpui.mech.state.stale	Changed since saved	保存後に変更	Cambió desde que se guardó
+gpui.mech.nomatch	No file matches	一致するファイルはありません	Ningún archivo coincide
+mech.group.assemblies	Assemblies	アセンブリ	Ensamblajes
+mech.group.subassemblies	Sub-assemblies	サブアセンブリ	Subensamblajes
+mech.group.parts	Parts	部品	Piezas
+mech.group.models	Models	モデル	Modelos
+mech.group.broken	Cannot open	開けないファイル	No se pueden abrir
+mech.group.exports	Exports	エクスポート	Exportaciones
+mech.group.build	Build outputs	ビルド出力	Salidas de compilación
+mech.group.files	Files	ファイル	Archivos
+mech.kind.assembly	Assembly	アセンブリ	Ensamblaje
+mech.kind.subassembly	Sub-assembly	サブアセンブリ	Subensamblaje
+mech.kind.part	Part	部品	Pieza
+mech.kind.model	Model	モデル	Modelo
+mech.kind.broken	Broken	破損	Dañado
+mech.kind.export	Export	エクスポート	Exportación
+mech.kind.build	Build	ビルド	Compilación
+mech.kind.file	File	ファイル	Archivo
+gpui.mech.opening	Opening {name}…	{name} を開いています…	Abriendo {name}…
+gpui.mech.broken.head	{name} can't be opened	{name} を開けません	No se puede abrir {name}
+gpui.mech.broken.back	Back to {name}	{name} に戻る	Volver a {name}
+gpui.mech.broken.other	Open another file	別のファイルを開く	Abrir otro archivo
+solidcraft.web.stage.links	Loading the files {name} links ({done} of {total})…	{name} のリンク先を読み込み中（{done}/{total}）…	Cargando los archivos que enlaza {name} ({done} de {total})…
+gpui.mech.matches	{n} of {total} files	{total} 件中 {n} 件	{n} de {total} archivos
+gpui.mech.empty.title	No CAD files	CAD ファイルなし	Sin archivos CAD
+gpui.mech.broken.still	The window below still shows {name}, not this file.	下のウィンドウは {name} のままです（このファイルではありません）。	La ventana de abajo sigue mostrando {name}, no este archivo.
+gpui.mech.current	Current	表示中	Actual
+solidcraft.web.stage.engine.for	Loading the CAD engine for {name}…	{name} 用の CAD エンジンを読み込み中…	Cargando el motor CAD para {name}…
+solidcraft.web.stage.wasm.for	Loading the CAD engine for {name} ({pct}%)…	{name} 用の CAD エンジンを読み込み中（{pct}%）…	Cargando el motor CAD para {name} ({pct}%)…
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9908,4 +9946,46 @@ gpui.mgmt.plan.noteprefix	Note:	メモ:	Nota:
 
     /// gpui.machines.provider.required = Sign in {provider} for Uberbot. Other agents are optional.
     static func gpui_machines_provider_required(provider: String) -> String { f("gpui.machines.provider.required", ["provider": provider]) }
+
+    /// gpui.mech.more = {n} more: type to find them
+    static func gpui_mech_more(n: String) -> String { f("gpui.mech.more", ["n": n]) }
+
+    /// gpui.mech.open.parent = Open {name}
+    static func gpui_mech_open_parent(name: String) -> String { f("gpui.mech.open.parent", ["name": name]) }
+
+    /// gpui.mech.links = {n, plural, one {# file in it} other {# files in it}}
+    static func gpui_mech_links(n: Int) -> String { f("gpui.mech.links", ["n": String(n)]) }
+
+    /// gpui.mech.usedin = Used in {n}
+    static func gpui_mech_usedin(n: String) -> String { f("gpui.mech.usedin", ["n": n]) }
+
+    /// gpui.mech.missing = {n} missing
+    static func gpui_mech_missing(n: String) -> String { f("gpui.mech.missing", ["n": n]) }
+
+    /// gpui.mech.gone = Not found: {path}
+    static func gpui_mech_gone(path: String) -> String { f("gpui.mech.gone", ["path": path]) }
+
+    /// gpui.mech.opening = Opening {name}…
+    static func gpui_mech_opening(name: String) -> String { f("gpui.mech.opening", ["name": name]) }
+
+    /// gpui.mech.broken.head = {name} can't be opened
+    static func gpui_mech_broken_head(name: String) -> String { f("gpui.mech.broken.head", ["name": name]) }
+
+    /// gpui.mech.broken.back = Back to {name}
+    static func gpui_mech_broken_back(name: String) -> String { f("gpui.mech.broken.back", ["name": name]) }
+
+    /// solidcraft.web.stage.links = Loading the files {name} links ({done} of {total})…
+    static func solidcraft_web_stage_links(name: String, done: String, total: String) -> String { f("solidcraft.web.stage.links", ["name": name, "done": done, "total": total]) }
+
+    /// gpui.mech.matches = {n} of {total} files
+    static func gpui_mech_matches(n: String, total: String) -> String { f("gpui.mech.matches", ["n": n, "total": total]) }
+
+    /// gpui.mech.broken.still = The window below still shows {name}, not this file.
+    static func gpui_mech_broken_still(name: String) -> String { f("gpui.mech.broken.still", ["name": name]) }
+
+    /// solidcraft.web.stage.engine.for = Loading the CAD engine for {name}…
+    static func solidcraft_web_stage_engine_for(name: String) -> String { f("solidcraft.web.stage.engine.for", ["name": name]) }
+
+    /// solidcraft.web.stage.wasm.for = Loading the CAD engine for {name} ({pct}%)…
+    static func solidcraft_web_stage_wasm_for(name: String, pct: String) -> String { f("solidcraft.web.stage.wasm.for", ["name": name, "pct": pct]) }
 }

@@ -5,6 +5,7 @@
 //!     with its control channel on a port and a token the hub chose, so the hub (file follow) and the agent's MCP bridge reach that window.
 //!   - `render`: pictures of a model from `solidcraft-cli snapshot`, with no window (viewer_render).
 //! The hub does no window work: the client adopts the program's window by its pid, as it does stock KiCad's.
+pub mod catalog;
 pub mod embed;
 pub mod remote;
 pub mod render;
@@ -32,6 +33,22 @@ pub fn is_mesh(path: &str) -> bool { ends(path, MESH_EXT) }
 /// exchange formats keep the hub's own mesher, and so does any file the CLI refuses (`render::snapshot`'s Err).
 pub fn cli_reads(path: &str) -> bool { ends(path, &[".sc", ".solidcraft", ".step", ".stp", ".stl"]) }
 
+/// A SolidCraft command-line child (a render, a mesh for the viewer) dies with the hub that started it (Linux: SIGKILL when the starting
+/// thread ends, PR_SET_PDEATHSIG): a big assembly's render (gigabytes, minutes) never runs on, orphaned, after the hub stops.
+pub fn die_with_hub(c: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    unsafe { use std::os::unix::process::CommandExt; c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
+    #[cfg(not(target_os = "linux"))]
+    let _ = c;
+}
+/// [`die_with_hub`] for a tokio child.
+pub fn die_with_hub_tokio(c: &mut tokio::process::Command) {
+    #[cfg(target_os = "linux")]
+    unsafe { c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
+    #[cfg(not(target_os = "linux"))]
+    let _ = c;
+}
+
 pub fn start(hub: &Arc<Hub>) {
     let home = hub.cfg.home.clone();
     crate::files::kicad::solidread::set_solidcraft_hook(Box::new(move || {
@@ -55,5 +72,16 @@ mod tests {
         assert!(is_design("a.SC") && !is_design("a.step"));
         assert!(is_mesh("a.stl") && !is_mesh("a.step"));
         assert!(cli_reads("a.stp") && cli_reads("a.sc") && cli_reads("a.stl") && !cli_reads("a.glb"));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cli_child_dies_with_the_thread_that_started_it() {
+        let pid = std::thread::spawn(|| {
+            let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "sleep"); c.arg("30");
+            die_with_hub(&mut c);
+            c.spawn().unwrap().id()
+        }).join().unwrap();
+        let gone = (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); !crate::plat::proc::alive(pid) || std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |s| s.contains(") Z ")) });
+        assert!(gone, "the child outlived the thread (and so would outlive the hub)");
     }
 }

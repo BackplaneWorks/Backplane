@@ -29,6 +29,7 @@ pub async fn snapshot(cli: &Path, src: &Path, out: &Path, view: &str, w: u32, h:
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, cli);
     c.args(args(src, &part, view, w, h)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
         .env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").kill_on_drop(true);
+    super::die_with_hub_tokio(&mut c);
     if let Some(d) = src.parent() { c.current_dir(d); }
     let child = c.spawn().map_err(|e| format!("could not start {}: {e}", cli.display()))?;
     let r = match tokio::time::timeout(limit, child.wait_with_output()).await {

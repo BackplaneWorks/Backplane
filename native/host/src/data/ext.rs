@@ -1129,9 +1129,9 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             }
             "mech.list" => {
                 // the hub's listing is `cksum` lines (`<crc> <size> <path>`): CAD models and pictures, as paths
-                let res = result(rpc(hub, c, "mech.list", json!({"thread":th})).await?);
+                let res = result(rpc(hub, c, "mech.list", json!({"thread":th,"path":s(p, "path")})).await?);
                 let paths: Vec<String> = s(&res, "mech").lines().filter_map(|l| l.splitn(3, ' ').nth(2).map(str::to_string)).collect();
-                Ok(json!({"parts":paths.iter().filter(|p| crate::files::fm::is_cad(p)).collect::<Vec<_>>(),"renders":paths.iter().filter(|p| !crate::files::fm::is_cad(p)).collect::<Vec<_>>(),"primary":s(&res, "primary")}))
+                Ok(json!({"parts":paths.iter().filter(|p| crate::files::fm::is_cad(p)).collect::<Vec<_>>(),"renders":paths.iter().filter(|p| !crate::files::fm::is_cad(p)).collect::<Vec<_>>(),"primary":s(&res, "primary"),"catalog":res["catalog"].clone()}))
             }
             _ => { // browser
                 if !known_any(hub, &*hub.model().await, th) { return Err(err("unknown thread")) }

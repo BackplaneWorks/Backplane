@@ -58,6 +58,8 @@ export class SolidCraftWebEmbed {
   private cbs: SolidCraftWebCallbacks;
   private onMsg: (ev: MessageEvent) => void;
   private destroyed = false;
+  /** The files the design links, as it names them and where they are in the project: staged beside it so its links resolve. */
+  private links: [string, string][];
 
   constructor(
     stage: HTMLElement,
@@ -65,8 +67,10 @@ export class SolidCraftWebEmbed {
     relPath: string,
     light: boolean,
     readOnly: boolean,
-    cbs: SolidCraftWebCallbacks = {}
+    cbs: SolidCraftWebCallbacks = {},
+    links: [string, string][] = []
   ) {
+    this.links = links;
     this.threadId = threadId;
     this.relPath = relPath;
     this.light = light;
@@ -128,6 +132,7 @@ export class SolidCraftWebEmbed {
       theme: this.light ? "light" : "dark",
     });
     if (this.readOnly) q.set("readonly", "1");
+    if (this.links.length) q.set("links", JSON.stringify(this.links.slice(0, 200)));
     return `/solidcraft-web/?${q.toString()}`;
   }
 

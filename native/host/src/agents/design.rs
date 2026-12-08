@@ -388,8 +388,10 @@ impl Agents {
         self.hub.push_all(&push);
         // (the owner's windows on other machines show it too)
         { let (hub, ann) = (self.hub.clone(), json!({"thread":thread,"path":shown.clone(),"kind":kind})); tokio::spawn(async move { hub.far_announce("viewer.show", &ann).await }); }
-        let note = |mut v: Value| { if !busy.is_empty() { v["kicad"] = json!(busy) } v };
-        if !wait { return (true, note(json!({"shown":shown}))) }
+        // a CAD file: what it is (assembly, sub-assembly, part, export, build output, broken), from the project's catalog (solidcraft/catalog.rs)
+        let about = |r: String, p: String| async move { if crate::solidcraft::is_cad(&p) { tokio::task::spawn_blocking(move || crate::solidcraft::catalog::describe(&r, &p)).await.ok().flatten() } else { None } };
+        let note = |mut v: Value, file: Option<Value>| { if !busy.is_empty() { v["kicad"] = json!(busy) } if let Some(f) = file { v["file"] = f } v };
+        if !wait { let f = about(roots[0].clone(), shown.clone()).await; return (true, note(json!({"shown":shown}), f)) }
         // settled: the picture the client reports is, now or when it reports, exactly the page and source asked (already showing counts), in the frame
         // brought; a show the hub refused (a KiCad dialog is open) answers with its reason instead of waiting out the time
         let root = roots[0].clone();
@@ -417,7 +419,9 @@ impl Agents {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await; now = crate::files::kicad::watch::viewer_snapshot(thread);
         }
         if let Some(why) = crate::present::viewer::show_refusal_of(&token) { return (false, json!({"error": why, "shown": shown, "viewer": now.2, "settled": settled(&now)})) }
-        (true, note(json!({"shown":shown,"viewer":now.2,"settled":settled(&now)})))
+        let ok = settled(&now);
+        let f = about(roots[0].clone(), shown.clone()).await;
+        (true, note(json!({"shown":shown,"viewer":now.2,"settled":ok}), f))
     }
     /// The MCP tool `viewer_render`: render `.kicad_sch`, `.kicad_pcb` (2D or 3D), or `.step`/`.stp`/`.glb`/`.stl` to cached PNGs for agent inspection.
     pub async fn viewer_render(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {

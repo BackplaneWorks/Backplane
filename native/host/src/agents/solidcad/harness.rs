@@ -199,6 +199,12 @@ pub fn listed(def: &Value) -> Option<Value> {
         if desc.len() > DESC_MAX { let cut = (0..=DESC_MAX).rev().find(|i| desc.is_char_boundary(*i)).unwrap_or(0); d["description"] = json!(format!("{}… (more: {PREFIX}skill_reference)", &desc[..cut])); }
     }
     if let Some(o) = d.as_object_mut() { o.remove("title"); o.remove("outputSchema"); }
+    // every learned tool takes `design` (the project file it acts on; the harness opens it first and strips it), except the ones that
+    // name a file themselves
+    if !matches!(name, "open" | "new" | "import") {
+        if d["inputSchema"].get("properties").is_none() { d["inputSchema"]["properties"] = json!({}); }
+        if d["inputSchema"]["properties"].get("design").is_none() { d["inputSchema"]["properties"]["design"] = super::design_prop(); }
+    }
     Some(d)
 }
 /// The upstream name of one of our tool names, None for the harness's own.
@@ -309,6 +315,8 @@ mod tests {
         assert_eq!(d["name"], "solidcraft_export"); assert!(d["description"].as_str().unwrap().len() < DESC_MAX + 80); assert!(d.get("title").is_none());
         assert!(listed(&json!({"name":"quit_app"})).is_none());
         assert!(listed(&json!({"name":"gears.spur"})).is_none());
+        assert!(d["inputSchema"]["properties"]["design"].is_object(), "a learned tool takes the file it acts on");
+        assert!(listed(&json!({"name":"open","inputSchema":{"type":"object","properties":{"path":{}}}})).unwrap()["inputSchema"]["properties"].get("design").is_none());
         assert_eq!(upstream("solidcraft_measure"), Some("measure")); assert_eq!(upstream("solidcraft_look"), None); assert_eq!(upstream("kicad_edit"), None);
     }
 

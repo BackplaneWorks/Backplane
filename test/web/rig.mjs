@@ -139,6 +139,13 @@ async function main(binary, output) {
   }
   await fs.writeFile(path.join(project, 'ecc83-pp.kicad_pro'), '{}');
   await fs.copyFile(new URL('mesh/bracket.step', models), path.join(project, 'mech', 'bracket.step'));
+  // BP_WEB_MECH_FIXTURE=<folder>: the project's mech/ is that folder's files instead (a copy of a real project's designs), for the Mech page's run
+  if (process.env.BP_WEB_MECH_FIXTURE) {
+    await fs.rm(path.join(project, 'mech'), {recursive:true, force:true});
+    await fs.cp(process.env.BP_WEB_MECH_FIXTURE, path.join(project, 'mech'), {recursive:true});
+    // BP_WEB_MECH_PRIMARY: the project's own choice of the file Mech opens on (`.backplane.json` "mech")
+    if (process.env.BP_WEB_MECH_PRIMARY) await fs.writeFile(path.join(project, '.backplane.json'), JSON.stringify({mech: process.env.BP_WEB_MECH_PRIMARY}));
+  }
   const gerbers = path.join(project, 'mfg', 'gerbers');
   await fs.mkdir(gerbers, {recursive:true});
   const cli = process.env.BACKPLANE_KICAD_CLI;
@@ -165,6 +172,7 @@ async function main(binary, output) {
         BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
         BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9' };
       if (process.env.BACKPLANE_STEP2GLB) env.BACKPLANE_STEP2GLB = process.env.BACKPLANE_STEP2GLB;
+      if (process.env.BACKPLANE_SOLIDCRAFT_WEB) env.BACKPLANE_SOLIDCRAFT_WEB = process.env.BACKPLANE_SOLIDCRAFT_WEB;
       const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], {
         env, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
       });
