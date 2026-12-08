@@ -51,7 +51,8 @@ async fn post(b: &Arc<Bots>, th: &str, a: Value) -> (bool, Value) { b.tool_call(
     let l = peers.launched.lock().unwrap().clone(); assert_eq!(l.len(), 3);
     assert_eq!(l.iter().map(|a| a["title"].as_str().unwrap()).collect::<Vec<_>>(), ["opus · debounce", "gemini · debounce", "codex · debounce"], "a member's thread is named by it first, then the topic");
     for a in &l { assert_eq!((a["subthread"].clone(), a["report"].clone(), a["project"].clone()), (json!(false), json!(false), json!("p1")), "peers: top level, reporting to nobody"); }
-    assert!(l[0]["prompt"].as_str().unwrap().contains("one of 3 peers") && l[0]["prompt"].as_str().unwrap().contains("There is no boss") && l[0]["prompt"].as_str().unwrap().contains("The encoder bounces"), "{}", l[0]["prompt"]);
+    assert!(l[0]["prompt"].as_str().unwrap().contains("1 of 3 equal peers") && l[0]["prompt"].as_str().unwrap().contains("The encoder bounces"), "frontier peer brief: {}", l[0]["prompt"]);
+    assert!(l[2]["prompt"].as_str().unwrap().contains("one of 3 peers") && l[2]["prompt"].as_str().unwrap().contains("There is no boss") && l[2]["prompt"].as_str().unwrap().contains("The encoder bounces"), "standard peer brief: {}", l[2]["prompt"]);
     let (opus, gem, codex) = (l[0]["_id"].as_str().unwrap().to_string(), l[1]["_id"].as_str().unwrap().to_string(), l[2]["_id"].as_str().unwrap().to_string());
     { let w = bots.world().await; let rm = w.room(&room).unwrap(); assert!(rm.swarm() && !rm.ephemeral && rm.by == "t-boss" && rm.threads() == vec![opus.clone(), gem.clone(), codex.clone()]); }
     // a member thread lists the room tools; a thread in no room does not
