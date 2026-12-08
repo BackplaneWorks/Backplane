@@ -26,10 +26,35 @@ pub fn scope_max() -> String {
 /// BACKPLANE_SCOPE_MEM_MAX and the 40% default; "" goes back to them. Takes effect for the next process started.
 static AGENT_CAP: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
 pub fn set_agent_cap(v: &str) { let v = v.trim(); if v.is_empty() || valid_size(v) { if let Ok(mut g) = AGENT_CAP.write() { *g = v.to_string() } } }
-/// The machine's RAM in bytes (Linux: /proc/meminfo; elsewhere none).
-pub fn total_ram() -> Option<u64> {
-    #[cfg(windows)] { return crate::plat::proc::total_ram() }
-    #[cfg(not(windows))] { std::fs::read_to_string("/proc/meminfo").ok()?.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok()).map(|k| k << 10) }
+/// The machine's RAM in bytes (Linux: /proc/meminfo; macOS/Windows: OS query).
+pub fn total_ram() -> Option<u64> { crate::plat::proc::total_ram() }
+/// Dynamic shared slice `(MemoryHigh, MemoryMax)` in bytes for a machine with `total` bytes of RAM:
+/// - `MemoryHigh`: `total - max(12 GiB, 20% of total)`, floored at 55% of RAM on small machines so
+///   the OS, desktop compositor, GPUI, and browser keep generous headroom while agents still run.
+/// - `MemoryMax`: `total - max(6 GiB, 10% of total)`, floored at 75% of RAM on small machines, and
+///   always `>= MemoryHigh`.
+pub fn slice_limits_for(total: u64) -> (u64, u64) {
+    const GIB: u64 = 1 << 30;
+    if total == 0 { return (0, 0) }
+    let reserve_high = (12 * GIB).max(total / 5);
+    let reserve_max = (6 * GIB).max(total / 10);
+    let high = total.saturating_sub(reserve_high).max(total * 55 / 100);
+    let max = total.saturating_sub(reserve_max).max(total * 75 / 100).max(high);
+    (high, max)
+}
+/// Format a byte limit for systemd in MiB (or bytes below 1 MiB); always accepted by `valid_size`.
+fn fmt_bytes(bytes: u64) -> String {
+    if bytes >= (1 << 20) { format!("{}M", bytes >> 20) } else { bytes.to_string() }
+}
+/// Derive a throttling `MemoryHigh` (~85%) from a `MemoryMax` string ("40%" -> "34%", "400M" -> "340M").
+pub fn high_from_max(max: &str) -> Option<String> {
+    if !valid_size(max) { return None }
+    if let Some(p) = max.strip_suffix('%').and_then(|s| s.parse::<u64>().ok()) {
+        return Some(format!("{}%", (p.min(100) * 85 / 100).max(1)));
+    }
+    let b = cap_bytes(max, 0)?;
+    if b == 0 { return None }
+    Some(fmt_bytes((b * 85 / 100).max(1)))
 }
 /// Raise limit: the next cap after `cur` (systemd's syntax), never past the slice's (`top`), or None when it is already there. A percentage
 /// grows by 15 points, a size by half again (rounded to a whole GB, or MB under 2 GB), so two presses reach the slice's cap from the default.
@@ -45,7 +70,34 @@ pub fn raised(cur: &str, top: &str, total: u64) -> Option<String> {
 }
 /// A size for people: "38.4 GB", "400 MB".
 pub fn human(bytes: u64) -> String { crate::agents::halt_view::human(bytes) }
-pub fn slice_max() -> String { std::env::var("BACKPLANE_SLICE_MEM_MAX").ok().filter(|v| valid_size(v)).unwrap_or_else(|| "75%".into()) }
+/// Shared slice hard cap (`MemoryMax`): `BACKPLANE_SLICE_MEM_MAX` if set, else dynamically computed
+/// from `total_ram()` leaving `max(6 GiB, 10%)` headroom (fallback `"75%"`).
+pub fn slice_max() -> String {
+    if let Some(v) = std::env::var("BACKPLANE_SLICE_MEM_MAX").ok().filter(|v| valid_size(v)) { return v }
+    match total_ram().filter(|&t| t > 0) {
+        Some(t) => fmt_bytes(slice_limits_for(t).1),
+        None => "75%".into(),
+    }
+}
+/// Shared slice throttling threshold (`MemoryHigh`): `BACKPLANE_SLICE_MEM_HIGH` if set; else 85% of
+/// a custom `BACKPLANE_SLICE_MEM_MAX`; else dynamically computed leaving `max(12 GiB, 20%)` headroom.
+pub fn slice_high() -> String {
+    if let Some(v) = std::env::var("BACKPLANE_SLICE_MEM_HIGH").ok().filter(|v| valid_size(v)) { return v }
+    if let Some(m) = std::env::var("BACKPLANE_SLICE_MEM_MAX").ok().filter(|v| valid_size(v)) {
+        return high_from_max(&m).unwrap_or(m);
+    }
+    match total_ram().filter(|&t| t > 0) {
+        Some(t) => fmt_bytes(slice_limits_for(t).0),
+        None => "65%".into(),
+    }
+}
+/// Shared slice swap cap (`MemorySwapMax`): `BACKPLANE_SLICE_SWAP_MAX` if set, else `"2G"` so agents
+/// can never thrash swap and freeze the desktop.
+pub fn slice_swap_max() -> String {
+    std::env::var("BACKPLANE_SLICE_SWAP_MAX").ok().filter(|v| valid_size(v)).unwrap_or_else(|| "2G".into())
+}
+/// Per-scope throttling threshold (`MemoryHigh`): 85% of `scope_max()`.
+pub fn scope_high() -> Option<String> { high_from_max(&scope_max()) }
 /// "40%", "24G", "512M", "1073741824": what MemoryMax takes (never anything that could be another argument).
 pub fn valid_size(v: &str) -> bool {
     let d = v.trim_end_matches(['%', 'K', 'M', 'G', 'T']);
@@ -57,11 +109,17 @@ pub fn on() -> bool { *ON.get().unwrap_or(&false) && !OFF.load(std::sync::atomic
 static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The properties this machine's systemd took in a scope (`scopeprobe::probe`): a subset of `WANTED`.
 static PROPS: OnceLock<Vec<String>> = OnceLock::new();
-/// Every scope's properties but its cap, each used only where systemd takes it (a scope's OOMPolicy from 253 or a late 252 point release, ManagedOOMPreference from 248).
-const WANTED: [&str; 3] = ["MemorySwapMax=1G", "OOMPolicy=continue", "ManagedOOMPreference=none"];
-fn wanted() -> Vec<String> { std::iter::once(format!("MemoryMax={}", scope_max())).chain(WANTED.iter().map(|s| s.to_string())).collect() }
+/// Every scope's properties but its memory caps, each used only where systemd takes it (a scope's OOMPolicy from 253 or a late 252 point release, ManagedOOM* from 248).
+const WANTED: [&str; 4] = ["MemorySwapMax=1G", "OOMPolicy=continue", "ManagedOOMPreference=none", "ManagedOOMMemoryPressure=kill"];
+fn wanted() -> Vec<String> {
+    let mut v = Vec::with_capacity(WANTED.len() + 2);
+    if let Some(h) = scope_high() { v.push(format!("MemoryHigh={h}")); }
+    v.push(format!("MemoryMax={}", scope_max()));
+    v.extend(WANTED.iter().map(|s| s.to_string()));
+    v
+}
 /// The properties a scope gets here: those the probe found (or every one, before it ran: only tests).
-fn props() -> Vec<String> { PROPS.get().cloned().unwrap_or_else(wanted) }
+fn props() -> Vec<String> { PROPS.get().cloned().unwrap_or_else(|| WANTED.iter().map(|s| s.to_string()).collect()) }
 /// A scoped launch failed for the scope (systemd-run ended before it started the command): every later one starts unscoped, said once.
 pub fn give_up(why: &str) {
     if !OFF.swap(true, std::sync::atomic::Ordering::Relaxed) { eprintln!("memscope: a scoped launch failed ({why}): agents and jobs start without scopes for the rest of this session") }
@@ -70,21 +128,31 @@ pub fn give_up(why: &str) {
 /// At the hub's start (blocking: run it off the runtime): probe a scope once, with the properties it should have, then cap the slice.
 pub fn init() {
     let live = cfg!(target_os = "linux") && !cfg!(test);
-    let s = if !live { None } else if crate::copy::on() { None } else { Some(crate::scopeprobe::probe(&|p| crate::proc::std_cmd(crate::proc::Kind::Local, p), &[format!("--slice={}", slice())], &wanted())) };
+    let w = wanted();
+    let s = if !live { None } else if crate::copy::on() { None } else { Some(crate::scopeprobe::probe(&|p| crate::proc::std_cmd(crate::proc::Kind::Local, p), &[format!("--slice={}", slice())], &w)) };
     let on = s.as_ref().map_or(false, |s| s.ok);
-    if let Some(s) = &s { let _ = PROPS.set(s.props.iter().filter(|p| !p.starts_with("MemoryMax=")).cloned().collect()); }
+    if let Some(s) = &s {
+        let _ = PROPS.set(s.props.iter().filter(|p| !p.starts_with("MemoryMax=") && !p.starts_with("MemoryHigh=")).cloned().collect());
+    }
     let capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryMax=")));
+    let high_capped = s.as_ref().map_or(false, |s| s.props.iter().any(|p| p.starts_with("MemoryHigh=")));
     if on {
-        let mut sp = vec!["--user".to_string(), "set-property".into(), "--runtime".into(), slice(), format!("MemoryMax={}", slice_max())];
-        if props().iter().any(|p| p.starts_with("MemorySwapMax=")) { sp.push("MemorySwapMax=2G".into()) }
+        let (sh, sm, sw) = (slice_high(), slice_max(), slice_swap_max());
+        let mut sp = vec!["--user".to_string(), "set-property".into(), "--runtime".into(), slice()];
+        if high_capped { sp.push(format!("MemoryHigh={sh}")); }
+        if capped { sp.push(format!("MemoryMax={sm}")); }
+        if props().iter().any(|p| p.starts_with("MemorySwapMax=")) { sp.push(format!("MemorySwapMax={sw}")); }
+        if props().iter().any(|p| p.starts_with("ManagedOOMMemoryPressure=")) { sp.push("ManagedOOMMemoryPressure=kill".into()); }
         let st = crate::proc::std_cmd(crate::proc::Kind::Local, "systemctl").args(&sp).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
-        eprintln!("memscope: agents and jobs run in scopes of their own in {} (each up to {}, all up to {}{}; {})", slice(), scope_max(), slice_max(),
-            if st.map_or(false, |s| s.success()) { "" } else { "; the slice's cap was not set" }, crate::scopeprobe::describe(s.as_ref().unwrap(), &wanted()));
+        eprintln!("memscope: agents and jobs run in scopes of their own in {} (each high {} / max {}, slice high {} / max {}, swap {}{}; {})",
+            slice(), scope_high().unwrap_or_else(|| "none".into()), scope_max(), sh, sm, sw,
+            if st.map_or(false, |s| s.success()) { "" } else { "; the slice's cap was not set" }, crate::scopeprobe::describe(s.as_ref().unwrap(), &w));
     } else if live {
-        let why = match &s { Some(s) => crate::scopeprobe::describe(s, &wanted()), None => "a copy".into() };
+        let why = match &s { Some(s) => crate::scopeprobe::describe(s, &w), None => "a copy".into() };
         eprintln!("memscope: off ({why}): agents and jobs start without scopes of their own");
     }
     let _ = CAPPED.set(capped);
+    let _ = HIGH_CAPPED.set(high_capped);
     let _ = ON.set(on);
 }
 /// Whether a scope can be made here: the probe found it so (and no scoped launch has failed since), or the probe has not run (a command-line
@@ -94,11 +162,14 @@ pub fn usable() -> bool { ON.get().is_none() || on() }
 pub fn takes(prop: &str) -> bool {
     let key = prop.split('=').next().unwrap_or(prop);
     if key == "MemoryMax" { return capped() }
+    if key == "MemoryHigh" { return high_capped() }
     PROPS.get().map_or(true, |v| v.iter().any(|p| p.split('=').next() == Some(key)))
 }
-/// Whether systemd took MemoryMax in a scope here (else scopes go on, uncapped).
+/// Whether systemd took MemoryMax / MemoryHigh in a scope here (else scopes go on, uncapped).
 static CAPPED: OnceLock<bool> = OnceLock::new();
+static HIGH_CAPPED: OnceLock<bool> = OnceLock::new();
 fn capped() -> bool { *CAPPED.get().unwrap_or(&true) }
+fn high_capped() -> bool { *HIGH_CAPPED.get().unwrap_or(&true) }
 
 /// Where a scoped launch's systemd-run would have said why it failed: its stderr pipe (read, and put back when it was not that), the file its
 /// stderr went to (a job's output), or nowhere (`Assume`: a long-lived helper ending at once with systemd-run's exit code 1 is taken as one).
@@ -148,7 +219,9 @@ fn take_back(e: tokio::process::ChildStderr) -> (Vec<u8>, Option<tokio::process:
 pub fn wrap(what: &str) -> Option<Vec<String>> {
     if !on() { return None }
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    Some(args_with(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), capped().then(scope_max).as_deref(), &slice(), &props()))
+    let max = capped().then(scope_max);
+    let high = if high_capped() { max.as_deref().and_then(high_from_max) } else { None };
+    Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), max.as_deref(), &slice(), &props()))
 }
 /// The hub's own long-lived helpers, each in a scope of its own outside the hub's (a kill there never stops the hub, and never takes the hub's
 /// other children with it): the embedded KiCad (`kicad`: in bpkicad.slice, BACKPLANE_KICAD_MEM_MAX, 12G by default: lane A's real boards peak at
@@ -157,7 +230,8 @@ pub fn wrap_helper(what: &str) -> Option<Vec<String>> {
     if !on() { return None }
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (slice, max) = helper_cap(what);
-    Some(args_with(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), capped().then_some(max.as_str()), &slice, &props()))
+    let high = if high_capped() && capped() { high_from_max(&max) } else { None };
+    Some(args_with_high(what, std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed), high.as_deref(), capped().then_some(max.as_str()), &slice, &props()))
 }
 pub fn helper_cap(what: &str) -> (String, String) {
     let env = |k: &str, d: &str| std::env::var(k).ok().filter(|v| valid_size(v)).unwrap_or_else(|| d.into());
@@ -188,11 +262,19 @@ pub fn cap_job(pid: u32, what: &str) {
 /// A helper's scope logged when the kernel kills a process in it for memory (the hub log; the KiCad pane's own "KiCad closed" handling follows).
 pub fn watch_helper(pid: u32, what: &'static str) { watch_as(pid, Some(what), move |w| eprintln!("memscope: {w}")) }
 /// systemd-run's arguments for a scope with every property (a current systemd).
-pub fn args(what: &str, hub: u32, n: u64, max: &str, slice: &str) -> Vec<String> { args_with(what, hub, n, Some(max), slice, &WANTED.map(String::from)) }
+pub fn args(what: &str, hub: u32, n: u64, max: &str, slice: &str) -> Vec<String> {
+    let high = high_from_max(max);
+    args_with_high(what, hub, n, high.as_deref(), Some(max), slice, &WANTED.map(String::from))
+}
 /// ... with only `props` (those this systemd takes) and the cap `max` when it takes MemoryMax.
 pub fn args_with(what: &str, hub: u32, n: u64, max: Option<&str>, slice: &str, props: &[String]) -> Vec<String> {
+    args_with_high(what, hub, n, None, max, slice, props)
+}
+/// ... with optional `MemoryHigh` (`high`), optional `MemoryMax` (`max`), and `props`.
+pub fn args_with_high(what: &str, hub: u32, n: u64, high: Option<&str>, max: Option<&str>, slice: &str, props: &[String]) -> Vec<String> {
     let mut a: Vec<String> = ["--user", "--scope", "-q", "--collect"].iter().map(|s| s.to_string()).collect();
     a.push(format!("--slice={slice}")); a.push(format!("--unit=bp-{what}-{hub}-{n}"));
+    if let Some(h) = high { a.push("-p".into()); a.push(format!("MemoryHigh={h}")); }
     if let Some(m) = max { a.push("-p".into()); a.push(format!("MemoryMax={m}")); }
     a.extend(crate::scopeprobe::p_args(props)); a.push("--".into()); a
 }
@@ -320,7 +402,43 @@ mod tests {
     #[test] fn a_scope_is_capped_and_outlives_a_kill_inside_it() {
         let a = args("work", 7, 3, "40%", "bpagent.slice");
         assert_eq!(a.last().map(String::as_str), Some("--"), "the command follows");
-        for want in ["--scope", "--collect", "--slice=bpagent.slice", "--unit=bp-work-7-3", "MemoryMax=40%", "OOMPolicy=continue", "ManagedOOMPreference=none"] { assert!(a.iter().any(|x| x == want), "{want} in {a:?}") }
+        for want in [
+            "--scope", "--collect", "--slice=bpagent.slice", "--unit=bp-work-7-3",
+            "MemoryHigh=34%", "MemoryMax=40%", "MemorySwapMax=1G",
+            "OOMPolicy=continue", "ManagedOOMPreference=none", "ManagedOOMMemoryPressure=kill",
+        ] {
+            assert!(a.iter().any(|x| x == want), "{want} in {a:?}");
+        }
+    }
+    #[test] fn dynamic_slice_headroom_reserves_os_memory_and_scales_across_machines() {
+        const G: u64 = 1 << 30;
+        // 59.43 GiB desktop: reserves 12 GiB for MemoryHigh (~47.43 GiB) and 6 GiB for MemoryMax (~53.43 GiB)
+        let desktop = 63_812_534_272u64;
+        let (hi, mx) = slice_limits_for(desktop);
+        assert_eq!(desktop - hi, 12 * G);
+        assert_eq!(desktop - mx, 6 * G);
+        assert!(hi < mx && mx < desktop);
+
+        // 64 GiB: 20% = 12.8 GiB > 12 GiB, 10% = 6.4 GiB > 6 GiB
+        let (hi64, mx64) = slice_limits_for(64 * G);
+        assert_eq!(hi64, 64 * G - (64 * G) / 5);
+        assert_eq!(mx64, 64 * G - (64 * G) / 10);
+
+        // 32 GiB: reserves 12 GiB -> 20 GiB high (62.5%), reserves 6 GiB -> 26 GiB max (81.25%)
+        assert_eq!(slice_limits_for(32 * G), (20 * G, 26 * G));
+
+        // 16 GiB & 8 GiB: safely floored at 55% high / 75% max so agents remain usable
+        assert_eq!(slice_limits_for(16 * G), (16 * G * 55 / 100, 16 * G * 75 / 100));
+        assert_eq!(slice_limits_for(8 * G), (8 * G * 55 / 100, 8 * G * 75 / 100));
+
+        // 128 GiB: 80% high / 90% max
+        assert_eq!(slice_limits_for(128 * G), (128 * G - (128 * G) / 5, 128 * G - (128 * G) / 10));
+
+        // high_from_max
+        assert_eq!(high_from_max("40%").as_deref(), Some("34%"));
+        assert_eq!(high_from_max("400M").as_deref(), Some("340M"));
+        assert_eq!(high_from_max("12G").as_deref(), Some("10444M"));
+        assert_eq!(high_from_max("bad"), None);
     }
     #[test] fn only_sizes_systemd_takes_are_used() {
         for ok in ["40%", "24G", "512M", "1073741824"] { assert!(valid_size(ok), "{ok}") }

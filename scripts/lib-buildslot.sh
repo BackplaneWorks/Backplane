@@ -11,17 +11,45 @@ bq_slots() { [ -n "${BUILD_SLOTS:-}" ] && { echo "$BUILD_SLOTS"; return; }
 # a build goes to a Boat only when every local slot is taken AND (it has already waited BQ_OFFLOAD_AFTER seconds, default 420, or free memory is under BQ_LOW_GB, default 8)
 bq_offload_now() { [ "$1" -ge "${BQ_OFFLOAD_AFTER:-420}" ] || [ "$(bq_mem_gb)" -lt "${BQ_LOW_GB:-8}" ]; }
 # cargo -j for one build holding a slot: about 2 GB a job from this slot's share of what is free (every slot may fill at once: each sizing itself from all the free memory
-# is how three builds asked for 60 GB on a 62 GB machine, Nov 12), a share of the cores, at most the 28 the builds are pinned to, at least 1
-bq_jobs() { local n g c j; n=$(bq_slots); g=$(( $(bq_mem_gb) / (2 * n) )); c=$(( $(nproc) / n )); j=$g; [ "$c" -lt "$j" ] && j=$c; [ "$j" -gt 28 ] && j=28; [ "$j" -lt 1 ] && j=1; echo "$j"; }
+# is how three builds asked for 60 GB on a 62 GB machine, Nov 12), a share of the cores, capped at 12 (BQ_MAX_JOBS), at least 1.
+# When BQ_MAIN=1 (main-build.sh's dedicated slot), divide by n+1 because it runs alongside the n shared slots.
+bq_jobs() { local n s g c j maxj=${BQ_MAX_JOBS:-12}; n=$(bq_slots); s=$n; [ -n "${BQ_MAIN:-}" ] && s=$((n + 1)); [ "$s" -lt 1 ] && s=1
+  g=$(( $(bq_mem_gb) / (2 * s) )); c=$(( $(nproc) / s )); j=$g; [ "$c" -lt "$j" ] && j=$c; [ "$j" -gt "$maxj" ] && j=$maxj; [ "$j" -lt 1 ] && j=1; echo "$j"; }
+# Dynamic slice headroom in MiB (same formula as native/host/src/memscope.rs `slice_limits_for`):
+# MemoryHigh = total - max(12 GiB, 20% of total), floored at 55%; MemoryMax = total - max(6 GiB, 10% of total), floored at 75%.
+bq_slice_limits_mb() {
+  local tot rh rm hi mx hf mf
+  tot=$(awk '/^MemTotal:/ {print int($2 / 1024)}' /proc/meminfo 2>/dev/null)
+  [ -n "$tot" ] && [ "$tot" -gt 0 ] || { echo "0 0"; return; }
+  rh=$((tot / 5)); [ "$rh" -lt 12288 ] && rh=12288
+  rm=$((tot / 10)); [ "$rm" -lt 6144 ] && rm=6144
+  hf=$((tot * 55 / 100)); mf=$((tot * 75 / 100))
+  hi=$((tot > rh ? tot - rh : 0)); [ "$hi" -lt "$hf" ] && hi=$hf
+  mx=$((tot > rm ? tot - rm : 0)); [ "$mx" -lt "$mf" ] && mx=$mf; [ "$mx" -lt "$hi" ] && mx=$hi
+  echo "$hi $mx"
+}
 # BQ_SCOPE: a build runs in a transient scope of its own in bpbuild.slice, never in the scope of whoever started it. An agent's build used to run inside the hub's scope
 # (the hub, its agents, their builds and tests: 28 GB), so systemd-oomd's pressure kill took the whole hub with it (Nov 12 01:25 and 02:16). Now a build is its own
-# candidate: oomd kills the build, the hub's scope (ManagedOOMPreference=avoid, fresh.sh) is picked last. MemoryMax (BQ_MEM_MAX, 60%) stops one runaway build alone.
+# candidate: oomd kills the build, the hub's scope (ManagedOOMPreference=avoid, fresh.sh) is picked last. Both the per-build scope and bpbuild.slice itself get
+# MemoryHigh/MemoryMax/MemorySwapMax and ManagedOOMMemoryPressure=kill so concurrent builds can never thrash swap or freeze the desktop.
 # No user systemd (the Mac, a container), a Boat box (BP_ON_BOAT) or BQ_NO_SCOPE=1: the command runs as it is. A Boat box has user systemd, but it
 # runs nothing but builds, and 60% of its memory (9 GB of a 15 GB box) is less than the hub's test build needs: the scope's memory cgroup
 # killed rustc there and systemd then sent the rest of the build SIGTERM (exit 143 at about 55 s, Nov 20, bp-build-1 23:21:58).
 bq_scope() { BQ_SCOPE=()
   [ -z "${BQ_NO_SCOPE:-}" ] && [ -z "${BP_ON_BOAT:-}" ] && command -v systemd-run > /dev/null 2>&1 && [ -S "${XDG_RUNTIME_DIR:-/nonexistent}/bus" ] || return 0
-  BQ_SCOPE=(systemd-run --user --scope -q --collect --slice=bpbuild.slice -p "MemoryMax=${BQ_MEM_MAX:-60%}" -p ManagedOOMPreference=none --); }
+  local hi mx sd_ver swap_slice=${BQ_SLICE_SWAP_MAX:-2G} swap_scope=${BQ_SWAP_MAX:-2G}
+  read -r hi mx < <(bq_slice_limits_mb)
+  sd_ver=$(systemd-run --version 2>/dev/null | awk 'NR==1{print $2}' | tr -dc '0-9')
+  if [ "${hi:-0}" -gt 0 ] && [ "${mx:-0}" -gt 0 ]; then
+    if [ "${sd_ver:-0}" -ge 248 ]; then
+      systemctl --user set-property --runtime bpbuild.slice "MemoryHigh=${hi}M" "MemoryMax=${mx}M" "MemorySwapMax=${swap_slice}" ManagedOOMMemoryPressure=kill 2>/dev/null || true
+    else
+      systemctl --user set-property --runtime bpbuild.slice "MemoryHigh=${hi}M" "MemoryMax=${mx}M" "MemorySwapMax=${swap_slice}" 2>/dev/null || true
+    fi
+  fi
+  BQ_SCOPE=(systemd-run --user --scope -q --collect --slice=bpbuild.slice -p "MemoryHigh=${BQ_MEM_HIGH:-50%}" -p "MemoryMax=${BQ_MEM_MAX:-60%}" -p "MemorySwapMax=${swap_scope}" -p ManagedOOMPreference=none)
+  [ "${sd_ver:-0}" -ge 248 ] && BQ_SCOPE+=(-p ManagedOOMMemoryPressure=kill)
+  BQ_SCOPE+=(--); }
 # bq_run CALLBACK CMD...: run CMD holding a slot, waiting for a free one (CALLBACK, if any, is run once when it has to wait, with the number of local builds ahead of it). `flock -o` closes the lock's descriptor in CMD,
 # so nothing CMD leaves running in the background (a sleep, a server) can keep the slot after CMD ends; the flock process itself holds it until CMD exits.
 # BQ_FAIR (the merge gate, which holds no lock while it waits): waiters take turns, first come first served. Each takes a ticket

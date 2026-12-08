@@ -173,6 +173,25 @@ pub mod proc {
     pub fn image_names(out: &str) -> Vec<String> {
         out.lines().map(|l| l.trim().rsplit('/').next().unwrap_or("").to_ascii_lowercase()).filter(|n| !n.is_empty()).collect()
     }
+    /// Total physical RAM in bytes (Linux: `/proc/meminfo`; macOS/other Unix: `sysconf(_SC_PHYS_PAGES) * _SC_PAGESIZE`).
+    #[allow(dead_code)] // bp-plot includes plat/unix.rs
+    pub fn total_ram() -> Option<u64> {
+        #[cfg(target_os = "linux")]
+        if let Some(b) = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("MemTotal:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().ok()))
+            .map(|k| k << 10)
+        {
+            return Some(b);
+        }
+        let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if pages > 0 && page_size > 0 {
+            (pages as u64).checked_mul(page_size as u64)
+        } else {
+            None
+        }
+    }
 }
 
 /// The OS credential store Windows has; Unix has none here (its keyrings are reached through their own tools, settings/vault.rs).
