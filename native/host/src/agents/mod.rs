@@ -8,7 +8,7 @@
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
-pub mod ask; pub mod context; pub mod solidcad;
+pub mod ask; pub mod context; pub mod finetune; pub mod finetune_export; pub mod solidcad;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
 
@@ -103,7 +103,8 @@ pub fn handle() -> Option<Arc<Agents>> { HANDLE.get().cloned() }
 pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub guards: locks::Guards, stopped: std::sync::atomic::AtomicBool, carry_gone: std::sync::atomic::AtomicBool, carrying: std::sync::atomic::AtomicUsize, pub copy_point: StdMutex<(Vec<(String, String, bool)>, Vec<String>)>, pub works: StdMutex<HashMap<String, work::Ctl>>, pub work_lock: tokio::sync::Mutex<()>, pub tool_sets: StdMutex<Vec<Arc<dyn mcp::ToolSet>>>, pub stopped_by: StdMutex<HashMap<String, String>>, pub hub: Arc<Hub>, pub cli: Cli, pub host: host::HostInfo, world: Mutex<World>, actors: StdMutex<HashMap<String, mpsc::Sender<Cmd>>>, pub stats: Stats, n: AtomicU64,
     pub driver_asks: StdMutex<HashMap<String, String>>, pub mcp: std::sync::OnceLock<Arc<mcp::Mcp>>, gens: StdMutex<HashMap<String, String>>, pub parked: StdMutex<HashMap<String, mcp::Parked>>, pub order_asks: StdMutex<HashMap<String, crate::settings::order::Asked>>, pub mailroom: std::sync::OnceLock<Arc<dyn mailroom::Mailroom>>, /** the memory tree (bots/recall): a thread with infinite context starts each turn fresh with its view */ pub recall: std::sync::OnceLock<Arc<dyn recall::Recall>>, /** the account manager (set by the accounts mod): a thread bound to a named account is launched through it */ pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>, cut: StdMutex<Vec<String>>, /** the selected KiCad's env for the turn being started (kicadsel.rs), set with its prompt */ pub kicad_env: StdMutex<Vec<(String, String)>>,
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
-    /** snapguard.rs: each running turn's snapshot, review mode and deletion counts */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>> }
+    /** snapguard.rs: each running turn's snapshot, review mode and deletion counts */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
+    /** finetune.rs: opt-in local episode capture sink (`fine-tune.capture = on`) */ pub finetune: finetune::Sink }
 
 pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
@@ -132,7 +133,7 @@ impl Agents {
     pub async fn start_host(hub: Arc<Hub>, cli: Cli, host: host::HostInfo) -> Result<Arc<Agents>> {
         let no_dir = cli.dir().is_none();
         let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: Mutex::new(crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default()), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
-            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()) });
+            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()), finetune: finetune::Sink::new() });
         ag.world.lock().await.home = hub.cfg.home.to_string_lossy().into_owned();
         crate::present::bot_tasks::install_rpcs(&hub);
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
@@ -184,6 +185,15 @@ impl Agents {
         hub.register_http(Arc::new(devturns::AccountRetry(ag.clone())));
         hub.register_http(Arc::new(locks::Http(ag.clone())));
         wake::Wakes::start(ag.clone()).await; // wake_on / wake_list / wake_cancel
+        {
+            let ag_ft = ag.clone();
+            tokio::spawn(async move {
+                let cfg = finetune::Config::from_hub(&ag_ft.hub).await;
+                if cfg.enabled && cfg.auto_export && cfg.dir.join("episodes").is_dir() {
+                    ag_ft.finetune.schedule_materialize(cfg.dir, cfg.redact, now_s());
+                }
+            });
+        }
         Ok(ag)
     }
 
@@ -280,7 +290,7 @@ impl Agents {
     /// How many turns of the restart's line are being carried on right now (their message may not be in the log yet). After `carry_hold` it only falls: a carry that had not begun
     /// when the hold was set ends at once, so zero means every carry there will be is already in the log.
     pub fn carrying(&self) -> usize { self.carrying.load(std::sync::atomic::Ordering::SeqCst) }
-    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed); self.actors.lock().unwrap().clear(); }
+    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed); self.finetune.close_all(now_s()); self.actors.lock().unwrap().clear(); }
     pub fn actors(&self) -> usize { self.actors.lock().unwrap().len() }
 
     /// Hub.turn then Hub.post.go: take the person's message, start or feed the thread's agent. Acknowledged after the events are durable.
@@ -602,7 +612,7 @@ impl Agents {
 
 struct Rpc(Arc<Agents>);
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp"] }
+    fn methods(&self) -> &'static [&'static str] { &["turn.start", "turn.interrupt", "ask.answer", "thread.retitle", "thread.btw", "thread.halt", "thread.budget", "thread.quota", "thread.restore", "thread.review", "lock.release", "lock.cancel", "work.cancel", "task.stop", "text.write", "thread.hand", "thread.deliver", "thread.context", "thread.context.mcp", "finetune.export", "finetune.status"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             // the hub's own requests (`/give`, from commands/give.rs): a connection (client 1 and up) could say anything there, so it is never heard
@@ -628,6 +638,38 @@ impl RpcHandler for Rpc {
                 return vec![match self.0.inbound("user", &s_("thread"), &s_("msg"), &s_("text"), (s_("from"), "thread".into(), String::new()), extra).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             if method == "ask.answer" { return match self.0.answer(p.get("id").and_then(Value::as_str).unwrap_or(""), p.get("answer").and_then(Value::as_str).unwrap_or("")).await { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] } }
+            if method == "finetune.export" {
+                let cfg = finetune::Config::from_hub(hub).await;
+                let redact = p.get("redact").and_then(Value::as_bool).unwrap_or(cfg.redact);
+                let dir = cfg.dir.clone();
+                let now = now_s();
+                return match tokio::task::spawn_blocking(move || finetune_export::materialize_all(&dir, redact, now)).await {
+                    Ok(Ok(st)) => vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                        "dir": cfg.dir.join("datasets").join("latest").to_string_lossy(),
+                        "episodes_total": st.episodes_total,
+                        "episodes_usable": st.episodes_usable,
+                        "turns_total": st.turns_total,
+                        "sft_train": st.sft_train, "sft_val": st.sft_val,
+                        "sft_thinking_train": st.sft_thinking_train,
+                        "sft_clean_turns_train": st.sft_clean_turns_train, "sft_clean_turns_val": st.sft_clean_turns_val,
+                        "dpo_train": st.dpo_train, "dpo_val": st.dpo_val,
+                        "dpo_breakdown": {"drc_recovery": st.dpo_drc_recovery, "human_correction": st.dpo_human_correction, "review_verdict": st.dpo_review_verdict},
+                        "tool_use_train": st.tool_use_train, "tool_use_val": st.tool_use_val,
+                        "input_tokens": st.input_tokens, "output_tokens": st.output_tokens
+                    }})],
+                    Ok(Err(e)) => vec![err(id, &e)],
+                    Err(e) => vec![err(id, &format!("export failed: {e}"))],
+                };
+            }
+            if method == "finetune.status" {
+                let cfg = finetune::Config::from_hub(hub).await;
+                let mpath = cfg.dir.join("datasets").join("latest").join("manifest.json");
+                let manifest: Value = std::fs::read_to_string(&mpath).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
+                return vec![json!({"t":"reply","id":id,"ok":true,"result":{
+                    "enabled": cfg.enabled, "redact": cfg.redact, "auto_export": cfg.auto_export,
+                    "dir": cfg.dir.to_string_lossy(), "manifest": manifest
+                }})];
+            }
             let th = p.get("thread").and_then(Value::as_str).unwrap_or("");
             if th.is_empty() || !self.0.world().await.threads.contains_key(th) { eprintln!("agents: {method} refused: unknown thread {th:?}"); return vec![err(id, "unknown thread")] } // refused, and said so on the hub's log
             if matches!(method, "thread.context" | "thread.context.mcp") {
@@ -927,6 +969,8 @@ struct Actor {
     /// (`proc::terminate` -> Job Object / process group) if Claude does not acknowledge within `INTERRUPT_GRACE_MS`
     /// (for example while blocked inside a long foreground Bash/tool call).
     interrupt_deadline: Option<(u32, Instant)>,
+    /// Last verbatim system prompt built for this thread (used by opt-in fine-tune capture).
+    last_prompt: String,
 }
 
 /// Default grace period after a soft Claude `interrupt` before escalating to a full process-tree kill.
@@ -956,7 +1000,7 @@ async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>>
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, last_prompt: String::new() } }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1391,6 +1435,18 @@ impl Actor {
             },
             crate::mcpx::svc::launch(&th, &t.provider, &url, cwd),
         );
+        self.last_prompt = prompt.clone();
+        {
+            let ft_cfg = finetune::Config::from_hub(&self.ag.hub).await;
+            if ft_cfg.enabled {
+                let tools = match self.ag.mcp.get() { Some(m) => Some(m.tools_snapshot(&self.ag, &th).await), None => None };
+                let harness = format!("backplane/{}", self.ag.hub.cfg.version);
+                self.ag.finetune.start_turn(&ft_cfg, finetune::TurnStartInfo {
+                    thread: &th, agent: &t.provider, model: &model, provider: &t.provider,
+                    harness: &harness, project: &t.project, system_prompt: &prompt, user_text: &orig_text, tools, at: now,
+                });
+            }
+        }
         let ctx_ms = t_ctx.elapsed().as_secs_f64() * 1000.0;
         let (body, imgs) = if text.contains('$') {
             let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
@@ -1506,6 +1562,7 @@ impl Actor {
     async fn codex_batch(&mut self, ls: Vec<String>) {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let at = now_s(); self.heard = Instant::now();
+        let ft_cfg = finetune::Config::from_hub(&self.ag.hub).await;
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut lost = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
         for l in ls {
             if l.trim().is_empty() { continue }
@@ -1519,6 +1576,7 @@ impl Actor {
             if v["type"] == "bp.ask" { if let Some(e) = self.driver_ask(&v["request"], at).await { events.extend(e) } continue }
             if v["type"] == "thread.started" || v["type"] == "item.delta" || v["type"] == "item.completed" { self.resumed.clear() }
             if v["type"] == "turn.failed" && self.can_retry_lost() && session_gone(codex_fail_msg(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
+            self.ag.finetune.on_codex_line(&ft_cfg, &self.th, &v, at);
             let fx = self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at);
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
@@ -1536,6 +1594,7 @@ impl Actor {
                 if e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } }
                 if e["$"] == "TurnChanged" && e["state"] != "running" {
                     self.cx.running = false; ended = true; clear = true; self.jobs_end();
+                    self.ag.finetune.end_turn(&self.th, e["state"].as_str().unwrap_or("completed"), at);
                     if e["state"] == "failed" && !self.last_user.is_empty() { events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); continue }
                 }
                 events.push(e);
@@ -1593,11 +1652,29 @@ impl Actor {
         let steer = std::mem::take(&mut self.steer_now);
         let bound = { let raw = self.ag.hub.setting(&crate::settings::accounts::binding_key(&th, "claude")).await.unwrap_or_default(); !serde_json::from_str::<Value>(&raw).ok().map_or(String::new(), |b| b["id"].as_str().unwrap_or("").to_string()).is_empty() };
         let isolated = self.person || bound; // an account profile or the person mode runs Claude without the person's own skills and plugins
-        let line = { let (text2, cwd2, host, uuid2) = (agent_text.clone(), cwd.clone(), self.ag.host.clone(), uuid.clone()); // Media.claude: images read, `$skill` mentions made real
+        let line = { let (text2, cwd2, host, uuid2, model2) = (agent_text.clone(), cwd.clone(), self.ag.host.clone(), uuid.clone(), model.clone()); // Media.claude: images read, `$skill` mentions made real
             let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
-            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model, &project2, &bot2), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
+            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); skills::prepare(&text2, &skills::for_thread(&ss, "claude", &model2, &project2, &bot2), "claude", isolated) } else { text2.clone() }; let imgs = inputs::image_blocks(&text2); inputs::claude_line_blocks(&body, imgs, &uuid2, steer) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
-        if matches!(sent, Some(Ok(()))) { self.cmds = self.cmds.sent(&uuid) } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
+        if matches!(sent, Some(Ok(()))) {
+            self.cmds = self.cmds.sent(&uuid);
+            let ft_cfg = finetune::Config::from_hub(&self.ag.hub).await;
+            if ft_cfg.enabled {
+                let sys_prompt = if self.last_prompt.is_empty() {
+                    let p = self.ag.prompt_context(&th, &cwd, "claude", &model, isolated).await.text();
+                    self.last_prompt = p.clone();
+                    p
+                } else {
+                    self.last_prompt.clone()
+                };
+                let tools = match self.ag.mcp.get() { Some(m) => Some(m.tools_snapshot(&self.ag, &th).await), None => None };
+                let harness = format!("backplane/{}", self.ag.hub.cfg.version);
+                self.ag.finetune.start_turn(&ft_cfg, finetune::TurnStartInfo {
+                    thread: &th, agent: "claude", model: &model, provider: "claude",
+                    harness: &harness, project: &t.project, system_prompt: &sys_prompt, user_text: &text, tools, at: now,
+                });
+            }
+        } else { self.fail("the agent is not taking input".into(), "input", &hub_id("in", now, 0)).await }
     }
 
     /// Pre-turn git snapshot before the agent gets anything: answers the caller first (the turn's events are already durable) so
@@ -1777,6 +1854,7 @@ impl Actor {
             async { self.ag.prompt_context(&th, cwd, &t.provider, &model, isolated_ctx).await.text() },
             crate::mcpx::svc::launch(&th, "claude", &url, cwd),
         );
+        self.last_prompt = prompt.clone();
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
         let own: Vec<String> = self.ag.host.kistack.iter().chain(self.ag.host.bundled.iter()).map(|k| k.to_string_lossy().into_owned()).collect(); // KiStack's and Backplane's own skills
         let mut dirs = own.clone();
@@ -1849,13 +1927,15 @@ impl Actor {
             let v = crate::settings::driver::on_missing(&self.ag.hub, &th, &text).await;
             if v.act.is_some() || v.drop_turn_end {
                 let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"warn","kind":kind,"summary":text,"at":now})]; ev.extend(v.events);
-                self.live_close().await; self.commit(ev).await; self.cx.running = false; self.jobs_end();
+                self.ag.finetune.end_turn(&th, "interrupted", now);
+        self.live_close().await; self.commit(ev).await; self.cx.running = false; self.jobs_end();
                 if let Some(a) = v.act { crate::settings::driver::spawn_act(self.ag.clone(), th, a) }
                 return
             }
         }
         let mut ev = vec![json!({"$":"ActivityLogged","thread":th,"act":act,"tone":"error","kind":kind,"summary":text,"at":now}), json!({"$":"TurnChanged","thread":th,"state":"failed","at":now})]; if ended && MARK_ENDS { ev[1]["_end"] = json!(true) };
         if ended && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), now)) } // writes failed.<msg> for an agent-gone end, not for a spawn failure
+        self.ag.finetune.end_turn(&th, "failed", now);
         self.live_close().await; self.commit(ev).await; self.cx.running = false; self.jobs_end();
     }
 
@@ -1890,6 +1970,7 @@ impl Actor {
             let say = if n == 1 { format!("Stop cancelled a message the agent had not read yet: {q}. Send it again if you still want it.") } else { format!("Stop cancelled {n} messages the agent had not read yet: {q}. Send them again if you still want them.") };
             ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("u", now, self.ag.seq()),"tone":"error","kind":"stop","summary":say,"at":now}));
         }
+        self.ag.finetune.end_turn(&th, "interrupted", now);
         self.live_close().await; self.commit(ev).await; self.cx.running = false; self.jobs_end();
         if let (Some(d), Some(p)) = (self.driver.as_mut(), self.live_proc.as_ref()) { for s in d.on_stop() { let _ = p.input.try_send(s); } }
         if self.codex { self.stop().await; self.lines = None; self.exit = None; self.next_ride = false; self.codex_next().await } // AgentStop ends the process; mail waiting starts the next turn (ride_interrupted_starts)
@@ -1922,11 +2003,13 @@ impl Actor {
         if self.codex { return self.codex_batch(ls).await }
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let ls = lines::merge(ls); let pace = lines::streaming(&ls); let at = now_s(); self.heard = Instant::now();
+        let ft_cfg = finetune::Config::from_hub(&self.ag.hub).await;
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut lost = false; let mut sends: Vec<String> = vec![]; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
         for l in ls {
             if l.trim().is_empty() { continue }
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
             if self.interrupt_deadline.is_some() && interrupt_acked(&v) { self.interrupt_deadline = None }
+            self.ag.finetune.on_claude_line(&ft_cfg, &self.th, &v, at);
             if v["type"] == "system" && v["subtype"] == "init" { self.resumed.clear() } // the session it resumed (or made) exists
             if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why_of(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
             if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &v)) } // Watchdog.line: a long streamed turn is not silent to the liveness record
@@ -1973,8 +2056,8 @@ impl Actor {
                     if !self.ahead.is_empty() && text.starts_with(&self.ahead) { let rest = self.live.clone(); if rest.trim().is_empty() { self.ahead.clear(); continue } e["text"] = json!(rest) }
                     self.ahead.clear(); events.push(e); continue;
                 }
-                if e["$"] == "TurnChanged" && e["state"] == "failed" && !self.last_user.is_empty() { events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); clear = true; continue }
-                if e["$"] == "TurnChanged" && e["state"] != "running" { clear = true }
+                if e["$"] == "TurnChanged" && e["state"] == "failed" && !self.last_user.is_empty() { self.ag.finetune.end_turn(&self.th, "failed", at); events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); clear = true; continue }
+                if e["$"] == "TurnChanged" && e["state"] != "running" { self.ag.finetune.end_turn(&self.th, e["state"].as_str().unwrap_or("completed"), at); clear = true }
                 events.push(e);
             }
             events.extend(vevents);

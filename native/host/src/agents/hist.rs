@@ -33,7 +33,12 @@ pub async fn step(hub: std::sync::Arc<crate::hub::Hub>, thread: String, cwd: Str
     let out = fgit::step_capture(&design_cwd, &thread, &reg).await;
     let rec = record(&out, &entry, when); if rec.is_empty() { return }
     let commit = out.split('\n').next().unwrap_or("").trim().to_string();
-    let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("step:{commit}"),"tone":"step","kind":"kicad","summary":rec,"at":super::now_s()})).await;
+    let at = super::now_s();
+    let _ = hub.commit(&json!({"$":"ActivityLogged","thread":thread,"act":format!("step:{commit}"),"tone":"step","kind":"kicad","summary":rec,"at":at})).await;
+    if let Some(ag) = super::handle() {
+        let files = serde_json::from_str::<Value>(&rec).ok().and_then(|v| v.get("f").cloned()).unwrap_or_else(|| json!([]));
+        ag.finetune.on_env_delta(&thread, "design.commit", json!({"commit": commit, "files": files}), at);
+    }
 }
 /// The history folders 0.14 made are trusted here too: its registry's lines this one lacks are added (without them the next step in a
 /// project 0.14 worked on moved its history.git aside and the bar lost every step before).
