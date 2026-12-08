@@ -105,6 +105,25 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     { let h = hub.clone(); tokio::spawn(async move {
         crate::files::kicad::project::set_backend(&h.setting("eda.backend").await.unwrap_or_default());
     }); }
+    let weak = Arc::downgrade(&hub);
+    tokio::spawn(async move {
+        while let Some(hub) = weak.upgrade() {
+            let projects: Vec<_> = hub.model.read().await.projects.iter()
+                .filter(|(_, project)| !project.removed)
+                .map(|(id, project)| (id.clone(), project.root.clone())).collect();
+            let configured = hub.setting("tscircuit.path").await.unwrap_or_default();
+            let status = tokio::task::spawn_blocking(move || {
+                let probe = |root: &str| crate::files::kicad::project::cli_status(std::path::Path::new(root), &configured);
+                let mut values = std::collections::BTreeMap::new();
+                values.insert(String::new(), probe(""));
+                for (id, root) in projects { values.insert(id, probe(&root)); }
+                serde_json::to_string(&values).unwrap_or_default()
+            }).await;
+            if let Ok(status) = status { hub.set_info("tscircuit.runtime", &status).await; }
+            drop(hub);
+            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+        }
+    });
     hub.register_rpc(Arc::new(set::SettingSet { agents: agents.clone() }));
     hub.register_rpc(Arc::new(set::ModelsFavoriteRpc));
     hub.register_rpc(Arc::new(telemetry::TelemetryRpc));

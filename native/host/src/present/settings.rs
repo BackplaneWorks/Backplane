@@ -998,10 +998,10 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
         [("auto", "Auto"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
             .map(|(key, name)| btn(name, "setting", &format!("eda.backend={key}"), backend == *key)).collect()));
     let path = session["drafts"]["@f.tsci"].as_str().unwrap_or_else(|| set(st, "tscircuit.path", ""));
-    let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).and_then(|t| st.projects.get(&t.project));
-    let configured = set(st, "tscircuit.path", "");
-    let status = crate::files::kicad::project::cli_status(std::path::Path::new(project.map_or("", |p| p.root.as_str())), configured);
-    v.push(row_f("tscircuit CLI", &status,
+    let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).map_or("", |thread| thread.project.as_str());
+    let statuses: Value = serde_json::from_str(info["tscircuit.runtime"].as_str().unwrap_or("")).unwrap_or(Value::Null);
+    let status = statuses[project].as_str().or_else(|| statuses[""].as_str()).unwrap_or("Checking…");
+    v.push(row_f("tscircuit CLI", status,
         vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", true)]));
     v.extend([
         row("KiCad over its API", "Edit boards live in a running KiCad instance.", chips(&["on", "off"], set(st, "kicad.ipc", "on"), "kicad.ipc")),
