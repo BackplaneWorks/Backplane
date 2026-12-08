@@ -6110,6 +6110,11 @@ eda.editors	Editors	エディター	Editores
 eda.backend	EDA backend	EDA バックエンド	Motor EDA
 eda.backend.detail	Use either automatically, or prefer one when a project has both.	両方を自動で使い分けます。両方あるプロジェクトでは優先する方を選べます。	Usa cualquiera automáticamente o elige cuál preferir cuando un proyecto tenga ambos.
 eda.auto	Either (auto)	自動（両方）	Cualquiera (auto)
+eda.tsci.cli	tscircuit CLI	tscircuit CLI	CLI de tscircuit
+ios.handoff.movedfrom	‹ Moved from {machine} · {title}	‹ {machine}から移動 · {title}	‹ Movido desde {machine} · {title}
+ios.tabs	Tabs	タブ	Pestañas
+ios.tabs.movetop	Move to top	先頭に移動	Mover arriba
+ios.tabs.movebottom	Move to bottom	末尾に移動	Mover abajo
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9891,4 +9896,7 @@ eda.auto	Either (auto)	自動（両方）	Cualquiera (auto)
 
     /// gpui.machines.provider.required = Sign in {provider} for Uberbot. Other agents are optional.
     static func gpui_machines_provider_required(provider: String) -> String { f("gpui.machines.provider.required", ["provider": provider]) }
+
+    /// ios.handoff.movedfrom = ‹ Moved from {machine} · {title}
+    static func ios_handoff_movedfrom(machine: String, title: String) -> String { f("ios.handoff.movedfrom", ["machine": machine, "title": title]) }
 }
