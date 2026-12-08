@@ -4922,6 +4922,8 @@ gpui.usage.compact	Compact	圧縮	Compactar
 gpui.usage.compact.tip	Summarize the conversation to free context (/compact)	会話を要約してコンテキストを空けます（/compact）	Resume la conversación para liberar contexto (/compact)
 gpui.usage.switch	Switch model	モデルを切り替え	Cambiar modelo
 gpui.usage.switch.tip	Pick another model or agent for this thread	このスレッドのモデルやエージェントを切り替える	Elige otro modelo o agente para este hilo
+gpui.usage.guardrails	Guardrails	ガードレール	Límites
+gpui.usage.guardrails.tip	Open Settings > Usage to set small-plan quota stops, task budgets, and default subagent effort	設定 > 使用量を開いて小規模プラン向けクォータ停止・タスク予算・サブエージェント既定思考量を設定します	Abre Ajustes > Uso para configurar límites de cuota, presupuestos por tarea y esfuerzo por defecto de subagentes
 gpui.usage.defaultmodel	Default model	デフォルトモデル	Modelo por defecto
 gpui.usage.notby	{provider} does not report its context.	{provider}はコンテキストを報告しません。	{provider} no reporta su contexto.
 gpui.usage.tokensheld	tokens held	保持トークン	tokens en contexto
