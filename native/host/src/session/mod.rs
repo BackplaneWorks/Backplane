@@ -22,8 +22,40 @@ pub mod event_type;
 pub use event_type::event_type;
 #[cfg(test)] pub use actor::set_target_for_test;
 pub use actor::{target_thread, begin_watch, finish_watch, forget, is_job, record_answer, record_read, record_read_bound, record_reply, record_reply_bound, record_reply_bound_m, replied, replied_late, take_reads};
-/// Registers this lane's handlers: `thread.search` and `thread.find` (search.rs), what was said in every thread or in one, and starts their index (index.rs).
-pub fn start(hub: &Arc<Hub>) { index::start(&hub.store); hub.register_rpc(Arc::new(search::Search)); hub.register_rpc(Arc::new(msgdel::MsgDelete)); }
+/// Registers this lane's handlers: `thread.search`, `thread.find`, `composer.popup` (sub-ms sigil/slash completion), and message delete, and starts their index (index.rs).
+pub fn start(hub: &Arc<Hub>) {
+    index::start(&hub.store);
+    hub.register_rpc(Arc::new(search::Search));
+    hub.register_rpc(Arc::new(msgdel::MsgDelete));
+    hub.register_rpc(Arc::new(ComposerPopup));
+}
+
+/// Sub-millisecond composer sigil/slash popup RPC (`composer.popup {thread, draft, caret, seq}` -> `{thread, draft, caret, seq, skills}`):
+/// bypasses full `view.action("draft")` presentation (`NativeSidebar`, `window_for`, `thread_object_checked`, `delta_reply`) so GPUI sigil popups open in < 1 ms.
+pub struct ComposerPopup;
+impl crate::api::RpcHandler for ComposerPopup {
+    fn methods(&self) -> &'static [&'static str] { &["composer.popup"] }
+    fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a crate::api::Caller, id: &'a Value, _method: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
+        Box::pin(async move {
+            let thread = p["thread"].as_str().unwrap_or("").to_string();
+            let draft = p["draft"].as_str().unwrap_or("").to_string();
+            let raw_caret = p["caret"].as_u64().map(|n| n as usize).unwrap_or(draft.len());
+            let caret = slash::clamp_caret(&draft, raw_caret);
+            let seq = p["seq"].as_u64().unwrap_or(0);
+            let skills = crate::statehost::policies().and_then(|pol| {
+                pol.with_state(|st| {
+                    let claude = st.threads.get(&thread).is_none_or(|t| t.provider == "claude");
+                    if slash::typing_at(&draft, caret) {
+                        composer::slash_rows_at(claude, &draft, caret)
+                    } else {
+                        Value::Array(composer::mention::rows_at(st, &thread, &draft, caret))
+                    }
+                })
+            }).unwrap_or_else(|| Value::Array(vec![]));
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"thread":thread,"draft":draft,"caret":caret,"seq":seq,"skills":skills}})]
+        })
+    }
+}
 
 pub const REPLY_BYTES: usize = 262144;
 pub const CONTROL_CHARS: usize = 32768 / 6; // core Part.take(text, 32768): left / 6 characters a part
@@ -196,6 +228,11 @@ impl Hub {
         let mut rev = rev;
         if m == "view.open" {
             let th = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()), _ => None };
+            if let (Some(th_id), Some(pol)) = (th.as_deref().filter(|t| !t.is_empty()), crate::statehost::policies()) {
+                if let Some(cwd) = pol.with_state(|st| composer::mention::thread_skill_facts(st, th_id).0).filter(|c| !c.is_empty()) {
+                    crate::agents::skills::warm_popup_index(cwd);
+                }
+            }
             if let (Some(th), Some(pol)) = (th.filter(|t| !t.is_empty() && acknowledges(m, self.far().map_or(false, |f| f.has(t)))), crate::statehost::policies()) {
                 let evs = pol.read(&th, now_ms() / 1000).await;
                 if !evs.is_empty() && self.commit_many(&evs).await.is_ok() {
@@ -482,5 +519,41 @@ mod read_tests {
         assert!(acknowledges("view.open", false));
         assert!(!acknowledges("view.open", true));
         for m in ["view.update", "view.page", "view.action", "view.search", "view.message"] { assert!(!acknowledges(m, false), "{m}") }
+    }
+
+    #[test] fn composer_popup_computes_all_sigils_and_slash_sub_30ms() {
+        let mut st = crate::state::State::new();
+        for p in 0..20usize {
+            st.apply_line(&json!({"$":"ProjectCreated","id":format!("p{p}"),"title":format!("Project Alpha {p}"),"root":format!("/tmp/proj-{p}"),"at":100 + p}).to_string());
+        }
+        for i in 0..500usize {
+            st.apply_line(&json!({"$":"ThreadCreated","id":format!("t-{i:04}"),"project":format!("p{}", i % 20),"title":format!("Board layout rev {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1000 + i}).to_string());
+        }
+        st.apply_line(&json!({"$":"BotSet","id":"b1","name":"Helper","thread":"t-bot-1","persona":"helper bot","look":0,"color":"blue","at":500}).to_string());
+        st.apply_line(&json!({"$":"RoomSet","id":"r1","name":"Hardware Lab","kind":"room","members":"b1","at":501}).to_string());
+        st.rebuild_pebble_index();
+        for (draft, want_non_empty) in [
+            ("%", true),
+            ("@", true),
+            (">", true),
+            ("#", true),
+            ("/", true),
+            ("$", false),
+            ("&", false),
+            ("~", false),
+        ] {
+            let t0 = std::time::Instant::now();
+            let caret = slash::clamp_caret(draft, draft.len());
+            let rows = if slash::typing_at(draft, caret) {
+                composer::slash_rows_at(true, draft, caret)
+            } else {
+                Value::Array(composer::mention::rows_at(&st, "t-0001", draft, caret))
+            };
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert!(ms < 30.0, "sigil '{draft}' took {ms:.2} ms (limit 30 ms)");
+            if want_non_empty {
+                assert!(!rows.as_array().unwrap().is_empty(), "sigil '{draft}' must return rows");
+            }
+        }
     }
 }

@@ -8,12 +8,36 @@ use serde_json::Value;
 #[path = "../../../host/src/session/composer_token.rs"]
 mod composer_token;
 
-pub fn popup_matches_editor(thread: &Value, text: &str, caret: usize) -> bool {
-    let Some(shown) = thread["draft"].as_str() else { return false };
-    let shown_caret = thread["draftCaret"].as_u64().map_or(shown.len(), |n| n as usize);
+pub fn popup_matches_pair(shown: &str, shown_caret: usize, text: &str, caret: usize) -> bool {
     if shown == text && shown_caret == caret { return true; }
     composer_token::anchor(shown, shown_caret).is_some_and(|anchor|
         composer_token::anchor(text, caret) == Some(anchor) && shown[..anchor.0] == text[..anchor.0])
+}
+
+pub fn popup_matches_editor(thread: &Value, text: &str, caret: usize) -> bool {
+    let Some(shown) = thread["draft"].as_str() else { return false };
+    let shown_caret = thread["draftCaret"].as_u64().map_or(shown.len(), |n| n as usize);
+    popup_matches_pair(shown, shown_caret, text, caret)
+}
+
+/// Active popup rows for the current editor `(text, caret)`: prefers the sub-ms `composer.popup` reply when it matches the open thread and active token,
+/// falling back to the hub's `thread["skills"]` when `popup_fast` is absent or for older hubs.
+pub fn effective_popup_skills<'a>(
+    thread: &'a Value,
+    fast: Option<&'a super::PopupFast>,
+    box_th: &str,
+    text: &str,
+    caret: usize,
+) -> Option<&'a [Value]> {
+    if let Some(f) = fast {
+        if f.thread == box_th && popup_matches_pair(&f.draft, f.caret, text, caret) {
+            return Some(f.rows.as_slice());
+        }
+    }
+    if popup_matches_editor(thread, text, caret) {
+        return thread["skills"].as_array().map(Vec::as_slice);
+    }
+    None
 }
 
 /// The popup's highlighted row after Up (-1) or Down (1): it goes round.
@@ -90,9 +114,42 @@ impl Backplane {
         let caret = text.len();
         self.send_draft_at(text, caret, cx);
     }
-    /// Send the draft (and caret offset) to the hub: the first change of a burst goes at once (leading edge, so a popup is not held back), the rest of the burst
-    /// is coalesced for 30 ms and only the newest text+caret is kept, so the last text is never dropped.
+    /// Send the draft (and caret offset) to the hub:
+    /// - When the caret is on a sigil or slash token (`@ % > # & ~ $ /`), fire the sub-ms `composer.popup` RPC immediately (0 ms) and trailing-edge debounce
+    ///   `Command::DraftAt` (150 ms) so heavy `view.action("draft")` rebuilds never contend with popup open latency.
+    /// - For plain text edits, send the leading edge immediately and coalesce the burst for 30 ms.
     pub(crate) fn send_draft_at(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
+        let on_token = composer_token::anchor(&text, caret).is_some();
+        if on_token {
+            self.screens.popup_seq = self.screens.popup_seq.wrapping_add(1);
+            let seq = self.screens.popup_seq;
+            let to = box_thread(&self.selected, self.project_page.is_some()).to_string();
+            let _ = self.tx.try_send(Command::Rpc(
+                "composer.popup".into(),
+                super::settings::Secret(serde_json::json!({
+                    "thread": to,
+                    "draft": text,
+                    "caret": caret,
+                    "seq": seq,
+                })),
+                "composer-popup",
+            ));
+            self.screens.pending_draft = Some((text, caret));
+            if !self.screens.draft_timer {
+                self.screens.draft_timer = true;
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                    let _ = weak.update(cx, |this, _| {
+                        this.screens.draft_timer = false;
+                        if let Some((t, c)) = this.screens.pending_draft.take() {
+                            let _ = this.tx.try_send(crate::hub::Command::DraftAt(t, c));
+                        }
+                    });
+                }).detach();
+            }
+            return;
+        }
+        self.screens.popup_fast = None;
         if self.screens.draft_timer { self.screens.pending_draft = Some((text, caret)); return; }
         self.screens.draft_timer = true;
         let _ = self.tx.try_send(crate::hub::Command::DraftAt(text, caret));
@@ -119,6 +176,7 @@ impl Backplane {
             self.screens.last_caret = next.len();
             self.screens.popup_off = None;
             self.screens.popup_shut = false;
+            self.screens.popup_fast = None;
             self.input.update(cx, |i, cx| i.set(next, cx));
         }
         self.place_restore(selected);
@@ -131,6 +189,7 @@ impl Backplane {
         self.screens.await_draft = None;
         self.screens.popup_off = None;
         self.screens.popup_shut = false;
+        self.screens.popup_fast = None;
         self.screens.paging = None; // a page on its way was the last thread's: this one asks for its own
         if !self.selected.is_empty() && self.screens.seeking.is_none() {
             match self.timeline_place() { Some(p) => { self.screens.offsets.insert(self.selected.clone(), p); } None => { self.screens.offsets.remove(&self.selected); } }
@@ -174,7 +233,13 @@ impl Backplane {
     /// The words of the popup rows the hub offers now (none while it offers none).
     pub(crate) fn popup_rows(&self) -> Vec<String> {
         if self.screens.popup_shut { return vec![]; }
-        self.data["thread"]["skills"].as_array().into_iter().flatten().map(|s| s.get("word").or_else(|| s.get("name")).and_then(Value::as_str).unwrap_or("").to_string()).filter(|w| !w.is_empty()).collect()
+        let box_th = box_thread(&self.selected, self.project_page.is_some());
+        let rows: &[Value] = if let Some(f) = self.screens.popup_fast.as_ref().filter(|f| f.thread == box_th) {
+            f.rows.as_slice()
+        } else {
+            self.data["thread"]["skills"].as_array().map_or(&[], Vec::as_slice)
+        };
+        rows.iter().map(|s| s.get("word").or_else(|| s.get("name")).and_then(Value::as_str).unwrap_or("").to_string()).filter(|w| !w.is_empty()).collect()
     }
     /// Choose the highlighted row: the hub puts its word where the one being typed is.
     pub(crate) fn popup_pick(&mut self, cx: &mut Context<Self>) -> bool { self.popup_pick_by(cx, false) }
@@ -630,6 +695,31 @@ mod tests {
         for invalid in ["user@example.com", "100%off", "$a.b"] {
             assert!(composer_token::anchor(invalid, invalid.len()).is_none());
         }
+    }
+    #[test] fn fast_popup_rows_take_precedence_and_reject_stale_thread_or_token() {
+        let stale_thread = serde_json::json!({
+            "draft": "@",
+            "skills": [{"word": "@old", "label": "@old", "desc": "stale"}]
+        });
+        let fast = crate::screens::PopupFast {
+            thread: "t1".into(),
+            draft: "@b".into(),
+            caret: 2,
+            seq: 5,
+            rows: vec![serde_json::json!({"word": "@bub", "label": "@bub", "desc": "uberbot"})],
+        };
+        let got = effective_popup_skills(&stale_thread, Some(&fast), "t1", "@b", 2).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["word"], "@bub");
+        // Prefix refinement on the same anchor keeps fast rows while next RPC is in flight
+        let refined = effective_popup_skills(&stale_thread, Some(&fast), "t1", "@bu", 3).unwrap();
+        assert_eq!(refined[0]["word"], "@bub");
+        // Empty fast rows hides stale thread["skills"]
+        let empty_fast = crate::screens::PopupFast { rows: vec![], ..fast.clone() };
+        assert!(effective_popup_skills(&stale_thread, Some(&empty_fast), "t1", "@b", 2).unwrap().is_empty());
+        // Wrong thread or different sigil falls back cleanly
+        assert_eq!(effective_popup_skills(&stale_thread, Some(&fast), "t2", "@", 1).unwrap()[0]["word"], "@old");
+        assert!(effective_popup_skills(&stale_thread, Some(&fast), "t1", "%", 1).is_none());
     }
     #[test] fn the_popup_cursor_goes_round() {
         assert_eq!(popup_step(0, 1, 3), 1); assert_eq!(popup_step(2, 1, 3), 0, "past the last, the first"); assert_eq!(popup_step(0, -1, 3), 2, "over the top, the last"); assert_eq!(popup_step(0, 1, 0), 0);
