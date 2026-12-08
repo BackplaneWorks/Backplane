@@ -124,9 +124,9 @@ async function main(binary, output) {
   const check = (name, ok, detail = '') => { checks.push({ name, ok: !!ok, detail }); console.log((ok ? 'ok   ' : 'FAIL ') + name + (detail ? ' — ' + detail : '')); };
   try {
     await withTestTls(path.join(home, 'browser.sock'), async tls => {
-      const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp, BACKPLANE_VAULT_KEYRING: 'file',
+      const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp, BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'fixture-mask-files', BP_STREAM_N: '3', BP_STREAM_MS: '100',
         BP_WEB_STANDIN: standin, BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents, BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
-        BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9', BACKPLANE_TRASH_DIR: trashDir, BACKPLANE_OPEN: 'true', DISPLAY: ':987' };
+        BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9', BACKPLANE_TRASH_DIR: trashDir, BACKPLANE_OPEN: 'true' };
       const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       const logs = []; for (const s of [child.stdout, child.stderr]) s.on('data', c => logs.push(c));
       const exited = once(child, 'exit');
@@ -246,9 +246,10 @@ async function main(binary, output) {
             await shot('dark-f-trash-confirm');
             await page.locator('.bp-fx-confirm button', { hasText: 'Move to Trash' }).click(); await page.waitForTimeout(700);
             check('Move to Trash takes it out of the project into the Trash', !await fs.stat(path.join(project, 'mfg', 'bom copy.csv')).then(() => true, () => false) && await fs.stat(path.join(trashDir, 'bom copy.csv')).then(() => true, () => false));
-            // Reveal reaches the hub's opener (BACKPLANE_OPEN=true stands in for xdg-open on this headless machine)
+            // Reveal reaches the hub's OS opener (files/scripts/file_reveal.sh); this fixture hub runs with no desktop, so its answer is that one
             await rowOf('README.md').click({ button: 'right' }); await page.locator('.bp-fx-mi[data-id="reveal"]').click(); await page.waitForTimeout(800);
-            check('Reveal answers from the hub', await page.locator('.bp-fx-toast:not(.is-bad)').isVisible());
+            const said = await page.locator('.bp-fx-toast').textContent();
+            check('Reveal runs the hub machine\'s opener (headless here: it says so)', /No desktop on this machine|file manager/.test(said || ''), said);
             // drag-out: what the browser carries is a URL that downloads the file's bytes
             const payload = await page.evaluate(() => {
               const r = document.querySelector('.bp-fx-row[data-path="README.md"]'); const dt = new DataTransfer();

@@ -37,7 +37,17 @@ pub fn kind(name: &str) -> &'static str {
 }
 /// Fm.preview: project notes open as text, otherwise the design kind.
 pub fn preview(name: &str) -> &'static str {
-    if ends(&[".txt", ".md", ".markdown", ".csv", ".json", ".log", ".yaml", ".yml"], &ext(name)) { "text" } else { kind(name) }
+    if note_text(name) || code_text(name) { "text" } else { kind(name) }
+}
+/// The notes the Files tab has always previewed.
+pub fn note_text(name: &str) -> bool { ends(&[".txt", ".md", ".markdown", ".csv", ".json", ".log", ".yaml", ".yml"], &ext(name)) }
+/// Source and config the Files tab opens in its editor (it loads and saves them through `files.op load` / `save`, inside the project;
+/// `/img` previews them as text as it does a note). No key, certificate or env file is among them.
+pub fn code_text(name: &str) -> bool {
+    let n = name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase();
+    matches!(n.as_str(), "makefile" | "dockerfile" | "cmakelists.txt" | "license" | "readme")
+        || ends(&[".rs", ".toml", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".c", ".h", ".cpp", ".hpp", ".cc", ".ino", ".sh", ".go", ".swift", ".kt", ".java", ".css", ".html",
+            ".xml", ".tsv", ".kicad_pro", ".kicad_dru", ".kicad_sym", ".kicad_mod", ".net", ".wgsl", ".lua", ".sql", ".mdx"], &ext(name))
 }
 
 /// Fm.safe: from the root, no ".." part, never absolute. (NUL is refused as well: no path holds one.)

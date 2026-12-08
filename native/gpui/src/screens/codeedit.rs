@@ -1,0 +1,479 @@
+//! The Files tab's editor and text viewers. A text file the hub opened (`open == "text"`) is loaded through `files.op load` (its bytes, its
+//! SHA-256), edited in a Composer in code mode (screens/composer.rs `code`: Enter a new line, Tab indents, line numbers, syntax colours from
+//! syntax.rs, the find bar's matches tinted) and saved through `files.op save` with that SHA as its base: the hub refuses a save over a file
+//! that changed on disk since (an agent's write) and the page offers Compare / Reload / Overwrite. A Markdown note shows rendered (the hub's
+//! nodes) or as its source; a CSV/TSV as a sortable virtualized table (BOM values by value) or as its source; Diff shows the edit against
+//! the last commit (`files.git` path's `head`) line by line (`similar`, Apache-2.0).
+use super::composer::{Composer, ComposerEvent};
+use super::syntax::{self, Lang};
+use crate::hub::Command;
+use crate::i18n::{tf, trs};
+use crate::{theme, Backplane};
+use gpui::{prelude::*, *};
+use serde_json::{json, Value};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum View { #[default] Edit, Rendered, Diff }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Load { Loading, Ready, Failed(String) }
+
+pub struct Doc {
+    pub rel: String,
+    pub ed: Entity<Composer>,
+    pub find: Entity<Composer>,
+    pub repl: Entity<Composer>,
+    pub find_open: bool,
+    pub sha: String,
+    pub saved: String,
+    pub load: Load,
+    pub truncated: bool,
+    pub view: View,
+    /// The file as the last commit holds it: None not asked yet, Some(None) git holds none.
+    pub head: Option<Option<String>>,
+    /// The hub refused a save: the file on disk has this SHA now.
+    pub conflict: Option<String>,
+    pub lang: Lang,
+    /// What the colours were last computed for (the text's signature).
+    painted: u64,
+    find_sig: u64,
+    pub matches: Vec<Range<usize>>,
+    pub csv_sort: Option<(usize, bool)>,
+    pub csv: UniformListScrollHandle,
+    pub said: String,
+}
+
+/// A table view for the CSV/TSV and a rendered one for Markdown; every other text opens in the editor.
+pub fn has_rendered(rel: &str) -> bool { let l = rel.to_ascii_lowercase(); l.ends_with(".md") || l.ends_with(".markdown") || l.ends_with(".csv") || l.ends_with(".tsv") }
+pub fn is_table(rel: &str) -> bool { let l = rel.to_ascii_lowercase(); l.ends_with(".csv") || l.ends_with(".tsv") }
+
+fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
+pub fn far(this: &Backplane) -> bool { thread_id(this).contains('~') }
+fn rpc(this: &Backplane, m: &str, mut p: Value, tag: &'static str) { p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc(m.into(), super::settings::Secret(p), tag)); }
+fn last(rel: &str) -> String { rel.rsplit('/').next().unwrap_or(rel).to_string() }
+fn sig(s: &str) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
+
+/// The page opened `rel`: a new document (loaded from the hub) unless it is the one on show.
+pub fn open(this: &mut Backplane, rel: &str, cx: &mut Context<Backplane>) {
+    if this.screens.files.doc.as_ref().map_or(false, |d| d.rel == rel) { return }
+    let field = |cx: &mut Context<Backplane>, ctx: &'static str, hint: &str| { let e = cx.new(|cx| { let mut c = Composer::with_context(cx, ctx); c.max_lines = 1.0; c }); e.update(cx, |c, _| c.set_placeholder(hint)); e };
+    let ed = cx.new(|cx| { let mut c = Composer::with_context(cx, "CodeInput"); c.max_lines = 400.; c.gutter = 46.; c });
+    let find = field(cx, "FindInput", &trs("Find")); // i18n-ok: a key context
+    let repl = field(cx, "AskInput", &trs("Replace with")); // i18n-ok: a key context
+    cx.subscribe(&find, |this, _, ev: &ComposerEvent, cx| match ev { ComposerEvent::Submit => step_find(this, 1, cx), ComposerEvent::SubmitBack => step_find(this, -1, cx), _ => {} }).detach();
+    cx.subscribe(&repl, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { replace(this, false, cx) }).detach();
+    cx.observe(&ed, |_, _, cx| cx.notify()).detach();
+    let view = if has_rendered(rel) { View::Rendered } else { View::Edit };
+    this.screens.files.doc = Some(Doc { rel: rel.to_string(), ed, find, repl, find_open: false, sha: String::new(), saved: String::new(), load: Load::Loading, truncated: false, view, head: None, conflict: None,
+        lang: syntax::lang_of(rel), painted: 0, find_sig: 0, matches: vec![], csv_sort: None, csv: UniformListScrollHandle::new(), said: String::new() });
+    rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
+}
+pub fn close(this: &mut Backplane) { this.screens.files.doc = None; }
+
+pub fn dirty(d: &Doc, cx: &App) -> bool { d.load == Load::Ready && d.ed.read(cx).content.as_ref() != d.saved }
+
+/// Each frame: the colours and the find bar's matches follow the text (recomputed only when it changed).
+pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let light = this.light();
+    let Some(d) = this.screens.files.doc.as_mut() else { return };
+    let text = d.ed.read(cx).content.clone();
+    let q = d.find.read(cx).content.to_string();
+    let s = sig(&text) ^ (light as u64);
+    if s != d.painted {
+        d.painted = s;
+        let spans: Vec<(Range<usize>, gpui::Hsla)> = syntax::spans(&text, d.lang).into_iter().map(|(r, t)| (r, syntax::color(t, light))).collect();
+        d.ed.update(cx, |c, _| { c.syntax = spans; c.light = light; });
+    }
+    let fs = sig(&text) ^ sig(&q) ^ (d.find_open as u64);
+    if fs != d.find_sig {
+        d.find_sig = fs;
+        d.matches = if d.find_open { find_all(&text, &q) } else { vec![] };
+        let m = d.matches.clone();
+        d.ed.update(cx, |c, _| c.marks = m);
+    }
+}
+
+/// Every place `q` occurs in `text` (case-insensitive for ASCII, as an editor's default find), at most 5000.
+pub fn find_all(text: &str, q: &str) -> Vec<Range<usize>> {
+    if q.is_empty() { return vec![] }
+    let (t, q) = (text.to_ascii_lowercase(), q.to_ascii_lowercase());
+    t.match_indices(&q).take(5000).map(|(i, m)| i..i + m.len()).collect()
+}
+/// The match after (dir 1) or before (dir -1) the caret, wrapping.
+pub fn next_match(matches: &[Range<usize>], caret: usize, sel_start: usize, dir: i32) -> Option<usize> {
+    if matches.is_empty() { return None }
+    if dir > 0 { Some(matches.iter().position(|m| m.start > sel_start).unwrap_or(0)) }
+    else { Some(matches.iter().rposition(|m| m.end < caret || (m.start < sel_start && m.end <= caret)).unwrap_or(matches.len() - 1)) }
+}
+
+fn step_find(this: &mut Backplane, dir: i32, cx: &mut Context<Backplane>) {
+    sync(this, cx);
+    let Some(d) = this.screens.files.doc.as_ref() else { return };
+    let (caret, start) = { let e = d.ed.read(cx).editor(); (e.head(), e.selection().start) };
+    let Some(i) = next_match(&d.matches, caret, start, dir) else { return };
+    let m = d.matches[i].clone();
+    d.ed.update(cx, |c, cx| { c.editor_mut(cx, |e| e.set_selection(m.start..m.end)); c.reveal_caret(cx); });
+    cx.notify();
+}
+/// Replace the selected match (or every match) with the replace field's text.
+pub fn replace(this: &mut Backplane, all: bool, cx: &mut Context<Backplane>) {
+    sync(this, cx);
+    let Some(d) = this.screens.files.doc.as_ref() else { return };
+    let with = d.repl.read(cx).content.to_string();
+    let ms = d.matches.clone();
+    if all {
+        if ms.is_empty() { return }
+        let n = ms.len();
+        d.ed.update(cx, |c, cx| c.editor_mut(cx, |e| { for m in ms.iter().rev() { e.set_selection(m.clone()); e.insert(&with); } }));
+        if let Some(d) = this.screens.files.doc.as_mut() { d.said = tf("gpui.b.files.replaced", &[("n", n.into())]); }
+    } else {
+        let sel = d.ed.read(cx).editor().selection();
+        if ms.iter().any(|m| *m == sel) { d.ed.update(cx, |c, cx| c.editor_mut(cx, |e| e.insert(&with))); }
+        return step_find(this, 1, cx);
+    }
+    cx.notify();
+}
+
+pub fn save(this: &mut Backplane, overwrite: bool, cx: &mut Context<Backplane>) {
+    let Some(d) = this.screens.files.doc.as_ref() else { return };
+    if d.load != Load::Ready || d.truncated { return }
+    let text = d.ed.read(cx).content.to_string();
+    let base = if overwrite { d.conflict.clone().unwrap_or_default() } else { d.sha.clone() };
+    rpc(this, "files.op", json!({"op": "save", "path": d.rel, "text": text, "base": base}), "files-save");
+    if let Some(d) = this.screens.files.doc.as_mut() { d.said = trs("Saving…"); }
+    cx.notify();
+}
+pub fn reload(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let Some(d) = this.screens.files.doc.as_mut() else { return };
+    d.load = Load::Loading; d.conflict = None;
+    let rel = d.rel.clone();
+    rpc(this, "files.op", json!({"op": "load", "path": rel}), "files-load");
+    cx.notify();
+}
+pub fn set_view(this: &mut Backplane, v: View, cx: &mut Context<Backplane>) {
+    let Some(d) = this.screens.files.doc.as_mut() else { return };
+    d.view = v;
+    if v == View::Diff && d.head.is_none() { let rel = d.rel.clone(); rpc(this, "files.git", json!({"path": rel}), "files-head"); }
+    cx.notify();
+}
+pub fn reveal(this: &mut Backplane, how: &str, cx: &mut Context<Backplane>) {
+    let Some(d) = this.screens.files.doc.as_ref() else { return };
+    let rel = d.rel.clone();
+    rpc(this, "files.reveal", json!({"path": rel, "how": how}), "files-reveal");
+    cx.notify();
+}
+
+/// The hub's answers to this module's requests. True when the tag was one of them.
+pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) -> bool {
+    if !matches!(tag, "files-load" | "files-save" | "files-head") { return false }
+    let v: Value = if ok { serde_json::from_str(why).unwrap_or(Value::Null) } else { Value::Null };
+    let Some(d) = this.screens.files.doc.as_mut() else { return true };
+    if ok && v["path"].as_str().map_or(false, |p| p != d.rel) { return true } // an answer about a file no longer on show
+    match tag {
+        "files-load" => {
+            if !ok { d.load = Load::Failed(trs(why)); cx.notify(); return true }
+            if v["binary"] == true { d.load = Load::Failed(trs("This file is binary: it has no text to show here.")); cx.notify(); return true }
+            let text = v["text"].as_str().unwrap_or("").to_string();
+            d.sha = v["sha"].as_str().unwrap_or("").to_string(); d.saved = text.clone(); d.truncated = v["truncated"] == true; d.load = Load::Ready; d.conflict = None; d.head = None;
+            d.ed.update(cx, |c, cx| c.set(text, cx));
+            d.painted = 0;
+        }
+        "files-save" => {
+            if !ok { d.said = trs(why); }
+            else if v["conflict"] == true { d.conflict = Some(v["sha"].as_str().unwrap_or("").to_string()); d.said = trs("The file changed on disk since it was opened"); }
+            else { d.sha = v["sha"].as_str().unwrap_or("").to_string(); d.saved = d.ed.read(cx).content.to_string(); d.conflict = None; d.said = tf("gpui.b.files.saved.file", &[("name", last(&d.rel).into())]); d.head = None; }
+        }
+        _ => { d.head = Some(if ok { v["head"].as_str().map(str::to_string) } else { None }); }
+    }
+    cx.notify();
+    true
+}
+
+// ------------------------------------------------------------------ elements
+
+fn btn(cx: &mut Context<Backplane>, light: bool, id: &str, label: String, on: bool, primary: bool, enabled: bool, f: impl Fn(&mut Backplane, &mut Window, &mut Context<Backplane>) + 'static) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let mut b = super::viewer::tall(div().id(SharedString::from(id.to_string()))).px_2().text_size(crate::scale::tpx(12.)).border_1().rounded(px(4.))
+        .border_color(if primary && enabled { c("accent") } else { c("line") })
+        .bg(if primary && enabled { c("accent") } else if on { c("panel") } else { c("raise") })
+        .text_color(if primary && enabled { c("on-accent") } else if on { c("text") } else { c("text") })
+        .child(label);
+    if on { b = b.border_color(c("rule")); }
+    if !enabled { return b.opacity(0.45).into_any_element() }
+    b.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(cx.listener(move |this, _, w, cx| f(this, w, cx))).into_any_element()
+}
+fn seg(cx: &mut Context<Backplane>, light: bool, items: &[(&'static str, String, View)], cur: View) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let mut s = div().flex().items_center().p(px(2.)).gap(px(2.)).border_1().border_color(c("line")).rounded(px(5.)).bg(c("view"));
+    for (id, label, v) in items {
+        let v = *v; let on = v == cur;
+        s = s.child(div().id(*id).px_2().py(px(1.)).rounded(px(3.)).text_size(crate::scale::tpx(12.)).cursor_pointer()
+            .text_color(c(if on { "text" } else { "dim" })).when(on, |d| d.bg(c("raise")).border_1().border_color(c("line")))
+            .child(label.clone()).on_click(cx.listener(move |this, _, _, cx| set_view(this, v, cx))));
+    }
+    s.into_any_element()
+}
+
+/// The bar's controls for the document on show (between the name and the pane's own actions).
+pub fn tools(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> Vec<AnyElement> {
+    let mut v = vec![];
+    let is_dirty = dirty(d, cx);
+    let c = |n: &str| theme::color(light, n);
+    if is_dirty { v.push(div().px_2().rounded(px(8.)).text_size(crate::scale::tpx(11.)).text_color(c("warn")).bg(gpui::Hsla::from(c("warn")).opacity(0.15)).child(trs("Unsaved")).into_any_element()); }
+    let mut modes: Vec<(&'static str, String, View)> = vec![];
+    if has_rendered(&d.rel) { modes.push(("doc-rendered", if is_table(&d.rel) { trs("Table") } else { trs("Preview") }, View::Rendered)); }
+    modes.push(("doc-edit", trs("Edit"), View::Edit));
+    modes.push(("doc-diff", trs("Diff"), View::Diff));
+    v.push(seg(cx, light, &modes, d.view));
+    if d.view == View::Edit { v.push(btn(cx, light, "doc-find", trs("Find"), d.find_open, false, true, |this, w, cx| toggle_find(this, w, cx))); }
+    let can = is_dirty && !d.truncated && d.load == Load::Ready;
+    v.push(btn(cx, light, "doc-save", trs("Save"), false, true, can, |this, _, cx| save(this, false, cx)));
+    let far = far_of(cx);
+    if !far { v.push(btn(cx, light, "doc-reveal", if cfg!(target_os = "macos") { trs("Reveal in Finder") } else if cfg!(windows) { trs("Show in File Explorer") } else { trs("Open in Folder") }, false, false, true, |this, _, cx| reveal(this, "reveal", cx))); }
+    v
+}
+fn far_of(cx: &Context<Backplane>) -> bool { let t = cx.entity().read(cx).data["thread"]["id"].as_str().unwrap_or("").to_string(); t.rsplit_once('|').map_or(t.as_str(), |(_, i)| i).contains('~') }
+
+fn toggle_find(this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>) {
+    let Some(d) = this.screens.files.doc.as_mut() else { return };
+    d.find_open = !d.find_open;
+    if d.find_open {
+        // the selection, when it is one line, is what to find
+        let sel = d.ed.read(cx).editor().selected().to_string();
+        if !sel.is_empty() && !sel.contains('\n') { d.find.update(cx, |f, cx| f.set(sel, cx)); }
+        w.focus(&d.find.read(cx).focus_handle(cx));
+    } else { w.focus(&d.ed.read(cx).focus_handle(cx)); }
+    cx.notify();
+}
+
+/// The body for the document: loading, the editor, the rendered view or the diff, with the find bar, the conflict bar and a status line.
+pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<AnyElement>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let mut col = div().size_full().flex().flex_col().min_h_0().key_context("FilesDoc").on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+        let m = &e.keystroke.modifiers; let k = e.keystroke.key.as_str();
+        if m.control || m.platform {
+            match k { "s" => { save(this, false, cx); cx.stop_propagation(); } "f" => { toggle_find(this, w, cx); cx.stop_propagation(); }
+                "h" => { if let Some(d) = this.screens.files.doc.as_mut() { if !d.find_open { d.find_open = true; } let r = d.repl.read(cx).focus_handle(cx); w.focus(&r); } cx.notify(); cx.stop_propagation(); }
+                _ => {} }
+        } else if k == "escape" { if let Some(d) = this.screens.files.doc.as_mut() { if d.find_open { d.find_open = false; let f = d.ed.read(cx).focus_handle(cx); w.focus(&f); cx.notify(); cx.stop_propagation(); } } }
+    }));
+    if let Some(sha) = &d.conflict {
+        let _ = sha;
+        col = col.child(div().flex().items_center().gap_2().px_3().py_1().bg(gpui::Hsla::from(c("warn")).opacity(0.16)).border_b_1().border_color(gpui::Hsla::from(c("warn")).opacity(0.4)).text_size(crate::scale::tpx(12.))
+            .child(div().flex_1().child(tf("gpui.b.files.conflict", &[("name", last(&d.rel).into())])))
+            .child(btn(cx, light, "doc-compare", trs("Compare"), false, false, true, |this, _, cx| { if let Some(d) = this.screens.files.doc.as_mut() { d.head = None; } set_view(this, View::Diff, cx) }))
+            .child(btn(cx, light, "doc-reload", trs("Reload"), false, false, true, |this, _, cx| reload(this, cx)))
+            .child(btn(cx, light, "doc-overwrite", trs("Overwrite"), false, false, true, |this, _, cx| save(this, true, cx))));
+    }
+    if d.find_open && d.view == View::Edit {
+        let n = d.matches.len();
+        let field = |e: &Entity<Composer>, w: f32| div().w(px(w)).px_2().py(px(2.)).border_1().border_color(c("line")).rounded(px(4.)).bg(c("view")).text_size(crate::scale::tpx(12.)).child(e.clone());
+        col = col.child(div().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
+            .child(crate::art::icon("search", 13., c("dim"))).child(field(&d.find, 220.))
+            .child(div().min_w(px(70.)).text_color(c(if n == 0 && !d.find.read(cx).content.is_empty() { "bad" } else { "dim" })).child(if d.find.read(cx).content.is_empty() { String::new() } else { tf("gpui.b.files.matches", &[("n", n.into())]) }))
+            .child(btn(cx, light, "find-prev", "↑".into(), false, false, n > 0, |this, _, cx| step_find(this, -1, cx)))
+            .child(btn(cx, light, "find-next", "↓".into(), false, false, n > 0, |this, _, cx| step_find(this, 1, cx)))
+            .child(field(&d.repl, 180.))
+            .child(btn(cx, light, "find-replace", trs("Replace"), false, false, n > 0, |this, _, cx| replace(this, false, cx)))
+            .child(btn(cx, light, "find-all", trs("All"), false, false, n > 0, |this, _, cx| replace(this, true, cx))));
+    }
+    let main: AnyElement = match (&d.load, d.view) {
+        (Load::Loading, _) => div().p_3().text_color(c("dim")).child(trs("Loading…")).into_any_element(),
+        (Load::Failed(e), _) => div().p_3().text_color(c("bad")).child(e.clone()).into_any_element(),
+        (_, View::Rendered) if is_table(&d.rel) => table(cx, light, d),
+        (_, View::Rendered) => rendered.unwrap_or_else(|| div().into_any_element()),
+        (_, View::Diff) => diff_view(light, d, cx),
+        _ => div().flex_1().min_h_0().pl(px(46. * crate::scale::s())).pr_2().py_1().bg(c("view")).font_family(crate::art::MONO).child(d.ed.clone()).into_any_element(),
+    };
+    col = col.child(div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(main));
+    // status: caret, language, size, saved state
+    let (line, colm) = { let ed = d.ed.read(cx); let t = ed.content.as_ref(); let h = ed.editor().head().min(t.len()); let ls = t[..h].rfind('\n').map_or(0, |k| k + 1); (t[..h].matches('\n').count() + 1, t[ls..h].chars().count() + 1) };
+    let is_dirty = dirty(d, cx);
+    col = col.child(div().flex().items_center().gap_4().px_3().h(px(24.)).border_t_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("dim"))
+        .child(tf("gpui.b.files.caret", &[("line", line.into()), ("col", colm.into())]))
+        .child(syntax::lang_name(d.lang).to_string())
+        .child(format!("{} B", d.saved.len()))
+        .when(d.truncated, |s| s.child(trs("Read-only: too large to edit here")))
+        .child(div().flex_1())
+        .when(!d.said.is_empty(), |s| s.child(d.said.clone()))
+        .child(div().text_color(c(if is_dirty { "warn" } else { "dim" })).child(if is_dirty { trs("● Unsaved changes") } else if d.load == Load::Ready { trs("Saved") } else { String::new() })));
+    col.into_any_element()
+}
+
+// ------------------------------------------------------------------ CSV
+
+/// RFC 4180 rows (quotes, "" escapes, newlines in quotes), at most `max`.
+pub fn parse_csv(text: &str, sep: char, max: usize) -> Vec<Vec<String>> {
+    let mut rows = vec![]; let mut row = vec![]; let mut f = String::new(); let mut q = false;
+    let mut it = text.trim_start_matches('\u{feff}').chars().peekable();
+    while let Some(ch) = it.next() {
+        if q { if ch == '"' { if it.peek() == Some(&'"') { f.push('"'); it.next(); } else { q = false } } else { f.push(ch) } }
+        else if ch == '"' && f.is_empty() { q = true }
+        else if ch == sep { row.push(std::mem::take(&mut f)) }
+        else if ch == '\n' || ch == '\r' { if ch == '\r' && it.peek() == Some(&'\n') { it.next(); } row.push(std::mem::take(&mut f)); rows.push(std::mem::take(&mut row)); if rows.len() >= max { return rows } }
+        else { f.push(ch) }
+    }
+    if !f.is_empty() || !row.is_empty() { row.push(f); rows.push(row); }
+    rows
+}
+pub fn sep_of(rel: &str, text: &str) -> char {
+    if rel.to_ascii_lowercase().ends_with(".tsv") { return '\t' }
+    let first = text.lines().next().unwrap_or("");
+    let n = |c: char| first.matches(c).count();
+    if n(';') > n(',') && n(';') > n('\t') { ';' } else if n('\t') > n(',') { '\t' } else { ',' }
+}
+/// A cell's value when it is a number with an SI prefix and a unit (a BOM's 10k, 4.7uF, 100nF), for sorting.
+pub fn value_of(s: &str) -> Option<f64> {
+    let t = s.trim(); let end = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(t.len());
+    if end == 0 { return None }
+    let n: f64 = t[..end].parse().ok()?;
+    let rest = &t[end..];
+    let mut ch = rest.chars();
+    let m = match ch.next() { None => 1., Some('p') => 1e-12, Some('n') => 1e-9, Some('u') | Some('µ') => 1e-6, Some('m') => 1e-3, Some('k') | Some('K') => 1e3, Some('M') => 1e6, Some('G') => 1e9, Some(c) if c.is_alphabetic() || c == '%' || c == 'Ω' => return if rest.chars().all(|c| c.is_alphabetic() || c == '%' || c == 'Ω') { Some(n) } else { None }, _ => return None };
+    if !ch.all(|c| c.is_alphabetic() || c == 'Ω' || c == '%') { return None }
+    Some(n * m)
+}
+/// Natural order: digits as numbers ("R2" before "R10"), case-insensitive.
+pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    match (value_of(a), value_of(b)) {
+        (Some(x), Some(y)) => return x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+        (Some(_), None) => return std::cmp::Ordering::Less, (None, Some(_)) => return std::cmp::Ordering::Greater, _ => {}
+    }
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return std::cmp::Ordering::Equal, (None, _) => return std::cmp::Ordering::Less, (_, None) => return std::cmp::Ordering::Greater,
+            (Some(p), Some(q)) if p.is_ascii_digit() && q.is_ascii_digit() => {
+                let (mut n, mut m) = (String::new(), String::new());
+                while let Some(c) = x.peek().copied().filter(char::is_ascii_digit) { n.push(c); x.next(); }
+                while let Some(c) = y.peek().copied().filter(char::is_ascii_digit) { m.push(c); y.next(); }
+                let o = n.parse::<u128>().unwrap_or(0).cmp(&m.parse::<u128>().unwrap_or(0)); if o.is_ne() { return o }
+            }
+            (Some(p), Some(q)) => { let o = p.to_ascii_lowercase().cmp(&q.to_ascii_lowercase()); if o.is_ne() { return o } x.next(); y.next(); }
+        }
+    }
+}
+pub fn order(rows: &[Vec<String>], sort: Option<(usize, bool)>) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..rows.len()).collect();
+    if let Some((col, desc)) = sort { idx.sort_by(|&i, &j| { let o = natural(rows[i].get(col).map_or("", |s| s), rows[j].get(col).map_or("", |s| s)); if desc { o.reverse() } else { o } }); }
+    idx
+}
+
+fn table(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> AnyElement {
+    let c = move |n: &str| theme::color(light, n);
+    let text = d.ed.read(cx).content.to_string();
+    let rows = parse_csv(&text, sep_of(&d.rel, &text), 200_000);
+    if rows.is_empty() { return div().p_3().text_color(c("dim")).child(trs("This table is empty")).into_any_element() }
+    let header = rows[0].clone();
+    let data: std::rc::Rc<Vec<Vec<String>>> = std::rc::Rc::new(rows[1..].to_vec());
+    let cols = header.len().max(data.iter().take(200).map(Vec::len).max().unwrap_or(0));
+    let widths: std::rc::Rc<Vec<f32>> = std::rc::Rc::new((0..cols).map(|k| { let n = data.iter().take(200).map(|r| r.get(k).map_or(0, |s| s.chars().count())).max().unwrap_or(0).max(header.get(k).map_or(0, |s| s.chars().count()) + 2); (16. + 7.2 * n as f32).clamp(56., 320.) }).collect());
+    let ord: std::rc::Rc<Vec<usize>> = std::rc::Rc::new(order(&data, d.csv_sort));
+    let sort = d.csv_sort;
+    let mut head = div().flex().h(px(28.)).bg(c("panel")).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(12.)).child(div().w(px(52.)).flex_none().text_color(c("faint")).px_2().child("#"));
+    for k in 0..cols {
+        let on = sort.map_or(false, |s| s.0 == k);
+        let arrow = match sort { Some((s, true)) if s == k => "▼", Some((s, false)) if s == k => "▲", _ => "↕" };
+        head = head.child(div().id(SharedString::from(format!("csv-h-{k}"))).w(px(widths[k])).flex_none().flex().items_center().gap_1().px_2().border_r_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
+            .text_color(c(if on { "accent" } else { "text" })).font_weight(FontWeight::SEMIBOLD)
+            .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(header.get(k).cloned().unwrap_or_else(|| format!("{}", k + 1))))
+            .child(div().text_size(crate::scale::tpx(9.)).text_color(c(if on { "accent" } else { "faint" })).child(arrow))
+            .on_click(cx.listener(move |this, _, _, cx| { if let Some(d) = this.screens.files.doc.as_mut() { d.csv_sort = match d.csv_sort { Some((s, false)) if s == k => Some((k, true)), Some((s, true)) if s == k => None, _ => Some((k, false)) }; } cx.notify(); })));
+    }
+    let n = ord.len();
+    let (data2, ord2, w2) = (data.clone(), ord.clone(), widths.clone());
+    let list = uniform_list("csv-rows", n, move |range: Range<usize>, _w, _cx| {
+        range.map(|i| {
+            let r = &data2[ord2[i]];
+            let mut row = div().flex().h(px(26.)).border_b_1().border_color(gpui::Hsla::from(c("line")).opacity(0.6)).text_size(crate::scale::tpx(12.)).when(i % 2 == 1, |d| d.bg(gpui::Hsla::from(c("text")).opacity(0.025)))
+                .child(div().w(px(52.)).flex_none().px_2().text_color(c("faint")).font_family(crate::art::MONO).child((ord2[i] + 2).to_string()));
+            for k in 0..cols {
+                let cell = r.get(k).cloned().unwrap_or_default();
+                let num = value_of(&cell).is_some();
+                row = row.child(div().w(px(w2[k])).flex_none().px_2().overflow_hidden().whitespace_nowrap().border_r_1().border_color(gpui::Hsla::from(c("line")).opacity(0.6)).when(num, |d| d.font_family(crate::art::MONO)).child(cell));
+            }
+            row
+        }).collect::<Vec<_>>()
+    }).track_scroll(d.csv.clone()).flex_1().min_h_0();
+    let total: f32 = 52. + widths.iter().sum::<f32>();
+    div().size_full().flex().flex_col()
+        .child(div().flex().items_center().gap_3().px_3().h(px(28.)).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
+            .child(tf("gpui.b.files.csv.rows", &[("n", n.into()), ("cols", cols.into())]))
+            .child(div().text_color(c("dim")).child(trs("Click a column to sort; BOM values sort by value"))))
+        .child(div().id("csv-x").flex_1().min_h_0().overflow_x_scroll().child(div().w(px(total)).h_full().flex().flex_col().child(head).child(list)))
+        .into_any_element()
+}
+
+// ------------------------------------------------------------------ diff
+
+/// The edit against `head`, line by line: (kind: 0 same, 1 added, 2 removed, old line no, new line no, text). Long runs of unchanged lines fold to 3 either side.
+pub fn diff_lines(head: &str, now: &str) -> Vec<(u8, usize, usize, String)> {
+    use similar::{ChangeTag, TextDiff};
+    let d = TextDiff::from_lines(head, now);
+    let mut out = vec![];
+    for group in d.grouped_ops(3) {
+        if !out.is_empty() { out.push((3, 0, 0, String::new())); }
+        for op in group { for ch in d.iter_changes(&op) {
+            let k = match ch.tag() { ChangeTag::Equal => 0, ChangeTag::Insert => 1, ChangeTag::Delete => 2 };
+            out.push((k, ch.old_index().map_or(0, |i| i + 1), ch.new_index().map_or(0, |i| i + 1), ch.value().trim_end_matches('\n').to_string()));
+        } }
+    }
+    out
+}
+
+fn diff_view(light: bool, d: &Doc, cx: &mut Context<Backplane>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let Some(head) = &d.head else { return div().p_3().text_color(c("dim")).child(trs("Asking git for the last commit…")).into_any_element() };
+    let base = head.clone().unwrap_or_default();
+    let now = d.ed.read(cx).content.to_string();
+    let lines = diff_lines(&base, &now);
+    let mut col = div().flex().flex_col().font_family(crate::art::MONO).text_size(crate::scale::tpx(12.));
+    if head.is_none() { col = col.child(div().px_3().py_1().text_color(c("dim")).child(trs("Git holds no earlier version of this file: everything is new"))); }
+    if lines.is_empty() { col = col.child(div().p_3().text_color(c("dim")).child(trs("No changes since the last commit"))); }
+    let (add, del) = (lines.iter().filter(|l| l.0 == 1).count(), lines.iter().filter(|l| l.0 == 2).count());
+    for (k, o, n, t) in lines.into_iter().take(6000) {
+        if k == 3 { col = col.child(div().h(px(18.)).px_3().bg(c("panel")).text_color(c("faint")).child("⋯")); continue }
+        let bg = match k { 1 => c("add-bg"), 2 => c("del-bg"), _ => c("view") };
+        col = col.child(div().flex().bg(bg).min_h(px(19.))
+            .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if o > 0 { o.to_string() } else { String::new() }))
+            .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if n > 0 { n.to_string() } else { String::new() }))
+            .child(div().w(px(16.)).flex_none().text_color(c(match k { 1 => "ok", 2 => "bad", _ => "faint" })).child(match k { 1 => "+", 2 => "−", _ => " " }))
+            .child(div().flex_1().whitespace_nowrap().child(t)));
+    }
+    div().size_full().flex().flex_col()
+        .child(div().flex().gap_3().px_3().h(px(26.)).items_center().border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
+            .child(div().text_color(c("ok")).child(format!("+{add}"))).child(div().text_color(c("bad")).child(format!("−{del}")))
+            .child(div().text_color(c("dim")).child(trs("Against the last commit"))))
+        .child(div().id("doc-diff").flex_1().min_h_0().overflow_scroll().child(col))
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    #[test] fn csv_quotes_newlines_and_separators() {
+        assert_eq!(parse_csv("a,b\r\n\"x, y\",\"say \"\"hi\"\"\"\n\"two\nlines\",3\n", ',', 100), vec![vec!["a", "b"], vec!["x, y", "say \"hi\""], vec!["two\nlines", "3"]]);
+        assert_eq!(sep_of("p.tsv", "a,b"), '\t'); assert_eq!(sep_of("p.csv", "a;b;c"), ';'); assert_eq!(sep_of("p.csv", "a,b"), ',');
+        assert_eq!(parse_csv("a\nb\nc\n", ',', 2).len(), 2);
+    }
+    #[test] fn bom_values_sort_by_value_and_designators_naturally() {
+        assert_eq!(value_of("4.7uF"), Some(4.7e-6)); assert_eq!(value_of("10k"), Some(1e4)); assert_eq!(value_of("100nF").map(|v| (v * 1e9).round()), Some(100.)); assert_eq!(value_of("R10"), None); assert_eq!(value_of("12"), Some(12.));
+        assert!(natural("R2", "R10").is_lt()); assert!(natural("1k", "220").is_gt()); assert!(natural("C1", "c2").is_lt());
+        let rows = vec![vec!["R10".to_string(), "1k".into()], vec!["R2".into(), "220".into()], vec!["R1".into(), "10k".into()]];
+        assert_eq!(order(&rows, Some((0, false))), vec![2, 1, 0]); assert_eq!(order(&rows, Some((1, false))), vec![1, 0, 2]); assert_eq!(order(&rows, Some((1, true))), vec![2, 0, 1]); assert_eq!(order(&rows, None), vec![0, 1, 2]);
+    }
+    #[test] fn find_wraps_and_replace_targets_matches() {
+        let m = find_all("Duty duty DUTY x", "duty"); assert_eq!(m, vec![0..4, 5..9, 10..14]);
+        assert_eq!(next_match(&m, 0, 0, 1), Some(1)); assert_eq!(next_match(&m, 14, 10, 1), Some(0)); assert_eq!(next_match(&m, 9, 5, -1), Some(0)); assert_eq!(next_match(&m, 4, 0, -1), Some(2));
+        assert!(find_all("abc", "").is_empty());
+    }
+    #[test] fn the_diff_marks_added_and_removed_lines_against_the_commit() {
+        let d = diff_lines("a\nb\nc\n", "a\nB\nc\nd\n");
+        let kinds: Vec<(u8, &str)> = d.iter().map(|l| (l.0, l.3.as_str())).collect();
+        assert_eq!(kinds, vec![(0, "a"), (2, "b"), (1, "B"), (0, "c"), (1, "d")]);
+        assert!(diff_lines("same\n", "same\n").is_empty());
+        assert!(has_rendered("mfg/bom.csv") && is_table("x.TSV") && has_rendered("README.md") && !has_rendered("a.rs"));
+    }
+}

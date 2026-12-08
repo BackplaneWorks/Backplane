@@ -36,6 +36,8 @@ pub struct FilesUi {
     pub pdf: Pdf,
     /// The preview's scroll (a note's `#` links move it).
     pub preview_scroll: ScrollHandle,
+    /// The text file open in the editor (screens/codeedit.rs).
+    pub doc: Option<super::codeedit::Doc>,
 }
 
 // ------------------------------------------------------------------ pure rules
@@ -116,14 +118,21 @@ pub fn glyph(kind: &str) -> (&'static str, &'static str) {
         "image" => ("image", "text"), "pdf" | "text" => ("file-text", "text"), _ => ("file", "dim") }
 }
 /// The context menu of a row: (id, label).
-pub fn menu_items(r: &FileRow) -> Vec<(&'static str, &'static str)> {
+pub fn menu_items(r: &FileRow) -> Vec<(&'static str, &'static str)> { menu_items_on(r, false) }
+/// The context menu on a linked machine's project (`far`): Reveal and Open with the default app act on this computer's files only, so they are left out.
+pub fn menu_items_on(r: &FileRow, far: bool) -> Vec<(&'static str, &'static str)> {
     let mut v = vec![];
     let is_cad = crate::viewers::solidcraft_pane::is_cad_file(&r.value) || crate::viewers::solidcraft_pane::is_cad_file(&r.label);
     /* i18n-ok: drawn through trs */ if is_cad { v.push(("open", "Open in SolidCraft")) }
     /* i18n-ok: drawn through trs */ else if !r.action.is_empty() { v.push(("open", "Open")) }
     /* i18n-ok: drawn through trs */ if !r.down().is_empty() { v.push(("download", if r.kind == "folder" { "Download as zip" } else { "Download" })) }
-    /* i18n-ok: drawn through trs */ v.push(("rename", "Rename")); v.push(("copy", "Copy path")); v.push(("delete", "Delete"));
+    /* i18n-ok: drawn through trs */ if !far { v.push(("reveal", reveal_label())); if r.kind != "folder" { v.push(("open-default", "Open with Default App")); } }
+    /* i18n-ok: drawn through trs */ v.push(("rename", "Rename")); v.push(("duplicate", "Duplicate")); v.push(("copy", "Copy relative path")); v.push(("delete", "Move to Trash"));
     v
+}
+/// Reveal's words on this computer's platform.
+pub fn reveal_label() -> &'static str {
+    /* i18n-ok: drawn through trs */ if cfg!(target_os = "macos") { "Reveal in Finder" } else if cfg!(windows) { "Show in File Explorer" } else { "Open in Folder" }
 }
 /// The decoded `path` of a `/img?path=…` url (the open file's absolute path).
 pub fn path_of_url(url: &str) -> String {
@@ -148,6 +157,7 @@ impl FileRow { pub fn down(&self) -> String { self.down.clone() } }
 
 // ------------------------------------------------------------------ state, events
 
+fn thread_id_of(data: &Value) -> String { let t = data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
 fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
 fn rows_now(this: &Backplane) -> (Vec<FileRow>, String) { let f = super::tile_pages::focused_files(&this.data["thread"]); (viewer::file_rows(f), cur_dir(f)) }
 fn filter_text(this: &Backplane, cx: &App) -> String { this.screens.files.filter.as_ref().map_or(String::new(), |f| f.read(cx).content.to_string()) }
@@ -171,6 +181,12 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     let file = viewer["file"].clone();
     let url = file["url"].as_str().unwrap_or("").to_string();
+    if open == "text" {
+        let name = file["name"].as_str().unwrap_or("").to_string();
+        let rel = join(&cur_dir(super::tile_pages::focused_files(&this.data["thread"])), &name);
+        if !name.is_empty() { super::codeedit::open(this, &rel, cx); }
+        super::codeedit::sync(this, cx);
+    }
     match open.as_str() {
         "text" if !url.is_empty() && !this.screens.files.texts.contains_key(&url) => fetch_text(this, url, cx),
         "pdf" if !url.is_empty() => {
@@ -216,10 +232,12 @@ fn op(this: &mut Backplane, p: Value) {
 
 /// A reply to one of our requests: `files-op` (ok: reload the folder; else say why), `files-pdf` (the page's png).
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
+    if super::codeedit::rpc_done(this, tag, ok, why, cx) { return }
     match tag {
+        "files-reveal" => { if ok { say(this, trs("Shown in the file manager"), cx) } else { say(this, trs(why), cx) } }
         "files-op" => {
             if ok { let v: Value = serde_json::from_str(why).unwrap_or(Value::Null); let o = v["op"].as_str().unwrap_or("");
-                say(this, match o { "mkdir" => trs("Folder created"), "rename" => trs("Renamed"), "delete" => trs("Deleted"), _ => trs("Uploaded") }, cx); refresh(this); }
+                say(this, match o { "mkdir" => trs("Folder created"), "rename" => trs("Renamed"), "delete" => trs("Deleted"), "trash" => trs("Moved to the Trash"), "duplicate" => trs("Duplicated"), _ => trs("Uploaded") }, cx); refresh(this); }
             else { say(this, if why.is_empty() { trs("The hub refused") } else { trs(why) }, cx); }
         }
         "files-pdf" => {
@@ -267,7 +285,7 @@ pub fn escape(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backpl
 
 /// A press the page can make; every one is also a script step (script.rs).
 #[derive(Clone, Debug)]
-pub enum Do { Open(usize), Up, Back, Download(usize), DownloadDir, Rename(usize), NewFolder, Delete(usize), ConfirmDelete, Copy(usize), Upload(Vec<PathBuf>), PickUpload, Cancel, Select(usize), Key(String) }
+pub enum Do { Open(usize), Up, Back, Download(usize), DownloadDir, Rename(usize), NewFolder, Delete(usize), ConfirmDelete, Copy(usize), Reveal(usize, bool), Duplicate(usize), Upload(Vec<PathBuf>), PickUpload, Cancel, Select(usize), Key(String) }
 
 pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Context<Backplane>) {
     let (rows, dir) = rows_now(this);
@@ -290,7 +308,10 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
         Do::Rename(i) => if let Some(r) = row(i) { this.screens.files.mode = Mode::Rename(r.value.clone()); if let Some(n) = this.screens.files.name.clone() { n.update(cx, |x, cx| x.set(r.label.clone(), cx)); if let Some(w) = window { w.focus(&n.read(cx).focus_handle(cx)); } } },
         Do::NewFolder => { this.screens.files.mode = Mode::NewFolder; if let Some(n) = this.screens.files.name.clone() { n.update(cx, |x, cx| x.set(String::new(), cx)); if let Some(w) = window { w.focus(&n.read(cx).focus_handle(cx)); } } }
         Do::Delete(i) => if let Some(r) = row(i) { this.screens.files.mode = Mode::Delete(r.value.clone()) },
-        Do::ConfirmDelete => { if let Mode::Delete(p) = this.screens.files.mode.clone() { op(this, json!({"op":"delete","path":p})); } this.screens.files.mode = Mode::Browse; }
+        // to the platform's Trash (the hub's `trash` op, files/explore.rs): recoverable, never a delete
+        Do::ConfirmDelete => { if let Mode::Delete(p) = this.screens.files.mode.clone() { op(this, json!({"op":"trash","path":p})); } this.screens.files.mode = Mode::Browse; }
+        Do::Reveal(i, open) => if let Some(r) = row(i) { let mut p = json!({"path": r.value, "how": if open { "open" } else { "reveal" }}); p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), Secret(p), "files-reveal")); },
+        Do::Duplicate(i) => if let Some(r) = row(i) { op(this, json!({"op":"duplicate","path":r.value})) },
         Do::Copy(i) => if let Some(r) = row(i) { cx.write_to_clipboard(ClipboardItem::new_string(r.value.clone())); say(this, tf("gpui.b.files.copied", &[("path", r.value.into())]), cx) },
         Do::PickUpload => { let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
             cx.spawn(async move |weak, cx| { if let Ok(Ok(Some(paths))) = rx.await { let _ = weak.update(cx, |this, cx| act(this, Do::Upload(paths), None, cx)); } }).detach(); }
@@ -431,7 +452,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
         }
         Mode::Delete(p) => {
             col = col.child(div().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.)).child(div().flex_1().min_w_0().child(tf("gpui.b.files.delete.ask", &[("path", p.into())])))
-                .child(small_btn(cx, light, "fm-del-yes", "trash", &trs("Delete"), Do::ConfirmDelete)).child(small_btn(cx, light, "fm-del-no", "x", &trs("Keep"), Do::Cancel)));
+                .child(small_btn(cx, light, "fm-del-yes", "trash", &trs("Move to Trash"), Do::ConfirmDelete)).child(small_btn(cx, light, "fm-del-no", "x", &trs("Keep"), Do::Cancel)));
         }
         Mode::Browse => {}
     }
@@ -457,11 +478,11 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     col = col.child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(super::scrollbar::bar("files-list", super::scrollbar::Src::Handle(ui.scroll.clone()), light)));
     if let Some((i, pos)) = ui.menu {
         if let Some(r) = vis.get(i).and_then(|&k| rows.get(k)) {
-            let items = menu_items(r);
+            let items = menu_items_on(r, thread_id_of(&cx.entity().read(cx).data).contains('~'));
             let menu = div().id("fm-menu").occlude().min_w(px(150.)).py_1().border_1().border_color(c("line")).bg(c("view")).shadow_md().text_size(crate::scale::tpx(12.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.screens.files.menu = None; cx.notify(); }))
                 .children(items.into_iter().map(|(id, label)| div().id(SharedString::from(format!("fm-menu-{id}"))).px_3().py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).text_color(c(if id == "delete" { "bad" } else { "text" })).child(trs(label))
-                    .on_click(cx.listener(move |this, _, w, cx| { let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), _ => Do::Delete(i) }; act(this, d, Some(w), cx) }))));
+                    .on_click(cx.listener(move |this, _, w, cx| { let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), "reveal" => Do::Reveal(i, false), "open-default" => Do::Reveal(i, true), "duplicate" => Do::Duplicate(i), _ => Do::Delete(i) }; act(this, d, Some(w), cx) }))));
             col = col.child(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2));
         }
     }
@@ -483,6 +504,8 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
             .child(div().id("pdf-prev").px_2().cursor_pointer().when(p <= 1, |d| d.opacity(0.35)).child(crate::art::icon("chevron-left", 14., c("text"))).on_click(cx.listener(move |this, _, _, cx| { if p > 1 { ask_pdf(this, p - 1); cx.notify(); } })))
             .child(div().id("pdf-next").px_2().cursor_pointer().when(p >= n, |d| d.opacity(0.35)).child(crate::art::icon("chevron-right", 14., c("text"))).on_click(cx.listener(move |this, _, _, cx| { if p < n { ask_pdf(this, p + 1); cx.notify(); } })));
     }
+    let doc_ok = open == "text" && ui.doc.is_some();
+    if doc_ok { if let Some(d) = ui.doc.as_ref() { for t in super::codeedit::tools(cx, light, d) { bar = bar.child(t); } } }
     let bar = bar.child(actions);
     let img_el = |url: &str| -> AnyElement {
         match images.get(target, url) {
@@ -492,6 +515,19 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
         }
     };
     let body: AnyElement = match open {
+        "text" if doc_ok => {
+            let d = ui.doc.as_ref().unwrap();
+            let rendered = (d.view == super::codeedit::View::Rendered && viewer["file"]["blocks"].as_array().map_or(false, |b| !b.is_empty())).then(|| {
+                let blocks: Vec<Value> = viewer["file"]["blocks"].as_array().cloned().unwrap_or_default();
+                let parsed = super::md::parse(&blocks);
+                let doc = super::timeline::Doc { imgs: images, target, width: (f32::from(ui.preview_scroll.bounds().size.width) - 24.).max(240.) };
+                div().id("fm-md").size_full().overflow_y_scroll().track_scroll(&ui.preview_scroll).child(div().flex().flex_col().gap_3().p_4().max_w(px(860.)).text_size(crate::scale::tpx(14.))
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
+                    .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)))
+                    .children(super::timeline::doc_blocks(cx, reg, light, &parsed, "file", &doc))).into_any_element()
+            });
+            return div().size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(super::codeedit::body(cx, light, d, rendered))).into_any_element();
+        }
         "image" => img_el(&url),
         "pdf" => if !ui.pdf.err.is_empty() { div().p_3().text_color(c("bad")).child(ui.pdf.err.clone()).into_any_element() }
             else if ui.pdf.png.is_empty() { div().p_3().text_color(c("dim")).child(trs("Drawing the page…")).into_any_element() }
@@ -595,8 +631,10 @@ mod tests {
     }
     #[test] fn kinds_have_their_icons_and_menus_their_items() {
         assert_eq!(glyph("folder").0, "folder"); assert_eq!(glyph("board").0, "circuit-board"); assert_eq!(glyph("schematic").0, "cpu"); assert_eq!(glyph("3d").0, "box"); assert_eq!(glyph("image").0, "image"); assert_eq!(glyph("pdf").0, "file-text"); assert_eq!(glyph("").0, "file");
-        let m: Vec<_> = menu_items(&row("d", "folder")).into_iter().map(|x| x.0).collect(); assert_eq!(m, ["open", "download", "rename", "copy", "delete"]);
-        let mut r = row("f", "text"); r.action.clear(); r.down.clear(); let m: Vec<_> = menu_items(&r).into_iter().map(|x| x.0).collect(); assert_eq!(m, ["rename", "copy", "delete"]);
+        let m: Vec<_> = menu_items(&row("d", "folder")).into_iter().map(|x| x.0).collect(); assert_eq!(m, ["open", "download", "reveal", "rename", "duplicate", "copy", "delete"]);
+        let far: Vec<_> = menu_items_on(&row("d", "folder"), true).into_iter().map(|x| x.0).collect(); assert_eq!(far, ["open", "download", "rename", "duplicate", "copy", "delete"], "a linked machine's file has no Reveal here");
+        let mut r = row("f", "text"); r.action.clear(); r.down.clear(); let m: Vec<_> = menu_items(&r).into_iter().map(|x| x.0).collect(); assert_eq!(m, ["reveal", "open-default", "rename", "duplicate", "copy", "delete"]);
+        assert_eq!(menu_items(&r).last().unwrap().1, "Move to Trash");
         assert_eq!(menu_items(&row("d", "folder"))[1].1, "Download as zip");
         assert_eq!(menu_items(&row("case.step", "mech"))[0], ("open", "Open in SolidCraft"));
         let mut sc = row("part.sc", "mech"); sc.action.clear();
