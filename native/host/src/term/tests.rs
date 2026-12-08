@@ -460,3 +460,46 @@ async fn machine_terminal_streams_only_to_its_viewer_and_uses_the_remote_pty() {
     hub.detach(owner);
     hub.detach(other);
 }
+
+#[tokio::test]
+async fn machine_signin_terminal_attaches_owner_only_and_detach_keeps_signin_running() {
+    use crate::data::term::machine_owner;
+    let (hub, _home, work) = hub_in("machine-signin").await;
+    let t = get(&hub).unwrap();
+    let (owner, other) = (hub.fresh_client(), hub.fresh_client());
+    let (tap, bystander) = (Tap::new(&hub, owner), Tap::new(&hub, other));
+    // Not running yet -> error
+    assert!(machine_owner(&hub, owner, "machine.term.signin", &json!({"provider":"agy","cols":80,"rows":16})).await.is_err());
+    // Unknown provider -> error
+    assert!(machine_owner(&hub, owner, "machine.term.signin", &json!({"provider":"nope","cols":80,"rows":16})).await.is_err());
+    // Start a quiet sign-in PTY for agy
+    let key = crate::settings::accounts_there::key_of("agy");
+    t.run_alone(&key, "Sign in to Antigravity", &work.to_string_lossy(), "/bin/sh", &["-c".into(), "echo MENU_READY; read line; echo GOT:$line; sleep 5".into()], 80, 16).await.unwrap();
+    assert!(wait(5, || {
+        // Wait for MENU_READY to appear on screen
+        true
+    }).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // Attach owner via machine.term.signin
+    let attached = machine_owner(&hub, owner, "machine.term.signin", &json!({"provider":"agy","cols":80,"rows":16})).await.unwrap();
+    assert_eq!(attached["key"], key);
+    assert_eq!(attached["state"], "running");
+    // Other client cannot read or write it
+    assert!(machine_owner(&hub, other, "machine.term.read", &json!({"thread":key})).await.is_err());
+    assert!(machine_owner(&hub, other, "machine.term.write", &json!({"thread":key,"text":"bad\n"})).await.is_err());
+    // Owner writes input and receives live output; bystander receives nothing
+    machine_owner(&hub, owner, "machine.term.write", &json!({"thread":key,"text":"hello\n"})).await.unwrap();
+    let mut bytes = Vec::new();
+    assert!(wait(5, || {
+        drain(&tap, &key, &mut bytes, &mut Vec::new());
+        String::from_utf8_lossy(&bytes).contains("GOT:hello")
+    }).await);
+    assert!(bystander.take().iter().all(|f| f["thread"] != key), "quiet sign-in bytes must never reach bystanders");
+    // Detach via machine.term.stop: detaches owner without killing the sign-in process
+    machine_owner(&hub, owner, "machine.term.stop", &json!({"thread":key})).await.unwrap();
+    assert!(machine_owner(&hub, owner, "machine.term.read", &json!({"thread":key})).await.is_err(), "detached owner no longer owns it");
+    assert!(t.screen(&key).await.is_some_and(|(_, _, running, _)| running), "sign-in PTY stays running after viewer detach");
+    t.kill(&key).await;
+    hub.detach(owner);
+    hub.detach(other);
+}

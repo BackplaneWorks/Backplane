@@ -34,6 +34,7 @@ fn destination<'a>(
         "machine-signin"
         | "machine-signin-install"
         | "machine-signin-stop"
+        | "machine-signin-term"
         | "machine-signin-key"
         | "machine-signin-keymode"
             if first == panel && !panel.is_empty() =>
@@ -89,7 +90,7 @@ fn project(rows: Vec<Value>, panel: &str, home: &str) -> Vec<Value> {
 
 fn validate(rows: &[Value], p: &Value) -> Result<(), String> {
     let (a, v, d) = (s(p, "action"), s(p, "value"), s(p, "destination"));
-    if matches!(a, "copy" | "open-url" | "machine-terminal-open") {
+    if matches!(a, "copy" | "open-url" | "machine-terminal-open" | "machine-signin-term") {
         return Err("This button opens in the browser".into());
     }
     let found = rows

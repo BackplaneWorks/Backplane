@@ -102,6 +102,10 @@ fn sframe(key: &str, sc: &Screen, pid: Option<i32>, b: &[u8], reset: Option<(usi
 fn state_frame(key: &str, sc: &Screen) -> Value { let mut f = frame(key, None, &[], None); f["state"] = json!(sc.state); f["g"] = json!(sc.gen); f["o"] = json!(sc.off); f }
 
 pub(crate) fn machine_id(key: &str) -> Option<u64> { key.strip_prefix("rterm:")?.parse().ok() }
+pub(crate) fn signin_key_ok(key: &str) -> bool {
+    key.strip_prefix("q:signin-").is_some_and(|p| crate::settings::accounts_there::provider(p).is_some())
+}
+pub(crate) fn machine_term_key(key: &str) -> bool { machine_id(key).is_some() || signin_key_ok(key) }
 
 impl Terms {
     pub async fn new_machine_shell(self: &Arc<Self>, client: u64, cols: u16, rows: u16) -> Result<String,String> {
@@ -120,6 +124,40 @@ impl Terms {
         Ok(key)
     }
 
+    /// Attach an owner-only remote viewer client to a running sign-in PTY (`q:signin-<provider>`).
+    /// Unlike `rterm:*`, detaching never kills the sign-in process (only `machine-signin-stop` does).
+    pub async fn attach_machine_signin(&self, client: u64, provider: &str, cols: u16, rows: u16) -> Result<String, String> {
+        if crate::settings::accounts_there::provider(provider).is_none() {
+            return Err("Unknown sign-in provider".into());
+        }
+        let key = crate::settings::accounts_there::key_of(provider);
+        let (cols, rows) = (cols.clamp(20, vt::MAX_COLS as u16), rows.clamp(3, vt::MAX_ROWS as u16));
+        {
+            let mut g = self.inner.lock().await;
+            if !g.screens.contains_key(&key) {
+                return Err("That sign-in is not running".into());
+            }
+            if !self.hub.is_attached(client) {
+                return Err("Remote terminal disconnected".into());
+            }
+            g.machine_owners.insert(key.clone(), client);
+            if let Some(sh) = g.shells.get(&key) { sh.pty.resize(cols, rows); }
+            if let Some(sc) = g.screens.get_mut(&key) {
+                if (sc.vt.cols(), sc.vt.rows()) != (cols as usize, rows as usize) {
+                    sc.vt.resize(cols as usize, rows as usize);
+                }
+            }
+        }
+        Ok(key)
+    }
+
+    pub async fn detach_machine_shell(&self, client: u64, key: &str) {
+        let mut g = self.inner.lock().await;
+        if g.machine_owners.get(key) == Some(&client) {
+            g.machine_owners.remove(key);
+        }
+    }
+
     pub async fn owns_machine_shell(&self, client: u64, key: &str) -> bool {
         self.inner.lock().await.machine_owners.get(key) == Some(&client)
     }
@@ -127,7 +165,13 @@ impl Terms {
     pub async fn close_machine_shells(&self, client: u64) {
         let keys: Vec<String> = self.inner.lock().await.machine_owners.iter()
             .filter(|(_, owner)| **owner == client).map(|(key, _)| key.clone()).collect();
-        for key in keys { self.kill(&key).await; }
+        for key in keys {
+            if signin_key_ok(&key) {
+                self.detach_machine_shell(client, &key).await;
+            } else {
+                self.kill(&key).await;
+            }
+        }
     }
 
     fn send_to(&self, client: u64, f: Value) { if client == ALL { self.hub.push_all(&f) } else { self.hub.push(client, f); } }
@@ -182,14 +226,17 @@ impl Terms {
             _ => (vec![], frame(key, Some(pid), bs, None), None),
         };
         if !replies.is_empty() { if let Some(sh) = g.shells.get(key) { sh.pty.write(replies); } }
-        // a quiet terminal's bytes go to no client (a sign-in another machine drives: what it echoes may be a key)
-        if quiet(key) { return }
+        // a quiet terminal's bytes go only to its attached owner-only remote viewer (never broadcast to local clients)
+        let clients = if quiet(key) {
+            match g.machine_owners.get(key) { Some(c) => vec![*c], None => return }
+        } else {
+            match g.machine_owners.get(key) { Some(c) => vec![*c], None if machine_id(key).is_some() => vec![], None => self.hub.clients() }
+        };
         // droppable: a client over half its outbox is skipped and marked, not dropped
         let bytes = bs.len() * 4 + 96;
-        let clients = match g.machine_owners.get(key) { Some(c) => vec![*c], None if machine_id(key).is_some() => vec![], None => self.hub.clients() };
         for c in clients { if !self.hub.push_budgeted(c, f.clone(), bytes) && g.skipped.len() < MAX_SKIPPED { g.skipped.insert((c, key.to_string())); } }
         drop(g);
-        if let Some(sf) = moved { self.hub.push_all(&sf) }
+        if let Some(sf) = moved.filter(|_| !quiet(key)) { self.hub.push_all(&sf) }
         self.catch_up().await;
     }
     /// Each skipped client gets one snapshot of the screen it missed as soon as its outbox takes one (a budgeted push: over half full it is
@@ -218,8 +265,8 @@ impl Terms {
             sf = Some(state_frame(key, sc));
         } }
         Self::finish(&mut g, key);
-        let recipient = g.machine_owners.get(key).copied().unwrap_or(ALL);
-        drop(g); if let Some(f) = sf.filter(|_| !quiet(key)) { self.send_to(recipient, f) }
+        let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
+        drop(g); if let (Some(recipient), Some(f)) = (recipient, sf) { self.send_to(recipient, f) }
     }
     /// A finished terminal's screen stays in memory only among the newest KEEP_FINISHED (chat terminals are on disk; a shell's is not kept).
     fn finish(g: &mut Inner, key: &str) {
@@ -277,8 +324,8 @@ impl Terms {
         let mut f = None;
         if let Some(sc) = g.screens.get_mut(key) { if (sc.vt.cols(), sc.vt.rows()) != (cols as usize, rows as usize) {
             sc.vt.resize(cols as usize, rows as usize); f = Some(sframe(key, sc, None, &emb::snap(&sc.vt), Some((sc.vt.cols(), sc.vt.rows())), sc.off)) } }
-        let recipient = g.machine_owners.get(key).copied().unwrap_or(ALL);
-        drop(g); if let Some(f) = f { self.send_to(recipient, f) }
+        let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
+        drop(g); if let (Some(recipient), Some(f)) = (recipient, f) { self.send_to(recipient, f) }
     }
     /// A chat terminal's command on a pty of its own (TRun); `again` hangs up the one running first.
     pub async fn run(self: &Arc<Self>, key: &str, title: &str, cwd: &str, cmd: &str, cols: u32, rows: u32, again: bool) { self.run_with(crate::copy::on(), key, title, cwd, cmd, cols, rows, again).await }
@@ -332,13 +379,21 @@ impl Terms {
         let mut sf = None;
         let live = g.shells.contains_key(key);
         if let Some(sc) = g.screens.get_mut(key) { if live || sc.state == "running" { if sc.state != "stopped" { sc.state = "stopped".into(); sf = Some(state_frame(key, sc)) } } }
-        let recipient = g.machine_owners.get(key).copied().unwrap_or(ALL);
-        drop(g); if let Some(f) = sf.filter(|_| !quiet(key)) { self.send_to(recipient, f) }
+        let recipient = if quiet(key) { g.machine_owners.get(key).copied() } else { Some(g.machine_owners.get(key).copied().unwrap_or(ALL)) };
+        drop(g); if let (Some(recipient), Some(f)) = (recipient, sf) { self.send_to(recipient, f) }
     }
     /// Stream.read: what a client that holds run `g` up to `from` needs to hold the screen as it is now: the bytes since, or a snapshot.
     /// None: no such terminal.
     pub async fn stream_read(&self, key: &str, g: u64, from: Option<u64>) -> Option<Value> {
         if quiet(key) { return None }
+        self.stream_read_inner(key, g, from).await
+    }
+    /// Stream.read for an authenticated owner-only remote terminal (allows `q:signin-*` after `owns_machine_shell` passed).
+    pub async fn stream_read_owned(&self, key: &str, g: u64, from: Option<u64>) -> Option<Value> {
+        if quiet(key) && !signin_key_ok(key) { return None }
+        self.stream_read_inner(key, g, from).await
+    }
+    async fn stream_read_inner(&self, key: &str, g: u64, from: Option<u64>) -> Option<Value> {
         let mut gd = self.inner.lock().await; self.load(&mut gd, key);
         let sc = gd.screens.get(key)?; let running = gd.shells.contains_key(key);
         let mut o = json!({"key":key,"g":sc.gen,"o":sc.off,"state":sc.state,"cols":sc.vt.cols(),"rows":sc.vt.rows(),"title":view_title(sc),"running":running});

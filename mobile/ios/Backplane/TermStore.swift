@@ -96,6 +96,19 @@ final class TermStore {
         open(reply.key, title: name.isEmpty ? link : name)
     }
 
+    func openMachineSignin(_ link: String, provider: String, name: String = "") async throws {
+        guard let client, client.has("machineTerminal"), !link.isEmpty, !link.contains("~"), !provider.isEmpty else {
+            throw DError(code: "UNAVAILABLE", message: "Remote terminal unavailable")
+        }
+        let reply: DTermRead = try await client.call("machine.term.signin", ["on": link, "provider": provider, "cols": 80, "rows": 24])
+        guard reply.on == link, reply.key == "\(link)~q:signin-\(provider)" else {
+            throw DError(code: "DESTINATION", message: "Unexpected terminal destination")
+        }
+        machineLinks[reply.key] = link
+        take(reply, screen(reply.key))
+        open(reply.key, title: name.isEmpty ? provider : name)
+    }
+
     func closeMachine(_ key: String) {
         guard machineLinks.removeValue(forKey: key) != nil else { return }
         stop(key)

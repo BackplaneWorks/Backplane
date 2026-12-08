@@ -294,7 +294,24 @@ async fn act_here(hub: &Arc<Hub>, prov: &str, action: &str, text: &str) -> Resul
             };
             if action == "start" && p.id == "agy" {
                 let user_home = PathBuf::from(crate::plat::dirs::home_or_empty());
-                agy_start_set(hub, agy_token_stamp(&user_home));
+                let before = agy_token_stamp(&user_home);
+                agy_start_set(hub, before);
+                // agy enters its interactive chat TUI after saving the token instead of exiting;
+                // watch for token file updates right from start so completing sign-in via either the
+                // inline terminal or the OAuth code box closes the sign-in PTY and flips status to signed in.
+                let (h, t2, k2) = (hub.clone(), t.clone(), key.clone());
+                tokio::spawn(async move {
+                    for _ in 0..900 {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        let Some((_, _, running, _)) = t2.screen(&k2).await else { break };
+                        if !running { break }
+                        if agy_token_updated(before, agy_token_stamp(&user_home)) {
+                            t2.kill(&k2).await;
+                            forget_checks(&h);
+                            break;
+                        }
+                    }
+                });
             }
             let cwd = hub.cfg.home.to_string_lossy().into_owned();
             t.run_alone(&key, &format!("Sign in to {}", p.title), &cwd, &prog, &args, COLS, ROWS).await?;

@@ -41,6 +41,16 @@ final class MachinesModel {
                 try await client.terms.openMachine(value, name: rows.compactMap { $0.machine?.machineNames[value] }.first ?? value)
                 return ""
             }
+            if action == "machine-signin-term" {
+                guard !openingTerminal else { return "" }
+                let parts = value.split(separator: "\u{1f}", maxSplits: 1).map(String.init)
+                guard parts.count == 2 else { return "" }
+                openingTerminal = true
+                defer { openingTerminal = false }
+                let label = rows.compactMap { $0.machine?.machineNames[parts[0]] }.first ?? parts[0]
+                try await client.terms.openMachineSignin(parts[0], provider: parts[1], name: "\(parts[1]) · \(label)")
+                return ""
+            }
             let reply: DMachinesActReply = try await client.call("machines.page.act", ["action": action, "value": value, "fields": sendFields])
             if let u = reply.url, !u.isEmpty { _ = DPageLocal.run("open-url", u) }
             await load()
