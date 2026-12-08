@@ -782,6 +782,7 @@ impl Plots {
                       true
                   } else {
                       s.stamp = Some(before.clone());
+                      let had_warning = s.plot.as_ref().is_some_and(|p| p.warn);
                       if circuit && code == 3 {
                           plot = s.plot.take().map(|mut previous| {
                               let frame = Arc::make_mut(&mut previous);
@@ -790,7 +791,15 @@ impl Plots {
                               previous
                           });
                       }
-                      if let Some(p) = &plot { s.plot = Some(p.clone()) }
+                      if let Some(p) = &plot {
+                          s.plot = Some(p.clone());
+                          // An unchanged drawing can gain or lose a compile diagnostic.
+                          if circuit && (had_warning || p.warn) {
+                              for sub in st.subs.values_mut().flatten().filter(|sub| sub.key == ky) {
+                                  sub.fresh = true;
+                              }
+                          }
+                      }
                       false
                   }
               } else { true } };
