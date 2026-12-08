@@ -59,6 +59,6 @@ macro_rules! prof_only {
 macro_rules! prof_cause {
     ($name:literal) => {
         #[cfg(feature = "dev-profile")]
-        crate::devprof::cause($name);
+        { static S: bp_prof::Site = bp_prof::Site::new(concat!("repaint.", $name), file!(), line!(), module_path!()); S.note(); crate::devprof::cause($name); }
     };
 }
