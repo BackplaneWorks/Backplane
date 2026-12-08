@@ -162,7 +162,7 @@ async fn hub_main(inherited: Option<String>) {
         let a: Vec<String> = std::env::args().skip(2).collect();
         let as_json = a.iter().any(|x| x == "--json");
         let dump_dir = a.windows(2).find(|w| w[0] == "--dump-dir").map(|w| PathBuf::from(&w[1]));
-        std::process::exit(agents::harness_guide::run_audit(as_json, dump_dir.as_deref()));
+        std::process::exit(agents::harness_guide::run_audit(as_json, dump_dir.as_deref()).await);
     }
     #[cfg(feature = "dev-profile")] if std::env::args().nth(1).as_deref() == Some("dev-profile") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(devprof::cli(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--dump-tray-icons") { let d = std::env::args().nth(2).unwrap_or_default(); std::process::exit(tray::dump_icons_cli(&d)) }
