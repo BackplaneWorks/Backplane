@@ -554,7 +554,7 @@ const MCP_THREADLIST: &str = include_str!("../../../../test/agents/fixtures/mcp-
 async fn post(port: u16, path: &str, body: &str) -> (u16, String) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    s.write_all(format!("POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    s.write_all(format!("POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
     let mut out = String::new(); s.read_to_string(&mut out).await.unwrap();
     let status = out.split(' ').nth(1).unwrap_or("0").parse().unwrap_or(0); (status, out.split("\r\n\r\n").nth(1).unwrap_or("").to_string())
 }
@@ -637,7 +637,7 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     let post_auth = |path: String, auth: String| async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
-        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: {auth}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: x\r\nAuthorization: {auth}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         let mut out = String::new(); s.read_to_string(&mut out).await.unwrap(); out.split(' ').nth(1).unwrap_or("0").parse::<u16>().unwrap_or(0) };
     let key = m.key(T1, ""); let bare = path_of(&m.bare_url(T1, ""));
     assert!(!m.bare_url(T1, "").contains(&key) && m.url(T1, "").contains(&key));
@@ -3390,5 +3390,54 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
     assert!(t0.elapsed() < Duration::from_secs(3), "second Stop escalated immediately, took {:?}", t0.elapsed());
     assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "stop"));
     assert_eq!(ag.stats.procs_exited.load(Relaxed), 1);
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn claude_mcp_disconnect_marks_turn_failed_and_recycles_process_on_retry() {
+    let script_body = "#!/bin/sh\n\
+echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"sess-mcp-1\",\"mcp_servers\":[{\"name\":\"backplane\",\"status\":\"connected\"}]}'\n\
+n=0\n\
+while IFS= read -r line; do\n\
+  n=$((n + 1))\n\
+  case \"$line\" in\n\
+    *DISCONNECT*)\n\
+      echo '{\"type\":\"system\",\"subtype\":\"deferred_tools_delta\",\"failedMcpServers\":[\"backplane\"],\"removedTools\":[\"mcp__backplane__order_review\"]}'\n\
+      echo \"{\\\"type\\\":\\\"assistant\\\",\\\"message\\\":{\\\"id\\\":\\\"m$n\\\",\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"Its MCP server backplane has disconnected.\\\"}]}}\"\n\
+      echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"is_error\\\":false,\\\"uuid\\\":\\\"r$n\\\"}\"\n\
+      ;;\n\
+    *)\n\
+      echo \"{\\\"type\\\":\\\"assistant\\\",\\\"message\\\":{\\\"id\\\":\\\"m$n\\\",\\\"content\\\":[{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"ok-$n\\\"}]}}\"\n\
+      echo \"{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"is_error\\\":false,\\\"uuid\\\":\\\"r$n\\\"}\"\n\
+      ;;\n\
+  esac\n\
+done\n";
+    let sd = dir("mcp-disc-bin"); script(&sd, "claude", script_body);
+    let (hub, ag, _h, _w) = start("mcp-disc", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+
+    // Turn 1: healthy warm session
+    let f1 = len(&hub).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"hello"})).await;
+    let ev1 = until(&hub, f1, 15, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev1.iter().any(|e| turn_is(e, "completed")), "turn 1 completed: {ev1:?}");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 1);
+
+    // Turn 2: Claude drops backplane MCP with failedMcpServers and still finishes with is_error:false.
+    // Backplane must log the disconnect, mark the turn failed (not completed), and retire the broken process.
+    let f2 = len(&hub).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"trigger DISCONNECT now"})).await;
+    let ev2 = until(&hub, f2, 15, |ev| ev.iter().any(|e| turn_is(e, "failed") || turn_is(e, "completed"))).await;
+    assert!(ev2.iter().any(|e| turn_is(e, "failed")), "turn 2 must be marked failed, not completed: {ev2:?}");
+    assert!(!ev2.iter().any(|e| turn_is(e, "completed")), "turn 2 must not be marked completed: {ev2:?}");
+    assert!(ev2.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "mcp" && e["tone"] == "error"), "mcp disconnect row logged: {ev2:?}");
+    let end = Instant::now() + Duration::from_secs(5);
+    while ag.stats.procs_exited.load(Relaxed) < 1 && Instant::now() < end { tokio::time::sleep(Duration::from_millis(20)).await }
+    assert_eq!(ag.stats.procs_exited.load(Relaxed), 1, "broken Claude process must be recycled after turn ends");
+
+    // Turn 3: retry spawns a fresh Claude process (reconnecting MCP) and completes cleanly.
+    let f3 = len(&hub).await;
+    rpc(&hub, "turn.start", json!({"thread":T1,"text":"retry after reconnect"})).await;
+    let ev3 = until(&hub, f3, 15, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(ev3.iter().any(|e| turn_is(e, "completed")), "turn 3 recovered and completed: {ev3:?}");
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2, "retry must spawn a fresh Claude process");
     ag.shutdown();
 }

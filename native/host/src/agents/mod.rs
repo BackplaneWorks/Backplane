@@ -927,6 +927,11 @@ struct Actor {
     /// (`proc::terminate` -> Job Object / process group) if Claude does not acknowledge within `INTERRUPT_GRACE_MS`
     /// (for example while blocked inside a long foreground Bash/tool call).
     interrupt_deadline: Option<(u32, Instant)>,
+    /// Set when the live Claude process reported that Backplane's own MCP server (`backplane`) failed or
+    /// disconnected (e.g. `failedMcpServers` / `deferred_tools_delta` / disconnected tool error). Because Claude
+    /// Code does not rediscover a failed HTTP MCP server inside the same process (claude-code#101280), the turn is
+    /// marked failed and the process is recycled once the turn settles so the next turn reconnects on `--resume`.
+    mcp_disconnected: bool,
 }
 
 /// Default grace period after a soft Claude `interrupt` before escalating to a full process-tree kill.
@@ -938,6 +943,82 @@ fn interrupt_grace() -> Duration {
 /// Whether a Claude stream-json line confirms the CLI acknowledged Stop (so the warm process can be kept).
 pub(crate) fn interrupt_acked(v: &Value) -> bool {
     matches!(v["type"].as_str(), Some("control_response" | "result"))
+}
+
+fn failed_mcp_entry(arr: &Value) -> Option<String> {
+    for item in arr.as_array()? {
+        if let Some(name) = item.as_str() {
+            if name.eq_ignore_ascii_case("backplane") { return Some("failedMcpServers".into()); }
+        } else if let Some(name) = item.get("name").and_then(Value::as_str) {
+            if name.eq_ignore_ascii_case("backplane") {
+                let err = item.get("error").or_else(|| item.get("reason")).and_then(Value::as_str).map(rules::err_scrub).unwrap_or_default();
+                let err = err.trim();
+                return Some(if err.is_empty() { "failedMcpServers".into() } else { format!("failedMcpServers: {}", err.chars().take(120).collect::<String>()) });
+            }
+        }
+    }
+    None
+}
+
+fn tool_result_text(c: &Value) -> String {
+    match c {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(" "),
+        _ => String::new(),
+    }
+}
+
+/// Whether a Claude stream-json `system`/`init` line confirms Backplane's MCP server connected cleanly.
+pub(crate) fn claude_mcp_connected(v: &Value) -> bool {
+    v["type"] == "system"
+        && v["subtype"] == "init"
+        && v.get("mcp_servers").and_then(Value::as_array).is_some_and(|arr| {
+            arr.iter().any(|s| {
+                s.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case("backplane"))
+                    && s.get("status").and_then(Value::as_str).is_some_and(|st| st.eq_ignore_ascii_case("connected"))
+            })
+        })
+}
+
+/// Detects when Claude Code reports that Backplane's own `backplane` MCP server failed or disconnected (#2240).
+pub(crate) fn claude_mcp_disconnected(v: &Value) -> Option<String> {
+    if v["type"] == "system" && v["subtype"] == "init" {
+        if let Some(arr) = v.get("mcp_servers").and_then(Value::as_array) {
+            for s in arr {
+                if s.get("name").and_then(Value::as_str).is_some_and(|n| n.eq_ignore_ascii_case("backplane")) {
+                    let st = s.get("status").and_then(Value::as_str).unwrap_or("");
+                    if !st.is_empty() && !st.eq_ignore_ascii_case("connected") && !st.eq_ignore_ascii_case("pending") {
+                        let err = s.get("error").and_then(Value::as_str).map(rules::err_scrub).unwrap_or_default();
+                        let err = err.trim();
+                        return Some(if err.is_empty() { format!("init status {st}") } else { format!("init status {st}: {}", err.chars().take(120).collect::<String>()) });
+                    }
+                }
+            }
+        }
+    }
+    for container in [Some(v), v.get("delta"), v.get("data")] {
+        if let Some(arr) = container.and_then(|c| c.get("failedMcpServers")) {
+            if let Some(why) = failed_mcp_entry(arr) { return Some(why); }
+        }
+    }
+    if v["type"] == "user" {
+        if let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) {
+            for b in blocks {
+                if b["type"] == "tool_result" && b.get("is_error").and_then(Value::as_bool) == Some(true) {
+                    let txt = tool_result_text(b.get("content").unwrap_or(&Value::Null));
+                    if txt.len() <= 512 {
+                        let low = txt.to_ascii_lowercase();
+                        if (low.contains("mcp server 'backplane'") || low.contains("mcp server \"backplane\""))
+                            && (low.contains("disconnected") || low.contains("not connected"))
+                        {
+                            return Some("MCP server 'backplane' disconnected".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The state a line's events end the turn in.
@@ -956,7 +1037,7 @@ async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>>
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false } }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -978,7 +1059,7 @@ impl Actor {
         self.stop().await;
     }
 
-    async fn stop(&mut self) { self.interrupt_deadline = None; if let Some(p) = self.live_proc.take() { proc::terminate(p.pid, Duration::from_secs(2)) } }
+    async fn stop(&mut self) { self.interrupt_deadline = None; self.mcp_disconnected = false; if let Some(p) = self.live_proc.take() { proc::terminate(p.pid, Duration::from_secs(2)) } }
 
     /// The speed a turn was started at (`turn.tier.<thread>`: "" Normal, "fast", "ultrafast"), for the thread's usage; Claude's result then says what it ran at (lines.rs).
     async fn tier_set(&mut self, th: &str, mode: &str, now: u64) {
@@ -1573,9 +1654,10 @@ impl Actor {
         // infinite context (agents/recall.rs): a new turn (no command open: a message into a running turn goes on its input) starts a fresh session with the view
         // If an earlier Stop is still waiting on a wedged Claude process, kill that process tree immediately so the new message never queues into a blocked stdin.
         let wedged = self.interrupt_deadline.take().is_some();
+        let mcp_dead = self.mcp_disconnected && !self.cmds.open("");
         let fresh = !self.person && !self.cmds.open("") && self.ag.recall_on(&th);
-        if wedged || fresh || self.live_proc.as_ref().map_or(true, |p| p.person != self.person || (p.key != key && !self.cmds.open(""))) {
-            if wedged { self.cmds = cmds::Cmds::new(); self.wait.clear(); }
+        if wedged || mcp_dead || fresh || self.live_proc.as_ref().map_or(true, |p| p.person != self.person || (p.key != key && !self.cmds.open(""))) {
+            if wedged || mcp_dead { self.cmds = cmds::Cmds::new(); self.wait.clear(); }
             self.stop().await; self.lines = None; self.exit = None;
             self.recall_fresh = fresh;
             if let Err(e) = self.spawn(t, &cwd, key).await {
@@ -1928,6 +2010,21 @@ impl Actor {
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
             if self.interrupt_deadline.is_some() && interrupt_acked(&v) { self.interrupt_deadline = None }
             if v["type"] == "system" && v["subtype"] == "init" { self.resumed.clear() } // the session it resumed (or made) exists
+            if claude_mcp_connected(&v) { self.mcp_disconnected = false }
+            else if !self.mcp_disconnected {
+                if let Some(why) = claude_mcp_disconnected(&v) {
+                    self.mcp_disconnected = true;
+                    events.push(json!({
+                        "$": "ActivityLogged",
+                        "thread": self.th,
+                        "act": hub_id("mcp", at, self.ag.seq()),
+                        "tone": "error",
+                        "kind": "mcp",
+                        "summary": format!("Backplane MCP tools disconnected from this Claude session ({why}). Retry will restart Claude on the same session to reconnect its tools."),
+                        "at": at
+                    }));
+                }
+            }
             if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why_of(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
             if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &v)) } // Watchdog.line: a long streamed turn is not silent to the liveness record
             // Prog: a main-agent task_progress line is written at most once every few seconds (the newest of each task always lands)
@@ -1966,6 +2063,7 @@ impl Actor {
             }
             for mut e in fx.events {
                 if drop_end && failure_row(&e) { continue } // the driver commits Interrupted and the switch itself
+                if self.mcp_disconnected && !drop_end && e["$"] == "TurnChanged" && e["state"] == "completed" { e["state"] = json!("failed") }
                 if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) } // Ended.out runs for a turn an agent line ends (state's policy writes the end records and removes the marker)
                 if e["$"] == "MessagePosted" && e["role"] == "assistant" && !e["msg"].as_str().unwrap_or("").ends_with(":before") {
                     // Steer.whole: after a reply posted ahead, only what streamed after the cut is posted
@@ -1990,6 +2088,10 @@ impl Actor {
         if lost && self.session_lost().await { return }
         if let Some(a) = act { crate::settings::driver::spawn_act(self.ag.clone(), self.th.clone(), a) } // after the commit, from a task of its own
         if let Some(p) = &self.live_proc { for s in sends { let _ = p.input.try_send(s); } }
+        if self.mcp_disconnected && !self.cx.running && !self.cmds.open("") {
+            if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); }
+            self.stop().await; self.lines = None; self.exit = None; self.cmds = cmds::Cmds::new(); self.wait.clear();
+        }
         if pace { self.pacing = Some(Instant::now() + Duration::from_millis(lines::PACE_MS)) }
     }
 
@@ -2025,6 +2127,7 @@ impl Actor {
         if self.spawn_n != n0 { return } // what it wrote was its lost session: another process runs the message now (session_lost)
         let gone_pid = self.live_proc.as_ref().map_or(0, |l| l.pid);
         self.interrupt_deadline = None;
+        self.mcp_disconnected = false;
         self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed);
         if self.cx.running && session_gone(&e.stderr) && self.can_retry_lost() && self.session_lost().await { return } // it said so on stderr only
         if self.cx.running { // it ended on a limit or a failed login: what the turn's end would have done
@@ -2134,6 +2237,20 @@ mod remake_tests {
         assert!(super::interrupt_acked(&json!({"type": "result", "subtype": "error_during_execution"})));
         assert!(!super::interrupt_acked(&json!({"type": "stream_event"})));
         assert!(!super::interrupt_acked(&json!({"type": "system", "subtype": "task_progress"})));
+    }
+    #[test] fn claude_mcp_disconnect_detection_covers_init_delta_and_tool_errors() {
+        use serde_json::json;
+        assert!(super::claude_mcp_connected(&json!({"type":"system","subtype":"init","mcp_servers":[{"name":"backplane","status":"connected"}]})));
+        assert!(super::claude_mcp_disconnected(&json!({"type":"system","subtype":"init","mcp_servers":[{"name":"backplane","status":"connected"}]})).is_none());
+        assert!(super::claude_mcp_disconnected(&json!({"type":"system","subtype":"init","mcp_servers":[{"name":"pcbparts","status":"failed"}]})).is_none());
+        assert!(super::claude_mcp_disconnected(&json!({"type":"system","subtype":"init","mcp_servers":[{"name":"backplane","status":"failed","error":"ECONNRESET"}]})).is_some());
+        assert!(super::claude_mcp_disconnected(&json!({"type":"system","subtype":"deferred_tools_delta","failedMcpServers":["backplane"]})).is_some());
+        assert!(super::claude_mcp_disconnected(&json!({"type":"system","subtype":"deferred_tools_delta","delta":{"failedMcpServers":[{"name":"backplane","error":"ECONNRESET"}]}})).is_some());
+        assert!(super::claude_mcp_disconnected(&json!({"type":"system","subtype":"deferred_tools_delta","failedMcpServers":["pcbparts"]})).is_none());
+        assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"Its MCP server 'backplane' has disconnected."}]}})).is_some());
+        assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":false,"content":"Its MCP server 'backplane' has disconnected."}]}})).is_none());
+        let big = format!("{} Its MCP server 'backplane' has disconnected.", "x".repeat(600));
+        assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":big}]}})).is_none());
     }
 }
 fn turn_timing_on() -> bool {
