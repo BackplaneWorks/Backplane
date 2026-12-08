@@ -457,7 +457,10 @@ impl Mcp {
                     Err(error) => Err(error),
                 };
                 match result {
-                    Ok(file) => (true, json!({"path": file})),
+                    Ok(file) => match crate::files::kicad::tscircuit::checks(&file).await {
+                        Ok(checks) => (true, json!({"path": file, "checks": checks})),
+                        Err(error) => (false, json!({"path":file, "error":error})),
+                    },
                     Err(error) => (false, json!({"error":error})),
                 }
             }
