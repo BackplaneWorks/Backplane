@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 447321,
+  "totalAssetGzipBytes": 448365,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1005,11 +1005,11 @@
     "web/src/viewers/browser-input.ts": "245ac2ca5c94c70e486c6364da9611169aca157547382286ab29e9d3c03f3666",
     "web/src/viewers/browser.ts": "ca86fbe0a349ad2164840cc0e8c08858b9a59c2174930e5d751c7dff470d7746",
     "web/src/viewers/cbor.ts": "b38de524ebeb12543a78c7728f70063140da500a7923ad28c0cf1e53e72ac8a5",
-    "web/src/viewers/mesh-worker.ts": "b7a5094d136cdcba42132ab54615a1518b7e6a13eb232e055065d9d00ba1f4ab",
+    "web/src/viewers/mesh-worker.ts": "dee39adf3d3a340f03200c0a0c9e1d45fe950612c408915d1110ea6ee2692059",
     "web/src/viewers/panes.ts": "90681d84ed1d41eba0538e681e66f46e1f29007b7295ea5124c55d74d47f9a50",
     "web/src/viewers/plot2d.ts": "414aa4202dbb3982d52f7f711d31ec3469ab3d987f9680446ae5789298576593",
     "web/src/viewers/responsive.css": "8700902be1294c654d6af039415424e1b8d29794387ee8892660a2456f27c5b8",
-    "web/src/viewers/solid3d.ts": "1ec460f5b4bc2fac50b51f3bb3bdd3403842de02470d139dbea2e41808d81cb0",
+    "web/src/viewers/solid3d.ts": "383ae6a684f8c17b074353b1fe22f743e76b7494f665407fe2b0c738d6d67589",
     "web/src/viewers/solidcraft-web.ts": "babae0bd2bfca57b306de35e9e8a79842621007d466173bc9d0504d1b6ea13a2",
     "web/src/viewers/terminal-state.ts": "c3c2559d3de076d6da10938885cd941a20e1a39256e89ca512d76ce7cec6f5bf",
     "web/src/viewers/terminal.ts": "a231ff7b200cbaa7a1256410472f1e05e4e1019f8af7af481bb32cdfc53e13d0",
@@ -1038,9 +1038,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1014663,
-      "gzipBytes": 286679,
-      "sha256": "d6322a123e20c802d486a5ffc2f676ae09c7b9b51c9007db9e8653c1216264d4"
+      "bytes": 1015023,
+      "gzipBytes": 286838,
+      "sha256": "cd7e677928cbaed685005941e3bb5bf699010eafc095876bfa7d32e5f731b1b1"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -1053,9 +1053,9 @@
       "sha256": "5b0f22a3329f59809216aabe58d8dbbedbd46d29e4a2373a727529daa2441a2c"
     },
     "assets/mesh-worker.js": {
-      "bytes": 4795,
-      "gzipBytes": 2222,
-      "sha256": "123b6a27f255d339b505c8fd83609674f0bddf9b46c0e907fce23befa96b1eec"
+      "bytes": 6848,
+      "gzipBytes": 3107,
+      "sha256": "a5dfc728df8f74748345887455155d2ed4dd993897c62211fd5fd5d3fca54797"
     },
     "assets/notify.mp3": {
       "bytes": 12581,
