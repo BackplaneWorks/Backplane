@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 449072,
+  "totalAssetGzipBytes": 449210,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -227,6 +227,7 @@
     "gpui.mgmt.plan.actor.done",
     "gpui.mgmt.plan.actor.ready",
     "gpui.mgmt.plan.actor.routing",
+    "gpui.mgmt.plan.actor.saved",
     "gpui.mgmt.plan.actor.you",
     "gpui.mgmt.plan.addnote",
     "gpui.mgmt.plan.approveawaiting",
@@ -239,12 +240,12 @@
     "gpui.mgmt.plan.expand",
     "gpui.mgmt.plan.failed.hint",
     "gpui.mgmt.plan.fit",
-    "gpui.mgmt.plan.fix",
     "gpui.mgmt.plan.fix.hint",
     "gpui.mgmt.plan.group.hint",
     "gpui.mgmt.plan.hide",
     "gpui.mgmt.plan.hint",
     "gpui.mgmt.plan.howitworks",
+    "gpui.mgmt.plan.inspect_blocker",
     "gpui.mgmt.plan.keysnote",
     "gpui.mgmt.plan.layer",
     "gpui.mgmt.plan.layer.short",
@@ -268,7 +269,6 @@
     "gpui.mgmt.plan.route",
     "gpui.mgmt.plan.routed",
     "gpui.mgmt.plan.routes",
-    "gpui.mgmt.plan.saved",
     "gpui.mgmt.plan.seed.preview",
     "gpui.mgmt.plan.seed.redo",
     "gpui.mgmt.plan.show",
@@ -929,7 +929,7 @@
     "web.usage.empty",
     "web.usage.loading"
   ],
-  "i18nSubsetSha256": "c49bb5337960dd03a8257b92b99d0c926466eb36dbcb40db6ebe159e4ded6fa0",
+  "i18nSubsetSha256": "3af531d15dfa376a746161896363be002d26f5befb0f74aa5bc9297722403895",
   "inputs": {
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "3211bddb56caa47924cb2fb924d99a568bebf7fd1b0e286de325c92de5034718",
@@ -962,8 +962,8 @@
     "web/src/md.ts": "796f01e54ce2b9b8e0001927c35ff913f238fd55803e1694d023c4527a0e6a36",
     "web/src/memory-conflicts.ts": "b681134277f8db40e7546036c66cae155ec5c12bd121914793d815f1120ca360",
     "web/src/message-delete.ts": "ae70b4cbcf4238b7d6074ee5875e43ab4028e928b524d911fcbad53d398c7489",
-    "web/src/mgmt-model.ts": "65af22adaffd2ed4a44acb2ce897a4b2f282ae14420a47cdc965fdfddf1da4c8",
-    "web/src/mgmt.ts": "83eed27375a7c26ed0fc9637264c314aa5a1da4ecd89d408baf6b7de2ca6bae7",
+    "web/src/mgmt-model.ts": "6a6a7ae35fed91fd2ef7c628fcae30df2c8c36d74506c5d735d8d2abf64d9085",
+    "web/src/mgmt.ts": "2e40f1cf599eac00352c675de30a5d3a39a825073d7e432fd573b9fdc474035c",
     "web/src/model-picker-model.ts": "8bebc12191d731c58f6805c5d273b8c018aa0dd64f36d4fc72adc8b39d58ec73",
     "web/src/notify-model.ts": "1c60f73e8414a8c7a006bc95f6043c2d29ce2863496a5501b4b13f0e51428519",
     "web/src/notify-sound.ts": "6cab3bf9d5331edf60265b903a3377b66b31998880bcd9f4dcae16825f963779",
@@ -975,7 +975,7 @@
     "web/src/palette-model.ts": "117e3fb324eb1710ac4319008d26bcaf68b47f6616213bcb9ca58c326c9b2f90",
     "web/src/palette.ts": "f9d9d631cacba6252846705f4349bd2a78df6842faa841241f96e4c5ed335801",
     "web/src/permissions-grants.ts": "427780538dd780d72ebd4f8d99f1a2d2669957ce360352400d9561413992fc61",
-    "web/src/plan-canvas.ts": "d01a2575d27648f5c321f7d8340661d2e5fad64a523642379bbc7d7db5b4e7d4",
+    "web/src/plan-canvas.ts": "1bcf8f2ffa02d923691ebf19dbdd91f8a0ed6ffc431d684c6ff6facfc498e07e",
     "web/src/project-home-model.ts": "e189b72b4d26f9aea6b3dbe66e802166a6e9b859ee20948800ee8b2dc83c8567",
     "web/src/project-home.ts": "9eff4e60b5adbe0e558be48f4519e38dad19042a5205124b5f49e86768be38c9",
     "web/src/proposal-modal.css": "3be363743dc257ef97f79ddf76e7365a65ebad40dc0a159d0ec8c58a741ab558",
@@ -1043,9 +1043,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1020807,
-      "gzipBytes": 288609,
-      "sha256": "da7b55a8150f5d9934eba6b67bda32667a721572c4f9e7f82268c711469cad5a"
+      "bytes": 1021163,
+      "gzipBytes": 288767,
+      "sha256": "477f2284c00d79ac774d3ddd507646cb586de2ba70055bd67780f8f6308cc5b6"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
@@ -1068,9 +1068,9 @@
       "sha256": "23c849480377ea9b365a8c7bf83d83c598ab1c77410a96d2a1a371c5625e56d8"
     },
     "assets/pair.js": {
-      "bytes": 166615,
-      "gzipBytes": 47840,
-      "sha256": "e7fc2a2c8069fa0d5b475bc1d49b3bd002c809abb81c3124cea0c0490c72628a"
+      "bytes": 166493,
+      "gzipBytes": 47820,
+      "sha256": "88ecd418f290eaade563c2f5d9e0d23772809d4e8f2103f30623dc69a98e0a95"
     },
     "assets/style.css": {
       "bytes": 195619,

@@ -77,6 +77,9 @@ struct PlanGuide: Codable, Equatable {
     var stage: Int = 0
     var phase: String = ""
     var actor: String = ""
+    var actorLabel: String = ""
+    var badgeLabel: String = ""
+    var badgeTone: String = ""
     var headline: String = ""
     var detail: String = ""
     var primaryAction: String = ""
@@ -88,15 +91,18 @@ struct PlanGuide: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case stage, phase, actor, headline, detail
+        case actorLabel = "actor_label", badgeLabel = "badge_label", badgeTone = "badge_tone"
         case primaryAction = "primary_action", primaryLabel = "primary_label", primaryHint = "primary_hint"
         case modeNote = "mode_note", activeItem = "active_item", blockerItem = "blocker_item"
     }
     init(
-        stage: Int = 0, phase: String = "", actor: String = "", headline: String = "", detail: String = "",
+        stage: Int = 0, phase: String = "", actor: String = "", actorLabel: String = "",
+        badgeLabel: String = "", badgeTone: String = "", headline: String = "", detail: String = "",
         primaryAction: String = "", primaryLabel: String = "", primaryHint: String = "", modeNote: String = "",
         activeItem: PlanGuideActiveItem? = nil, blockerItem: PlanGuideBlockerItem? = nil
     ) {
-        self.stage = stage; self.phase = phase; self.actor = actor; self.headline = headline; self.detail = detail
+        self.stage = stage; self.phase = phase; self.actor = actor; self.actorLabel = actorLabel
+        self.badgeLabel = badgeLabel; self.badgeTone = badgeTone; self.headline = headline; self.detail = detail
         self.primaryAction = primaryAction; self.primaryLabel = primaryLabel; self.primaryHint = primaryHint
         self.modeNote = modeNote; self.activeItem = activeItem; self.blockerItem = blockerItem
     }
@@ -105,6 +111,9 @@ struct PlanGuide: Codable, Equatable {
         stage = (try? c.decodeIfPresent(Int.self, forKey: .stage)) ?? 0
         phase = (try? c.decodeIfPresent(String.self, forKey: .phase)) ?? ""
         actor = (try? c.decodeIfPresent(String.self, forKey: .actor)) ?? ""
+        actorLabel = (try? c.decodeIfPresent(String.self, forKey: .actorLabel)) ?? ""
+        badgeLabel = (try? c.decodeIfPresent(String.self, forKey: .badgeLabel)) ?? ""
+        badgeTone = (try? c.decodeIfPresent(String.self, forKey: .badgeTone)) ?? ""
         headline = (try? c.decodeIfPresent(String.self, forKey: .headline)) ?? ""
         detail = (try? c.decodeIfPresent(String.self, forKey: .detail)) ?? ""
         primaryAction = (try? c.decodeIfPresent(String.self, forKey: .primaryAction)) ?? ""
@@ -430,6 +439,7 @@ struct PlanPanel: Codable, Equatable {
     var boardPath: String = ""
     var boardRel: String = ""
     var routing: Bool = false
+    var paused: Bool = false
     var awaiting: Int = 0
     var approved: Int = 0
     var done: Int = 0
@@ -452,7 +462,7 @@ struct PlanPanel: Codable, Equatable {
     var guide: PlanGuide? = nil
 
     enum CodingKeys: String, CodingKey {
-        case empty, on, live, pro, routing, awaiting, approved, done, blocked, total, revision, status
+        case empty, on, live, pro, routing, paused, awaiting, approved, done, blocked, total, revision, status
         case boardPath = "board_path", boardRel = "board_rel", boardTrimmed = "board_trimmed", seed
         case stackupSummary = "stackup_summary", impedances, keysNote = "keys_note", asks, elsewhere, layers
         case copperLayers = "copper_layers", placements, board, draw, guide
@@ -484,6 +494,7 @@ struct PlanPanel: Codable, Equatable {
         boardPath = (try? c.decodeIfPresent(String.self, forKey: .boardPath)) ?? ""
         boardRel = (try? c.decodeIfPresent(String.self, forKey: .boardRel)) ?? ""
         routing = (try? c.decodeIfPresent(Bool.self, forKey: .routing)) ?? false
+        paused = (try? c.decodeIfPresent(Bool.self, forKey: .paused)) ?? false
         awaiting = (try? c.decodeIfPresent(Int.self, forKey: .awaiting)) ?? 0
         approved = (try? c.decodeIfPresent(Int.self, forKey: .approved)) ?? 0
         done = (try? c.decodeIfPresent(Int.self, forKey: .done)) ?? 0
@@ -1240,6 +1251,13 @@ enum PlanFloorplannerLogic {
                              headline: "Starting floorplan preview (\(panel.total) routes)",
                              detail: "Not saved or approved yet. Save as draft to edit/lock routes, or approve all to let the agent route.",
                              primaryAction: "use_seed", primaryLabel: "Save draft to review")
+        }
+        if panel.paused && (!panel.routing || !panel.live) {
+            return PlanGuide(stage: 3, phase: "paused", actor: "you", actorLabel: "Your turn",
+                             badgeLabel: "Paused", badgeTone: "warn",
+                             headline: "Routing paused (\(panel.done)/\(panel.total) routed)",
+                             detail: "Finished copper stays. Review or edit remaining routes below, then resume when ready.",
+                             primaryAction: "resume", primaryLabel: "Resume routing")
         }
         if panel.routing {
             return PlanGuide(stage: 3, phase: "routing", actor: "agent",

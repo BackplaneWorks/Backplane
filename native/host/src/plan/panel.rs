@@ -204,7 +204,7 @@ pub fn build_guide(d: &Value) -> Value {
                 "Preview",
                 "accent",
             )
-        } else if paused && !routing {
+        } else if paused && (!routing || !live) {
             (
                 3,
                 "paused",
@@ -243,7 +243,7 @@ pub fn build_guide(d: &Value) -> Value {
             (
                 3,
                 "routing",
-                "agent",
+                if live { "agent" } else { "saved" },
                 hl,
                 det,
                 if live { "stop" } else { "" },
@@ -385,10 +385,19 @@ pub fn build_guide(d: &Value) -> Value {
             )
         };
 
+    let actor_label = match actor {
+        "you" => "Your turn",
+        "agent" => if phase == "routing" { "Agent routing" } else { "Waiting on agent" },
+        "saved" => "Was routing when saved",
+        "done" => "Complete",
+        _ => "Ready",
+    };
+
     json!({
         "stage": stage,
         "phase": phase,
         "actor": actor,
+        "actor_label": actor_label,
         "badge_label": badge_label,
         "badge_tone": badge_tone,
         "headline": headline,
@@ -475,6 +484,16 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
             "problems": probs, "problem_text": problem_text(&d)})));
     }
     for (l, _) in &rows { if !layers.contains(l) { layers.push(l.clone()) } }
+    // Sort copper layers in physical stackup order (F.Cu -> In1.Cu..In30.Cu -> B.Cu -> others)
+    // so sequential L1..LN numbering never duplicates L2 or misorders B.Cu.
+    let layer_rank = |name: &str| -> (u8, u32) {
+        if name == "F.Cu" { (0, 0) }
+        else if let Some(rest) = name.strip_prefix("In").and_then(|s| s.strip_suffix(".Cu")) {
+            (1, rest.parse::<u32>().unwrap_or(99))
+        } else if name == "B.Cu" { (2, 0) }
+        else { (3, 0) }
+    };
+    layers.sort_by_key(|l| layer_rank(l));
     let stack = |l: &str| plan["derived"]["stackup"][l].as_str().map(str::to_string).unwrap_or_default();
     let ls: Vec<Value> = layers.iter().enumerate().map(|(li, l)| {
         let its: Vec<&Value> = rows.iter().filter(|(x, _)| x == l).map(|(_, v)| v).collect();
@@ -498,8 +517,8 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
         } else {
             cl.map(|c| if c.role == inferred_role || (inferred_role == "plane" && c.role == "power") { c.subtitle.clone() } else { super::geom::subtitle_for_layer(c, inferred_role) }).unwrap_or_default()
         };
-        let title = cl.map(|c| c.title.clone()).unwrap_or_else(|| format!("L{} · {}", li + 1, l));
-        let index = cl.map(|c| c.index).unwrap_or(li + 1);
+        let index = li + 1;
+        let title = format!("L{} · {}", index, l);
         json!({"layer": l, "index": index, "title": title, "subtitle": subtitle, "role": if explicit_role.is_empty() { json!(inferred_role) } else { lv["role"].clone() },
             "status": lv["status"], "stackup": stackup_txt, "done": done, "approved": approved, "total": its.len(), "items": its})
     }).collect();
@@ -533,7 +552,7 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
     let board = geom
         .map(|g| super::geom::board_json(g, plan, 180))
         .unwrap_or_else(|| json!({"bbox": super::geom::fallback_bbox(plan), "outline": [], "parts": []}));
-    let copper_layers: Value = if let Some(g) = &named {
+    let copper_layers: Value = if let Some(g) = &named.as_ref().filter(|g| g.len() >= ls.len() && ls.iter().all(|l| g.iter().any(|c| c.layer == l["layer"].as_str().unwrap_or("")))) {
         json!(g)
     } else {
         json!(ls.iter().map(|l| json!({"layer": l["layer"], "index": l["index"], "role": l["role"], "title": l["title"], "subtitle": l["subtitle"]})).collect::<Vec<_>>())
@@ -1050,6 +1069,10 @@ mod tests {
         d_rt["live"] = json!(false);
         d_rt["guide"] = build_guide(&d_rt);
         assert_eq!(d_rt["guide"]["primary_action"], "", "offline saved routing snapshot does not promise live Stop");
+        assert_eq!(d_rt["guide"]["actor_label"], "Was routing when saved");
+        d_rt["paused"] = json!(true);
+        d_rt["guide"] = build_guide(&d_rt);
+        assert_eq!(d_rt["guide"]["phase"], "paused", "paused offline routing snapshot enters paused phase");
 
         // Routed -> Verify, Verified -> Done
         let routed_plan = json!({"corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu", "status": "routed"}]});

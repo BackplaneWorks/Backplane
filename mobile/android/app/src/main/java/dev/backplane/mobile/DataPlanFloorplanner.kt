@@ -352,15 +352,18 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
         val guideTone = when (guide.phase) {
             "verified" -> dok
             "blocked", "rejected" -> dcs.error
-            "awaiting", "seed", "partial" -> dwarn
+            "awaiting", "seed", "partial", "paused" -> dwarn
             "routing", "ready", "routed" -> dcs.primary
             else -> dfaint
         }
-        val actorLabel = when (guide.actor) {
-            "you" -> "Your turn"
-            "agent" -> if (guide.phase == "routing") "Agent routing" else "Waiting on agent"
-            "done" -> "Complete"
-            else -> "Ready"
+        val actorLabel = guide.actorLabel.ifEmpty {
+            when (guide.actor) {
+                "you" -> "Your turn"
+                "agent" -> if (guide.phase == "routing") "Agent routing" else "Waiting on agent"
+                "saved" -> "Was routing when saved"
+                "done" -> "Complete"
+                else -> "Ready"
+            }
         }
         fun triggerPrimary(action: String) {
             when (action) {
@@ -1346,16 +1349,29 @@ private fun PlanProgressBar(panel: PlanPanel) {
 }
 
 @Composable
-private fun planStatusMeta(d: PlanPanel): Pair<String, Color> = when {
-    d.status == "blocked" || d.blocked > 0 -> Msg.gpui_mgmt_plan_st_blocked to dcs.error
-    d.status == "routing" || d.routing -> Msg.gpui_mgmt_plan_st_routing to dcs.primary
-    d.status == "awaiting" || d.awaiting > 0 -> Msg.gpui_mgmt_plan_st_awaiting to dwarn
-    d.status == "verified" -> Msg.gpui_mgmt_plan_st_verified to dok
-    d.status == "routed" -> Msg.gpui_mgmt_plan_st_routed to dok
-    d.status == "approved" -> Msg.gpui_mgmt_plan_st_approved to dcs.primary
-    d.status == "partial" -> Msg.gpui_mgmt_plan_st_partial to dcs.onSurfaceVariant
-    d.status == "rejected" -> Msg.gpui_mgmt_plan_st_rejected to dfaint
-    else -> Msg.gpui_mgmt_plan_st_empty to dfaint
+private fun planStatusMeta(d: PlanPanel): Pair<String, Color> {
+    val g = d.guide
+    if (g != null && g.badgeLabel.isNotEmpty()) {
+        val col = when (g.badgeTone) {
+            "ok" -> dok
+            "warn" -> dwarn
+            "bad" -> dcs.error
+            "accent" -> dcs.primary
+            else -> dfaint
+        }
+        return g.badgeLabel to col
+    }
+    return when {
+        d.status == "blocked" || d.blocked > 0 -> Msg.gpui_mgmt_plan_st_blocked to dcs.error
+        d.status == "routing" || d.routing -> Msg.gpui_mgmt_plan_st_routing to dcs.primary
+        d.status == "awaiting" || d.awaiting > 0 -> Msg.gpui_mgmt_plan_st_awaiting to dwarn
+        d.status == "verified" -> Msg.gpui_mgmt_plan_st_verified to dok
+        d.status == "routed" -> Msg.gpui_mgmt_plan_st_routed to dok
+        d.status == "approved" -> Msg.gpui_mgmt_plan_st_approved to dcs.primary
+        d.status == "partial" -> Msg.gpui_mgmt_plan_st_partial to dcs.onSurfaceVariant
+        d.status == "rejected" -> Msg.gpui_mgmt_plan_st_rejected to dfaint
+        else -> Msg.gpui_mgmt_plan_st_empty to dfaint
+    }
 }
 
 private fun findPlanItem(id: String, layers: List<PlanLayer>): Pair<String, PlanItem>? {

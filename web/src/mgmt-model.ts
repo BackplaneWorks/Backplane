@@ -139,6 +139,7 @@ export interface PlanGuide {
   stage: number;
   phase: string;
   actor: string;
+  actor_label?: string;
   badge_label?: string;
   badge_tone?: string;
   headline: string;
@@ -701,9 +702,9 @@ export function resolvePlanGuide(d: PlanInfo): PlanGuide {
       primary_action: "use_seed", primary_label: "Save draft to review",
     };
   }
-  if (d.paused && !routing) {
+  if (d.paused && (!routing || !live)) {
     return {
-      stage: 3, phase: "paused", actor: "you", badge_label: "Paused", badge_tone: "warn",
+      stage: 3, phase: "paused", actor: "you", actor_label: "Your turn", badge_label: "Paused", badge_tone: "warn",
       headline: `Routing paused (${doneN}/${totalN} routed)`,
       detail: "Finished copper stays. Review or edit remaining routes below, then resume when ready.",
       primary_action: "resume", primary_label: "Resume routing",
@@ -711,7 +712,9 @@ export function resolvePlanGuide(d: PlanInfo): PlanGuide {
   }
   if (routing) {
     return {
-      stage: 3, phase: "routing", actor: "agent", badge_label: "Routing", badge_tone: "accent",
+      stage: 3, phase: "routing", actor: live ? "agent" : "saved",
+      actor_label: live ? "Agent routing" : "Was routing when saved",
+      badge_label: "Routing", badge_tone: "accent",
       headline: `Routing approved plan (${doneN}/${totalN} routed)`,
       detail: live
         ? "Placing copper inside approved corridors and planes. Stop routing pauses and keeps finished copper."
