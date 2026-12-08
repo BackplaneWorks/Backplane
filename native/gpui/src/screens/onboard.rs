@@ -262,7 +262,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         body = body.child(quiet);
         // If 0.14 import rows exist, render them below
         for (i, r) in rows.iter().enumerate().skip(2) {
-            body = body.child(div().w_full().text_left().child(settings::row_el(cx, light, fields, None, term, r, 1000 + i, col_w)));
+            body = body.child(div().w_full().text_left().child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col_w)));
         }
     } else if has_cards {
         // Focal centered Choice screen: two equal-weight cards with icons & full-width buttons, stacking <= 540px.
@@ -425,7 +425,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         if !rows.is_empty() {
             let mut skipped_box = div().pt_4().w_full().text_left().flex().flex_col();
             for (i, r) in rows.iter().enumerate() {
-                skipped_box = skipped_box.child(settings::row_el(cx, light, fields, None, term, r, 1000 + i, col_w));
+                skipped_box = skipped_box.child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col_w));
             }
             body = body.child(skipped_box);
         }
@@ -456,7 +456,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                     if let Some(card) = super::cloud_cost_card::card_el(cx, light, cc, i, false) { body = body.child(card); }
                 }
             }
-            body = body.child(settings::row_el(cx, light, fields, None, term, r, 1000 + i, avail));
+            body = body.child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, avail));
             if let Some(cc) = cost_card {
                 if !has_make_row && r.note.starts_with("Chosen") {
                     if let Some(card) = super::cloud_cost_card::card_el(cx, light, cc, i, false) { body = body.child(card); }

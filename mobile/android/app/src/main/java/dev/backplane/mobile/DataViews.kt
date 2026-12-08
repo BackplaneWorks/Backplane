@@ -445,11 +445,18 @@ internal fun dFieldLine(line: Color, focused: Boolean): BorderStroke =
     if (line != Color.Unspecified) BorderStroke(1.dp, line) else if (focused) BorderStroke(1.5.dp, dcs.primary) else BorderStroke(1.dp, dcs.outlineVariant)
 
 @Composable
-internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, danger: Boolean = false, small: Boolean = false, lines: Int = 1, onClick: () -> Unit) {
+internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modifier: Modifier = Modifier, danger: Boolean = false, small: Boolean = false, lines: Int = 1, busy: Boolean = false, onClick: () -> Unit) {
     val bg = if (primary && enabled) dcs.primary else dcs.surfaceContainerHigh
     val fg = if (primary && enabled) dcs.onPrimary else if (!enabled) dfaint else if (danger) dcs.error else dcs.onSurface
-    Box(modifier.clip(dShape).background(bg).border(BorderStroke(1.dp, if (primary && enabled) dcs.primary else dcs.outlineVariant), dShape).clickable(enabled = enabled, onClick = onClick).heightIn(min = if (small) 30.dp else 44.dp).padding(horizontal = if (small) 8.dp else 14.dp, vertical = if (lines > 1) 6.dp else 0.dp), contentAlignment = Alignment.Center) {
-        Text(label, color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
+    Box(modifier.clip(dShape).background(bg).border(BorderStroke(1.dp, if (primary && enabled) dcs.primary else dcs.outlineVariant), dShape).clickable(enabled = enabled && !busy, onClick = onClick).heightIn(min = if (small) 30.dp else 44.dp).padding(horizontal = if (small) 8.dp else 14.dp, vertical = if (lines > 1) 6.dp else 0.dp), contentAlignment = Alignment.Center) {
+        if (busy) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CircularProgressIndicator(Modifier.size(if (small) 11.dp else 13.dp), strokeWidth = 1.5.dp, color = fg)
+                Text(label, color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
+            }
+        } else {
+            Text(label, color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
+        }
     }
 }
 

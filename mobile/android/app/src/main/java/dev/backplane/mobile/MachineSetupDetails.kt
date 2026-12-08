@@ -21,7 +21,7 @@ private val machinePhases = mapOf(
 )
 
 @Composable
-internal fun MachineSetupDetails(row: JSONObject, press: (JSONObject) -> Unit) {
+internal fun MachineSetupDetails(row: JSONObject, pendingLabel: (String, String) -> String? = { _, _ -> null }, press: (JSONObject) -> Unit) {
     val phase = row.optString("phase")
     if (row.has("vmId") || row.has("provider")) machinePhases[phase]?.let { badge ->
         val color = when (phase) { "failed" -> dcs.error; "paired", "signed-in" -> dok; else -> dcs.primary }
@@ -51,7 +51,8 @@ internal fun MachineSetupDetails(row: JSONObject, press: (JSONObject) -> Unit) {
             check.optJSONArray("buttons")?.let { buttons ->
                 for (n in 0 until buttons.length()) {
                     val b = buttons.getJSONObject(n)
-                    DBtn(Tr.t(b.optString("label")), false, small = true) { press(b) }
+                    val pending = pendingLabel(b.optString("action"), b.optString("value"))
+                    DBtn(Tr.t(pending ?: b.optString("label")), false, enabled = pending == null, small = true, busy = pending != null) { press(b) }
                 }
             }
         }

@@ -155,6 +155,8 @@ internal fun PageRows(
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val typed = remember { mutableStateMapOf<String, String>() }
+    val inFlightMap = remember { mutableStateMapOf<Pair<String, String>, String>() }
+    val inFlight = remember(inFlightMap) { PageActionPending(inFlightMap) }
     // the row last pressed: a refusal is drawn under it, where the person is looking, not at the top of a long page
     var pressed by remember { mutableStateOf("") }
     val atRow = error.isNotEmpty() && rows.any { it.optString("label") == pressed }
@@ -172,13 +174,19 @@ internal fun PageRows(
                 { name, hub -> typed[name] ?: hub },
                 { name, v -> typed[name] = v },
                 error = if (atRow && label == pressed) error else "",
+                pendingLabel = { a, v -> inFlight.labelFor(a, v) },
             ) { b ->
                 val action = b.optString("action"); val value = b.optString("value"); val sent = r.optJSONArray("fields").objs().associate { field ->
                     val name = field.getString("name")
                     name to (typed[name] ?: field.optString("value"))
                 }
                 pressed = label
-                if (!pageLocal(ctx, action, value)) scope.launch { act(action, value, sent)?.let { typed.remove(it) } }
+                if (!pageLocal(ctx, action, value) && inFlight.start(action, value)) {
+                    scope.launch {
+                        try { act(action, value, sent)?.let { typed.remove(it) } }
+                        finally { inFlight.finish(action, value) }
+                    }
+                }
             }
         }
         if (plain.isNotEmpty()) {
@@ -219,7 +227,7 @@ internal fun PageRows(
  *  [shown] is a field's text (the person's, else the hub's value), [type] takes a keystroke; a press hands its button to [press]. [compact]: small chips. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> String, type: (String, String) -> Unit, compact: Boolean = false, error: String = "", press: (JSONObject) -> Unit) {
+internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> String, type: (String, String) -> Unit, compact: Boolean = false, error: String = "", pendingLabel: (String, String) -> String? = { _, _ -> null }, press: (JSONObject) -> Unit) {
     val label = r.optString("label"); val tone = r.optString("tone")
     // a section header (the hub's `head`): its label alone, as the page's own heading is drawn
     if (r.optBoolean("head")) { DMono(Tr.t(label).uppercase(), dfaint, modifier = Modifier.padding(top = 4.dp).testTag("$tag.head.$label")); return }
@@ -342,7 +350,7 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
             Text(Tr.t(label), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 14.sp else if (r.optBoolean("intro")) 17.sp else 15.sp, fontWeight = if (r.optBoolean("intro")) FontWeight.SemiBold else FontWeight.Medium)
             if (r.optString("copy").isEmpty()) InfoBtn()
         }
-        if (tag == "machines") MachineSetupDetails(r, press)
+        if (tag == "machines") MachineSetupDetails(r, pendingLabel, press)
         // a note that is a value (a path, an id, a link: the row's `copy`) has its copy button beside it
         val noteCopy = r.optString("copy")
         if (r.optString("note").isNotEmpty()) {
@@ -381,8 +389,14 @@ internal fun PlainRow(r: JSONObject, tag: String, shown: (String, String) -> Str
                 if (tag == "machines" && r.optString("deviceCode").isNotEmpty() && b.optString("value") == r.optString("deviceCode") && b.optString("action") in setOf("copy", "copy-text")) return@forEachIndexed
                 // a Copy press (Copy link, Copy code): the copy primitive, its check in place
                 if (b.optString("action") == "copy" || b.optString("action") == "copy-text") CopyChip(Tr.t(b.optString("label")), b.optString("value"), Modifier.testTag("$tag.btn.$label.$i"), compact)
-                else if (compact) McpChip(Tr.t(b.optString("label")), b.optBoolean("on"), Modifier.testTag("$tag.btn.$label.$i")) { press(b) }
-                else DBtn(Tr.t(b.optString("label")), b.optBoolean("on") && !(r.optString("provider") == "claude" && r.optString("scope") == "machine"), modifier = Modifier.testTag("$tag.btn.$label.$i")) { press(b) }
+                else if (compact) {
+                    val pending = pendingLabel(b.optString("action"), b.optString("value"))
+                    if (pending != null) DBtn(Tr.t(pending), b.optBoolean("on"), enabled = false, small = true, busy = true, modifier = Modifier.testTag("$tag.btn.$label.$i")) {}
+                    else McpChip(Tr.t(b.optString("label")), b.optBoolean("on"), Modifier.testTag("$tag.btn.$label.$i")) { press(b) }
+                } else {
+                    val pending = pendingLabel(b.optString("action"), b.optString("value"))
+                    DBtn(Tr.t(pending ?: b.optString("label")), b.optBoolean("on") && !(r.optString("provider") == "claude" && r.optString("scope") == "machine"), enabled = pending == null, busy = pending != null, modifier = Modifier.testTag("$tag.btn.$label.$i")) { press(b) }
+                }
             }
         }
         if (error.isNotEmpty()) Text(Tr.t(error), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("$tag.error.$label"))

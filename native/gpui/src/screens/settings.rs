@@ -116,6 +116,105 @@ impl Echo {
     }
 }
 
+/// Pending label for an async Settings action while its hub round-trip is in flight.
+/// Returns `None` for instant/local actions that do not need an optimistic busy state.
+pub fn pending_action_label(action: &str, value: &str) -> Option<&'static str> {
+    match action {
+        "machine-home" | "alwayson-move" => Some("Moving…"),
+        "secret-save" if value.starts_with("@signin") => Some("Sending…"),
+        "machine-signin" | "machine-signin-sync" => Some("Starting…"),
+        "machine-signin-install" => Some("Installing…"),
+        "machine-signin-open" => Some("Checking…"),
+        "enterprise-connect" | "enterprise-vm-connect" | "enterprise-autolink-reconnect" => Some("Connecting…"),
+        _ => None,
+    }
+}
+
+/// Snapshot string of the hub's Settings payload used to detect when the hub has published a state change.
+pub fn settings_snapshot(settings: &Value) -> String {
+    if settings.is_object() { settings.to_string() } else { String::new() }
+}
+
+/// Whether `settings` currently contains a button matching `(action, value)`.
+pub fn has_button(settings: &Value, action: &str, value: &str) -> bool {
+    let rows = parse(settings);
+    rows.iter().any(|r| {
+        r.buttons.iter().any(|b| b.action == action && b.value == value)
+            || r.raw["readiness"]["checks"].as_array().into_iter().flatten().any(|c| {
+                c["buttons"].as_array().into_iter().flatten().any(|b| {
+                    b["action"].as_str() == Some(action) && b["value"].as_str() == Some(value)
+                })
+            })
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingEntry {
+    pub label: &'static str,
+    pub snapshot: String,
+    pub rpc_tag: Option<&'static str>,
+    pub epoch: u64,
+}
+
+/// Client-side optimistic in-flight state for slow Settings actions (0 ms feedback on click).
+/// Prevents double-submits and clears automatically on RPC completion, hub refusal, or hub state change.
+#[derive(Default, Debug)]
+pub struct ActionPending {
+    entries: HashMap<(String, String), PendingEntry>,
+    seq: u64,
+}
+
+impl ActionPending {
+    pub fn label_for(&self, action: &str, value: &str) -> Option<&'static str> {
+        self.entries.get(&(action.to_string(), value.to_string())).map(|e| e.label)
+    }
+    pub fn is_pending(&self, action: &str, value: &str) -> bool {
+        self.entries.contains_key(&(action.to_string(), value.to_string()))
+    }
+    /// Marks `(action, value)` as in flight. Returns `Some(epoch)` if newly started, or `None` if already pending (double-submit guard).
+    pub fn start(&mut self, action: &str, value: &str, snapshot: String, rpc_tag: Option<&'static str>) -> Option<u64> {
+        let label = pending_action_label(action, value)?;
+        let key = (action.to_string(), value.to_string());
+        if self.entries.contains_key(&key) { return None; }
+        self.seq = self.seq.wrapping_add(1);
+        let epoch = self.seq;
+        self.entries.insert(key, PendingEntry { label, snapshot, rpc_tag, epoch });
+        Some(epoch)
+    }
+    /// Removes a specific pending action if its generation matches (used by safety fallback timer or failed send).
+    pub fn remove_epoch(&mut self, action: &str, value: &str, epoch: u64) -> bool {
+        let key = (action.to_string(), value.to_string());
+        if self.entries.get(&key).is_some_and(|e| e.epoch == epoch) {
+            self.entries.remove(&key);
+            return true;
+        }
+        false
+    }
+    /// Clears entries associated with a completed direct RPC (`ok` or `err`).
+    pub fn finish_rpc(&mut self, tag: &str) {
+        self.entries.retain(|_, e| e.rpc_tag != Some(tag));
+    }
+    /// Clears non-RPC actions when the hub refuses a view action.
+    pub fn on_refused(&mut self) {
+        self.entries.retain(|_, e| e.rpc_tag.is_some());
+    }
+    /// Clears non-RPC actions once the hub's Settings payload changes from the snapshot captured on click
+    /// (e.g., hub published `moving` / `done` / `error`, or removed the button).
+    pub fn reconcile(&mut self, settings: &Value) {
+        if self.entries.is_empty() { return; }
+        let now = settings_snapshot(settings);
+        self.entries.retain(|(action, value), e| {
+            if e.rpc_tag.is_some() { return true; }
+            if !settings.is_object() { return false; }
+            if now != e.snapshot { return false; }
+            has_button(settings, action, value)
+        });
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 /// The settings dialog's own state (the hub keeps the page; this keeps the list the left nav shows and what is typed in its search).
 #[derive(Default)]
 pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** page -> its group's name (the hub's `group`) */ pub groups: HashMap<String, String>, /** page -> each of its rows' label, note and search words (the hub's `words`, `notes` and `also`): what the search finds besides titles */ pub finds: HashMap<String, Vec<Find>>,
@@ -129,7 +228,8 @@ pub struct SettingsUi { pub accounts: bool, pub nav: Vec<(String, String)>, /** 
     /** what the hub refused while Settings was open (a Pair, a Save): said beside the page's title until the next press, page or close */ pub refused: Option<String>,
     /** the page Settings was on when it shut (`current`): the gear opens it again while the app runs (`reopen`) */ pub left: String,
     /** Ctrl/Cmd+F or clear pressed: focus the search box on the next frame */ pub focus_search: bool,
-    /** an open searchable dropdown row (`select`) on the current Settings page */ pub select: super::dropdown::SelectUi }
+    /** an open searchable dropdown row (`select`) on the current Settings page */ pub select: super::dropdown::SelectUi,
+    /** optimistic in-flight state for slow async Settings buttons (0 ms feedback on click) */ pub in_flight: ActionPending }
 /// A setting the search can find on a page: its label, its note and the hub's plain search words for it (`also`: what it does, what it was called).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Find { pub label: String, pub note: String, pub also: String }
@@ -916,6 +1016,7 @@ pub fn save_vault(this: &mut Backplane, b: &Btn, cx: &mut Context<Backplane>) {
     let key = b.value.starts_with("@apikey\u{1f}");
     // a sign-in panel's box: trimmed and sent straight to machines.page.act, emptied once the hub took it; any refusal shows in the Settings header
     if let Some(field) = signin_field(&b.value) {
+        if this.screens.settings_ui.in_flight.is_pending(&b.action, &b.value) { return; }
         let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) else { return };
         let value = input.read(cx).content.to_string();
         match save_request(&b.value, "", &value) {
@@ -924,6 +1025,8 @@ pub fn save_vault(this: &mut Backplane, b: &Btn, cx: &mut Context<Backplane>) {
                 let tag = if field == "sicode" { "signin-code" } else { "signin" };
                 /* i18n-ok: drawn through trs */ if this.tx.try_send(Command::Rpc(m, Secret(p), tag)).is_err() {
                     this.screens.settings_ui.refused = Some(trs("The hub is not reachable. Try again."));
+                } else {
+                    this.screens.settings_ui.in_flight.start(&b.action, &b.value, String::new(), Some(tag));
                 }
             }
         }
@@ -973,6 +1076,7 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
     if tag == "cef" { if !ok { if let Some((_, page)) = &this.screens.browser { let page = page.clone(); page.update(cx, |p, cx| p.cef_attach_failed(why, cx)); } } return; }
     if tag.starts_with("hook") { return super::bots::hook_done(this, tag, ok, why, cx); }
     if tag == "signin" || tag == "signin-code" {
+        this.screens.settings_ui.in_flight.finish_rpc(tag);
         if let Some(field) = signin_rpc_outcome(tag, ok, why, &mut this.screens.settings_ui.refused) {
             if let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) { input.update(cx, |i, cx| i.set(String::new(), cx)); }
         }
@@ -1036,13 +1140,13 @@ const CHIPS_PER_LINE: usize = 6;
 /// type is a paragraph. The last text box and the row's buttons share a line (`field_beside`). A row the hub (or `mark_device`) says is
 /// `changed` has a mark after its label, and Reset when it says how (`reset`).
 /// `avail`: the width the row is laid out in (`Fit::rows`); `row_fit` decides from it whether the controls go beside the words or under them.
-pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, term: &super::term::Term, r: &Row, i: usize, avail: f32) -> AnyElement {
+pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, in_flight: Option<&ActionPending>, term: &super::term::Term, r: &Row, i: usize, avail: f32) -> AnyElement {
     // a row that is the body of the one above it (the hub's `sub`: a machine's sign-in panel under its step): the row as usual, set in by the
     // step's mark with a rule down its left
-    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, term, &inner, i, avail - SUB_IN - 13.);
+    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - SUB_IN - 13.);
         return div().ml(px(6.)).pl(px(SUB_IN)).border_l_1().border_color(theme::color(light, "rule")).child(e).into_any_element() }
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
-    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, term, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
+    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, r, i, avail) { return e } }
     let mut display = std::borrow::Cow::Borrowed(r);
     if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty()) {
@@ -1139,7 +1243,7 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         for (j,b) in check["buttons"].as_array().into_iter().flatten().enumerate() {
             if b["action"] == "machine-signin-open" && b["destination"].as_str().is_some_and(|d| Some(d) != b["value"].as_str()) { continue }
             let btn = Btn {label:string(b,"label"), action:string(b,"action"), value:string(b,"value"), on:false};
-            line = line.child(chip_el(cx,light,i,1000+n*32+j,&btn));
+            line = line.child(chip_el(cx,light,i,1000+n*32+j,&btn,in_flight));
         }
         left = left.child(line);
     }
@@ -1181,13 +1285,13 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         // what they are drawn at and the box the rest (`beside` is the least it gets, from the buttons' estimated widths)
         match beside.filter(|_| k == last) {
             Some(w) => right = right.child(div().w(px(field_w)).max_w_full().flex().items_center().gap_1().child(div().flex_1().min_w(px(w.min(FIELD_MIN))).px_2().py_1().bg(c("raise")).child(slot.input.clone()))
-                .children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b)).collect::<Vec<_>>())),
+                .children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, in_flight)).collect::<Vec<_>>())),
             None => right = right.child(div().w(px(field_w)).max_w_full().px_2().py_1().bg(c("raise")).child(slot.input.clone())),
         }
     }
     if !short.is_empty() {
         let boxes = r.fields[tail_at..].iter().zip(&short).filter_map(|(f, &w)| fields.get(&f.name).map(|slot| div().flex_none().w(px(w)).px_2().py_1().bg(c("raise")).child(slot.input.clone()).into_any_element())).collect::<Vec<_>>();
-        right = right.child(div().flex().items_center().gap_1().children(boxes).children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b)).collect::<Vec<_>>()));
+        right = right.child(div().flex().items_center().gap_1().children(boxes).children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, in_flight)).collect::<Vec<_>>()));
     }
     // the note under the code (code, address, until when) wraps in the room planned for the controls: one line of it widened the column past the dialog
     if !r.qr.is_empty() && crate::streamer::is_on() { right = right.child(div().w(px(qr_w(r.qr.len()))).h(px(qr_w(r.qr.len()))).flex().items_center().justify_center().p_3().border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("The code is hidden in streamer mode."))); }
@@ -1201,7 +1305,7 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         })));
     } else if let Some((is_on, target, extra)) = toggle {
         right = right.child(div().flex().items_center().when(!stack, |d| d.justify_end()).gap_2()
-            .children(extra.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, k + 2, b)).collect::<Vec<_>>())
+            .children(extra.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, k + 2, b, in_flight)).collect::<Vec<_>>())
             .child(toggle_switch_el(cx, light, i, is_on, target)));
     } else if !r.buttons.is_empty() {
         // (not a wrapping flex row: it does not grow its parent's height in gpui, and the next row would be drawn over it)
@@ -1209,7 +1313,7 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         let mut start = 0;
         for n in lines {
             let (first, chunk) = (start, &r.buttons[start..start + n]); start += n;
-            right = right.child(div().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b)).collect::<Vec<_>>()));
+            right = right.child(div().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b, in_flight)).collect::<Vec<_>>()));
         }
     }
     let line = if stack { div().flex().flex_col().gap_2() } else { div().flex().items_center().justify_between().gap(px(GAP)) };
@@ -1264,13 +1368,21 @@ fn toggle_switch_el(cx: &mut Context<Backplane>, light: bool, i: usize, is_on: b
     track.on_click(cx.listener(move |this, _, _, cx| on_press(this, &target, cx))).into_any_element()
 }
 /// A row's button `j` of row `i`: lit or not, its press the row's action (a copy press is the copy button).
-fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn) -> AnyElement {
+fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn, in_flight: Option<&ActionPending>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     // Read-only active status badge (e.g. "In use" on Hubs): render as a subtle status pill, not a primary CTA button.
     if b.action.is_empty() && b.on {
         return div().id(SharedString::from(format!("set-{i}-{j}"))).px_2().py(px(3.)).flex().items_center().gap(px(5.))
             .bg(c("raise")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("ok"))
             .child(div().size(px(6.)).bg(c("ok"))).child(trs(&b.label)).into_any_element();
+    }
+    if let Some(pending) = in_flight.and_then(|p| p.label_for(&b.action, &b.value)) {
+        let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py_1().text_size(crate::scale::tpx(12.))
+            .flex().items_center().gap(px(6.)).cursor_default().opacity(0.68);
+        let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("dim")) };
+        let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
+        let dot = div().size(px(6.)).bg(if b.on { c("on-accent") } else { c("accent") });
+        return d.child(dot).child(trs(pending)).into_any_element();
     }
     let b2 = b.clone();
     let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer();
@@ -1292,7 +1404,29 @@ pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
     if matches!(b2.action.as_str(), "machine-terminal-open" | "machine-signin-shell") {
         this.machine_terminal(&b2.value,cx); return
     }
-    if super::onboard::press(this, b2, cx) { return; } if let Some(a) = super::hubpick::parse(&b2.action) { super::hubpick::act(this, a, cx); return; } if let Some(name) = b2.action.strip_prefix("local:") { this.local_press(name, &b2.value, cx); return; } if b2.action == "notify-sound-test" { super::sound::play_test(); return; } if b2.action == "setting" { if let Some(v) = b2.value.strip_prefix("notify.sound=") { super::sound::set_enabled(v != "off"); } } if b2.action == "update-check" { this.app_check(cx); } if b2.action == "open-url" { if openable(&b2.value) { cx.open_url(&b2.value); } return; } if b2.action == "open-licenses" { if let Some(d) = crate::hub::licenses_dir() { cx.open_with_system(&d); } return; } flush_fields(this); if is_vault_save(b2) { save_vault(this, b2, cx); } else { let _ = this.tx.try_send(press(b2)); } cx.notify();
+    if super::onboard::press(this, b2, cx) { return; } if let Some(a) = super::hubpick::parse(&b2.action) { super::hubpick::act(this, a, cx); return; } if let Some(name) = b2.action.strip_prefix("local:") { this.local_press(name, &b2.value, cx); return; } if b2.action == "notify-sound-test" { super::sound::play_test(); return; } if b2.action == "setting" { if let Some(v) = b2.value.strip_prefix("notify.sound=") { super::sound::set_enabled(v != "off"); } } if b2.action == "update-check" { this.app_check(cx); } if b2.action == "open-url" { if openable(&b2.value) { cx.open_url(&b2.value); } return; } if b2.action == "open-licenses" { if let Some(d) = crate::hub::licenses_dir() { cx.open_with_system(&d); } return; } flush_fields(this);
+    if is_vault_save(b2) {
+        save_vault(this, b2, cx);
+    } else if pending_action_label(&b2.action, &b2.value).is_some() {
+        let snap = settings_snapshot(&this.data["settings"]);
+        let Some(epoch) = this.screens.settings_ui.in_flight.start(&b2.action, &b2.value, snap, None) else { return; };
+        /* i18n-ok: drawn through trs */ if this.tx.try_send(press(b2)).is_err() {
+            this.screens.settings_ui.in_flight.remove_epoch(&b2.action, &b2.value, epoch);
+            this.screens.settings_ui.refused = Some(trs("The hub is not reachable. Try again."));
+        } else {
+            let (act, val) = (b2.action.clone(), b2.value.clone());
+            let timeout = if act == "machine-signin-open" { 12 } else { 30 };
+            cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(timeout)).await;
+                let _ = weak.update(cx, |this, cx| {
+                    if this.screens.settings_ui.in_flight.remove_epoch(&act, &val, epoch) { cx.notify(); }
+                });
+            }).detach();
+        }
+    } else {
+        let _ = this.tx.try_send(press(b2));
+    }
+    cx.notify();
 }
 
 /// The dialog while the hub has settings open; None when it has not: a title bar with a close ×, the pages on the left (search above, an icon and a
@@ -1300,7 +1434,7 @@ pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
 /// Settings shut (the ×, Esc, a click outside): this device's page and the accounts page at once, and the hub's pages when it has them open.
 pub fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let hub = this.data["settings"].is_object(); let left = current(this);
-    let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.permissions = false; ui.pending = None; ui.lit = None; super::dropdown::close(&mut ui.select); end_recording(ui);
+    let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.permissions = false; ui.pending = None; ui.lit = None; ui.in_flight.clear(); super::dropdown::close(&mut ui.select); end_recording(ui);
     this.screens.acct.menu = false;
     if hub { let _ = this.tx.try_send(Command::Action("flag".into(), "settings".into())); }
     cx.notify();
@@ -1388,14 +1522,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let on_notify = !on_hubs && !on_acct && !on_perms && !on_keys && page == "notifications";
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
         let mut head_items = super::enterprise::section(cx, light, &acct.enterprise);
-        head_items.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), term, r, i, fit.rows)));
+        head_items.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, r, i, fit.rows)));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
+        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
         out
     } else if on_acct || page == "accounts" {
         let head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], k, fit.rows); lit_el(i, e) }));
+        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], k, fit.rows); lit_el(i, e) }));
         out
     } else if on_perms {
         crate::approval_cards_view::render_permissions_page(cx, light)
@@ -1403,11 +1537,11 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let mut v = super::notify_diag::render_page(cx, light);
         let local_notify = device_section("notifications", &dev_rows);
         for (k, r) in local_notify.iter().enumerate() {
-            v.push(row_el(cx, light, fields, Some(&ui.select), term, r, 100 + k, fit.rows));
+            v.push(row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, r, 100 + k, fit.rows));
         }
         v
     } else {
-        let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], k, fit.rows); lit_el(i, e) }).collect();
+        let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], k, fit.rows); lit_el(i, e) }).collect();
         if page == "agents" {
             out.push(div().pt_4().pb_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Permissions").to_uppercase()).into_any_element());
             out.extend(crate::approval_cards_view::render_permissions_page(cx, light));
@@ -1417,7 +1551,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     if !on_hubs && !on_acct && !on_perms && !on_notify && !folded.is_empty() {
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
         els.push(adv_el(cx, light, &page, folded.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
-        if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), term, &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
+        if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
     }
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
     if more > 0 { els.push(words(cx, light, div().py_2().text_color(c("dim")), tf("gpui.settings.more", &[("n", more.into())])).into_any_element()); }
@@ -2149,5 +2283,61 @@ mod tests {
         assert_eq!(row_slug("Quiet hours"), "quiet-hours");
         assert_eq!(row_slug("Board 3D"), "board-3d");
         assert_eq!(row_slug("KiCad / CLI!"), "kicad-cli");
+    }
+
+    #[test]
+    fn action_pending_labels_double_submit_and_clearing() {
+        assert_eq!(pending_action_label("machine-home", "p1"), Some("Moving…"));
+        assert_eq!(pending_action_label("alwayson-move", "p1"), Some("Moving…"));
+        assert_eq!(pending_action_label("secret-save", "@signin\u{1f}p1\u{1f}claude"), Some("Sending…"));
+        assert_eq!(pending_action_label("secret-save", "@signin-key\u{1f}p1\u{1f}grok"), Some("Sending…"));
+        assert_eq!(pending_action_label("secret-save", "@signin-sync"), Some("Sending…"));
+        assert_eq!(pending_action_label("secret-save", "mcp-gh\u{1f}token"), None);
+        assert_eq!(pending_action_label("machine-signin", "p1\u{1f}claude"), Some("Starting…"));
+        assert_eq!(pending_action_label("machine-signin-sync", ""), Some("Starting…"));
+        assert_eq!(pending_action_label("machine-signin-install", "p1\u{1f}grok"), Some("Installing…"));
+        assert_eq!(pending_action_label("machine-signin-open", "p1"), Some("Checking…"));
+        assert_eq!(pending_action_label("enterprise-connect", "vm1"), Some("Connecting…"));
+        assert_eq!(pending_action_label("enterprise-vm-connect", "vm1"), Some("Connecting…"));
+        assert_eq!(pending_action_label("enterprise-autolink-reconnect", ""), Some("Connecting…"));
+        assert_eq!(pending_action_label("copy", "abc"), None);
+
+        let before = serde_json::json!({"rows":[
+            {"label":"3. Move Uberbot to box","buttons":[{"label":"Move Uberbot to box","action":"alwayson-move","value":"p1","on":true}]}
+        ]});
+        let snap = settings_snapshot(&before);
+        let mut p = ActionPending::default();
+        let g1 = p.start("alwayson-move", "p1", snap.clone(), None);
+        assert!(g1.is_some(), "first click enters pending state immediately");
+        assert_eq!(p.label_for("alwayson-move", "p1"), Some("Moving…"));
+        assert!(p.start("alwayson-move", "p1", snap.clone(), None).is_none(), "double-submit blocked while in flight");
+
+        // Identical settings snapshot from unrelated background picture keeps optimistic Moving… label.
+        p.reconcile(&before);
+        assert_eq!(p.label_for("alwayson-move", "p1"), Some("Moving…"));
+
+        // Hub publishes moving / done / error state: clears automatically.
+        let moving = serde_json::json!({"rows":[
+            {"label":"3. Move Uberbot to box","note":"Moving Uberbot…","buttons":[]}
+        ]});
+        p.reconcile(&moving);
+        assert!(!p.is_pending("alwayson-move", "p1"));
+
+        // Refusal clears non-RPC actions immediately.
+        assert!(p.start("machine-signin-open", "p1", snap.clone(), None).is_some());
+        assert!(p.start("secret-save", "@signin\u{1f}p1\u{1f}claude", String::new(), Some("signin")).is_some());
+        p.on_refused();
+        assert!(!p.is_pending("machine-signin-open", "p1"), "non-RPC action cleared on refusal");
+        assert_eq!(p.label_for("secret-save", "@signin\u{1f}p1\u{1f}claude"), Some("Sending…"), "direct RPC stays until rpc_done");
+
+        // RPC completion clears on both ok and err.
+        assert!(p.start("secret-save", "@signin\u{1f}p1\u{1f}claude", String::new(), Some("signin")).is_none(), "double-submit blocked for signin RPC");
+        p.finish_rpc("signin");
+        assert!(!p.is_pending("secret-save", "@signin\u{1f}p1\u{1f}claude"), "cleared on rpc_done");
+
+        // Retry after err works cleanly.
+        assert!(p.start("secret-save", "@signin\u{1f}p1\u{1f}claude", String::new(), Some("signin")).is_some());
+        p.finish_rpc("signin");
+        assert!(!p.is_pending("secret-save", "@signin\u{1f}p1\u{1f}claude"));
     }
 }

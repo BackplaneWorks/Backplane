@@ -129,4 +129,27 @@ do {
     }
 }
 
-print("SettingsModelTests: all 5 suites passed")
+// 6. Optimistic pending state for slow Settings -> Machines actions
+do {
+    expect(DPageActionPending.pendingLabel(action: "machine-home", value: "p1") == "Moving…", "machine-home -> Moving…")
+    expect(DPageActionPending.pendingLabel(action: "alwayson-move", value: "p1") == "Moving…", "alwayson-move -> Moving…")
+    expect(DPageActionPending.pendingLabel(action: "secret-save", value: "@signin\u{1f}p1\u{1f}claude") == "Sending…", "secret-save @signin -> Sending…")
+    expect(DPageActionPending.pendingLabel(action: "secret-save", value: "@signin-sync") == "Sending…", "secret-save @signin-sync -> Sending…")
+    expect(DPageActionPending.pendingLabel(action: "secret-save", value: "mcp-gh\u{1f}tok") == nil, "non-signin secret-save -> nil")
+    expect(DPageActionPending.pendingLabel(action: "machine-signin", value: "p1\u{1f}claude") == "Starting…", "machine-signin -> Starting…")
+    expect(DPageActionPending.pendingLabel(action: "machine-signin-install", value: "p1\u{1f}grok") == "Installing…", "machine-signin-install -> Installing…")
+    expect(DPageActionPending.pendingLabel(action: "machine-signin-open", value: "p1") == "Checking…", "machine-signin-open -> Checking…")
+    expect(DPageActionPending.pendingLabel(action: "enterprise-connect", value: "vm1") == "Connecting…", "enterprise-connect -> Connecting…")
+    expect(DPageActionPending.pendingLabel(action: "enterprise-vm-connect", value: "vm1") == "Connecting…", "enterprise-vm-connect -> Connecting…")
+    expect(DPageActionPending.pendingLabel(action: "copy", value: "abc") == nil, "copy -> nil")
+
+    var p = DPageActionPending()
+    expect(p.start(action: "alwayson-move", value: "p1"), "first tap starts pending")
+    expect(p.labelFor(action: "alwayson-move", value: "p1") == "Moving…", "shows Moving… immediately")
+    expect(!p.start(action: "alwayson-move", value: "p1"), "double-tap is rejected while in flight")
+    p.finish(action: "alwayson-move", value: "p1")
+    expect(!p.isPending(action: "alwayson-move", value: "p1"), "clears on finish")
+    expect(p.start(action: "alwayson-move", value: "p1"), "can start again after finish")
+}
+
+print("SettingsModelTests: all 6 suites passed")
