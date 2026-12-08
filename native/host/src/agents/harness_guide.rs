@@ -11,24 +11,22 @@ pub const TOPICS: &[&str] = &[
     "kicad",
     "cad",
     "ordering",
-    "browser",
     "browser_tasks",
     "plan",
-    "swarm",
     "skills",
 ];
 
 pub fn tool_def() -> Value {
     json!({
         "name": TOOL_NAME,
-        "description": "Load on-demand Backplane domain guidance, live runtime paths, and skill pointers for topics omitted from the lean frontier system prompt.",
+        "description": "Load on-demand Backplane domain guidance, live runtime paths, and skill pointers omitted from the lean frontier system prompt.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "topic": {
                     "type": "string",
                     "enum": TOPICS,
-                    "description": "Domain guide to load on demand."
+                    "description": "Topic to load: kicad (KiCad workflow + full kicad_edit ops grammar), cad (SolidCraft/FreeCAD/Altium paths & skills), ordering (fab.json/Buy it/layout/manufacturing-review), browser_tasks (saved bot browser task execution/pause protocol), plan (full corridor/plane/stackup routing floorplan rules), skills (full skill index including omitted CAD/ordering skills)."
                 }
             },
             "required": ["topic"]
@@ -49,6 +47,21 @@ pub fn kicad_edit_reference() -> String {
                 .map(str::to_string)
         })
         .unwrap_or_default()
+}
+
+/// Frontier `kicad_edit` description for active KiCad threads: strips the duplicate opening KiStack sentence
+/// (already in `<cad>`) and removes ALL-CAPS shouting while preserving 100% of the ops grammar.
+pub fn kicad_edit_frontier_description() -> String {
+    let raw = kicad_edit_reference();
+    let trimmed = raw
+        .find("Edit or read a KiCad")
+        .map(|i| &raw[i..])
+        .unwrap_or(&raw);
+    trimmed
+        .replace(" ONE ", " one ")
+        .replace("NEVER", "never")
+        .replace("ALWAYS", "always")
+        .replace("MUST", "must")
 }
 
 /// Serve `harness_guide { topic }` with live runtime facts and pinned skill paths.
@@ -73,14 +86,14 @@ pub async fn call(ag: &Arc<Agents>, thread: &str, args: &Value) -> (bool, Value)
                 .as_ref()
                 .map(|c| c.skills.iter().map(|(n, d, p)| format!("- {n}: {d} (`{p}`)")).collect::<Vec<_>>().join("\n"))
                 .unwrap_or_else(|| "(no pinned KiStack skills found)".into());
-            let ops_ref = kicad_edit_reference();
+            let ops_ref = kicad_edit_frontier_description();
             format!(
                 "KiCad runtime: status={}, version={}, cli=`{}`.\n\
 Workflow:\n\
 1. Read the matching KiStack skill before editing schematics, symbols, footprints, or boards:\n{ks_list}\n\
 2. Use `kicad_edit {{path, ops}}` (or `create: true` for a new project in its own folder with matching `.kicad_pro`/`.kicad_pcb`/`.kicad_sch`). Never write `.kicad_pcb`, `.kicad_sch`, `.kicad_pro`, or `.kicad_dru` directly while KiCad is open. Backplane opens unopened documents automatically — never ask the person to open an editor or tab.\n\
 3. Ask before touching items or areas the person selected/edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges. Inspect saves with `viewer_show` / `viewer_render`.\n\
-4. After `kicad_edit(create: true)`, `kicad_ipc`, `kicad_ipc_status`, `kicad_select`, `kicad_bring_back`, and `plan_*` are callable immediately via `tools/call` and appear on the next `tools/list`.\n\n\
+4. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are already in your tool list for immediate use after creating a project.\n\n\
 ## Complete `kicad_edit` Op Reference\n{ops_ref}",
                 ag.host.kicad.status, ag.host.kicad.version, ag.host.kicad.cli
             )
@@ -112,12 +125,6 @@ Inspect 3D/STEP/GLB/STL models with `viewer_show` (kind `mech`) or `viewer_rende
 - Ordering invariant: never order, upload to, or fill manufacturer sites unprompted, and never ask for payment details unprompted. The person presses Buy it in the thread header to quote/order."
             )
         }
-        "browser" => {
-            "Backplane live browser (`preview_*` tools, watched live by the person in the Browser tab):\n\
-1. `preview_open` / `preview_navigate` to load a URL.\n\
-2. `preview_snapshot` before acting to get interactive element refs.\n\
-3. Act by ref: `preview_click`, `preview_type`, `preview_press`, `preview_scroll`, `preview_wait_for`, `preview_evaluate`, `preview_resize`, `preview_status`.".into()
-        }
         "browser_tasks" => {
             "Bot browser task skills (`task_list`, `task_get`, `task_save`, `task_delete`, `task_run`, `task_step`, `task_pause`, `task_end`):\n\
 - Follow saved steps as a plan, preferring locators in order; if one fails, re-read with `preview_snapshot` and match by meaning.\n\
@@ -130,13 +137,6 @@ Inspect 3D/STEP/GLB/STL models with `viewer_show` (kind `mech`) or `viewer_rende
 Tools: `fab_profile`, `plan_get`, `plan_propose`, `plan_update`, `plan_approve`, `plan_route`, `plan_stop`, `plan_verify`.",
                 crate::plan::guidance()
             )
-        }
-        "swarm" => {
-            "Swarm peer protocol:\n\
-- All members are equal peers; coordinate on the room board with `room_post {room, text, tags, reply, files}` and `room_read {room, since}`.\n\
-- Tags: `idea`, `critique`, `question`, `claim`, `done`, `synthesis`.\n\
-- Always claim files before editing (`tags: [\"claim\"], files: [...]`) and reply with `done` when finished to release locks.\n\
-- `@name` pings a peer; user posts steer; end your turn when waiting (never poll). Post `synthesis` when the goal is complete.".into()
         }
         "skills" => {
             let env = super::skills::env_from(&ag.host.user_home, &ag.host.home, ag.host.kistack.as_deref());
@@ -173,12 +173,10 @@ pub fn compact_tools_for_frontier(
 ) {
     let has_cad = has_kicad_files || has_altium_files || has_mech;
 
-    // 1. Drop existing-board KiCad & routing-plan tools when no KiCad files exist yet
+    // 1. Drop board-only routing-plan / simulation / bring-back tools when no KiCad files exist yet.
+    // Keep small KiCad entry tools (`kicad_edit`, `kicad_ipc`, `kicad_ipc_status`, `kicad_select`) listed so mid-session `kicad_edit(create: true)` works seamlessly without needing `tools/list_changed`.
     if !has_kicad_files {
-        const KICAD_EXISTING_ONLY: &[&str] = &[
-            "kicad_ipc",
-            "kicad_ipc_status",
-            "kicad_select",
+        const KICAD_BOARD_ONLY: &[&str] = &[
             "kicad_bring_back",
             "kicad_sim",
             "plan_get",
@@ -191,7 +189,7 @@ pub fn compact_tools_for_frontier(
         ];
         tools.retain(|t| {
             let n = t.get("name").and_then(Value::as_str).unwrap_or("");
-            !KICAD_EXISTING_ONLY.contains(&n)
+            !KICAD_BOARD_ONLY.contains(&n)
         });
     }
 
@@ -217,7 +215,9 @@ pub fn compact_tools_for_frontier(
     // 4. Compact verbose descriptions while preserving every non-obvious gotcha and 100% of `inputSchema`
     for t in tools.iter_mut() {
         let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-        if let Some(concise) = concise_description(&name, has_kicad_files) {
+        if name == "kicad_edit" && has_kicad_files {
+            t["description"] = json!(kicad_edit_frontier_description());
+        } else if let Some(concise) = concise_description(&name, has_kicad_files) {
             t["description"] = json!(concise);
         }
     }
@@ -230,21 +230,20 @@ pub fn compact_tools_for_frontier(
 
 fn concise_description(name: &str, has_kicad_files: bool) -> Option<&'static str> {
     match name {
-        // On non-KiCad projects, stub kicad_edit to save 10KB and point to harness_guide("kicad") which serves the full verbatim ops reference.
-        // On active KiCad projects, return None so the full ops grammar stays inline on turn 1.
+        // On non-KiCad projects, stub kicad_edit to save 10KB and point to harness_guide("kicad") which serves the full ops reference.
         "kicad_edit" if !has_kicad_files => Some("Create or edit a KiCad schematic/board via IPC (pass `create: true` for a new project). Call `harness_guide(topic: \"kicad\")` first for the complete ops grammar and KiStack skills."),
         "kicad_ipc" => Some("Send one raw protobuf command to KiCad IPC when `kicad_edit` lacks it (read `kicad-ipc` skill first). Pass explicit KIIDs from `GetItems`, wrap edits in `BeginCommit`/`EndCommit` + `SaveDocument` (`save: false` to batch). Backplane opens unopened docs automatically; never ask the person to open one."),
-        "kicad_select" => Some("Highlight/select references or coordinates in the person's KiCad editor and Backplane viewers."),
+        "kicad_select" => Some("Highlight/select parts, nets, or pins in the person's KiCad editor and Backplane viewers; reports `found` and `not_found`."),
         "altium_write" => Some("Create or update Altium `.PrjPcb`, `.PcbLib`, `.SchLib`, or `.SchDoc` files from a JSON spec (read `altium` skill first)."),
         "altium_script" => Some("Run a DelphiScript inside the person's running Altium Designer (Windows only). Call `Emit(S)` to print output (only `Emit(S)` lines are returned). Wrap edits in `PreProcess`/`PostProcess` and save documents so Backplane viewers update."),
-        "thread_launch" => Some("Launch a continuing subthread (optional provider/model/effort, remote `machine`). Reports arrive automatically on turn end or ask (end turn instead of polling; `report: false` disables). Use `subthread: false` ONLY when explicitly requested. Bots must pass `project`; call `model_list` for loose model names."),
+        "thread_launch" => Some("Launch a continuing subthread (optional provider/model/effort, remote `machine`). Reports arrive automatically on turn end or ask (end turn instead of polling; `report: false` disables). Use `subthread: false` only when explicitly requested. Bots must pass `project`; call `model_list` for loose model names."),
         "delegate_task" => Some("Delegate one bounded task to a child thread (sees only `prompt`, no parent history; inherits Backplane skills so name a skill rather than pasting it). Result wakes this thread on completion; call `model_list` for loose model names."),
-        "thread_update" => Some("Update a thread's title, report flag, provider/model/effort, account, pinned state, or parent."),
+        "thread_update" => Some("Update a thread's title, report flag, provider/model/effort, account, pinned state, or parent. Sends no message and rejects provider/model/effort changes while a turn is running."),
         "viewer_render" => Some("Render a KiCad board, schematic, 3D board, or STEP/GLB/STL model to PNGs for your own visual inspection (supports sheet, layers, 3D views, and zoomed component/region focus)."),
         "viewer_show" => Some("Show a file in the user's Backplane viewer panel (displays to the user and returns UI state, NOT image pixels — use `viewer_render` or pass `render: true` for PNG pixels). Follows `.kicad_pcb` (Board/3d), `.kicad_sch` (Schematic), and `.step`/`.stp`/`.glb` (Mech) live."),
         "ask_user" => Some("Present an interactive choice card (single/multi-select + free-text) across desktop/web/mobile and return the person's answer."),
-        "secret_run" => Some("Run a shell command with vault secrets injected via `env` or private temp `files`; secret values are masked from output."),
-        "terminal_open" => Some("Open an interactive PTY terminal in the project (returns terminal ID for `terminal_read`/`terminal_send`/`terminal_close`)."),
+        "secret_run" => Some("Run a shell command with vault secrets injected via `env` or private temp `files` (prefer `files` over `$VAR` on a command line); secret values are masked from output."),
+        "terminal_open" => Some("Open a visible interactive terminal in the person's chat so they can see and type into it (e.g. for a TUI, picker, or interactive prompt); returns terminal ID for `terminal_read`/`terminal_send`/`terminal_close`."),
         "model_list" => Some("List exact installed provider/model IDs and supported reasoning efforts (call before launching with a loosely named model)."),
         "told_check" => Some("Check whether a topic/event key was already reported to the person."),
         "told_mark" => Some("Record a topic/event key as reported to the person to prevent duplicate updates."),
@@ -493,10 +492,60 @@ fn verify_frontier_invariants(modes: &[(&'static str, String, String)]) -> Vec<S
     failures
 }
 
+/// Parse top-level `<tag>` / `# Heading` sections from a rendered prompt for per-section byte auditing.
+fn section_breakdown(prompt: &str) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for block in prompt.split("\n\n") {
+        let b = block.trim();
+        if b.is_empty() { continue }
+        let label = if let Some(rest) = b.strip_prefix('<') {
+            let tag: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+            if tag.is_empty() { "text".into() } else { format!("<{tag}>") }
+        } else if let Some(first) = b.lines().next() {
+            first.chars().take(32).collect()
+        } else {
+            "text".into()
+        };
+        out.push((label, b.len()));
+    }
+    out
+}
+
+/// Measure a full assembled turn through `context::Prompt::build_scoped_tiered` (base prompt + repo instructions + skill index)
+/// on a realistic temporary workspace with bundled CAD/ordering + general skills.
+fn measure_full_assembled_turn() -> (usize, usize) {
+    let dir = crate::plat::tmp::dir("harness-audit-full");
+    let home = dir.join("home");
+    let hub = dir.join("hub");
+    let repo = dir.join("repo");
+    let _ = std::fs::create_dir_all(&home);
+    let _ = std::fs::create_dir_all(&repo);
+    let _ = std::fs::write(repo.join(".git"), "");
+    let _ = std::fs::write(repo.join(".backplane/instructions.md"), "");
+    let _ = std::fs::create_dir_all(repo.join(".backplane"));
+    let _ = std::fs::write(repo.join(".backplane/instructions.md"), "# Repo Rules\nRun cargo test before landing.\n");
+    let _ = super::bundled::install_with_disabled(&hub, &[]);
+    let env = super::skills::env_from(&home.to_string_lossy(), &hub, None);
+    let cwd = repo.to_string_lossy().into_owned();
+    let std_base = prompt::build(&base_fixture_env(ModelTier::Standard, false, false, false));
+    let fr_base = prompt::build(&base_fixture_env(ModelTier::Frontier, false, false, false));
+    let std_full = super::context::Prompt::build_scoped_tiered(
+        std_base, &env, &cwd, "codex", "gpt-5-nano", "", "", false, super::context::ClaudeFiles::default(), ModelTier::Standard, true,
+    ).text();
+    let fr_full = super::context::Prompt::build_scoped_tiered(
+        fr_base, &env, &cwd, "codex", "gpt-6.2-astra", "", "", false, super::context::ClaudeFiles::default(), ModelTier::Frontier, false,
+    ).text();
+    let _ = std::fs::remove_dir_all(&dir);
+    (std_full.len(), fr_full.len())
+}
+
 /// CLI entrypoint for `backplane-hub --harness-audit [--json] [--dump-dir DIR]`.
 pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
     let modes = render_all_modes();
     let failures = verify_frontier_invariants(&modes);
+    let (full_std_b, full_fr_b) = measure_full_assembled_turn();
+    let full_saved = full_std_b as isize - full_fr_b as isize;
+    let full_pct = if full_std_b == 0 { 0.0 } else { (full_saved as f64 / full_std_b as f64) * 100.0 };
 
     if let Some(dir) = dump_dir {
         let write_art = |path: std::path::PathBuf, body: &str| -> Result<(), String> {
@@ -570,12 +619,27 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
         })
         .collect();
 
+    let coding_sections_fr = section_breakdown(&modes[0].2);
+    let kicad_sections_fr = section_breakdown(&modes[1].2);
+
     if as_json {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
-                "prompts": mode_rows,
-                "mcp_tools": tool_rows,
+                "base_prompts": mode_rows,
+                "full_assembled_coding_turn": {
+                    "standard_bytes": full_std_b,
+                    "standard_tokens": full_std_b.div_ceil(4),
+                    "frontier_bytes": full_fr_b,
+                    "frontier_tokens": full_fr_b.div_ceil(4),
+                    "saved_bytes": full_saved,
+                    "saved_pct": (full_pct * 10.0).round() / 10.0,
+                },
+                "mcp_tools_fixture": tool_rows,
+                "sections_frontier": {
+                    "coding": coding_sections_fr,
+                    "kicad": kicad_sections_fr,
+                },
                 "invariant_failures": failures,
                 "dump_dir": dump_dir.map(|p| p.display().to_string()),
             }))
@@ -583,7 +647,7 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
         );
     } else {
         println!("# Backplane Harness Audit (Standard vs Frontier)\n");
-        println!("## System Prompts (per mode × tier)\n");
+        println!("## Backplane Base Prompts (`prompt::build`, per mode × tier)\n");
         println!("| Mode | Standard (bytes / ~tok) | Frontier (bytes / ~tok) | Saved (bytes / %) |");
         println!("|---|---:|---:|---:|");
         for r in &mode_rows {
@@ -592,7 +656,17 @@ pub fn run_audit(as_json: bool, dump_dir: Option<&Path>) -> i32 {
                 r.mode, r.standard_bytes, r.standard_tokens, r.frontier_bytes, r.frontier_tokens, r.saved_bytes, r.saved_pct
             );
         }
-        println!("\n## MCP Tool Schemas (`tools/list`)\n");
+        println!("\n## Full Assembled Coding Turn (`context::Prompt::build_scoped_tiered`: base + repo instructions + bundled skills)\n");
+        println!("| Mode | Standard (bytes / ~tok) | Frontier (bytes / ~tok) | Saved (bytes / %) |");
+        println!("|---|---:|---:|---:|");
+        println!(
+            "| coding (full assembled) | {} / {} | {} / {} | -{} ({:.1}%) |",
+            full_std_b, full_std_b.div_ceil(4), full_fr_b, full_fr_b.div_ceil(4), full_saved, full_pct
+        );
+        println!("\n## Active Frontier Sections (bytes)\n");
+        println!("- **coding:** {}", coding_sections_fr.iter().map(|(k, v)| format!("{k}={v}B")).collect::<Vec<_>>().join(", "));
+        println!("- **kicad:** {}", kicad_sections_fr.iter().map(|(k, v)| format!("{k}={v}B")).collect::<Vec<_>>().join(", "));
+        println!("\n## MCP Tool Schemas (`mcp::TOOLS_JSON` fixture baseline)\n");
         println!("| Mode | Standard (tools / bytes / ~tok) | Frontier (tools / bytes / ~tok) | Saved (bytes / %) |");
         println!("|---|---:|---:|---:|");
         for r in &tool_rows {
@@ -644,10 +718,13 @@ mod tests {
         let fr_code = render_tools(ModelTier::Frontier, false);
         let std_bytes = serde_json::to_string(&std_code).unwrap().len();
         let fr_bytes = serde_json::to_string(&fr_code).unwrap().len();
-        assert!(fr_bytes < std_bytes * 65 / 100, "coding tools: std={std_bytes}b, frontier={fr_bytes}b");
+        assert!(fr_bytes < std_bytes * 70 / 100, "coding tools: std={std_bytes}b, frontier={fr_bytes}b");
         assert!(fr_code.iter().any(|t| t["name"] == TOOL_NAME));
         assert!(fr_code.iter().any(|t| t["name"] == "kicad_edit"), "kicad_edit remains callable to create new projects");
-        assert!(!fr_code.iter().any(|t| t["name"] == "kicad_ipc"), "existing-board kicad_ipc omitted on pure coding thread");
+        assert!(fr_code.iter().any(|t| t["name"] == "kicad_ipc"), "kicad_ipc entry tool stays listed for mid-session create");
+        assert!(fr_code.iter().any(|t| t["name"] == "kicad_select"), "kicad_select entry tool stays listed for mid-session create");
+        assert!(!fr_code.iter().any(|t| t["name"] == "kicad_bring_back"), "board-only tool omitted on pure coding thread");
+        assert!(!TOPICS.contains(&"browser") && !TOPICS.contains(&"swarm"), "dead topics removed from harness_guide enum");
 
         let std_kicad = render_tools(ModelTier::Standard, true);
         let fr_kicad = render_tools(ModelTier::Frontier, true);
@@ -656,10 +733,12 @@ mod tests {
         assert!(fr_kb < std_kb, "kicad tools should still shrink: std={std_kb}b, frontier={fr_kb}b");
         assert!(fr_kicad.iter().any(|t| t["name"] == "kicad_ipc"));
         assert!(fr_kicad.iter().any(|t| t["name"] == "plan_approve"));
-        // On active KiCad projects, kicad_edit keeps its full ops grammar intact
+        // On active KiCad projects, kicad_edit keeps its full ops grammar intact without duplicate KiStack lead or ALL-CAPS shouting
         let ke = fr_kicad.iter().find(|t| t["name"] == "kicad_edit").unwrap();
         let ke_desc = ke["description"].as_str().unwrap();
         assert!(ke_desc.contains("import_netlist") && ke_desc.contains("person_seen"), "kicad_edit on active KiCad project must retain full ops grammar");
+        assert!(!ke_desc.starts_with("Before creating or editing"), "duplicate KiStack lead should be trimmed from kicad_edit");
+        assert!(!ke_desc.contains(" ONE ") && !ke_desc.contains("NEVER"), "ALL-CAPS shouting should be trimmed from kicad_edit");
         // Verbatim kicad_edit_reference() matches TOOLS_JSON for progressive disclosure on coding projects
         assert!(kicad_edit_reference().contains("import_netlist") && kicad_edit_reference().contains("person_seen"));
         // Mech-only projects retain fab/order/design review tools (added at runtime by ToolSets / settings::order::listed),
@@ -674,12 +753,23 @@ mod tests {
         compact_tools_for_frontier(&mut coding_with_order, false, false, false, false);
         assert!(!coding_with_order.iter().any(|t| t["name"] == "order_review"), "pure coding project omits order_review");
         assert!(!coding_with_order.iter().any(|t| t["name"] == "fab_profile"), "pure coding project omits fab_profile");
-        // Non-obvious tool gotchas preserved
+        // Non-obvious tool gotchas preserved accurately
         let vs = fr_code.iter().find(|t| t["name"] == "viewer_show").unwrap()["description"].as_str().unwrap();
         assert!(vs.contains("NOT image pixels"));
         let rc = fr_code.iter().find(|t| t["name"] == "review_comment").unwrap()["description"].as_str().unwrap();
         assert!(rc.contains("x, y in mm"));
         let sp = fr_code.iter().find(|t| t["name"] == "settings_propose").unwrap()["description"].as_str().unwrap();
         assert!(sp.contains("settings_inspect") && sp.contains("credentials"));
+        let to = fr_code.iter().find(|t| t["name"] == "terminal_open").unwrap()["description"].as_str().unwrap();
+        assert!(to.contains("person's chat"));
+        let ks = fr_code.iter().find(|t| t["name"] == "kicad_select").unwrap()["description"].as_str().unwrap();
+        assert!(ks.contains("parts, nets, or pins") && ks.contains("not_found"));
+        let tu = fr_code.iter().find(|t| t["name"] == "thread_update").unwrap()["description"].as_str().unwrap();
+        assert!(tu.contains("Sends no message") && tu.contains("running"));
+        let sr = fr_code.iter().find(|t| t["name"] == "secret_run").unwrap()["description"].as_str().unwrap();
+        assert!(sr.contains("prefer `files`"));
+        // Full assembled coding turn (base + repo instructions + bundled skills) shrinks substantially
+        let (full_std, full_fr) = measure_full_assembled_turn();
+        assert!(full_fr < full_std * 30 / 100, "full assembled turn: std={full_std}b, frontier={full_fr}b");
     }
 }

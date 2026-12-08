@@ -378,10 +378,12 @@ Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime
             };
             cad_lines.push(k_status);
             cad_lines.push(
-                "KiCad invariants: follow the matching KiStack skill before editing schematics/symbols/footprints/boards; \
-use `kicad_edit` (or `kicad_ipc`) — never write `.kicad_pcb`/`.kicad_sch`/`.kicad_pro`/`.kicad_dru` directly while KiCad is open; \
-one writer per document; Backplane opens unopened docs automatically (never ask the person to open an editor/tab); \
-ask before touching items/areas the person selected or edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges; \
+                "KiCad hard rules: never write `.kicad_pcb`/`.kicad_sch`/`.kicad_pro`/`.kicad_dru` directly while KiCad is open; \
+one writer per document; ask before touching items/areas the person selected or edited in the last 2m (`person` field).".into(),
+            );
+            cad_lines.push(
+                "KiCad workflow: follow the matching KiStack skill before editing schematics/symbols/footprints/boards; use `kicad_edit` (or `kicad_ipc`); \
+Backplane opens unopened docs automatically (never ask the person to open an editor/tab); check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges; \
 save milestones and inspect with `viewer_show`/`viewer_render`.".into(),
             );
         }
