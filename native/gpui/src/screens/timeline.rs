@@ -21,6 +21,8 @@ pub struct Registry {
     drag_origin: Option<(KPos, KPos)>,
     pub drag_pos: Option<Point<Pixels>>,
     pub drag_scrolling: bool,
+    /// A press on a file link this computer has (where, and the file): moved past a few pixels, it drags the file out (filedrag.rs).
+    pub file_press: Option<(Point<Pixels>, std::path::PathBuf)>,
     /// The entry being drawn and how many blocks it has had so far: a block's identity is (entry id, index in entry).
     entry_id: String, idx: usize,
     /// The selection as the person made it, by identity; `sel` is that resolved to this frame's ordinals.
@@ -70,7 +72,7 @@ impl Default for Registry {
     fn default() -> Self {
         Self {
             blocks: Vec::new(), dragging: false, entry: 0, click_seq: 0,
-            drag_surface: None, drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false,
+            drag_surface: None, drag_mode: DragMode::Char, drag_origin: None, drag_pos: None, drag_scrolling: false, file_press: None,
             entry_id: String::new(), idx: 0, keyed: None, sel: Selection::default(), copies: Vec::new(), copy_seen: 0,
             hover: String::new(), tip: None, design: Default::default(), app: None, cell_row: None, cells: 0,
             seen: Default::default(), by_id: Default::default(),
@@ -1784,6 +1786,8 @@ impl Backplane {
             return;
         }
         let picked = self.screens.reg.borrow_mut().press(e.position, pos, e.click_count, e.modifiers.shift, rows_only);
+        let file = if e.click_count == 1 && !e.modifiers.shift { self.drag_file_at(pos, e.position) } else { None };
+        self.screens.reg.borrow_mut().file_press = file.map(|f| (e.position, f));
         if picked { self.timeline_selection_made(window, cx); }
         self.notify_sel(rows_only, cx);
     }
@@ -1841,6 +1845,21 @@ impl Backplane {
         }).detach();
     }
     pub(crate) fn timeline_drag_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let out = {
+            let mut r = self.screens.reg.borrow_mut();
+            let far = r.file_press.as_ref().is_some_and(|(at, _)| drag_out_moved(*at, e.position));
+            if far { r.file_press.take().map(|(at, f)| (at, f)) } else { None }
+        };
+        if let Some((at, file)) = out {
+            // the file goes out with the system's drag; the press no longer selects text
+            let rows_only = { let r = self.screens.reg.borrow(); r.drag_surface.unwrap_or(true) };
+            if let Some(pos) = self.scoped_pos(at, rows_only) { self.screens.reg.borrow_mut().select(Selection { anchor: pos, head: pos }); }
+            { let mut r = self.screens.reg.borrow_mut(); r.dragging = false; r.drag_surface = None; r.drag_pos = None; r.drag_origin = None; r.hover.clear(); r.tip = None; }
+            let started = crate::filedrag::start(vec![file.clone()]);
+            self.m("file_drag", serde_json::json!({"path": file.display().to_string(), "started": started}));
+            self.notify_sel(rows_only, cx);
+            return;
+        }
         let rows_only = {
             let mut r = self.screens.reg.borrow_mut();
             if !r.dragging { return; }
@@ -1864,7 +1883,7 @@ impl Backplane {
             let mut r = self.screens.reg.borrow_mut();
             let was = std::mem::replace(&mut r.dragging, false);
             let rows_only = r.drag_surface.take().unwrap_or(true);
-            r.drag_pos = None; r.drag_scrolling = false; r.drag_origin = None;
+            r.drag_pos = None; r.drag_scrolling = false; r.drag_origin = None; r.file_press = None;
             (was, rows_only)
         };
         if !was { return; }
@@ -1992,6 +2011,15 @@ impl Backplane {
     }
     /// The thread on show, by its raw id (`<link>~<id>` for one of another machine).
     pub(crate) fn thread_raw_id(&self) -> String { let t = self.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
+    /// The file a press at `pos` would drag out: a file link of this computer's hub that the hub lists for its message (docs/file-links.md).
+    fn drag_file_at(&self, pos: Pos, p: Point<Pixels>) -> Option<std::path::PathBuf> {
+        if !crate::filedrag::supported() || self.screens.elsewhere.is_some() { return None }
+        let (l, entry) = { let r = self.screens.reg.borrow(); (r.link_under(pos, p).cloned()?, r.blocks.get(pos.block).map(|b| b.id.clone()).unwrap_or_default()) };
+        if !matches!(super::linkroute::route(&l.href, l.file), super::linkroute::Route::File(_)) { return None }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let f = super::linkroute::drag_path(&l.href, &self.row_files(&entry), home.as_deref())?;
+        f.is_file().then_some(f)
+    }
     /// The files the hub lists for the message a link of the timeline is in (its row's `files`); none for a link outside the thread's rows.
     fn link_files(&self, l: &Link) -> Value {
         let r = self.screens.reg.borrow();
@@ -2078,6 +2106,8 @@ impl Backplane {
 }
 
 /// Auto-scroll step in pixels when dragging above (`y < top`) or below (`y > bottom`) a list viewport.
+/// Whether a press on a file link has moved far enough to drag the file out (a little wobble in a click still opens the link).
+pub fn drag_out_moved(at: Point<Pixels>, now: Point<Pixels>) -> bool { let (dx, dy) = (f32::from(now.x - at.x), f32::from(now.y - at.y)); dx * dx + dy * dy > 36. }
 pub fn drag_scroll_delta(y: Pixels, top: Pixels, bottom: Pixels) -> Pixels {
     if bottom <= top { return px(0.); }
     if y < top { -((top - y).min(px(160.)) * 0.35 + px(6.)) }
@@ -2754,5 +2784,11 @@ mod tests {
         assert_eq!(r.sel.within(o0, r.blocks[o0].text.len()), Some(0..10));
         assert_eq!(r.sel.within(o2, r.blocks[o2].text.len()), None, "row 2 must NOT be highlighted");
         assert_eq!(r.sel.within(o4, r.blocks[o4].text.len()), None, "row 4 must NOT be highlighted");
+    }
+    #[test] fn a_file_link_drags_out_after_a_few_pixels_and_a_wobble_still_clicks() {
+        let at = point(px(100.), px(100.));
+        assert!(!drag_out_moved(at, point(px(103.), px(104.))));
+        assert!(drag_out_moved(at, point(px(107.), px(100.))));
+        assert!(drag_out_moved(at, point(px(100.), px(93.))));
     }
 }

@@ -104,6 +104,16 @@ pub fn file_go(href: &str, files: &serde_json::Value, remote: bool, thread: &str
     } }
     FileGo::Open(href.trim().to_string())
 }
+/// The file on this computer a file link drags out as (filedrag.rs): only one the hub lists for the message (so it passed the hub's share
+/// rule: no secrets), by its absolute path; `~/` is under `home`, `file://` is decoded. None for anything else.
+pub fn drag_path(href: &str, files: &serde_json::Value, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let f = listed(href, files)?;
+    let p = f["absPath"].as_str().filter(|s| !s.is_empty()).or_else(|| f["path"].as_str())?;
+    let p = bare(p);
+    if let Some(rest) = p.strip_prefix("~/") { return home.map(|h| h.join(rest)) }
+    let path = std::path::PathBuf::from(&p);
+    path.is_absolute().then_some(path)
+}
 /// The Download a file link's menu offers: on another computer's hub, any path the hub could serve (it says no to one it does not share).
 pub fn menu_download(href: &str, files: &serde_json::Value, remote: bool, thread: &str) -> Option<(String, String)> {
     if !remote { return None }
@@ -233,5 +243,20 @@ mod tests {
         assert_eq!(route("bpgpui://settings/accounts/", false), Route::Settings("accounts".into()));
         assert_eq!(route("backplane://settings/agents?x=1", false), Route::Settings("agents".into()));
         assert_eq!(settings_page("https://example.com/settings/accounts"), None);
+    }
+    #[test] fn a_file_link_drags_out_only_as_a_file_the_hub_listed() {
+        let files = serde_json::json!([
+            {"path": "/home/user/proj/mfg/gerbers.zip", "name": "gerbers.zip", "open": "download"},
+            {"path": "boards/main.kicad_pcb", "absPath": "/home/user/proj/boards/main.kicad_pcb", "open": "view"},
+            {"path": "~/notes/plan.md", "name": "plan.md", "open": "view"},
+        ]);
+        let home = std::path::Path::new("/home/user");
+        assert_eq!(drag_path("/home/user/proj/mfg/gerbers.zip", &files, Some(home)), Some("/home/user/proj/mfg/gerbers.zip".into()));
+        assert_eq!(drag_path("boards/main.kicad_pcb:12", &files, Some(home)), Some("/home/user/proj/boards/main.kicad_pcb".into()));
+        assert_eq!(drag_path("~/notes/plan.md", &files, Some(home)), Some("/home/user/notes/plan.md".into()));
+        assert_eq!(drag_path("~/notes/plan.md", &files, None), None);
+        // not listed by the hub (a secret, or a file outside every project): no drag
+        assert_eq!(drag_path("/home/user/proj/.env", &files, Some(home)), None);
+        assert_eq!(drag_path("/home/user/proj/mfg/gerbers.zip", &serde_json::Value::Null, Some(home)), None);
     }
 }

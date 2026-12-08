@@ -5,6 +5,7 @@
 #[macro_use] mod devprof_macros; #[cfg(feature = "dev-profile")] mod devprof;
 mod art;
 mod delta;
+mod filedrag;
 mod hub;
 mod i18n;
 #[cfg(test)]
