@@ -4,7 +4,7 @@ name: release
 # Signing needs the repo secret BACKPLANE_RELEASE_KEY (an ed25519 private key, PEM) and BACKPLANE_RELEASE_KEY_ID; without them nothing is published.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*', '!v*-nightly.*']
   # a nightly (nightly.yml): built, signed and published like a tag, as a prerelease here, its signed files named nightly-manifest.json* (docs/nightly.md)
   workflow_call:
     inputs:
@@ -732,7 +732,8 @@ jobs:
           case "$TAG" in v*-nightly.*) ;; *) echo "::error::$TAG is not a nightly tag"; exit 1;; esac
           # nightly-manifest.json*: 0.15.0-0.15.3 count a release signed only with manifest.json*, so their beta hubs never offer a nightly they would refuse
           # (update/run.rs NIGHTLY_SIGNED). The tag is pushed here first by the workflow's token, which starts no workflow (no tag-push release of a
-          # nightly), then the release is made on it: with immutable releases on, the releases API refused to make the tag itself (403)
+          # nightly), then the release is made on it: with immutable releases on, the releases API refused to make the tag itself (403).
+          # Repository tag ruleset "Protect release tags" must exclude refs/tags/v*-nightly.* so GITHUB_TOKEN can create and prune nightly tags.
           for f in manifest.json manifest.json.sig manifest.json.keyid; do cp "$f" "nightly-$f"; done
           git tag "$TAG" "${{ github.sha }}" && git push origin "refs/tags/$TAG"
           gh release create "$TAG" --verify-tag --prerelease --draft --title "$TAG" --notes "Nightly build of ${{ github.sha }} (main). Not a release: Settings, Update channel, nightly takes these." \

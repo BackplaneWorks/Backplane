@@ -22,7 +22,9 @@ newer nightly with this fix). This is alpha: nightly is for people who choose it
 - Only 0.15.4 on can be on the nightly channel: 0.15.0 to 0.15.3 read a stored "nightly" as beta (0.14's name for it). Someone on 0.15.3 who wants nightlies
   installs a nightly once (its `install.sh`, from the release page), then sets the channel.
 - Nothing is built when main has not moved since the last nightly; the newest 14 nightlies are kept, older ones deleted with their tags.
-- The tag is made by the workflow's own token, which starts no workflow, so a nightly tag never starts a tag release.
+- The tag is made by the workflow's own token, which starts no workflow, so a nightly tag never starts a tag release (and `release.yml`'s `push.tags`
+  also excludes `!v*-nightly.*`). The repository tag ruleset **Protect release tags** (`refs/tags/v*`) must exclude `refs/tags/v*-nightly.*` so
+  `GITHUB_TOKEN` can push new nightly tags and prune old ones.
 
 ## When and where it builds
 
