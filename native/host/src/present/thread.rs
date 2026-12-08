@@ -870,6 +870,9 @@ fn asks_json(st: &State, thread: &str, draft: &str) -> Result<Vec<Value>, &'stat
 }
 
 pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value, draft: &str) -> Result<Value,&'static str> {
+    thread_object_checked_with_session(st, hub, thread, params, &params["session"], draft)
+}
+pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, draft: &str) -> Result<Value,&'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -899,7 +902,7 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     // at the end, in the order sent, as the person's own rows (a reply with its "In reply to" chip), "not read yet" while a turn runs
     let (es, unread) = with_incoming(es, unread, &params["incoming"]);
     let unread = unread.as_str();
-    let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice(params, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
+    let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
     // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
     for e in entries.iter_mut() {
         if e["kind"] == "incoming" {
@@ -934,7 +937,7 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
-    let mut viewer = super::viewer::viewer_json(st, &o["viewer"], &params["session"]).ok_or("viewer.page-not-ported")?;
+    let mut viewer = super::viewer::viewer_json(st, &o["viewer"], session).ok_or("viewer.page-not-ported")?;
     // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page, its terminals (present/rail.rs)
     if viewer["rail"].is_array() {
         let (_, url) = super::identity_context::browser(&params["hubInfo"], thread);
@@ -949,9 +952,9 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
             if !title.is_empty() { viewer["identity"]["title"] = json!(title); }
         }
     }
-    viewer["mode"] = super::viewer::surface(st, &viewer, params, thread);
+    viewer["mode"] = super::viewer::surface_with_session(st, &viewer, params, session, thread);
     o.insert("viewer".into(), viewer);
-    o.insert("diff".into(), crate::session::pages::diff_json(&params["session"], thread));
+    o.insert("diff".into(), crate::session::pages::diff_json(session, thread));
     o.insert("id".into(), json!(format!("{hub}|{thread}")));
     if let Some(ps) = push_summary { o.insert("pushSummary".into(), ps); }
     o.insert("title".into(), json!(t.title));
@@ -1036,18 +1039,18 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     // a mention being typed shows no popup — see docs/slim-thread-known-missing.md). Another interface language is the helper's (None).
     let lang = st.settings.get("lang").map(String::as_str).unwrap_or("");
     // Mob.chip: the attachments waiting in `@att:<thread>` and the file still uploading in `@att.up:<thread>`
-    let atts = crate::session::composer::att_paths(params["session"]["drafts"][format!("@att:{thread}")].as_str().unwrap_or(""));
+    let atts = crate::session::composer::att_paths(session["drafts"][format!("@att:{thread}")].as_str().unwrap_or(""));
     o.insert("attaching".into(), Value::Array(atts.iter().map(|p| chip(p)).collect()));
     // Rpl: the message being replied to, shown over the composer
-    let rid = params["session"]["drafts"][format!("@reply:{thread}")].as_str().unwrap_or("");
-    o.insert("replying".into(), if rid.is_empty() { Value::Null } else { json!({"id": rid, "text": params["session"]["drafts"][format!("@reply.q:{thread}")].as_str().unwrap_or("")}) });
-    o.insert("uploading".into(), json!(params["session"]["drafts"][format!("@att.up:{thread}")].as_str().unwrap_or("")));
+    let rid = session["drafts"][format!("@reply:{thread}")].as_str().unwrap_or("");
+    o.insert("replying".into(), if rid.is_empty() { Value::Null } else { json!({"id": rid, "text": session["drafts"][format!("@reply.q:{thread}")].as_str().unwrap_or("")}) });
+    o.insert("uploading".into(), json!(session["drafts"][format!("@att.up:{thread}")].as_str().unwrap_or("")));
     // the side question over the composer, the masked box, and the words a client must not draw as a message (Draft.preview)
-    o.insert("btw".into(), crate::session::composer::btw_json(&params["session"], thread));
-    o.insert("secretBox".into(), crate::session::composer::secret_box(&params["session"], thread, &t.title, &secret_asks(st)));
+    o.insert("btw".into(), crate::session::composer::btw_json(session, thread));
+    o.insert("secretBox".into(), crate::session::composer::secret_box(session, thread, &t.title, &secret_asks(st)));
     o.insert("commands".into(), crate::session::composer::words());
     // the reference popup (`@bot >thread %project #room`), from this hub's own state at the composer caret
-    let caret = crate::session::composer::caret_of(&params["session"], thread, draft);
+    let caret = crate::session::composer::caret_of(session, thread, draft);
     let refs = Value::Array(crate::session::composer::mention::rows_at(st, thread, draft, caret));
     let c = crate::session::composer::fields_at(draft, caret, running, !atts.is_empty(), t.provider == "claude", &refs, lang).ok_or("composer.language")?;
     for (k, v) in state_keys { o.insert(k, v); }
@@ -1086,7 +1089,7 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     if let Some(q) = queue.as_array_mut() { for (i, r) in crate::session::composer::unsent_rows(thread).into_iter().enumerate() { q.insert(i, r) } }
     o.insert("queue".into(), queue); o.insert("queued".into(), queued);
     // Buy it heads the thread's tools: in the window's header, and the first of the phones' overflow menu, which lists them
-    if !is_chat { if let Some(b) = super::ready::header(st, thread, &params["session"]) { if let Some(t) = o.get_mut("tools").and_then(Value::as_array_mut) { t.insert(0, b) } } }
+    if !is_chat { if let Some(b) = super::ready::header(st, thread, session) { if let Some(t) = o.get_mut("tools").and_then(Value::as_array_mut) { t.insert(0, b) } } }
     for k in ["draft", "skills", "send", "sendAct"] { o.insert(k.into(), c[k].clone()); }
     // the draft's reference words (`@bot >thread %project #room &model ~machine $skill`), as a sent message's `refs`: the composer draws each as a pill in the word's place; no key for a draft with none
     { let mut refs = if crate::session::composer::mention::has_ref_word(draft) { ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, draft) } else { vec![] };

@@ -36,7 +36,7 @@ impl super::Screen for Recent {
         // a 0.14 import of this hub: its card goes over any page (present/onboard.rs import_overlay)
         let withmig; let params=match crate::import014::last_published(&_hub.cfg.home) { Some(v) => { let mut c=params.clone(); c["importV014"]=v; withmig=c; &withmig } None => params };
         let m=_hub.mirrors();
-        match policies.with_state(|st|m.shown(|far| { let j=join_full(st,far,m); FAR_ORIGINS.with(|o|*o.borrow_mut()=far.iter().flat_map(|(_,f)|f.projects.keys()).map(|id|(id.clone(),m.origin(id))).collect()); SECTION_HUB.with(|h|*h.borrow_mut()=Arc::downgrade(&_hub)); let marks: HashMap<String,Value>=far.iter().map(|(n,_)|(n.clone(),m.mark(n))).collect(); let here=m.here(); recent_unified(st,far,&Unified{ far:&j.far, marks:&marks, here:&here, rows:&j.rows },params) })) { Some(out)=>out,None=>refused("state.booting") }
+        match policies.with_state(|st|m.shown(|far| { let (j, merged)=join_full_with_merged(st,far,m); FAR_ORIGINS.with(|o|*o.borrow_mut()=far.iter().flat_map(|(_,f)|f.projects.keys()).map(|id|(id.clone(),m.origin(id))).collect()); SECTION_HUB.with(|h|*h.borrow_mut()=Arc::downgrade(&_hub)); let marks: HashMap<String,Value>=far.iter().map(|(n,_)|(n.clone(),m.mark(n))).collect(); let here=m.here(); recent_unified_with_merged(st,far,&Unified{ far:&j.far, marks:&marks, here:&here, rows:&j.rows },Some(&merged),params) })) { Some(out)=>out,None=>refused("state.booting") }
     }
 }
 fn mine(p: &Value) -> bool {
@@ -174,13 +174,17 @@ pub fn unified_of(st: &State,far: &[(String,&State)],origin: &dyn Fn(&str)->Stri
 }
 /// The join over this hub's mirrors and the registry: what the sidebar and data/1 draw from.
 pub fn join_full(st: &State,far: &[(String,&State)],m: &crate::mirror::Mirrors) -> super::merged::Join {
+    join_full_with_merged(st, far, m).0
+}
+/// `join_full` also returning the `MergedProject` list so `Recent::view` can pass it straight to `sections` without recomputing `merged_projects_in` a second time.
+pub fn join_full_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],m: &crate::mirror::Mirrors) -> (super::merged::Join, Vec<super::merged::MergedProject<'a>>) {
     let reg=crate::net::registry::cached(); let here=m.here();
     let mut list=super::merged::merged_projects_in(st,far,&|n|m.mark(n)["away"]==true,&|id|m.origin(id),&|id|m.rel(id),&here,&reg,&|r|crate::mirror::origin_of_root(r),&|r|crate::mirror::repo_rel_of_root(r));
     for p in list.iter_mut() { crate::mirror::live_chips(m,&mut p.machines) } // (a linked machine whose history has not come yet is on, not off)
     let mut j=super::merged::join_of(&list,&far.iter().map(|(n,_)|n.clone()).collect::<Vec<_>>());
     // a project every machine of which is off: a row of its own, drawn from the registry (`@off:<key>`)
     for p in super::merged::all_off(&list) { let mut r=super::merged::row_json(p); r["off"]=json!({"copies":p.ids.iter().map(|(m,i)|json!({"machine":m,"id":i})).collect::<Vec<_>>(),"threads":p.threads.iter().map(|t|json!({"machine":t.machine,"id":t.id,"title":t.title,"status":t.status,"activity":t.activity,"pinned":t.pinned})).collect::<Vec<_>>()}); r["machineChips"]=r["machines"].take(); j.rows.insert(format!("@off:{}",p.key),r); }
-    j
+    (j, list)
 }
 /// The machine switcher over the sidebar, when machines are linked: every machine, this one, then each linked one (an away one says so).
 /// `value` is what `side-machine` takes; `on` the one in force.
@@ -436,6 +440,9 @@ fn applied_view(st: &State,hub: &str,thread: &str,session: &mut Value,read_cmds:
 }
 /// `recent_far` with projects shared across machines shown once (`Unified`).
 pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value) -> Option<Value> {
+    recent_unified_with_merged(st, far, un, None, p)
+}
+fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,pre_merged: Option<&[super::merged::MergedProject<'a>]>,p: &Value) -> Option<Value> {
     prof!("present.unified");
     if text(p,"action")=="proj-go" { match find_go(st,p) { Some(c)=>return recent_unified(st,far,un,&c), None=>{ let mut c=p.clone(); c["action"]=json!("proj-find-q"); c["value"]=json!(""); return recent_unified(st,far,un,&c) } } }
     // a file clicked in a message or a note (present/filelink.rs): its project's thread and the viewer tab that draws it, never the system's app;
@@ -497,9 +504,11 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
         return Some(json!({"remoteReady":false,"nextTarget":target,"session":session,"cmds":cmds,"local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))}));
     } }
     // The shared pure dispatcher owns composer/commands/select; this root owns private sidebar paging.
-    let mut adopted=p.clone(); adopted["session"]=session.clone();
-    let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
-    let dispatched=crate::session::dispatch::dispatch(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),&adopted);
+    let dispatched=if action.is_empty() { None } else {
+        let mut adopted=p.clone(); adopted["session"]=session.clone();
+        let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
+        crate::session::dispatch::dispatch(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),&adopted)
+    };
     if let Some(out)=dispatched {
         session=out.session; cmds=[read_cmds.clone(),out.cmds].concat();
         if action=="select" && session["drafts"].is_object() { session["drafts"]["@ppage"]=json!(""); } // a thread opened: the project page it came from shuts
@@ -555,8 +564,9 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
         "side-machine" => { session["drafts"]["@machine"]=json!(value); },
         // the sidebar's sections (present/sections.rs): a fold, a project's page, a project pin, a group's name, a project moved to a group, task folders
         "side-section" | "project-page" | "project-pin" | "project-fold" | "thread-hide" | "swarm-settle" | "group-rename" | "group-rename-start" | "group-move" | "group-new-start" | "project-archive" | "project-wait" | "projects-settle" | "projects-unsettle" | "recent-read-all" | "tabs-order" | "pane-fold" | "pane-size" | "folder-new" | "folder-new-start" | "folder-rename" | "folder-rename-start" | "folder-delete" | "folder-fold" | "thread-file" => {
-            let rows=merged_here(st,far,un);
-            let Some(a)=super::sections::act(st,&rows,action,value,&session["drafts"],p["now"].as_u64().unwrap_or(0)/1000) else { return refused("action.sidebar-section") };
+            let owned_rows;
+            let rows=match pre_merged { Some(r)=>r, None=>{ owned_rows=merged_here(st,far,un); &owned_rows } };
+            let Some(a)=super::sections::act(st,rows,action,value,&session["drafts"],p["now"].as_u64().unwrap_or(0)/1000) else { return refused("action.sidebar-section") };
             if let Some(k)=a.open_toggle { if !session["open"].is_object() { session["open"]=json!({}); } let was=flag(&session,&k); session["open"][k]=json!(!was); }
             for k in a.clear { session["drafts"][k]=json!(""); }
             for (k,v) in a.drafts { session["drafts"][k]=json!(v); }
@@ -891,8 +901,7 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
     }
     let shown_thread=if thread.is_empty() { Value::Null }else{
         if !p["window"].is_object() { return refused("window.missing") }
-        let mut params=p.clone(); params["session"]=session.clone();
-        match super::thread::thread_object_checked(tst,hub,thread,&params,text(&session["drafts"],thread)) {
+        match super::thread::thread_object_checked_with_session(tst,hub,thread,p,&session,text(&session["drafts"],thread)) {
             Ok(value)=>value,
             // a swarm's page stands without its viewer's thread: the page is what the person opened
             Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); Value::Null },
@@ -1020,7 +1029,9 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
     if !no_provider.is_null() { shown["noProvider"]=no_provider; }
     if !far.is_empty() { shown["machines"]=machine_switch(far,un,&mpick); }
     // the sections (docs/ALWAYS-ON.md section 8): Bub, Needs you, Pinned, Active, groups, Quiet; the project page; Ctrl+K's list
-    { let rows=merged_here(st,far,un); let open=super::sections::opened(&session);
+    { let owned_rows;
+      let rows=match pre_merged { Some(r)=>r, None=>{ owned_rows=merged_here(st,far,un); &owned_rows } };
+      let open=super::sections::opened(&session);
       let c=super::sections::Ctx{ hub,now:opts.now,query:&query,open:&open,selected:side_sel };
       let bub=shown["bots"].as_array().and_then(|b|b.iter().find(|r|r["uber"]==json!(true))).cloned().unwrap_or(Value::Null);
       if !query.is_empty() {
@@ -1032,7 +1043,7 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
               arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql));
           }
       }
-      shown["sections"]=super::sections::build(st,&rows,&bub,&c);
+      shown["sections"]=super::sections::build(st,rows,&bub,&c);
       // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
       let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
       shown["sideTabs"]=super::sections::tabs_for(st,&shown["sections"],crew_asks);
@@ -1045,10 +1056,10 @@ pub fn recent_unified(st: &State,far: &[(String,&State)],un: &Unified,p: &Value)
               }
           }
       }
-      shown["jump"]=super::sections::jump(st,&rows,&c);
-      shown["groupsTo"]=super::sections::move_targets(st,&rows);
+      shown["jump"]=super::sections::jump(st,rows,&c);
+      shown["groupsTo"]=super::sections::move_targets(st,rows);
       let key=text(&session["drafts"],"@ppage");
-      if !key.is_empty() { shown["projectPage"]=super::sections::page(st,&rows,key,&c,open.contains("page-done"));
+      if !key.is_empty() { shown["projectPage"]=super::sections::page(st,rows,key,&c,open.contains("page-done"));
         // the page's own rail (present/rail.rs `page`): this project's entries and the thread that carries its panes, whatever thread was on show before
         let pid=text(&shown["projectPage"]["project"],"newThread").to_string();
         if let Some(pr)=st.projects.get(&pid).filter(|pr|!pr.removed) { let (rail,host)=page_rail(st,&pid,&pr.root,side_sel,p.get("hubInfo").unwrap_or(&Value::Null)); shown["projectPage"]["hostQuiet"]=json!(super::sections::page_host_quiet(st,&host)); shown["projectPage"]["rail"]=rail; shown["projectPage"]["host"]=json!(host); } } }
@@ -1976,5 +1987,159 @@ mod selected_thread_tests {
         assert_eq!(merged["shown"]["thread"]["project"]["id"],"p1");
         let solo=recent_unified(&st,&[("desk".into(),&far_st)],&un,&req("L~t8")).unwrap();
         assert_eq!(solo["shown"]["thread"]["project"]["id"],"L~p8");
+    }
+
+    #[test] fn present_unified_scale_benchmark_and_correctness_at_7600_threads_87k_settings() {
+        let mut st = State::new();
+        st.lean = true;
+        let now_s: u64 = 1_780_000_000;
+        // 76 projects
+        for p in 0..76usize {
+            st.apply(&json!({"$":"ProjectCreated","id":format!("p{p}"),"title":format!("Project {p}"),"root":format!("/home/user/proj-{p}"),"at":now_s - 86400 * 60 + p as u64}));
+        }
+        // 7,600 threads across 76 projects (100 per project), with realistic mix of completed, running, failed, asks, subthreads, tasks
+        for i in 0..7_600usize {
+            let p = i % 76;
+            let age = if i < 200 { (i as u64) * 300 } else { 86400 * 5 + (i as u64) * 600 };
+            let at = now_s.saturating_sub(age);
+            let tid = format!("t{i}");
+            st.apply(&json!({"$":"ThreadCreated","id":&tid,"project":format!("p{p}"),"title":format!("Thread {i} work item"),"provider":"claude","model":"claude-sonnet-4-6","at":at}));
+            if i == 5 {
+                st.apply(&json!({"$":"TurnChanged","thread":&tid,"state":"running","at":now_s - 10}));
+            } else if i == 10 {
+                st.apply(&json!({"$":"AskOpened","id":"ask-1","thread":&tid,"kind":"approval","tool":"Bash","detail":"run","options":"","at":now_s - 5}));
+            } else if i % 2 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":&tid,"state":"completed","at":at + 5}));
+            }
+            if i < 40 && i > 0 && i % 4 == 0 {
+                let par = format!("t{}", i - 1);
+                st.apply(&json!({"$":"SettingSet","key":format!("thread.parent.{tid}"),"value":&par,"at":at}));
+            }
+        }
+        // Link a few tasks and bg rows on the open thread t5 so signal::of_thread exercises the linked path
+        st.apply(&json!({"$":"TaskDelegated","task":"tk1","parent":"t5","child":"t6","depth":1,"provider":"claude","model":"","at":now_s - 20}));
+        st.apply(&json!({"$":"WorkSet","thread":"t5","kind":"bg","rows":"b1\tworking","at":now_s - 15}));
+        // 11 bots & 115 rooms (including 5 live swarms and 10 ended swarms)
+        for b in 0..11usize {
+            let tid = format!("t{}", 7500 + b);
+            st.apply(&json!({"$":"BotSet","id":format!("b{b}"),"name":format!("Bot{b}"),"thread":&tid,"look":"a","color":"blue","about":"helper","created":now_s - 1000,"at":now_s - 1000}));
+        }
+        st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b0","at":now_s - 1000}));
+        for r in 0..115usize {
+            let rid = format!("r{r}");
+            st.apply(&json!({"$":"RoomSet","id":&rid,"name":format!("Room {r}"),"members":3,"ephemeral":false,"at":now_s - 500}));
+            if r < 15 {
+                let state = if r < 5 { "active" } else { "done" };
+                let p = format!("p{}", r % 10);
+                let mem = format!("t{}", 100 + r);
+                st.apply(&json!({"$":"SwarmSet","room":&rid,"project":&p,"state":state,"threads":[&mem],"at":now_s - 300}));
+            }
+        }
+        // ~87,500 settings (tok.*, usage.*, autosettle.*, etc.)
+        for k in 0..87_400usize {
+            let tid = format!("t{}", k % 7600);
+            let key = match k % 11 {
+                0 => format!("tok.t.{tid}"),
+                1 => format!("tok.tm.{tid}"),
+                2 => format!("tok.td.{tid}"),
+                3 => format!("tok.tr.{tid}"),
+                4 => format!("usage.{tid}"),
+                5 => format!("turn.last.{tid}"),
+                6 => format!("autosettle.output.{tid}"),
+                7 => format!("autosettle.read.{tid}"),
+                8 => format!("effort.{tid}"),
+                9 => format!("summary.{tid}"),
+                _ => format!("misc.k.{k}"),
+            };
+            st.settings.insert(key, "100/200000".into());
+        }
+        st.pebble = crate::state::pebble::PebbleIndex::rebuild_from(&st);
+        // Far mirror (1 linked machine with 500 threads across 10 projects)
+        let mut far_st = State::new();
+        far_st.lean = true;
+        for p in 0..10usize {
+            far_st.apply(&json!({"$":"ProjectCreated","id":format!("L1~p{p}"),"title":format!("Project {p}"),"root":format!("/home/user/proj-{p}"),"at":now_s - 86400 * 30 + p as u64}));
+        }
+        for i in 0..500usize {
+            let p = i % 10;
+            let at = now_s - 3600 - (i as u64) * 120;
+            far_st.apply(&json!({"$":"ThreadCreated","id":format!("L1~t{i}"),"project":format!("L1~p{p}"),"title":format!("Far thread {i}"),"provider":"claude","model":"","at":at}));
+        }
+        let far_vec: Vec<(String, &State)> = vec![("desk".into(), &far_st)];
+        let m = crate::mirror::Mirrors::default();
+        m.set_here("laptop");
+        let (j, merged) = join_full_with_merged(&st, &far_vec, &m);
+        let marks: HashMap<String, Value> = [("desk".into(), m.mark("desk"))].into();
+        let un = Unified { far: &j.far, marks: &marks, here: "laptop", rows: &j.rows };
+        let req = json!({
+            "target": {"kind": "thread", "id": "t5"},
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "noOverlay": true,
+            "hub": "h",
+            "generation": "g",
+            "epoch": "e",
+            "viewId": "v",
+            "revision": st.seq,
+            "now": now_s * 1000,
+            "session": {"drafts": {}, "open": {}},
+            "window": {"remaining": 0},
+            "page": {"thread": "t5", "rows": []}
+        });
+        // Correctness checks
+        let out = recent_unified_with_merged(&st, &far_vec, &un, Some(&merged), &req).expect("recent_unified succeeds");
+        let jump = out["shown"]["jump"].as_array().expect("jump array");
+        assert_eq!(jump.len(), 600, "jump bounded at 600");
+        assert_eq!(jump[0]["value"], "h|t10", "approval ask ranks first in jump");
+        let sec = out["shown"]["sections"].as_array().expect("sections array");
+        assert!(sec.iter().any(|s| s["id"] == "needs"), "needs section present");
+        assert!(sec.iter().any(|s| s["id"] == "running"), "running section present");
+        assert_eq!(crate::signal::of_thread(&st, "t5"), crate::signal::index(&st).get("t5").copied());
+        assert_eq!(crate::present::keys::task_tree(&st, "t5"), vec!["t6".to_string()]);
+        // Warmup + timed 5 iterations
+        let mut t_join = std::time::Duration::ZERO;
+        let mut t_unified = std::time::Duration::ZERO;
+        let mut t_plan = std::time::Duration::ZERO;
+        let mut t_sec = std::time::Duration::ZERO;
+        let mut t_jump = std::time::Duration::ZERO;
+        let mut t_keys = std::time::Duration::ZERO;
+        let open = HashSet::new();
+        let opts = sidebar::Opts { hub: "h", now: now_s, selected: "t5", open: &open, older_open: false, query: "" };
+        let c = crate::present::sections::Ctx { hub: "h", now: now_s, query: "", open: &open, selected: "t5" };
+        let iters = 5u32;
+        for _ in 0..iters {
+            let t0 = std::time::Instant::now();
+            let (jj, mm) = join_full_with_merged(&st, &far_vec, &m);
+            t_join += t0.elapsed();
+            let uu = Unified { far: &jj.far, marks: &marks, here: "laptop", rows: &jj.rows };
+            let t1 = std::time::Instant::now();
+            let _ = recent_unified_with_merged(&st, &far_vec, &uu, Some(&mm), &req).unwrap();
+            t_unified += t1.elapsed();
+            let t2 = std::time::Instant::now();
+            let _ = sidebar::plan(&st, &opts);
+            let _ = sidebar::plan(&far_st, &opts);
+            t_plan += t2.elapsed();
+            let t3 = std::time::Instant::now();
+            let _ = crate::present::sections::build(&st, &mm, &Value::Null, &c);
+            t_sec += t3.elapsed();
+            let t4 = std::time::Instant::now();
+            let _ = crate::present::sections::jump(&st, &mm, &c);
+            t_jump += t4.elapsed();
+            let t5 = std::time::Instant::now();
+            let _ = crate::present::keys::keys(&st, "t5", now_s, "", None);
+            t_keys += t5.elapsed();
+        }
+        eprintln!(
+            "SCALE_BENCH (7600 local + 500 far threads, 76 projects, {} settings, 11 bots, 115 rooms): \
+             join={:.2}ms unified={:.2}ms (total={:.2}ms) | sidebar.plan(2x)={:.2}ms sections.build={:.2}ms sections.jump={:.2}ms keys={:.2}ms",
+            st.settings.len(),
+            t_join.as_secs_f64() * 1000.0 / iters as f64,
+            t_unified.as_secs_f64() * 1000.0 / iters as f64,
+            (t_join + t_unified).as_secs_f64() * 1000.0 / iters as f64,
+            t_plan.as_secs_f64() * 1000.0 / iters as f64,
+            t_sec.as_secs_f64() * 1000.0 / iters as f64,
+            t_jump.as_secs_f64() * 1000.0 / iters as f64,
+            t_keys.as_secs_f64() * 1000.0 / iters as f64,
+        );
     }
 }

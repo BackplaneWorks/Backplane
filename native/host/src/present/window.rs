@@ -124,9 +124,12 @@ fn cursor(epoch: &str, target: &Value, query: &str, before: u64) -> String {
 
 /// The `fold:<id>` choices of the request: the session's info, then a `fold` action's own
 pub(super) fn fold_choice(p: &Value, id: &str) -> bool {
+    fold_choice_with_session(p, &p["session"], id)
+}
+pub(super) fn fold_choice_with_session(p: &Value, session: &Value, id: &str) -> bool {
     let key = format!("fold:{id}");
     if p["action"] == "fold" { let v = p["value"].as_str().unwrap_or(""); if v.len() > 1 && v[1..] == *id { return &v[..1] == "1" } }
-    p["session"]["info"][&key].as_str() == Some("1")
+    session["info"][&key].as_str() == Some("1")
 }
 
 /// The window of the page `before` (0: the newest) of `thread`. `ctx` is the thread's newest entries, newest first, for a page that is not the newest.

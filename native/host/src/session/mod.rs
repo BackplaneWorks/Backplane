@@ -243,9 +243,12 @@ impl Hub {
         actor::set_local(&mut params, actor::local_in(c.client, &view_id, m, &p["target"]));
         // the picture is built on the blocking pool: the Rust screens are synchronous (tens of ms of sidebar for a big home, and a wait on the policies'
         // lock while a commit holds it), and on a runtime worker they held up every other connection's reads and writes scheduled there
-        let presented = { let pr = self.presenter.clone(); let pp = params.clone(); let rt = tokio::runtime::Handle::current();
-            match tokio::task::spawn_blocking(prof_carry!(move || { prof!("present.view"); rt.block_on(pr.view(&pp)) })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
-        let mut pol = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {} action {:?}{}: {e:#}", params["target"]["kind"].as_str().unwrap_or("?"), params["action"].as_str().unwrap_or(""), field_of(&params)); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
+        let err_kind = params["target"]["kind"].as_str().unwrap_or("?").to_string();
+        let err_action = params["action"].as_str().unwrap_or("").to_string();
+        let err_field = field_of(&params);
+        let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
+            match tokio::task::spawn_blocking(prof_carry!(move || { prof!("present.view"); rt.block_on(pr.view(&params)) })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
+        let mut pol = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}"); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
         if let Some(code) = policy_error(&pol) { return vec![error(&id, code)] }
