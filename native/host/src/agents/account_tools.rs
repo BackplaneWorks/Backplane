@@ -74,7 +74,7 @@ impl Agents {
     }
     /// The newest message in `thread` that a person wrote, by the log's own record: what any thread, bot or the hub sends there carries a `MessageFrom` of another kind.
     async fn person_said(&self, thread: &str) -> String {
-        let rows: Vec<_> = { let m = self.hub.model().await; m.page(&self.hub.store, thread, 0, 64).map(|p| p.rows).unwrap_or_default() };
+        let rows: Vec<_> = self.hub.page(thread, 0, 64).await.map(|p| p.rows).unwrap_or_default();
         let mut rows: Vec<_> = rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user" && r.thread == thread && r.src.is_empty()).collect();
         rows.sort_by_key(|r| std::cmp::Reverse(r.seq));
         for r in rows {

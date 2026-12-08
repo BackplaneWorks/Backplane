@@ -261,7 +261,7 @@ impl Observer for Alerts {
                 let title = if title.is_empty() { "Backplane".to_string() } else { title };
                 // Bot.backend: a bot's turn that was not the person's (a restart's wake, a report, another bot, a routine, a webhook) alerts no one by its end; the bot
                 // tells the person through notify_person, which orders its own push
-                if kind == "done" && crate::data::bot_chat(&thread) { let m = hub.model().await; if crate::present::thread::last_input_backend(&m.tail(&hub.store, &thread, 48)) { return } }
+                if kind == "done" && crate::data::bot_chat(&thread) { if crate::present::thread::last_input_backend(&hub.tail(&thread, 48).await) { return } }
                 let text_body = body(&kind, &text);
                 let now = now_ms() / 1000;
                 let looks = desks.live(&hub);
@@ -271,7 +271,7 @@ impl Observer for Alerts {
                 // for notify.desk.timeout.s, active_at, and category filters (if !watched applies only to desktop toasts above).
                 {
                     let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };
-                    let last = if kind == "done" && text.is_empty() { let m = hub.model().await; m.page(&hub.store, &thread, 0, 8).ok().and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty()).map(|r| r.text.clone())).unwrap_or_default() } else { String::new() };
+                    let last = if kind == "done" && text.is_empty() { hub.page(&thread, 0, 8).await.ok().and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty()).map(|r| r.text.clone())).unwrap_or_default() } else { String::new() };
                     let dedup_key = if stamp.is_empty() { key.clone() } else if key.is_empty() { stamp.clone() } else { format!("{key}:{stamp}") };
                     crate::push::alert(&hub, &thread, &kind, &dedup_key, &phone_body(&kind, &text, &last), &ask, now).await;
                 }

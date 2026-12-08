@@ -240,7 +240,7 @@ impl Bots {
         let q: String = gs(a, "query").chars().take(200).collect::<String>().to_lowercase(); let before = a.get("before").and_then(Value::as_u64).unwrap_or(0);
         let (mut rows, mut at, mut more): (Vec<Value>, u64, bool) = (vec![], 0, true);
         while rows.len() < 21 && more {
-            let page = self.hub.model().await.page(&self.hub.store, &owner, at, 32);
+            let page = self.hub.page(&owner, at, 32).await;
             let Ok(page) = page else { return (true, json!({"error":"Owner history unavailable; do not infer missing context or acknowledge an important ask. Escalate to the coordinator."})) };
             for r in page.rows.iter().filter(|r| r.kind == "msg" && r.thread == owner && (before == 0 || r.seq < before) && (q.is_empty() || r.text.to_lowercase().contains(&q))) { if rows.len() < 21 && !rows.iter().any(|x| x["seq"] == r.seq) { rows.push(json!({"seq":r.seq,"id":r.id,"role":r.role,"text":r.text,"at":r.at})) } }
             let low = page.rows.iter().map(|r| r.ord).min().unwrap_or(0); more = low > 1 && low != at && !page.rows.is_empty() && page.below > 0; at = low;

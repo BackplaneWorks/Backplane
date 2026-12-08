@@ -75,13 +75,17 @@ pub async fn projects(hub: &Arc<Hub>, q: &str) -> Value {
 
 /// Improvements.context: the app's version, the source thread's project and account binding, and every project that is not removed and whose folder (if it has one) is there.
 pub async fn context(hub: &Arc<Hub>, thread: &str) -> Value {
-    let (project, owns, mut projects) = {
+    let (project, owns, raw_projects) = {
         let m = hub.model().await;
         let t = m.threads.get(thread).filter(|t| !t.deleted);
-        let mut ps: Vec<(&String, &crate::model::ProjectMeta)> = m.projects.iter().filter(|(_, p)| !p.removed && (p.root.is_empty() || std::path::Path::new(&p.root).is_dir())).collect();
-        ps.sort_by(|a, b| a.0.cmp(b.0));
-        (t.map(|t| t.project.clone()).unwrap_or_default(), t.map(|t| t.provider.clone()), ps.into_iter().map(|(id, p)| json!({"id":id,"title":p.title,"root":p.root})).collect::<Vec<_>>())
+        let mut ps: Vec<(String, String, String)> = m.projects.iter().filter(|(_, p)| !p.removed).map(|(id, p)| (id.clone(), p.title.clone(), p.root.clone())).collect();
+        ps.sort_by(|a, b| a.0.cmp(&b.0));
+        (t.map(|t| t.project.clone()).unwrap_or_default(), t.map(|t| t.provider.clone()), ps)
     };
+    let mut projects: Vec<Value> = raw_projects.into_iter()
+        .filter(|(_, _, root)| root.is_empty() || std::path::Path::new(root).is_dir())
+        .map(|(id, title, root)| json!({"id":id,"title":title,"root":root}))
+        .collect();
     projects.shrink_to_fit();
     let binding = match &owns { Some(provider) => hub.setting(&format!("account.thread.{thread}.{provider}")).await.unwrap_or_default(), None => String::new() };
     json!({"appVersion":hub.cfg.version,"thread":thread,"project":project,"accountBinding":binding,"projects":projects})
@@ -105,7 +109,7 @@ pub async fn report(hub: &Arc<Hub>, thread: &str) -> Value {
     if done {
         let (mut before, mut seen) = (0u64, 0usize);
         'pages: while seen < 200 {
-            let page = { let m = hub.model().await; match m.page(&hub.store, thread, before, 32) { Ok(p) => p, Err(_) => break } };
+            let page = match hub.page(thread, before, 32).await { Ok(p) => p, Err(_) => break };
             if page.rows.is_empty() { break }
             let oldest = page.rows.iter().map(|r| r.ord).min().unwrap_or(0);
             for r in page.rows.iter().filter(|r| before == 0 || r.ord < before) { seen += 1; if seen > 200 { break 'pages } if r.kind == "msg" && r.role == "assistant" { body = limit(&r.text); break 'pages } }

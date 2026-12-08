@@ -334,15 +334,24 @@ impl Hub {
         static HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
         let key = crate::agents::bg::log(thread); let held_as = format!("{}|{thread}", self.store.path().display()); // (one cache for every hub in the process: tests run several)
         let calls = {
-            let m = self.model.read().await; let n = m.count(&key);
-            if n == 0 { return Value::Null }
-            let held = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == n).map(|(_, v)| v.clone());
-            match held { Some(v) => v, None => {
-                let rows: Vec<(String, String, String, u64)> = m.tail(&self.store, &key, crate::present::panels::SUB_WINDOW).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
-                drop(m);
-                let v = crate::present::panels::sub_log(&rows);
-                let mut c = CACHE.lock().unwrap(); let c = c.get_or_insert_with(Default::default); if c.len() > 64 { c.clear() } c.insert(held_as, (n, v.clone())); v
-            } }
+            let (n, cached, ents) = {
+                let m = self.model().await;
+                let n = m.count(&key);
+                if n == 0 { return Value::Null }
+                let held = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == n).map(|(_, v)| v.clone());
+                match held {
+                    Some(v) => (n, Some(v), Vec::new()),
+                    None => (n, None, m.tail_ents(&key, crate::present::panels::SUB_WINDOW)),
+                }
+            };
+            match cached {
+                Some(v) => v,
+                None => {
+                    let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&self.store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
+                    let v = crate::present::panels::sub_log(&rows);
+                    let mut c = CACHE.lock().unwrap(); let c = c.get_or_insert_with(Default::default); if c.len() > 64 { c.clear() } c.insert(held_as, (n, v.clone())); v
+                }
+            }
         };
         let host = HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
         json!({"host": host, "calls": calls})
@@ -352,8 +361,8 @@ impl Hub {
     pub(crate) async fn sub_view_for(&self, thread: &str, key: &str) -> Value {
         if key.is_empty() { return Value::Null }
         let log = self.sub_log_for(thread).await; if log.is_null() { return Value::Null }
-        let rows: Vec<(String, String, String, String, u64)> = { let m = self.model.read().await;
-            m.tail(&self.store, &crate::agents::bg::log(thread), crate::present::panels::VIEW_WINDOW).into_iter().filter(|r| r.role == key).map(|r| (r.id, r.role, r.akind, r.text, r.at)).collect() };
+        let rows: Vec<(String, String, String, String, u64)> = self.tail(&crate::agents::bg::log(thread), crate::present::panels::VIEW_WINDOW)
+            .await.into_iter().filter(|r| r.role == key).map(|r| (r.id, r.role, r.akind, r.text, r.at)).collect();
         let now = crate::agents::now_s();
         let view = |st: &crate::state::State| crate::present::panels::sub_view(st, thread, key, &rows, &log, now);
         crate::statehost::policies().and_then(|p| p.with_state(view)).unwrap_or_else(|| view(&Default::default())) // (no policy yet: its log alone)
@@ -364,10 +373,7 @@ impl Hub {
         let Some(oldest) = page.rows.iter().map(|r| r.ord).min() else { return false };
         let older = match far {
             Some(f) => f.page(thread, oldest, 32).map(|p| p.rows),
-            None => {
-                let picks = { let m = self.model.read().await; m.page_picks(thread, oldest, 32) };
-                crate::model::Model::hydrate_page(&self.store, picks).ok().map(|p| p.rows)
-            }
+            None => self.page(thread, oldest, 32).await.ok().map(|p| p.rows),
         };
         let mut rows = older.unwrap_or_default(); rows.sort_by(|a, b| b.seq.cmp(&a.seq));
         crate::present::thread::last_input_backend(&rows)
@@ -381,7 +387,7 @@ impl Hub {
             Some(f) => (f.page(thread, before, 32)?, None),
             None => {
                 let (picks, ctx_e) = {
-                    let m = self.model.read().await;
+                    let m = self.model().await;
                     if !m.threads.contains_key(thread) { return None }
                     let picks = m.page_picks(thread, before, 32);
                     let ctx_e = if before != 0 { Some(m.latest_context_ents(thread, 128)) } else { None };
@@ -406,7 +412,12 @@ impl Hub {
             let rows = crate::model::Model::hydrate_latest_context(&self.store, &ents).unwrap_or_default();
             let has_u = rows.iter().any(|r| r.kind == "msg" && r.role == "user");
             let has_a = rows.iter().any(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty());
-            if (has_u && has_a) || ents.len() < 128 { rows } else { let m = self.model.read().await; m.latest_context(&self.store, thread).unwrap_or_default() }
+            if (has_u && has_a) || ents.len() < 128 {
+                rows
+            } else {
+                let all_ents = { let m = self.model().await; m.latest_context_ents(thread, usize::MAX) };
+                crate::model::Model::hydrate_latest_context(&self.store, &all_ents).unwrap_or_default()
+            }
         } else {
             vec![]
         };

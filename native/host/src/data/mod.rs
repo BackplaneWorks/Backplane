@@ -169,11 +169,80 @@ pub(crate) const SCRATCH_CLOSED: &str = "New chats start in a project. The chats
 /// A thread's row preview, kept with the thread's tip (`Model::tip`): read from the log only when the thread has had an entry since (every list read a page of
 /// every thread's log before). One table per log, bounded.
 static PREVIEWS: std::sync::LazyLock<Mutex<HashMap<(std::path::PathBuf, String), ((usize, u32, usize, u32), String)>>> = std::sync::LazyLock::new(Default::default);
+/// Lightweight snapshot of a local thread captured under a brief `model.read` guard.
+/// All store hydration (`preview_picks`), policy reads, and filesystem checks run after the guard is dropped.
+pub(super) struct ThreadSnap {
+    meta: crate::model::ThreadMeta,
+    tip: (usize, u32, usize, u32),
+    preview: Option<String>,
+    preview_picks: Option<crate::model::PagePicks>,
+}
+impl ThreadSnap {
+    pub(super) fn capture(store_path: &std::path::Path, m: &crate::model::Model, id: &str) -> Option<Self> {
+        let t = m.threads.get(id).filter(|t| !t.deleted)?;
+        let tip = m.tip(id);
+        let key = (store_path.to_path_buf(), id.to_string());
+        let preview = PREVIEWS.lock().unwrap().get(&key).filter(|(t0, _)| *t0 == tip).map(|(_, p)| p.clone());
+        let preview_picks = if preview.is_none() { Some(m.page_picks(id, 0, 8)) } else { None };
+        Some(Self { meta: t.clone(), tip, preview, preview_picks })
+    }
+    pub(super) fn capture_many<'a>(store_path: &std::path::Path, m: &crate::model::Model, ids: impl IntoIterator<Item = &'a str>) -> HashMap<String, Self> {
+        let mut out = HashMap::new();
+        for id in ids {
+            if !out.contains_key(id) {
+                if let Some(s) = Self::capture(store_path, m, id) {
+                    out.insert(id.to_string(), s);
+                }
+            }
+        }
+        out
+    }
+}
+fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
+    if let Some(p) = &snap.preview { return p.clone() }
+    let p = snap.preview_picks.clone()
+        .and_then(|picks| crate::model::Model::hydrate_page(&hub.store, picks).ok())
+        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW)))
+        .unwrap_or_default();
+    let key = (hub.store.path().to_path_buf(), id.to_string());
+    let mut c = PREVIEWS.lock().unwrap();
+    if c.len() > 20_000 { c.clear() }
+    c.insert(key, (snap.tip, p.clone()));
+    p
+}
+#[cfg(test)]
 fn preview_of(hub: &Hub, m: &crate::model::Model, id: &str) -> String {
-    let key = (hub.store.path().to_path_buf(), id.to_string()); let tip = m.tip(id);
+    let tip = m.tip(id);
+    let key = (hub.store.path().to_path_buf(), id.to_string());
     if let Some((t, p)) = PREVIEWS.lock().unwrap().get(&key) { if *t == tip { return p.clone() } }
-    let p = m.page(&hub.store, id, 0, 8).ok().and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW))).unwrap_or_default();
+    let picks = m.page_picks(id, 0, 8);
+    let p = crate::model::Model::hydrate_page(&hub.store, picks).ok()
+        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW)))
+        .unwrap_or_default();
     let mut c = PREVIEWS.lock().unwrap(); if c.len() > 20_000 { c.clear() } c.insert(key, (tip, p.clone())); p
+}
+/// Lightweight snapshot of local projects captured under a brief `model.read` guard.
+pub(super) struct ProjectSnap {
+    title: String,
+    root: String,
+    /// Populated only when `statehost::policies()` is None (startup / unit-test fallback).
+    fallback_threads: Vec<(String, bool, u64)>,
+}
+pub(super) fn capture_projects(m: &crate::model::Model) -> HashMap<String, ProjectSnap> {
+    let need_fallback = crate::statehost::policies().is_none();
+    let mut out: HashMap<String, ProjectSnap> = m.projects.iter()
+        .filter(|(id, p)| !p.removed && *id != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id))
+        .map(|(id, p)| (id.clone(), ProjectSnap { title: p.title.clone(), root: p.root.clone(), fallback_threads: Vec::new() }))
+        .collect();
+    if need_fallback {
+        for (tid, t) in &m.threads {
+            if t.deleted { continue }
+            if let Some(ps) = out.get_mut(&t.project) {
+                ps.fallback_threads.push((tid.clone(), t.archived, t.activity.max(t.created)));
+            }
+        }
+    }
+    out
 }
 #[derive(Default)]
 pub(super) struct ThreadRowState {
@@ -235,11 +304,11 @@ impl ThreadRowBatch {
     }
 }
 
-pub(super) fn thread_json_batched(hub: &Hub, m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>, batch: &ThreadRowBatch) -> Option<Value> {
-    let t = m.threads.get(id).filter(|t| !t.deleted)?;
+pub(super) fn thread_json_batched_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks: &HashMap<String, u64>, batch: &ThreadRowBatch) -> Value {
+    let t = &snap.meta;
     let waiting = asks.get(id).copied().unwrap_or(0);
     let state = if waiting > 0 { "asking" } else { match t.turn.as_str() { "running" => "working", "failed" => "failed", _ => "idle" } };
-    let preview = preview_of(hub, m, id);
+    let preview = preview_from_snap(hub, id, snap);
     let st = batch.rows.get(id);
     let (pinned, settled, settled_at) = st.map_or((false, false, 0), |s| (s.pinned, s.settled, s.settled_at));
     let raw_model = st.filter(|s| !s.model.is_empty()).map_or_else(|| t.model.clone(), |s| s.model.clone());
@@ -254,15 +323,15 @@ pub(super) fn thread_json_batched(hub: &Hub, m: &crate::model::Model, id: &str, 
         if !pm.is_null() && pm["phase"] != "off" { row["planMode"] = pm.clone(); }
     }
     with_fork_of(&mut row, id); with_ctx(&mut row, &setting_of(&format!("usage.{id}")));
-    Some(row)
+    row
 }
 
-fn thread_json(hub: &Hub, m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>) -> Option<Value> {
-    let t = m.threads.get(id).filter(|t| !t.deleted)?;
+pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks: &HashMap<String, u64>) -> Value {
+    let t = &snap.meta;
     let waiting = asks.get(id).copied().unwrap_or(0);
     let state = if waiting > 0 { "asking" } else { match t.turn.as_str() { "running" => "working", "failed" => "failed", _ => "idle" } };
     // what was last said, not the last tool call or a design step's record; a thread with only activity shows nothing
-    let preview = preview_of(hub, m, id);
+    let preview = preview_from_snap(hub, id, snap);
     let (pinned, settled, settled_at) = flags(hub, id);
     // a model chosen within the provider is a ModesSet (the policy state), a switch of provider a ProviderSet (the model's fold)
     // `status`: the sidebar dot's word (signal.rs, children's work included): "finished" is the desktop's green dot, a turn done and not yet settled
@@ -289,7 +358,11 @@ fn thread_json(hub: &Hub, m: &crate::model::Model, id: &str, asks: &HashMap<Stri
         "memory":crate::bots::recall::progress::shown(&hub.cfg.home, id).unwrap_or(Value::Null)});
     if !plan_mode.is_null() && plan_mode["phase"] != "off" { row["planMode"] = plan_mode; }
     with_fork_of(&mut row, id); with_ctx(&mut row, &setting_of(&format!("usage.{id}")));
-    Some(row)
+    row
+}
+#[cfg(test)]
+fn thread_json(hub: &Hub, m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>) -> Option<Value> {
+    ThreadSnap::capture(hub.store.path(), m, id).map(|s| thread_json_from_snap(hub, id, &s, asks))
 }
 /// A fork's row names the thread it forked from (`forkOf`, the hub's `fork.<id>` record, present/keys.rs `forked`): a phone offers
 /// "Back to the original" (`thread.act back`) on it, as the desktop's header does. Left out for any other thread.
@@ -305,9 +378,9 @@ pub(super) fn run_hidden(thread: &str) -> bool {
     crate::state::is_mail_run_id(thread)
         || crate::statehost::policies().and_then(|p| p.with_state(|st| st.run_hidden(thread))).unwrap_or(false)
 }
-fn project_json(m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>) -> Option<Value> {
+pub(super) fn project_json_from_snap(projs: &HashMap<String, ProjectSnap>, id: &str, asks: &HashMap<String, u64>) -> Option<Value> {
     if id == crate::sidebar::SCRATCH || crate::sidebar::is_chats(id) { return None } // Conversation history (`history.list`) or Quick chats, not a project to start a thread in
-    let p = m.projects.get(id).filter(|p| !p.removed)?;
+    let p = projs.get(id)?;
     // Fast path via PebbleIndex: O(project_threads) under one policy read lock instead of 2x O(all_threads) + per-thread lock!
     let (count, settled, updated, waiting, pick, color_set, icon_set) = crate::statehost::policies()
         .and_then(|pol| pol.with_state(|st| {
@@ -331,11 +404,19 @@ fn project_json(m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>) 
             (count, settled, updated, waiting, pick, color_set, icon_set)
         }))
         .unwrap_or_else(|| {
-            let settled = m.threads.iter().filter(|(i, t)| t.project == id && !t.deleted && !t.archived && !run_hidden(i) && flags_of(i).1).count();
-            let ts: Vec<_> = m.threads.iter().filter(|(i, t)| t.project == id && !t.deleted && !run_hidden(i)).collect();
-            let count = ts.iter().filter(|(_, t)| !t.archived).count();
-            let updated = ts.iter().map(|(_, t)| t.activity.max(t.created)).max().unwrap_or(0);
-            let waiting: u64 = ts.iter().map(|(i, _)| asks.get(*i).copied().unwrap_or(0)).sum();
+            let mut count = 0usize;
+            let mut settled = 0usize;
+            let mut updated = 0u64;
+            let mut waiting = 0u64;
+            for (tid, archived, ts) in &p.fallback_threads {
+                if run_hidden(tid) { continue }
+                if !*archived {
+                    count += 1;
+                    if flags_of(tid).1 { settled += 1; }
+                }
+                updated = updated.max(*ts);
+                waiting += asks.get(tid).copied().unwrap_or(0);
+            }
             (count, settled, updated, waiting, setting_of(&format!("project.pick.{id}")), setting_of(&format!("project.color.{id}")), setting_of(&format!("project.icon.{id}")))
         });
     let color = crate::present::badge::color_eff(&color_set, &pick, id).to_string();
@@ -361,34 +442,34 @@ pub(super) fn with_far<R>(hub: &Hub, want: &str, f: impl FnOnce(&machines::Far, 
 }
 /// The merged project rows (projects.list, and what is pushed when one moves): one row per project key over every machine (present/merged.rs):
 /// this hub's copy, else a linked machine's, holds the others' counts; `key`, `machines` (chips), `default` (where new work runs) on each.
-fn merged_rows(g: &crate::model::Model, asks: &HashMap<String, u64>, far: &machines::Far, un: &crate::present::screen::Unified) -> Vec<(u64, String, Value)> {
+fn merged_rows(projs: &HashMap<String, ProjectSnap>, asks: &HashMap<String, u64>, far: &machines::Far, un: &crate::present::screen::Unified) -> Vec<(u64, String, Value)> {
     let ps = machines::partners(far, "", un.far);
-    let mut items: Vec<(u64, String, Value)> = g.projects.keys().filter_map(|i| project_json(g, i, asks).map(|mut v| { if let Some(x) = ps.get(i) { machines::join_project(&mut v, x, un) } (v["updatedAt"].as_u64().unwrap_or(0), i.clone(), v) })).collect();
+    let mut items: Vec<(u64, String, Value)> = projs.keys().filter_map(|i| project_json_from_snap(projs, i, asks).map(|mut v| { if let Some(x) = ps.get(i) { machines::join_project(&mut v, x, un) } (v["updatedAt"].as_u64().unwrap_or(0), i.clone(), v) })).collect();
     items.extend(machines::project_rows(far, "", un.far, un).into_iter().map(|(a, i, mut v)| { if let Some(x) = ps.get(&i) { machines::join_project(&mut v, x, un) } (a, i, v) }));
     items.extend(machines::off_rows(un));
     for it in items.iter_mut() { machines::merged_fields(&mut it.2, un); }
     items
 }
 /// One merged project row by its id ("" pick), for a push.
-fn merged_row(hub: &Hub, g: &crate::model::Model, asks: &HashMap<String, u64>, id: &str) -> Option<Value> {
-    with_far(hub, "", |far, un, _| merged_rows(g, asks, far, un).into_iter().find(|x| x.1 == id).map(|x| x.2))
+fn merged_row(hub: &Hub, projs: &HashMap<String, ProjectSnap>, asks: &HashMap<String, u64>, id: &str) -> Option<Value> {
+    with_far(hub, "", |far, un, _| merged_rows(projs, asks, far, un).into_iter().find(|x| x.1 == id).map(|x| x.2))
 }
-/// Builds a batch of local and far thread rows, computing `signal::index` and `ComboCache` once per state.
-pub(super) fn thread_rows_batch(hub: &Hub, g: &crate::model::Model, ids: &[String], asks: &HashMap<String, u64>, join: &HashMap<String, String>) -> HashMap<String, Value> {
+/// Builds a batch of local and far thread rows from pre-captured `ThreadSnap`s without holding `model.read`.
+pub(super) fn thread_rows_batch_from_snaps(hub: &Hub, snaps: &HashMap<String, ThreadSnap>, ids: &[String], asks: &HashMap<String, u64>, join: &HashMap<String, String>) -> HashMap<String, Value> {
     let mut local_ids: Vec<String> = Vec::new();
     let mut far_ids: Vec<String> = Vec::new();
     for id in ids {
-        if !id.contains('~') || g.threads.contains_key(id) {
+        if snaps.contains_key(id) {
             local_ids.push(id.clone());
-        } else {
+        } else if id.contains('~') {
             far_ids.push(id.clone());
         }
     }
     let batch = ThreadRowBatch::build(hub, &local_ids);
     let mut out = HashMap::with_capacity(ids.len());
     for id in &local_ids {
-        if let Some(v) = thread_json_batched(hub, g, id, asks, &batch) {
-            out.insert(id.clone(), v);
+        if let Some(snap) = snaps.get(id) {
+            out.insert(id.clone(), thread_json_batched_from_snap(hub, id, snap, asks, &batch));
         }
     }
     if !far_ids.is_empty() {
@@ -415,16 +496,17 @@ pub(super) fn thread_rows_batch(hub: &Hub, g: &crate::model::Model, ids: &[Strin
     out
 }
 /// A thread row of this hub or of a linked machine (`<link>~<id>`, built from its mirror: no log to read, so its preview is the mirror's last words).
-fn thread_row(hub: &Hub, m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>, join: &HashMap<String, String>) -> Option<Value> {
-    if !id.contains('~') || m.threads.contains_key(id) { return thread_json(hub, m, id, asks) }
+pub(super) fn thread_row_from_snap(hub: &Hub, snap: Option<&ThreadSnap>, id: &str, asks: &HashMap<String, u64>, join: &HashMap<String, String>) -> Option<Value> {
+    if let Some(s) = snap { return Some(thread_json_from_snap(hub, id, s, asks)) }
+    if !id.contains('~') { return None }
     let far = hub.far();
     let preview = far.as_ref().and_then(|f| f.page(id, 0, 8)).and_then(|pg| pg.rows.iter().filter(|r| r.thread == id).find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(|r| clip(&shown_text(&r.text), PREVIEW))).unwrap_or_default();
     hub.mirrors().shown(|fars| { let (mname, st) = machines::holder(fars, id)?; let t = st.threads.get(id)?;
         machines::thread_json(id, st, &machines::project_shown(&t.project, join), &hub.mirrors().mark(mname), &preview) })
 }
 /// A thread just made on a linked machine: from its mirror when that has it already, else what is known (the mirror catches up and the phone's list pushes it again).
-fn far_made(hub: &Hub, m: &crate::model::Model, id: &str, project: &str, title: &str) -> Value {
-    if let Some(t) = thread_row(hub, m, id, &HashMap::new(), &HashMap::new()) { return t }
+pub(super) fn far_made_from_snap(hub: &Hub, snap: Option<&ThreadSnap>, id: &str, project: &str, title: &str) -> Value {
+    if let Some(t) = thread_row_from_snap(hub, snap, id, &HashMap::new(), &HashMap::new()) { return t }
     let mark = hub.mirrors().shown(|far| far.iter().find(|(_, st)| st.projects.contains_key(project)).map(|(n, _)| hub.mirrors().mark(n))).unwrap_or_else(|| json!(null));
     json!({"id":id,"project":project,"title":title,"state":"idle","updatedAt":now_ms(),"pinned":false,"settled":false,"settledAt":0,"archived":false,"provider":"","model":"","effort":"","runtime":"","chip":"","preview":"","waiting":0,"status":"","parent":"","history":false,"mark":mark})
 }
@@ -547,8 +629,15 @@ fn backend_of(rows: &[crate::model::Row], older: Vec<crate::model::Row>) -> Hash
 }
 /// The backend replies on the newest page of a local thread (what its chat leaves out: `present::thread::backend_replies`)
 pub async fn backend_now(hub: &Hub, th: &str) -> HashSet<String> {
-    let m = hub.model().await; let Ok(page) = m.page(&hub.store, th, 0, 32) else { return HashSet::new() };
-    let o = oldest_ord(&page.rows); backend_of(&page.rows, if o > 1 { m.page(&hub.store, th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] })
+    let (picks, older_picks) = {
+        let m = hub.model().await;
+        let picks = m.page_picks(th, 0, 32);
+        let older_picks = picks.picks.iter().map(|e| e.ord as u64).min().filter(|&o| o > 1).map(|o| m.page_picks(th, o, 32));
+        (picks, older_picks)
+    };
+    let Ok(page) = crate::model::Model::hydrate_page(&hub.store, picks) else { return HashSet::new() };
+    let older = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
+    backend_of(&page.rows, older)
 }
 fn oldest_ord(rows: &[crate::model::Row]) -> u64 { rows.iter().map(|r| r.ord).min().unwrap_or(0) }
 /// Whether `thread` is a bot's conversation (the uberbot's chat among them), from the hub's state; false before the state is up
@@ -717,21 +806,22 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let th = s(p, "thread");
     // a thread of a linked machine, as this hub mirrors it: its page from the mirror (no asks or live text here)
     if th.contains('~') && !hub.model().await.threads.contains_key(th) { if let Some(f) = hub.far().filter(|f| f.has(th)) {
-        let mut r = far_entries(&f, th, p, far_bot(hub, th))?; let g = hub.model().await; let join = with_far(hub, "", |_, un, _| un.far.clone());
-        if let Some(t) = thread_row(hub, &g, th, &HashMap::new(), &join) { r["thread"] = t } // (the mirror knows its title, project and machine)
+        let mut r = far_entries(&f, th, p, far_bot(hub, th))?; let join = with_far(hub, "", |_, un, _| un.far.clone());
+        if let Some(t) = thread_row_from_snap(hub, None, th, &HashMap::new(), &join) { r["thread"] = t } // (the mirror knows its title, project and machine)
         return Ok(r) } }
     let before: u64 = s(p, "before").parse().unwrap_or(0);
     let bot = bot_chat(th);
-    let (thread, picks, older_picks) = {
+    let (snap, picks, older_picks) = {
         let m = hub.model().await;
-        let asks = open_ask_counts(hub);
-        let thread = thread_json(hub, &m, th, &asks).ok_or_else(|| err("unknown thread"))?;
+        let snap = ThreadSnap::capture(hub.store.path(), &m, th).ok_or_else(|| err("unknown thread"))?;
         let picks = m.page_picks(th, before, limit_of(p, 40, 32));
         let older_picks = if bot {
             picks.picks.iter().map(|e| e.ord as u64).min().filter(|&o| o > 1).map(|o| m.page_picks(th, o, 32))
         } else { None };
-        (thread, picks, older_picks)
+        (snap, picks, older_picks)
     };
+    let asks = open_ask_counts(hub);
+    let thread = thread_json_from_snap(hub, th, &snap, &asks);
     let page = crate::model::Model::hydrate_page(&hub.store, picks).map_err(err)?;
     let ids: HashSet<u64> = page.ids.iter().filter_map(|i| i.parse().ok()).collect();
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
@@ -804,7 +894,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
 }
 
 /// The newest rows of a thread, oldest first.
-async fn tail_of(hub: &Hub, th: &str) -> Vec<crate::model::Row> { let m = hub.model().await; let mut v = m.tail(&hub.store, th, 48); v.sort_by_key(|r| r.ord); v }
+async fn tail_of(hub: &Hub, th: &str) -> Vec<crate::model::Row> { let mut v = hub.tail(th, 48).await; v.sort_by_key(|r| r.ord); v }
 fn noise_rows(rows: &[crate::model::Row]) -> impl Iterator<Item = (&str, bool, &str, &str, &str)> { rows.iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.akind.as_str(), r.text.as_str())) }
 /// Whether activity `act`, among the thread's newest rows, shows (`present::thread::Noise`: a warning said again word for word does not).
 async fn noise_shows(hub: &Hub, th: &str, act: &str) -> bool {
@@ -984,8 +1074,9 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         "projects.list" => {
             // a machine just linked whose origins are not known yet is asked first (bounded), so its copies are in the merged rows of this answer
             for l in crate::mirror::unknown_links(hub) { let _ = tokio::time::timeout(Duration::from_secs(3), crate::mirror::ask_origins(hub, &l)).await; }
-            let g = hub.model().await; let asks = open_ask_counts(hub);
-            let (items, chips) = with_far(hub, s(p, "machine"), |far, un, pick| (machines::pick_rows(merged_rows(&g, &asks, far, un), pick), machines::chips(far, un, pick)));
+            let projs = { let g = hub.model().await; capture_projects(&g) };
+            let asks = open_ask_counts(hub);
+            let (items, chips) = with_far(hub, s(p, "machine"), |far, un, pick| (machines::pick_rows(merged_rows(&projs, &asks, far, un), pick), machines::chips(far, un, pick)));
             let (projects, next) = page_of(items, limit_of(p, 50, 200), s(p, "before")); Ok(json!({"projects":projects,"next":next,"machines":chips})) }
         // the sidebar's sections (docs/ALWAYS-ON.md section 8, present/sections.rs), the same the window draws: Needs you, Pinned, Active, the groups, Quiet;
         // `open` the folds opened ("sec:quiet", "sec:group:<gid>"), `query` the search, `page` a project's key for its page ("pageDone": its Done open).
@@ -1042,25 +1133,37 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         "threads.list" => { let at = hub.setting("home.at").await.unwrap_or_default(); let farv = hub.far();
             // the old copy of a thread the home took to another machine (the uberbot's, a bot's) is not listed: that machine's is (net/homemove.rs)
             let moved = |id: &str, project: &str| crate::net::homemove::moved_thread(&at, id, Some(project), &|x| farv.as_ref().map_or(false, |f| f.has(x))).is_some();
-            let g = hub.model().await; let asks = open_ask_counts(hub); let (proj, arch) = (s(p, "project"), p["archived"] == true);
+            let (proj, arch) = (s(p, "project"), p["archived"] == true);
             // `settled`: true is only the Settled shelf (newest settle first), false only the rest (newest activity first); left out, both, as before
             let want = p.get("settled").and_then(Value::as_bool);
             let lim = limit_of(p, 50, 200);
+            let local_raw: Vec<(String, u64)> = {
+                let g = hub.model().await;
+                g.threads.iter()
+                    .filter(|(i, t)| !t.deleted && t.archived == arch && (proj.is_empty() || t.project == proj) && t.project != crate::sidebar::SCRATCH && !crate::state::is_mail_run_id(i) && !moved(i, &t.project))
+                    .map(|(i, t)| (i.clone(), ms(t.activity.max(t.created))))
+                    .collect()
+            };
             // the linked machines' threads are listed with this hub's, newest first across machines (`machine`: "" every machine, "@here", or one machine's name)
             let (mut keyed, join, chips) = with_far(hub, s(p, "machine"), |far, un, pick| {
-                let mut keyed: Vec<(u64, String)> = if machines::here_on(pick) { g.threads.iter().filter(|(i, t)| !t.deleted && !run_hidden(i) && t.archived == arch && (proj.is_empty() || t.project == proj) && t.project != crate::sidebar::SCRATCH && !moved(i, &t.project)).filter_map(|(i, t)| {
-                    let (_, settled, at) = flags_of(i);
-                    if want.map_or(false, |w| w != settled) { return None }
-                    Some((if want == Some(true) { at } else { ms(t.activity.max(t.created)) }, i.clone())) }).collect() } else { vec![] };
+                let mut keyed: Vec<(u64, String)> = if machines::here_on(pick) {
+                    local_raw.into_iter().filter(|(i, _)| !run_hidden(i)).filter_map(|(i, act_ms)| {
+                        let (_, settled, at) = flags_of(&i);
+                        if want.map_or(false, |w| w != settled) { return None }
+                        Some((if want == Some(true) { at } else { act_ms }, i))
+                    }).collect()
+                } else { vec![] };
                 keyed.extend(machines::thread_keys(far, pick, un.far, proj, arch, want));
                 (keyed, un.far.clone(), machines::chips(far, un, pick))
             });
             keyed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             if let Some((a, i)) = s(p, "before").split_once(':') { if let Ok(a) = a.parse::<u64>() { keyed.retain(|x| x.0 < a || (x.0 == a && x.1.as_str() > i)) } }
             let more = keyed.len() > lim; keyed.truncate(lim);
-            // only the page's threads are built in full (the preview reads the log)
+            // only the page's threads are built in full (the preview reads the log outside the model lock)
             let page_ids: Vec<String> = keyed.iter().map(|(_, i)| i.clone()).collect();
-            let mut built = thread_rows_batch(hub, &g, &page_ids, &asks, &join);
+            let snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, page_ids.iter().map(String::as_str)) };
+            let asks = open_ask_counts(hub);
+            let mut built = thread_rows_batch_from_snaps(hub, &snaps, &page_ids, &asks, &join);
             let mut items = vec![];
             for (at, i) in &keyed { if let Some(v) = built.remove(i) { items.push((*at, i.clone(), v)) } }
             let next = if more { keyed.last().map(|x| json!(format!("{}:{}", x.0, x.1))).unwrap_or(Value::Null) } else { Value::Null };
@@ -1086,8 +1189,13 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
             // the phone opens its New thread screen next and makes the first thread from it: no empty starter thread (desktop's + keeps one)
             rpc(hub, c, "project.add", json!({"path":path, "starter": false})).await?;
             for _ in 0..40 {
-                { let g = hub.model().await; let asks = HashMap::new();
-                  if let Some((id, _)) = g.projects.iter().find(|(_, x)| !x.removed && (x.root == want || x.root == path)) { if let Some(v) = project_json(&g, id, &asks) { return Ok(json!({"project":v})) } } }
+                let found = {
+                    let g = hub.model().await;
+                    g.projects.iter().find(|(_, x)| !x.removed && (x.root == want || x.root == path)).map(|(id, _)| (id.clone(), capture_projects(&g)))
+                };
+                if let Some((id, projs)) = found {
+                    if let Some(v) = project_json_from_snap(&projs, &id, &HashMap::new()) { return Ok(json!({"project":v})) }
+                }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             Err(err("the project was not added"))
@@ -1134,9 +1242,10 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
                     return Err(e);
                 }
             }
-            let g = hub.model().await; let asks = open_ask_counts(hub);
-            if far { return Ok(json!({"thread":far_made(hub, &g, &id, project, s(p, "title"))})) }
-            thread_json(hub, &g, &id, &asks).map(|t| json!({"thread":t})).ok_or_else(|| err("no thread was made"))
+            let snap = { let g = hub.model().await; ThreadSnap::capture(hub.store.path(), &g, &id) };
+            let asks = open_ask_counts(hub);
+            if far { return Ok(json!({"thread":far_made_from_snap(hub, snap.as_ref(), &id, project, s(p, "title"))})) }
+            snap.map(|s| json!({"thread":thread_json_from_snap(hub, &id, &s, &asks)})).ok_or_else(|| err("no thread was made"))
         }
         "message.send" => Ok(json!({"entry":send_message(hub, c, s(p, "thread"), s(p, "text"), s(p, "clientId"), p.get("attachments").unwrap_or(&Value::Null), p.get("voice").unwrap_or(&Value::Null), p.get("replyTo").unwrap_or(&Value::Null)).await?})),
         "attachment.get" => attachment_get(hub, p),
@@ -1247,7 +1356,7 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
                 if kind == "user" { with_attached(&mut en, &said) }
                 let bot = bot_chat(&th);
                 let backend = bot && {
-                    if !last_in.contains_key(&th) { let m = hub.model().await; let rows: Vec<crate::model::Row> = m.tail(&hub.store, &th, 48).into_iter().filter(|r| r.seq <= base).collect(); last_in.insert(th.clone(), crate::present::thread::turn_of(&rows)); }
+                    if !last_in.contains_key(&th) { let rows: Vec<crate::model::Row> = hub.tail(&th, 48).await.into_iter().filter(|r| r.seq <= base).collect(); last_in.insert(th.clone(), crate::present::thread::turn_of(&rows)); }
                     let t = last_in.get_mut(&th).unwrap(); t.step(id, role, s(&e, "text")) && role == "assistant" && !crate::present::thread::told_row(id)
                 };
                 if crate::present::thread::hidden(bot, id, role, s(&e, "text")) || backend { en["agentOnly"] = json!(true) }
@@ -1303,18 +1412,36 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
     if locks_moved { let l = ext::locks_now(hub).await; for sub in subs.lists() { out.push(d(sub, "locks", json!({"locks":l}))) } }
     for r in &swarms { for sub in subs.lists() { out.push(d(sub, "swarm", json!({"room":r}))) } }
     if upsert.is_empty() && gone.is_empty() && projects.is_empty() { return out }
-    let g = hub.model().await; let asks = open_ask_counts(hub);
-    for th in &upsert { if let Some(t) = thread_json(hub, &g, th, &asks) {
+    let (snaps, moved, projs) = {
+        let g = hub.model().await;
+        let snaps = ThreadSnap::capture_many(hub.store.path(), &g, upsert.iter().map(String::as_str));
+        let mut moved: Vec<String> = vec![];
+        for th in upsert.iter() {
+            if let Some(t) = g.threads.get(th) {
+                if !projects.iter().any(|(i, _)| *i == t.project) && !moved.contains(&t.project) {
+                    moved.push(t.project.clone());
+                }
+            }
+        }
+        let projs = if !moved.is_empty() || projects.iter().any(|(_, alive)| *alive) {
+            capture_projects(&g)
+        } else {
+            HashMap::new()
+        };
+        (snaps, moved, projs)
+    };
+    let moved: Vec<String> = moved.into_iter().filter(|pid| upsert.iter().any(|th| !run_hidden(th) && snaps.get(th).is_some_and(|s| s.meta.project == *pid))).collect();
+    let asks = open_ask_counts(hub);
+    for th in &upsert { if let Some(s) = snaps.get(th) {
+        let t = thread_json_from_snap(hub, th, s, &asks);
         let targets: Vec<u64> = if run_hidden(th) { subs.threads(th) } else { subs.lists().into_iter().chain(subs.threads(th)).collect() };
         for sub in targets { out.push(d(sub, "thread", json!({"thread":t}))) }
     } }
-    // a project's counts (threads, settled) move with its threads
-    let moved: Vec<String> = { let mut v: Vec<String> = vec![]; for th in upsert.iter() { if !run_hidden(th) { if let Some(t) = g.threads.get(th) { if !projects.iter().any(|(i, _)| *i == t.project) && !v.contains(&t.project) { v.push(t.project.clone()) } } } } v };
     // pushed only when a count moved (a message in a thread leaves them as they were)
-    for pid in &moved { if let Some(pj) = merged_row(hub, &g, &asks, pid) { let key = (pj["threadCount"].as_u64().unwrap_or(0), pj["settledCount"].as_u64().unwrap_or(0));
+    for pid in &moved { if let Some(pj) = merged_row(hub, &projs, &asks, pid) { let key = (pj["threadCount"].as_u64().unwrap_or(0), pj["settledCount"].as_u64().unwrap_or(0));
         if subs.counts.insert(pid.clone(), key) != Some(key) { for sub in subs.lists() { out.push(d(sub, "project", json!({"project":pj}))) } } } }
     for th in &gone { for sub in subs.lists().into_iter().chain(subs.threads(th)) { out.push(d(sub, "thread.removed", json!({"id":th}))) } }
-    for (id, alive) in &projects { for sub in subs.lists() { match alive.then(|| merged_row(hub, &g, &asks, id)).flatten() { Some(p) => out.push(d(sub, "project", json!({"project":p}))), None => out.push(d(sub, "project.removed", json!({"id":id}))) } } }
+    for (id, alive) in &projects { for sub in subs.lists() { match alive.then(|| merged_row(hub, &projs, &asks, id)).flatten() { Some(p) => out.push(d(sub, "project", json!({"project":p}))), None => out.push(d(sub, "project.removed", json!({"id":id}))) } } }
     out
 }
 /// The pushes for the linked machines' threads, which no log line of this hub announces: their mirrors are read again every few seconds, and what moved is pushed
@@ -1322,11 +1449,15 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
 async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
     let mut out = vec![];
     let join = with_far(hub, "", |_, un, _| un.far.clone());
-    let g = hub.model().await; let asks = HashMap::new();
     if !subs.lists().is_empty() {
         let ids: Vec<String> = with_far(hub, "", |far, un, pick| machines::thread_keys(far, pick, un.far, "", false, None).into_iter().chain(machines::thread_keys(far, pick, un.far, "", true, None)).map(|x| x.1).collect());
+        let (snaps, projs) = {
+            let g = hub.model().await;
+            (ThreadSnap::capture_many(hub.store.path(), &g, ids.iter().map(String::as_str)), capture_projects(&g))
+        };
+        let asks = HashMap::new();
         let first = subs.far_seen.is_none(); let mut seen = subs.far_seen.take().unwrap_or_default(); let mut now = HashMap::new();
-        for id in &ids { if let Some(t) = thread_row(hub, &g, id, &asks, &join) {
+        for id in &ids { if let Some(t) = thread_row_from_snap(hub, snaps.get(id), id, &asks, &join) {
             let digest = format!("{}|{}|{}|{}|{}|{}|{}|{}", t["updatedAt"], t["state"], t["title"], t["settled"], t["archived"], t["pinned"], t["project"], t["mark"]["away"]);
             if !first && seen.get(id) != Some(&digest) { for sub in subs.lists() { out.push(d(sub, "thread", json!({"thread":t}))) } }
             now.insert(id.clone(), digest); } }
@@ -1335,7 +1466,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
         // the merged project rows move with no log line here (a linked machine's origins learned, it away or back, its rows from the registry): each
         // row that changed is pushed, one that went is removed
         let asks = open_ask_counts(hub);
-        let rows: HashMap<String, Value> = with_far(hub, "", |far, un, _| merged_rows(&g, &asks, far, un).into_iter().map(|x| (x.1, x.2)).collect());
+        let rows: HashMap<String, Value> = with_far(hub, "", |far, un, _| merged_rows(&projs, &asks, far, un).into_iter().map(|x| (x.1, x.2)).collect());
         let firstp = subs.proj_seen.is_none(); let before = subs.proj_seen.take().unwrap_or_default(); let mut now: HashMap<String, String> = HashMap::new();
         for (id, r) in &rows { let digest = r.to_string(); if !firstp && before.get(id) != Some(&digest) { for sub in subs.lists() { out.push(d(sub, "project", json!({"project":r}))) } } now.insert(id.clone(), digest); }
         if !firstp { for id in before.keys().filter(|i| !now.contains_key(*i)) { for sub in subs.lists() { out.push(d(sub, "project.removed", json!({"id":id}))) } } }
@@ -1367,8 +1498,9 @@ fn far_seed(hub: &Hub, subs: &mut Subs, th: &str) {
 async fn memory_pushes(hub: &Hub, th: &str, subs: &Subs) -> Vec<Value> {
     let targets: Vec<u64> = subs.lists().into_iter().chain(subs.threads(th)).collect();
     if targets.is_empty() || th.is_empty() { return vec![] }
-    let g = hub.model().await; let asks = open_ask_counts(hub);
-    let Some(t) = thread_json(hub, &g, th, &asks) else { return vec![] };
+    let Some(snap) = ({ let g = hub.model().await; ThreadSnap::capture(hub.store.path(), &g, th) }) else { return vec![] };
+    let asks = open_ask_counts(hub);
+    let t = thread_json_from_snap(hub, th, &snap, &asks);
     targets.into_iter().map(|sub| d(sub, "thread", json!({"thread":t}))).collect()
 }
 /// Streamed text of a running turn.

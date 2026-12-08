@@ -74,15 +74,19 @@ async fn uber_status_excluding(hub: &Arc<Hub>, exclude_bots: &HashSet<String>, e
     };
     let mut messages = 0usize;
     if !uber_thread.is_empty() {
-        let m = hub.model().await;
-        if let Some(th) = m.threads.get(&uber_thread) {
-            if !th.deleted {
-                if let Ok(pg) = m.page(&hub.store, &uber_thread, 0, 64) {
-                    messages = pg.rows.iter().filter(|r| r.kind == "msg" && matches!(r.role.as_str(), "user" | "assistant")).count();
-                }
-                if messages == 0 && !th.last_user_msg.is_empty() {
-                    messages = 1;
-                }
+        let (picks, has_last_user) = {
+            let m = hub.model().await;
+            match m.threads.get(&uber_thread).filter(|th| !th.deleted) {
+                Some(th) => (Some(m.page_picks(&uber_thread, 0, 64)), !th.last_user_msg.is_empty()),
+                None => (None, false),
+            }
+        };
+        if let Some(picks) = picks {
+            if let Ok(pg) = crate::model::Model::hydrate_page(&hub.store, picks) {
+                messages = pg.rows.iter().filter(|r| r.kind == "msg" && matches!(r.role.as_str(), "user" | "assistant")).count();
+            }
+            if messages == 0 && has_last_user {
+                messages = 1;
             }
         }
     }
@@ -622,7 +626,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
         "home.deliver" => {
             let (th, msg) = (gs(p, "thread"), gs(p, "msg"));
             if hub.model().await.threads.get(th).map_or(true, |t| t.deleted) { return no("that thread is not here") }
-            let seen = { let m = hub.model().await; m.page(&hub.store, th, 0, 64).map(|pg| pg.rows.iter().any(|r| r.id == msg)).unwrap_or(false) };
+            let seen = hub.page(th, 0, 64).await.map(|pg| pg.rows.iter().any(|r| r.id == msg)).unwrap_or(false);
             if seen { return ok(json!({"seen": true})) }
             match hub.rpc_for("thread.deliver") { Some(h) => { let r = h.call(hub, &Caller { gen: "home".into(), client: 0 }, &json!(0), "thread.deliver", p).await.into_iter().next().unwrap_or(Value::Null); if r["ok"] == true { ok(json!({})) } else { no(gs(&r, "error")) } } None => no("agents are not running") }
         }
@@ -753,7 +757,7 @@ pub async fn recover(hub: &Arc<Hub>) {
 /// Whether `thread` here has the message `msg` already (a delivery made once, whatever restarts came between).
 async fn has_msg(hub: &Arc<Hub>, thread: &str, msg: &str) -> bool {
     if msg.is_empty() { return false }
-    let m = hub.model().await; m.page(&hub.store, thread, 0, 64).map(|pg| pg.rows.iter().any(|r| r.id == msg)).unwrap_or(false)
+    hub.page(thread, 0, 64).await.map(|pg| pg.rows.iter().any(|r| r.id == msg)).unwrap_or(false)
 }
 async fn deliver_held(hub: &Arc<Hub>, mut m: Moving, moved: bool) {
     let mut failed: Vec<Value> = vec![];

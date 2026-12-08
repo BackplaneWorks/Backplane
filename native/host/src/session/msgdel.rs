@@ -33,28 +33,40 @@ pub fn check(m: &crate::model::Model, store: &crate::store::Store, thread: &str,
     if thread.contains('~') { return Err(ELSEWHERE) }
     let Some(th) = m.threads.get(thread).filter(|t| !t.deleted) else { return Err("unknown thread") };
     if msg.is_empty() { return Err(NO_MESSAGE) }
-    let lines = m.message_lines(store, thread, msg);
+    let ents = m.own_ents(thread);
+    check_ents(th, &ents, store, msg)
+}
+
+fn check_ents(th: &crate::model::ThreadMeta, ents: &[crate::model::Ent], store: &crate::store::Store, msg: &str) -> Result<String, &'static str> {
+    let lines = crate::model::Model::hydrate_message_lines(store, ents, msg);
     let Some((newest, role)) = lines.last().cloned() else { return Err(if streaming_id(msg) { STREAMING } else { NO_MESSAGE }) };
     if !matches!(role.as_str(), "user" | "assistant") { return Err(NOT_A_MESSAGE) }
     // the turn that is running: its prompt (the person's newest message before the turn began) and everything since. A turn still queued: everything since the last turn's end.
     let running = th.turn == "running";
     if running || th.pending > 0 {
-        let from = if running { prompt_line(m, store, thread, th.turn_seq).unwrap_or(th.turn_seq) } else { th.turn_seq + 1 };
+        let from = if running { prompt_line_ents(ents, store, th.turn_seq).unwrap_or(th.turn_seq) } else { th.turn_seq + 1 };
         if newest >= from { return Err(if running { IN_TURN } else { QUEUED }) }
     }
     Ok(role)
 }
 
 /// The log line of the person's newest message of `thread` before line `before`: the prompt of the turn that began there.
-fn prompt_line(m: &crate::model::Model, store: &crate::store::Store, thread: &str, before: u32) -> Option<u32> {
-    m.own_ents(thread).iter().rev().filter(|e| e.seq < before).take(64).find(|e| {
+fn prompt_line_ents(ents: &[crate::model::Ent], store: &crate::store::Store, before: u32) -> Option<u32> {
+    ents.iter().rev().filter(|e| e.seq < before).take(64).find(|e| {
         store.get(e.seq as usize - 1).ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()).map_or(false, |v| v["$"] == "MessagePosted" && v["role"] == "user")
     }).map(|e| e.seq)
 }
 
 /// Delete a thread's message. Ok once the delete is in the log (durable) and the model no longer lists the message.
 pub async fn delete_message(hub: &Arc<Hub>, thread: &str, msg: &str) -> Result<(), String> {
-    let role = { let m = hub.model().await; check(&m, &hub.store, thread, msg).map_err(str::to_string)? };
+    if thread.contains('~') { return Err(ELSEWHERE.to_string()) }
+    if msg.is_empty() { return Err(NO_MESSAGE.to_string()) }
+    let (th, ents) = {
+        let m = hub.model().await;
+        let Some(th) = m.threads.get(thread).filter(|t| !t.deleted).cloned() else { return Err("unknown thread".to_string()) };
+        (th, m.own_ents(thread))
+    };
+    let role = check_ents(&th, &ents, &hub.store, msg).map_err(str::to_string)?;
     hub.commit(&json!({"$":"MessageDeleted","thread":thread,"msg":msg,"role":role,"at":now_s()})).await.map_err(|_| "store write failed".to_string())?;
     Ok(())
 }
