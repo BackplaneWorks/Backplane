@@ -132,7 +132,9 @@ do {
 // 6. Optimistic pending state for slow Settings -> Machines actions
 do {
     expect(DPageActionPending.pendingLabel(action: "machine-home", value: "p1") == "Moving…", "machine-home -> Moving…")
+    expect(DPageActionPending.pendingLabel(action: "machine-home-replace", value: "p1") == "Moving…", "machine-home-replace -> Moving…")
     expect(DPageActionPending.pendingLabel(action: "alwayson-move", value: "p1") == "Moving…", "alwayson-move -> Moving…")
+    expect(DPageActionPending.pendingLabel(action: "alwayson-move-replace", value: "p1") == "Moving…", "alwayson-move-replace -> Moving…")
     expect(DPageActionPending.pendingLabel(action: "secret-save", value: "@signin\u{1f}p1\u{1f}claude") == "Sending…", "secret-save @signin -> Sending…")
     expect(DPageActionPending.pendingLabel(action: "secret-save", value: "@signin-sync") == "Sending…", "secret-save @signin-sync -> Sending…")
     expect(DPageActionPending.pendingLabel(action: "secret-save", value: "mcp-gh\u{1f}tok") == nil, "non-signin secret-save -> nil")

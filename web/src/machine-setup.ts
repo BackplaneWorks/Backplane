@@ -18,7 +18,9 @@ export interface MachineSetupApi {
 export function pendingActionLabel(action: string, value = ""): string | null {
   switch (action) {
     case "machine-home":
+    case "machine-home-replace":
     case "alwayson-move":
+    case "alwayson-move-replace":
       return trs("Moving…");
     case "secret-save":
       return value.startsWith("@signin") ? trs("Sending…") : null;
@@ -44,7 +46,7 @@ export function setupRequest(button: SetupButton, fields: Record<string,string>)
   if (!destination) throw Error("Choose a destination machine.");
   if (button.action === "machine-pair" && button.value && destination !== button.value)
     throw Error("Pairing destination mismatch.");
-  if (["enterprise-vm-connect","enterprise-vm-disconnect","machine-signin-open","machine-steps-hide","alwayson-move"].includes(button.action)
+  if (["enterprise-vm-connect","enterprise-vm-disconnect","machine-signin-open","machine-steps-hide","alwayson-move","alwayson-move-replace","machine-home-replace"].includes(button.action)
       && button.value !== destination) throw Error("Machine destination mismatch.");
   return {action:button.action,value:button.value,destination,fields};
 }

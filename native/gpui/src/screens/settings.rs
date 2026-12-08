@@ -120,7 +120,7 @@ impl Echo {
 /// Returns `None` for instant/local actions that do not need an optimistic busy state.
 pub fn pending_action_label(action: &str, value: &str) -> Option<&'static str> {
     match action {
-        "machine-home" | "alwayson-move" => Some("Moving…"),
+        "machine-home" | "machine-home-replace" | "alwayson-move" | "alwayson-move-replace" => Some("Moving…"),
         "secret-save" if value.starts_with("@signin") => Some("Sending…"),
         "machine-signin" | "machine-signin-sync" => Some("Starting…"),
         "machine-signin-install" => Some("Installing…"),
@@ -2289,7 +2289,9 @@ mod tests {
     #[test]
     fn action_pending_labels_double_submit_and_clearing() {
         assert_eq!(pending_action_label("machine-home", "p1"), Some("Moving…"));
+        assert_eq!(pending_action_label("machine-home-replace", "p1"), Some("Moving…"));
         assert_eq!(pending_action_label("alwayson-move", "p1"), Some("Moving…"));
+        assert_eq!(pending_action_label("alwayson-move-replace", "p1"), Some("Moving…"));
         assert_eq!(pending_action_label("secret-save", "@signin\u{1f}p1\u{1f}claude"), Some("Sending…"));
         assert_eq!(pending_action_label("secret-save", "@signin-key\u{1f}p1\u{1f}grok"), Some("Sending…"));
         assert_eq!(pending_action_label("secret-save", "@signin-sync"), Some("Sending…"));

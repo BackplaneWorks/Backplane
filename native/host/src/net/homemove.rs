@@ -109,9 +109,9 @@ pub fn target_uber_error(name: &str, st: &Value, replace: bool) -> Option<String
     }
     let used = gs(st, "uber_used");
     if !used.is_empty() {
-        Some(format!("{name} already has an active Uberbot ({used}). Remove it on {name} first, or move with replace enabled."))
+        Some(format!("{name} already has an active Uberbot ({used}). Remove it on {name} first, or replace it."))
     } else if st.get("uber_empty").is_some() {
-        Some(format!("{name} already has an active Uberbot. Remove it on {name} first, or move with replace enabled."))
+        Some(format!("{name} already has an active Uberbot. Remove it on {name} first, or replace it."))
     } else {
         Some(format!("{name} has an uberbot of its own (update {name} if it is an unused default, or remove it there first)"))
     }
@@ -1053,7 +1053,17 @@ pub async fn dismiss(hub: &Arc<Hub>) -> Value {
 /// The check's warnings for the move running now (or the last one), shown with its state: what the bots there wait for (`warnings`).
 static WARN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 async fn tell(hub: &Arc<Hub>, state: &str, step: &str, note: &str) {
-    let v = json!({"state": state, "step": step, "note": note, "warnings": WARN.lock().unwrap().clone(), "at": now_s()});
+    tell_detail(hub, state, step, note, None).await;
+}
+async fn tell_detail(hub: &Arc<Hub>, state: &str, step: &str, note: &str, detail: Option<(&str, &str, bool)>) {
+    let mut v = json!({"state": state, "step": step, "note": note, "warnings": WARN.lock().unwrap().clone(), "at": now_s()});
+    if let Some((link, target, replace_needed)) = detail {
+        v["link"] = json!(link);
+        v["to"] = json!(target);
+        if replace_needed {
+            v["replace_needed"] = json!(true);
+        }
+    }
     *STATE.lock().unwrap() = Some(v.clone());
     hub.set_info("home.move", &v.to_string()).await;
     eprintln!("backplane: home move: {state} {step} {note}");
@@ -1150,12 +1160,16 @@ pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> { move
 /// Like `move_to`, with an explicit `replace` flag to replace even an active/used Uberbot on `link`.
 pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<Value, String> {
     let Some((_, name, url)) = hub.far_machines().into_iter().find(|(id, _, _)| id == link) else { return Err("no such machine is linked".into()) };
-    tell(hub, "moving", "checking", &name).await;
-    let st = match ask(hub, link, &name, "home moves", "home.state", &json!({})).await { Ok(v) => v, Err(e) => { tell(hub, "failed", "checking", &e).await; return Err(e) } };
+    tell_detail(hub, "moving", "checking", &name, Some((link, &name, false))).await;
+    let st = match ask(hub, link, &name, "home moves", "home.state", &json!({})).await { Ok(v) => v, Err(e) => { tell_detail(hub, "failed", "checking", &e, Some((link, &name, false))).await; return Err(e) } };
     let bots = crate::bots::api::of(hub).ok_or("bots are not running")?;
     let (uber_here, uid) = { let w = bots.world().await; (w.uber_bot(), w.uid()) };
-    if uber_here.is_empty() { tell(hub, "failed", "checking", "Uberbot does not run on this computer").await; return Err("Uberbot does not run on this computer".into()) }
-    if let Some(why) = target_uber_error(&name, &st, replace) { tell(hub, "failed", "checking", &why).await; return Err(why) }
+    if uber_here.is_empty() { tell_detail(hub, "failed", "checking", "Uberbot does not run on this computer", Some((link, &name, false))).await; return Err("Uberbot does not run on this computer".into()) }
+    if let Some(why) = target_uber_error(&name, &st, replace) {
+        let replace_needed = !replace && st.get("uber_empty").is_some();
+        tell_detail(hub, "failed", "checking", &why, Some((link, &name, replace_needed))).await;
+        return Err(why);
+    }
     if !gs(&st, "uber").is_empty() {
         eprintln!("backplane: home move: replacing {} uberbot {} on {name}", if replace { "existing" } else { "untouched default" }, gs(&st, "uber"));
     }
@@ -1430,7 +1444,15 @@ pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
     // (a move that is done says nothing more: the row above says where the uberbot runs now)
     if !matches!(gs(&mv, "state"), "" | "idle" | "done") {
         let note = match gs(&mv, "state") { "moving" if gs(&mv, "step") == "back" => "Moving back to this computer now.".to_string(), "moving" => format!("Moving now: {} {}", gs(&mv, "step"), gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
-        let mut x = row("Uberbot move", note.trim(), vec![]); if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") } r.push(x);
+        let mut buttons = vec![];
+        if gs(&mv, "state") == "failed" && mv["replace_needed"] == true && uber && gs(&at, "name").is_empty() {
+            let link = gs(&mv, "link");
+            if let Some(t) = targets.iter().find(|l| gs(l, "id") == link) {
+                let target_name = if gs(t, "name").is_empty() { gs(&mv, "to") } else { gs(t, "name") };
+                buttons.push(json!({"label": format!("Replace and move to {target_name}"), "action": "machine-home-replace", "value": link, "on": false}));
+            }
+        }
+        let mut x = row("Uberbot move", note.trim(), buttons); if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") } r.push(x);
         if let Some(w) = warn_note(&mv) { let mut x = row("Not signed in there yet", &w, vec![]); x["tone"] = json!("warn"); r.push(x); }
     }
     r
@@ -2341,5 +2363,37 @@ mod tests {
         assert_eq!(w.uber_bot(), "b-src");
         assert!(!w.live("b-used") && !w.live("b-extra"));
         assert!(w.live("b-src"));
+    }
+
+    #[test]
+    fn rows_offers_replace_and_move_button_when_target_has_active_uberbot() {
+        let offer = json!([{"id": "p1", "name": "bot-home", "state": "paired"}]);
+        let mv = json!({
+            "state": "failed",
+            "step": "checking",
+            "note": "bot-home already has an active Uberbot (2 messages). Remove it on bot-home first, or use Replace and move.",
+            "link": "p1",
+            "to": "bot-home",
+            "replace_needed": true
+        }).to_string();
+        let rs = rows(true, "", &mv, &offer);
+        let err_row = rs.iter().find(|r| r["label"] == "Uberbot move").expect("Uberbot move row");
+        assert_eq!(err_row["tone"], "bad");
+        assert_eq!(
+            err_row["buttons"],
+            json!([{"label": "Replace and move to bot-home", "action": "machine-home-replace", "value": "p1", "on": false}])
+        );
+
+        // Other failures (without replace_needed) must NOT show a replace button.
+        let other = json!({"state": "failed", "step": "checking", "note": "disk full", "link": "p1", "to": "bot-home"}).to_string();
+        let rs_other = rows(true, "", &other, &offer);
+        let err_other = rs_other.iter().find(|r| r["label"] == "Uberbot move").expect("Uberbot move row");
+        assert!(err_other["buttons"].as_array().unwrap().is_empty(), "{err_other}");
+
+        // Unmatched link must NOT show a replace button.
+        let wrong_link = json!({"state": "failed", "step": "checking", "note": "active Uberbot", "link": "p99", "to": "other", "replace_needed": true}).to_string();
+        let rs_wrong = rows(true, "", &wrong_link, &offer);
+        let err_wrong = rs_wrong.iter().find(|r| r["label"] == "Uberbot move").expect("Uberbot move row");
+        assert!(err_wrong["buttons"].as_array().unwrap().is_empty(), "{err_wrong}");
     }
 }

@@ -40,7 +40,9 @@ class DMachinesTest {
     }
     @Test fun machines_pending_feedback_guards_double_submit_and_clears() {
         assertEquals("Moving…", machinesPendingLabel("machine-home", "p1"))
+        assertEquals("Moving…", machinesPendingLabel("machine-home-replace", "p1"))
         assertEquals("Moving…", machinesPendingLabel("alwayson-move", "p1"))
+        assertEquals("Moving…", machinesPendingLabel("alwayson-move-replace", "p1"))
         assertEquals("Sending…", machinesPendingLabel("secret-save", "@signin\u001fp1\u001fclaude"))
         assertEquals("Sending…", machinesPendingLabel("secret-save", "@signin-sync"))
         assertNull(machinesPendingLabel("secret-save", "mcp-gh\u001ftoken"))
