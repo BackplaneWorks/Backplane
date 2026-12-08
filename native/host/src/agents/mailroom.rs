@@ -29,6 +29,10 @@ pub trait Mailroom: Send + Sync {
     fn stopping<'a>(&'a self, thread: &'a str) -> Fut<'a, ()>;
     /// Bots.prompt: the bot part of a thread's system prompt ("" for a thread that works for no bot)
     fn prompt<'a>(&'a self, thread: &'a str) -> Fut<'a, String>;
+    /// Bots.prompt with model-tier awareness (defaults to `prompt` for test doubles).
+    fn prompt_tiered<'a>(&'a self, thread: &'a str, _tier: super::tier::ModelTier) -> Fut<'a, String> {
+        self.prompt(thread)
+    }
     /// Bots.turn's block: what a turn of a bot's thread starts with (its memory), "" for none
     fn turn_block<'a>(&'a self, thread: &'a str, text: &'a str) -> Fut<'a, String>;
     /// Bots.mentions: a person's message in `thread` names these bots

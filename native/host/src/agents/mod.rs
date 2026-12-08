@@ -8,7 +8,7 @@
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
-pub mod ask; pub mod context; pub mod solidcad;
+pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod tier;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
 
@@ -195,15 +195,21 @@ impl Agents {
     }
     /// The exact context Backplane prepares for this provider, shared by the launch paths and inspector.
     async fn prompt_context(&self, th: &str, cwd: &str, provider: &str, model: &str, isolated: bool) -> context::Prompt {
-        let bot_prompt = match self.mailroom() { Some(m) => m.prompt(th).await, None => String::new() };
-        let base = format!("{}{bot_prompt}", self.prompt_base(th, cwd).await);
-        let (project, bot_id) = {
+        let (project, bot_id, tier_ov, tier_extra, buy) = {
             let w = self.world().await;
             (
                 w.threads.get(th).map(|t| t.project.clone()).unwrap_or_default(),
                 w.bot(th).to_string(),
+                w.setting(tier::SETTING_TIER).to_string(),
+                w.setting(tier::SETTING_FRONTIER_MODELS).to_string(),
+                !w.setting(&format!("buy.{th}")).is_empty(),
             )
         };
+        let tier = tier::ModelTier::classify(provider, model, &tier_ov, &tier_extra);
+        let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
+        let (base_part, has_cad) = self.prompt_base_tiered(th, cwd, tier).await;
+        let base = format!("{base_part}{bot_prompt}");
+        let include_cad_skills = has_cad || buy;
         let env = skills::env_from(&self.host.user_home, &self.host.home, self.host.kistack.as_deref());
         let (cwd, provider, model) = (cwd.to_string(), provider.to_string(), model.to_string());
         let use_versions = !self.cli.test_mode();
@@ -218,7 +224,7 @@ impl Agents {
                 };
                 context::ClaudeFiles::configured(version, &settings)
             } else { context::ClaudeFiles::default() };
-            context::Prompt::build_scoped(base, &env, &cwd, &provider, &model, &project, &bot_id, isolated, claude)
+            context::Prompt::build_scoped_tiered(base, &env, &cwd, &provider, &model, &project, &bot_id, isolated, claude, tier, include_cad_skills)
         }).await.unwrap_or_default()
     }
     pub async fn prompt_for(&self, th: &str, cwd: &str) -> String {
@@ -234,7 +240,7 @@ impl Agents {
         *self.kicad_env.lock().unwrap() = sel.env;
         Some(sel.kicad)
     }
-    async fn prompt_base(&self, th: &str, cwd: &str) -> String {
+    async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier) -> (String, bool) {
         let (ipc, orders, lang, buy, code, plan) = { let w = self.world().await;
             let code = w.threads.get(th).filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
             (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING))) };
@@ -247,14 +253,17 @@ impl Agents {
             // the agent is handed main's real paths, where its code goes, and each document's lock
             let main = crate::files::kicad::canonical::main_of(&root);
             let cad = prompt::read_cad(&main); let f = cad.canonical; let keys_path = home.join("secrets/api.env");
+            let has_mech = prompt::has_mech_files(&main);
+            let has_cad = !cad.kicad.is_empty() || !cad.altium.is_empty() || !f.pro.is_empty() || !f.pcb.is_empty() || !f.sch.is_empty() || has_mech;
             let locks: Vec<(String, String)> = [&f.pcb, &f.sch].into_iter().filter(|d| !d.is_empty()).map(|d| (d.clone(), crate::files::kicad::canonical::doc_lock(d))).collect();
             let design = if f.pcb.is_empty() && f.sch.is_empty() { String::new() } else { prompt::design_words(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) };
             let keys = prompt::api_keys(&keys_path.to_string_lossy(), &prompt::key_names(&std::fs::read_to_string(&keys_path).unwrap_or_default())) + &prompt::secrets(&crate::settings::vault::names());
             let kistack = host.kistack.as_deref().map(kistack::describe);
             let altium_installed = host.altium_available();
-            prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
-                // Keep `<kistack_skills>` in the base prompt so every provider (including Claude with `--plugin-dir` and brand-new projects with no KiCad files yet) sees the mandatory KiStack workflow directive and pinned `SKILL.md` paths untruncated by `<available_skills>`.
-                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, skills: vec![], kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" } })
+            let text = prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
+                // Keep `<kistack_skills>` in the base prompt on standard tier; frontier loads it on CAD projects or on demand via `harness_guide`.
+                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, skills: vec![], kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech });
+            (text, has_cad)
         }).await.unwrap_or_default()
     }
     /// PendingChanged: the number of open asks on a thread, written after an ask opens or closes (`extra` asks counted on top).

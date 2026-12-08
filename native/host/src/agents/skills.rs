@@ -257,18 +257,43 @@ pub fn for_model(ss: &[Found], provider: &str, model: &str) -> Vec<Found> {
 }
 
 pub fn prompt_index(ss: &[Found], provider: &str, isolated: bool) -> String {
+    prompt_index_for_tier(ss, provider, isolated, false, true)
+}
+
+/// CAD/hardware/ordering bundled skills omitted on pure software frontier threads (reachable via `harness_guide("skills")` or `$name`).
+fn is_cad_or_order_skill(name: &str) -> bool {
+    matches!(
+        name,
+        "altium" | "backplane-buy" | "fab-spec" | "freecad" | "kicad-ipc" | "kicad-sim"
+            | "manufacturing-review" | "sendcutsend" | "solidcraft-cad"
+            | "layout-placement" | "pcb-product-render"
+    ) || name.starts_with("kicad-")
+}
+
+pub fn prompt_index_for_tier(ss: &[Found], provider: &str, isolated: bool, frontier: bool, include_cad: bool) -> String {
     let mut ordered: Vec<&Found> = ss.iter().filter(|f| f.enabled && f.model && !native(f, provider, isolated)).collect();
+    if frontier && !include_cad {
+        ordered.retain(|f| !f.kistack && !is_cad_or_order_skill(&f.name));
+    }
     ordered.sort_by_key(|f| if f.scope == "Project" { 0 } else if f.custom { 1 } else if f.scope == "Bundled" { 2 } else { 3 });
     let mut lines = String::new();
+    let cap = if frontier { 6 * 1024 } else { 16 * 1024 };
     for f in ordered {
-        let description: String = f.description.chars().take(300).collect();
-        let entry = json!({"name":f.name, "description":description, "path":f.path}).to_string()
-            .replace('<', "\\u003c").replace('>', "\\u003e");
-        if lines.len() + entry.len() > 16 * 1024 { break }
+        let entry = if frontier {
+            let desc: String = f.description.chars().take(110).collect();
+            format!("- {}: {} (`{}`)", f.name, desc.trim(), f.path)
+        } else {
+            let description: String = f.description.chars().take(300).collect();
+            json!({"name":f.name, "description":description, "path":f.path}).to_string()
+                .replace('<', "\\u003c").replace('>', "\\u003e")
+        };
+        if lines.len() + entry.len() > cap { break }
         lines.push_str(&entry);
         lines.push('\n');
     }
-    if lines.is_empty() { lines } else {
+    if lines.is_empty() { lines } else if frontier {
+        format!("<available_skills>\nRead a skill's file before applying it:\n{lines}</available_skills>")
+    } else {
         format!("<available_skills>\nRead the matching skill file completely before applying it.\n{lines}</available_skills>")
     }
 }

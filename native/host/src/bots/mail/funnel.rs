@@ -46,6 +46,7 @@ impl Mailroom for Room {
         Box::pin(async move { if let Some(b) = self.0.upgrade() { let outs = b.decide(&[], |c| c.queue_hold(thread)).await; b.perform(outs).await } })
     }
     fn prompt<'a>(&'a self, thread: &'a str) -> Fut<'a, String> { Box::pin(async move { match self.0.upgrade() { Some(b) => b.bot_prompt(thread).await, None => String::new() } }) }
+    fn prompt_tiered<'a>(&'a self, thread: &'a str, tier: crate::agents::tier::ModelTier) -> Fut<'a, String> { Box::pin(async move { match self.0.upgrade() { Some(b) => b.bot_prompt_for_tier(thread, tier).await, None => String::new() } }) }
     fn turn_block<'a>(&'a self, thread: &'a str, text: &'a str) -> Fut<'a, String> { Box::pin(async move { match self.0.upgrade() { Some(b) => { let w = b.world().await; super::prompt::memory(&w, thread, text, now_s()) } None => String::new() } }) }
     fn mentions<'a>(&'a self, thread: &'a str, bots: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.mentions(thread, bots, text).await } }) }
     fn room_mentions<'a>(&'a self, thread: &'a str, rooms: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.room_mentions(thread, rooms, text).await } }) }

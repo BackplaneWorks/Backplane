@@ -53,13 +53,28 @@ pub fn lock_for(root: &str, file: &str) -> String {
 /// member, came first and the part that tells them apart was cut ("Review the amp · l…"). Older members keep the title they were made with.
 pub fn member_title(name: &str, topic: &str) -> String { format!("{name} · {topic}") }
 pub fn brief(topic: &str, room: &str, goal: &str, me: &str, role: &str, peers: &[String], joining: bool) -> String {
+    brief_for_tier(topic, room, goal, me, role, peers, joining, crate::agents::tier::ModelTier::Standard)
+}
+pub fn brief_for_tier(topic: &str, room: &str, goal: &str, me: &str, role: &str, peers: &[String], joining: bool, tier: crate::agents::tier::ModelTier) -> String {
     let n = peers.len() + 1;
+    let peer_list = if peers.is_empty() { String::new() } else { format!(", with {}", peers.join(", ")) };
+    let role_s = if role.is_empty() { String::new() } else { format!("; role: {role}") };
+    let goal_s = if goal.is_empty() { String::new() } else { format!("Goal: {goal}. ") };
+    if tier.is_frontier() {
+        return format!(
+            "You are {me} (1 of {n} equal peers in swarm \"{topic}\", room `{room}`{peer_list}{role_s}). {goal_s}\
+Use `room_post {{room: \"{room}\", text, tags}}` (`idea|critique|question|claim|done|synthesis`, `reply`) and `room_read {{room: \"{room}\", since}}`. \
+Before editing files, post a `claim` with `files` (project-relative) and work only on claimed files; post `done` (replying to your claim) to release locks. \
+Use `@name` to ping a peer; the person's posts steer everyone. End your turn when waiting (posts arrive automatically; never poll). \
+Keep posts concise and non-repetitive. When the goal is met, any peer posts `synthesis` to conclude the swarm.",
+        ) + if joining { "\n\nSwarm already in progress: call `room_read` first." } else { "" };
+    }
     format!("You are {me}, one of {n} peers in the swarm \"{topic}\" (room {room}){}{}. {}There is no boss: nobody assigns you work and you report to nobody; you are all equals. \
 The board is the room: post ideas, critiques, questions, claims and results with room_post {{room: \"{room}\", text, tags}} (tags: idea, critique, question, claim, done, synthesis; reply: the id of the post you answer), and read it with room_read {{room: \"{room}\", since}}. \
 Build on each other's ideas and say whose you build on. Before you change anything, post a claim naming the files (files: [paths from the project root]) and work only on what you claimed; post done (reply: your claim) when it is finished, which frees it. \
 @name gets one peer's attention. The person may post too: their word steers everyone. Posts come to you by themselves, a few at a time: end your turn when you are waiting on others instead of polling. \
 Keep posts short and new: repeating yourself or talking without claiming or finishing anything pauses the swarm. When the goal is met, any of you may post a synthesis (tag synthesis): the outcome and the decisions, which ends the swarm.",
-        if peers.is_empty() { String::new() } else { format!(", with {}", peers.join(", ")) },
+        peer_list,
         if role.is_empty() { String::new() } else { format!("; your strength: {role}") },
         if goal.is_empty() { String::new() } else { format!("The goal: {goal}. ") })
         + if joining { "\n\nYou join a swarm already under way: room_read the board first." } else { "" }
@@ -532,11 +547,14 @@ impl Bots {
         { let _w = self.world().await; } // the member cache sees the room before any member's agent lists its tools
         let names: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
         let mut started = vec![]; let mut failed = vec![];
+        let (tier_ov, tier_extra) = { let w = self.world().await; (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, "")) };
         for (tid, nm, m) in &plan {
             let peers: Vec<String> = names.iter().filter(|x| *x != nm).cloned().collect();
-            let mut prompt = brief(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false); if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
-            let model = crate::settings::models::sanitize_model_now(gs(m, "provider"), gs(m, "model"));
-            let mut args = json!({"project":project,"prompt":prompt,"provider":gs(m, "provider"),"model":model,"title":member_title(nm, &topic),"subthread":false,"report":false,"_id":tid});
+            let prov = gs(m, "provider");
+            let model = crate::settings::models::sanitize_model_now(prov, gs(m, "model"));
+            let tier = crate::agents::tier::ModelTier::classify(prov, &model, &tier_ov, &tier_extra);
+            let mut prompt = brief_for_tier(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false, tier); if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
+            let mut args = json!({"project":project,"prompt":prompt,"provider":prov,"model":model,"title":member_title(nm, &topic),"subthread":false,"report":false,"_id":tid});
             if !gs(m, "account").is_empty() { args["account"] = m["account"].clone() }
             match self.inbox.launch(by, args).await { Ok(t) if &t == tid => started.push(json!({"thread":t,"name":nm})), Ok(t) => failed.push(format!("{nm}: started as {t}, not the id the room lists")), Err(e) => failed.push(format!("{nm}: {e}")) }
         }
@@ -632,8 +650,10 @@ impl Bots {
                     json!({"$":"SettingSet","key":format!("room.member.{}.{key}", r.id),"value":json!({"name":nm,"color":gate::color(r.members.len()),"role":gs(&m, "role"),"provider":prov,"model":model}).to_string(),"at":now}),
                     json!({"$":"SettingSet","key":format!("room.joined.{}.{key}", r.id),"value":ann_id,"at":now}), ann];
                 if let Err(e) = self.hub.commit_many(&w.also(now, ev)).await { return fail(&format!("{e:#}")) }
+                let (tier_ov, tier_extra) = (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, ""));
+                let tier = crate::agents::tier::ModelTier::classify(prov, &model, &tier_ov, &tier_extra);
                 let project = r.project.clone(); drop(w); { let _w = self.world().await; }
-                let mut args = json!({"project":project,"prompt":brief(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true),"provider":prov,"model":model,"title":member_title(&nm, &r.name),"subthread":false,"report":false,"_id":tid});
+                let mut args = json!({"project":project,"prompt":brief_for_tier(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true, tier),"provider":prov,"model":model,"title":member_title(&nm, &r.name),"subthread":false,"report":false,"_id":tid});
                 if !gs(&m, "account").is_empty() { args["account"] = m["account"].clone() }
                 match self.inbox.launch(&r.by, args).await { Ok(t) => (true, json!({"room":r.id,"thread":t,"name":nm})), Err(e) => {
                     let w = self.world().await; if let Some(r2) = w.room(&r.id).cloned() { let _ = self.hub.commit_many(&w.also(now_s(), vec![r2.set_ev(now_s(), |x| x.members.retain(|m| m != &key))])).await; }

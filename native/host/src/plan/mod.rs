@@ -63,6 +63,17 @@ pub fn guidance() -> String {
 pub fn guidance_off() -> &'static str {
     "<backplane_routing_plan>Plan before routing is off (the person's choice; Settings › CAD or the Plan panel turns it on): route a board as the person asks, without proposing a routing plan or waiting for an approval first. Use the plan_* tools only when the person asks for a routing plan.</backplane_routing_plan>"
 }
+/// Model-tier-aware routing plan guidance.
+pub fn guidance_for_tier(tier: crate::agents::tier::ModelTier, on: bool) -> String {
+    if !tier.is_frontier() {
+        return if on { guidance() } else { guidance_off().to_string() };
+    }
+    if on {
+        format!("<routing_plan>Plan before routing is on (boards with ≥{LAYERS} copper layers or >{NETS} nets; simpler boards route directly). Workflow: read `fab_profile` + `plan_get`, propose corridors/planes/placements with `plan_propose`, request approval via `plan_approve` and end your turn to wait. The person's edits, locks, notes, and constraints win (`changes` in `plan_get`). Route only approved items with `plan_route`, verify with `plan_verify`. Requires the board open in KiCad.</routing_plan>")
+    } else {
+        "<routing_plan>Plan before routing is off: route directly unless the person asks for a routing plan (`plan_*`).</routing_plan>".into()
+    }
+}
 /// The link a plan review is asked with (`backplane://plan/<the board from the project folder>`): the desktop draws it as a button that opens the board
 /// with its Plan panel (gpui screens/linkroute.rs `Route::Plan`).
 pub fn review_link(root: &str, pcb: &str) -> String {

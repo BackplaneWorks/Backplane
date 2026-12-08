@@ -259,6 +259,11 @@ impl Prompt {
     }
 
     pub fn build_scoped(base: String, env: &super::skills::Env, cwd: &str, provider: &str, model: &str, project: &str, bot: &str, isolated: bool, claude: ClaudeFiles) -> Self {
+        Self::build_scoped_tiered(base, env, cwd, provider, model, project, bot, isolated, claude, super::tier::ModelTier::Standard, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_scoped_tiered(base: String, env: &super::skills::Env, cwd: &str, provider: &str, model: &str, project: &str, bot: &str, isolated: bool, claude: ClaudeFiles, tier: super::tier::ModelTier, include_cad_skills: bool) -> Self {
         use super::skills;
         use serde_json::json;
         let (instructions, project_text) = instructions_for(cwd, provider, claude, Some(Path::new(&env.home)));
@@ -266,9 +271,9 @@ impl Prompt {
         let active = skills::for_thread(&discovered, provider, model, project, bot);
         let index = if base.contains("</kistack_skills>") {
             let filtered: Vec<_> = active.iter().filter(|f| !f.kistack).cloned().collect();
-            skills::prompt_index(&filtered, provider, isolated)
+            skills::prompt_index_for_tier(&filtered, provider, isolated, tier.is_frontier(), include_cad_skills)
         } else {
-            skills::prompt_index(&active, provider, isolated)
+            skills::prompt_index_for_tier(&active, provider, isolated, tier.is_frontier(), include_cad_skills)
         };
         let skills = discovered.iter().filter(|s| s.enabled).map(|s| {
             let status = if !active.contains(s) { "Skipped" }
