@@ -1207,7 +1207,17 @@ export class SettingsModal {
         const label = document.createElement("strong");
         label.textContent = "tscircuit CLI";
         const status = document.createElement("span");
-        status.textContent = this.hubLimits.tscircuitCli || "…";
+        label.style.whiteSpace = "nowrap";
+        const full = this.hubLimits.tscircuitCli || "…";
+        const [path, version] = full.split(" · ");
+        status.title = full;
+        status.textContent = version && path.length > 48 ? path.slice(0, 20) + "…" + path.slice(-26) : path;
+        if (version) {
+          const chip = document.createElement("code");
+          chip.textContent = version;
+          chip.style.marginInlineStart = "0.75em";
+          status.append(chip);
+        }
         row.append(label, status);
         frag.appendChild(row);
         break;

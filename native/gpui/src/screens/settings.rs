@@ -359,7 +359,7 @@ pub fn page_header(page: &str) -> Option<(&'static str, &'static str)> {
         /* i18n-ok: drawn through trs by settings dialog header */ "agents" | "@permissions" => ("Agents & Permissions", "Default model, permissions, skills, MCP servers, and rules."),
         /* i18n-ok: drawn through trs by settings dialog header */ "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
         /* i18n-ok: drawn through trs by settings dialog header */ "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "editors" => ("Hardware & Editors", "KiCad, SolidCraft, FreeCAD, and routing."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "editors" => ("Hardware & Editors", "KiCad, tscircuit, SolidCraft, FreeCAD, and routing."),
         /* i18n-ok: drawn through trs by settings dialog header */ "about" => ("About & System", "Updates, privacy, licences, and setup."),
         _ => return None,
     })
