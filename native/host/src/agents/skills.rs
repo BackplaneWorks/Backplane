@@ -353,7 +353,8 @@ fn fingerprint(env: &Env, cwd: &str) -> u64 {
 
 static CACHE: OnceLock<Mutex<HashMap<String, (u64, Arc<Vec<Found>>)>>> = OnceLock::new();
 static POPUP_CACHE: OnceLock<Mutex<HashMap<String, (std::time::Instant, Arc<Vec<Found>>)>>> = OnceLock::new();
-const POPUP_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+static POPUP_REFRESHING: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+const POPUP_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 /// The skills for `cwd`, rescanned only when a folder changed, filtered by active Enterprise policy.
 pub fn index(env: &Env, cwd: &str) -> Arc<Vec<Found>> {
     let fp = fingerprint(env, cwd); let key = format!("{}|{}|{cwd}", env.home, env.hub_home.display());
@@ -394,19 +395,48 @@ pub fn index(env: &Env, cwd: &str) -> Arc<Vec<Found>> {
 pub fn invalidate_popup_cache() {
     if let Some(m) = POPUP_CACHE.get() { m.lock().unwrap().clear(); }
 }
-/// The popup's index, over the environment set at start, cached briefly in memory so rapid keystrokes, sends and picture renders do not stat every skill folder on every frame.
+/// The popup's index, over the environment set at start, cached in memory with stale-while-revalidate so rapid keystrokes, sends and picture renders never block on filesystem stats once warm.
 pub fn popup_index(cwd: &str) -> Arc<Vec<Found>> {
     let Some(e) = ENV.get() else { return Arc::new(vec![]) };
     let now = std::time::Instant::now();
     let m = POPUP_CACHE.get_or_init(Default::default);
-    if let Some((at, v)) = m.lock().unwrap().get(cwd) {
-        if now.saturating_duration_since(*at) < POPUP_TTL { return v.clone() }
+    if let Some((at, v)) = m.lock().unwrap().get(cwd).cloned() {
+        if now.saturating_duration_since(at) < POPUP_TTL { return v }
+        let r = POPUP_REFRESHING.get_or_init(Default::default);
+        if r.lock().unwrap().insert(cwd.to_string()) {
+            let cwd_owned = cwd.to_string();
+            let _ = std::thread::Builder::new().name("skills-refresh".into()).spawn(move || {
+                let fresh = index(e, &cwd_owned);
+                let mut g = m.lock().unwrap();
+                if g.len() > 64 { g.clear() }
+                g.insert(cwd_owned.clone(), (std::time::Instant::now(), fresh));
+                drop(g);
+                r.lock().unwrap().remove(&cwd_owned);
+            });
+        }
+        return v;
     }
     let v = index(e, cwd);
     let mut g = m.lock().unwrap();
     if g.len() > 64 { g.clear() }
     g.insert(cwd.to_string(), (now, v.clone()));
     v
+}
+/// Warm the popup skill index for `cwd` on a background thread so the first `$` sigil keystroke in a newly opened thread is instant.
+pub fn warm_popup_index(cwd: String) {
+    let Some(e) = ENV.get() else { return };
+    let m = POPUP_CACHE.get_or_init(Default::default);
+    if m.lock().unwrap().get(&cwd).is_some_and(|(at, _)| at.elapsed() < POPUP_TTL) { return }
+    let r = POPUP_REFRESHING.get_or_init(Default::default);
+    if !r.lock().unwrap().insert(cwd.clone()) { return }
+    let _ = std::thread::Builder::new().name("skills-warm".into()).spawn(move || {
+        let fresh = index(e, &cwd);
+        let mut g = m.lock().unwrap();
+        if g.len() > 64 { g.clear() }
+        g.insert(cwd.clone(), (std::time::Instant::now(), fresh));
+        drop(g);
+        r.lock().unwrap().remove(&cwd);
+    });
 }
 
 /// Whether `provider` loads this skill itself. `isolated`: the turn runs under an account profile or the person mode, whose Claude reads neither the person's skills nor their plugins.

@@ -1413,9 +1413,10 @@ impl Render for Backplane {
         if self.screens.popup_off.as_ref().is_some_and(|(d, c)| d != text || *c != caret) {
             self.screens.popup_off = None;
         }
-        self.screens.popup_shut = self.screens.popup_off.is_some()
-            || !crate::screens::popup_matches_editor(thread, text, caret);
-        let skills = thread["skills"].as_array();
+        let box_th = crate::screens::box_thread(&self.selected, self.project_page.is_some());
+        let skills = crate::screens::effective_popup_skills(thread, self.screens.popup_fast.as_ref(), box_th, text, caret);
+        self.screens.popup_shut = self.screens.popup_off.is_some() || skills.is_none();
+        let skills = skills.filter(|_| !self.screens.popup_shut);
         // the highlighted row starts at the first for each new set of rows; the composer is told so Up/Down/Tab drive the popup while it shows
         { let key = self.popup_rows().join("\u{1f}"); if key != self.screens.popup_key { self.screens.popup_key = key; self.screens.popup_ix = 0; self.screens.popup_scroll.scroll_to_item(0); } }
         let popup_ix = self.screens.popup_ix.min(skills.map_or(0, |s| s.len()).saturating_sub(1));

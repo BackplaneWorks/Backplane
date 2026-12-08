@@ -241,6 +241,25 @@ impl Backplane {
             Event::Data(tag,v) if tag=="names" => { screens::xprobe::got_names(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel" => { screens::xprobe::got_select(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel-tap" => { eprintln!("GPUI_LOG {}",serde_json::json!({"event":"xprobe_tap","ok":v["ok"],"kicad":v["kicad"],"found":v["found"],"error":v["error"]})); }
+            Event::Data("composer-popup", v) => {
+                let seq = v["seq"].as_u64().unwrap_or(0);
+                let th = v["thread"].as_str().unwrap_or("");
+                let box_th = screens::box_thread(&self.selected, self.project_page.is_some());
+                let cur_seq = self.screens.popup_fast.as_ref().map_or(0, |f| f.seq);
+                if th == box_th && seq >= cur_seq {
+                    let draft = v["draft"].as_str().unwrap_or("").to_string();
+                    let caret = v["caret"].as_u64().map_or(draft.len(), |n| n as usize);
+                    let rows = v["skills"].as_array().cloned().unwrap_or_default();
+                    self.screens.popup_fast = Some(screens::PopupFast {
+                        thread: th.to_string(),
+                        draft,
+                        caret,
+                        seq,
+                        rows,
+                    });
+                    cx.notify();
+                }
+            }
             Event::Data("thread-context", v) => screens::thread_context::got(self, v, cx),
             Event::Data("approval-grants" | "approval-grant-revoke", v) => { approval_cards_view::set_grants_data(&v); cx.notify(); }
             Event::Data("push-status", v) => { screens::notify_diag::on_status(&v); cx.notify(); }
@@ -543,7 +562,7 @@ impl Backplane {
         let now_ms=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis() as u64);
         // a dictated draft (no picture, no command): it goes as a spoken message through the durable outbox, the agent told so
         if !has_att&&!replying&&!text.trim().is_empty()&&self.status=="Connected"&&!command&&self.voice_send_dictated(&text,cx) {
-            self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.last_caret=0;
+            self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.popup_fast=None;self.screens.last_caret=0;
             self.input.update(cx,|i,cx|i.set(String::new(),cx));
             let _=self.tx.try_send(Command::Draft(String::new()));cx.notify();return;
         }
@@ -554,7 +573,7 @@ impl Backplane {
             let bot=(self.data["bot"]["kind"]=="bot").then(||string(&self.data["bot"],"id")).filter(|s|!s.is_empty());
             self.screens.unsent.push_bot(&th,bot.as_deref(),&text,now_ms);
             self.voice_cut(self.status=="Connected");
-            self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.last_caret=0;
+            self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.popup_fast=None;self.screens.last_caret=0;
             self.input.update(cx,|i,cx|i.set(String::new(),cx));
             if self.status=="Connected" { let _=self.tx.try_send(Command::Draft(String::new())); }
             self.send_unsent();
@@ -567,7 +586,7 @@ impl Backplane {
             // a message leaves the box at the press (the hub can take a while to answer, and a box still holding it was sent again); a command keeps the
             // hub's own handling (it may leave text in the box). Clear the local draft state BEFORE emptying the input so the input observer does not fire
             // a redundant `view.action("draft", "")` right after `Command::Send`. The hub's yes then leaves the box alone: the person may be typing the next one.
-            if !command&&!text.trim().is_empty() {self.sent_wait=Some((self.selected.clone(),text.clone(),echo_id));self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.last_caret=0;self.input.update(cx,|i,cx|i.set(String::new(),cx));}
+            if !command&&!text.trim().is_empty() {self.sent_wait=Some((self.selected.clone(),text.clone(),echo_id));self.drafts.remove(&self.selected);self.screens.drafts.set(&self.selected,"");self.screens.pending_draft=None;self.screens.popup_fast=None;self.screens.last_caret=0;self.input.update(cx,|i,cx|i.set(String::new(),cx));}
             let _=self.tx.try_send(Command::Send(text));self.error.clear();self.note.clear();}cx.notify();
     }
     /// The message is drawn at the end of the open thread the moment it is sent; the hub's picture, which has the real entry, replaces it (history::merge
