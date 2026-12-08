@@ -1807,6 +1807,11 @@ object DataClient {
         for (k in keys) { val t = info.optString(k); if (t.isEmpty()) m.remove(k) else runCatching { JSONObject(t) }.getOrNull()?.let { m[k] = it } }
         mgmt = m
     }
+    fun setPreviewPlan(obj: JSONObject) {
+        mgmt = mapOf("mgmt.plan.preview" to obj)
+        mgmtDigest = "preview"
+        mgmtProject = "/proj/ecc83-pp.kicad_pro"
+    }
     fun mgmtData(id: String): JSONObject? = if (mgmtDigest.isEmpty()) null else mgmt["mgmt.$id.$mgmtDigest"]
     /** `mgmt.watch`: the project's digest, its panels' state and what they have published (the info frames follow it). */
     suspend fun mgmtWatch(project: String) {

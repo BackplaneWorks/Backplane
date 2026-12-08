@@ -174,6 +174,26 @@ pub fn set_paused(pcb: &str, paused: bool) {
     if paused { g.insert(pcb.to_string()); } else { g.remove(pcb); }
 }
 
+/// Per-board corridor/plane IDs actively being routed by an in-flight `plan_route` RPC.
+static IN_FLIGHT: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+fn in_flight_map() -> &'static Mutex<HashMap<String, Vec<String>>> { IN_FLIGHT.get_or_init(Default::default) }
+pub fn in_flight_ids(pcb: &str) -> Option<Vec<String>> {
+    if pcb.is_empty() { return None }
+    in_flight_map().lock().unwrap().get(pcb).cloned()
+}
+struct InFlightGuard { pcb: String }
+impl InFlightGuard {
+    fn enter(pcb: &str, ids: &[String]) -> Self {
+        if !pcb.is_empty() { in_flight_map().lock().unwrap().insert(pcb.to_string(), ids.to_vec()); }
+        Self { pcb: pcb.to_string() }
+    }
+}
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if !self.pcb.is_empty() { in_flight_map().lock().unwrap().remove(&self.pcb); }
+    }
+}
+
 /// What each thread last read of each board's plan (for `changes`).
 static SEEN: OnceLock<Mutex<HashMap<(String, String), Value>>> = OnceLock::new();
 fn seen() -> &'static Mutex<HashMap<(String, String), Value>> { SEEN.get_or_init(Default::default) }
@@ -300,7 +320,13 @@ pub async fn tool(hub: &Arc<Hub>, thread: &str, name: &str, a: &Value) -> Result
             if is_paused(&pcb) {
                 return Err("routing is paused by the person (Stop routing); wait until they press Resume routing in the Plan panel".into());
             }
-            call(hub, Some(thread), &pcb, "RoutePlan", json!({"board": spec(&pcb), "ids": ids, "max_nets": a["max_nets"].as_i64().unwrap_or(0)})).await.map_err(|e| route_busy(&e))?
+            let _in_flight = InFlightGuard::enter(&pcb, &ids);
+            if let Some(pro) = pcb.strip_suffix(".kicad_pcb").map(|s| format!("{s}.kicad_pro")) {
+                panel::publish(hub, &pro).await;
+            }
+            let res = call(hub, Some(thread), &pcb, "RoutePlan", json!({"board": spec(&pcb), "ids": ids, "max_nets": a["max_nets"].as_i64().unwrap_or(0)})).await.map_err(|e| route_busy(&e));
+            drop(_in_flight);
+            res?
         }
         "plan_stop" => {
             set_paused(&pcb, true);
@@ -1058,6 +1084,7 @@ impl RpcHandler for Rpc {
                         if pan.is_object() {
                             pan["on"] = json!(is_on(hub.setting(SETTING).await.as_deref().unwrap_or("")));
                             pan["paused"] = json!(is_paused(&pcb));
+                            panel::apply_in_flight(&mut pan, &pcb);
                             pan["guide"] = panel::build_guide(&pan);
                         }
                         Ok(json!({"plan": plan, "panel": pan, "pro": path}))
@@ -1457,5 +1484,35 @@ mod tests {
             ]
         });
         assert_eq!(reverted_proposed_ids(&snap, &after_stop), ["c2", "c3"], "only previously approved/routing items are restored; untouched proposed stays proposed");
+    }
+
+    #[test]
+    fn in_flight_routing_overlays_live_guide_and_clears_on_drop_or_pause() {
+        let pcb = "/tmp/test-in-flight-route.kicad_pcb";
+        let mut pan = json!({
+            "on": true, "live": true, "paused": false, "routing": false, "seed": false,
+            "layers": [{"layer": "B.Cu", "items": [
+                {"id": "c-k", "name": "Cathodes_Grid", "state": "approved", "state_label": "Approved"},
+                {"id": "c-d", "name": "Plate_Drive", "state": "approved", "state_label": "Approved"}
+            ]}]
+        });
+        {
+            let _g = InFlightGuard::enter(pcb, &["c-k".to_string()]);
+            panel::apply_in_flight(&mut pan, pcb);
+            let guide = panel::build_guide(&pan);
+            assert_eq!(pan["routing"], true);
+            assert_eq!(pan["layers"][0]["items"][0]["state"], "routing");
+            assert_eq!(guide["phase"], "routing");
+            assert_eq!(guide["actor_label"], "Agent routing");
+            assert_eq!(guide["primary_action"], "stop");
+            // When paused, in-flight overlay does not mask the paused state.
+            let mut paused_pan = pan.clone();
+            paused_pan["paused"] = json!(true);
+            paused_pan["routing"] = json!(false);
+            paused_pan["layers"][0]["items"][0]["state"] = json!("approved");
+            panel::apply_in_flight(&mut paused_pan, pcb);
+            assert_eq!(paused_pan["routing"], false);
+        }
+        assert!(in_flight_ids(pcb).is_none(), "RAII guard clears in-flight entry on drop");
     }
 }

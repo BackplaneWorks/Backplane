@@ -4,6 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 
 // The launcher: the data/1 app (docs/PHONE-DATA.md). No engine; the hub sends plain data and these screens draw it.
 class DataActivity : ComponentActivity() {
@@ -47,6 +51,29 @@ class DataActivity : ComponentActivity() {
             intent?.getStringExtra("lang")?.takeIf { it in setOf("en", "es", "ja") }?.let { AppSettings.putLang(it) }
             val forcedTheme = intent?.getStringExtra("theme")?.takeIf { it in setOf("light", "dark") } ?: AppSettings.appearance
             setContent { Theme(forcedTheme) { OnboardingScreen(onDemo = {}, previewPreset = onboardPreview) } }
+            return
+        }
+        // a check without a hub (debug builds): --es plan_preview /data/local/tmp/x.json [--es theme light|dark]
+        val planPreview = if (BuildConfig.DEBUG) intent?.getStringExtra("plan_preview") else null
+        if (planPreview != null) {
+            val forcedTheme = intent?.getStringExtra("theme")?.takeIf { it in setOf("light", "dark") } ?: AppSettings.appearance
+            val raw = java.io.File(planPreview).readText()
+            val root = org.json.JSONObject(raw)
+            val obj = root.optJSONObject("result")?.optJSONObject("panel") ?: root.optJSONObject("panel") ?: root
+            DataClient.setPreviewPlan(obj)
+            setContent {
+                Theme(forcedTheme) {
+                    androidx.compose.foundation.layout.Box(
+                        androidx.compose.ui.Modifier
+                            .fillMaxSize()
+                            .background(dcs.background)
+                            .statusBarsPadding()
+                            .navigationBarsPadding(),
+                    ) {
+                        PlanFloorplannerPanel("/proj/ecc83-pp.kicad_pro")
+                    }
+                }
+            }
             return
         }
         DataClient.pendingAsk = intent?.getStringExtra("ask") ?: ""
