@@ -320,6 +320,21 @@ fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target
         }
         return row.child(close_button(cx, light)).into_any_element()
     }
+    // EDA backend switcher on projects that have both KiCad and tscircuit
+    let open_page = viewer["open"].as_str().unwrap_or("");
+    if matches!(open_page, "board" | "schematic" | "3d" | "split") { // i18n-ok: rail page kinds
+        if let Some(backends) = viewer["edaBackends"].as_array().filter(|a| a.len() > 1) {
+            let active = viewer["edaActive"].as_str().unwrap_or("");
+            for b in backends.iter().filter_map(Value::as_str) {
+                let (id, label) = match b {
+                    "kicad" => ("eda-kicad", "KiCad"), // i18n-ok: product name
+                    "tscircuit" => ("eda-tscircuit", "tscircuit"), // i18n-ok: product name
+                    _ => continue,
+                };
+                row = row.child(btn(cx, light, id.into(), label.into(), active == b, Command::Action("eda-pick".into(), b.into())));
+            }
+        }
+    }
     // Follow agent: the thread's setting (the hub's), on Backplane's own viewer and over the embedded KiCad (host kicad/follow.rs `pane`)
     if viewer["follow"].is_object() && !diff_on && !gerbers {
         let f = &viewer["follow"]; let on = f["on"] == true;
@@ -382,6 +397,20 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
             tools.push(hint(command(cx, "altium-open", t("gpui.c.altium.open"), false, "kicad-open", shown_key(viewer)), t("gpui.c.altium.open.tip"), ""));
         }
         return tools;
+    }
+    let open_page = viewer["open"].as_str().unwrap_or("");
+    if matches!(open_page, "board" | "schematic" | "3d" | "split") { // i18n-ok: rail page kinds
+        if let Some(backends) = viewer["edaBackends"].as_array().filter(|a| a.len() > 1) {
+            let active = viewer["edaActive"].as_str().unwrap_or("");
+            for b in backends.iter().filter_map(Value::as_str) {
+                let (id, label) = match b {
+                    "kicad" => ("eda-kicad", "KiCad"), // i18n-ok: product name
+                    "tscircuit" => ("eda-tscircuit", "tscircuit"), // i18n-ok: product name
+                    _ => continue,
+                };
+                tools.push(command(cx, id, label.into(), active == b, "eda-pick", b.into()));
+            }
+        }
     }
     let f = &viewer["follow"];
     if f.is_object() && !diff_on && !gerbers {

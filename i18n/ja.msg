@@ -6288,5 +6288,5 @@ focus.act.park = 保留
 
 eda.editors = エディター
 eda.backend = EDA バックエンド
-eda.backend.detail = 基板、回路図、3D タブのソースを選択します。
-eda.auto = 自動
+eda.backend.detail = 両方を自動で使い分けます。両方あるプロジェクトでは優先する方を選べます。
+eda.auto = 自動（両方）

@@ -6265,5 +6265,5 @@ focus.act.park = Park
 
 eda.editors = Editors
 eda.backend = EDA backend
-eda.backend.detail = Choose the source for the Board, Schematic, and 3D tabs.
-eda.auto = Auto
+eda.backend.detail = Use either automatically, or prefer one when a project has both.
+eda.auto = Either (auto)

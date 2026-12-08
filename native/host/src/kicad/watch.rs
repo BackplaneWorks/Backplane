@@ -904,7 +904,7 @@ impl Plots {
     }
 
     async fn poll(self: Arc<Self>, hub: Arc<Hub>) {
-        let mut backend = project::backend();
+        let mut backend_gen = project::backend_gen();
         let mut since_look = Duration::ZERO;
         let mut wait = POLL_MS;
         loop {
@@ -929,9 +929,9 @@ impl Plots {
                     (r, Stamp { rev, ok: true })
                 }).collect()).await.unwrap_or_default()
             };
-            let selected = project::backend();
-            if selected != backend {
-                backend = selected;
+            let gen = project::backend_gen();
+            if gen != backend_gen {
+                backend_gen = gen;
                 let sources: Vec<_> = self.st.lock().unwrap().srcs.iter().filter(|(k, _)| k.ends_with('|'))
                     .map(|(k,s)| (k.clone(), s.kind, s.root.clone())).collect();
                 let resolved = tokio::task::spawn_blocking(move || sources.into_iter().map(|(k,kind,root)| (k,own_file(kind,&root))).collect::<Vec<_>>()).await.unwrap_or_default();

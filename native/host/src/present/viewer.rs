@@ -96,7 +96,7 @@ fn review_page(session: &Value, sel: &str, root: &str) -> &'static str {
     review_tab(s(&session["drafts"], &format!("@rp.last:{sel}")))
 }
 fn review_tab(last: &str) -> &'static str { match last { "checks" => "checks", "comments" => "comments", "release" => "release", _ => "bom" } }
-fn root_of(st: &State, sel: &str) -> String {
+pub(super) fn root_of(st: &State, sel: &str) -> String {
     let Some(t) = st.threads.get(sel) else { return String::new() };
     if !t.worktree.is_empty() { return crate::files::kicad::canonical::design_root(&t.worktree) }
     st.projects.get(&t.project).map(|p| p.root.clone()).unwrap_or_default()
@@ -1189,6 +1189,13 @@ pub fn viewer_json(st: &State, template: &Value, session: &Value) -> Option<Valu
         }
         if sources.altium { v["cad"] = json!("altium"); }
         else if circuit_source(&sources.pcb) || circuit_source(&sources.sch) { v["cad"] = json!("tscircuit"); }
+        if !root.is_empty() {
+            let eb = crate::files::kicad::project::backends(&root);
+            if eb.available.len() > 1 {
+                v["edaBackends"] = json!(eb.available);
+                v["edaActive"] = json!(eb.active);
+            }
+        }
         if let Some(f) = crate::files::kicad::embed::rail_simulation(&root) { if let Some(o) = v.as_object_mut() { o.insert("simFrame".into(), json!(f)); } }
     }
     // A restored template can already show the default set before the thread has a page draft.

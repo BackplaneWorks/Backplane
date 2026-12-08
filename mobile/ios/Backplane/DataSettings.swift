@@ -261,7 +261,7 @@ struct DataSettingsView: View {
             browserstart: client.has("browserstart"),
             notifysettings: client.has("notifysettings"),
             push: client.has("push"),
-            editors: false
+            editors: client.conn == .online
         )
     }
 
@@ -503,6 +503,9 @@ struct DataSettingsPageView: View {
     @Bindable private var settings = AppSettings.shared
     @State private var forgetKey: String?
     @State private var activeHighlight: String?
+    @State private var edaBackend: String = "auto"
+    @State private var tscircuitCli: String = ""
+    @State private var edaSaving = false
     @State private var enterpriseAdvOpen: Bool = {
         #if DEBUG
         return ProcessInfo.processInfo.environment["BACKPLANE_SETTINGS_ADV"] == "1"
@@ -1015,8 +1018,61 @@ struct DataSettingsPageView: View {
 
     // MARK: 8. Hardware & Editors
 
+    private struct DLimitsReply: Decodable {
+        var edaBackend: String
+        var tscircuitCli: String
+        enum CodingKeys: String, CodingKey { case edaBackend, tscircuitCli }
+        init(from d: Decoder) throws {
+            let c = try d.container(keyedBy: CodingKeys.self)
+            edaBackend = c.str(.edaBackend)
+            tscircuitCli = c.str(.tscircuitCli)
+        }
+    }
+
     @ViewBuilder private var editorsPage: some View {
-        EmptyView()
+        DSettingsCard(Tr.k("eda.backend")) {
+            DSettingsBlockRow(title: Tr.k("eda.backend"), subtitle: Tr.k("eda.backend.detail"), highlighted: isLit("eda-backend")) {
+                HStack(spacing: 6) {
+                    ForEach([("auto", Tr.k("eda.auto")), ("kicad", "KiCad"), ("tscircuit", "tscircuit")], id: \.0) { value, label in
+                        let on = (edaBackend.isEmpty ? "auto" : edaBackend) == value
+                        Button {
+                            guard !edaSaving, !on else { return }
+                            edaBackend = value
+                            edaSaving = true
+                            Task {
+                                _ = try? await client.call("limits.set", ["key": "eda.backend", "value": value]) as DOk
+                                edaSaving = false
+                            }
+                        } label: {
+                            Text(label)
+                                .dmono(12)
+                                .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: BackplaneRadius.chip))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(edaSaving)
+                        .accessibilityIdentifier("settings.eda.\(value)")
+                    }
+                }
+            }
+            .id("eda-backend")
+            DLine()
+            DSettingsRow(title: Tr.t("tscircuit CLI")) {
+                Text(tscircuitCli.isEmpty ? "…" : tscircuitCli)
+                    .dmono(12)
+                    .foregroundStyle(BackplaneDesign.dim)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+        .task {
+            if let r: DLimitsReply = try? await client.call("limits.get", ["editors": true]) {
+                edaBackend = r.edaBackend.isEmpty ? "auto" : r.edaBackend
+                tscircuitCli = r.tscircuitCli
+            }
+        }
     }
 
     // MARK: 9. About & System

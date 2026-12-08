@@ -6108,8 +6108,8 @@ focus.act.drop	Drop	取り下げ	Descartar
 focus.act.park	Park	保留	Pausar
 eda.editors	Editors	エディター	Editores
 eda.backend	EDA backend	EDA バックエンド	Motor EDA
-eda.backend.detail	Choose the source for the Board, Schematic, and 3D tabs.	基板、回路図、3D タブのソースを選択します。	Elige la fuente para las pestañas de placa, esquema y 3D.
-eda.auto	Auto	自動	Automático
+eda.backend.detail	Use either automatically, or prefer one when a project has both.	両方を自動で使い分けます。両方あるプロジェクトでは優先する方を選べます。	Usa cualquiera automáticamente o elige cuál preferir cuando un proyecto tenga ambos.
+eda.auto	Either (auto)	自動（両方）	Cualquiera (auto)
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

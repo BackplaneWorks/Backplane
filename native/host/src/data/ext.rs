@@ -362,7 +362,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut refs = if mn::has_ref_word(&text) { crate::statehost::with_state_of(hub, |st| mn::refs_plain(st, &text)).unwrap_or_default() } else { vec![] };
             if mn::has_skill_word(&text) { refs.extend(tokio::task::spawn_blocking(move || super::skill_scope_of(&th).map(|sc| mn::skill_refs(&sc, &text)).unwrap_or_default()).await.unwrap_or_default()); }
             Ok(json!({"refs": refs})) }
-        "viewer.files" | "viewer.watch" | "viewer.probe" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => viewers(hub, c, m, p, is_browser).await?,
+        "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.probe" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => viewers(hub, c, m, p, is_browser).await?,
         "thread.context" | "thread.context.mcp" => rpc(hub, c, m, p.clone()).await.map(result),
         "thread.budget" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.budget", json!({"thread":th,"action":s(p, "action"),"value":s(p, "value")})).await.map(|_| json!({})) }
         "thread.quota" => { let th = s(p, "thread"); if th.is_empty() { return Some(Err(err("thread"))) } rpc(hub, c, "thread.quota", json!({"thread":th,"action":s(p, "action")})).await.map(|_| json!({})) }
@@ -946,7 +946,22 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 let bd = f.pcb.strip_prefix(&format!("{root}/")).unwrap_or("").to_string();
                 let list = crate::files::kicad::boards::pick(&crate::files::kicad::boards::find(std::path::Path::new(&root)), &bd);
                 let has_gerbers = crate::files::kicad::gerber::has_gerbers(std::path::Path::new(&root));
-                Ok(json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"boards":machines::board_rows(&root, &list, &bd),"hasGerbers":has_gerbers})) }
+                let eb = crate::files::kicad::project::backends(&root);
+                Ok(json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,"boards":machines::board_rows(&root, &list, &bd),"hasGerbers":has_gerbers})) }
+            "viewer.eda" => {
+                if machines::is_far(th) { return Err(err("switching EDA backend on another machine is not supported yet")) }
+                let backend = s(p, "backend");
+                if !matches!(backend, "" | "auto" | "kicad" | "tscircuit") { return Err(err("Choose auto, kicad or tscircuit")) }
+                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                let key = format!("{}{root}", crate::files::kicad::project::PROJECT_SETTING_PREFIX);
+                rpc(hub, c, "setting.set", json!({"key": key, "value": backend})).await?;
+                let f = crate::files::kicad::project::read(&root);
+                let bd = f.pcb.strip_prefix(&format!("{root}/")).unwrap_or("").to_string();
+                let list = crate::files::kicad::boards::pick(&crate::files::kicad::boards::find(std::path::Path::new(&root)), &bd);
+                let has_gerbers = crate::files::kicad::gerber::has_gerbers(std::path::Path::new(&root));
+                let eb = crate::files::kicad::project::backends(&root);
+                Ok(json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,"boards":machines::board_rows(&root, &list, &bd),"hasGerbers":has_gerbers}))
+            }
             "viewer.watch" if s(p, "kind") == "layout" => super::layout::watch(hub, c, p).await,
             "viewer.watch" => {
                 // a watch of one source lets this connection's layout set go (the hub's `kicad.watch.set` is released by `leave`): the connection stops holding it only
