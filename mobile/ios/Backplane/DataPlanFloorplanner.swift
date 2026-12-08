@@ -226,6 +226,7 @@ struct DataPlanFloorplannerView: View {
 
             VStack(spacing: 0) {
                 headerView(panel: panel, pro: pro)
+                guideSectionView(panel: panel, pro: pro)
                 if !errMsg.isEmpty {
                     HStack(spacing: 8) {
                         Text(Tr.t(errMsg)).dmono(11).foregroundStyle(BackplaneDesign.bad).lineLimit(2)
@@ -237,10 +238,10 @@ struct DataPlanFloorplannerView: View {
                     .padding(.horizontal, 10).padding(.vertical, 4).background(BackplaneDesign.panel)
                     DLine()
                 }
-                if panel.empty {
+                if panel.empty && !panel.seed {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(Tr.k("gpui.mgmt.plan.noboard")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.dim)
-                        Text(Tr.k("gpui.mgmt.plan.emptysub")).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                        Text("How it works: 1. Generate or let the agent propose corridors & power zones · 2. Edit, lock, and approve routes · 3. Agent routes only approved copper · 4. Verify DRC & skew.")
+                            .dui(12).foregroundStyle(BackplaneDesign.faint)
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -366,39 +367,135 @@ struct DataPlanFloorplannerView: View {
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(BackplaneDesign.panel)
 
-            if !panel.empty && (panel.awaiting > 0 || panel.routing || (panel.live && panel.done > 0)) {
-                HStack(spacing: 6) {
-                    if panel.awaiting > 0 {
-                        Button(Tr.k("gpui.mgmt.plan.all")) {
-                            Task {
-                                do { try await client.planApprove(pro, layer: "", ids: [], approve: true) }
-                                catch { errMsg = error.localizedDescription }
-                            }
-                        }
-                        .buttonStyle(DButton(primary: true, compact: true))
-                        .accessibilityIdentifier("plan.approveAll")
-                    }
-                    if panel.routing {
-                        Button(Tr.k("gpui.mgmt.plan.stop")) {
-                            Task { try? await client.planStop(pro) }
-                        }
-                        .buttonStyle(DButton(danger: true, compact: true))
-                    }
-                    if panel.live && panel.done > 0 {
-                        Button(Tr.k("gpui.mgmt.plan.verify")) {
-                            Task { try? await client.planVerify(pro) }
-                        }
-                        .buttonStyle(DButton(compact: true))
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 10).padding(.bottom, 5)
-                .background(BackplaneDesign.panel)
-            }
-
             if !panel.empty && panel.total > 0 {
                 progressBar(panel: panel)
             }
+            DLine()
+        }
+    }
+
+    private func triggerPrimaryAction(_ action: String, blockerId: String, pro: String) {
+        switch action {
+        case "enable":
+            Task { try? await client.planEnable(pro, on: true) }
+        case "generate", "use_seed":
+            Task {
+                do { try await client.planSeed(pro, redo: false) }
+                catch { errMsg = error.localizedDescription }
+            }
+        case "approve_all":
+            Task {
+                do { try await client.planApprove(pro, layer: "", ids: [], approve: true) }
+                catch { errMsg = error.localizedDescription }
+            }
+        case "stop":
+            Task { try? await client.planStop(pro) }
+        case "verify":
+            Task { try? await client.planVerify(pro) }
+        case "redo":
+            Task {
+                do { try await client.planSeed(pro, redo: true) }
+                catch { errMsg = error.localizedDescription }
+            }
+        case "inspect_blocker":
+            if !blockerId.isEmpty {
+                selectedId = blockerId
+                inspectorOpen = true
+                Task { try? await client.planFocus(pro, id: blockerId) }
+            }
+        default:
+            break
+        }
+    }
+
+    private func guideSectionView(panel: PlanPanel, pro: String) -> some View {
+        let guide = PlanFloorplannerLogic.resolveGuide(panel: panel)
+        let steps = PlanFloorplannerLogic.stepperStates(stage: guide.stage, phase: guide.phase)
+        let toneCol: Color = {
+            switch guide.phase {
+            case "verified": return BackplaneDesign.ok
+            case "blocked", "rejected": return BackplaneDesign.bad
+            case "awaiting", "seed", "partial": return BackplaneDesign.warn
+            case "routing", "ready", "routed": return BackplaneDesign.accent
+            default: return BackplaneDesign.dim
+            }
+        }()
+        let actorLabel: String = {
+            switch guide.actor {
+            case "you": return "Your turn"
+            case "agent": return guide.phase == "routing" ? "Agent routing" : "Waiting on agent"
+            case "done": return "Complete"
+            default: return "Ready"
+            }
+        }()
+        return VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(steps, id: \.num) { st in
+                    let col: Color = st.state == "done" ? BackplaneDesign.ok
+                        : st.state == "active" ? BackplaneDesign.accent
+                        : st.state == "blocked" ? BackplaneDesign.bad
+                        : BackplaneDesign.faint
+                    let prefix = st.state == "done" ? "✓ " : st.state == "blocked" ? "! " : "\(st.num) "
+                    Text("\(prefix)\(st.label)")
+                        .dmono(10, bold: st.state == "active" || st.state == "blocked")
+                        .foregroundStyle(col)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 3)
+                        .background(st.state == "idle" ? BackplaneDesign.panel : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(st.state == "idle" ? BackplaneDesign.line : col, lineWidth: 1))
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(BackplaneDesign.background)
+            DLine()
+
+            HStack(spacing: 0) {
+                Rectangle().fill(toneCol).frame(width: 3)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(actorLabel)
+                            .dmono(10, bold: true)
+                            .foregroundStyle(toneCol)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(BackplaneDesign.background, in: Capsule())
+                            .overlay(Capsule().strokeBorder(toneCol, lineWidth: 1))
+                        Text(guide.headline)
+                            .dui(13, weight: .semibold)
+                            .foregroundStyle(BackplaneDesign.text)
+                            .lineLimit(2)
+                    }
+                    if !guide.detail.isEmpty {
+                        Text(guide.detail)
+                            .dui(12)
+                            .foregroundStyle(BackplaneDesign.dim)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !guide.modeNote.isEmpty {
+                        Text(guide.modeNote)
+                            .dmono(10)
+                            .foregroundStyle(BackplaneDesign.warn)
+                    }
+                    if !guide.primaryAction.isEmpty && !guide.primaryLabel.isEmpty {
+                        HStack(spacing: 8) {
+                            Button(guide.primaryLabel) {
+                                triggerPrimaryAction(guide.primaryAction, blockerId: guide.blockerItem?.id ?? "", pro: pro)
+                            }
+                            .buttonStyle(DButton(primary: true, danger: guide.primaryAction == "stop", compact: true))
+                            .accessibilityIdentifier("plan.guidePrimary")
+                            if panel.seed {
+                                Button(Tr.k("gpui.mgmt.plan.seed.redo")) {
+                                    triggerPrimaryAction("redo", blockerId: "", pro: pro)
+                                }
+                                .buttonStyle(DButton(compact: true))
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+            }
+            .background(BackplaneDesign.panel)
             DLine()
         }
     }

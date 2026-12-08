@@ -23,8 +23,11 @@ import {
   planDone,
   planMark,
   planProgressSegments,
+  planStatePill,
   planStatusBadge,
+  planStepperStates,
   refsFit,
+  resolvePlanGuide,
   stockSummary,
   tierWords,
   planPolylineMidpoint,
@@ -379,5 +382,31 @@ describe("Management strip pure model", () => {
     expect(planShowPlacementTag({ id: "g1", name: "U4", parts: ["U4", "R1"] }, true, false)).toBe(true);
     expect(planShowPlacementTag({ id: "g2", name: "SoC Core", parts: ["U1", "U2"] }, false, false)).toBe(true);
     expect(planShowPlacementTag({ id: "g3", name: "Power", parts: ["U9"] }, false, false)).toBe(false);
+  });
+
+  test("plan workflow stepper, state pills, and guide resolver match host semantics", () => {
+    expect(planStepperStates(2, "awaiting").map((s) => s.state)).toEqual(["done", "active", "idle", "idle"]);
+    expect(planStepperStates(4, "verified").map((s) => s.state)).toEqual(["done", "done", "done", "done"]);
+    expect(planStepperStates(3, "blocked").map((s) => s.state)).toEqual(["done", "done", "blocked", "idle"]);
+    expect(planStepperStates(0, "off").map((s) => s.state)).toEqual(["idle", "idle", "idle", "idle"]);
+
+    expect(planStatePill({ id: "c1", state: "proposed" })).toEqual({ label: "Proposed", tone: "warn" });
+    expect(planStatePill({ id: "c2", state: "routing", routed: 5, total: 12 })).toEqual({ label: "Routing 5/12", tone: "accent" });
+    expect(planStatePill({ id: "c3", state: "failed" })).toEqual({ label: "Failed", tone: "bad" });
+    expect(planStatePill({ id: "c4", state: "blocked", problems: 2 })).toEqual({ label: "Blocked · 2", tone: "bad" });
+
+    const gOff = resolvePlanGuide({ on: false, empty: true });
+    expect(gOff.phase).toBe("off");
+    expect(gOff.primary_action).toBe("enable");
+    const gHost = resolvePlanGuide({
+      guide: {
+        stage: 3, phase: "routing", actor: "agent",
+        headline: "Routing DDR (3/8 nets · step 2 of 5)",
+        detail: "Placing copper inside approved corridor.",
+        primary_action: "stop", primary_label: "Stop routing",
+      },
+    });
+    expect(gHost.headline).toBe("Routing DDR (3/8 nets · step 2 of 5)");
+    expect(gHost.primary_action).toBe("stop");
   });
 });

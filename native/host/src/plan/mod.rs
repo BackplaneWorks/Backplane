@@ -978,7 +978,11 @@ impl RpcHandler for Rpc {
                     "plan.verify" => { let r = call(hub, None, &pcb, "VerifyPlan", json!({"board": spec(&pcb)})).await; events::settle(hub, &pcb).await; r }
                     _ if p["board"] == true || p["panel"] == true => {
                         let (plan, live, _) = panel::plan_shown(hub, &pcb).await;
-                        let pan = if plan.is_null() { Value::Null } else { panel::data_with_board(&plan, &events::open_asks(&pcb), live, Some(&pcb)) };
+                        let mut pan = if plan.is_null() { Value::Null } else { panel::data_with_board(&plan, &events::open_asks(&pcb), live, Some(&pcb)) };
+                        if pan.is_object() {
+                            pan["on"] = json!(is_on(hub.setting(SETTING).await.as_deref().unwrap_or("")));
+                            pan["guide"] = panel::build_guide(&pan);
+                        }
                         Ok(json!({"plan": plan, "panel": pan, "pro": path}))
                     }
                     _ => read_plan(hub, None, &pcb, true).await,

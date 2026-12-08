@@ -169,5 +169,20 @@ if let decoded = try? JSONDecoder().decode(PlanPanel.self, from: seedJSON) {
     check(false, "seedJSON should decode")
 }
 
+// 13. Host-driven workflow guide & item rationale decode cleanly
+let guideJSON = """
+{"on":true,"live":true,"routing":true,"total":5,"done":2,"layers":[{"layer":"F.Cu","items":[{"id":"c1","name":"DDR","state":"routing","state_label":"Routing 4/8","why":"U1 → U2 · 8 nets · 0.25mm","notes":["Keep short"],"can_approve":false}]}],"guide":{"stage":3,"phase":"routing","actor":"agent","headline":"Routing DDR (4/8 nets · step 2 of 5)","detail":"Placing copper inside approved corridor.","primary_action":"stop","primary_label":"Stop routing","active_item":{"id":"c1","name":"DDR","layer":"L1 · TOP","routed":4,"total":8,"step":2,"steps":5}}}
+""".data(using: .utf8)!
+if let dg = try? JSONDecoder().decode(PlanPanel.self, from: guideJSON) {
+    let g = PlanFloorplannerLogic.resolveGuide(panel: dg)
+    check(g.stage == 3 && g.phase == "routing" && g.primaryAction == "stop", "guide decodes")
+    check(g.activeItem?.routed == 4 && g.activeItem?.steps == 5, "active_item decodes")
+    check(dg.layers.first?.items.first?.why == "U1 → U2 · 8 nets · 0.25mm", "item why decodes")
+    check(dg.layers.first?.items.first?.notes == ["Keep short"], "item notes decode")
+    check(PlanFloorplannerLogic.stepperStates(stage: 3, phase: "routing").map { $0.state } == ["done", "done", "active", "idle"], "stepper states match")
+} else {
+    check(false, "guideJSON should decode")
+}
+
 print("plan-floorplanner: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

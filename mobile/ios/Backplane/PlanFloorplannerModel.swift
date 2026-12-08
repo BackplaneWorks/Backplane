@@ -25,12 +25,108 @@ struct PlanCopperLayer: Codable, Equatable {
     }
 }
 
+struct PlanGuideActiveItem: Codable, Equatable {
+    var id: String = ""
+    var name: String = ""
+    var layer: String = ""
+    var routed: Int = 0
+    var total: Int = 0
+    var step: Int = 0
+    var steps: Int = 0
+    var why: String = ""
+
+    enum CodingKeys: String, CodingKey { case id, name, layer, routed, total, step, steps, why }
+    init(id: String = "", name: String = "", layer: String = "", routed: Int = 0, total: Int = 0, step: Int = 0, steps: Int = 0, why: String = "") {
+        self.id = id; self.name = name; self.layer = layer; self.routed = routed; self.total = total; self.step = step; self.steps = steps; self.why = why
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        layer = (try? c.decodeIfPresent(String.self, forKey: .layer)) ?? ""
+        routed = (try? c.decodeIfPresent(Int.self, forKey: .routed)) ?? 0
+        total = (try? c.decodeIfPresent(Int.self, forKey: .total)) ?? 0
+        step = (try? c.decodeIfPresent(Int.self, forKey: .step)) ?? 0
+        steps = (try? c.decodeIfPresent(Int.self, forKey: .steps)) ?? 0
+        why = (try? c.decodeIfPresent(String.self, forKey: .why)) ?? ""
+    }
+}
+
+struct PlanGuideBlockerItem: Codable, Equatable {
+    var id: String = ""
+    var name: String = ""
+    var layer: String = ""
+    var state: String = ""
+    var problemText: String = ""
+
+    enum CodingKeys: String, CodingKey { case id, name, layer, state, problemText = "problem_text" }
+    init(id: String = "", name: String = "", layer: String = "", state: String = "", problemText: String = "") {
+        self.id = id; self.name = name; self.layer = layer; self.state = state; self.problemText = problemText
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
+        name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
+        layer = (try? c.decodeIfPresent(String.self, forKey: .layer)) ?? ""
+        state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? ""
+        problemText = (try? c.decodeIfPresent(String.self, forKey: .problemText)) ?? ""
+    }
+}
+
+struct PlanGuide: Codable, Equatable {
+    var stage: Int = 0
+    var phase: String = ""
+    var actor: String = ""
+    var headline: String = ""
+    var detail: String = ""
+    var primaryAction: String = ""
+    var primaryLabel: String = ""
+    var primaryHint: String = ""
+    var modeNote: String = ""
+    var activeItem: PlanGuideActiveItem? = nil
+    var blockerItem: PlanGuideBlockerItem? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case stage, phase, actor, headline, detail
+        case primaryAction = "primary_action", primaryLabel = "primary_label", primaryHint = "primary_hint"
+        case modeNote = "mode_note", activeItem = "active_item", blockerItem = "blocker_item"
+    }
+    init(
+        stage: Int = 0, phase: String = "", actor: String = "", headline: String = "", detail: String = "",
+        primaryAction: String = "", primaryLabel: String = "", primaryHint: String = "", modeNote: String = "",
+        activeItem: PlanGuideActiveItem? = nil, blockerItem: PlanGuideBlockerItem? = nil
+    ) {
+        self.stage = stage; self.phase = phase; self.actor = actor; self.headline = headline; self.detail = detail
+        self.primaryAction = primaryAction; self.primaryLabel = primaryLabel; self.primaryHint = primaryHint
+        self.modeNote = modeNote; self.activeItem = activeItem; self.blockerItem = blockerItem
+    }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        stage = (try? c.decodeIfPresent(Int.self, forKey: .stage)) ?? 0
+        phase = (try? c.decodeIfPresent(String.self, forKey: .phase)) ?? ""
+        actor = (try? c.decodeIfPresent(String.self, forKey: .actor)) ?? ""
+        headline = (try? c.decodeIfPresent(String.self, forKey: .headline)) ?? ""
+        detail = (try? c.decodeIfPresent(String.self, forKey: .detail)) ?? ""
+        primaryAction = (try? c.decodeIfPresent(String.self, forKey: .primaryAction)) ?? ""
+        primaryLabel = (try? c.decodeIfPresent(String.self, forKey: .primaryLabel)) ?? ""
+        primaryHint = (try? c.decodeIfPresent(String.self, forKey: .primaryHint)) ?? ""
+        modeNote = (try? c.decodeIfPresent(String.self, forKey: .modeNote)) ?? ""
+        activeItem = try? c.decodeIfPresent(PlanGuideActiveItem.self, forKey: .activeItem)
+        blockerItem = try? c.decodeIfPresent(PlanGuideBlockerItem.self, forKey: .blockerItem)
+    }
+}
+
 struct PlanItem: Codable, Equatable, Identifiable {
     var id: String = ""
     var kind: String = "corridor" // corridor | plane
     var name: String = ""
     var color: String = ""
     var state: String = "proposed"
+    var stateLabel: String = ""
+    var why: String = ""
+    var notes: [String] = []
+    var canApprove: Bool = false
+    var canReject: Bool = false
     var nets: Int = 0
     var routed: Int = 0
     var total: Int = 0
@@ -45,16 +141,20 @@ struct PlanItem: Codable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, name, color, state, nets, routed, total, width, impedance, reference, locked, edited, problems
+        case stateLabel = "state_label", why, notes, canApprove = "can_approve", canReject = "can_reject"
         case problemText = "problem_text", layer
     }
     init(
         id: String = "", kind: String = "corridor", name: String = "", color: String = "",
-        state: String = "proposed", nets: Int = 0, routed: Int = 0, total: Int = 0,
+        state: String = "proposed", stateLabel: String = "", why: String = "", notes: [String] = [],
+        canApprove: Bool = false, canReject: Bool = false, nets: Int = 0, routed: Int = 0, total: Int = 0,
         width: Double? = nil, impedance: String = "", reference: String = "",
         locked: Bool = false, edited: Bool = false, problems: Int = 0, problemText: String = "", layer: String = ""
     ) {
         self.id = id; self.kind = kind; self.name = name; self.color = color
-        self.state = state; self.nets = nets; self.routed = routed; self.total = total
+        self.state = state; self.stateLabel = stateLabel; self.why = why; self.notes = notes
+        self.canApprove = canApprove; self.canReject = canReject
+        self.nets = nets; self.routed = routed; self.total = total
         self.width = width; self.impedance = impedance; self.reference = reference
         self.locked = locked; self.edited = edited; self.problems = problems
         self.problemText = problemText; self.layer = layer
@@ -66,6 +166,11 @@ struct PlanItem: Codable, Equatable, Identifiable {
         name = (try? c.decodeIfPresent(String.self, forKey: .name)) ?? ""
         color = (try? c.decodeIfPresent(String.self, forKey: .color)) ?? ""
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "proposed"
+        stateLabel = (try? c.decodeIfPresent(String.self, forKey: .stateLabel)) ?? ""
+        why = (try? c.decodeIfPresent(String.self, forKey: .why)) ?? ""
+        notes = (try? c.decodeIfPresent([String].self, forKey: .notes)) ?? []
+        canApprove = (try? c.decodeIfPresent(Bool.self, forKey: .canApprove)) ?? false
+        canReject = (try? c.decodeIfPresent(Bool.self, forKey: .canReject)) ?? false
         nets = (try? c.decodeIfPresent(Int.self, forKey: .nets)) ?? 0
         routed = (try? c.decodeIfPresent(Int.self, forKey: .routed)) ?? 0
         total = (try? c.decodeIfPresent(Int.self, forKey: .total)) ?? 0
@@ -344,12 +449,13 @@ struct PlanPanel: Codable, Equatable {
     var placements: [PlanPlacement] = []
     var board: PlanBoardGeom? = nil
     var draw: PlanDraw? = nil
+    var guide: PlanGuide? = nil
 
     enum CodingKeys: String, CodingKey {
         case empty, on, live, pro, routing, awaiting, approved, done, blocked, total, revision, status
         case boardPath = "board_path", boardRel = "board_rel", boardTrimmed = "board_trimmed", seed
         case stackupSummary = "stackup_summary", impedances, keysNote = "keys_note", asks, elsewhere, layers
-        case copperLayers = "copper_layers", placements, board, draw
+        case copperLayers = "copper_layers", placements, board, draw, guide
     }
     private enum ExtraCodingKeys: String, CodingKey { case project }
     init(
@@ -397,6 +503,7 @@ struct PlanPanel: Codable, Equatable {
         placements = (try? c.decodeIfPresent([PlanPlacement].self, forKey: .placements)) ?? []
         board = try? c.decodeIfPresent(PlanBoardGeom.self, forKey: .board)
         draw = try? c.decodeIfPresent(PlanDraw.self, forKey: .draw)
+        guide = try? c.decodeIfPresent(PlanGuide.self, forKey: .guide)
     }
 }
 
@@ -1100,5 +1207,78 @@ enum PlanFloorplannerLogic {
             }
         }
         return out
+    }
+
+    static func stepperStates(stage: Int, phase: String) -> [(num: Int, label: String, state: String)] {
+        let steps: [(Int, String)] = [(1, "Plan"), (2, "Review"), (3, "Route"), (4, "Verify")]
+        return steps.map { (num, label) in
+            let st: String
+            if stage <= 0 { st = "idle" }
+            else if phase == "verified" || num < stage { st = "done" }
+            else if num == stage { st = (phase == "blocked" || phase == "rejected") ? "blocked" : "active" }
+            else { st = "idle" }
+            return (num, label, st)
+        }
+    }
+
+    static func resolveGuide(panel: PlanPanel) -> PlanGuide {
+        if let g = panel.guide, !g.phase.isEmpty { return g }
+        if !panel.on && panel.empty && !panel.seed {
+            return PlanGuide(stage: 0, phase: "off", actor: "you",
+                             headline: "Plan before routing is off",
+                             detail: "Agents route directly as asked. Turn on to review corridors and power zones before copper is placed.",
+                             primaryAction: "enable", primaryLabel: "Turn on Plan before routing")
+        }
+        if panel.empty && !panel.seed {
+            return PlanGuide(stage: 1, phase: "empty", actor: "either",
+                             headline: "No routing plan yet",
+                             detail: "Generate a starting floorplan from this board, or ask the agent to propose one.",
+                             primaryAction: "generate", primaryLabel: "Generate floorplan")
+        }
+        if panel.seed {
+            return PlanGuide(stage: 1, phase: "seed", actor: "you",
+                             headline: "Starting floorplan preview (\(panel.total) routes)",
+                             detail: "Not saved or approved yet. Save as draft to edit/lock routes, or approve all to let the agent route.",
+                             primaryAction: "use_seed", primaryLabel: "Save draft to review")
+        }
+        if panel.routing {
+            return PlanGuide(stage: 3, phase: "routing", actor: "agent",
+                             headline: "Routing approved plan (\(panel.done)/\(panel.total) done)",
+                             detail: "Placing copper inside approved corridors and planes. Stop routing keeps finished copper.",
+                             primaryAction: "stop", primaryLabel: "Stop routing")
+        }
+        if panel.blocked > 0 {
+            return PlanGuide(stage: 2, phase: "blocked", actor: "you",
+                             headline: "\(panel.blocked) route(s) blocked — fix before routing",
+                             detail: "Select a flagged route to inspect the issue, adjust width or layer, then re-approve.",
+                             primaryAction: "inspect_blocker", primaryLabel: "Inspect blocker")
+        }
+        if panel.awaiting > 0 {
+            return PlanGuide(stage: 2, phase: "awaiting", actor: "you",
+                             headline: "\(panel.awaiting) routes awaiting your approval",
+                             detail: "Tap any route to edit width, layer, or lock it. The agent routes only what you approve.",
+                             primaryAction: "approve_all", primaryLabel: "Approve all (\(panel.awaiting))")
+        }
+        if panel.status == "verified" {
+            return PlanGuide(stage: 4, phase: "verified", actor: "done",
+                             headline: "All \(panel.total) routes verified",
+                             detail: "DRC, unrouted checks, and length/skew targets passed.")
+        }
+        if panel.total > 0 && panel.done == panel.total {
+            return PlanGuide(stage: 4, phase: "routed", actor: "you",
+                             headline: "All \(panel.total) routes placed — ready to verify",
+                             detail: "Run Verify to check DRC, unrouted connections, and length/skew targets.",
+                             primaryAction: panel.live ? "verify" : "",
+                             primaryLabel: panel.live ? "Verify plan" : "")
+        }
+        if panel.approved > 0 {
+            return PlanGuide(stage: 3, phase: "ready", actor: "agent",
+                             headline: "\(panel.approved) approved — ready for agent to route",
+                             detail: "Ask the agent in chat to route the plan. It places copper only inside approved corridors and planes.")
+        }
+        return PlanGuide(stage: 2, phase: "rejected", actor: "you",
+                         headline: "All routes rejected",
+                         detail: "Re-approve individual routes below or regenerate a fresh floorplan.",
+                         primaryAction: "redo", primaryLabel: "Regenerate floorplan")
     }
 }
