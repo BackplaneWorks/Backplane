@@ -207,7 +207,7 @@ impl Agents {
         };
         let tier = tier::ModelTier::classify(provider, model, &tier_ov, &tier_extra);
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
-        let (base_part, has_cad) = self.prompt_base_tiered(th, cwd, tier).await;
+        let (base_part, has_cad) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty()).await;
         let base = format!("{base_part}{bot_prompt}");
         let include_cad_skills = has_cad || buy;
         let env = skills::env_from(&self.host.user_home, &self.host.home, self.host.kistack.as_deref());
@@ -240,7 +240,7 @@ impl Agents {
         *self.kicad_env.lock().unwrap() = sel.env;
         Some(sel.kicad)
     }
-    async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier) -> (String, bool) {
+    async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier, is_bot: bool) -> (String, bool) {
         let (ipc, orders, lang, buy, code, plan) = { let w = self.world().await;
             let code = w.threads.get(th).filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
             (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING))) };
@@ -256,13 +256,13 @@ impl Agents {
             let has_mech = prompt::has_mech_files(&main);
             let has_cad = !cad.kicad.is_empty() || !cad.altium.is_empty() || !f.pro.is_empty() || !f.pcb.is_empty() || !f.sch.is_empty() || has_mech;
             let locks: Vec<(String, String)> = [&f.pcb, &f.sch].into_iter().filter(|d| !d.is_empty()).map(|d| (d.clone(), crate::files::kicad::canonical::doc_lock(d))).collect();
-            let design = if f.pcb.is_empty() && f.sch.is_empty() { String::new() } else { prompt::design_words(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) };
+            let design = if f.pcb.is_empty() && f.sch.is_empty() { String::new() } else if tier.is_frontier() { prompt::design_words_frontier(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) } else { prompt::design_words(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) };
             let keys = prompt::api_keys(&keys_path.to_string_lossy(), &prompt::key_names(&std::fs::read_to_string(&keys_path).unwrap_or_default())) + &prompt::secrets(&crate::settings::vault::names());
             let kistack = host.kistack.as_deref().map(kistack::describe);
             let altium_installed = host.altium_available();
             let text = prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
                 // Keep `<kistack_skills>` in the base prompt on standard tier; frontier loads it on CAD projects or on demand via `harness_guide`.
-                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, skills: vec![], kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech });
+                root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, skills: vec![], kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot });
             (text, has_cad)
         }).await.unwrap_or_default()
     }

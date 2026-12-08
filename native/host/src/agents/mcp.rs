@@ -291,8 +291,8 @@ impl Mcp {
                     let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
                     (cwd, tier)
                 };
-                let (alt_tools, has_design, has_ki, has_alt, alt_inst) = if cwd.is_empty() {
-                    (AltiumTools::None, false, false, false, false)
+                let (alt_tools, has_design, has_ki, has_alt, has_mech, alt_inst) = if cwd.is_empty() {
+                    (AltiumTools::None, false, false, false, false, false)
                 } else {
                     let main = crate::files::kicad::canonical::main_of(&cwd);
                     let altium_override = ag.host.altium_installed;
@@ -304,6 +304,7 @@ impl Mcp {
                     };
                     let has_alt = cad.has_altium();
                     let has_ki = cad.has_kicad();
+                    let has_mech = super::prompt::has_mech_files(&main);
                     let installed = if has_alt || has_ki { false } else {
                         altium_override.unwrap_or_else(crate::files::altium::live::installed)
                     };
@@ -317,7 +318,7 @@ impl Mcp {
                         };
                         !c2.canonical.pcb.is_empty() || !c2.canonical.sch.is_empty()
                     } else { false };
-                    (at, hd, has_ki, has_alt, installed)
+                    (at, hd, has_ki, has_alt, has_mech, installed)
                 };
                 let project = cwd.clone();
                 if !project.is_empty() && tokio::task::spawn_blocking(move || crate::files::kicad::project::circuit_entry(std::path::Path::new(&project)).is_some()).await.unwrap_or(false) {
@@ -337,7 +338,7 @@ impl Mcp {
                 // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
                 if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools).await }
                 // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on non-CAD projects, and compact verbose tool descriptions
-                if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, has_ki, has_alt, alt_inst); }
+                if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, has_ki, has_alt, has_mech, alt_inst); }
                 Some(result(&id, json!({"tools":tools}))) }
             "tools/call" => self.call(&ag, thread, gen, &id, &p, sock).await,
             "ping" => Some(result(&id, json!({}))),
