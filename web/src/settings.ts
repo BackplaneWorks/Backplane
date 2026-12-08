@@ -27,7 +27,7 @@ import {
   type WebLocalePref,
   type WebThemePref,
 } from "./settings-model";
-import { detectBrowserZone } from "./tz-dropdown";
+import { buildTzOptions, createTzDropdown, detectBrowserZone } from "./tz-dropdown";
 import { CHANGE_EVENT as STREAMER_EVENT, isStreamerOn, setStreamer as setStreamerPref } from "./streamer";
 import {
   ringAudioPath,
@@ -123,6 +123,7 @@ export interface SkillPageReply {
 }
 
 export type HubLimitKey =
+  | "eda.backend"
   | "person.tz"
   | "task.budget.default_usd"
   | "quota.stop.five_hour_pct"
@@ -134,6 +135,7 @@ export interface HubLimitsSnapshot {
   quotaWeekly?: string;
   timeZone?: string;
   timeZoneAuto?: string;
+  edaBackend?: string;
 }
 
 export interface EnterpriseStatus {
@@ -335,6 +337,8 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("gpui.settings.group.agents", fallback);
     case "voice":
       return t("settings.voice", fallback);
+    case "editors":
+      return t("eda.editors", fallback);
     case "machines":
       return t("bots.machines", fallback);
     case "about":
@@ -607,6 +611,7 @@ export class SettingsModal {
     void this.loadDevices();
     if (this.activePage === "voice") void this.loadRing();
     if (this.activePage === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (this.activePage === "editors") void this.loadLimits();
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (this.activePage === "enterprise") { void this.loadEnterprise(); }
     if (this.activePage === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1086,7 +1091,8 @@ export class SettingsModal {
         this.render();
         if (p.id === "voice") void this.loadRing();
         if (p.id === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
-        if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
+        if (p.id === "editors") void this.loadLimits();
+    if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
         if (p.id === "enterprise") void this.loadEnterprise();
         if (p.id === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
       });
@@ -1114,6 +1120,7 @@ export class SettingsModal {
     this.render();
     if (item.pageId === "voice") void this.loadRing();
     if (item.pageId === "agents") { void this.loadSkills(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
+    if (item.pageId === "editors") void this.loadLimits();
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (item.pageId === "enterprise") void this.loadEnterprise();
     if (item.pageId === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1185,6 +1192,15 @@ export class SettingsModal {
         break;
       case "voice":
         this.renderRingPage(frag);
+        break;
+      case "editors":
+        frag.appendChild(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
+          t("eda.backend.detail", "Choose the source for the Board, Schematic, and 3D tabs."),
+          [{value:"auto", label:t("eda.auto", "Auto")}, {value:"kicad", label:"KiCad"}, {value:"tscircuit", label:"tscircuit"}],
+          this.hubLimits.edaBackend || "auto", "eda", "eda-backend", async value => {
+            await this.saveHubLimit("eda.backend", value);
+            this.renderPane();
+          }));
         break;
       case "machines":
         this.renderHomePage(frag);
@@ -1823,7 +1839,13 @@ export class SettingsModal {
     frag.appendChild(testWrap);
 
     // Time zone (settings search's `notifications-timezone`): dropped from this page by the push-clients rewrite, back here
-    const tzRow = this.makeTimezoneRow(t("settings.timezone", "Time zone"));
+    const tzRow = document.createElement("label");
+    tzRow.className = "bp-settings-row";
+    tzRow.append(t("settings.timezone", "Time zone"), createTzDropdown({
+      current: this.hubLimits.timeZone || "auto",
+      options: [{value:"auto", label:this.getAutoTimezone(), offset:"", abbr:""}, ...buildTzOptions()],
+      onSelect: async zone => { await this.saveHubLimit("person.tz", zone); this.renderPane(); },
+    }));
     this.applyRowHighlight(tzRow, "notifications-timezone");
     frag.appendChild(tzRow);
   }
@@ -1832,7 +1854,7 @@ export class SettingsModal {
     if (!this.cb.onLoadLimits) return;
     const gen = ++this.limitsGen;
     this.limitsLoading = !this.limitsLoaded;
-    if (this.limitsLoading && this.openState && (this.activePage === "accounts" || this.activePage === "notifications")) {
+    if (this.limitsLoading && this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors")) {
       this.renderPane();
     }
     try {
@@ -1848,7 +1870,7 @@ export class SettingsModal {
     } finally {
       if (gen === this.limitsGen) {
         this.limitsLoading = false;
-        if (this.openState && (this.activePage === "accounts" || this.activePage === "notifications")) {
+        if (this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors")) {
           this.renderPane();
         }
       }
@@ -1862,7 +1884,8 @@ export class SettingsModal {
       if (updated && typeof updated === "object") {
         this.hubLimits = { ...this.hubLimits, ...updated };
       } else {
-        if (key === "person.tz") this.hubLimits.timeZone = value === "auto" ? "" : value;
+        if (key === "eda.backend") this.hubLimits.edaBackend = value;
+        else if (key === "person.tz") this.hubLimits.timeZone = value === "auto" ? "" : value;
         else if (key === "task.budget.default_usd") this.hubLimits.budgetDefault = value;
         else if (key === "quota.stop.five_hour_pct") this.hubLimits.quotaFiveHour = value;
         else if (key === "quota.stop.weekly_pct") this.hubLimits.quotaWeekly = value;

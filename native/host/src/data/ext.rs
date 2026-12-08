@@ -390,6 +390,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 if !d.is_empty() { d } else { setting_of("tz.machine") }
             };
             Ok(json!({
+                "edaBackend": setting_of("eda.backend"),
                 "budgetDefault": budget_default,
                 "quotaFiveHour": quota_five_hour,
                 "quotaWeekly": quota_weekly,
@@ -1336,6 +1337,7 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
         return Ok(("zone.set", json!({"zone": z}), stored));
     }
     let clean = match key {
+        "eda.backend" if matches!(val, "auto" | "kicad" | "tscircuit") => val.to_owned(),
         k if k == crate::agents::budget::DEFAULT_KEY => crate::agents::budget::validate_input(val)?,
         k if k == crate::agents::quota::FIVE_HOUR_KEY || k == crate::agents::quota::WEEKLY_KEY => {
             crate::agents::quota::validate_input(val)?

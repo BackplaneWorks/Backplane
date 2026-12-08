@@ -289,6 +289,7 @@ export interface SectionFolderRow {
 }
 
 export interface SectionProjectRow {
+  icon?: string;
   id: string;
   title: string;
   kind?: string;

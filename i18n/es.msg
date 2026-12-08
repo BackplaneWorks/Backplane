@@ -6256,3 +6256,8 @@ focus.zone.radar.empty = Nada a la deriva. Los compromisos y proyectos activos s
 focus.act.delegate = Delegar
 focus.act.drop = Descartar
 focus.act.park = Pausar
+
+eda.editors = Editores
+eda.backend = Motor EDA
+eda.backend.detail = Elige la fuente para las pestañas de placa, esquema y 3D.
+eda.auto = Automático

@@ -6100,6 +6100,10 @@ focus.zone.radar.empty	Nothing drifting. Commitments and active projects are on 
 focus.act.delegate	Delegate	委任	Delegar
 focus.act.drop	Drop	取り下げ	Descartar
 focus.act.park	Park	保留	Pausar
+eda.editors	Editors	エディター	Editores
+eda.backend	EDA backend	EDA バックエンド	Motor EDA
+eda.backend.detail	Choose the source for the Board, Schematic, and 3D tabs.	基板、回路図、3D タブのソースを選択します。	Elige la fuente para las pestañas de placa, esquema y 3D.
+eda.auto	Auto	自動	Automático
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

@@ -1355,6 +1355,9 @@ function mountApp(): void {
 
   function executePaletteAction(act: PaletteAction): void {
     switch (act.type) {
+      case "project":
+        openProjectHome(act.id);
+        break;
       case "thread":
         void openThread(act.id);
         break;

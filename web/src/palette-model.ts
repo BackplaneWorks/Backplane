@@ -6,6 +6,7 @@ import type { BotItem, ProjectItem, ThreadItem } from "./sidebar";
 
 export type PaletteAction =
   | { type: "thread"; id: string }
+  | { type: "project"; id: string }
   | { type: "rail"; id: string }
   | { type: "thread-act"; action: string }
   | { type: "rename" }
