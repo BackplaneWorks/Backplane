@@ -253,7 +253,8 @@ fn machine_terminal_identity_rejects_mismatched_and_old_replies() {
 }
 impl FarRouter for Router {
     fn wants(&self, m: &str, p: &Value) -> bool {
-        if m.starts_with("editor.") { return false }
+        // files.tree answers here for a linked machine's project too: its rows are made from the listing that came over (net/farfiles.rs)
+        if m.starts_with("editor.") || m == "files.tree" { return false }
         !far::params_link(p).is_empty()
     }
     fn wants_for(&self, client: u64, m: &str, p: &Value) -> bool {

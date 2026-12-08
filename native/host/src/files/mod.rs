@@ -467,6 +467,22 @@ async fn files_tree(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Valu
         return r
     }
     if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"}) }
+    // a project on another machine: its folder is listed there (net/farfiles.rs, as the Files page lists it) and the rows made here, so
+    // a file downloads through this hub; a folder's zip does not come over the link
+    if crate::net::far::is(thread) {
+        for _ in 0..60 {
+            match crate::net::farfiles::listing(thread, rel) {
+                Some(Ok(text)) => {
+                    let mut rows = crate::present::viewer::rows_of(&text, thread, rel);
+                    for r in rows.iter_mut() { if r["kind"] == "folder" { r["down"] = json!(""); } }
+                    return json!({"t":"reply","id":id,"ok":true,"result":{"path":rel,"rows":rows,"thread":thread}})
+                }
+                Some(Err(e)) => return json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"path":rel,"thread":thread}}),
+                None => tokio::time::sleep(std::time::Duration::from_millis(150)).await,
+            }
+        }
+        return json!({"t":"reply","id":id,"ok":false,"error":"that machine has not answered","result":{"text":"that machine has not answered","path":rel,"thread":thread}})
+    }
     let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
     let (r, rel_o) = (root.clone(), rel.to_string());
     match tokio::task::spawn_blocking(move || dir::list(&r, &rel_o)).await.unwrap_or(Err(dir::UNAVAILABLE)) {
