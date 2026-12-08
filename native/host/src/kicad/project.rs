@@ -75,6 +75,25 @@ fn altium(root: &str, pro: &str, pcb: &str, sch: &str) -> Files {
 /// Files.is_altium: the project is an Altium one (its files are read by altium/, edited through Altium)
 pub fn is_altium(f: &Files) -> bool { f.pro.to_lowercase().ends_with(".prjpcb") }
 
+/// Select the entry deterministically. Ordinary React packages often have an index.tsx.
+pub fn circuit_entry(root: &Path) -> Option<String> {
+    let files = names(root);
+    let entry = files.iter().filter(|name| name.ends_with(".circuit.tsx") || name.as_str() == "circuit.json")
+        .find(|name| root.join(name).is_file());
+    if let Some(entry) = entry { return Some(entry.clone()) }
+    let config = root.join("tscircuit.config.json").is_file();
+    let depends = || -> Option<bool> {
+        let package: serde_json::Value = serde_json::from_reader(std::fs::File::open(root.join("package.json")).ok()?).ok()?;
+        Some(["dependencies", "devDependencies"].iter().filter_map(|key| package[key].as_object())
+            .any(|deps| deps.keys().any(|name| name == "tscircuit" || name.starts_with("@tscircuit/"))))
+    };
+    if config || depends() == Some(true) {
+        return ["index.tsx", "circuit.tsx", "board.tsx", "src/index.tsx"].into_iter()
+            .find(|name| root.join(name).is_file()).map(str::to_owned)
+    }
+    None
+}
+
 pub fn read(root: &str) -> Files {
     let cfg: serde_json::Value = std::fs::read_to_string(format!("{root}/.backplane.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
     let g = |k: &str| cfg.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -93,6 +112,13 @@ pub fn read(root: &str) -> Files {
     let ns = names(Path::new(&folder));
     let stem = last_of(&pro).strip_suffix(".kicad_pro").unwrap_or(last_of(&pro)).to_string();
     let (pcb, sch) = (g("pcb"), g("schematic"));
+    if pro.is_empty() && pcb.is_empty() && sch.is_empty()
+        && pick(&ns, ".kicad_pcb").is_empty() && pick(&ns, ".kicad_sch").is_empty() {
+        if let Some(entry) = circuit_entry(Path::new(root)) {
+            let source = abs(root, &entry);
+            return Files { pro: source.clone(), pcb: source.clone(), sch: source, all }
+        }
+    }
     Files { pro: abs(root, &pro),
         pcb: abs(root, &if pcb.is_empty() { in_dir(dir_of(&pro), &named(&ns, &stem, ".kicad_pcb")) } else { pcb }),
         sch: abs(root, &if sch.is_empty() { in_dir(dir_of(&pro), &named(&ns, &stem, ".kicad_sch")) } else { sch }), all }
@@ -103,6 +129,20 @@ mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kp-{n}")) }
     fn touch(p: std::path::PathBuf) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "").unwrap() }
+    #[test] fn circuit_entry_requires_evidence_and_preserves_existing_cad() {
+        let dir = tmp("circuit");
+        let root = dir.to_str().unwrap();
+        touch(dir.join("index.tsx"));
+        assert!(read(root).pcb.is_empty());
+        std::fs::write(dir.join("package.json"), r#"{"devDependencies":{"tscircuit":"1"}}"#).unwrap();
+        assert!(read(root).sch.ends_with("index.tsx"));
+        touch(dir.join("board.circuit.tsx"));
+        assert!(read(root).pcb.ends_with("board.circuit.tsx"));
+        touch(dir.join("existing.kicad_pcb"));
+        assert!(read(root).pcb.ends_with("existing.kicad_pcb"));
+        touch(dir.join("existing.kicad_pro"));
+        assert!(read(root).pro.ends_with("existing.kicad_pro"));
+    }
     #[test] fn project_in_the_root_wins_and_prefers_the_matching_name() {
         let r = tmp("a"); for f in ["x.kicad_pro", "x.kicad_pcb", "other.kicad_pcb", "x.kicad_sch", "sub/y.kicad_pro", "sub/y.kicad_pcb"] { touch(r.join(f)) }
         let f = read(r.to_str().unwrap()); let root = crate::plat::tmp::sl(r.to_str().unwrap()); use crate::plat::tmp::sl;
