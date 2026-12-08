@@ -59,6 +59,23 @@ impl Env {
             "/var/lib/flatpak/app/org.kicad.KiCad/current/active/files/share/kicad/3dmodels", "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels",
             "/Applications/KiCad.app/Contents/SharedSupport/3dmodels"].iter().map(PathBuf::from).collect();
         if !home.is_empty() { dirs.push(PathBuf::from(&home).join(".local/share/flatpak/app/org.kicad.KiCad/current/active/files/share/kicad/3dmodels")) }
+        #[cfg(windows)]
+        {
+            let mut win_dirs: Vec<(Vec<u64>, PathBuf)> = vec![];
+            for env_var in ["ProgramFiles", "ProgramW6432"] {
+                if let Some(root) = std::env::var_os(env_var) {
+                    let kicad = PathBuf::from(root).join("KiCad");
+                    for e in std::fs::read_dir(&kicad).into_iter().flatten().flatten() {
+                        let d = e.path().join("share").join("kicad").join("3dmodels");
+                        if d.is_dir() { win_dirs.push((version_key(&e.file_name().to_string_lossy()), d)) }
+                    }
+                    let flat = kicad.join("share").join("kicad").join("3dmodels");
+                    if flat.is_dir() { win_dirs.push((vec![0], flat)) }
+                }
+            }
+            win_dirs.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, d) in win_dirs { dirs.push(d); }
+        }
         if let Some(c) = kicad_cli.and_then(|c| c.parent()) { dirs.insert(0, c.join("..").join("share").join("kicad").join("3dmodels")) }
         Env::build(std::env::vars().collect(), &roots, &dirs, prefer.as_deref())
     }
@@ -164,7 +181,7 @@ pub fn embedded(bytes: &[u8], dir: &Path) -> HashMap<String, PathBuf> {
             } else { packed };
             let _ = std::fs::create_dir_all(dir);
             let tmp = dir.join(format!(".{}.{}.part", file.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
-            if std::fs::write(&tmp, &data).is_err() || std::fs::rename(&tmp, &file).is_err() { let _ = std::fs::remove_file(&tmp); continue }
+            if std::fs::write(&tmp, &data).is_err() || crate::plat::fs::rename(&tmp, &file).is_err() { let _ = std::fs::remove_file(&tmp); continue }
         }
         out.insert(name.to_string(), file);
     }
@@ -372,10 +389,25 @@ fn run(opts: Opts, cache: &Cache, mut misses: Vec<Job>, tools: &[Mesher], stop: 
 }
 
 fn nice_cmd(program: &str, nice: i32) -> std::process::Command {
-    let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "nice");
-    c.args(["-n", &nice.clamp(0, 19).to_string(), program]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).current_dir("/");
-    // a group of its own: FreeCAD's AppImage forks a helper that holds its FUSE mount, and a stop must take that down too (`end`)
-    #[cfg(unix)] { use std::os::unix::process::CommandExt; c.process_group(0); }
+    #[cfg(unix)]
+    let mut c = {
+        use std::os::unix::process::CommandExt;
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "nice");
+        c.args(["-n", &nice.clamp(0, 19).to_string(), program]);
+        // a group of its own: FreeCAD's AppImage forks a helper that holds its FUSE mount, and a stop must take that down too (`end`)
+        c.process_group(0);
+        c
+    };
+    #[cfg(windows)]
+    let mut c = {
+        use std::os::windows::process::CommandExt;
+        const BELOW_NORMAL: u32 = 0x0000_4000;
+        let _ = nice;
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, program);
+        c.creation_flags(crate::plat::proc::NO_WINDOW | BELOW_NORMAL);
+        c
+    };
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).current_dir(std::path::MAIN_SEPARATOR_STR);
     c
 }
 /// A worker ended: first left to exit by itself (it may be writing its last model), then its whole group asked to stop, then made to.
