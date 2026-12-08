@@ -1619,6 +1619,10 @@ function mountApp(): void {
       await hub.rpc("notify.page.act", { action, value, fields: fields ?? {} });
     },
     onPushTest: async (force) => hub.rpc("push.test", { force }),
+    onFleetUpdateStatus: async () => hub.rpc("fleet.update.status", {}),
+    onFleetUpdateStart: async (machines, providers, retryFailed) => hub.rpc("fleet.update.start", { ...(machines ? { machines } : {}), ...(providers ? { providers } : {}), ...(retryFailed ? { retryFailed: true } : {}) }),
+    onFleetUpdateCancel: async () => hub.rpc("fleet.update.cancel", {}),
+    onFleetUpdateSettings: async (patch) => hub.rpc("fleet.update.settings", patch),
     onOpenChange: () => { sendDeskLook(); },
     onLogout: () => signOut(() => {
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
@@ -3450,6 +3454,12 @@ function mountApp(): void {
         fleetInfo = (p.fleet as FleetInfo | null | undefined) ?? null;
         sidebar.setFleet(fleetInfo);
         void refreshM7Live();
+        break;
+      }
+      case "fleet.update": {
+        if (p.state && typeof p.state === "object") {
+          settings.setFleetUpdate(p.state as never);
+        }
         break;
       }
       case "presence": {

@@ -127,6 +127,7 @@ impl Updates {
         rel::channel(&raw).to_string()
     }
     async fn turns_run(hub: &Arc<Hub>) -> bool { let g = hub.model().await; busy(g.threads.values().map(|t| t.turn.as_str())) }
+    async fn dialogs_open(_hub: &Arc<Hub>) -> bool { crate::statehost::policies().and_then(|p| p.with_state(|st| st.asks.values().any(|(_, open)| *open))).unwrap_or(false) }
 
     /// At start: what this install is, and how an update asked for before the restart ended.
     pub async fn start(self: &Arc<Self>, hub: &Arc<Hub>) {
@@ -168,14 +169,35 @@ impl Updates {
             Ok(Some(f)) => f,
         };
         let tag = found.tag.clone();
-        // automatic like 0.14: nothing has to be pressed, but a running turn always wins
-        if !self.forced.swap(false, SeqCst) && Self::turns_run(hub).await { let t = tag.clone(); self.tell(hub, |s| { s.state = "waiting".into(); s.available = t; s.note = "Waiting for running turns to finish.".into(); s.checked = at; }).await; self.wanted.store(true, SeqCst); self.working.store(false, SeqCst); return }
         let t = tag.clone(); self.tell(hub, |s| { s.state = "downloading".into(); s.available = t; s.checked = at; }).await;
         let (f2, b3) = (found.clone(), b.clone());
         let staged = tokio::task::spawn_blocking(move || run::stage(&f2, &b3, &curl, &tar)).await.unwrap_or_else(|e| Err(e.to_string()));
-        let r = staged.and_then(|_| { fs::write(Self::pending_path(hub), format!("{tag}\n")).map_err(|e| e.to_string())?; run::request(&hub.cfg.home, &format!("update-{now}"), &tag, now) });
+        if let Err(e) = staged {
+            self.tell(hub, |s| { s.state = "failed".into(); s.note = e; }).await;
+            self.wanted.store(false, SeqCst); self.working.store(false, SeqCst); return
+        }
+        // Check idle AFTER staging so downloads happen quietly in the background and a turn starting mid-download is never cut.
+        if !self.forced.swap(false, SeqCst) && (Self::turns_run(hub).await || Self::dialogs_open(hub).await) {
+            let t = tag.clone();
+            let reason = if Self::turns_run(hub).await { format!("Downloaded {tag} — installs when running turns finish.") } else { format!("Downloaded {tag} — installs when open dialog closes.") };
+            self.tell(hub, |s| { s.state = "waiting".into(); s.available = t; s.note = reason.clone(); s.checked = at; }).await;
+            if let Some(f) = super::fleet::of(hub) {
+                f.record_silent_event(hub, None, Some(at), reason.trim_end_matches('.').into()).await;
+            }
+            self.wanted.store(true, SeqCst); self.working.store(false, SeqCst); return
+        }
+        let r = fs::write(Self::pending_path(hub), format!("{tag}\n")).map_err(|e| e.to_string()).and_then(|_| run::request(&hub.cfg.home, &format!("update-{now}"), &tag, now));
         match r {
-            Ok(()) => self.tell(hub, |s| { s.state = "installing".into(); }).await,
+            Ok(()) => {
+                self.tell(hub, |s| { s.state = "installing".into(); }).await;
+                if let Some(f) = super::fleet::of(hub) {
+                    f.record_silent_event(hub, Some(super::fleet::SilentLogEntry {
+                        at, scope: "app".into(), machine: hub.mirrors().here(), target: "Backplane".into(),
+                        old_version: current.clone(), new_version: tag.clone(), outcome: "updated".into(),
+                        note: format!("Staged {tag}"),
+                    }), Some(at), String::new()).await;
+                }
+            }
             Err(e) => { let _ = fs::remove_file(Self::pending_path(hub)); self.tell(hub, |s| { s.state = "failed".into(); s.note = e; }).await }
         }
         self.wanted.store(false, SeqCst); self.working.store(false, SeqCst);
@@ -187,6 +209,7 @@ impl Updates {
 pub fn install(hub: &Arc<Hub>) {
     let u = Arc::new(Updates::default());
     hub.register_rpc(Arc::new(Rpc(u.clone()))); hub.register_ticker(Arc::new(Hourly(u.clone())));
+    super::fleet::install(hub, u.clone());
     let h = hub.clone(); tokio::spawn(async move { u.start(&h).await; });
 }
 
@@ -214,9 +237,11 @@ impl Ticker for Hourly {
     fn every_s(&self) -> u64 { 60 }
     fn tick<'a>(&'a self, hub: &'a Arc<Hub>, now_s: u64) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
-            // a wish waits for the turns to end here, not by asking the feed each minute: GitHub allows 60 unsigned calls an hour
+            // a wish waits for the turns and open dialogs to end here, not by asking the feed each minute: GitHub allows 60 unsigned calls an hour
             let last = *self.0.last.lock().unwrap();
-            let go = due(now_s, last) || (self.0.wanted.load(SeqCst) && !Updates::turns_run(hub).await);
+            let silent_on = super::fleet::silent_app_on(&hub.setting(super::fleet::SETTING_SILENT_APP).await.unwrap_or_default());
+            let idle = !Updates::turns_run(hub).await && !Updates::dialogs_open(hub).await;
+            let go = (silent_on && due(now_s, last)) || (self.0.wanted.load(SeqCst) && idle);
             if go { let (u, h) = (self.0.clone(), hub.clone()); tokio::spawn(async move { u.pass(&h, now_s).await; }); }
             vec![]
         })

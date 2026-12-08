@@ -126,6 +126,9 @@ pub fn pending_action_label(action: &str, value: &str) -> Option<&'static str> {
         "machine-signin-install" => Some("Installing…"),
         "machine-signin-open" => Some("Checking…"),
         "enterprise-connect" | "enterprise-vm-connect" | "enterprise-autolink-reconnect" => Some("Connecting…"),
+        "fleet-update-start" => Some("Updating…"),
+        "fleet-update-retry" | "fleet-update-retry-failed" => Some("Retrying…"),
+        "fleet-update-cancel" => Some("Cancelling…"),
         _ => None,
     }
 }
@@ -1147,7 +1150,7 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         return div().ml(px(6.)).pl(px(SUB_IN)).border_l_1().border_color(theme::color(light, "rule")).child(e).into_any_element() }
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
     if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
-    if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, r, i, avail) { return e } }
+    if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, in_flight, r, i, avail) { return e } }
     let mut display = std::borrow::Cow::Borrowed(r);
     if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty()) {
         display.to_mut().buttons.retain(|b| !(b.action == "copy" && b.value == code));

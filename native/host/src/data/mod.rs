@@ -1253,6 +1253,7 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         "ask.answer" => { rpc(hub, c, "ask.answer", json!({"id":s(p, "ask"),"answer":s(p, "answer")})).await?; Ok(json!({})) }
         // the same answer every client gets (its `result`, not the reply around it); the phones draw it
         "update.status" | "update.check" | "app.update" | "update.now" => Ok(rpc(hub, c, m, json!({})).await?["result"].clone()),
+        "fleet.update.status" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         "hub.offer.take" | "hub.offer.done" | "home.move.dismiss" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         // the bot's presence and a press on it (net/presence.rs): a stale press answers `{stale, label_key, presence}`. And `home.move`: the phones'
         // Move here sent it and the data socket did not know the method, so the button did nothing (a browser is refused both: data/webpolicy.rs)
@@ -1697,6 +1698,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut presence_sent = crate::net::presence::now(&hub).await; hello["presence"] = presence_sent.clone();
     // the fleet's versions in one line (feature "fleet", present/fleet.rs): null for one machine; `k:"fleet"` pushes follow it
     let mut fleet_sent = crate::present::fleet::fleet_now(&hub).await; hello["fleet"] = fleet_sent.clone();
+    let mut fleet_update_sent = hub.info_now()["fleet.update"].as_str().unwrap_or("").to_string();
     // a machine paired since the bot got its home, not yet allowed or put off (feature "secondmachine", present/prompts.rs): the prompt a phone
     // draws in Needs you; null when there is none (or no bot); `k:"secondMachinePrompt"` pushes follow it
     let mut prompt_sent = second_machine_prompt(&hub).await; hello["secondMachinePrompt"] = prompt_sent.clone();
@@ -1890,6 +1892,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 { let sm = second_machine_prompt(&hub).await; if sm != prompt_sent { prompt_sent = sm.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "secondMachinePrompt", json!({"secondMachinePrompt": sm})), json_mode)).await? { return Ok(()) } } } }
                 { let fl = crate::present::fleet::fleet_now(&hub).await; if fl != fleet_sent { fleet_sent = fl.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet", json!({"fleet": fl})), json_mode)).await? { return Ok(()) } } } }
+                { let fu = hub.info_now()["fleet.update"].as_str().unwrap_or("").to_string(); if !fu.is_empty() && fu != fleet_update_sent { fleet_update_sent = fu.clone(); if let Ok(st) = serde_json::from_str::<Value>(&fu) { for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "fleet.update", json!({"state": st})), json_mode)).await? { return Ok(()) } } } } }
                 { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                 let h = crate::net::home::now(&hub).await;
                 if h != home_sent { home_sent = h.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "home", json!({"home": h})), json_mode)).await? { return Ok(()) } } }

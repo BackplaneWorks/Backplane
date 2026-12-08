@@ -39,6 +39,11 @@ import {
   type RingText,
 } from "./ring-model";
 import { MachineSetup, type MachineSetupApi } from "./machine-setup";
+import {
+  renderFleetUpdateCard,
+  renderSilentAutoUpdateSection,
+  type FleetUpdateSnapshot,
+} from "./fleet-update";
 import type { HomeInfo } from "./ws";
 import { AccountsPanel } from "./accounts";
 import type { ActParams } from "./accounts-model";
@@ -212,6 +217,11 @@ export interface SettingsCallbacks {
   onAccountView?: (profile: string) => Promise<unknown>;
   onAccountAct?: (params: ActParams) => Promise<unknown>;
   onSyncEnterprise?: () => Promise<EnterpriseStatus>;
+  /** Fleet-wide update status, start, cancel, and silent background auto-update settings. */
+  onFleetUpdateStatus?: () => Promise<FleetUpdateSnapshot>;
+  onFleetUpdateStart?: (machines?: string[], providers?: string[], retryFailed?: boolean) => Promise<{ state?: FleetUpdateSnapshot; deduped?: boolean }>;
+  onFleetUpdateCancel?: () => Promise<FleetUpdateSnapshot>;
+  onFleetUpdateSettings?: (patch: { app?: boolean; providers?: boolean; peers?: boolean }) => Promise<FleetUpdateSnapshot>;
   /** This desktop hub's own link to the account: true links it again (Link, Reconnect), false unlinks it. */
   onEnterpriseLink?: (link: boolean) => Promise<EnterpriseStatus>;
   /** Where a note went: its thread. */
@@ -365,6 +375,8 @@ export class SettingsModal {
     soloCalendar: false,
     rhythm: "adaptive",
   };
+  private fleetUpdate: FleetUpdateSnapshot | null = null;
+  private fleetOptimistic = false;
   private enterpriseBusy = false;
   private enterpriseMsg: { text: string; bad: boolean } | null = null;
   private backdrop: HTMLElement;
@@ -616,6 +628,7 @@ export class SettingsModal {
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (this.activePage === "enterprise") { void this.loadEnterprise(); }
     if (this.activePage === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
+    if (this.activePage === "machines" || this.activePage === "about") void this.loadFleetUpdate();
     window.setTimeout(() => {
       if (this.openState) this.searchInput.focus();
     }, 0);
@@ -674,6 +687,7 @@ export class SettingsModal {
     this.render();
     await this.loadDevices();
     if (this.activePage === "notifications") void this.loadPushStatus();
+    if (this.activePage === "machines" || this.activePage === "about") void this.loadFleetUpdate();
   }
 
   private clearSearch(): void {
@@ -1096,6 +1110,7 @@ export class SettingsModal {
     if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
         if (p.id === "enterprise") void this.loadEnterprise();
         if (p.id === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
+        if (p.id === "machines" || p.id === "about") void this.loadFleetUpdate();
       });
       frag.appendChild(btn);
     }
@@ -1125,6 +1140,7 @@ export class SettingsModal {
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (item.pageId === "enterprise") void this.loadEnterprise();
     if (item.pageId === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
+    if (item.pageId === "machines" || item.pageId === "about") void this.loadFleetUpdate();
     if (this.litRowId) {
       const litId = this.litRowId;
       this.litTimer = window.setTimeout(() => {
@@ -1223,6 +1239,12 @@ export class SettingsModal {
         break;
       }
       case "machines":
+        frag.appendChild(
+          renderFleetUpdateCard(this.fleetUpdate, this.fleetOptimistic, {
+            onStart: (machines, providers, retryFailed) => { void this.startFleetUpdate(machines, providers, retryFailed); },
+            onCancel: () => { void this.cancelFleetUpdate(); },
+          }),
+        );
         this.renderHomePage(frag);
         this.appendGroupHeading(frag, "Devices & browser");
         this.renderDevicesPage(frag);
@@ -1411,6 +1433,24 @@ export class SettingsModal {
   }
 
   private renderAboutPage(frag: DocumentFragment): void {
+    frag.appendChild(
+      renderFleetUpdateCard(
+        this.fleetUpdate,
+        this.fleetOptimistic,
+        {
+          onStart: (machines, providers) => { void this.startFleetUpdate(machines, providers); },
+          onCancel: () => { void this.cancelFleetUpdate(); },
+          onOpenMachines: () => { void this.open("machines"); },
+        },
+        true,
+      ),
+    );
+    frag.appendChild(
+      renderSilentAutoUpdateSection(this.fleetUpdate?.silent ?? null, (patch) => {
+        void this.setFleetSilent(patch);
+      }),
+    );
+
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-about");
@@ -1463,6 +1503,71 @@ export class SettingsModal {
       uaRow.innerHTML = `<div class="bp-settings-row-info"><div class="bp-settings-row-title">Locale preference</div><div class="bp-settings-row-detail">${this.cb.onGetLocalePref?.() ?? "auto"} · theme ${this.cb.onGetThemePref?.() ?? "auto"}</div></div>`;
       body.append(diagRow, uaRow);
     });
+  }
+
+  public setFleetUpdate(snap: FleetUpdateSnapshot | null): void {
+    if (!snap) return;
+    this.fleetUpdate = snap;
+    if (!snap.running) this.fleetOptimistic = false;
+    if (this.openState && (this.activePage === "machines" || this.activePage === "about")) {
+      this.renderPane();
+    }
+  }
+
+  private async loadFleetUpdate(): Promise<void> {
+    if (!this.cb.onFleetUpdateStatus) return;
+    try {
+      const snap = await this.cb.onFleetUpdateStatus();
+      if (snap) {
+        this.fleetUpdate = snap;
+        if (!snap.running) this.fleetOptimistic = false;
+        if (this.openState && (this.activePage === "machines" || this.activePage === "about")) {
+          this.renderPane();
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  private async startFleetUpdate(machines?: string[], providers?: string[], retryFailed?: boolean): Promise<void> {
+    if (!this.cb.onFleetUpdateStart || this.fleetOptimistic) return;
+    this.fleetOptimistic = true;
+    if (this.openState && (this.activePage === "machines" || this.activePage === "about")) {
+      this.renderPane();
+    }
+    try {
+      const res = await this.cb.onFleetUpdateStart(machines, providers, retryFailed);
+      if (res?.state) this.fleetUpdate = res.state;
+    } catch {
+      this.fleetOptimistic = false;
+    } finally {
+      if (!this.fleetUpdate?.running) this.fleetOptimistic = false;
+      if (this.openState && (this.activePage === "machines" || this.activePage === "about")) {
+        this.renderPane();
+      }
+    }
+  }
+
+  private async cancelFleetUpdate(): Promise<void> {
+    if (!this.cb.onFleetUpdateCancel) return;
+    try {
+      const snap = await this.cb.onFleetUpdateCancel();
+      if (snap) this.fleetUpdate = snap;
+    } catch { /* ignore */ }
+    this.fleetOptimistic = false;
+    if (this.openState && (this.activePage === "machines" || this.activePage === "about")) {
+      this.renderPane();
+    }
+  }
+
+  private async setFleetSilent(patch: { app?: boolean; providers?: boolean; peers?: boolean }): Promise<void> {
+    if (!this.cb.onFleetUpdateSettings) return;
+    try {
+      const snap = await this.cb.onFleetUpdateSettings(patch);
+      if (snap) this.fleetUpdate = snap;
+      if (this.openState && (this.activePage === "machines" || this.activePage === "about")) {
+        this.renderPane();
+      }
+    } catch { /* ignore */ }
   }
 
   private async loadPushStatus(): Promise<void> {
@@ -2968,8 +3073,8 @@ export class SettingsModal {
 
     const permission = el("div","bp-settings-row bp-machines-permission");
     permission.setAttribute("data-testid","machines-do");
-    permission.append(el("strong","",t("machines.setup.ui.readonly","Read-only access")),
-      el("div","bp-settings-row-detail",t("web.machines.do","Grant this browser Machines control in Settings → Devices on the desktop or phone.")));
+    permission.append(el("strong","","Pairing is read-only here"),
+      el("div","bp-settings-row-detail","Fleet updates run from this browser. Grant Machines control in Settings → Devices on the desktop or phone to pair or move machines."));
     sec.prepend(permission);
     const stepRow = (label: string, note: string, mark: string, tone: string): HTMLElement => {
       const r = el("div", "bp-settings-row bp-machines-step" + (mark ? ` ${mark}` : ""));

@@ -964,8 +964,40 @@ internal fun ViewerBgSettingsContent() {
 internal fun UpdateSectionContent() {
     val scope = rememberCoroutineScope()
     var u by remember { mutableStateOf<JSONObject?>(null) }
+    var fleet by remember { mutableStateOf<JSONObject?>(null) }
+    var optimistic by remember { mutableStateOf(false) }
     suspend fun load(m: String, p: JSONObject = JSONObject()) { runCatching { DataClient.call(m, p) }.onSuccess { u = it } }
-    LaunchedEffect(DataClient.conn) { load("update.status") }
+    suspend fun loadFleet() {
+        runCatching { DataClient.call("fleet.update.status") }.onSuccess {
+            fleet = it
+            if (!it.optBoolean("running")) optimistic = false
+        }
+    }
+    suspend fun startFleet(machineId: String? = null, providerId: String? = null) {
+        optimistic = true
+        val p = JSONObject()
+        if (machineId != null) p.put("machines", org.json.JSONArray().put(machineId))
+        if (providerId != null) p.put("providers", org.json.JSONArray().put(providerId))
+        runCatching { DataClient.call("fleet.update.start", p) }.onSuccess {
+            val st = it.optJSONObject("state")
+            if (st != null) fleet = st
+        }
+        if (fleet?.optBoolean("running") != true) optimistic = false
+    }
+    suspend fun setSilent(key: String, value: Boolean) {
+        runCatching { DataClient.call("fleet.update.settings", JSONObject().put(key, value)) }.onSuccess { fleet = it }
+    }
+    LaunchedEffect(DataClient.conn) {
+        load("update.status")
+        loadFleet()
+    }
+    val isRunning = optimistic || (fleet?.optBoolean("running") == true)
+    LaunchedEffect(isRunning) {
+        while (isRunning) {
+            delay(2000)
+            loadFleet()
+        }
+    }
     val s = u
     if (s == null) {
         DMono(Msg.settings_tailscale_notconnected, dcs.onSurfaceVariant, 12)
@@ -973,7 +1005,7 @@ internal fun UpdateSectionContent() {
         Text(Msg.android_hub_update_row(s.optString("current")), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         Text(Tr.t(s.optString("line")), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, modifier = Modifier.testTag("settings.update.line"))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("stable" to Msg.settings_channel_stable, "beta" to Msg.settings_channel_beta).forEach { (c, label) ->
+            listOf("stable" to Msg.settings_channel_stable, "beta" to Msg.settings_channel_beta, "nightly" to "Nightly").forEach { (c, label) ->
                 DBtn(label, s.optString("channel") == c, small = true, modifier = Modifier.testTag("settings.update.$c")) {
                     scope.launch { load("update.channel", JSONObject().put("channel", c)) }
                 }
@@ -983,6 +1015,140 @@ internal fun UpdateSectionContent() {
             DBtn(Msg.settings_update_check, false, small = true, modifier = Modifier.testTag("settings.update.check")) {
                 scope.launch { load("update.check"); delay(3000); load("update.status") }
             }
+        }
+
+        HorizontalDivider(color = dcs.outlineVariant)
+        Text(Msg.fleet_title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(Msg.fleet_desc, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
+        val failedCount = fleet?.optJSONObject("summary")?.optInt("failed", 0) ?: 0
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (failedCount > 0 && !isRunning) {
+                DBtn("${Msg.fleet_retry_failed} ($failedCount)", true, small = true, modifier = Modifier.testTag("settings.fleet.retryFailed")) {
+                    scope.launch {
+                        optimistic = true
+                        runCatching { DataClient.call("fleet.update.start", JSONObject().put("retryFailed", true)) }.onSuccess { res ->
+                            fleet = res.optJSONObject("state") ?: fleet
+                        }
+                        optimistic = false
+                    }
+                }
+            }
+            DBtn(if (isRunning) Msg.fleet_updating else Msg.fleet_start, failedCount == 0 || isRunning, small = true, modifier = Modifier.testTag("settings.fleet.start")) {
+                if (!isRunning) scope.launch { startFleet() }
+            }
+            if (isRunning) {
+                DBtn(Msg.fleet_cancel, false, small = true, modifier = Modifier.testTag("settings.fleet.cancel")) {
+                    scope.launch {
+                        runCatching { DataClient.call("fleet.update.cancel") }.onSuccess { fleet = it }
+                        optimistic = false
+                    }
+                }
+            }
+        }
+        val okColor = if (dcs.background.red > 0.5f) Color(0xFF1F7A3F) else Color(0xFF3FB950)
+        val warnColor = if (dcs.background.red > 0.5f) Color(0xFF9A6700) else Color(0xFFE3B341)
+        val machines = fleet?.optJSONArray("machines")
+        if (machines != null && machines.length() > 0) {
+            for (i in 0 until machines.length()) {
+                val m = machines.optJSONObject(i) ?: continue
+                val mid = m.optString("id")
+                val online = m.optBoolean("online", true)
+                val provs = m.optJSONArray("providers")
+                val app = m.optJSONObject("app")
+                var mFailed = if (app?.optString("state") == "failed") 1 else 0
+                if (provs != null) {
+                    for (j in 0 until provs.length()) {
+                        if (provs.optJSONObject(j)?.optString("state") == "failed") mFailed++
+                    }
+                }
+                val mState = m.optString("state")
+                val (badgeText, badgeColor) = when {
+                    !online -> Msg.fleet_offline to warnColor
+                    mFailed > 0 -> "$mFailed ${Msg.fleet_state_failed}" to dcs.error
+                    mState == "waiting_idle" -> Msg.fleet_state_waiting to warnColor
+                    mState == "updated" -> Msg.fleet_state_updated to okColor
+                    mState == "done" -> Msg.fleet_state_uptodate to okColor
+                    mState == "updating" || mState == "checking" -> Msg.fleet_updating to dcs.primary
+                    else -> mState to dcs.onSurfaceVariant
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(m.optString("name"), color = if (online) dcs.onSurface else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(badgeText, color = badgeColor, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        if (!online && !isRunning) {
+                            DBtn(Msg.fleet_retry, false, small = true) { scope.launch { startFleet(mid, null) } }
+                        }
+                    }
+                    if (!online) {
+                        Text(m.optString("note").ifEmpty { Msg.fleet_offline_skipped }, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+                    } else {
+                        if (app != null && app.optString("state").isNotEmpty()) {
+                            val ast = app.optString("state")
+                            val acol = when (ast) {
+                                "failed" -> dcs.error
+                                "updated" -> okColor
+                                "waiting_idle" -> warnColor
+                                else -> dcs.onSurfaceVariant
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("${Msg.fleet_app} · ${app.optString("note")}", color = acol, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                if (app.optBoolean("retryable") && !isRunning) {
+                                    DBtn(Msg.fleet_retry, false, small = true) { scope.launch { startFleet(mid, null) } }
+                                }
+                            }
+                        }
+                        if (provs != null) {
+                            for (j in 0 until provs.length()) {
+                                val p = provs.optJSONObject(j) ?: continue
+                                val pst = p.optString("state")
+                                val pcol = when (pst) {
+                                    "failed" -> dcs.error
+                                    "updated" -> okColor
+                                    "waiting_idle" -> warnColor
+                                    else -> dcs.onSurfaceVariant
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${p.optString("title")} · ${p.optString("note").ifEmpty { pst }}", color = pcol, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.weight(1f))
+                                    if (p.optBoolean("retryable") && !isRunning) {
+                                        DBtn(Msg.fleet_retry, false, small = true) { scope.launch { startFleet(mid, p.optString("id")) } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalDivider(color = dcs.outlineVariant)
+        Text(Msg.fleet_silent_title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        val silent = fleet?.optJSONObject("silent")
+        val appOn = silent?.optBoolean("appEnabled", true) ?: true
+        val provOn = silent?.optBoolean("providersEnabled", false) ?: false
+        val peersOn = silent?.optBoolean("peersEnabled", true) ?: true
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(Msg.fleet_silent_app, color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(Msg.fleet_silent_app_desc, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+            }
+            Switch(checked = appOn, onCheckedChange = { scope.launch { setSilent("app", it) } })
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(Msg.fleet_silent_providers, color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(Msg.fleet_silent_providers_desc, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp)
+            }
+            Switch(checked = provOn, onCheckedChange = { scope.launch { setSilent("providers", it) } })
+        }
+        if (provOn) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(Msg.fleet_silent_peers, color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Switch(checked = peersOn, onCheckedChange = { scope.launch { setSilent("peers", it) } })
+            }
+        }
+        val logLine = silent?.optString("summaryLine").orEmpty()
+        if (logLine.isNotEmpty()) {
+            Text(logLine, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp, modifier = Modifier.testTag("settings.silent.log"))
         }
     }
 }
