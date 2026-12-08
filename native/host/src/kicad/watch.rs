@@ -892,7 +892,23 @@ impl Plots {
         }).await.ok()
     }
     async fn run_child(&self, kind: u32, root: &str, file: &str, ky: &str, asked: bool) -> Option<(i32, String)> {
-        let mut c = if solid_kind(kind) { let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "nice"); c.args(["-n", "10"]).arg(&self.bin); c } else { crate::proc::tokio_cmd(crate::proc::Kind::Local, &self.bin) };
+        #[cfg(unix)]
+        let mut c = if solid_kind(kind) {
+            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "nice");
+            c.args(["-n", "10"]).arg(&self.bin);
+            c
+        } else {
+            crate::proc::tokio_cmd(crate::proc::Kind::Local, &self.bin)
+        };
+        #[cfg(windows)]
+        let mut c = {
+            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &self.bin);
+            if solid_kind(kind) {
+                const BELOW_NORMAL: u32 = 0x0000_4000;
+                c.creation_flags(crate::plat::proc::NO_WINDOW | BELOW_NORMAL);
+            }
+            c
+        };
         if !root.is_empty() { c.env("BACKPLANE_PLOT_ROOT", root); }
         if asked { c.env("BACKPLANE_PLOT_ASKED", "1"); }
         c.arg("--plot").arg(kind.to_string()).arg(file).arg(self.infos(ky)).stdin(std::process::Stdio::null()).kill_on_drop(false);

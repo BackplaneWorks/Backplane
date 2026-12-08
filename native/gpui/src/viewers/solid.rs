@@ -86,6 +86,27 @@ pub fn decode_mesh_faces(n: usize, bytes: &[u8], runs: &[u8]) -> Result<Mesh, St
 /// little-endian f32 an instance: the row-major 3 x 4 affine from the model's integer coordinates to the board model's. Errors when the
 /// bytes are not exactly `n` triangles or `at` is not whole instances.
 pub fn decode_part(n: usize, bytes: &[u8], at: &[u8]) -> Result<Mesh, String> { decode_part_faces(n, bytes, at, &[]) }
+/// Check whether the 3x3 linear part of an instance placement is a non-degenerate uniform-scale
+/// rotation/reflection (preserves triangle angles so local smooth normals transform exactly via the cofactor matrix).
+fn instance_normal_cofactor(a: &[f32; 12]) -> Option<[[f32; 3]; 3]> {
+    // M = diag(1, -1, 1) * A_3x3 (accounts for the wire's Y-down to viewer Y-up flip).
+    let r0 = [a[0], a[1], a[2]];
+    let r1 = [-a[4], -a[5], -a[6]];
+    let r2 = [a[8], a[9], a[10]];
+    let l0 = dot(r0, r0);
+    let l1 = dot(r1, r1);
+    let l2 = dot(r2, r2);
+    if !(l0 > 1e-12 && l1 > 1e-12 && l2 > 1e-12) { return None }
+    let tol = l0 * 1e-3;
+    if (l1 - l0).abs() > tol || (l2 - l0).abs() > tol { return None }
+    if dot(r0, r1).abs() > tol || dot(r0, r2).abs() > tol || dot(r1, r2).abs() > tol { return None }
+    // Cofactor matrix C = adj(M)^T satisfies (M u) x (M v) = C (u x v) for both det > 0 and det < 0.
+    let c0 = cross(r1, r2);
+    let c1 = cross(r2, r0);
+    let c2 = cross(r0, r1);
+    Some([c0, c1, c2])
+}
+
 /// `decode_part` with the frame's `faces` (each instance's triangles in the same faces as the model's).
 pub fn decode_part_faces(n: usize, bytes: &[u8], at: &[u8], runs: &[u8]) -> Result<Mesh, String> {
     /* i18n-ok: the note is drawn through note_words */ if n == 0 || n > MAX_TRIANGLES || bytes.len() < n * 10 { return Err("Invalid or oversized part".into()) }
@@ -103,17 +124,27 @@ pub fn decode_part_faces(n: usize, bytes: &[u8], at: &[u8], runs: &[u8]) -> Resu
         raw.push(t); cols.push(color);
     }
     /* i18n-ok: the note is drawn through note_words */ if v.more() || !v.valid { return Err("Unexpected part bytes".into()) }
-    let (mut tris, mut colors, mut keys) = (Vec::with_capacity(n * k), Vec::with_capacity(n * k), Vec::with_capacity(n * k * 3));
-    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let mut placements = Vec::with_capacity(k);
     for m in at.chunks_exact(48) {
         let a: [f32; 12] = std::array::from_fn(|i| f32::from_le_bytes([m[4 * i], m[4 * i + 1], m[4 * i + 2], m[4 * i + 3]]));
         /* i18n-ok: the note is drawn through note_words */ if a.iter().any(|x| !x.is_finite()) { return Err("Invalid part placement".into()) }
+        placements.push(a);
+    }
+    let cofactors: Option<Vec<[[f32; 3]; 3]>> = (k >= 2)
+        .then(|| placements.iter().map(instance_normal_cofactor).collect())
+        .flatten();
+    let (mut tris, mut colors) = (Vec::with_capacity(n * k), Vec::with_capacity(n * k));
+    let mut keys = if cofactors.is_some() { Vec::new() } else { Vec::with_capacity(n * k * 3) };
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for a in &placements {
         for (t, c) in raw.iter().zip(&cols) {
             let mut o = [0f32; 9];
             for c3 in 0..3 {
                 let (x, y, z) = (t[3 * c3] as f32, t[3 * c3 + 1] as f32, t[3 * c3 + 2] as f32);
                 let w = [a[0] * x + a[1] * y + a[2] * z + a[3], a[4] * x + a[5] * y + a[6] * z + a[7], a[8] * x + a[9] * y + a[10] * z + a[11]];
-                keys.push([w[0].round() as i32, w[1].round() as i32, w[2].round() as i32]);
+                if cofactors.is_none() {
+                    keys.push([w[0].round() as i32, w[1].round() as i32, w[2].round() as i32]);
+                }
                 // 10 micrometres -> millimetres, y turned up, as decode_mesh
                 o[3 * c3] = w[0] * 0.01; o[3 * c3 + 1] = -w[1] * 0.01; o[3 * c3 + 2] = w[2] * 0.01;
                 for q in 0..3 { lo[q] = lo[q].min(o[3 * c3 + q]); hi[q] = hi[q].max(o[3 * c3 + q]); }
@@ -123,9 +154,42 @@ pub fn decode_part_faces(n: usize, bytes: &[u8], at: &[u8], runs: &[u8]) -> Resu
     }
     let center = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
     let radius = (0..3).map(|a| (hi[a] - lo[a]) * (hi[a] - lo[a])).sum::<f32>().sqrt() / 2.0;
-    // each instance's faces are the model's, numbered apart (a face of one instance never blends with another's)
-    let faces = face_ids(runs, n).map(|f| { let top = f.last().map_or(0, |x| x + 1); (0..k as u32).flat_map(|i| f.iter().map(move |x| x + i * top)).collect::<Vec<u32>>() });
-    let normals = raster::smooth_normals_in(&tris, &keys, faces.as_deref());
+    let base_faces = face_ids(runs, n);
+    let normals = if let Some(cofs) = cofactors {
+        // Compute smooth normals once on the base part mesh, then transform into each instance via cofactor(M).
+        let mut base_tris = Vec::with_capacity(n);
+        let mut base_keys = Vec::with_capacity(n * 3);
+        for t in &raw {
+            base_tris.push([
+                t[0] as f32 * 0.01, t[1] as f32 * 0.01, t[2] as f32 * 0.01,
+                t[3] as f32 * 0.01, t[4] as f32 * 0.01, t[5] as f32 * 0.01,
+                t[6] as f32 * 0.01, t[7] as f32 * 0.01, t[8] as f32 * 0.01,
+            ]);
+            for c3 in 0..3 { base_keys.push([t[3 * c3], t[3 * c3 + 1], t[3 * c3 + 2]]); }
+        }
+        let base_normals = raster::smooth_normals_in(&base_tris, &base_keys, base_faces.as_deref());
+        let mut normals = Vec::with_capacity(n * k);
+        for cof in cofs {
+            for bn in &base_normals {
+                let mut tn = [0f32; 9];
+                for c3 in 0..3 {
+                    let v = [bn[3 * c3], bn[3 * c3 + 1], bn[3 * c3 + 2]];
+                    let rn = [dot(cof[0], v), dot(cof[1], v), dot(cof[2], v)];
+                    let l2 = dot(rn, rn);
+                    if l2 > 1e-20 {
+                        let inv = 1.0 / l2.sqrt();
+                        tn[3 * c3] = rn[0] * inv; tn[3 * c3 + 1] = rn[1] * inv; tn[3 * c3 + 2] = rn[2] * inv;
+                    }
+                }
+                normals.push(tn);
+            }
+        }
+        normals
+    } else {
+        // each instance's faces are the model's, numbered apart (a face of one instance never blends with another's)
+        let faces = base_faces.map(|f| { let top = f.last().map_or(0, |x| x + 1); (0..k as u32).flat_map(|i| f.iter().map(move |x| x + i * top)).collect::<Vec<u32>>() });
+        raster::smooth_normals_in(&tris, &keys, faces.as_deref())
+    };
     Ok(Mesh { tris, normals, colors, center, radius: radius.max(1e-3), groups: Vec::new(), refs: Vec::new() })
 }
 
@@ -2112,5 +2176,44 @@ mod tests {
         // Image N=2 arrives and is accepted and shown.
         assert!(core.apply_image(2, board.into(), rev_n, dummy_img(wn, hn), wn, hn));
         assert!(core.image.is_some() && core.image_key == board && core.image_size == (600, 800));
+    }
+    #[test] fn instanced_part_normals_match_direct_smooth_normals_across_rotations_and_mirror() {
+        let mut d = Vec::new();
+        let mut push_u = |mut z: u32| { while z >= 128 { d.push((z & 127) as u8 | 128); z >>= 7 } d.push(z as u8) };
+        let zig = |v: i32| ((v << 1) ^ (v >> 31)) as u32;
+        // Two smooth-angled triangles sharing an edge (a curved ridge)
+        let raw_tris = [
+            [[0, 0, 0], [100, 0, 0], [50, 80, 20]],
+            [[100, 0, 0], [180, 20, 30], [50, 80, 20]],
+        ];
+        let (mut prev_c, mut prev_p) = (0u32, [0i32; 3]);
+        for t in &raw_tris {
+            push_u(0x0080a0c0 ^ prev_c); prev_c = 0x0080a0c0;
+            for p in t {
+                for a in 0..3 { push_u(zig(p[a] - prev_p[a])); prev_p[a] = p[a]; }
+            }
+        }
+        // 3 instances: identity + translation, 90-deg Z rotation + 2x scale, bottom-side mirrored
+        let mats: [[f32; 12]; 3] = [
+            [1.0, 0.0, 0.0, 1000.0, 0.0, 1.0, 0.0, 500.0, 0.0, 0.0, 1.0, 160.0],
+            [0.0, -2.0, 0.0, 4000.0, 2.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 2.0, 160.0],
+            [1.0, 0.0, 0.0, 8000.0, 0.0, -1.0, 0.0, 2000.0, 0.0, 0.0, -1.0, -10.0],
+        ];
+        let mut at = Vec::new();
+        for m in &mats { for v in m { at.extend_from_slice(&v.to_le_bytes()); } }
+        let fast = super::decode_part_faces(raw_tris.len(), &d, &at, &[]).unwrap();
+        // Compare against decoding each single instance independently (which runs full smooth_normals_in).
+        for (idx, m) in mats.iter().enumerate() {
+            let mut one_at = Vec::new();
+            for v in m { one_at.extend_from_slice(&v.to_le_bytes()); }
+            let single = super::decode_part_faces(raw_tris.len(), &d, &one_at, &[]).unwrap();
+            for ti in 0..raw_tris.len() {
+                let got = fast.normals[idx * raw_tris.len() + ti];
+                let want = single.normals[ti];
+                for c in 0..9 {
+                    assert!((got[c] - want[c]).abs() < 1e-4, "inst {idx} tri {ti} comp {c}: got {} want {}", got[c], want[c]);
+                }
+            }
+        }
     }
 }

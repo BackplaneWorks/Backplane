@@ -181,56 +181,83 @@ impl Acc {
         Acc { start, count, stride, ct, len: if count == 0 { 0 } else { stride.wrapping_mul(count - 1).wrapping_add(esize) } }
     }
 }
-/// The BIN chunk as words (a partial last word is not read).
-struct Bin { w: Vec<u32> }
-impl Bin {
-    /// Bin.words: the words covering len bytes from byte start
-    fn words(&self, start: u32, len: u32) -> &[u32] {
-        let (lo, hi) = ((start / 4) as usize, (start.wrapping_add(len).wrapping_add(3) / 4) as usize);
-        let hi = hi.min(self.w.len());
-        if lo < hi { &self.w[lo..hi] } else { &[] }
+/// The BIN chunk as a zero-copy byte slice truncated to whole 4-byte words (a partial last word is not read).
+struct Bin<'a> { b: &'a [u8] }
+impl<'a> Bin<'a> {
+    fn from_bytes(body: &'a [u8], words: usize) -> Self {
+        let len = (body.len() / 4).min(words) * 4;
+        Bin { b: &body[..len] }
     }
-    /// Bin.slice: len bytes from byte start
-    fn slice(&self, start: u32, len: u32) -> Vec<u8> {
-        let mut o: Vec<u8> = self.words(start, len).iter().flat_map(|w| w.to_le_bytes()).collect();
-        let skip = ((start % 4) as usize).min(o.len()); o.drain(..skip); o.truncate(len as usize); o
+    /// Bin.words: the 4-byte-aligned byte slice covering len bytes from byte start
+    fn word_bytes(&self, start: u32, len: u32) -> &'a [u8] {
+        let lo = (start / 4) as usize;
+        let hi = ((start.wrapping_add(len).wrapping_add(3) / 4) as usize).min(self.b.len() / 4);
+        if lo < hi { &self.b[lo * 4..hi * 4] } else { &[] }
+    }
+    /// Bin.slice: zero-copy subslice of len bytes from byte start
+    fn slice(&self, start: u32, len: u32) -> &'a [u8] {
+        let wb = self.word_bytes(start, len);
+        let skip = ((start % 4) as usize).min(wb.len());
+        let rest = &wb[skip..];
+        &rest[..(len as usize).min(rest.len())]
     }
 }
 fn word_at(bs: &[u8], at: u64) -> u32 { // Bytes.u32 of what is left: 0 when under four bytes are
     match usize::try_from(at).ok().and_then(|a| bs.get(a..a.checked_add(4)?)) { Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]), None => 0 }
 }
+#[inline]
+fn f32_le(b: &[u8]) -> f32 { f32::from_le_bytes([b[0], b[1], b[2], b[3]]) }
 /// Pos.of: an accessor's positions in world space
 fn positions(a: &Acc, bin: &Bin, m: &M4) -> Result<Vec<[f32; 3]>, TooBig> {
     let f = f32::from_bits;
     if a.start % 4 == 0 && a.stride % 4 == 0 {
-        let ws = bin.words(a.start, a.len); let step = 3 + (a.stride.wrapping_sub(12) / 4) as usize;
-        let mut o = Vec::with_capacity((a.count as usize).min(ws.len() / 3 + 1));
+        let wb = bin.word_bytes(a.start, a.len);
+        let step = (3 + (a.stride.wrapping_sub(12) / 4) as usize) * 4;
+        let mut o = Vec::with_capacity((a.count as usize).min(wb.len() / 12 + 1));
         let mut at = 0usize;
         for _ in 0..a.count {
-            let Some(p) = ws.get(at..at.saturating_add(3)) else { break };
-            o.push(m.app(f(p[0]), f(p[1]), f(p[2]))); at = at.saturating_add(step);
+            let Some(p) = wb.get(at..at.saturating_add(12)) else { break };
+            o.push(m.app(f32_le(&p[0..4]), f32_le(&p[4..8]), f32_le(&p[8..12])));
+            at = at.saturating_add(step);
         }
         return Ok(o)
     }
     if a.count as usize > 3 * MOST_TRIS { return Err(TooBig) }
     let bs = bin.slice(a.start, a.len); let step = 12 + a.stride.wrapping_sub(12) as u64;
-    Ok((0..a.count as u64).map(|i| { let at = i * step; m.app(f(word_at(&bs, at)), f(word_at(&bs, at + 4)), f(word_at(&bs, at + 8))) }).collect())
+    Ok((0..a.count as u64).map(|i| { let at = i * step; m.app(f(word_at(bs, at)), f(word_at(bs, at + 4)), f(word_at(bs, at + 8))) }).collect())
 }
 /// Idx.of: an accessor's indices
 fn indices(a: &Acc, bin: &Bin) -> Result<Vec<u32>, TooBig> {
     let kind = if a.start % 4 == 0 && a.stride == csize(a.ct) { a.stride } else { 0 };
     match kind {
-        2 => Ok(bin.words(a.start, a.len).iter().flat_map(|w| [w & 65535, w >> 16]).take(a.count as usize).collect()),
-        4 => Ok(bin.words(a.start, a.len).iter().copied().take(a.count as usize).collect()),
+        2 => {
+            let wb = bin.word_bytes(a.start, a.len);
+            let n = (a.count as usize).min(wb.len() / 2);
+            let mut out = Vec::with_capacity(n);
+            for b in wb.chunks_exact(2).take(n) { out.push(u16::from_le_bytes([b[0], b[1]]) as u32); }
+            Ok(out)
+        }
+        4 => {
+            let wb = bin.word_bytes(a.start, a.len);
+            let n = (a.count as usize).min(wb.len() / 4);
+            let mut out = Vec::with_capacity(n);
+            for b in wb.chunks_exact(4).take(n) { out.push(u32::from_le_bytes([b[0], b[1], b[2], b[3]])); }
+            Ok(out)
+        }
         _ => {
             if a.count as usize > 3 * MOST_TRIS { return Err(TooBig) }
             let (bs, size, stride) = (bin.slice(a.start, a.len), csize(a.ct), a.stride as u64);
-            Ok((0..a.count as u64).map(|i| { let at = i * stride; let byte = |k: u64| usize::try_from(at + k).ok().and_then(|x| bs.get(x)).copied();
-                match size {
+            let mut out = Vec::with_capacity(a.count as usize);
+            for i in 0..a.count as u64 {
+                let at = i * stride;
+                let byte = |k: u64| usize::try_from(at + k).ok().and_then(|x| bs.get(x)).copied();
+                out.push(match size {
                     1 => byte(0).unwrap_or(0) as u32,
                     2 => match (byte(0), byte(1)) { (Some(a), Some(b)) => a as u32 | (b as u32) << 8, _ => 0 },
-                    _ => word_at(&bs, at),
-                } }).collect())
+                    _ => word_at(bs, at),
+                });
+            }
+            Ok(out)
         }
     }
 }
@@ -277,7 +304,7 @@ fn board_name<'a>(meshes: &Tbl<'a>, pcb: &'a str) -> &'a str {
 
 // Triangles ---------------------------------------------------------------------------------------------------------------------
 
-struct Gltf<'a> { accs: Tbl<'a>, views: Tbl<'a>, mats: Tbl<'a>, bin: Bin, pcb: &'a str }
+struct Gltf<'a> { accs: Tbl<'a>, views: Tbl<'a>, mats: Tbl<'a>, bin: Bin<'a>, pcb: &'a str }
 /// Prim.tris: a primitive's triangles onto `out` (only mode 4 draws); `name` is its mesh's
 /// `faces`: each triangle's B-rep face onto it, numbered across the file from `next` (backplane-step2glb's `extras.faces`, the first vertex
 /// of each face); it is left as it is, and `next` unmoved, for a primitive that does not say them.
@@ -290,18 +317,26 @@ fn prim(p: &J, name: &str, g: &Gltf, m: &M4, out: &mut Vec<Tri3>, faces: &mut Ve
     } else { 13421772 };
     let starts = p.get_obj("extras").u32s("faces");
     let (first, said) = (out.len(), !starts.is_empty() && starts.windows(2).all(|w| w[0] < w[1]));
-    let mut push = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| { if out.len() >= MOST_TRIS { return Err(TooBig) } out.push(Tri3 { a, b, c, color: col }); Ok(()) };
     if let Some(J::Num(r)) = p.get("indices") {
         let ix = indices(&Acc::of(g.accs.at(u32_read(r).unwrap_or(0)), &g.views), &g.bin)?;
+        let n_tris = ix.len() / 3;
+        if out.len().saturating_add(n_tris) > MOST_TRIS { return Err(TooBig) }
+        out.reserve(n_tris);
         let m = mask(vs.len());
         let at = |i: u32| vs.get((i as u64 & m) as usize).copied().unwrap_or([0.0; 3]);
-        for t in ix.chunks_exact(3) { push(at(t[0]), at(t[1]), at(t[2]))? }
+        for t in ix.chunks_exact(3) { out.push(Tri3 { a: at(t[0]), b: at(t[1]), c: at(t[2]), color: col }); }
         if said {
             faces.resize(first, u32::MAX); // a primitive before that said none
+            faces.reserve(n_tris);
             for t in ix.chunks_exact(3) { faces.push(*next + (starts.partition_point(|s| *s <= t[0]).max(1) - 1) as u32) }
             *next += starts.len() as u32;
         }
-    } else { for t in vs.chunks_exact(3) { push(t[0], t[1], t[2])? } }
+    } else {
+        let n_tris = vs.len() / 3;
+        if out.len().saturating_add(n_tris) > MOST_TRIS { return Err(TooBig) }
+        out.reserve(n_tris);
+        for t in vs.chunks_exact(3) { out.push(Tri3 { a: t[0], b: t[1], c: t[2], color: col }); }
+    }
     Ok(())
 }
 
@@ -327,7 +362,7 @@ pub fn tris_faces(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>), TooBig> {
     let rest = 20u64 + jl as u64;
     let n = (u32_at(rest) / 4) as usize; // BIN's words, as many as the file holds
     let body = usize::try_from(rest + 8).ok().and_then(|at| bs.get(at..)).unwrap_or(&[]);
-    let bin = Bin { w: body.chunks_exact(4).take(n).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect() };
+    let bin = Bin::from_bytes(body, n);
     let (nodes, meshes) = (Tbl { xs: j.get_obj("nodes").elems() }, Tbl { xs: j.get_obj("meshes").elems() });
     let extras = j.get_obj("asset").get_obj("extras");
     let pcb = if extras.get_str("generator", "").starts_with("KiCad") { board_name(&meshes, extras.get_str("pcb_name", "")) } else { "" };
@@ -411,7 +446,8 @@ pub mod tests {
         assert_eq!((depth(0), depth(1), depth(2), depth(3), depth(4), depth(5), depth(1024), depth(1025)), (1, 1, 1, 2, 2, 3, 10, 11));
     }
     #[test] fn an_aligned_accessor_stops_at_the_data_and_an_unaligned_one_reads_zeros() {
-        let bin = Bin { w: vec![0, 0, 0, 1065353216, 1065353216] };
+        let raw: Vec<u8> = [0u32, 0, 0, 1065353216, 1065353216].iter().flat_map(|w| w.to_le_bytes()).collect();
+        let bin = Bin::from_bytes(&raw, 5);
         let a = Acc { start: 0, count: 3, stride: 12, ct: 5126, len: 36 };
         assert_eq!(positions(&a, &bin, &ID).unwrap().len(), 1);
         let u = Acc { start: 2, count: 3, stride: 12, ct: 5126, len: 36 };
