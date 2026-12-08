@@ -56,6 +56,9 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "viewer.mech", label: "Mech tab", page: "Editors", default: "solidcraft", check: mech },
     Spec { key: "files.max.mb", label: "Largest attachment (MB)", page: "General", default: "512", check: files_mb },
     Spec { key: "update.channel", label: "Update channel", page: "About", default: "stable", check: channel },
+    Spec { key: "update.silent.app", label: "Backplane silent auto-update", page: "About", default: "on", check: on_off },
+    Spec { key: "update.silent.providers", label: "Providers silent auto-update", page: "About", default: "off", check: on_off },
+    Spec { key: "update.silent.peers", label: "Include paired machines", page: "About", default: "on", check: on_off },
     // the switch and the order are one row in Settings (its On/Off), the order the rows under it
     Spec { key: "fallback.on", label: "Failover order", page: "Accounts", default: "on", check: on_off },
     Spec { key: "fallback.chain", label: "Failover order", page: "Accounts", default: fallback::DEFAULT_CHAIN, check: chain },

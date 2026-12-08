@@ -625,6 +625,29 @@ struct DMentions: Decodable { var items: [DMention]
 
 /// `update.status`: the hub decides the words; a phone only shows them.
 struct DUpdate: Decodable { let current: String; let channel: String; let line: String; let canCheck: Bool }
+
+/// `fleet.update.status` / `fleet.update.start` / `fleet.update.settings`
+struct DFleetProviderItem: Decodable, Identifiable {
+    let id: String; let title: String; let state: String; let oldVersion: String; let newVersion: String; let note: String; let retryable: Bool
+}
+struct DFleetAppItem: Decodable {
+    let state: String; let channel: String; let oldVersion: String; let newVersion: String; let note: String; let activeTurns: Int; let retryable: Bool
+}
+struct DFleetMachineItem: Decodable, Identifiable {
+    let id: String; let name: String; let isLocal: Bool; let kind: String; let os: String; let online: Bool; let state: String; let note: String
+    let app: DFleetAppItem; let providers: [DFleetProviderItem]
+}
+struct DFleetSilentStatus: Decodable {
+    let appEnabled: Bool; let providersEnabled: Bool; let peersEnabled: Bool; let lastCheckedAt: UInt64; let lastUpdatedAt: UInt64; let deferredReason: String; let summaryLine: String
+}
+struct DFleetSummary: Decodable {
+    let totalMachines: Int; let onlineMachines: Int; let offlineMachines: Int; let updated: Int; let upToDate: Int; let waitingIdle: Int; let failed: Int; let inProgress: Int
+}
+struct DFleetUpdateSnapshot: Decodable {
+    let runId: String; let running: Bool; let cancelled: Bool; let startedAt: UInt64; let finishedAt: UInt64
+    let summary: DFleetSummary; let machines: [DFleetMachineItem]; let silent: DFleetSilentStatus
+}
+struct DFleetStartReply: Decodable { let state: DFleetUpdateSnapshot; let deduped: Bool }
 // A thread's background work and locks (thread.work, the "work" push): the rows the hub decides, each with what its button sends.
 struct DWorkRow: Decodable, Hashable { let title, kind, state, doing: String; let act, value, label: String?; var key: String? = nil; var meta: String? = nil; var detail: DWorkDetail? = nil
     /// a subagent's row names it (`key`, with its drill-down): a tap opens its view (feature subview)

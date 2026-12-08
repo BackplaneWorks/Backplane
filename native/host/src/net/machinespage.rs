@@ -241,6 +241,68 @@ pub fn remove_rows(d: &Value) -> Vec<Value> {
     }).collect()
 }
 
+/// The Fleet Update card (kind "fleet-update"): one-click "Update all machines & providers" with live per-machine × per-provider matrix.
+/// Returned whenever `info["fleet.update"]` is published (always on a live hub).
+pub fn fleet_update_row(f: &Facts) -> Option<Value> {
+    let raw = f.info["fleet.update"].as_str()?;
+    let snap: Value = serde_json::from_str(raw).ok()?;
+    let running = snap["running"].as_bool().unwrap_or(false);
+    let linked_count = f.d["linked"].as_array().map_or(0, |a| a.iter().filter(|l| s(l, "state") == "paired").count());
+    let summary = &snap["summary"];
+    let failed = summary["failed"].as_u64().unwrap_or(0);
+    let note = if running {
+        let done = summary["doneItems"].as_u64().unwrap_or(0);
+        let total = summary["totalItems"].as_u64().unwrap_or(0);
+        let online = summary["onlineMachines"].as_u64().unwrap_or(1);
+        let wait = summary["waitingIdle"].as_u64().unwrap_or(0);
+        if total > 0 && (done > 0 || total > online) {
+            if wait > 0 {
+                format!("{done} of {total} done · {wait} waiting for idle")
+            } else {
+                format!("{done} of {total} done")
+            }
+        } else {
+            "Checking machines & providers…".into()
+        }
+    } else if snap["finishedAt"].as_u64().unwrap_or(0) > 0 {
+        let fin = snap["finishedAt"].as_u64().unwrap_or(0);
+        let start = snap["startedAt"].as_u64().unwrap_or(fin);
+        let dur = fin.saturating_sub(start);
+        let now_s = crate::hub::now_ms() / 1000;
+        let ago = crate::update::fleet::format_ago(now_s, fin);
+        let mut parts = vec![format!("Finished {ago} · took {dur}\u{00A0}s")];
+        let u = summary["updated"].as_u64().unwrap_or(0);
+        let ok = summary["upToDate"].as_u64().unwrap_or(0);
+        let wait = summary["waitingIdle"].as_u64().unwrap_or(0);
+        let off = summary["offlineMachines"].as_u64().unwrap_or(0);
+        let managed = summary["managedElsewhere"].as_u64().unwrap_or(0);
+        let manual = summary["manual"].as_u64().unwrap_or(0);
+        if u > 0 { parts.push(format!("{u}\u{00A0}updated")); }
+        if ok > 0 { parts.push(format!("{ok}\u{00A0}up to date")); }
+        if wait > 0 { parts.push(format!("{wait}\u{00A0}waiting for idle")); }
+        if off > 0 { parts.push(format!("{off}\u{00A0}offline")); }
+        if failed > 0 { parts.push(format!("{failed}\u{00A0}failed")); }
+        if managed > 0 { parts.push(format!("{managed}\u{00A0}managed elsewhere")); }
+        if manual > 0 { parts.push(format!("{manual}\u{00A0}manual")); }
+        parts.join(" · ")
+    } else if linked_count > 0 {
+        format!("Update Backplane and installed AI providers across this computer and {linked_count} paired {}.", if linked_count == 1 { "machine" } else { "machines" })
+    } else {
+        "Update Backplane and all installed AI provider CLIs on this computer.".into()
+    };
+    let buttons = if running {
+        vec![btn("Updating…", "fleet-update-start", "", true), btn("Cancel", "fleet-update-cancel", "", false)]
+    } else if failed > 0 {
+        vec![btn(&format!("Retry failed ({failed})"), "fleet-update-retry-failed", "", true), btn("Update all machines & providers", "fleet-update-start", "", false)]
+    } else {
+        vec![btn("Update all machines & providers", "fleet-update-start", "", true)]
+    };
+    let mut r = row("Fleet updates", &note, buttons);
+    r["kind"] = json!("fleet-update");
+    r["fleet"] = snap;
+    Some(r)
+}
+
 /// The whole page, top to bottom: this computer in a sentence, requests to answer, each new machine's set-up list, the machines, the uberbot's
 /// place, then the ways to add a machine. Rarely needed rows are marked by `present::settings::mark_adv`.
 pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
@@ -257,6 +319,7 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     // the machine that holds the uberbot does not answer: the page says that, once, and offers no move (nothing takes the home over while it is
     // away, docs/remote-architecture.md 9.7; the presence line says since when and what waits)
     let home_away = !s(&at, "link").is_empty() && linked.iter().any(|l| s(l, "id") == s(&at, "link") && l["away"] == true);
+    if let Some(fleet_row) = fleet_update_row(f) { r.push(fleet_row); }
     if home_away { top["note"] = json!(format!("Projects stay here; assistant on {} is currently unreachable.", s(&at, "name"))); }
     r.push(top);
     for q in d["requests"].as_array().into_iter().flatten() {
@@ -495,6 +558,44 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
             }
             // (the reason is also the reply's error; the page keeps it as a row because Settings shows no reply)
             p.pair_with(hub, &addr, &code).await.map(|(id, check)| json!({"attempt": id, "check": check})).inspect_err(|e| p.pair_failed(&addr, e))
+        }
+        "fleet-update-start" => {
+            let Some(fl) = crate::update::fleet::of(hub) else { return Err("fleet updater is not running".into()) };
+            let (snap, deduped) = fl.start_fleet(hub, None, None).await;
+            Ok(json!({"state": snap, "deduped": deduped}))
+        }
+        "fleet-update-cancel" => {
+            let Some(fl) = crate::update::fleet::of(hub) else { return Err("fleet updater is not running".into()) };
+            let snap = fl.cancel_fleet(hub).await;
+            Ok(json!({"state": snap}))
+        }
+        "fleet-update-retry-failed" => {
+            let Some(fl) = crate::update::fleet::of(hub) else { return Err("fleet updater is not running".into()) };
+            let cur = fl.snapshot(hub).await;
+            let ms: Vec<String> = cur.machines.iter()
+                .filter(|m| !m.online || m.state == "failed" || m.app.state == "failed" || m.providers.iter().any(|pr| pr.state == "failed"))
+                .map(|m| m.id.clone())
+                .collect();
+            let ps: Vec<String> = cur.machines.iter()
+                .flat_map(|m| m.providers.iter().filter(|pr| pr.state == "failed").map(|pr| pr.id.clone()))
+                .collect();
+            let (snap, deduped) = fl.start_fleet(
+                hub,
+                if ms.is_empty() { None } else { Some(ms) },
+                if ps.is_empty() || cur.machines.iter().any(|m| !m.online || m.app.state == "failed") { None } else { Some(ps) },
+            ).await;
+            Ok(json!({"state": snap, "deduped": deduped}))
+        }
+        "fleet-update-retry" => {
+            let Some(fl) = crate::update::fleet::of(hub) else { return Err("fleet updater is not running".into()) };
+            let (machines, providers) = match value.split_once('\u{1f}') {
+                Some((m, prov)) if !prov.is_empty() => (Some(vec![m.to_string()]), Some(vec![prov.to_string()])),
+                Some((m, _)) if !m.is_empty() => (Some(vec![m.to_string()]), None),
+                _ if !value.is_empty() => (Some(vec![value.to_string()]), None),
+                _ => (None, None),
+            };
+            let (snap, deduped) = fl.start_fleet(hub, machines, providers).await;
+            Ok(json!({"state": snap, "deduped": deduped}))
         }
         _ => Err("unknown action".into()),
     }

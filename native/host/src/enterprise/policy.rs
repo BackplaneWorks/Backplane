@@ -2233,6 +2233,7 @@ impl PolicyState {
                     | "telemetry.notice.act"
                     | "update.status"
                     | "update.check"
+                    | "fleet.update.status"
                     | "solidcraft.web.status"
                     | "fab.look"
                     | "project.card"
@@ -2466,7 +2467,7 @@ impl PolicyState {
             "order.buy" | "thread.buy" => self.check_capability(Capability::OrdersApprove),
 
             // Admin / updates
-            "app.update" | "update.now" | "update.channel" => {
+            "app.update" | "update.now" | "update.channel" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => {
                 self.check_capability(Capability::AdminManage)
             }
 

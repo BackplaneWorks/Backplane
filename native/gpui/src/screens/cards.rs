@@ -2,7 +2,7 @@
 //! a monospace line, a meta line, a switch), a `head`, a `group` label, a `notice`, a `code` block, a `tool` line under a card, an `empty`
 //! state, a `panel` (a form's title and its mode chips), a `paste` box and a line of `actions`. Pure layout: every press is the row's own
 //! action (settings::on_press), so nothing here knows what a server is.
-use super::settings::{on_press, Btn, FieldSlot, Row};
+use super::settings::{on_press, ActionPending, Btn, FieldSlot, Row};
 use crate::{i18n::trs, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
@@ -68,7 +68,7 @@ fn field_box(fields: &HashMap<String, FieldSlot>, light: bool, raw: &Value, name
 }
 
 /// The row drawn by its kind; None for a kind this client does not know (it is then drawn as a plain row).
-pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, r: &Row, i: usize, avail: f32) -> Option<AnyElement> {
+pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, in_flight: Option<&ActionPending>, r: &Row, i: usize, avail: f32) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let raw = &r.raw;
     let note = |cx: &mut Context<Backplane>, d: Div, t: &str, tone: &str| if t.is_empty() { d } else { d.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tone)), trs(t))) };
@@ -137,6 +137,7 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
             if crate::art::rects_on() { let n = format!("card:{}", string(raw, "id")); card = card.relative().child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) }
             card.into_any_element()
         }
+        "fleet-update" => fleet_update_card(cx, light, in_flight, r, i, avail),
         _ => return None,
     })
 }
@@ -153,7 +154,350 @@ mod tests {
         let rows = super::super::settings::parse(&v); assert_eq!(rows[0].kind, "card");
         assert_eq!(card_buttons(&rows[0]).iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Docs"], "the switch and the press are not drawn twice");
         let plain = super::super::settings::parse(&serde_json::json!({"rows":[{"label":"x","note":"","buttons":[]}]})); assert!(plain[0].kind.is_empty() && plain[0].raw.is_null());
+        assert_eq!(fleet_state_badge("updated"), ("Updated", "ok"));
+        assert_eq!(fleet_state_badge("waiting_idle"), ("Waiting for idle", "warn"));
+        assert_eq!(fleet_state_badge("offline"), ("Offline", "warn"));
+        assert_eq!(fleet_state_badge("failed"), ("Failed", "bad"));
+        assert_eq!(super::super::settings::pending_action_label("fleet-update-start", ""), Some("Updating…"));
     }
+}
+
+/// Maps a fleet item state to `(pill label, tone token)`.
+pub fn fleet_state_badge(state: &str) -> (&'static str, &'static str) {
+    match state {
+        "updated" => ("Updated", "ok"),
+        "up_to_date" | "done" => ("Up to date", "ok"),
+        "package" => ("Package", "dim"),
+        "off" => ("Off", "dim"),
+        "checking" => ("Checking…", "busy"),
+        "downloading" => ("Downloading…", "busy"),
+        "updating" => ("Updating…", "busy"),
+        "waiting_idle" => ("Waiting for idle", "warn"),
+        "offline" => ("Offline", "warn"),
+        "manual" => ("Manual", "dim"),
+        "skipped" | "cancelled" => ("Skipped", "dim"),
+        "failed" => ("Failed", "bad"),
+        _ => ("Pending", "dim"),
+    }
+}
+
+fn status_pill(light: bool, text: &str, tone: &str) -> AnyElement {
+    let col = theme::color(light, tone_token(tone));
+    div()
+        .flex_none()
+        .px(px(6.))
+        .py(px(1.))
+        .text_size(crate::scale::tpx(10.5))
+        .text_color(col)
+        .bg(alpha(col, if light { 0.12 } else { 0.16 }))
+        .whitespace_nowrap()
+        .child(trs(text))
+        .into_any_element()
+}
+
+fn fleet_update_card(
+    cx: &mut Context<Backplane>,
+    light: bool,
+    in_flight: Option<&ActionPending>,
+    r: &Row,
+    i: usize,
+    avail: f32,
+) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let fleet = &r.raw["fleet"];
+    let optimistic = in_flight.is_some_and(|p| p.is_pending("fleet-update-start", ""));
+    let running = fleet["running"].as_bool().unwrap_or(false) || optimistic;
+    let narrow = avail < 560.;
+    let summary = &fleet["summary"];
+    let failed_count = summary["failed"].as_u64().unwrap_or(0);
+    let waiting_count = summary["waitingIdle"].as_u64().unwrap_or(0);
+    let updated_count = summary["updated"].as_u64().unwrap_or(0);
+
+    let header_badge = if running {
+        None
+    } else if failed_count > 0 {
+        Some((format!("{failed_count} failed"), "bad"))
+    } else if waiting_count > 0 {
+        Some(("Waiting for idle".to_string(), "warn"))
+    } else if updated_count > 0 {
+        Some(("Updated".to_string(), "ok"))
+    } else if fleet["finishedAt"].as_u64().unwrap_or(0) > 0 {
+        Some(("Up to date".to_string(), "ok"))
+    } else {
+        None
+    };
+
+    let mut title_row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .child(
+            div()
+                .text_size(crate::scale::tpx(13.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(c("text"))
+                .child(trs(&r.label)),
+        );
+    if let Some((bt, tone)) = header_badge {
+        title_row = title_row.child(status_pill(light, &bt, tone));
+    }
+
+    let left = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .flex_1()
+        .min_w_0()
+        .child(title_row)
+        .when(!r.note.is_empty(), |d| {
+            d.child(super::settings::words(
+                cx,
+                light,
+                div().text_size(crate::scale::tpx(12.)).text_color(c("dim")),
+                trs(&r.note),
+            ))
+        });
+
+    let buttons: Vec<Btn> = r
+        .buttons
+        .iter()
+        .map(|b| {
+            let mut b2 = b.clone();
+            if let Some(lbl) = in_flight.and_then(|p| p.label_for(&b.action, &b.value)) {
+                b2.label = lbl.to_string();
+            }
+            b2
+        })
+        .collect();
+    let right = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1()
+        .children(
+            buttons
+                .iter()
+                .enumerate()
+                .map(|(j, b)| chip(cx, light, b, format!("set-{i}-{j}"), false))
+                .collect::<Vec<_>>(),
+        );
+
+    let head = if narrow {
+        div().flex().flex_col().gap_2().child(left).child(right).into_any_element()
+    } else {
+        div().flex().items_center().justify_between().gap_3().child(left).child(right).into_any_element()
+    };
+
+    let machines = fleet["machines"].as_array();
+    let has_matrix = machines.is_some_and(|a| !a.is_empty());
+
+    let mut card = div()
+        .my_2()
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .bg(c("panel"))
+        .border_1()
+        .border_color(if running { c("accent") } else { c("line") })
+        .child(head);
+
+    if let Some(ms) = machines.filter(|_| has_matrix) {
+        let mut matrix = div()
+            .pt_2()
+            .border_t_1()
+            .border_color(c("line"))
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        for (mi, m) in ms.iter().enumerate() {
+            let mid = string(m, "id");
+            let mname = string(m, "name");
+            let online = m["online"].as_bool().unwrap_or(true);
+            let is_local = m["isLocal"].as_bool().unwrap_or(false);
+            let os = string(m, "os");
+            let mstate = string(m, "state");
+            let m_failed = usize::from(m["app"]["state"] == "failed")
+                + m["providers"].as_array().map_or(0, |ps| ps.iter().filter(|p| p["state"] == "failed").count());
+            let (ms_lbl, ms_tone): (String, &str) = if !online {
+                ("Offline".into(), "warn")
+            } else if m_failed > 0 {
+                (format!("{m_failed} failed"), "bad")
+            } else {
+                let (l, t) = fleet_state_badge(&mstate);
+                (l.to_string(), t)
+            };
+
+            let mut mright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, &ms_lbl, ms_tone));
+            if !online && !running {
+                let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false };
+                mright = mright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-off-retry"), true));
+            }
+            let mhead = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_size(crate::scale::tpx(12.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(if online { "text" } else { "dim" }))
+                                .child(mname.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .text_size(crate::scale::tpx(10.))
+                                .text_color(c("dim"))
+                                .border_1()
+                                .border_color(c("line"))
+                                .child(if is_local { "This computer" } else if m["kind"] == "cloud" { "Cloud VM" } else { "Computer" }),
+                        )
+                        .when(!os.is_empty(), |d| {
+                            d.child(div().flex_none().text_size(crate::scale::tpx(10.5)).text_color(c("faint")).child(os.clone()))
+                        }),
+                )
+                .child(mright);
+
+            let mut mbox = div()
+                .p_2()
+                .bg(c("bg"))
+                .border_1()
+                .border_color(c("line"))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(mhead);
+
+            if !online {
+                let mnote = string(m, "note");
+                mbox = mbox.child(
+                    div()
+                        .text_size(crate::scale::tpx(11.5))
+                        .text_color(c("dim"))
+                        .child(if mnote.is_empty() { "Offline — skipped".to_string() } else { mnote }),
+                );
+            } else {
+                // Backplane app row
+                let app = &m["app"];
+                let app_state = string(app, "state");
+                if !app_state.is_empty() {
+                    let (albl, atone) = fleet_state_badge(&app_state);
+                    let ch = string(app, "channel");
+                    let anote = string(app, "note");
+                    let retryable = app["retryable"].as_bool().unwrap_or(false);
+                    let mut arow = div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .py(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .flex_1()
+                                .child(div().text_size(crate::scale::tpx(12.)).text_color(c("text")).child("Backplane"))
+                                .when(!ch.is_empty(), |d| {
+                                    d.child(div().text_size(crate::scale::tpx(10.5)).text_color(c("faint")).child(ch.clone()))
+                                })
+                                .when(!anote.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .text_size(crate::scale::tpx(11.5))
+                                            .text_color(c(if atone == "bad" { "bad" } else if atone == "warn" { "warn" } else if atone == "ok" && app_state == "updated" { "ok" } else { "dim" }))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(anote.clone()),
+                                    )
+                                }),
+                        );
+                    let mut aright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, albl, atone));
+                    if retryable {
+                        let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false };
+                        aright = aright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-app-retry"), true));
+                    }
+                    arow = arow.child(aright);
+                    mbox = mbox.child(arow);
+                }
+
+                // Provider rows
+                for (pi, p) in m["providers"].as_array().into_iter().flatten().enumerate() {
+                    let pid = string(p, "id");
+                    let ptitle = string(p, "title");
+                    let pstate = string(p, "state");
+                    let (plbl, ptone) = fleet_state_badge(&pstate);
+                    let pnote = string(p, "note");
+                    let retryable = p["retryable"].as_bool().unwrap_or(false);
+                    let mut prow = div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .py(px(2.))
+                        .border_t_1()
+                        .border_color(c("rule"))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .flex_1()
+                                .child(div().text_size(crate::scale::tpx(12.)).text_color(c("text")).child(ptitle))
+                                .when(!pnote.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .text_size(crate::scale::tpx(11.5))
+                                            .text_color(c(if ptone == "bad" { "bad" } else if ptone == "warn" { "warn" } else if ptone == "ok" && pstate == "updated" { "ok" } else { "dim" }))
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(pnote),
+                                    )
+                                }),
+                        );
+                    let mut pright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, plbl, ptone));
+                    let ppage = string(p, "page");
+                    if pstate == "manual" && !ppage.is_empty() {
+                        let gb = Btn { label: "Open guide".into(), action: "open-url".into(), value: ppage, on: false };
+                        pright = pright.child(chip(cx, light, &gb, format!("fl-{i}-{mi}-{pi}-guide"), true));
+                    } else if retryable && !running {
+                        let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: format!("{mid}\u{1f}{pid}"), on: false };
+                        pright = pright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-{pi}-retry"), true));
+                    }
+                    prow = prow.child(pright);
+                    mbox = mbox.child(prow);
+                }
+            }
+            matrix = matrix.child(mbox);
+        }
+        card = card.child(matrix);
+    }
+
+    card.into_any_element()
 }
 
 /// A row drawn inside the opened card above it: the accent frame continued down its sides (and closed under the last).

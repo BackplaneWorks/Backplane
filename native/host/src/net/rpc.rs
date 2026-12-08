@@ -611,6 +611,8 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     if m == "accounts.sync" || m == "accounts.drop" { return json_reply(&crate::settings::accounts_sync::serve(hub, &link, m, &p).await) }
     // sign in there (settings/accounts_there.rs): this machine signed in to its agents from the client the owner is using
     if m == "signin.state" || m == "signin.act" { return json_reply(&crate::settings::accounts_there::serve(hub, &link, m, &p).await) }
+    // fleet updates (update/fleet.rs): coordinated Backplane + provider CLI updates across the owner's machines
+    if matches!(m, "fleet.node.info" | "fleet.node.update" | "fleet.node.status" | "fleet.node.cancel") { return json_reply(&crate::update::fleet::serve_peer(hub, m, &p).await) }
     // the project registry (net/registry.rs): kept on the home, from the owner's own machines only (checked above)
     if m == "registry.put" || m == "registry.get" { return json_reply(&super::registry::serve(hub, &link, m, &p).await) }
     if m == "uber.sync" { return json_reply(&crate::bots::ubsync::serve(hub, &p).await) }

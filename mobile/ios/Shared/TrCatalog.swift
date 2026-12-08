@@ -6165,6 +6165,28 @@ gpui.mech.broken.still	The window below still shows {name}, not this file.	下�
 gpui.mech.current	Current	表示中	Actual
 solidcraft.web.stage.engine.for	Loading the CAD engine for {name}…	{name} 用の CAD エンジンを読み込み中…	Cargando el motor CAD para {name}…
 solidcraft.web.stage.wasm.for	Loading the CAD engine for {name} ({pct}%)…	{name} 用の CAD エンジンを読み込み中（{pct}%）…	Cargando el motor CAD para {name} ({pct}%)…
+fleet.title	Fleet updates	フリート更新	Actualizaciones de flota
+fleet.desc	Update Backplane and all installed AI provider CLIs across this computer and paired machines.	このコンピューターとペアリング済みマシンの Backplane とインストール済み AI プロバイダー CLI をまとめて更新します。	Actualiza Backplane y las CLI de proveedores de IA instaladas en este equipo y en los equipos emparejados.
+fleet.start	Update all machines & providers	すべてのマシンとプロバイダーを更新	Actualizar todos los equipos y proveedores
+fleet.updating	Updating…	更新中…	Actualizando…
+fleet.cancel	Cancel	キャンセル	Cancelar
+fleet.retry	Retry	再試行	Reintentar
+fleet.retry.failed	Retry failed	失敗項目を再試行	Reintentar fallidos
+fleet.offline	Offline	オフライン	Sin conexión
+fleet.offline.skipped	Offline — skipped	オフライン — スキップ	Sin conexión — omitido
+fleet.silent.title	Silent background auto-updates	サイレント自動更新	Actualizaciones silenciosas en segundo plano
+fleet.silent.app	Backplane silent auto-update	Backplane のサイレント自動更新	Actualización silenciosa de Backplane
+fleet.silent.app.desc	Stage updates quietly; restart only when idle (0 active turns).	更新をバックグラウンドで準備し、実行中のターンがないアイドル時にのみ再起動します。	Prepara actualizaciones en silencio; reinicia solo cuando esté inactivo (0 turnos activos).
+fleet.silent.providers	Providers silent auto-update	プロバイダーのサイレント自動更新	Actualización silenciosa de proveedores
+fleet.silent.providers.desc	Silently update installed AI provider CLIs in the background when idle.	アイドル時にインストール済み AI プロバイダー CLI をバックグラウンドで自動更新します。	Actualiza en silencio las CLI de proveedores de IA instaladas cuando esté inactivo.
+fleet.silent.peers	Include paired machines	ペアリング済みマシンも含める	Incluir equipos emparejados
+fleet.off	Off	オフ	Desactivado
+fleet.on	On	オン	Activado
+fleet.app	Backplane	Backplane	Backplane
+fleet.state.failed	failed	件失敗	con error
+fleet.state.updated	Updated	更新済み	Actualizado
+fleet.state.uptodate	Up to date	最新	Al día
+fleet.state.waiting	Waiting for idle	アイドル待機中	Esperando inactividad
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

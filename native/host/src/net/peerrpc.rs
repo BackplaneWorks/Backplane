@@ -26,7 +26,7 @@ impl RpcHandler for PeerRpc {
                     let info = hub.info_now();
                     // the rarely needed ones marked and last, as on the desktop's Machines page
                     let r = crate::present::settings::mark_adv("machines", r);
-                    let busy = crate::present::signin_there::busy(&info) || super::enterprise_hub::busy(&info);
+                    let busy = crate::present::signin_there::busy(&info) || super::enterprise_hub::busy(&info) || crate::update::fleet::of(hub).is_some_and(|f| f.is_running());
                     ok(id, json!({"rows": r, "busy": busy})) }
                 "machines.page.act" => match super::machinespage::act(&self.0, hub, &s("action"), &s("value"), &p["fields"]).await { Ok(x) => ok(id, x), Err(e) => err(id, &e) },
                 "machines.code" => match self.0.make_code().await { Ok(x) => ok(id, x), Err(e) => err(id, &e) },

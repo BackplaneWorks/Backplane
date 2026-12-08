@@ -3353,27 +3353,169 @@ struct DataViewerBackgroundSection: View {
     }
 }
 
-// the hub's updates: the hub says what to show (update.status); this draws it
+// the hub's updates: the hub says what to show (update.status + fleet.update.status); this draws it
 struct DataUpdateSection: View {
     @Bindable var client: DataClient
     @State private var status: DUpdate?
+    @State private var fleet: DFleetUpdateSnapshot?
+    @State private var optimistic = false
     private func load(_ m: String, _ p: [String: Any] = [:]) async { if let r: DUpdate = try? await client.call(m, p) { status = r } }
+    private func loadFleet() async { if let r: DFleetUpdateSnapshot = try? await client.call("fleet.update.status") { fleet = r; if !r.running { optimistic = false } } }
+    private func startFleet(_ machines: [String]? = nil, _ providers: [String]? = nil) async {
+        optimistic = true
+        var p: [String: Any] = [:]
+        if let machines { p["machines"] = machines }
+        if let providers { p["providers"] = providers }
+        if let r: DFleetStartReply = try? await client.call("fleet.update.start", p) { fleet = r.state }
+        if fleet?.running != true { optimistic = false }
+    }
+    private func cancelFleet() async {
+        if let r: DFleetUpdateSnapshot = try? await client.call("fleet.update.cancel") { fleet = r }
+        optimistic = false
+    }
+    private func setSilent(_ patch: [String: Any]) async {
+        if let r: DFleetUpdateSnapshot = try? await client.call("fleet.update.settings", patch) { fleet = r }
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let u = status {
                 HStack {
                     Text(verbatim: "Backplane \(u.current)").dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text)
                     Spacer()
                 }
                 Text(Tr.t(u.line)).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("settings.update.line")
-                DChoices(options: [(label: Tr.t("Stable"), value: "stable"), (label: Tr.t("Beta"), value: "beta")],
+                DChoices(options: [(label: Tr.t("Stable"), value: "stable"), (label: Tr.t("Beta"), value: "beta"), (label: Tr.t("Nightly"), value: "nightly")],
                          value: Binding(get: { u.channel }, set: { c in Task { await load("update.channel", ["channel": c]) } })).accessibilityIdentifier("settings.update.channel")
                 if u.canCheck {
                     Button(Tr.t("Check now")) { Task { await load("update.check"); try? await Task.sleep(for: .seconds(3)); await load("update.status") } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("settings.update.check")
                 }
+
+                Divider().overlay(BackplaneDesign.line)
+                fleetUpdatesBlock
+                Divider().overlay(BackplaneDesign.line)
+                silentUpdatesBlock
             } else { Text(Tr.t("Not connected")).dmono(12).foregroundStyle(BackplaneDesign.dim) }
         }
-        .task(id: client.conn) { await load("update.status") }
+        .task(id: client.conn) {
+            await load("update.status")
+            await loadFleet()
+        }
+        .task(id: fleet?.running ?? false) {
+            while fleet?.running == true {
+                try? await Task.sleep(for: .seconds(2))
+                await loadFleet()
+            }
+        }
+    }
+
+    @ViewBuilder private var fleetUpdatesBlock: some View {
+        let isRunning = optimistic || (fleet?.running == true)
+        let failedCount = fleet?.summary.failed ?? 0
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Tr.t("Fleet updates")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+            Text(Tr.t("Update Backplane and all installed AI provider CLIs across this computer and paired machines.")).dui(12).foregroundStyle(BackplaneDesign.dim)
+            HStack(spacing: 8) {
+                if failedCount > 0 && !isRunning {
+                    Button("\(Tr.t("Retry failed")) (\(failedCount))") {
+                        Task { await retryFailedFleet() }
+                    }.buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("settings.fleet.retryFailed")
+                }
+                Button(Tr.t(isRunning ? "Updating…" : "Update all machines & providers")) {
+                    Task { await startFleet() }
+                }.buttonStyle(DButton(primary: failedCount == 0 || isRunning, compact: true)).disabled(isRunning).accessibilityIdentifier("settings.fleet.start")
+                if isRunning {
+                    Button(Tr.t("Cancel")) { Task { await cancelFleet() } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("settings.fleet.cancel")
+                }
+            }
+            if let fl = fleet, !fl.machines.isEmpty {
+                ForEach(fl.machines) { m in
+                    VStack(alignment: .leading, spacing: 4) {
+                        let mFailed = (m.app.state == "failed" ? 1 : 0) + m.providers.filter { $0.state == "failed" }.count
+                        let badgeLabel: String = !m.online ? Tr.t("Offline")
+                            : mFailed > 0 ? "\(mFailed) \(Tr.t("failed"))"
+                            : m.state == "waiting_idle" ? Tr.t("Waiting for idle")
+                            : m.state == "updated" ? Tr.t("Updated")
+                            : m.state == "done" ? Tr.t("Up to date")
+                            : (m.state == "updating" || m.state == "checking") ? Tr.t("Updating…")
+                            : m.state
+                        let badgeColor: Color = !m.online ? BackplaneDesign.warn
+                            : mFailed > 0 ? BackplaneDesign.bad
+                            : m.state == "waiting_idle" ? BackplaneDesign.warn
+                            : (m.state == "updated" || m.state == "done") ? BackplaneDesign.ok
+                            : BackplaneDesign.dim
+                        HStack {
+                            Text(m.name).dui(13, weight: .semibold).foregroundStyle(m.online ? BackplaneDesign.text : BackplaneDesign.dim)
+                            Spacer()
+                            Text(badgeLabel).dmono(11).foregroundStyle(badgeColor)
+                        }
+                        if !m.online {
+                            HStack {
+                                Text(m.note.isEmpty ? Tr.t("Offline — skipped") : m.note).dui(11).foregroundStyle(BackplaneDesign.dim)
+                                Spacer()
+                                if !isRunning {
+                                    Button(Tr.t("Retry")) { Task { await startFleet([m.id], nil) } }.buttonStyle(DButton(compact: true))
+                                }
+                            }
+                        } else {
+                            if !m.app.state.isEmpty {
+                                HStack {
+                                    Text("\(Tr.t("Backplane")) · \(m.app.note)").dui(11).foregroundStyle(m.app.state == "failed" ? BackplaneDesign.bad : BackplaneDesign.dim)
+                                    Spacer()
+                                    if m.app.retryable && !isRunning {
+                                        Button(Tr.t("Retry")) { Task { await startFleet([m.id], nil) } }.buttonStyle(DButton(compact: true))
+                                    }
+                                }
+                            }
+                            ForEach(m.providers) { p in
+                                HStack {
+                                    Text("\(p.title) · \(p.note.isEmpty ? p.state : p.note)").dui(11).foregroundStyle(p.state == "failed" ? BackplaneDesign.bad : (p.state == "updated" ? BackplaneDesign.ok : BackplaneDesign.dim))
+                                    Spacer()
+                                    if p.retryable && !isRunning {
+                                        Button(Tr.t("Retry")) { Task { await startFleet([m.id], [p.id]) } }.buttonStyle(DButton(compact: true))
+                                    }
+                                }
+                            }
+                        }
+                    }.padding(8).background(BackplaneDesign.raised).clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var silentUpdatesBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Tr.t("Silent background auto-updates")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+            Toggle(isOn: Binding(get: { fleet?.silent.appEnabled ?? true }, set: { v in Task { await setSilent(["app": v]) } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Tr.t("Backplane silent auto-update")).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                    Text(Tr.t("Stage updates quietly; restart only when idle (0 active turns).")).dui(11).foregroundStyle(BackplaneDesign.dim)
+                }
+            }.accessibilityIdentifier("settings.silent.app")
+            Toggle(isOn: Binding(get: { fleet?.silent.providersEnabled ?? false }, set: { v in Task { await setSilent(["providers": v]) } })) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Tr.t("Providers silent auto-update")).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                    Text(Tr.t("Silently update installed AI provider CLIs in the background when idle.")).dui(11).foregroundStyle(BackplaneDesign.dim)
+                }
+            }.accessibilityIdentifier("settings.silent.providers")
+            if fleet?.silent.providersEnabled == true {
+                Toggle(isOn: Binding(get: { fleet?.silent.peersEnabled ?? true }, set: { v in Task { await setSilent(["peers": v]) } })) {
+                    Text(Tr.t("Include paired machines")).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                }.accessibilityIdentifier("settings.silent.peers")
+            }
+            if let line = fleet?.silent.summaryLine, !line.isEmpty {
+                Text(line).dui(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("settings.silent.log")
+            }
+        }
+    }
+
+    private func retryFailedFleet() async {
+        optimistic = true
+        defer { optimistic = false }
+        if let r: DFleetStartReply = try? await client.call("fleet.update.start", ["retryFailed": true]) {
+            fleet = r.state
+        } else {
+            await loadFleet()
+        }
     }
 }
 

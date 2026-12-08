@@ -99,6 +99,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "focus.decision.act"
         | "focus.radar.act"
         | "focus.brief.generate"
+        | "fleet.update.start"
+        | "fleet.update.cancel"
+        | "fleet.update.settings"
         | "focus.overnight.launch"
         | "focus.pillar.save"
         | "focus.setting.set"
@@ -184,6 +187,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "voice.always"
         | "voice.page"
         | "voice.view"
+        | "fleet.update.status"
         | "solidcraft.web.status" => Passive,
         // Signing this hub in (docs/web-pairing-threat-model.md, "Signing in from a paired browser"): the accounts and their state are read, and a
         // sign-in is started, answered, cancelled or checked. The browser is given a link, a device code and a box for the code or address the

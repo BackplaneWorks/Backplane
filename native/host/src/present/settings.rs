@@ -439,11 +439,114 @@ fn ordering(st: &State) -> Vec<Value> {
     v
 }
 
-/// Settings > About and updates, its first rows: the hub's version with what its updater is doing (Check now, Update now), and the channel it follows.
+/// Settings > About and updates, its first rows: the hub's version with what its updater is doing (Check now, Update now), the channel it follows,
+/// the one-click fleet update card, and the silent idle-safe background auto-update toggles + status log.
 fn updates(st: &State, info: &Value) -> Vec<Value> {
     let version = VERSION.get().map(String::as_str).unwrap_or("");
-    vec![update_row(version, info["update.status"].as_str().unwrap_or("")),
-        row("Update channel", "Stable takes releases; Beta also takes betas; Nightly tracks nightly builds of main.", chips(&["stable", "beta", "nightly"], update_channel(set(st, "update.channel", "stable")), "update.channel"))]
+    let mut r = vec![
+        update_row(version, info["update.status"].as_str().unwrap_or("")),
+        row("Update channel", "Stable takes releases; Beta also takes betas; Nightly tracks nightly builds of main.", chips(&["stable", "beta", "nightly"], update_channel(set(st, "update.channel", "stable")), "update.channel")),
+    ];
+    let fleet_snap: Value = info["fleet.update"].as_str().and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or(Value::Null);
+    let running = fleet_snap["running"].as_bool().unwrap_or(false);
+    let fleet_summary = &fleet_snap["summary"];
+    let fleet_note = if running {
+        let done = fleet_summary["doneItems"].as_u64().unwrap_or(0);
+        let total = fleet_summary["totalItems"].as_u64().unwrap_or(0);
+        if total > 0 { format!("Updating fleet ({done} of {total} done)…") } else { "Updating fleet…".into() }
+    } else if fleet_snap["finishedAt"].as_u64().unwrap_or(0) > 0 {
+        let mut parts = Vec::new();
+        let u = fleet_summary["updated"].as_u64().unwrap_or(0);
+        let ok = fleet_summary["upToDate"].as_u64().unwrap_or(0);
+        let off = fleet_summary["offlineMachines"].as_u64().unwrap_or(0);
+        let fail = fleet_summary["failed"].as_u64().unwrap_or(0);
+        if u > 0 { parts.push(format!("{u} updated")); }
+        if ok > 0 { parts.push(format!("{ok} up to date")); }
+        if off > 0 { parts.push(format!("{off} offline")); }
+        if fail > 0 { parts.push(format!("{fail} failed")); }
+        if parts.is_empty() { "Last fleet update finished.".into() } else { format!("Last run: {}.", parts.join(" · ")) }
+    } else {
+        "Update Backplane and installed AI provider CLIs across this computer and paired machines.".into()
+    };
+    r.push(row(
+        "Fleet updates",
+        &fleet_note,
+        if running {
+            vec![btn("Open Machines", "settings-page", "machines", false), btn("Cancel", "fleet-update-cancel", "", false)]
+        } else {
+            vec![btn("Update all machines & providers", "fleet-update-start", "", true), btn("Open Machines", "settings-page", "machines", false)]
+        },
+    ));
+
+    r.push(head("Silent background auto-updates"));
+    let app_on = crate::update::fleet::silent_app_on(set(st, crate::update::fleet::SETTING_SILENT_APP, "on"));
+    let prov_on = crate::update::fleet::silent_providers_on(set(st, crate::update::fleet::SETTING_SILENT_PROVIDERS, "off"));
+    let peers_on = crate::update::fleet::silent_peers_on(set(st, crate::update::fleet::SETTING_SILENT_PEERS, "on"));
+    r.push(row(
+        "Backplane silent auto-update",
+        "Download and stage Backplane updates quietly; restart only when idle with 0 active turns.",
+        chips(&["on", "off"], onoff(app_on), crate::update::fleet::SETTING_SILENT_APP),
+    ));
+    r.push(row(
+        "Providers silent auto-update",
+        "Periodically check and silently update installed AI provider CLIs in the background when idle.",
+        chips(&["on", "off"], onoff(prov_on), crate::update::fleet::SETTING_SILENT_PROVIDERS),
+    ));
+    r.push(if prov_on {
+        row(
+            "Include paired machines",
+            "Also propagate idle-safe silent provider updates to connected paired machines.",
+            chips(&["on", "off"], onoff(peers_on), crate::update::fleet::SETTING_SILENT_PEERS),
+        )
+    } else {
+        row(
+            "Include paired machines",
+            "Requires Providers silent auto-update.",
+            vec![],
+        )
+    });
+    let summary_line = fleet_snap["silent"]["summaryLine"].as_str().unwrap_or("").to_string();
+    let has_hist = fleet_snap["silent"]["history"].as_array().is_some_and(|a| !a.is_empty());
+    let last_chk = fleet_snap["silent"]["lastCheckedAt"].as_u64().unwrap_or(0);
+    let mut status_lines = vec![if has_hist && last_chk > 0 {
+        format!(
+            "Last checked {} · next check in ~6 h",
+            crate::update::fleet::format_ago(crate::hub::now_ms() / 1000, last_chk)
+        )
+    } else if !summary_line.is_empty() {
+        summary_line
+    } else if !app_on && !prov_on {
+        "Silent background auto-updates are off.".to_string()
+    } else {
+        "Enabled · waiting for first idle check.".to_string()
+    }];
+    let fmt_v = |v: &str| {
+        let t = v.trim();
+        if t.is_empty() { String::new() } else if t.starts_with('v') || !t.chars().next().is_some_and(|c| c.is_ascii_digit()) { t.to_string() } else { format!("v{t}") }
+    };
+    if let Some(hist) = fleet_snap["silent"]["history"].as_array() {
+        for h in hist.iter().take(4) {
+            let outcome = match h["outcome"].as_str().unwrap_or("") {
+                "updated" => "Updated",
+                "deferred" => "Deferred",
+                "failed" => "Failed",
+                _ => "Checked",
+            };
+            let target = h["target"].as_str().unwrap_or("");
+            let ov = fmt_v(h["oldVersion"].as_str().unwrap_or(""));
+            let nv = fmt_v(h["newVersion"].as_str().unwrap_or(""));
+            let delta = if !ov.is_empty() && !nv.is_empty() && ov != nv { format!(" {ov} → {nv}") } else { String::new() };
+            let where_m = h["machine"].as_str().filter(|s| !s.is_empty()).map(|m| format!(" · {m}")).unwrap_or_default();
+            let extra = h["note"].as_str().filter(|n| !n.is_empty() && matches!(outcome, "Deferred" | "Failed")).map(|n| format!(" — {n}")).unwrap_or_default();
+            status_lines.push(format!("{outcome} · {target}{delta}{where_m}{extra}"));
+        }
+    }
+    let mut status_row = row("Silent update log", &status_lines.join("\n"), vec![]);
+    if fleet_snap["silent"]["history"].as_array().is_some_and(|a| !a.is_empty()) {
+        status_row["silentHistory"] = fleet_snap["silent"]["history"].clone();
+    }
+    r.push(status_row);
+    r
 }
 /// Settings > About and updates, its Network section: what the hub reports of Tailscale, the pairing link, and what the always-on Boat hub costs.
 fn net(info: &Value) -> Vec<Value> {
@@ -1462,6 +1565,19 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "agent-update" => { send(session, hub, "onboard.install", json!({"tool": format!("update:{value}")}), &mut cmds, &mut rid); json!({}) }
         "update-check" => { send(session, hub, "update.check", json!({}), &mut cmds, &mut rid); json!({}) }
         "update-now" => { send(session, hub, "update.now", json!({}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-start" => { send(session, hub, "fleet.update.start", json!({}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-cancel" => { send(session, hub, "fleet.update.cancel", json!({}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-retry-failed" => { send(session, hub, "fleet.update.start", json!({"retryFailed": true}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-retry" => {
+            let params = match value.split_once('\u{1f}') {
+                Some((m, prov)) if !prov.is_empty() => json!({"machines": [m], "providers": [prov]}),
+                Some((m, _)) if !m.is_empty() => json!({"machines": [m]}),
+                _ if !value.is_empty() => json!({"machines": [value]}),
+                _ => json!({}),
+            };
+            send(session, hub, "fleet.update.start", params, &mut cmds, &mut rid);
+            json!({})
+        }
         "rule-add" | "board-add" => {
             let (f, m, body) = if action == "rule-add" { ("@f.rtext", "rules.set", "rule") } else { ("@f.btitle", "board.set", "item") };
             let text = draft(session, f).trim().to_string(); if text.is_empty() { return Some(Out { patch: json!({}), cmds }) }
