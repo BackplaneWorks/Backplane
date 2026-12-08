@@ -60,8 +60,8 @@ pub fn state_pill(i: &Value) -> (String, &'static str) {
 
 /// Pure 4-step pipeline states: `(step_num, label, state)` where state is `"done"`, `"active"`, `"blocked"`, or `"idle"`.
 pub fn stepper_states(stage: u64, phase: &str) -> [(u8, &'static str, &'static str); 4] {
-    let labels = [(1u8, "Plan"), (2, "Review"), (3, "Route"), (4, "Verify")];
-    let mut out = [(1u8, "Plan", "idle"), (2, "Review", "idle"), (3, "Route", "idle"), (4, "Verify", "idle")];
+    let labels = [(1u8, "Plan"), (2, "Review"), (3, "Route"), (4, "Verify")]; // i18n-ok: translated via trs(lbl) at render
+    let mut out = [(1u8, "Plan", "idle"), (2, "Review", "idle"), (3, "Route", "idle"), (4, "Verify", "idle")]; // i18n-ok: translated via trs(lbl) at render
     for (idx, (num, lbl)) in labels.into_iter().enumerate() {
         let st = if stage == 0 {
             "idle"
@@ -95,45 +95,45 @@ pub fn resolve_guide(d: &Value) -> Value {
     let routing = d["routing"] == true;
     let live = d["live"] == true;
     if !on && empty && !seed {
-        json!({"stage": 0, "phase": "off", "actor": "you", "headline": "Plan before routing is off",
-            "detail": "Agents route directly as asked. Turn on to review corridors and power zones before copper is placed.",
-            "primary_action": "enable", "primary_label": "Turn on Plan before routing", "primary_hint": "", "mode_note": ""})
+        json!({"stage": 0, "phase": "off", "actor": "you", "headline": "Plan before routing is off", // i18n-ok: fallback when hub omits guide
+            "detail": "Agents route directly as asked. Turn on to review corridors and power zones before copper is placed.", // i18n-ok: fallback
+            "primary_action": "enable", "primary_label": "Turn on Plan before routing", "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     } else if empty && !seed {
-        json!({"stage": 1, "phase": "empty", "actor": "either", "headline": "No routing plan yet",
-            "detail": "Generate a starting floorplan from this board, or ask the agent to propose one.",
-            "primary_action": "generate", "primary_label": "Generate floorplan", "primary_hint": "", "mode_note": ""})
+        json!({"stage": 1, "phase": "empty", "actor": "either", "headline": "No routing plan yet", // i18n-ok: fallback
+            "detail": "Generate a starting floorplan from this board, or ask the agent to propose one.", // i18n-ok: fallback
+            "primary_action": "generate", "primary_label": "Generate floorplan", "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     } else if seed {
-        json!({"stage": 1, "phase": "seed", "actor": "you", "headline": format!("Starting floorplan preview ({total_n} routes)"),
-            "detail": "Not saved or approved yet. Save as draft to edit/lock routes, or approve all to let the agent route.",
-            "primary_action": "use_seed", "primary_label": "Save draft to review", "primary_hint": "", "mode_note": ""})
+        json!({"stage": 1, "phase": "seed", "actor": "you", "headline": format!("Starting floorplan preview ({total_n} routes)"), // i18n-ok: fallback
+            "detail": "Not saved or approved yet. Save as draft to edit/lock routes, or approve all to let the agent route.", // i18n-ok: fallback
+            "primary_action": "use_seed", "primary_label": "Save draft to review", "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     } else if routing {
-        json!({"stage": 3, "phase": "routing", "actor": "agent", "headline": format!("Routing approved plan ({done_n}/{total_n} done)"),
-            "detail": "Placing copper inside approved corridors and planes. Stop routing returns to planning; finished copper stays.",
-            "primary_action": "stop", "primary_label": "Stop routing", "primary_hint": "", "mode_note": ""})
+        json!({"stage": 3, "phase": "routing", "actor": "agent", "headline": format!("Routing approved plan ({done_n}/{total_n} done)"), // i18n-ok: fallback
+            "detail": "Placing copper inside approved corridors and planes. Stop routing returns to planning; finished copper stays.", // i18n-ok: fallback
+            "primary_action": "stop", "primary_label": "Stop routing", "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     } else if blocked > 0 {
-        json!({"stage": 2, "phase": "blocked", "actor": "you", "headline": format!("{blocked} route(s) blocked — fix before routing"),
-            "detail": "Select a flagged route to inspect the issue, adjust width or layer, then re-approve.",
-            "primary_action": "inspect_blocker", "primary_label": "Inspect blocker", "primary_hint": "", "mode_note": ""})
+        json!({"stage": 2, "phase": "blocked", "actor": "you", "headline": format!("{blocked} route(s) blocked — fix before routing"), // i18n-ok: fallback
+            "detail": "Select a flagged route to inspect the issue, adjust width or layer, then re-approve.", // i18n-ok: fallback
+            "primary_action": "inspect_blocker", "primary_label": "Inspect blocker", "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     } else if awaiting > 0 {
-        json!({"stage": 2, "phase": "awaiting", "actor": "you", "headline": format!("{awaiting} routes awaiting your approval"),
-            "detail": "Click any route to edit width, layer, or lock it. The agent routes only what you approve.",
-            "primary_action": "approve_all", "primary_label": format!("Approve all ({awaiting})"), "primary_hint": "", "mode_note": ""})
+        json!({"stage": 2, "phase": "awaiting", "actor": "you", "headline": format!("{awaiting} routes awaiting your approval"), // i18n-ok: fallback
+            "detail": "Click any route to edit width, layer, or lock it. The agent routes only what you approve.", // i18n-ok: fallback
+            "primary_action": "approve_all", "primary_label": format!("Approve all ({awaiting})"), "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     } else if s(d, "status") == "verified" {
-        json!({"stage": 4, "phase": "verified", "actor": "done", "headline": format!("All {total_n} routes verified"),
-            "detail": "DRC, unrouted checks, and length/skew targets passed.",
+        json!({"stage": 4, "phase": "verified", "actor": "done", "headline": format!("All {total_n} routes verified"), // i18n-ok: fallback
+            "detail": "DRC, unrouted checks, and length/skew targets passed.", // i18n-ok: fallback
             "primary_action": "", "primary_label": "", "primary_hint": "", "mode_note": ""})
     } else if total_n > 0 && done_n == total_n {
-        json!({"stage": 4, "phase": "routed", "actor": "you", "headline": format!("All {total_n} routes placed — ready to verify"),
-            "detail": "Run Verify to check DRC, unrouted connections, and length/skew targets.",
-            "primary_action": if live { "verify" } else { "" }, "primary_label": if live { "Verify plan" } else { "" }, "primary_hint": "", "mode_note": ""})
+        json!({"stage": 4, "phase": "routed", "actor": "you", "headline": format!("All {total_n} routes placed — ready to verify"), // i18n-ok: fallback
+            "detail": "Run Verify to check DRC, unrouted connections, and length/skew targets.", // i18n-ok: fallback
+            "primary_action": if live { "verify" } else { "" }, "primary_label": if live { "Verify plan" } else { "" }, "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     } else if approved > 0 {
-        json!({"stage": 3, "phase": "ready", "actor": "agent", "headline": format!("{approved} approved — ready for agent to route"),
-            "detail": "Ask the agent in chat to route the plan. It places copper only inside approved corridors and planes.",
+        json!({"stage": 3, "phase": "ready", "actor": "agent", "headline": format!("{approved} approved — ready for agent to route"), // i18n-ok: fallback
+            "detail": "Ask the agent in chat to route the plan. It places copper only inside approved corridors and planes.", // i18n-ok: fallback
             "primary_action": "", "primary_label": "", "primary_hint": "", "mode_note": ""})
     } else {
-        json!({"stage": 2, "phase": "rejected", "actor": "you", "headline": "All routes rejected",
-            "detail": "Re-approve individual routes below or regenerate a fresh floorplan.",
-            "primary_action": "redo", "primary_label": "Regenerate floorplan", "primary_hint": "", "mode_note": ""})
+        json!({"stage": 2, "phase": "rejected", "actor": "you", "headline": "All routes rejected", // i18n-ok: fallback
+            "detail": "Re-approve individual routes below or regenerate a fresh floorplan.", // i18n-ok: fallback
+            "primary_action": "redo", "primary_label": "Regenerate floorplan", "primary_hint": "", "mode_note": ""}) // i18n-ok: fallback
     }
 }
 
@@ -358,10 +358,10 @@ fn heading(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpla
             .when(rev > 0, |x| x.child(div().text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(format!("v{rev}"))))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(10.)).text_color(c(if awaiting > 0 && d["seed"] != true { "warn" } else if blocked > 0 { "bad" } else { "dim" }))
                 /* i18n-ok: formatted count */ .child(if total_n > 0 {
-                    if s(d, "status") == "verified" { format!("{total_n}/{total_n} {}", trs("verified")) }
-                    else if d["seed"] == true { format!("{total_n} {}", if total_n == 1 { trs("route") } else { trs("routes") }) }
-                    else if awaiting > 0 { format!("{awaiting} {} · {done_n}/{total_n} {}", trs("to review"), trs("routed")) }
-                    else { format!("{done_n}/{total_n} {}", trs("routed")) }
+                    if s(d, "status") == "verified" { format!("{total_n}/{total_n} {}", trs("verified")) } // i18n-ok: count + translated unit
+                    else if d["seed"] == true { format!("{total_n} {}", if total_n == 1 { trs("route") } else { trs("routes") }) } // i18n-ok: count + translated unit
+                    else if awaiting > 0 { format!("{awaiting} {} · {done_n}/{total_n} {}", trs("to review"), trs("routed")) } // i18n-ok: count + translated unit
+                    else { format!("{done_n}/{total_n} {}", trs("routed")) } // i18n-ok: count + translated unit
                 } else if awaiting > 0 { tf("gpui.mgmt.plan.awaiting", &[("n", awaiting.into())]) } else { trs("Nothing awaits your approval") }));
     } else {
         row = row.child(div().flex_1());
@@ -454,9 +454,9 @@ fn stepper_bar(light: bool, guide: &Value) -> AnyElement {
     for (idx, (num, lbl, st)) in steps.into_iter().enumerate() {
         let (fg, underline, prefix) = match st {
             "done" => ("ok", "ok", "✓ ".to_string()),
-            "active" => ("accent", "accent", format!("{num} ")),
+            "active" => ("accent", "accent", format!("{num} ")), // i18n-ok: step number
             "blocked" => ("bad", "bad", "! ".to_string()),
-            _ => ("faint", "line", format!("{num} ")),
+            _ => ("faint", "line", format!("{num} ")), // i18n-ok: step number
         };
         row = row.child(
             div()
@@ -584,7 +584,7 @@ fn guide_card(cx: &mut Context<Backplane>, d: &Value, guide: &Value, light: bool
                         .items_center()
                         .gap_2()
                         .text_size(crate::scale::tpx(10.))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::BOLD).text_color(c("text")).child(format!("{aname} · {alayer}")))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::BOLD).text_color(c("text")).child(format!("{aname} · {alayer}"))) // i18n-ok: route name and layer
                         .when(t > 0, |x| x.child(div().flex_shrink_0().font(crate::art::mono_font()).text_color(c("accent")).child(format!("{r}/{t}")))),
                 )
                 .when(!awhy.is_empty(), |x| x.child(div().text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(awhy)))
@@ -641,7 +641,7 @@ fn guide_card(cx: &mut Context<Backplane>, d: &Value, guide: &Value, light: bool
         actions = actions.child(btn(cx, light, "mgmt:plan:seed".into(), trs("Preview floorplan"), false, |a, cx| send(a, "plan.seed", json!({}), cx)));
     } else if phase == "blocked" && awaiting > 0 {
         has_any_action = true;
-        actions = actions.child(btn(cx, light, "mgmt:plan:approve-all".into(), format!("{} ({awaiting})", trs("Approve awaiting")), false, |a, cx| approve(a, "", &[], true, cx)));
+        actions = actions.child(btn(cx, light, "mgmt:plan:approve-all".into(), format!("{} ({awaiting})", trs("Approve awaiting")), false, |a, cx| approve(a, "", &[], true, cx))); // i18n-ok: translated label + count
     } else if !is_empty && !is_seed && d["done"].as_u64().unwrap_or(0) == 0 && phase != "routing" && phase != "paused" && phase != "blocked" && phase != "rejected" && phase != "verified" {
         has_any_action = true;
         actions = actions.child(btn(cx, light, "mgmt:plan:seed-redo".into(), trs("Regenerate"), false, |a, cx| send(a, "plan.seed", json!({"redo": true}), cx)));
@@ -1178,7 +1178,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).pl(px(10.)).pr_2().py(px(4.))
                     .child(top_line)
                     .when(!detail.is_empty(), |d| d.child(div().pl(px(20.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(detail)))
-                    .when(!item_notes.is_empty(), |d| d.child(div().pl(px(20.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(10.)).text_color(c("input")).child(format!("Note: {}", item_notes[0]))))
+                    .when(!item_notes.is_empty(), |d| d.child(div().pl(px(20.)).overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(crate::scale::tpx(10.)).text_color(c("input")).child(format!("{} {}", trs("Note:"), item_notes[0])))) // i18n-ok: translated prefix + user note
                     .when(stt == "routing" && tot > 0, |d| {
                         let frac = (rt as f32 / tot as f32).clamp(0.0, 1.0);
                         d.child(div().w_full().h(px(2.)).bg(c("line")).child(div().h_full().w(relative(frac)).bg(c("accent"))))
