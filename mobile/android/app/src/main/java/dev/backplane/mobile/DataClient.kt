@@ -1995,6 +1995,18 @@ object DataClient {
         if (path.isEmpty()) throw Exception(if (j.optString("uiError") == "upload.cap") Msg.upload_cap(j.optString("uiDetail")) else j.optString("text").takeIf { it.isNotEmpty() }?.let(Tr::t) ?: Msg.upload_failed)
         DAttachedFile(name, path)
     }
+    /** The Files editor (the hub's files/explore.rs over data/1): a text file with its SHA-256, and the save guarded by it. */
+    data class Loaded(val text: String, val sha: String, val binary: Boolean, val truncated: Boolean)
+    suspend fun fileLoad(tid: String, path: String): Loaded? = runCatching {
+        val r = call("files.load", JSONObject().put("thread", tid).put("path", path))
+        Loaded(r.optString("text"), r.optString("sha"), r.optBoolean("binary"), r.optBoolean("truncated"))
+    }.getOrNull()
+    /** Saved: the new SHA; Conflict: the file changed on disk since it was loaded (the SHA it has now); Failed: why. */
+    sealed class Saved { data class Ok(val sha: String) : Saved(); data class Conflict(val sha: String) : Saved(); data class Failed(val why: String) : Saved() }
+    suspend fun fileSave(tid: String, path: String, text: String, base: String): Saved = runCatching {
+        val r = call("files.act", JSONObject().put("thread", tid).put("op", "save").put("path", path).put("text", text).put("base", base))
+        if (r.optBoolean("conflict")) Saved.Conflict(r.optString("sha")) else Saved.Ok(r.optString("sha"))
+    }.getOrElse { Saved.Failed(it.message ?: "save failed") }
     suspend fun fileBytes(tid: String, path: String): ByteArray? = withContext(Dispatchers.IO) { httpGet("/files/get", "thread=" + android.net.Uri.encode(tid) + "&path=" + android.net.Uri.encode(path)) }
     suspend fun screenBytes(tid: String): ByteArray? = withContext(Dispatchers.IO) { httpGet("/bots/" + android.net.Uri.encode(tid) + "/screen.jpg", "") }
 

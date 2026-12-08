@@ -1039,7 +1039,13 @@ pub fn file_rows(root: &str, thread: &str, dir: &str) -> Result<Vec<Value>, Stri
     let text = crate::files::dir::list(std::path::Path::new(root), dir).map_err(|e| e.to_string())?;
     Ok(rows_of(&text, thread, dir))
 }
-fn rows_of(text: &str, thread: &str, dir: &str) -> Vec<Value> {
+/// A project file as a search result row: as the listing draws it, its folder in place of its size (files.tree `find`).
+pub(crate) fn found_row(thread: &str, rel: &str) -> Value {
+    use crate::files::fm;
+    let (n, kind) = (fm::last(rel), fm::preview(fm::last(rel)));
+    json!({"label": n, "action": if kind.is_empty() { "" } else { "fm-open" }, "value": rel, "detail": fm::parent(rel), "kind": kind, "icon": icon_of(kind), "down": down_url(thread, rel, false), "downName": n})
+}
+pub(crate) fn rows_of(text: &str, thread: &str, dir: &str) -> Vec<Value> {
     use crate::files::fm;
     text.lines().filter_map(|l| {
         let mut it = l.splitn(3, '\t'); let (k, size, n) = (it.next()?, it.next()?.parse::<u64>().unwrap_or(0), it.next()?);

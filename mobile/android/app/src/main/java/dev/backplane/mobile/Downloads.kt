@@ -148,6 +148,16 @@ object Downloads {
         val chooser = Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { c.startActivity(chooser) }.onFailure { DataClient.say(Msg.android_download_noapp) }
     }
+    /** A project file the preview holds, to the share sheet (Files' Share): written to the cache's downloads/share folder, sent as itself. */
+    fun shareFile(c: Context, name: String, bytes: ByteArray) {
+        val f = File(File(File(c.cacheDir, "downloads"), "share").apply { mkdirs() }, FileFetch.safeName(name))
+        runCatching { f.writeBytes(bytes) }.onFailure { return }
+        val u = uri(c, f)
+        val i = Intent(Intent.ACTION_SEND).setType(mime(f.name)).putExtra(Intent.EXTRA_STREAM, u)
+            .apply { clipData = android.content.ClipData.newRawUri(f.name, u) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { c.startActivity(Intent.createChooser(i, f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+    }
     fun send(c: Context, r: DownloadRow) {
         val f = r.file ?: return
         val u = uri(c, f)

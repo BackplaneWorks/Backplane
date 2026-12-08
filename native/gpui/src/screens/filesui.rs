@@ -7,10 +7,11 @@ use crate::{hub::Command, theme, Backplane};
 use crate::i18n::{t, tf, trs};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::{HashMap, HashSet}, path::PathBuf};
 
 #[cfg(target_os = "linux")]
 mod xdnd;
+pub mod video;
 /// The drag out of a Files row, per platform.
 mod drag {
     use gpui::{prelude::*, *};
@@ -51,7 +52,7 @@ pub const MAX_ROWS: usize = 5000;
 pub const MAX_TEXT: usize = 256 << 10;
 
 #[derive(Clone, Debug, PartialEq, Default)]
-pub enum Mode { #[default] Browse, Rename(String), NewFolder, Delete(String) }
+pub enum Mode { #[default] Browse, Rename(String), NewFolder, NewFile, Delete(String) }
 
 #[derive(Clone, Debug)]
 pub enum Text { Loading, Ready(String), Failed(String) }
@@ -83,9 +84,55 @@ pub struct FilesUi {
     /// a folder holding a change •. Asked again whenever the listing on show changes (a save, a trash, the watcher).
     pub git: HashMap<String, String>,
     git_asked: u64,
+    /// The video playing in the pane (filesui/video.rs), over the list.
+    pub video: Option<video::Video>,
+    /// The tree: folders open in place (their project paths) and their rows as the hub listed them (`files.tree`).
+    /// The video picture's box as laid out (the frame is fitted into it).
+    pub video_box: ScrollHandle,
+    /// The folder the tree showed when a file below it (or a search hit) was opened: Back returns there, not to the file's own folder.
+    pub back_to: Option<String>,
+    pub open_dirs: HashSet<String>,
+    pub kids: HashMap<String, Vec<FileRow>>,
+    /// Every project file as a row (`files.tree` find), for a filter's search of the whole project; asked once per listing version.
+    pub found: Option<Vec<FileRow>>,
+    found_asked: bool,
 }
 
 // ------------------------------------------------------------------ pure rules
+
+/// How well `q` matches a project path, best first: None when it does not. The name containing the text beats the path containing it,
+/// which beats the letters in order (a fuzzy match: "mtrrs" finds firmware/src/motor.rs); an earlier and tighter match ranks higher.
+pub fn fuzzy_score(path: &str, q: &str) -> Option<i64> {
+    let (p, q) = (path.to_lowercase(), q.trim().to_lowercase());
+    if q.is_empty() { return Some(0) }
+    let name = p.rsplit('/').next().unwrap_or(&p);
+    if let Some(i) = name.find(&q) { return Some(3_000_000 - i as i64 * 100 - name.len() as i64) }
+    if let Some(i) = p.find(&q) { return Some(2_000_000 - i as i64 * 100 - p.len() as i64) }
+    let (mut at, mut first, mut last) = (0usize, None, 0usize);
+    for ch in q.chars() {
+        let rest = &p[at..]; let j = rest.find(ch)?;
+        let k = at + j; if first.is_none() { first = Some(k) } last = k; at = k + ch.len_utf8();
+    }
+    Some(1_000_000 - (last - first.unwrap_or(0)) as i64 * 50 - p.len() as i64)
+}
+/// The rows on show and each one's depth: with a filter, the whole project's files that match it (best first, at most 300; the folder
+/// on show only, while the project's list has not come); without, the folder's rows with each open folder's rows under it.
+pub fn listing(base: Vec<FileRow>, kids: &HashMap<String, Vec<FileRow>>, open: &HashSet<String>, found: Option<&Vec<FileRow>>, q: &str) -> (Vec<FileRow>, Vec<u16>) {
+    if !q.trim().is_empty() {
+        let pool: Vec<FileRow> = match found { Some(f) => f.clone(), None => base };
+        let mut hits: Vec<(i64, FileRow)> = pool.into_iter().filter_map(|r| fuzzy_score(if r.value.is_empty() { &r.label } else { &r.value }, q).map(|s| (s, r))).collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.value.cmp(&b.1.value)));
+        let rows: Vec<FileRow> = hits.into_iter().take(300).map(|(_, r)| r).collect();
+        let n = rows.len(); return (rows, vec![0; n])
+    }
+    fn add(out: &mut (Vec<FileRow>, Vec<u16>), rows: &[FileRow], d: u16, kids: &HashMap<String, Vec<FileRow>>, open: &HashSet<String>) {
+        for r in rows {
+            out.0.push(r.clone()); out.1.push(d);
+            if r.kind == "folder" && d < 12 && open.contains(&r.value) { if let Some(k) = kids.get(&r.value) { add(out, k, d + 1, kids, open) } }
+        }
+    }
+    let mut out = (vec![], vec![]); add(&mut out, &base, 0, kids, open); out
+}
 
 /// The rows a filter keeps, as indexes into `rows`: a case-insensitive substring of the name; an empty filter keeps all.
 pub fn visible(rows: &[FileRow], q: &str) -> Vec<usize> {
@@ -163,16 +210,30 @@ pub fn glyph(kind: &str) -> (&'static str, &'static str) {
         "image" => ("image", "text"), "pdf" | "text" => ("file-text", "text"), _ => ("file", "dim") }
 }
 /// The context menu of a row: (id, label).
-pub fn menu_items(r: &FileRow) -> Vec<(&'static str, &'static str)> { menu_items_on(r, false) }
+pub fn menu_items(r: &FileRow) -> Vec<(&'static str, &'static str)> { menu_items_on(r, false).into_iter().filter(|x| x.0 != "sep").map(|x| (x.0, x.1)).collect() }
 /// The context menu on a linked machine's project (`far`): Reveal and Open with the default app act on this computer's files only, so they are left out.
-pub fn menu_items_on(r: &FileRow, far: bool) -> Vec<(&'static str, &'static str)> {
+/// The row menu, grouped as the Web's (web/src/viewers/files-model.ts `menuFor`): open; this machine's file manager, default app and
+/// download; the two paths; new, rename, duplicate; the Trash. `sep` separates groups; the third field is the key that does the same,
+/// the fourth whether it can be pressed (a linked machine's file keeps Reveal and Open with Default App, greyed, labelled `remote`).
+pub fn menu_items_on(r: &FileRow, far: bool) -> Vec<(&'static str, &'static str, &'static str, bool)> {
     let mut v = vec![];
     let is_cad = crate::viewers::solidcraft_pane::is_cad_file(&r.value) || crate::viewers::solidcraft_pane::is_cad_file(&r.label);
-    /* i18n-ok: drawn through trs */ if is_cad { v.push(("open", "Open in SolidCraft")) }
-    /* i18n-ok: drawn through trs */ else if !r.action.is_empty() { v.push(("open", "Open")) }
-    /* i18n-ok: drawn through trs */ if !r.down().is_empty() { v.push(("download", if r.kind == "folder" { "Download as zip" } else { "Download" })) }
-    /* i18n-ok: drawn through trs */ if !far { v.push(("reveal", reveal_label())); if r.kind != "folder" { v.push(("open-default", "Open with Default App")); } }
-    /* i18n-ok: drawn through trs */ v.push(("rename", "Rename")); v.push(("duplicate", "Duplicate")); v.push(("copy", "Copy relative path")); v.push(("delete", "Move to Trash"));
+    let dir = r.kind == "folder";
+    /* i18n-ok: drawn through trs */ if is_cad { v.push(("open", "Open in SolidCraft", "Enter", true)) }
+    /* i18n-ok: drawn through trs */ else if dir { v.push(("open", "Open", "Enter", true)) }
+    /* i18n-ok: drawn through trs */ else if !r.action.is_empty() { v.push(("open", "Open", "Enter", true)) }
+    if !v.is_empty() { v.push(("sep", "", "", false)) }
+    /* i18n-ok: drawn through trs */ v.push(("reveal", reveal_label(), "", !far));
+    /* i18n-ok: drawn through trs */ if !dir { v.push(("open-default", "Open with Default App", "", !far)); }
+    /* i18n-ok: drawn through trs */ if !r.down().is_empty() { v.push(("download", if dir { "Download as Zip" } else { "Download" }, "", true)) }
+    v.push(("sep", "", "", false));
+    /* i18n-ok: drawn through trs */ if !far { v.push(("copy-abs", "Copy Path", "", true)); }
+    /* i18n-ok: drawn through trs */ v.push(("copy", "Copy Relative Path", "", true));
+    v.push(("sep", "", "", false));
+    /* i18n-ok: drawn through trs */ v.push(("new-file", "New File…", "", true)); v.push(("new-folder", "New Folder…", "", true));
+    /* i18n-ok: drawn through trs */ v.push(("rename", "Rename…", "F2", true)); v.push(("duplicate", "Duplicate", "", true));
+    v.push(("sep", "", "", false));
+    /* i18n-ok: drawn through trs */ v.push(("delete", "Move to Trash", "Del", true));
     v
 }
 /// Reveal's words on this computer's platform.
@@ -208,9 +269,15 @@ fn git_badge(b: &str) -> (&'static str, String) {
 }
 /// A video the system's player plays (GPUI has no decoder of its own).
 pub fn is_video(name: &str) -> bool { let l = name.to_ascii_lowercase(); [".mp4", ".mov", ".m4v", ".webm", ".mkv"].iter().any(|e| l.ends_with(e)) }
+/// The folder a project path is in ("" at the top).
+fn fm_parent(rel: &str) -> &str { rel.rsplit_once('/').map_or("", |(p, _)| p) }
 fn thread_id_of(data: &Value) -> String { let t = data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
 fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
-fn rows_now(this: &Backplane) -> (Vec<FileRow>, String) { let f = super::tile_pages::focused_files(&this.data["thread"]); (viewer::file_rows(f), cur_dir(f)) }
+fn rows_now(this: &Backplane, cx: &App) -> (Vec<FileRow>, Vec<u16>, String) {
+    let f = super::tile_pages::focused_files(&this.data["thread"]); let u = &this.screens.files;
+    let (rows, depth) = listing(viewer::file_rows(f), &u.kids, &u.open_dirs, u.found.as_ref(), &filter_text(this, cx));
+    (rows, depth, cur_dir(f))
+}
 fn filter_text(this: &Backplane, cx: &App) -> String { this.screens.files.filter.as_ref().map_or(String::new(), |f| f.read(cx).content.to_string()) }
 
 /// Called each frame (glue.rs): make the fields once, reset on a new folder, start the fetch a preview needs.
@@ -224,19 +291,28 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         this.screens.files.filter = Some(f); this.screens.files.name = Some(n); this.screens.files.focus = Some(cx.focus_handle());
     }
     this.screens.files.far = thread_id_of(&this.data).contains('~');
+    video::sync(this);
     {
         let f = super::tile_pages::focused_files(&this.data["thread"]);
         let sig = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); thread_id_of(&this.data).hash(&mut h); f["rows"].to_string().hash(&mut h); h.finish() };
         if f["rows"].is_array() && sig != this.screens.files.git_asked {
             this.screens.files.git_asked = sig;
             let _ = this.tx.try_send(Command::Rpc("files.git".into(), Secret(json!({"thread": thread_id(this)})), "files-git"));
+            // the project changed (a save, a trash, the watcher): the open folders and the search list are asked for again
+            this.screens.files.found = None; this.screens.files.found_asked = false;
+            for d in this.screens.files.open_dirs.clone() { let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "path": d})), "files-tree")); }
+        }
+        let typed = this.screens.files.filter.as_ref().is_some_and(|f| !f.read(cx).content.trim().is_empty());
+        if typed && !this.screens.files.found_asked && !this.screens.files.far {
+            this.screens.files.found_asked = true;
+            let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "find": true})), "files-tree"));
         }
     }
     let viewer = &this.data["thread"]["viewer"];
     let open = viewer["open"].as_str().unwrap_or("").to_string();
     if open == "files" {
         let dir = cur_dir(super::tile_pages::focused_files(&this.data["thread"]));
-        if dir != this.screens.files.dir { this.screens.files.dir = dir; this.screens.files.sel = None; this.screens.files.menu = None; this.screens.files.mode = Mode::Browse;
+        if dir != this.screens.files.dir { this.screens.files.dir = dir; this.screens.files.sel = None; this.screens.files.menu = None; this.screens.files.mode = Mode::Browse; this.screens.files.video = None;
             if let Some(f) = this.screens.files.filter.clone() { f.update(cx, |i, cx| i.set(String::new(), cx)); } }
     }
     let file = viewer["file"].clone();
@@ -298,6 +374,14 @@ fn op(this: &mut Backplane, p: Value) {
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
     if super::codeedit::rpc_done(this, tag, ok, why, cx) { return }
     match tag {
+        "files-video" => video::reply(this, ok, why, cx),
+        "files-tree" => {
+            let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
+            if !ok { return }
+            let rows = viewer::file_rows(&v);
+            if v["find"] == true { this.screens.files.found = Some(rows) } else if let Some(p) = v["path"].as_str() { this.screens.files.kids.insert(p.to_string(), rows); }
+            cx.notify();
+        }
         "files-git" => {
             let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
             this.screens.files.git = if ok { v["badges"].as_object().map(|m| m.iter().filter_map(|(k, b)| Some((k.clone(), b.as_str()?.to_string()))).collect()).unwrap_or_default() } else { HashMap::new() };
@@ -326,6 +410,11 @@ fn commit_name(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let text = name.read(cx).content.trim().to_string();
     let dir = this.screens.files.dir.clone();
     match this.screens.files.mode.clone() {
+        Mode::NewFile => {
+            if !plain_part(&text) { return say(this, trs("A name is one plain name, not starting with a dot"), cx) }
+            if let Some(why) = win_name_error(&text) { return say(this, why, cx) }
+            op(this, json!({"op":"newfile","path":join(&dir, &text)}));
+        }
         Mode::NewFolder => {
             if !plain_part(&text) { return say(this, trs("A folder name is one plain name, not starting with a dot"), cx) }
             if let Some(why) = win_name_error(&text) { return say(this, why, cx) }
@@ -355,27 +444,38 @@ pub fn escape(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backpl
 
 /// A press the page can make; every one is also a script step (script.rs).
 #[derive(Clone, Debug)]
-pub enum Do { Open(usize), Up, Back, Download(usize), DownloadDir, Rename(usize), NewFolder, Delete(usize), ConfirmDelete, Copy(usize), Reveal(usize, bool), Duplicate(usize), Upload(Vec<PathBuf>), PickUpload, Cancel, Select(usize), Key(String) }
+pub enum Do { Open(usize), Up, Back, Download(usize), DownloadDir, Rename(usize), NewFolder, Delete(usize), ConfirmDelete, Copy(usize), Reveal(usize, bool), Duplicate(usize), Upload(Vec<PathBuf>), PickUpload, Cancel, Select(usize), Key(String), Toggle(usize), CopyAbs(usize), NewFile }
 
 pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Context<Backplane>) {
-    let (rows, dir) = rows_now(this);
-    let vis = visible(&rows, &filter_text(this, cx));
+    let (rows, depth, dir) = rows_now(this, cx);
+    let vis: Vec<usize> = (0..rows.len()).collect();
     let row = |i: usize| vis.get(i).and_then(|&k| rows.get(k)).cloned();
     this.screens.files.menu = None;
     match d {
+        // a folder opens or closes in place (its rows asked for again each time it opens); on a linked machine's project the folder is entered instead
+        Do::Toggle(i) => if let Some(r) = row(i) {
+            if r.kind != "folder" { return }
+            if this.screens.files.far { return act(this, Do::Open(i), window, cx) }
+            this.screens.files.sel = Some(i);
+            if !this.screens.files.open_dirs.remove(&r.value) {
+                this.screens.files.open_dirs.insert(r.value.clone());
+                let _ = this.tx.try_send(Command::Rpc("files.tree".into(), Secret(json!({"thread": thread_id(this), "path": r.value})), "files-tree"));
+            }
+        },
         Do::Select(i) => { this.screens.files.sel = Some(i); if let Some(w) = window { if let Some(f) = &this.screens.files.focus { w.focus(f); } } }
         Do::Open(i) => if let Some(r) = row(i) {
+            if r.kind != "folder" && fm_parent(&r.value) != dir { this.screens.files.back_to = Some(dir.clone()); }
             if !r.action.is_empty() { let _ = this.tx.try_send(Command::Action(r.action.clone(), r.value.clone())); }
             else if crate::viewers::solidcraft_pane::is_cad_file(&r.value) || crate::viewers::solidcraft_pane::is_cad_file(&r.label) {
                 let path = if r.value.is_empty() { join(&dir, &r.label) } else { r.value.clone() };
                 let _ = this.tx.try_send(Command::Action("view".into(), format!("mech\t{path}")));
             } else if is_video(&r.label) && !this.screens.files.far {
-                // a render or a clip: GPUI draws no video, so it plays in the system's player (the hub's file.open), never a dead end
-                let name = r.label.clone(); act(this, Do::Reveal(i, true), None, cx); say(this, tf("gpui.b.files.playing", &[("name", name.into())]), cx)
+                // a render or a clip plays in the pane from frames the hub decodes (filesui/video.rs); the system player is one press away there
+                let rel = if r.value.is_empty() { join(&dir, &r.label) } else { r.value.clone() }; this.screens.files.status.clear(); video::open(this, &rel, i, cx)
             } else { say(this, tf("gpui.b.files.no.preview", &[("name", r.label.into())]), cx) }
         },
         Do::Up => { let _ = this.tx.try_send(Command::Action("fm-up".into(), String::new())); }
-        Do::Back => { let _ = this.tx.try_send(Command::Action("fm".into(), String::new())); }
+        Do::Back => { let _ = match this.screens.files.back_to.take() { Some(d) => this.tx.try_send(Command::Action("fm-cd".into(), d)), None => this.tx.try_send(Command::Action("fm".into(), String::new())) }; }
         Do::Download(i) => if let Some(r) = row(i) { download(this, r.down(), r.label.clone(), r.kind == "folder", cx) },
         Do::DownloadDir => { let f = super::tile_pages::focused_files(&this.data["thread"]); let url = f["zip"].as_str().unwrap_or("").to_string(); let n = f["zipName"].as_str().unwrap_or("project.zip").to_string(); download(this, url, n, true, cx) }
         Do::Rename(i) => if let Some(r) = row(i) { this.screens.files.mode = Mode::Rename(r.value.clone()); if let Some(n) = this.screens.files.name.clone() { n.update(cx, |x, cx| x.set(r.label.clone(), cx)); if let Some(w) = window { w.focus(&n.read(cx).focus_handle(cx)); } } },
@@ -385,6 +485,13 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
         Do::ConfirmDelete => { if let Mode::Delete(p) = this.screens.files.mode.clone() { op(this, json!({"op":"trash","path":p})); } this.screens.files.mode = Mode::Browse; }
         Do::Reveal(i, open) => if let Some(r) = row(i) { let mut p = json!({"path": r.value, "how": if open { "open" } else { "reveal" }}); p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), Secret(p), if open { "files-open" } else { "files-reveal" })); },
         Do::Duplicate(i) => if let Some(r) = row(i) { op(this, json!({"op":"duplicate","path":r.value})) },
+        Do::CopyAbs(i) => if let Some(r) = row(i) {
+            let root = super::tile_pages::focused_files(&this.data["thread"])["localRoot"].as_str().unwrap_or("").to_string();
+            if root.is_empty() { return act(this, Do::Copy(i), window, cx) }
+            let p = std::path::Path::new(&root).join(&r.value).to_string_lossy().into_owned();
+            cx.write_to_clipboard(ClipboardItem::new_string(p.clone())); say(this, tf("gpui.b.files.copied", &[("path", p.into())]), cx)
+        },
+        Do::NewFile => { this.screens.files.mode = Mode::NewFile; if let Some(n) = this.screens.files.name.clone() { n.update(cx, |x, cx| x.set(String::new(), cx)); if let Some(w) = window { w.focus(&n.read(cx).focus_handle(cx)); } } }
         Do::Copy(i) => if let Some(r) = row(i) { cx.write_to_clipboard(ClipboardItem::new_string(r.value.clone())); say(this, tf("gpui.b.files.copied", &[("path", r.value.into())]), cx) },
         Do::PickUpload => { let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
             cx.spawn(async move |weak, cx| { if let Ok(Ok(Some(paths))) = rx.await { let _ = weak.update(cx, |this, cx| act(this, Do::Upload(paths), None, cx)); } }).detach(); }
@@ -396,8 +503,15 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
             match k.as_str() {
                 "up" | "down" | "home" | "end" | "pageup" | "pagedown" => { let n = step(sel, vis.len(), &k); this.screens.files.sel = n; if let Some(i) = n { this.screens.files.scroll.scroll_to_item(i); } }
                 "enter" => if let Some(i) = sel { return act(this, Do::Open(i), window, cx) },
-                "backspace" | "left" => return act(this, Do::Up, window, cx),
-                "right" => if let Some(i) = sel { if row(i).map_or(false, |r| r.kind == "folder") { return act(this, Do::Open(i), window, cx) } },
+                // left closes the open folder picked (or goes to the one it is in, in the tree), else up a folder; right opens a folder in place
+                "left" => if let Some(i) = sel {
+                    let r = row(i);
+                    if r.as_ref().is_some_and(|r| r.kind == "folder" && this.screens.files.open_dirs.contains(&r.value)) { return act(this, Do::Toggle(i), window, cx) }
+                    if depth.get(i).copied().unwrap_or(0) > 0 { if let Some(p) = (0..i).rev().find(|&j| depth[j] < depth[i]) { this.screens.files.sel = Some(p); this.screens.files.scroll.scroll_to_item(p); return cx.notify() } }
+                    return act(this, Do::Up, window, cx)
+                } else { return act(this, Do::Up, window, cx) },
+                "backspace" => return act(this, Do::Up, window, cx),
+                "right" => if let Some(i) = sel { if row(i).is_some_and(|r| r.kind == "folder" && !this.screens.files.open_dirs.contains(&r.value)) { return act(this, Do::Toggle(i), window, cx) } },
                 "delete" => if let Some(i) = sel { return act(this, Do::Delete(i), window, cx) },
                 "f2" => if let Some(i) = sel { return act(this, Do::Rename(i), window, cx) },
                 "escape" => return act(this, Do::Cancel, window, cx),
@@ -495,9 +609,9 @@ pub(super) fn files_tools(cx: &Context<Backplane>, files: &Value) -> Vec<super::
 pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value, ui: &FilesUi, bar: Option<AnyElement>) -> AnyElement {
     let standalone = bar.is_some();
     let c = |n: &str| theme::color(light, n);
-    let rows = viewer::file_rows(files);
     let q = ui.filter.as_ref().map(|f| f.read(cx).content.to_string()).unwrap_or_default();
-    let vis = visible(&rows, &q);
+    let (rows, depth) = listing(viewer::file_rows(files), &ui.kids, &ui.open_dirs, ui.found.as_ref(), &q);
+    let vis: Vec<usize> = (0..rows.len()).collect();
     let focus = ui.focus.clone();
     let mut col = div().size_full().flex().flex_col().relative();
     if let Some(f) = focus.clone() { col = col.track_focus(&f); }
@@ -516,9 +630,9 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
         .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if q.trim().is_empty() { tf("gpui.b.files.items", &[("n", rows.len().into())]) } else { tf("gpui.b.files.of", &[("shown", vis.len().into()), ("n", rows.len().into())]) }));
     col = col.child(filt);
     match &ui.mode {
-        Mode::Rename(_) | Mode::NewFolder => {
+        Mode::Rename(_) | Mode::NewFolder | Mode::NewFile => {
             col = col.child(div().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.))
-                .child(if ui.mode == Mode::NewFolder { trs("New folder") } else { trs("Rename to") })
+                .child(match ui.mode { Mode::NewFolder => trs("New folder"), Mode::NewFile => trs("New file"), _ => trs("Rename to") })
                 .child(div().flex_1().min_w_0().px_2().py_1().border_1().border_color(c("accent")).bg(c("view")).children(ui.name.clone()))
                 .child(small_btn(cx, light, "fm-name-ok", "plus", &trs("OK"), Do::Key("name-ok".into())))
                 .child(small_btn(cx, light, "fm-name-cancel", "x", &trs("Cancel"), Do::Cancel)));
@@ -537,12 +651,19 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
         let (ic, tok) = glyph(&r.kind);
         let on = ui.sel == Some(n);
         let (a_open, has_open) = (n, !r.action.is_empty() || crate::viewers::solidcraft_pane::is_cad_file(&r.value) || crate::viewers::solidcraft_pane::is_cad_file(&r.label));
-        let row_el = div().id(SharedString::from(format!("file-{n}"))).flex().items_center().gap_3().px_3().py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).border_l_2().border_color(if on { c("accent") } else { gpui::Rgba { a: 0., ..c("accent") } }).when(on, |d| d.bg(c("raise"))) /* every row keeps the bar's 2 px, so the picked one does not move */
+        let (d, is_dir) = (depth.get(k).copied().unwrap_or(0) as f32, r.kind == "folder");
+        let opened = is_dir && ui.open_dirs.contains(&r.value);
+        let searching = !q.trim().is_empty();
+        let row_el = div().id(SharedString::from(format!("file-{n}"))).flex().items_center().gap_2().pr_3().pl(px(8. + d * 16.)).py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).border_l_2().border_color(if on { c("accent") } else { gpui::Rgba { a: 0., ..c("accent") } }).when(on, |d| d.bg(c("raise"))) /* every row keeps the bar's 2 px, so the picked one does not move */
+            .child(div().flex_none().w(px(14.)).when(is_dir && !searching, |x| x.child(crate::art::icon(if opened { "chevron-down" } else { "chevron-right" }, 12., c("dim")))))
             .child(crate::art::icon(ic, 15., c(tok)))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c(if has_open || r.kind == "folder" { "text" } else { "dim" })).child(r.label.clone()))
+            .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c(if has_open || r.kind == "folder" { "text" } else { "dim" })).child(r.label.clone()))
             .children(ui.git.get(r.value.trim_end_matches('/')).map(|b| { let (tok, tip) = git_badge(b); div().flex_none().w(px(14.)).text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).text_color(c(tok)).child(if b == "?" { "U".to_string() } else { b.clone() }).id(SharedString::from(format!("git-{n}"))).tooltip(crate::keys::tip_raw(&tip, "", light)) }))
             .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&r.detail)))
-            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| { if e.click_count() >= 2 || this.screens.files.sel == Some(a_open) { act(this, Do::Open(a_open), Some(w), cx) } else { act(this, Do::Select(a_open), Some(w), cx) } }))
+            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                // a folder: one press opens or closes it in place, two enter it; a file: one press picks it, two (or a press on the picked one) open it
+                if is_dir && !searching { if e.click_count() >= 2 { act(this, Do::Open(a_open), Some(w), cx) } else { act(this, Do::Toggle(a_open), Some(w), cx) } }
+                else if e.click_count() >= 2 || this.screens.files.sel == Some(a_open) { act(this, Do::Open(a_open), Some(w), cx) } else { act(this, Do::Select(a_open), Some(w), cx) } }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, w, cx| { this.screens.files.sel = Some(a_open); this.screens.files.menu = Some((a_open, e.position)); if let Some(f) = &this.screens.files.focus { w.focus(f); } cx.notify(); }));
         // drag a row out to another app as the file itself (Participant #1's verified XDND source on X11, AppKit's dragging session on
         // macOS, the Shell's IDataObject/SHDoDragDrop on Windows): only a file of this machine's project (`localRoot`), never a linked one's
@@ -559,10 +680,18 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     if let Some((i, pos)) = ui.menu {
         if let Some(r) = vis.get(i).and_then(|&k| rows.get(k)) {
             let items = menu_items_on(r, ui.far);
-            let menu = div().id("fm-menu").occlude().min_w(px(150.)).py_1().border_1().border_color(c("line")).bg(c("view")).shadow_md().text_size(crate::scale::tpx(12.))
+            let menu = div().id("fm-menu").occlude().min_w(px(230.)).py_1().border_1().border_color(c("line")).bg(c("view")).shadow_md().text_size(crate::scale::tpx(12.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.screens.files.menu = None; cx.notify(); }))
-                .children(items.into_iter().map(|(id, label)| div().id(SharedString::from(format!("fm-menu-{id}"))).px_3().py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).text_color(c(if id == "delete" { "bad" } else { "text" })).child(trs(label))
-                    .on_click(cx.listener(move |this, _, w, cx| { let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), "reveal" => Do::Reveal(i, false), "open-default" => Do::Reveal(i, true), "duplicate" => Do::Duplicate(i), _ => Do::Delete(i) }; act(this, d, Some(w), cx) }))));
+                .children(items.into_iter().enumerate().map(|(n, (id, label, key, on))| {
+                    if id == "sep" { return div().my_1().h(px(1.)).bg(c("line")).into_any_element() }
+                    let hint = if !on && ui.far { trs("remote") } else { key.to_string() }; // i18n-ok: a key's name
+                    let item = div().id(SharedString::from(format!("fm-menu-{id}-{n}"))).flex().items_center().gap_4().px_3().py_1()
+                        .text_color(c(if !on { "faint" } else if id == "delete" { "bad" } else { "text" }))
+                        .child(div().flex_1().child(trs(label))).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(hint));
+                    if !on { return item.into_any_element() }
+                    item.cursor_pointer().hover(|s| s.bg(c("raise")))
+                        .on_click(cx.listener(move |this, _, w, cx| { let d = match id { "open" => Do::Open(i), "download" => Do::Download(i), "rename" => Do::Rename(i), "copy" => Do::Copy(i), "copy-abs" => Do::CopyAbs(i), "reveal" => Do::Reveal(i, false), "open-default" => Do::Reveal(i, true), "duplicate" => Do::Duplicate(i), "new-file" => Do::NewFile, "new-folder" => Do::NewFolder, _ => Do::Delete(i) }; act(this, d, Some(w), cx) })).into_any_element()
+                }));
             col = col.child(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2));
         }
     }
@@ -652,11 +781,12 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
     let (cmd, arg) = spec.split_once(':').unwrap_or((spec, ""));
     let idx = |a: &str, this: &Backplane, cx: &App| -> Result<usize, String> {
         if let Ok(n) = a.parse::<usize>() { return Ok(n) }
-        let (rows, _) = rows_now(this); let vis = visible(&rows, &filter_text(this, cx));
+        let (rows, _, _) = rows_now(this, cx); let vis: Vec<usize> = (0..rows.len()).collect();
         /* i18n-ok: a script step's error, for the e2e driver */ vis.iter().position(|&k| rows[k].label == a).ok_or_else(|| format!("no row named {a}"))
     };
     match cmd {
         "select" => { let i = idx(arg, this, cx)?; act(this, Do::Select(i), None, cx) }
+        "expand" => { let i = idx(arg, this, cx)?; act(this, Do::Toggle(i), None, cx) }
         "open" => { let i = idx(arg, this, cx)?; act(this, Do::Open(i), None, cx) }
         "key" => act(this, Do::Key(arg.to_string()), None, cx),
         /* i18n-ok: a script step's error */ "filter" => { let f = this.screens.files.filter.clone().ok_or("no filter field")?; f.update(cx, |i, cx| i.set(arg.to_string(), cx)); this.screens.files.sel = None; cx.notify() }
@@ -674,6 +804,7 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
         "back" => act(this, Do::Back, None, cx),
         "cancel" => act(this, Do::Cancel, None, cx),
         "doc" => return super::codeedit::script(this, arg, cx),
+        "video" => { let (c2, a2) = arg.split_once(':').unwrap_or((arg, "")); match c2 { "play" => video::play(this, true, cx), "pause" => video::play(this, false, cx), "seek" => video::seek(this, a2.parse().unwrap_or(0.), cx), "close" => video::close(this, cx), /* i18n-ok: a script step's error */ _ => return Err(format!("unknown video step {c2}")) } }
         /* i18n-ok: a script step's error */ _ => return Err(format!("unknown files step {cmd}")),
     }
     Ok(())
@@ -712,14 +843,31 @@ mod tests {
     }
     #[test] fn kinds_have_their_icons_and_menus_their_items() {
         assert_eq!(glyph("folder").0, "folder"); assert_eq!(glyph("board").0, "circuit-board"); assert_eq!(glyph("schematic").0, "cpu"); assert_eq!(glyph("3d").0, "box"); assert_eq!(glyph("image").0, "image"); assert_eq!(glyph("pdf").0, "file-text"); assert_eq!(glyph("").0, "file");
-        let m: Vec<_> = menu_items(&row("d", "folder")).into_iter().map(|x| x.0).collect(); assert_eq!(m, ["open", "download", "reveal", "rename", "duplicate", "copy", "delete"]);
-        let far: Vec<_> = menu_items_on(&row("d", "folder"), true).into_iter().map(|x| x.0).collect(); assert_eq!(far, ["open", "download", "rename", "duplicate", "copy", "delete"], "a linked machine's file has no Reveal here");
-        let mut r = row("f", "text"); r.action.clear(); r.down.clear(); let m: Vec<_> = menu_items(&r).into_iter().map(|x| x.0).collect(); assert_eq!(m, ["reveal", "open-default", "rename", "duplicate", "copy", "delete"]);
+        let m: Vec<_> = menu_items(&row("d", "folder")).into_iter().map(|x| x.0).collect();
+        assert_eq!(m, ["open", "reveal", "download", "copy-abs", "copy", "new-file", "new-folder", "rename", "duplicate", "delete"], "grouped as the Web's menu");
+        // a linked machine's row: Reveal and Open with Default App stay, greyed (labelled remote); no absolute path here
+        let far = menu_items_on(&row("f.txt", "text"), true);
+        assert!(far.iter().any(|x| x.0 == "reveal" && !x.3) && far.iter().any(|x| x.0 == "open-default" && !x.3) && !far.iter().any(|x| x.0 == "copy-abs"));
+        assert_eq!(far.iter().filter(|x| x.0 == "sep").count(), 4, "four groups separated");
+        let mut r = row("f", "text"); r.action.clear(); r.down.clear(); let m: Vec<_> = menu_items(&r).into_iter().map(|x| x.0).collect();
+        assert_eq!(m, ["reveal", "open-default", "copy-abs", "copy", "new-file", "new-folder", "rename", "duplicate", "delete"]);
         assert_eq!(menu_items(&r).last().unwrap().1, "Move to Trash");
-        assert_eq!(menu_items(&row("d", "folder"))[1].1, "Download as zip");
+        assert_eq!(menu_items(&row("d", "folder"))[2].1, "Download as Zip");
         assert_eq!(menu_items(&row("case.step", "mech"))[0], ("open", "Open in SolidCraft"));
         let mut sc = row("part.sc", "mech"); sc.action.clear();
         assert_eq!(menu_items(&sc)[0], ("open", "Open in SolidCraft"));
+    }
+    #[test] fn the_tree_nests_open_folders_and_the_filter_searches_the_whole_project() {
+        let rs = vec![row("docs", "folder"), row("mfg", "folder"), row("README.md", "text")];
+        let mut kids = HashMap::new(); kids.insert("docs".to_string(), vec![{ let mut r = row("a.txt", "text"); r.value = "docs/a.txt".into(); r }, { let mut r = row("deep", "folder"); r.value = "docs/deep".into(); r }]);
+        let mut open = HashSet::new();
+        assert_eq!(listing(rs.clone(), &kids, &open, None, "").1, vec![0, 0, 0], "closed: the folder's own rows");
+        open.insert("docs".to_string());
+        let (r, d) = listing(rs.clone(), &kids, &open, None, ""); assert_eq!(r.iter().map(|x| x.value.as_str()).collect::<Vec<_>>(), ["docs", "docs/a.txt", "docs/deep", "mfg", "README.md"]); assert_eq!(d, vec![0, 1, 1, 0, 0]);
+        let found: Vec<FileRow> = ["mfg/bom.csv", "firmware/src/motor.rs", "docs/bom-notes.md", "boards/main/bom_old.txt"].iter().map(|p| { let mut r = row(p.rsplit('/').next().unwrap(), "text"); r.value = p.to_string(); r }).collect();
+        let (r, d) = listing(rs.clone(), &kids, &open, Some(&found), "bom"); assert_eq!(r.iter().map(|x| x.value.as_str()).collect::<Vec<_>>(), ["mfg/bom.csv", "boards/main/bom_old.txt", "docs/bom-notes.md"], "the name holding it first, the shorter name first"); assert!(d.iter().all(|&x| x == 0));
+        assert_eq!(listing(rs, &kids, &open, Some(&found), "mtrrs").0[0].value, "firmware/src/motor.rs", "letters in order find a path");
+        assert!(fuzzy_score("a/b.rs", "zz").is_none()); assert!(fuzzy_score("x/bom.csv", "bom") > fuzzy_score("bom/x.csv", "bom"));
     }
     #[test] fn a_pdfs_path_comes_back_out_of_its_url() {
         assert_eq!(path_of_url("/img?path=%2Fhome%2Fh%2Fa%20b.pdf"), "/home/h/a b.pdf"); assert_eq!(path_of_url("/img?path=/x/y.pdf&z=1"), "/x/y.pdf"); assert_eq!(path_of_url("/nothing"), "");
