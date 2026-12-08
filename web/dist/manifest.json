@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 446164,
+  "totalAssetGzipBytes": 446272,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -975,7 +975,7 @@
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
     "web/src/settings-model.ts": "4ff57c629da72fe755a112a6a29ffa3c131ffabe4d6b7f570720213660d25894",
-    "web/src/settings.ts": "c3b1369a271ef0537b3e9c1ade6b0be043e86e9e189f00d3551c7495e7355b52",
+    "web/src/settings.ts": "00cfc80353d912b65e610c20175a9b46afbec588a6a6da592214d9e25fab5d5c",
     "web/src/shell.css": "32601a2ac3cd9864e3cbfa04b1948cc09d90468cfe5ba3c617622f321768b6ca",
     "web/src/sidebar-lifecycle.css": "02495ab2eec14370f5ef827762d8690e9571c1b1ff165b7f7293bb82db4697e1",
     "web/src/sidebar.ts": "901bc348025159a531e7aef22dfabf9b875355d534e4a60f49239088d575f805",
@@ -1031,9 +1031,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1011379,
-      "gzipBytes": 285793,
-      "sha256": "95c43943810e945d1b84e8b55089a449fe1b584fa7daff74753950551997eea6"
+      "bytes": 1011601,
+      "gzipBytes": 285901,
+      "sha256": "4ac3794482751441bbd2ad1d5930d4c34096acecc1d7d443454e719fa4b10eb2"
     },
     "assets/favicon-light.svg": {
       "bytes": 1207,
