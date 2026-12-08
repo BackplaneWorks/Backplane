@@ -106,7 +106,7 @@ fn read_secret_name(n: &str) -> bool {
     exact.contains(&l.as_str()) || starts.iter().any(|s| l.starts_with(s)) || ends.iter().any(|s| l.ends_with(s))
 }
 
-fn read_forbidden(p: &str) -> bool {
+pub(crate) fn read_forbidden(p: &str) -> bool {
     let mut at = String::new();
     p.split('/').any(|c| {
         if read_secret_name(c) { return true }

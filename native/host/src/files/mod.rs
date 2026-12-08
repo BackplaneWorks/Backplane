@@ -334,6 +334,12 @@ mod boundary_tests {
         assert_eq!(call("files.op", json!({"thread":"ok","op":"duplicate","path":"sub/m.txt"})).await["result"]["path"], "sub/m copy.txt");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"newfile","path":"sub/new.rs"})).await["result"]["path"], "sub/new.rs");
         assert_eq!(call("files.git", json!({"thread":"ok"})).await["ok"], true);
+        // a committed secret's text never comes back as the Diff's `head`; an ordinary file's does
+        std::fs::write(proj.join("tls.key"), "SECRET").unwrap(); std::fs::write(proj.join("plain.rs"), "fn a() {}\n").unwrap();
+        let cwd = proj.to_string_lossy().into_owned();
+        for a in [&["init", "-q"][..], &["add", "tls.key", "plain.rs"], &["-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "x"]] { let r = git::run(&cwd, a).await; assert_eq!(r.code, 0, "{a:?} {}", r.out); }
+        let h = call("files.git", json!({"thread":"ok","path":"tls.key"})).await; assert!(h["result"]["head"].is_null(), "{h}");
+        assert_eq!(call("files.git", json!({"thread":"ok","path":"plain.rs"})).await["result"]["head"], "fn a() {}\n");
         assert_eq!(call("files.reveal", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         assert_eq!(call("files.reveal", json!({"thread":"l1~t","path":"a.txt"})).await["ok"], false, "a linked machine's file is never revealed here");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"delete","path":"sub"})).await["ok"], true); assert!(!proj.join("sub").exists());
@@ -388,7 +394,8 @@ mod boundary_tests {
 async fn files_op(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value {
     let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
     let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
-    if method == "files.op" && crate::copy::on() { let e = crate::copy::HOME_ONLY; return json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"thread":thread}}) }
+    // a hub on a copied log writes nothing; the editor's `load` is a read and stays
+    if method == "files.op" && crate::copy::on() && p.get("op").and_then(Value::as_str) != Some("load") { let e = crate::copy::HOME_ONLY; return json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"thread":thread}}) }
     let (p2, m) = (p.clone(), method.to_string());
     let r = tokio::task::spawn_blocking(move || if m == "files.read" {
         let rel = p2.get("path").and_then(Value::as_str).unwrap_or("");
@@ -411,7 +418,8 @@ async fn files_git(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     if r.code != 0 { return json!({"t":"reply","id":id,"ok":false,"error":r.out.trim(),"result":{"text":r.out.trim(),"thread":thread}}) }
     // `path`: the editor's Diff also wants the file as the last commit has it (`head`, null for a file git does not hold)
     let rel = p.get("path").and_then(Value::as_str).unwrap_or("");
-    let head = if !rel.is_empty() && fm::files_safe(rel) && !rel.starts_with('-') {
+    // never a secret's committed text (ops::read_forbidden: what files.read refuses, the diff refuses too)
+    let head = if !rel.is_empty() && fm::files_safe(rel) && !rel.starts_with('-') && !ops::read_forbidden(rel) {
         match git::run_stdout_bytes(&cwd, &["show", &format!("HEAD:./{rel}")]).await { Ok(b) if !explore::is_binary(&b) && b.len() <= explore::MAX_EDIT => json!(String::from_utf8_lossy(&b)), _ => Value::Null }
     } else { Value::Null };
     let b = git::run_ro(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).await;
