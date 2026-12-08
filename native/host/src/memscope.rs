@@ -29,17 +29,21 @@ pub fn set_agent_cap(v: &str) { let v = v.trim(); if v.is_empty() || valid_size(
 /// The machine's RAM in bytes (Linux: /proc/meminfo; macOS/Windows: OS query).
 pub fn total_ram() -> Option<u64> { crate::plat::proc::total_ram() }
 /// Dynamic shared slice `(MemoryHigh, MemoryMax)` in bytes for a machine with `total` bytes of RAM:
-/// - `MemoryHigh`: `total - max(12 GiB, 20% of total)`, floored at 55% of RAM on small machines so
-///   the OS, desktop compositor, GPUI, and browser keep generous headroom while agents still run.
-/// - `MemoryMax`: `total - max(6 GiB, 10% of total)`, floored at 75% of RAM on small machines, and
+/// - `MemoryHigh`: 40% of `total` (capped so at least 24 GiB stays free on machines with >= 48 GiB RAM)
+///   so the OS, desktop compositor, GPUI, and browser stay responsive under heavy agent/build workloads.
+/// - `MemoryMax`: 50% of `total` (likewise leaving at least 24 GiB free on >= 48 GiB machines), and
 ///   always `>= MemoryHigh`.
 pub fn slice_limits_for(total: u64) -> (u64, u64) {
     const GIB: u64 = 1 << 30;
     if total == 0 { return (0, 0) }
-    let reserve_high = (12 * GIB).max(total / 5);
-    let reserve_max = (6 * GIB).max(total / 10);
-    let high = total.saturating_sub(reserve_high).max(total * 55 / 100);
-    let max = total.saturating_sub(reserve_max).max(total * 75 / 100).max(high);
+    let mut high = total * 40 / 100;
+    let mut max = total * 50 / 100;
+    if total >= 48 * GIB {
+        let cap = total.saturating_sub(24 * GIB);
+        high = high.min(cap);
+        max = max.min(cap);
+    }
+    let max = max.max(high);
     (high, max)
 }
 /// Format a byte limit for systemd in MiB (or bytes below 1 MiB); always accepted by `valid_size`.
@@ -71,16 +75,17 @@ pub fn raised(cur: &str, top: &str, total: u64) -> Option<String> {
 /// A size for people: "38.4 GB", "400 MB".
 pub fn human(bytes: u64) -> String { crate::agents::halt_view::human(bytes) }
 /// Shared slice hard cap (`MemoryMax`): `BACKPLANE_SLICE_MEM_MAX` if set, else dynamically computed
-/// from `total_ram()` leaving `max(6 GiB, 10%)` headroom (fallback `"75%"`).
+/// from `total_ram()` at 50% of RAM (leaving >= 24 GiB free on >= 48 GiB machines; fallback `"50%"`).
 pub fn slice_max() -> String {
     if let Some(v) = std::env::var("BACKPLANE_SLICE_MEM_MAX").ok().filter(|v| valid_size(v)) { return v }
     match total_ram().filter(|&t| t > 0) {
         Some(t) => fmt_bytes(slice_limits_for(t).1),
-        None => "75%".into(),
+        None => "50%".into(),
     }
 }
 /// Shared slice throttling threshold (`MemoryHigh`): `BACKPLANE_SLICE_MEM_HIGH` if set; else 85% of
-/// a custom `BACKPLANE_SLICE_MEM_MAX`; else dynamically computed leaving `max(12 GiB, 20%)` headroom.
+/// a custom `BACKPLANE_SLICE_MEM_MAX`; else dynamically computed at 40% of RAM (leaving >= 24 GiB
+/// free on >= 48 GiB machines; fallback `"40%"`).
 pub fn slice_high() -> String {
     if let Some(v) = std::env::var("BACKPLANE_SLICE_MEM_HIGH").ok().filter(|v| valid_size(v)) { return v }
     if let Some(m) = std::env::var("BACKPLANE_SLICE_MEM_MAX").ok().filter(|v| valid_size(v)) {
@@ -88,13 +93,13 @@ pub fn slice_high() -> String {
     }
     match total_ram().filter(|&t| t > 0) {
         Some(t) => fmt_bytes(slice_limits_for(t).0),
-        None => "65%".into(),
+        None => "40%".into(),
     }
 }
-/// Shared slice swap cap (`MemorySwapMax`): `BACKPLANE_SLICE_SWAP_MAX` if set, else `"2G"` so agents
+/// Shared slice swap cap (`MemorySwapMax`): `BACKPLANE_SLICE_SWAP_MAX` if set, else `"512M"` so agents
 /// can never thrash swap and freeze the desktop.
 pub fn slice_swap_max() -> String {
-    std::env::var("BACKPLANE_SLICE_SWAP_MAX").ok().filter(|v| valid_size(v)).unwrap_or_else(|| "2G".into())
+    std::env::var("BACKPLANE_SLICE_SWAP_MAX").ok().filter(|v| valid_size(v)).unwrap_or_else(|| "512M".into())
 }
 /// Per-scope throttling threshold (`MemoryHigh`): 85% of `scope_max()`.
 pub fn scope_high() -> Option<String> { high_from_max(&scope_max()) }
@@ -110,7 +115,7 @@ static OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(f
 /// The properties this machine's systemd took in a scope (`scopeprobe::probe`): a subset of `WANTED`.
 static PROPS: OnceLock<Vec<String>> = OnceLock::new();
 /// Every scope's properties but its memory caps, each used only where systemd takes it (a scope's OOMPolicy from 253 or a late 252 point release, ManagedOOM* from 248).
-const WANTED: [&str; 4] = ["MemorySwapMax=1G", "OOMPolicy=continue", "ManagedOOMPreference=none", "ManagedOOMMemoryPressure=kill"];
+const WANTED: [&str; 4] = ["MemorySwapMax=512M", "OOMPolicy=continue", "ManagedOOMPreference=none", "ManagedOOMMemoryPressure=kill"];
 fn wanted() -> Vec<String> {
     let mut v = Vec::with_capacity(WANTED.len() + 2);
     if let Some(h) = scope_high() { v.push(format!("MemoryHigh={h}")); }
@@ -404,7 +409,7 @@ mod tests {
         assert_eq!(a.last().map(String::as_str), Some("--"), "the command follows");
         for want in [
             "--scope", "--collect", "--slice=bpagent.slice", "--unit=bp-work-7-3",
-            "MemoryHigh=34%", "MemoryMax=40%", "MemorySwapMax=1G",
+            "MemoryHigh=34%", "MemoryMax=40%", "MemorySwapMax=512M",
             "OOMPolicy=continue", "ManagedOOMPreference=none", "ManagedOOMMemoryPressure=kill",
         ] {
             assert!(a.iter().any(|x| x == want), "{want} in {a:?}");
@@ -412,27 +417,29 @@ mod tests {
     }
     #[test] fn dynamic_slice_headroom_reserves_os_memory_and_scales_across_machines() {
         const G: u64 = 1 << 30;
-        // 59.43 GiB desktop: reserves 12 GiB for MemoryHigh (~47.43 GiB) and 6 GiB for MemoryMax (~53.43 GiB)
+        // 59.43 GiB desktop: 40% high (~23.77 GiB) / 50% max (~29.71 GiB), leaving >24 GiB free
         let desktop = 63_812_534_272u64;
         let (hi, mx) = slice_limits_for(desktop);
-        assert_eq!(desktop - hi, 12 * G);
-        assert_eq!(desktop - mx, 6 * G);
+        assert_eq!(hi, desktop * 40 / 100);
+        assert_eq!(mx, desktop * 50 / 100);
+        assert!(desktop - hi >= 24 * G && desktop - mx >= 24 * G);
         assert!(hi < mx && mx < desktop);
 
-        // 64 GiB: 20% = 12.8 GiB > 12 GiB, 10% = 6.4 GiB > 6 GiB
-        let (hi64, mx64) = slice_limits_for(64 * G);
-        assert_eq!(hi64, 64 * G - (64 * G) / 5);
-        assert_eq!(mx64, 64 * G - (64 * G) / 10);
+        // 48 GiB: 40% high (19.2 GiB) / 50% max (24 GiB), leaving >=24 GiB free
+        let (hi48, mx48) = slice_limits_for(48 * G);
+        assert_eq!((hi48, mx48), (48 * G * 40 / 100, 24 * G));
+        assert!(48 * G - mx48 >= 24 * G);
 
-        // 32 GiB: reserves 12 GiB -> 20 GiB high (62.5%), reserves 6 GiB -> 26 GiB max (81.25%)
-        assert_eq!(slice_limits_for(32 * G), (20 * G, 26 * G));
+        // 64 GiB: 40% high / 50% max
+        assert_eq!(slice_limits_for(64 * G), (64 * G * 40 / 100, 32 * G));
 
-        // 16 GiB & 8 GiB: safely floored at 55% high / 75% max so agents remain usable
-        assert_eq!(slice_limits_for(16 * G), (16 * G * 55 / 100, 16 * G * 75 / 100));
-        assert_eq!(slice_limits_for(8 * G), (8 * G * 55 / 100, 8 * G * 75 / 100));
+        // 32 GiB, 16 GiB & 8 GiB: proportional 40% high / 50% max
+        assert_eq!(slice_limits_for(32 * G), (32 * G * 40 / 100, 16 * G));
+        assert_eq!(slice_limits_for(16 * G), (16 * G * 40 / 100, 8 * G));
+        assert_eq!(slice_limits_for(8 * G), (8 * G * 40 / 100, 4 * G));
 
-        // 128 GiB: 80% high / 90% max
-        assert_eq!(slice_limits_for(128 * G), (128 * G - (128 * G) / 5, 128 * G - (128 * G) / 10));
+        // 128 GiB: 40% high / 50% max
+        assert_eq!(slice_limits_for(128 * G), (128 * G * 40 / 100, 64 * G));
 
         // high_from_max
         assert_eq!(high_from_max("40%").as_deref(), Some("34%"));
