@@ -311,6 +311,40 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
             DMono(Tr.t(railState.disabledWhy), dfaint, 11, Modifier.fillMaxWidth().background(dcs.surface).padding(horizontal = 12.dp, vertical = 6.dp).testTag("vtab.why"), lines = 1)
         }
         DLine()
+        val edaBackends = files?.edaBackends.orEmpty()
+        if (edaBackends.size > 1 && tab in setOf("Board", "Schematic", "3D", "Split")) {
+            Row(
+                Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DMono(Msg.eda_backend, dcs.onSurfaceVariant, 11)
+                Spacer(Modifier.weight(1f))
+                edaBackends.forEach { b ->
+                    val on = files?.cad == b
+                    DBtn(
+                        if (b == "kicad") Tr.t("KiCad") else b,
+                        on,
+                        small = true,
+                        modifier = Modifier.testTag("viewer.eda.$b"),
+                    ) {
+                        if (!on) {
+                            viewerScope.launch {
+                                runCatching { DataClient.setViewerEda(thread.id, b) }.onSuccess { updated ->
+                                    files = updated
+                                    boardPick = ""
+                                    sheetPick = ""
+                                    target = null
+                                    DataClient.lightRefs = emptyList()
+                                    railRefreshTick++
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DLine()
+        }
         if (board != null && tab in setOf("Board", "Schematic", "3D", "Split")) BoardPicker(files?.boards.orEmpty(), board) { boardPick = it.value; target = null; DataClient.lightRefs = emptyList() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {

@@ -6265,5 +6265,5 @@ focus.act.park = Pausar
 
 eda.editors = Editores
 eda.backend = Motor EDA
-eda.backend.detail = Elige la fuente para las pestañas de placa, esquema y 3D.
-eda.auto = Automático
+eda.backend.detail = Usa cualquiera automáticamente o elige cuál preferir cuando un proyecto tenga ambos.
+eda.auto = Cualquiera (auto)

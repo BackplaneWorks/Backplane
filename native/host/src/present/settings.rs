@@ -995,8 +995,8 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     v.extend(freecad_install_row(session, info, fc_here));
     v.extend(solidcraft_rows(st, session, info));
     let backend = set(st, "eda.backend", "auto");
-    v.push(row("EDA backend", "Choose the source for the Board, Schematic, and 3D tabs.",
-        [("auto", "Auto"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
+    v.push(row("EDA backend", "Use either automatically, or prefer one when a project has both.",
+        [("auto", "Either (auto)"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
             .map(|(key, name)| btn(name, "setting", &format!("eda.backend={key}"), backend == *key)).collect()));
     let path = session["drafts"]["@f.tsci"].as_str().unwrap_or_else(|| set(st, "tscircuit.path", ""));
     let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).map_or("", |thread| thread.project.as_str());

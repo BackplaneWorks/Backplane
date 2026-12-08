@@ -790,6 +790,24 @@ fn recent_unified_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],un: &
             crate::session::patch::merge(&mut session,&o.patch);
             cmds=o.before;
         },
+        // switch between KiCad and tscircuit on a project that has both
+        "eda-pick" if matches!(value, "kicad" | "tscircuit" | "auto") => {
+            let sel = session["sel"].as_str().unwrap_or("").to_string();
+            if !sel.is_empty() && !sel.contains('~') {
+                let root = super::viewer::root_of(sel_st, &sel);
+                if !root.is_empty() {
+                    let rid = session["rid"].as_u64().unwrap_or(0);
+                    let key = format!("{}{root}", crate::files::kicad::project::PROJECT_SETTING_PREFIX);
+                    cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"setting.set","p":{"key":key,"value":value}}).to_string()}));
+                    session["rid"] = json!(rid + 1);
+                    let mut d = json!({});
+                    d[format!("@view.board:{sel}")] = json!("");
+                    d[format!("@view.file:{sel}")] = json!("");
+                    d[format!("@view.sheet:{sel}")] = json!("");
+                    crate::session::patch::merge(&mut session, &json!({"drafts": d}));
+                }
+            }
+        },
         // another board of a project with several (present/viewer.rs `board_action_for`)
         "view-board" => {
             let locale=p["locale"].as_str().filter(|s|!s.is_empty()).unwrap_or_else(||st.settings.get("ui.lang").map_or("",String::as_str));

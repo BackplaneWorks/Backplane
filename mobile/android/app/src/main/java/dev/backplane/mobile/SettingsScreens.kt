@@ -222,7 +222,7 @@ private fun currentCapabilities(): SettingsCapabilities = SettingsCapabilities(
     browserstart = DataBrowserStart.available,
     notifysettings = DataNotify.available,
     push = DataClient.has("push"),
-    editors = false,
+    editors = DataClient.conn == DataClient.Conn.ONLINE,
 )
 
 // MARK: - Settings Index Screen
@@ -833,7 +833,58 @@ internal fun SettingsSubScreen(
                     }
                 }
 
-                SettingsSectionId.ACCOUNTS, SettingsSectionId.EDITORS -> {}
+                SettingsSectionId.EDITORS -> {
+                    var edaBackend by remember { mutableStateOf("auto") }
+                    var tscircuitCli by remember { mutableStateOf("") }
+                    var edaSaving by remember { mutableStateOf(false) }
+                    val edaScope = rememberCoroutineScope()
+                    LaunchedEffect(DataClient.conn) {
+                        if (DataClient.conn == DataClient.Conn.ONLINE) {
+                            runCatching { DataClient.editorsConfig() }.onSuccess { cfg ->
+                                edaBackend = cfg.edaBackend
+                                tscircuitCli = cfg.tscircuitCli
+                            }
+                        }
+                    }
+                    SettingsCard(Msg.eda_backend, modifier = anchorMod("eda-backend")) {
+                        SettingsBlockRow(
+                            title = Msg.eda_backend,
+                            subtitle = Msg.eda_backend_detail,
+                            highlighted = isLit("eda-backend"),
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                listOf("auto" to Msg.eda_auto, "kicad" to "KiCad", "tscircuit" to "tscircuit").forEach { (value, label) ->
+                                    val on = edaBackend == value
+                                    DBtn(
+                                        label,
+                                        on,
+                                        small = true,
+                                        enabled = !edaSaving,
+                                        modifier = Modifier.testTag("settings.eda.$value"),
+                                    ) {
+                                        if (!on && !edaSaving) {
+                                            edaBackend = value
+                                            edaSaving = true
+                                            edaScope.launch {
+                                                runCatching { DataClient.setEdaBackend(value) }
+                                                edaSaving = false
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        DLine()
+                        SettingsRow("tscircuit CLI") {
+                            DMono(tscircuitCli.ifEmpty { "…" }, dcs.onSurfaceVariant, 12, lines = 2)
+                        }
+                    }
+                }
+
+                SettingsSectionId.ACCOUNTS -> {}
             }
         }
     }

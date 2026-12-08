@@ -181,7 +181,7 @@ fn dir_entries_hash(p: &std::path::Path) -> u64 {
 
 fn cad_stamp(root: &str) -> (u128, u128, u64) {
     let p = std::path::Path::new(root);
-    (crate::plat::fs::change_stamp(p), crate::plat::fs::change_stamp(&p.join(".backplane.json")), dir_entries_hash(p))
+    (crate::plat::fs::change_stamp(p), crate::plat::fs::change_stamp(&p.join(".backplane.json")), dir_entries_hash(p) ^ crate::files::kicad::project::backend_gen().rotate_left(17))
 }
 
 /// Fast-path lookup for cached CAD project discovery without spawning a blocking task.
@@ -236,7 +236,8 @@ pub fn build(e: &PromptEnv) -> String {
     let kicad_schematic = e.sch.ends_with(".kicad_sch");
     let has_kicad_files = !e.all.is_empty() || e.pro.ends_with(".kicad_pro") || kicad_board || kicad_schematic;
     let alt = has_altium_files || (!has_kicad_files && e.altium_installed);
-    let has_kicad = !crate::files::kicad::tscircuit::is_source(&e.pro) && (!has_altium_files || has_kicad_files);
+    let canonical_tscircuit = crate::files::kicad::tscircuit::is_source(&e.pro);
+    let has_kicad = (!canonical_tscircuit && (!has_altium_files || has_kicad_files)) || has_kicad_files;
 
     let mut blocks = vec![runtime("Backplane"), T::PROMPT_USER_INPUT.into()];
     if has_kicad { blocks.push(T::PROMPT_BOARD[0].into()); }
@@ -254,7 +255,12 @@ pub fn build(e: &PromptEnv) -> String {
         blocks.push(format!("<backplane_cad_projects>Main checkout: `{}`.{canonical}{files}{no_prj}{}</backplane_cad_projects>", e.root,
             if has_kicad { " Use KiCad tools for .kicad_* files and Altium tools for .PrjPcb, .SchDoc and .PcbDoc files." } else { "" }));
     }
-    if has_kicad && !canonical_altium {
+    if canonical_tscircuit {
+        blocks.push(project_locked(&e.root, &e.pro, &e.pcb, &e.sch, &e.all, &e.design));
+        if has_kicad_files && !e.all.is_empty() {
+            blocks.push(format!("Additional KiCad project files (relative to the main checkout):\n{}", e.all));
+        }
+    } else if has_kicad && !canonical_altium {
         blocks.push(project_locked(&e.root, &e.pro, &e.pcb, &e.sch, &e.all, &e.design));
     } else if has_kicad && !e.all.is_empty() {
         blocks.push(format!("Additional KiCad project files (relative to the main checkout):\n{}", e.all));

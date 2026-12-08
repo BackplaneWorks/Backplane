@@ -1196,8 +1196,8 @@ export class SettingsModal {
         break;
       case "editors": {
         frag.appendChild(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
-          t("eda.backend.detail", "Choose the source for the Board, Schematic, and 3D tabs."),
-          [{value:"auto", label:t("eda.auto", "Auto")}, {value:"kicad", label:"KiCad"}, {value:"tscircuit", label:"tscircuit"}],
+          t("eda.backend.detail", "Use either automatically, or prefer one when a project has both."),
+          [{value:"auto", label:t("eda.auto", "Either (auto)")}, {value:"kicad", label:"KiCad"}, {value:"tscircuit", label:"tscircuit"}],
           this.hubLimits.edaBackend || "auto", "eda", "eda-backend", async value => {
             await this.saveHubLimit("eda.backend", value);
             this.renderPane();

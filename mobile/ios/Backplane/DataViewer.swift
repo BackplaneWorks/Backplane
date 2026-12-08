@@ -20,9 +20,9 @@ struct DBoardRow: Decodable, Equatable, Identifiable { var label: String; var va
     var id: String { value }
     enum CodingKeys: String, CodingKey { case label, value, isDefault = "default", pcb, sch, project }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); label = c.str(.label); value = c.str(.value); isDefault = c.bool(.isDefault); pcb = c.str(.pcb); sch = c.str(.sch); project = c.str(.project) } }
-struct DProjectFiles: Decodable { var root: String; var pcb: String; var sch: String; var boards: [DBoardRow]
-    enum CodingKeys: String, CodingKey { case root, pcb, sch, boards }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? [] }
+struct DProjectFiles: Decodable { var root: String; var pcb: String; var sch: String; var cad: String; var edaBackends: [String]; var boards: [DBoardRow]
+    enum CodingKeys: String, CodingKey { case root, pcb, sch, cad, edaBackends, boards }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); cad = c.str(.cad); edaBackends = (try? c.decode([String].self, forKey: .edaBackends)) ?? []; boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? [] }
     /// The board on show: the one picked, else the project's own, else the first listed; nil when the hub lists no picker (one board or none).
     func board(_ picked: String) -> DBoardRow? { boards.first { $0.value == picked } ?? boards.first { $0.isDefault } ?? boards.first } }
 struct DMech: Decodable { var parts: [String]
@@ -67,6 +67,7 @@ func boardName(_ label: String) -> (String, String) { if let i = label.lastIndex
 
 extension DataClient {
     func viewerFiles(_ thread: String) async -> DProjectFiles? { try? await call("viewer.files", ["thread": thread]) }
+    func setViewerEda(_ thread: String, backend: String) async -> DProjectFiles? { try? await call("viewer.eda", ["thread": thread, "backend": backend]) }
     func viewerRail(_ thread: String, page: String = "", diff: Bool = false) async -> DViewerRailReply? {
         try? await call("viewer.rail", ["thread": thread, "page": page, "diff": diff])
     }
@@ -331,6 +332,41 @@ struct DataViewerView: View {
                     .background(BackplaneDesign.background).accessibilityIdentifier("data.vtab.why")
             }
             DLine()
+            if let backends = files?.edaBackends, backends.count > 1, ["Board", "Schematic", "3D", "Split"].contains(tab) {
+                HStack(spacing: 6) {
+                    Text(Tr.k("eda.backend")).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                    Spacer()
+                    ForEach(backends, id: \.self) { b in
+                        let on = files?.cad == b
+                        Button {
+                            guard !on else { return }
+                            Task {
+                                if let updated = await client.setViewerEda(thread.id, backend: b) {
+                                    files = updated
+                                    boardPick = ""
+                                    sheetPick = ""
+                                    target = nil
+                                    railRefreshTick += 1
+                                }
+                            }
+                        } label: {
+                            Text(b == "kicad" ? Tr.t("KiCad") : b)
+                                .dmono(12)
+                                .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: BackplaneRadius.chip))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("data.viewer.eda.\(b)")
+                        .accessibilityAddTraits(on ? [.isSelected] : [])
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(BackplaneDesign.panel)
+                DLine()
+            }
             let board = files?.board(boardPick)
             if let on = board, ["Board", "Schematic", "3D", "Split"].contains(tab) {
                 // the board on show, its name whole and its folder under it; Change lists every board of the project (the hub's list)
