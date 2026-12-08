@@ -609,13 +609,17 @@ export function mountFilesExplorer(
     const h = handoffOf(d.path);
     if (h) acts.append(btn("bp-fx-ab is-primary", h.label, `Open ${baseName(d.path)} in its tab`, () => onOpenViewer(h.kind, d.path)));
     const more = btn("bp-fx-ab bp-fx-more", "⋯", "More actions", (e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); showMenu(d.path, false, r.left - 200, r.bottom + 2); });
-    acts.append(btn("bp-fx-ab", isMac ? "Reveal" : "Open Folder", far ? "On another machine: use Download" : "Show it in the file manager", () => void act({ id: "reveal", label: "" }, d.path, false)), more);
+    acts.append(btn("bp-fx-ab bp-fx-reveal", isMac ? "Reveal" : "Open Folder", far ? "On another machine: use Download" : "Show it in the file manager", () => void act({ id: "reveal", label: "" }, d.path, false)), more);
     (acts.lastChild?.previousSibling as HTMLButtonElement).disabled = far;
     vhead.append(crumbs, acts);
   }
 
+  // the status line's caret place: one element, kept across redraws, the editor writes into it
+  const curEl = el("span", "bp-fx-st bp-fx-cur");
+  let curText = "";
   function drawStatus(d: Doc | undefined, extra = ""): void {
     status.replaceChildren();
+    if (d && editor && curText) { curEl.textContent = curText; status.append(curEl); }
     status.hidden = !d;
     if (!d) return;
     const parts: string[] = [];
@@ -713,18 +717,17 @@ export function mountFilesExplorer(
       let mod: EditorModule;
       try { mod = await loadEditor(); } catch { if (gen === bodyGen) host.replaceChildren(el("div", "bp-fx-empty is-bad", "The editor could not load")); return; }
       if (gen !== bodyGen) return;
-      let cursor = "";
       editor = mod.mountCodeEditor(host, {
         path: d.path, text: d.text, readOnly: d.truncated,
-        onDirty: (dirty) => { d.dirty = dirty; drawTabs(); drawHead(d); drawStatus(d, cursor); drawTreeSoon(); },
+        onDirty: (dirty) => { d.dirty = dirty; drawTabs(); drawHead(d); drawStatus(d); drawTreeSoon(); },
         onSave: () => void saveDoc(d),
-        onCursor: (l, c, s) => { cursor = `Ln ${l}, Col ${c}${s ? ` (${s} selected)` : ""}`; const f = status.firstChild; if (f && (f as HTMLElement).dataset.cur) f.textContent = cursor; else { const n = el("span", "bp-fx-st", cursor); n.dataset.cur = "1"; status.prepend(n); } },
+        onCursor: (l, c, s) => { curText = `Ln ${l}, Col ${c}${s ? ` (${s} selected)` : ""}`; curEl.textContent = curText; if (!curEl.isConnected) status.prepend(curEl); },
       });
       editor.saved(d.saved);
       if (d.diff !== "off") editor.diff(d.diff, d.head);
       if (d.line) { editor.goto(d.line); d.line = 0; }
-      drawStatus(d, "Ln 1, Col 1");
-      (status.firstChild as HTMLElement).dataset.cur = "1";
+      curText = "Ln 1, Col 1";
+      drawStatus(d);
       if (d.conflict) drawConflict(d);
       return;
     }

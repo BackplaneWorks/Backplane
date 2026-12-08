@@ -48,8 +48,9 @@ fn open(thread: &str, pid: &str, action: &'static str, value: &str) -> Plan { Pl
     assert_eq!(plan_of("tk", "/w/amp/boards/main/main.kicad_pro"), open("tb", "pa", "fm-open", "boards/main/main.kicad_pcb"));
     assert_eq!(plan_of("ta", "/w/amp/mfg/gerbers/main-F_Cu.gbr"), open("ta", "pa", "fm-open", "mfg/gerbers/main-F_Cu.gbr"));
     assert_eq!(plan_of("ta", "/w/amp/README.md"), open("ta", "pa", "fm-open", "README.md"));
-    // a file the viewer does not draw, in a project: the system's, as before
-    assert_eq!(plan_of("ta", "/w/amp/src/main.rs"), Plan::Os("/w/amp/src/main.rs".into()));
+    // source opens in the Files tab's editor (fm::code_text); a file the viewer does not draw, in a project: the system's, as before
+    assert_eq!(plan_of("ta", "/w/amp/src/main.rs"), open("ta", "pa", "fm-open", "src/main.rs"));
+    assert_eq!(plan_of("ta", "/w/amp/fw/app.bin"), Plan::Os("/w/amp/fw/app.bin".into()));
 }
 #[test] fn a_design_file_in_no_project_is_drawn_in_the_thread_on_show_and_never_handed_to_the_system() {
     assert_eq!(plan_of("ta", "/x/loose.kicad_pcb"), Plan::Scoped { thread: "ta".into(), kind: "board", path: "/x/loose.kicad_pcb".into() });

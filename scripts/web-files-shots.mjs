@@ -116,6 +116,7 @@ async function main(binary, output) {
   const probe = createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
   const nativePort = probe.address().port; await new Promise(r => probe.close(r));
   const project = await fixture(temp);
+  await fs.writeFile(path.join(temp, 'registry-clock'), String(Date.now())); // the fixture hub's pairing clock (net/pairing.rs)
   await fs.mkdir(agents); await fs.mkdir(output, { recursive: true });
   const trashDir = path.join(temp, 'trash');
   const standin = new URL('../test/tools/claude_standin.ts', import.meta.url).pathname;
@@ -140,29 +141,41 @@ async function main(binary, output) {
         const ws = new WebSocket('ws://127.0.0.1:' + nativePort + '/ws?data=1&enc=json', { headers: { Authorization: 'Bearer ' + credential } });
         const replies = new Map(); let next = 0;
         ws.onmessage = e => { if (typeof e.data !== 'string') return; const f = JSON.parse(e.data); if (f.t === 'reply') replies.get(f.id)?.(f); };
-        await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(Error('native connection failed')); });
-        const rpc = (m, p) => new Promise((res, rej) => { const id = ++next; replies.set(id, f => { replies.delete(id); f.ok ? res(f.result) : rej(Error(m + ': ' + JSON.stringify(f.error))); }); ws.send(JSON.stringify({ id, m, p })); });
+        console.error('dialing'); await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(Error('native connection failed')); setTimeout(() => rej(Error('native connection timed out')), 15000); });
+        const rpc = (m, p) => new Promise((res, rej) => { const id = ++next; const timer = setTimeout(() => { replies.delete(id); rej(Error(m + ' timed out')); }, 15000);
+          replies.set(id, f => { clearTimeout(timer); replies.delete(id); f.ok ? res(f.result) : rej(Error(m + ': ' + JSON.stringify(f.error))); }); ws.send(JSON.stringify({ id, m, p })); });
+        console.error('hub up');
         try {
           await withBrowser(tls, async (context, origin) => {
             await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
             const page = await context.newPage();
+            // BP_WEB_LIVE_DIST=1: the page's /assets/* from this tree's web/dist instead of the copy built into the hub (fast iteration only;
+            // evidence runs leave it unset, so the bytes shot are the ones the hub ships)
+            if (process.env.BP_WEB_LIVE_DIST) {
+              const dist = new URL('../web/dist/assets/', import.meta.url).pathname;
+              await page.route(/\/assets\/(app|editor)\.js$|\/assets\/style\.css$/, async route => {
+                const name = new URL(route.request().url()).pathname.split('/').pop();
+                await route.fulfill({ body: await fs.readFile(path.join(dist, name)), contentType: name.endsWith('.css') ? 'text/css' : 'application/javascript' });
+              });
+            }
             page.on('pageerror', e => errors.push(String(e).split('\n')[0]));
+            page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') console.error('console', m.type(), m.text().slice(0, 300)); });
             const id = t => page.getByTestId(t);
             await page.setViewportSize({ width: 1440, height: 900 });
-            await page.goto(origin);
+            console.error('pairing'); await page.goto(origin);
             await id('pair-name').fill('Files shots');
             await id('pair-request-btn').click();
             await id('pair-code').waitFor();
             const { rows } = await rpc('devices.page', {});
             const row = rows.find(r => r.buttons?.some(b => b.action === 'device-web-approve'));
             await rpc('devices.page.act', row.buttons.find(b => b.action === 'device-web-approve'));
-            await id('sidebar-list').waitFor();
+            await id('sidebar-list').waitFor(); console.error('paired');
             const openThread = async () => {
               const r = id('thread-row-t1');
               if (!await r.isVisible().catch(() => false)) await id('section-toggle-quiet').click({ timeout: 3000 }).catch(() => {});
               await r.click({ timeout: 3000 }).catch(() => {});
             };
-            const shot = async name => { await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await page.screenshot({ path: path.join(output, name + '.png') }); console.log('shot ' + name); };
+            const shot = async name => { await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))); await page.screenshot({ path: path.join(output, name + '.png') }); console.error('shot ' + name); };
             const tree = () => page.locator('.bp-fx-tree');
             const rowOf = p => page.locator(`.bp-fx-row[data-path="${p}"]`);
             const openFiles = async () => {

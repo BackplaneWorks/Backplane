@@ -9,6 +9,44 @@ use gpui::{prelude::*, *};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf};
 
+#[cfg(target_os = "linux")]
+mod xdnd;
+/// The drag out of a Files row, per platform.
+mod drag {
+    use gpui::{prelude::*, *};
+    /// What follows the pointer inside the window while the OS drag runs.
+    pub struct Ghost(pub String);
+    impl Render for Ghost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { div().px_2().py_1().text_size(px(12.)).bg(gpui::rgba(0x1a1e25e6)).text_color(gpui::rgb(0xd9dde4)).rounded(px(4.)).child(self.0.clone()) }
+    }
+    pub fn start(path: &std::path::Path, window: &mut Window, cx: &mut App) {
+        let _ = (&path, &window, &cx);
+        #[cfg(windows)]
+        if let Some(hwnd) = crate::screens::detach::top_of(window) {
+            use std::os::windows::ffi::OsStrExt;
+            unsafe extern "C" { fn bp_files_drag_win(hwnd: *mut std::ffi::c_void, path: *const u16) -> i32; }
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            let r = unsafe { bp_files_drag_win(hwnd as usize as *mut _, wide.as_ptr()) };
+            if r < 0 { eprintln!("GPUI_LOG {}", serde_json::json!({"files_drag": "shell", "hr": r})); }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            use std::os::unix::ffi::OsStrExt;
+            unsafe extern "C" { fn bp_files_drag(view: *mut std::ffi::c_void, path: *const u8, len: usize) -> i8; }
+            if let Ok(h) = HasWindowHandle::window_handle(window) { if let RawWindowHandle::AppKit(a) = h.as_raw() { let b = path.as_os_str().as_bytes(); unsafe { bp_files_drag(a.ns_view.as_ptr(), b.as_ptr(), b.len()); } } }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(origin) = crate::screens::detach::top_of(window) {
+            let path = path.to_path_buf();
+            cx.background_executor().spawn(async move {
+                let r = super::xdnd::drag(&path, origin as u32);
+                eprintln!("GPUI_LOG {}", serde_json::json!({"files_drag": path.display().to_string(), "ok": r.is_ok(), "error": r.err().map(|e| e.to_string())}));
+            }).detach();
+        }
+    }
+}
+
 pub const MAX_ROWS: usize = 5000;
 pub const MAX_TEXT: usize = 256 << 10;
 
@@ -38,6 +76,13 @@ pub struct FilesUi {
     pub preview_scroll: ScrollHandle,
     /// The text file open in the editor (screens/codeedit.rs).
     pub doc: Option<super::codeedit::Doc>,
+    /// The thread on show is a linked machine's (its id has `~`): no Reveal, no Open with the default app, no drag-out. Set by `sync`,
+    /// so drawing never reads the app back while it renders.
+    pub far: bool,
+    /// git's word on each path of the project (the hub's `files.git`, files/explore.rs `badges`): M changed, ? new, ! ignored, A, D, R, U,
+    /// a folder holding a change •. Asked again whenever the listing on show changes (a save, a trash, the watcher).
+    pub git: HashMap<String, String>,
+    git_asked: u64,
 }
 
 // ------------------------------------------------------------------ pure rules
@@ -157,6 +202,12 @@ impl FileRow { pub fn down(&self) -> String { self.down.clone() } }
 
 // ------------------------------------------------------------------ state, events
 
+/// A git badge's colour token and its meaning (the tooltip): changed amber, new green, removed or in conflict red, ignored faint.
+fn git_badge(b: &str) -> (&'static str, String) {
+    match b { "M" | "R" => ("warn", trs("Modified")), "?" | "A" => ("ok", trs("Untracked")), "D" => ("bad", trs("Deleted")), "U" => ("bad", trs("Conflict")), "!" => ("faint", trs("Ignored by git")), _ => ("warn", trs("Holds changes")) }
+}
+/// A video the system's player plays (GPUI has no decoder of its own).
+pub fn is_video(name: &str) -> bool { let l = name.to_ascii_lowercase(); [".mp4", ".mov", ".m4v", ".webm", ".mkv"].iter().any(|e| l.ends_with(e)) }
 fn thread_id_of(data: &Value) -> String { let t = data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
 fn thread_id(this: &Backplane) -> String { let t = this.data["thread"]["id"].as_str().unwrap_or(""); t.rsplit_once('|').map_or(t, |(_, i)| i).to_string() }
 fn rows_now(this: &Backplane) -> (Vec<FileRow>, String) { let f = super::tile_pages::focused_files(&this.data["thread"]); (viewer::file_rows(f), cur_dir(f)) }
@@ -172,6 +223,15 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         cx.subscribe(&n, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { commit_name(this, cx); }).detach();
         this.screens.files.filter = Some(f); this.screens.files.name = Some(n); this.screens.files.focus = Some(cx.focus_handle());
     }
+    this.screens.files.far = thread_id_of(&this.data).contains('~');
+    {
+        let f = super::tile_pages::focused_files(&this.data["thread"]);
+        let sig = { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); thread_id_of(&this.data).hash(&mut h); f["rows"].to_string().hash(&mut h); h.finish() };
+        if f["rows"].is_array() && sig != this.screens.files.git_asked {
+            this.screens.files.git_asked = sig;
+            let _ = this.tx.try_send(Command::Rpc("files.git".into(), Secret(json!({"thread": thread_id(this)})), "files-git"));
+        }
+    }
     let viewer = &this.data["thread"]["viewer"];
     let open = viewer["open"].as_str().unwrap_or("").to_string();
     if open == "files" {
@@ -183,10 +243,14 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let url = file["url"].as_str().unwrap_or("").to_string();
     if open == "text" {
         let name = file["name"].as_str().unwrap_or("").to_string();
-        let rel = join(&cur_dir(super::tile_pages::focused_files(&this.data["thread"])), &name);
+        let rel = file["rel"].as_str().filter(|r| !r.is_empty()).map(str::to_string).unwrap_or_else(|| join(&cur_dir(super::tile_pages::focused_files(&this.data["thread"])), &name));
         if !name.is_empty() { super::codeedit::open(this, &rel, cx); }
         super::codeedit::sync(this, cx);
     }
+    // a picture (or a PDF's drawn page) is asked for here, before the frame's image poll looks (ui.rs): asked only while the tile draws, it
+    // came after that look, and nothing drew again when it arrived ("Loading…" for good)
+    let pic = match open.as_str() { "image" => url.clone(), "pdf" if !this.screens.files.pdf.png.is_empty() => format!("/img?path={}", super::attach::enc(&this.screens.files.pdf.png)), _ => String::new() };
+    if !pic.is_empty() { let _ = this.screens.images.get(this.screens.attacher.target.as_ref(), &pic); }
     match open.as_str() {
         "text" if !url.is_empty() && !this.screens.files.texts.contains_key(&url) => fetch_text(this, url, cx),
         "pdf" if !url.is_empty() => {
@@ -234,6 +298,12 @@ fn op(this: &mut Backplane, p: Value) {
 pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut Context<Backplane>) {
     if super::codeedit::rpc_done(this, tag, ok, why, cx) { return }
     match tag {
+        "files-git" => {
+            let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
+            this.screens.files.git = if ok { v["badges"].as_object().map(|m| m.iter().filter_map(|(k, b)| Some((k.clone(), b.as_str()?.to_string()))).collect()).unwrap_or_default() } else { HashMap::new() };
+            cx.notify();
+        }
+        "files-open" => { if !ok { say(this, trs(why), cx) } }
         "files-reveal" => { if ok { say(this, trs("Shown in the file manager"), cx) } else { say(this, trs(why), cx) } }
         "files-op" => {
             if ok { let v: Value = serde_json::from_str(why).unwrap_or(Value::Null); let o = v["op"].as_str().unwrap_or("");
@@ -299,6 +369,9 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
             else if crate::viewers::solidcraft_pane::is_cad_file(&r.value) || crate::viewers::solidcraft_pane::is_cad_file(&r.label) {
                 let path = if r.value.is_empty() { join(&dir, &r.label) } else { r.value.clone() };
                 let _ = this.tx.try_send(Command::Action("view".into(), format!("mech\t{path}")));
+            } else if is_video(&r.label) && !this.screens.files.far {
+                // a render or a clip: GPUI draws no video, so it plays in the system's player (the hub's file.open), never a dead end
+                let name = r.label.clone(); act(this, Do::Reveal(i, true), None, cx); say(this, tf("gpui.b.files.playing", &[("name", name.into())]), cx)
             } else { say(this, tf("gpui.b.files.no.preview", &[("name", r.label.into())]), cx) }
         },
         Do::Up => { let _ = this.tx.try_send(Command::Action("fm-up".into(), String::new())); }
@@ -310,7 +383,7 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
         Do::Delete(i) => if let Some(r) = row(i) { this.screens.files.mode = Mode::Delete(r.value.clone()) },
         // to the platform's Trash (the hub's `trash` op, files/explore.rs): recoverable, never a delete
         Do::ConfirmDelete => { if let Mode::Delete(p) = this.screens.files.mode.clone() { op(this, json!({"op":"trash","path":p})); } this.screens.files.mode = Mode::Browse; }
-        Do::Reveal(i, open) => if let Some(r) = row(i) { let mut p = json!({"path": r.value, "how": if open { "open" } else { "reveal" }}); p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), Secret(p), "files-reveal")); },
+        Do::Reveal(i, open) => if let Some(r) = row(i) { let mut p = json!({"path": r.value, "how": if open { "open" } else { "reveal" }}); p["thread"] = json!(thread_id(this)); let _ = this.tx.try_send(Command::Rpc("files.reveal".into(), Secret(p), if open { "files-open" } else { "files-reveal" })); },
         Do::Duplicate(i) => if let Some(r) = row(i) { op(this, json!({"op":"duplicate","path":r.value})) },
         Do::Copy(i) => if let Some(r) = row(i) { cx.write_to_clipboard(ClipboardItem::new_string(r.value.clone())); say(this, tf("gpui.b.files.copied", &[("path", r.value.into())]), cx) },
         Do::PickUpload => { let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
@@ -464,12 +537,19 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
         let (ic, tok) = glyph(&r.kind);
         let on = ui.sel == Some(n);
         let (a_open, has_open) = (n, !r.action.is_empty() || crate::viewers::solidcraft_pane::is_cad_file(&r.value) || crate::viewers::solidcraft_pane::is_cad_file(&r.label));
-        list = list.child(div().id(SharedString::from(format!("file-{n}"))).flex().items_center().gap_3().px_3().py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).border_l_2().border_color(if on { c("accent") } else { gpui::Rgba { a: 0., ..c("accent") } }).when(on, |d| d.bg(c("raise"))) /* every row keeps the bar's 2 px, so the picked one does not move */
+        let row_el = div().id(SharedString::from(format!("file-{n}"))).flex().items_center().gap_3().px_3().py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).border_l_2().border_color(if on { c("accent") } else { gpui::Rgba { a: 0., ..c("accent") } }).when(on, |d| d.bg(c("raise"))) /* every row keeps the bar's 2 px, so the picked one does not move */
             .child(crate::art::icon(ic, 15., c(tok)))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c(if has_open || r.kind == "folder" { "text" } else { "dim" })).child(r.label.clone()))
+            .children(ui.git.get(r.value.trim_end_matches('/')).map(|b| { let (tok, tip) = git_badge(b); div().flex_none().w(px(14.)).text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).text_color(c(tok)).child(if b == "?" { "U".to_string() } else { b.clone() }).id(SharedString::from(format!("git-{n}"))).tooltip(crate::keys::tip_raw(&tip, "", light)) }))
             .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(&r.detail)))
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| { if e.click_count() >= 2 || this.screens.files.sel == Some(a_open) { act(this, Do::Open(a_open), Some(w), cx) } else { act(this, Do::Select(a_open), Some(w), cx) } }))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, w, cx| { this.screens.files.sel = Some(a_open); this.screens.files.menu = Some((a_open, e.position)); if let Some(f) = &this.screens.files.focus { w.focus(f); } cx.notify(); })));
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, w, cx| { this.screens.files.sel = Some(a_open); this.screens.files.menu = Some((a_open, e.position)); if let Some(f) = &this.screens.files.focus { w.focus(f); } cx.notify(); }));
+        // drag a row out to another app as the file itself (Participant #1's verified XDND source on X11, AppKit's dragging session on
+        // macOS, the Shell's IDataObject/SHDoDragDrop on Windows): only a file of this machine's project (`localRoot`), never a linked one's
+        let local = files["localRoot"].as_str().map(std::path::Path::new).filter(|root| root.is_absolute() && !r.value.is_empty()
+            && std::path::Path::new(&r.value).components().all(|p| matches!(p, std::path::Component::Normal(_))));
+        let row_el = match local { Some(root) => row_el.on_drag(root.join(&r.value), |path, _, window, cx| { drag::start(path, window, cx); let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned(); cx.new(|_| drag::Ghost(name)) }), None => row_el };
+        list = list.child(row_el);
     }
     if rows.len() > MAX_ROWS { list = list.child(div().px_3().py_1().text_color(c("dim")).child(tf("gpui.b.files.more", &[("n", (rows.len() - MAX_ROWS).into())]))); }
     if vis.is_empty() { list = list.child(div().px_3().py_2().text_color(c("dim")).child(if files["ready"] == false { trs("Loading…") } else if !files["error"].as_str().unwrap_or("").is_empty() { trs(files["error"].as_str().unwrap_or("")) } else if rows.is_empty() { trs("Empty folder. Drop files here to upload.") } else { trs("Nothing matches") })); }
@@ -478,7 +558,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     col = col.child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(super::scrollbar::bar("files-list", super::scrollbar::Src::Handle(ui.scroll.clone()), light)));
     if let Some((i, pos)) = ui.menu {
         if let Some(r) = vis.get(i).and_then(|&k| rows.get(k)) {
-            let items = menu_items_on(r, thread_id_of(&cx.entity().read(cx).data).contains('~'));
+            let items = menu_items_on(r, ui.far);
             let menu = div().id("fm-menu").occlude().min_w(px(150.)).py_1().border_1().border_color(c("line")).bg(c("view")).shadow_md().text_size(crate::scale::tpx(12.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.screens.files.menu = None; cx.notify(); }))
                 .children(items.into_iter().map(|(id, label)| div().id(SharedString::from(format!("fm-menu-{id}"))).px_3().py_1().cursor_pointer().hover(|s| s.bg(c("raise"))).text_color(c(if id == "delete" { "bad" } else { "text" })).child(trs(label))
@@ -505,7 +585,7 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
             .child(div().id("pdf-next").px_2().cursor_pointer().when(p >= n, |d| d.opacity(0.35)).child(crate::art::icon("chevron-right", 14., c("text"))).on_click(cx.listener(move |this, _, _, cx| { if p < n { ask_pdf(this, p + 1); cx.notify(); } })));
     }
     let doc_ok = open == "text" && ui.doc.is_some();
-    if doc_ok { if let Some(d) = ui.doc.as_ref() { for t in super::codeedit::tools(cx, light, d) { bar = bar.child(t); } } }
+    if doc_ok { if let Some(d) = ui.doc.as_ref() { for t in super::codeedit::tools(cx, light, d, ui.far) { bar = bar.child(t); } } }
     let bar = bar.child(actions);
     let img_el = |url: &str| -> AnyElement {
         match images.get(target, url) {
@@ -584,7 +664,7 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
         /* i18n-ok: a script step's error */ "rename" => { let (a, to) = arg.split_once(':').ok_or("rename:N:name")?; let i = idx(a, this, cx)?; act(this, Do::Rename(i), None, cx); let n = this.screens.files.name.clone().ok_or("no name field")?; n.update(cx, |x, cx| x.set(to.to_string(), cx)); commit_name(this, cx) }
         "delete" => { let i = idx(arg, this, cx)?; act(this, Do::Delete(i), None, cx) }
         "confirm_delete" => act(this, Do::ConfirmDelete, None, cx),
-        "menu" => { let i = idx(arg, this, cx)?; this.screens.files.menu = Some((i, point(px(300.), px(200.)))); this.screens.files.sel = Some(i); cx.notify() }
+        "menu" => { let i = idx(arg, this, cx)?; /* at the row, as a right-click on it would: the list starts about 120 px down the pane, rows 28 px apart */ this.screens.files.menu = Some((i, point(px(960.), px(132. + 28. * i as f32)))); this.screens.files.sel = Some(i); cx.notify() }
         "upload" => act(this, Do::Upload(vec![PathBuf::from(arg)]), None, cx),
         "download" => { let i = idx(arg, this, cx)?; act(this, Do::Download(i), None, cx) }
         "zip" => act(this, Do::DownloadDir, None, cx),
@@ -593,6 +673,7 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
         "up" => act(this, Do::Up, None, cx),
         "back" => act(this, Do::Back, None, cx),
         "cancel" => act(this, Do::Cancel, None, cx),
+        "doc" => return super::codeedit::script(this, arg, cx),
         /* i18n-ok: a script step's error */ _ => return Err(format!("unknown files step {cmd}")),
     }
     Ok(())

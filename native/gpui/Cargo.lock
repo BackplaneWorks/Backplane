@@ -528,6 +528,7 @@ dependencies = [
  "blade-macros",
  "bp-prof",
  "bytemuck",
+ "cc",
  "cef",
  "embed-resource",
  "env_logger",

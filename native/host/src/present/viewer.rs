@@ -1073,7 +1073,10 @@ fn files_page(st: &State, root: &str, sel: &str, dir: &str) -> Value {
     if far { for r in rows.iter_mut() { if r["kind"] == "folder" { r["down"] = json!(""); } } }
     // the project's manufacturing outputs (mfg/: Gerbers, BOM, CPL) one press away, from anywhere else in its files
     let mfg = !far && dir != "mfg" && !root.is_empty() && std::path::Path::new(root).join("mfg").is_dir();
-    json!({"trail": files_trail(dir), "rows": rows, "ready": true, "error": err, "zip": if far { String::new() } else { down_url(sel, dir, true) }, "zipName": zip_name(&project_title(st, sel), dir), "mfg": if mfg { "mfg" } else { "" }})
+    let mut listing = json!({"trail": files_trail(dir), "rows": rows, "ready": true, "error": err, "zip": if far { String::new() } else { down_url(sel, dir, true) }, "zipName": zip_name(&project_title(st, sel), dir), "mfg": if mfg { "mfg" } else { "" }});
+    // the folder on this machine the rows are in: the desktop drags a row out as that file (a linked machine's rows have none here)
+    if !far && !root.is_empty() { listing["localRoot"] = json!(root); }
+    listing
 }
 /// File.json: an opened image, PDF or note: its name, its kind, where the hub serves it (`/img` takes an absolute path).
 fn file_page(kind: &str, abs: &str) -> Value {
@@ -3505,6 +3508,9 @@ fn viewer_page<'a>(st: &State, template: &Value, session: &Value, root: &str, so
                 let rel = f.strip_prefix(&format!("{}/", root.trim_end_matches('/'))).unwrap_or("");
                 match crate::net::farfiles::copy(sel, rel) { Some(Ok(local)) => { let mut p = file_page(kind, &local); p["name"] = json!(crate::files::fm::last(rel)); p }, Some(Err(e)) => json!({"name": crate::files::fm::last(rel), "kind": kind, "url": "", "error": e}), None => json!({"name": crate::files::fm::last(rel), "kind": kind, "url": "", "loading": true}) }
             } else { file_page(kind, f) };
+            let mut page = page;
+            // the file's path in the project: the editor loads and saves by it (the folder on show may not be the file's own)
+            if let Some(rel) = f.strip_prefix(&format!("{}/", root.trim_end_matches('/'))) { page["rel"] = json!(rel.replace('\\', "/")); }
             o.insert("file".into(), page);
             v
         }

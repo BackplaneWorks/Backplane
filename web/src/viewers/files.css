@@ -10,7 +10,7 @@ html.light {
   --syn-prop: #0b7a8f; --syn-head: #c2322f; --syn-link: #1f6fd1; --syn-meta: #6b46c1;
 }
 
-.bp-fx { position: relative; display: flex; height: 100%; min-height: 0; background: var(--view); color: var(--text); font-size: 13px; }
+.bp-fx { display: flex; flex-direction: row; height: 100%; min-height: 0; background: var(--view); color: var(--text); font-size: 13px; }
 .bp-fx-side { display: flex; flex-direction: column; min-width: 0; flex: none; background: var(--panel); border-right: 1px solid var(--line); }
 .bp-fx-grip { width: 5px; margin-left: -3px; cursor: col-resize; flex: none; z-index: 2; }
 .bp-fx-grip:hover { background: color-mix(in srgb, var(--accent) 45%, transparent); }
@@ -63,7 +63,7 @@ html.light .fx-ic-pcb { color: #1c8550; } html.light .fx-ic-sch { color: #9a6700
 html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { color: #9a7d00; } html.light .fx-ic-cfg { color: #9a6700; }
 
 /* main: tabs, header, body, status */
-.bp-fx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bp-fx-main { flex: 1; min-width: 0; display: flex; flex-direction: column; container-type: inline-size; }
 .bp-fx-tabs { display: flex; flex: none; height: 32px; overflow-x: auto; background: var(--panel); border-bottom: 1px solid var(--line); scrollbar-width: none; }
 .bp-fx-tabs[hidden] { display: none; }
 .bp-fx-tab { display: flex; align-items: center; gap: 6px; max-width: 220px; padding: 0 6px 0 10px; border-right: 1px solid var(--line); color: var(--dim); cursor: pointer; white-space: nowrap; flex: none; }
@@ -189,4 +189,17 @@ html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { co
   .bp-fx-side { width: auto !important; max-height: 42%; border-right: 0; border-bottom: 1px solid var(--line); }
   .bp-fx-grip { display: none; }
   .bp-fx-acts .bp-fx-seg + .bp-fx-seg { display: none; }
+}
+
+/* a narrow pane: the file's own name only, Reveal in the ⋯ menu, segmented controls tighter, the status line without its less useful parts */
+@container (max-width: 600px) {
+  .bp-fx-crumb:not(.is-file), .bp-fx-csep, .bp-fx-reveal { display: none; }
+  .bp-fx-segb { padding: 0 6px; }
+  .bp-fx-ab { padding: 0 7px; }
+  .bp-fx-vhead { gap: 4px; padding-left: 6px; }
+  .bp-fx-status { gap: 10px; }
+}
+@container (max-width: 470px) {
+  .bp-fx-dirty { display: none; }
+  .bp-fx-status .bp-fx-st:not(.bp-fx-cur):not(.bp-fx-saved) { display: none; }
 }
