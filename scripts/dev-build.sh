@@ -87,16 +87,25 @@ winstep() {
 }
 # `backplane`, the guard (native/guard): a small crate of its own, built first
 guardstep() { mark "guard"; CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$J" > "$LOG" 2>&1 || fail guard; }
-# the four builds, side by side: four crates, four target dirs, so no cargo lock is shared; the window (the longest when it changed) runs here, the other three beside it with a log each.
-# Split -j across the parallel cargo processes so host+gpui+voice+guard do not multiply rustc concurrency by 4x.
+# the four builds: four crates, four target dirs, so no cargo lock is shared. When free memory is tight (under BQ_SEQ_BUILD_GB, default 24 GB),
+# finish host+guard+voice before linking/building the window so hub and gpui do not double peak RSS and trigger systemd-oomd.
 buildall() {
   mark "builds"; local i jp=$(( (J + 1) / 2 )); [ "$jp" -lt 1 ] && jp=1; BL=$(mktemp -d "$DEV/.bl.XXXX"); local -a bp=() bn=()
-  ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
-  ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
-  ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
-  local saved_j=$J; J=$jp; winstep; J=$saved_j
-  for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
-  rm -rf "$BL"; }
+  local seq=0; [ "$(bq_mem_gb)" -lt "${BQ_SEQ_BUILD_GB:-24}" ] && seq=1
+  if [ "$seq" = 1 ]; then
+    ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
+    ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
+    ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$J" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
+    for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
+    rm -rf "$BL"; winstep
+  else
+    ( CG "$ROOT/native/guard" "$UT" build --profile "$PROFILE" $OFFLINE -j "$jp" > "$BL/guard" 2>&1 ) & bp+=($!); bn+=(guard)
+    ( CG "$ROOT/native/host" "$HT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-hub "${HOSTF[@]}" > "$BL/hub" 2>&1 ) & bp+=($!); bn+=(hub)
+    ( CG "$ROOT/native/voice" "$VT" build --profile "$PROFILE" $OFFLINE -j "$jp" --bin backplane-voice > "$BL/voice" 2>&1 ) & bp+=($!); bn+=(voice)
+    local saved_j=$J; J=$jp; winstep; J=$saved_j
+    for i in "${!bp[@]}"; do wait "${bp[$i]}" || { cp "$BL/${bn[$i]}" "$LOG"; rm -rf "$BL"; fail "${bn[$i]}"; }; done
+    rm -rf "$BL"
+  fi; }
 # On a Boat box (every local slot taken, lib-boat.sh): this same script runs there with BP_REMOTE_CORE=1 (the tests and the four builds, no stage, no publish), its output
 # comes back into $LOG, and the programs are copied back to $HT/$GT/$VT/$UT/$PROFILE, hashed on the box and again here. The stage, the smoke start and the publish below stay local.
 boat_core() {
