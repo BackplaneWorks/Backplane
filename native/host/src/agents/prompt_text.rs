@@ -26,6 +26,26 @@ pub const PROMPT_BACKGROUND: &[&str] = &["<background_work>\n- Start long or det
 pub const ORDER_PROMPT_LAYOUT: &[&str] = &["Lay out a new project as `boards/<name>/` (one KiCad project per board), `mech/` (mechanical parts: `<part>.py`, `.FCStd`, `.step`), `extra/` (designed here but never ordered: jigs, test fixtures, references) and `mfg/` (generated manufacturing files; never edit by hand). In a project laid out otherwise, offer once to reorganize it; never move files without the person's OK."];
 pub const ORDER_PROMPT_FAB: &[&str] = &["Keep a measured `<name>.fab.json` beside each part to order and refresh its features after design changes.\nRead the bundled `fab-spec` skill for the schema, measurements and material options."];
 pub const ORDER_PROMPT_INTENT: &[&str] = &["`.backplane/intent.md` says what the person is building, in their words: `# Goal` (one or two lines), `# Parts` (a line each: the part, its folder, what it is, whether it is to be ordered) and `# Notes` (only what matters: constraints and choices they made). Keep it short and plain; the person reads and edits it on the project card. At the start of each request that says something new about the goal, the parts or a constraint, update it inline; leave it alone otherwise. Delegate substantial work through Backplane subthreads, never provider-native subagents. Never put progress, plans or todo lists in it."];
+
+/// The prompt's standing-goal block (`/goal`, kept in `goal.<thread>`), appended to a new session's prompt: the agent works toward
+/// it and does not stop early — the person's answer to a turn that ends with plans instead of work. Empty goal: the prompt as it was.
+pub fn goal_block(goal: &str) -> String {
+    let goal = goal.trim();
+    if goal.is_empty() { return String::new() }
+    format!("<backplane_goal>The person set this thread's standing goal with /goal. Work toward it, and do not stop early: while a next step remains, take it in this same turn. End a turn only when the goal is met, blocked, or the person must decide something; when you end it, first say exactly what remains.\n{goal}</backplane_goal>")
+}
+pub fn with_goal(prompt: &str, goal: &str) -> String {
+    let block = goal_block(goal);
+    if block.is_empty() { return prompt.to_string() }
+    format!("{prompt}\n{block}\n")
+}
+/// For a resumed non-Claude session whose provider does not re-send the system prompt on follow-up turns:
+/// prepend `<backplane_goal>` ahead of the user message so `/goal` works identically across every provider.
+pub fn goal_prefix(goal: &str, text: &str) -> String {
+    let block = goal_block(goal);
+    if block.is_empty() || text.contains("<backplane_goal>") { return text.to_string() }
+    format!("{block}\n\n{text}")
+}
 pub const ORDER_PROMPT_REVIEW: &[&str] = &["<backplane_manufacturing_review>For manufacturing or order-readiness reviews, read and follow the bundled `manufacturing-review` skill.</backplane_manufacturing_review>"];
 pub const ORDER_PROMPT_ON: &[&str] = &["Ordering happens only through Backplane: once a part's fab file is ready, the person presses Buy it in the thread's header. It opens a buy thread that checks the design, gets the exact quote from Backplane's order server and takes payment. When the person asks to order, buy or price the project, tell them that. Never order yourself unless the person specifically asks for it in their message: on your own, never open, upload to or fill in a manufacturer's website (the Browser tab included) and never start a thread to order with (thread_launch). When they do ask (say, to work the fab's site in their own browser), do it. Never ask for their payment details unprompted. If the person explicitly asks you to pay and gives you their card details (in their message or in the vault), you are allowed to enter them and pay, within the limits they set (for example, only this turn)."];
 pub const ORDER_PROMPT_OFF: &[&str] = &["Ordering from Backplane is off. If the person asks to order, buy or price the project, say they can turn it on in Settings → Ordering (a Buy it button then appears once the design is ready), or take the design files to any manufacturer themselves."];
@@ -33,3 +53,17 @@ pub const ORDER_PROMPT_PROJECT_K: &[&str] = &["<backplane_project_files>", "\n",
 pub const ORDER_PROMPT_BUY: &[&str] = &["<backplane_buy>This is a Buy it thread. Read and follow the bundled `backplane-buy` skill.</backplane_buy>"];
 pub const SEC_PROMPT: &[&str] = &["<secrets>Backplane keeps secrets (API keys, auth keys, tokens, passwords) in a vault you never see into. ", "None is set yet. ", "Set now: ", "", ". ", "Use one only through the secret_run tool: `env {VAR: name}` puts it in that command's environment, `files {VAR: name}` writes it to a private temporary file whose path is in VAR (e.g. `tailscale up --auth-key=file:$TS`, `gh auth login --with-token < $GH`); its output comes back with any secret masked. ", "Never ask the person to paste a key, token or password in chat, and never put one in a message, a file or a command line: call secret_request {name, purpose} and end your turn; a message tells you when it is set.</secrets>"];
 pub const KEYS_PROMPT_K: &[&str] = &["", "<api_keys>The user keeps API keys for you in `", "` (`NAME='value'` lines): ", ". ", "Use a key without ever seeing it: load the file in the same shell command that needs it, e.g. `set -a; . ", "; set +a; curl -H \"Authorization: Bearer $", "NAME", "\" ...`, or in a script read it from the environment that command gives it (`os.environ[\"NAME\"]`). ", "Never print, echo, cat, grep or log the file or a key's value, never write a value into a file, a commit, a message or a tool's arguments, and never pass it on the command line where it would show. If a command's output could show a key, cut it off or redact it before it reaches you. ", "To see which names exist now (the user may add some while you work): `sed -n 's/=.*//p' ", "`. When a task needs a key that is not there, ask the user to add it in Backplane's Settings, API keys, and say which name to give it.</api_keys>"];
+
+#[cfg(test)] mod goal_tests {
+    use super::{goal_prefix, with_goal};
+    #[test] fn the_standing_goal_rides_on_the_prompt_and_an_empty_one_changes_nothing() {
+        let p = "BASE";
+        assert_eq!(with_goal(p, ""), p); assert_eq!(with_goal(p, "  "), p);
+        let g = with_goal(p, " build the antenna ");
+        assert!(g.starts_with("BASE\n<backplane_goal>") && g.contains("do not stop early") && g.contains("build the antenna") && g.ends_with("</backplane_goal>\n"), "{g}");
+        assert_eq!(goal_prefix("", "continue"), "continue");
+        let r = goal_prefix("build the antenna", "continue");
+        assert!(r.starts_with("<backplane_goal>") && r.ends_with("\n\ncontinue"), "{r}");
+        assert_eq!(goal_prefix("build the antenna", &r), r, "does not duplicate when already prefixed");
+    }
+}
