@@ -439,7 +439,7 @@ impl Agents {
                 _ => return fail("Choose board, schematic, or 3d for this circuit"),
             };
             let cli = self.hub.setting("tscircuit.path").await.unwrap_or_default();
-            let rev = crate::files::kicad::watch::stamp(&path).rev;
+            let rev = match crate::files::kicad::tscircuit::project_revision(&root).await { Ok(rev) => rev, Err(error) => return fail(&error) };
             let artifact = match crate::files::kicad::tscircuit::artifact(&self.hub.cfg.home, &root, &path, &rev, kind, &cli).await {
                 Ok(file) => file, Err(error) => return fail(&error),
             };

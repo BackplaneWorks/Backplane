@@ -6,6 +6,12 @@ pub fn is_source(path: &str) -> bool {
     path.ends_with(".tsx") || Path::new(path).file_name().is_some_and(|name| name == "circuit.json")
 }
 
+pub async fn project_revision(root: &str) -> Result<String, String> {
+    let root = PathBuf::from(root);
+    tokio::task::spawn_blocking(move || super::tscircuit_inputs::revision(&root))
+        .await.map_err(|error| error.to_string())
+}
+
 pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kind: u32, configured: &str) -> Result<PathBuf, String> {
     let format = match kind { 0 => "kicad_pcb", 1 => "kicad_sch", 2..=4 => "glb", _ => return Err("Unsupported circuit view".into()) };
     artifact_for(home, root, source, revision, format, configured).await

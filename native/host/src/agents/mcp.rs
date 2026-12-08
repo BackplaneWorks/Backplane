@@ -450,9 +450,13 @@ impl Mcp {
                 let root = ag.world().await.cwd(thread);
                 let path = std::path::Path::new(&root).join(sv(&a, "path"));
                 let path = path.to_string_lossy();
-                let rev = crate::files::kicad::watch::stamp(&path).rev;
+                let revision = crate::files::kicad::tscircuit::project_revision(&root).await;
                 let cli = ag.hub.setting("tscircuit.path").await.unwrap_or_default();
-                match crate::files::kicad::tscircuit::artifact_for(&ag.hub.cfg.home, &root, &path, &rev, sv(&a, "format"), &cli).await {
+                let result = match revision {
+                    Ok(rev) => crate::files::kicad::tscircuit::artifact_for(&ag.hub.cfg.home, &root, &path, &rev, sv(&a, "format"), &cli).await,
+                    Err(error) => Err(error),
+                };
+                match result {
                     Ok(file) => (true, json!({"path": file})),
                     Err(error) => (false, json!({"error":error})),
                 }

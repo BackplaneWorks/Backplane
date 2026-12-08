@@ -267,8 +267,8 @@ impl Plots {
               s.root = root.to_string();
               s.file = f;
               let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
-              if force { s.plot = None; s.stamp = None; }
-              else if !s.busy && !is_version(&s.file) && s.stamp.as_ref() != Some(&stamp_in(&s.file, rt)) { s.plot = None } // Pv.fresh: a plot of an older file is not sent
+              if force { if !super::tscircuit::is_source(&s.file) { s.plot = None; } s.stamp = None; }
+              else if !s.busy && !super::tscircuit::is_source(&s.file) && !is_version(&s.file) && s.stamp.as_ref() != Some(&stamp_in(&s.file, rt)) { s.plot = None } // Pv.fresh: a plot of an older file is not sent
               todo.push(ky);
           }
           self.gc(&mut st);
@@ -308,7 +308,7 @@ impl Plots {
                   if held { /* a forced re-read of a member: its source is reset below */ } else { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, base: String::new(), kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0 }); }
                   let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
                   s.root = root.to_string(); s.file = file;
-                  if force { s.plot = None; s.stamp = None; }
+                  if force { if !super::tscircuit::is_source(&s.file) { s.plot = None; } s.stamp = None; }
                   todo.push(ky); continue
               }
               if !force {
@@ -319,8 +319,8 @@ impl Plots {
               s.root = root.to_string();
               s.file = file;
               let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
-              if force { s.plot = None; s.stamp = None; }
-              else if !s.busy && !is_version(&s.file) && s.stamp.as_ref() != Some(&stamp_in(&s.file, rt)) { s.plot = None }
+              if force { if !super::tscircuit::is_source(&s.file) { s.plot = None; } s.stamp = None; }
+              else if !s.busy && !super::tscircuit::is_source(&s.file) && !is_version(&s.file) && s.stamp.as_ref() != Some(&stamp_in(&s.file, rt)) { s.plot = None }
               todo.push(ky);
           }
           self.gc(&mut st);
@@ -367,8 +367,8 @@ impl Plots {
               s.root = root.to_string();
               s.file = file;
               let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
-              if force { s.plot = None; s.stamp = None; }
-              else if !s.busy && !is_version(&s.file) && s.stamp.as_ref() != Some(&stamp_in(&s.file, rt)) { s.plot = None }
+              if force { if !super::tscircuit::is_source(&s.file) { s.plot = None; } s.stamp = None; }
+              else if !s.busy && !super::tscircuit::is_source(&s.file) && !is_version(&s.file) && s.stamp.as_ref() != Some(&stamp_in(&s.file, rt)) { s.plot = None }
               todo.push(ky);
           }
           self.gc(&mut st);
@@ -773,7 +773,7 @@ impl Plots {
                 else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) } else if native() { me.run_native(&hub, kind, &root, &file, &ky, asked).await } else { me.run_child(kind, &root, &file, &ky, asked).await.map(|(c, t)| (c, t, None)) };
             let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_in(&file, rt) };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
-            let plot = if code == 0 { Some(Arc::new(made.unwrap_or_else(|| plot::parse_child(&text)))) } else { None };
+            let mut plot = if code == 0 { Some(Arc::new(made.unwrap_or_else(|| plot::parse_child(&text)))) } else { None };
             // Keep `s.busy = true` across publication (`send_to_gen` + `revision_gen`) so no concurrent reader can
             // race into publication and reorder frames; also verify `s.read_gen == my_gen` under `self.st`.
             let stale = { let mut st = me.st.lock().unwrap();
@@ -782,6 +782,14 @@ impl Plots {
                       true
                   } else {
                       s.stamp = Some(before.clone());
+                      if circuit && code == 3 {
+                          plot = s.plot.take().map(|mut previous| {
+                              let frame = Arc::make_mut(&mut previous);
+                              frame.warn = true;
+                              frame.note = text.trim().to_owned();
+                              previous
+                          });
+                      }
                       if let Some(p) = &plot { s.plot = Some(p.clone()) }
                       false
                   }
