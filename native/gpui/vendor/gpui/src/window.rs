@@ -1374,7 +1374,10 @@ impl Window {
     }
 
     /// Mark the window as dirty, scheduling it to be redrawn on the next frame.
+    #[cfg_attr(feature = "dev-profile", track_caller)]
     pub fn refresh(&mut self) {
+        #[cfg(feature = "dev-profile")]
+        if let Some(hook) = crate::NOTIFY_HOOK.get() { hook(std::panic::Location::caller()) }
         if self.invalidator.not_drawing() {
             self.refreshing = true;
             self.invalidator.set_dirty(true);

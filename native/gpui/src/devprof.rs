@@ -20,12 +20,23 @@ use std::{cell::RefCell, sync::Mutex, time::{Duration, Instant}};
 pub fn start() {
     let home = std::env::var_os("BACKPLANE_DEV_PROFILE_HOME").or_else(|| std::env::var_os("BACKPLANE_HOME")).filter(|h| !h.is_empty()).map(std::path::PathBuf::from)
         .or_else(|| { let h = crate::launch::load().home; (!h.is_empty()).then(|| h.into()) }).or_else(crate::launch::default_here);
+    let _ = gpui::NOTIFY_HOOK.set(on_notify);
     let Some(home) = home else { return };
     let every = std::env::var("BACKPLANE_DEV_PROFILE_INTERVAL").ok().and_then(|v| v.parse().ok()).unwrap_or(10u64);
     bp_prof::start(bp_prof::Config { app: "gpui", home, commit: option_env!("BACKPLANE_COMMIT").unwrap_or("unknown").to_string(), dirty: option_env!("BACKPLANE_DEV_DIRTY") == Some("1"), // i18n-ok: developer-only HUD and tags (dev-profile builds)
         interval: Duration::from_secs(every), scale: Some(Box::new(|| SCALE.lock().unwrap().clone())) });
 }
 static SCALE: Mutex<Value> = Mutex::new(Value::Null);
+/// Every `cx.notify()` / `window.refresh()` reports its caller here (the vendored gpui's NOTIFY_HOOK, `track_caller` in a dev-profile build):
+/// the next frame is attributed to `notify.<file>:<line>`, so a loop nobody named (a timer, an animation) still shows up by its line.
+fn on_notify(at: &'static std::panic::Location<'static>) {
+    thread_local! { static NAMES: RefCell<std::collections::HashMap<(usize, u32), &'static str>> = Default::default(); }
+    let n = NAMES.with(|m| *m.borrow_mut().entry((at.file().as_ptr() as usize, at.line())).or_insert_with(|| {
+        let n = bp_prof::intern("notify", &format!("{}:{}", at.file(), at.line()));
+        bp_prof::note_site(bp_prof::intern("repaint", n), at.file(), at.line(), "notify"); n
+    }));
+    cause(n);
+}
 /// The size of what the window shows (for the snapshot's `scale`): projects, sidebar threads, the open thread's entries.
 pub fn set_scale(data: &Value) {
     let n = |v: &Value| v.as_array().map_or(0, |a| a.len());
@@ -95,8 +106,8 @@ pub fn frame_end() {
 // ------------------------------------------------------------------------------------------------ hub events and interactions
 
 /// A hub event handled from `t0` to now.
-pub fn event(name: &'static str, t0: Instant) {
-    let n = ws_name(name); bp_prof::record(n, t0.elapsed().as_nanos() as u64); cause(n);
+pub fn event(name: &'static str, t0: Instant, at: &'static std::panic::Location<'static>) {
+    let n = ws_name(name); site_once(n, at); bp_prof::record(n, t0.elapsed().as_nanos() as u64); cause(n);
 }
 /// `ws.picture`, `ws.kicad_editor`: the event's name as a stable snake_case span name.
 pub fn ws_name(name: &'static str) -> &'static str { thread_local! { static C: RefCell<std::collections::HashMap<&'static str, &'static str>> = Default::default(); }
@@ -213,7 +224,7 @@ pub fn hud_lines() -> Vec<(String, u8)> {
 }
 fn trunc(s: &str, n: usize) -> String { if s.chars().count() <= n { s.to_string() } else { let mut t: String = s.chars().take(n - 1).collect(); t.push('…'); t } }
 
-/// The HUD: bottom left, over everything, no hit regions; worked out at most twice a second.
+/// The HUD: top right of the thread (clear of the rail, the sidebar and the composer), over everything, no hit regions; worked out at most twice a second.
 pub fn hud(light: bool) -> Option<AnyElement> {
     if !hud_on() { return None }
     prof!("ui.devprof_hud");
@@ -222,14 +233,24 @@ pub fn hud(light: bool) -> Option<AnyElement> {
     if lines { let l = hud_lines(); ui(|u| u.lines = l.into_iter().map(|(s, t)| (SharedString::from(s), t)).collect()); }
     let lines = ui(|u| u.lines.clone());
     let c = |n: &str| theme::color(light, n);
-    Some(deferred(div().absolute().left(px(12.)).bottom(px(12.)).max_w(px(420.)).overflow_hidden().px_2().py_1().bg(c("raise")).border_1().border_color(c("line")).rounded_md()
+    Some(deferred(div().absolute().top(px(44.)).right(px(84.)).max_w(px(420.)).overflow_hidden().px_2().py_1().bg(c("raise")).border_1().border_color(c("line")).rounded_md()
         .text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(15.)).font(art::mono_font()).whitespace_nowrap()
         .children(lines.into_iter().map(move |(s, t)| div().overflow_hidden().text_ellipsis().text_color(match t { 1 => c("dim"), 2 => c("bad"), _ => c("text") }).child(s)))).with_priority(1001).into_any_element())
+}
+/// Notes where a name is measured, once per name (a thread-local set: no lock after the first time).
+fn site_once(n: &'static str, at: &'static std::panic::Location<'static>) {
+    thread_local! { static SEEN: RefCell<std::collections::HashSet<&'static str>> = Default::default(); }
+    if SEEN.with(|s| s.borrow_mut().insert(n)) { bp_prof::note_site(n, at.file(), at.line(), "") }
+}
+/// A region's mark (perf::mark, `track_caller`): its prepaint and paint spans are sited where the region is drawn.
+pub fn panel_site(name: &'static str, at: &'static std::panic::Location<'static>) {
+    for k in ["prepaint", "paint"] { site_once(bp_prof::intern("panel", &format!("{name}.{k}")), at) }
 }
 /// Where the frame's measured-from-outside spans are taken (the report's site column), once.
 fn note_sites() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| for n in ["frame", "frame.build", "frame.layout", "frame.prepaint", "frame.paint", "frame.present", "frame.cpu"] { bp_prof::note_site(n, file!(), line!(), module_path!()) });
+    ONCE.call_once(|| for n in ["frame", "frame.build", "frame.layout", "frame.prepaint", "frame.paint", "frame.present", "frame.cpu", "ui.input_to_send", "hub.wait", "ui.apply", "ui.apply_to_frame", "ui.input_to_frame",
+        "ws.picture.rtt", "ws.picture.decode", "ws.picture.merge", "ws.picture.apply", "ws.picture.queue"] { bp_prof::note_site(n, file!(), line!(), module_path!()) });
 }
 /// The input listeners (capture phase, so the time starts before anything handles the event), on an empty element drawn last every frame.
 pub fn probe() -> AnyElement {

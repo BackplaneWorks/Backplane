@@ -2031,7 +2031,10 @@ impl App {
     }
 
     /// Tell GPUI that an entity has changed and observers of it should be notified.
+    #[cfg_attr(feature = "dev-profile", track_caller)]
     pub fn notify(&mut self, entity_id: EntityId) {
+        #[cfg(feature = "dev-profile")]
+        if let Some(hook) = NOTIFY_HOOK.get() { hook(std::panic::Location::caller()) }
         let window_invalidators = mem::take(
             self.window_invalidators_by_entity
                 .entry(entity_id)
@@ -2458,3 +2461,7 @@ mod test {
         assert_eq!(*observation_count.borrow(), 2);
     }
 }
+
+/// Backplane's dev-profile (feature `dev-profile` only): told the caller of every `notify` and `refresh`, to attribute repaints to a line.
+#[cfg(feature = "dev-profile")]
+pub static NOTIFY_HOOK: std::sync::OnceLock<fn(&'static std::panic::Location<'static>)> = std::sync::OnceLock::new();

@@ -42,6 +42,8 @@ default = [
     "windows-manifest",
 ]
 inspector = ["gpui_macros/inspector"]
+# Backplane developers only (docs/DEV-PROFILE.md): `cx.notify()` and `window.refresh()` tell NOTIFY_HOOK their caller, so every repaint is attributed to a line
+dev-profile = []
 leak-detection = ["backtrace"]
 macos-blade = [
     "blade-graphics",

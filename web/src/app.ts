@@ -4,6 +4,7 @@
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
 import { AddProjectDialog } from "./addproject";
+import { DEV_PROFILE, devStart } from "./dev-profile";
 import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
@@ -3583,6 +3584,7 @@ function mountApp(): void {
   if (isStreamerOn()) applyStreamer();
 
   hub.connect();
+  if (DEV_PROFILE) devStart((m, p) => hub.rpc(m, p));
 }
 
 /** The popped-out viewer window (`/#bp-popout=…`, viewer-popout.ts): the whole viewer pane on its own hub connection, no chat.

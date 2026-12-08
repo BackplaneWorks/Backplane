@@ -19,3 +19,4 @@ native/*/target-wincheck
 
 # a hub test that writes its vault beside the crate (never commit one)
 native/host/secrets/
+web/dist-dev-profile/

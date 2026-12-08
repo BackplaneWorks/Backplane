@@ -159,14 +159,17 @@ fn stamp(phase: Phase, name: &'static str) { prof_only! { crate::devprof::stamp(
 #[cfg(feature = "dev-profile")]
 pub fn stamp_pub(paint: bool, name: &'static str) { stamp(if paint { Phase::Paint } else { Phase::Prepaint }, name) }
 /// A hub event handled, which took from `t0` to now.
-pub fn event(name: &'static str, t0: Instant) { prof_only! { crate::devprof::event(name, t0); } with(|p, t| p.event(name, t, t0.elapsed().as_secs_f64() * 1000.0)); }
+#[cfg_attr(feature = "dev-profile", track_caller)]
+pub fn event(name: &'static str, t0: Instant) { prof_only! { crate::devprof::event(name, t0, std::panic::Location::caller()); } with(|p, t| p.event(name, t, t0.elapsed().as_secs_f64() * 1000.0)); }
 /// A picture applied: where its time went, and when the hub's frame arrived (hub>px counts from there, the wait for the window's thread included).
 pub fn picture(x: &Timing, apply_ms: f64) { prof_only! { crate::devprof::picture(x, apply_ms); } with(|p, t| p.picture(t, x, apply_ms, x.at.map_or(t, |i| t - i.elapsed().as_secs_f64() * 1000.0))); }
 /// The overlay's text, for the script's `{"read":"perf"}`.
 pub fn lines() -> Option<Vec<String>> { with(|p, _| p.lines.iter().map(|l| l.to_string()).collect()) }
 
 /// A region starts here: nothing at all while the overlay is hidden.
+#[cfg_attr(feature = "dev-profile", track_caller)]
 pub fn mark(name: &'static str) -> Option<AnyElement> {
+    prof_only! { crate::devprof::panel_site(name, std::panic::Location::caller()); }
     hooked().then(|| canvas(move |_, _, _| stamp(Phase::Prepaint, name), move |_, _, _, _| stamp(Phase::Paint, name)).absolute().size_0().into_any_element())
 }
 /// What a dev-profile build draws over the window every frame: the input probe (unless the overlay, which has its own, is up) and the HUD when it is on. Nothing otherwise.
