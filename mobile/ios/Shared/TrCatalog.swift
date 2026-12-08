@@ -6110,6 +6110,23 @@ eda.editors	Editors	エディター	Editores
 eda.backend	EDA backend	EDA バックエンド	Motor EDA
 eda.backend.detail	Use either automatically, or prefer one when a project has both.	両方を自動で使い分けます。両方あるプロジェクトでは優先する方を選べます。	Usa cualquiera automáticamente o elige cuál preferir cuando un proyecto tenga ambos.
 eda.auto	Either (auto)	自動（両方）	Cualquiera (auto)
+gpui.mgmt.plan.proposed	Proposed	提案済み	Propuesto
+gpui.mgmt.plan.issues	issues	件の問題	problemas
+gpui.mgmt.plan.preview	Preview	プレビュー	Vista previa
+gpui.mgmt.plan.verified	verified	検証済み	verificados
+gpui.mgmt.plan.route.one	route	ルート	ruta
+gpui.mgmt.plan.route.many	routes	ルート	rutas
+gpui.mgmt.plan.toreview	to review	件確認待ち	por revisar
+gpui.mgmt.plan.routed	routed	配線済み	enrutados
+gpui.mgmt.plan.actor.you	Your turn	あなたの番	Tu turno
+gpui.mgmt.plan.actor.routing	Agent routing	エージェントが配線中	Agente enrutando
+gpui.mgmt.plan.actor.waiting	Waiting on agent	エージェント待機中	Esperando al agente
+gpui.mgmt.plan.actor.savedrouting	Was routing when saved	保存時に配線中でした	Enrutando al guardar
+gpui.mgmt.plan.previewfloorplan	Preview floorplan	フロアプランをプレビュー	Vista previa del plano
+gpui.mgmt.plan.editswin	Your edits & locks win — the agent will not overwrite them.	あなたの編集とロックが優先されます — エージェントは上書きしません。	Tus ediciones y bloqueos prevalecen — el agente no los sobrescribirá.
+gpui.mgmt.plan.failedhint	Routing failed — adjust width/layer or add a note, then retry	配線に失敗しました — 幅やレイヤーを調整するかメモを追加して再試行してください	Falló el enrutado — ajusta ancho/capa o añade una nota y reintenta
+gpui.mgmt.plan.inspectblocker	Inspect blocker	ブロッカーを確認	Inspeccionar bloqueo
+gpui.mgmt.plan.noteprefix	Note:	メモ:	Nota:
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
