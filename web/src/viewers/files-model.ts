@@ -1,0 +1,250 @@
+// The side explorer's pure rules: which viewer a file opens in, its icon and language, fuzzy filtering, CSV parsing and sorting,
+// git badges, the drag-out payload and the context menu's items. No DOM; tested in web/test/files-model.test.ts.
+
+export type ViewerKind = "code" | "markdown" | "csv" | "image" | "pdf" | "video" | "board" | "schematic" | "mech" | "binary";
+export type DiffMode = "off" | "inline" | "split";
+
+export function ext(name: string): string {
+  const base = name.slice(name.lastIndexOf("/") + 1).toLowerCase();
+  const i = base.lastIndexOf(".");
+  return i > 0 ? base.slice(i + 1) : "";
+}
+export function baseName(path: string): string { return path.slice(path.lastIndexOf("/") + 1); }
+export function parentOf(path: string): string { const i = path.lastIndexOf("/"); return i < 0 ? "" : path.slice(0, i); }
+export function joinPath(dir: string, name: string): string { return dir ? `${dir}/${name}` : name; }
+
+const IMAGE = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif"]);
+const VIDEO = new Set(["mp4", "webm", "mov", "m4v"]);
+const MECH = new Set(["sc", "solidcraft", "step", "stp", "stl", "3mf", "iges", "igs", "obj", "glb"]);
+const BINARY = new Set(["zip", "gz", "tgz", "xz", "7z", "exe", "dll", "so", "dylib", "bin", "o", "a", "class", "jar", "wasm", "ttf", "otf", "woff", "woff2", "mp3", "wav", "ogg", "flac", "xlsx", "docx", "pptx"]);
+
+/** The viewer a file opens in. `.circuit.tsx` is tscircuit's board source: code, with Electronics one click away. */
+export function viewerOf(name: string): ViewerKind {
+  const e = ext(name);
+  if (e === "kicad_pcb") return "board";
+  if (e === "kicad_sch") return "schematic";
+  if (MECH.has(e)) return "mech";
+  if (e === "md" || e === "markdown" || e === "mdx") return "markdown";
+  if (e === "csv" || e === "tsv") return "csv";
+  if (IMAGE.has(e)) return "image";
+  if (e === "pdf") return "pdf";
+  if (VIDEO.has(e)) return "video";
+  if (BINARY.has(e)) return "binary";
+  return "code";
+}
+/** The Backplane tab a design file hands off to ("" for none). */
+export function handoffOf(name: string): { kind: string; label: string } | null {
+  const v = viewerOf(name);
+  if (v === "board") return { kind: "board", label: "Open in Electronics" };
+  if (v === "schematic") return { kind: "schematic", label: "Open in Electronics" };
+  if (v === "mech") return { kind: "mech", label: "Open in Mech" };
+  if (name.toLowerCase().endsWith(".circuit.tsx")) return { kind: "board", label: "Open in Electronics" };
+  return null;
+}
+
+/** CodeMirror's language for a path (editor.ts maps each to a parser). */
+export function languageOf(path: string): string {
+  const n = baseName(path).toLowerCase();
+  const e = ext(n);
+  if (n === "dockerfile" || n === "makefile" || n === ".bashrc" || n === ".zshrc") return "shell";
+  if (n === "cargo.lock") return "toml";
+  switch (e) {
+    case "rs": return "rust";
+    case "py": case "pyi": return "python";
+    case "ts": case "tsx": case "mts": case "cts": return "typescript";
+    case "js": case "jsx": case "mjs": case "cjs": return "javascript";
+    case "json": case "jsonc": case "json5": case "kicad_pro": case "kicad_prl": case "ipynb": return "json";
+    case "md": case "markdown": case "mdx": return "markdown";
+    case "c": case "h": case "cc": case "cpp": case "cxx": case "hpp": case "hh": case "ino": case "wgsl": case "glsl": case "swift": case "kt": case "java": case "go": return "cpp";
+    case "yaml": case "yml": return "yaml";
+    case "toml": return "toml";
+    case "css": case "scss": return "css";
+    case "sh": case "bash": case "zsh": case "fish": case "env": return "shell";
+    case "kicad_sch": case "kicad_pcb": case "kicad_sym": case "kicad_mod": case "kicad_dru": case "kicad_wks": case "sexpr": case "net": case "sc": case "lisp": case "scm": return "sexpr";
+    default: return "plain";
+  }
+}
+
+/** A row's icon: a short glyph and the colour class it takes (files.css `.fx-ic-*`). */
+export function iconOf(name: string, dir: boolean, open = false): { glyph: string; tone: string } {
+  if (dir) return { glyph: open ? "▾" : "▸", tone: "dir" };
+  const e = ext(name);
+  const n = name.toLowerCase();
+  if (n.endsWith(".circuit.tsx")) return { glyph: "⌁", tone: "pcb" };
+  switch (viewerOf(name)) {
+    case "board": return { glyph: "▦", tone: "pcb" };
+    case "schematic": return { glyph: "⏚", tone: "sch" };
+    case "mech": return { glyph: "◆", tone: "cad" };
+    case "markdown": return { glyph: "¶", tone: "doc" };
+    case "csv": return { glyph: "▤", tone: "csv" };
+    case "image": return { glyph: "◩", tone: "img" };
+    case "pdf": return { glyph: "▣", tone: "pdf" };
+    case "video": return { glyph: "▶", tone: "vid" };
+    case "binary": return { glyph: "◌", tone: "bin" };
+    default: break;
+  }
+  if (["rs", "ts", "tsx", "js", "jsx", "py", "c", "h", "cpp", "hpp", "go", "swift", "kt", "java", "sh", "wgsl"].includes(e)) return { glyph: "‹›", tone: `code-${languageOf(name)}` };
+  if (["json", "toml", "yaml", "yml", "lock", "ini", "cfg", "conf", "env", "kicad_pro", "kicad_prl", "kicad_dru"].includes(e)) return { glyph: "{}", tone: "cfg" };
+  if (e.startsWith("kicad_") || ["gbr", "gtl", "gbl", "gts", "gbs", "gto", "gbo", "gm1", "drl", "pos"].includes(e)) return { glyph: "▦", tone: "pcb" };
+  return { glyph: "≡", tone: "txt" };
+}
+
+/** Fuzzy match: every query character in order (case-insensitive). Higher is better; null when it does not match.
+ *  Consecutive runs, a match at a word start (after / _ - . or a case change) and a match in the file's own name score more. */
+export function fuzzy(query: string, path: string): { score: number; hits: number[] } | null {
+  const q = query.trim().toLowerCase().replace(/\s+/g, "");
+  if (!q) return { score: 0, hits: [] };
+  const p = path.toLowerCase();
+  const nameAt = path.lastIndexOf("/") + 1;
+  const hits: number[] = [];
+  let score = 0, pi = 0, run = 0;
+  for (let qi = 0; qi < q.length; qi++) {
+    const c = q[qi];
+    let found = -1;
+    for (let j = pi; j < p.length; j++) if (p[j] === c) { found = j; break; }
+    if (found < 0) return null;
+    const prev = found > 0 ? path[found - 1] : "/";
+    const boundary = "/_-. ".includes(prev) || (prev === prev.toLowerCase() && path[found] !== path[found].toLowerCase());
+    run = hits.length && hits[hits.length - 1] === found - 1 ? run + 1 : 0;
+    score += 1 + run * 3 + (boundary ? 4 : 0) + (found >= nameAt ? 2 : 0) - Math.min(3, (found - pi) * 0.05);
+    hits.push(found);
+    pi = found + 1;
+  }
+  // a short path with the same matches is the better one; the whole name typed ranks first
+  score -= path.length * 0.01;
+  if (baseName(p).startsWith(q)) score += 10;
+  return { score, hits };
+}
+export function fuzzyFilter(query: string, paths: string[], limit = 200): { path: string; hits: number[] }[] {
+  const out: { path: string; score: number; hits: number[] }[] = [];
+  for (const path of paths) { const m = fuzzy(query, path); if (m) out.push({ path, score: m.score, hits: m.hits }); }
+  out.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  return out.slice(0, limit).map(({ path, hits }) => ({ path, hits }));
+}
+
+/** RFC 4180 CSV (or TSV): quoted fields with "" escapes and newlines inside quotes; a trailing newline ends no empty row. At most `maxRows`. */
+export function parseCsv(text: string, sep = ",", maxRows = 200000): { rows: string[][]; truncated: boolean } {
+  const rows: string[][] = [];
+  let row: string[] = [], f = "", q = false, i = 0;
+  if (text.charCodeAt(0) === 0xfeff) i = 1;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c;
+    } else if (c === '"' && f === "") q = true;
+    else if (c === sep) { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(f); f = ""; rows.push(row); row = [];
+      if (rows.length >= maxRows) return { rows, truncated: i < text.length - 1 };
+    } else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return { rows, truncated: false };
+}
+export function sepOf(name: string, text: string): string {
+  if (ext(name) === "tsv") return "\t";
+  const nl = text.indexOf("\n");
+  const first = text.slice(0, nl < 0 ? 2000 : nl);
+  const count = (ch: string) => first.split(ch).length - 1;
+  return count(";") > count(",") && count(";") > count("\t") ? ";" : count("\t") > count(",") ? "\t" : ",";
+}
+/** Numbers (with units a BOM writes: 10k, 4.7uF, 100nF, 1M, 5%) compare by value; everything else naturally ("R2" before "R10"). */
+export function cellValue(s: string): number | null {
+  const m = /^\s*([-+]?\d+(?:\.\d+)?)\s*([pnuµmkKMG]?)\s*(?:[A-Za-zΩ%]*)\s*$/.exec(s);
+  if (!m) return null;
+  const mult: Record<string, number> = { p: 1e-12, n: 1e-9, u: 1e-6, "µ": 1e-6, m: 1e-3, k: 1e3, K: 1e3, M: 1e6, G: 1e9 };
+  return parseFloat(m[1]) * (m[2] ? mult[m[2]] : 1);
+}
+const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+export function compareCells(a: string, b: string): number {
+  const x = cellValue(a), y = cellValue(b);
+  if (x !== null && y !== null) return x - y;
+  if (x !== null) return -1;
+  if (y !== null) return 1;
+  return collator.compare(a, b);
+}
+/** The body rows' order for a sort on column `col` (stable; -1 is the file's order). */
+export function sortedOrder(rows: string[][], col: number, desc: boolean): number[] {
+  const idx = rows.map((_, i) => i);
+  if (col < 0) return idx;
+  idx.sort((i, j) => { const c = compareCells(rows[i][col] ?? "", rows[j][col] ?? ""); return (desc ? -c : c) || i - j; });
+  return idx;
+}
+
+/** git's letter for a path as the tree shows it, with its title. */
+export function badgeOf(badges: Record<string, string>, path: string): { letter: string; tone: string; title: string } | null {
+  const b = badges[path];
+  if (!b) return null;
+  switch (b) {
+    case "M": return { letter: "M", tone: "mod", title: "Modified" };
+    case "A": return { letter: "A", tone: "add", title: "Added" };
+    case "D": return { letter: "D", tone: "del", title: "Deleted" };
+    case "R": return { letter: "R", tone: "add", title: "Renamed" };
+    case "U": return { letter: "!", tone: "del", title: "Conflict" };
+    case "?": return { letter: "U", tone: "new", title: "Untracked" };
+    case "!": return { letter: "", tone: "ign", title: "Ignored" };
+    default: return { letter: "•", tone: "mod", title: "Holds changes" };
+  }
+}
+
+/** What dragging a row out of the browser carries: Chrome/Edge's `DownloadURL` (drop on the desktop, Finder, Explorer, Nautilus
+ *  saves the file), `text/uri-list` (other apps fetch it) and the path as text (a chat composer, a terminal). A folder is its zip. */
+export function dragPayload(origin: string, thread: string, path: string, dir: boolean): Record<string, string> {
+  const q = `thread=${encodeURIComponent(thread)}&path=${encodeURIComponent(path)}`;
+  const url = `${origin}${dir ? "/files/zip" : "/files/get"}?${q}`;
+  const name = (baseName(path) || "project") + (dir ? ".zip" : "");
+  const mime = dir ? "application/zip" : "application/octet-stream";
+  return { DownloadURL: `${mime}:${name.replace(/:/g, "_")}:${url}`, "text/uri-list": url, "text/plain": path };
+}
+
+export interface MenuItem { id: string; label: string; key?: string; disabled?: boolean; hint?: string; danger?: boolean; sep?: boolean }
+/** The context menu for a row (`path` "" is the project's root, from the empty space under the tree). Reveal and Open with the
+ *  default app act on the machine the files are on: for a linked machine's thread they are offered disabled with Download instead. */
+export function menuFor(path: string, dir: boolean, far: boolean): MenuItem[] {
+  const root = path === "";
+  const farHint = far ? "The file is on another machine: Download it instead" : undefined;
+  const sep = (id: string): MenuItem => ({ id, label: "", sep: true });
+  const items: MenuItem[] = [];
+  if (!dir) items.push({ id: "open", label: "Open", key: "Enter" });
+  if (!dir && viewerOf(path) !== "binary" && viewerOf(path) !== "code") items.push({ id: "edit", label: "Edit as Text" });
+  const h = !dir ? handoffOf(path) : null;
+  if (h) items.push({ id: "handoff", label: h.label });
+  if (items.length) items.push(sep("s0"));
+  items.push({ id: "reveal", label: revealLabel(), disabled: far, hint: farHint });
+  if (!root) items.push({ id: "open-default", label: "Open with Default App", disabled: far, hint: farHint });
+  items.push({ id: "download", label: dir ? "Download as Zip" : "Download" });
+  items.push(sep("s1"));
+  items.push({ id: "copy-path", label: "Copy Path", key: "⌥⌘C" }, { id: "copy-rel", label: "Copy Relative Path", key: "⇧⌥⌘C" });
+  items.push(sep("s2"));
+  items.push({ id: "new-file", label: "New File…" }, { id: "new-folder", label: "New Folder…" });
+  if (!root) {
+    items.push({ id: "rename", label: "Rename…", key: "F2" }, { id: "duplicate", label: "Duplicate" });
+    items.push(sep("s3"));
+    items.push({ id: "trash", label: "Move to Trash", key: "Del", danger: true });
+  }
+  return items;
+}
+export function revealLabel(platform = typeof navigator !== "undefined" ? navigator.platform : ""): string {
+  if (/Mac/i.test(platform)) return "Reveal in Finder";
+  if (/Win/i.test(platform)) return "Reveal in File Explorer";
+  return "Open in Folder";
+}
+
+export function formatSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1 << 20) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`;
+  if (bytes < 1 << 30) return `${(bytes / (1 << 20)).toFixed(1)} MB`;
+  return `${(bytes / (1 << 30)).toFixed(2)} GB`;
+}
+/** A name the host accepts for a new file or a rename (ops.rs `plain_name`): one visible component. */
+export function nameProblem(name: string): string {
+  const n = name.trim();
+  if (!n) return "A name is needed";
+  if (n === "." || n === "..") return "Not a file name";
+  if (n.startsWith(".")) return "Hidden names are not created here";
+  if (/[/\\\0\n\r\t]/.test(n)) return "A name holds no slash";
+  if (n.length > 255) return "That name is too long";
+  return "";
+}

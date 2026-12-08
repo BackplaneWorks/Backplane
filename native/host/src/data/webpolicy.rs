@@ -106,7 +106,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "focus.pillar.save"
         | "focus.setting.set"
         | "limits.set"
-        | "solidcraft.web.install" => Activity,
+        | "solidcraft.web.install"
+        | "files.act"
+        | "files.reveal" => Activity,
         "attachment.get"
         | "badge.list"
         | "bot.cat"
@@ -127,6 +129,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "clone.dest"
         | "fab.profile"
         | "files.entries"
+        | "files.load"
+        | "files.find"
+        | "files.git"
         | "chats.list"
         | "history.list"
         | "improvements.project"

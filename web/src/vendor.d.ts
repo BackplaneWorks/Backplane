@@ -36,3 +36,17 @@ declare module "*/vendor/xterm/addon-fit.js" {
     dispose(): void;
   }
 }
+
+// CodeMirror 6 (MIT), one vendored ESM file (tools/vendor-codemirror.sh); only web/src/viewers/editor.ts imports it.
+declare module "*/vendor/codemirror/codemirror.js" {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  type Any = any;
+  export const EditorState: Any, Compartment: Any, StateEffect: Any, Transaction: Any;
+  export const EditorView: Any, keymap: Any, lineNumbers: Any, highlightActiveLine: Any, highlightActiveLineGutter: Any, drawSelection: Any,
+    dropCursor: Any, rectangularSelection: Any, crosshairCursor: Any, highlightSpecialChars: Any;
+  export const defaultKeymap: Any, history: Any, historyKeymap: Any, indentWithTab: Any, undo: Any, redo: Any;
+  export const search: Any, searchKeymap: Any, highlightSelectionMatches: Any, openSearchPanel: Any, closeSearchPanel: Any;
+  export const syntaxHighlighting: Any, HighlightStyle: Any, indentOnInput: Any, bracketMatching: Any, foldGutter: Any, foldKeymap: Any, StreamLanguage: Any;
+  export const MergeView: Any, unifiedMergeView: Any, tags: Any;
+  export const javascript: Any, python: Any, rust: Any, json: Any, markdown: Any, cpp: Any, yaml: Any, css: Any, shell: Any, toml: Any, commonLisp: Any;
+}
