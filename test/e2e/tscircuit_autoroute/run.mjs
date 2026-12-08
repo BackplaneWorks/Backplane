@@ -9,6 +9,8 @@
 // Usage: bun test/e2e/tscircuit_autoroute/run.mjs
 
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -151,7 +153,30 @@ if (tuneRes.status === 0) {
   );
 }
 
-// 5. Empty stdin returns structured JSON error and non-zero exit
+// 5. Custom project rules hook (_rules_hook) with transformSrj + solverOptions across OS path formats
+const hookDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-tsci-hook-'));
+let hookApplied = false;
+try {
+  const hookFile = path.join(hookDir, 'rules-hook.mjs');
+  fs.writeFileSync(
+    hookFile,
+    `export function transformSrj(srj, ctx) {\n` +
+      `  return { srj: { ...srj, minTraceWidth: Math.max(srj.minTraceWidth || 0.15, 0.2) }, solverOptions: { ...(ctx.solverOptions || {}), effort: 1 } };\n` +
+      `}\n`,
+    'utf8',
+  );
+  const hookSrj = { ...srj, _rules_hook: hookFile };
+  const hookRes = spawnSync(process.execPath, [runner], { input: JSON.stringify(hookSrj), encoding: 'utf8', timeout: 60000 });
+  assert(hookRes.status === 0, `rules hook exited ${hookRes.status}: ${hookRes.stdout} ${hookRes.stderr}`);
+  const hookOut = JSON.parse(hookRes.stdout.trim());
+  assert(hookOut.ok === true && hookOut.solved === true && hookOut.hook_applied === true, `rules hook failed: ${hookRes.stdout}`);
+  assert(hookOut.solver_options?.effort === 1, `expected solver_options.effort=1: ${hookRes.stdout}`);
+  hookApplied = true;
+} finally {
+  fs.rmSync(hookDir, { recursive: true, force: true });
+}
+
+// 6. Empty stdin returns structured JSON error and non-zero exit
 const bad = spawnSync(process.execPath, [runner], {
   input: '',
   encoding: 'utf8',
@@ -161,4 +186,4 @@ assert(bad.status !== 0, 'expected non-zero exit on empty stdin');
 const badJson = JSON.parse(bad.stdout.trim());
 assert(badJson.ok === false && typeof badJson.error === 'string', `unexpected error shape: ${bad.stdout}`);
 
-console.log(`PASS: tscircuit autorouter E2E (runtime=${path.basename(process.execPath)}, version=${probeJson.version}, busSkew=${busSkew.toFixed(3)}mm, dpSkew=${dpSkew.toFixed(3)}mm, standaloneTune=${tuneSummary})`);
+console.log(`PASS: tscircuit autorouter E2E (runtime=${path.basename(process.execPath)}, version=${probeJson.version}, busSkew=${busSkew.toFixed(3)}mm, dpSkew=${dpSkew.toFixed(3)}mm, standaloneTune=${tuneSummary}, hookApplied=${hookApplied})`);

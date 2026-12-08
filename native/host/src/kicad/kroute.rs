@@ -654,6 +654,7 @@ pub fn comb_nets(
                 vias,
                 via,
                 planes: false,
+                deadline,
             };
             match route_net(b, &net, &o) {
                 Ok(r) if !r.tracks.is_empty() => {
