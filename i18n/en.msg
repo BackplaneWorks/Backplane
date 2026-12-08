@@ -6256,3 +6256,8 @@ focus.zone.radar.empty = Nothing drifting. Commitments and active projects are o
 focus.act.delegate = Delegate
 focus.act.drop = Drop
 focus.act.park = Park
+
+eda.editors = Editors
+eda.backend = EDA backend
+eda.backend.detail = Choose the source for the Board, Schematic, and 3D tabs.
+eda.auto = Auto

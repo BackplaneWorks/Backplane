@@ -3,7 +3,7 @@
 
 export type WebThemePref = "auto" | "dark" | "light";
 export type WebLocalePref = "auto" | "en" | "es" | "ja";
-export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "about";
+export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "editors" | "about";
 export type SettingsGroupId = "general" | "workspace" | "system";
 
 export interface SettingsGroupMeta {
@@ -56,6 +56,8 @@ export function canonSettingsPage(raw: string | null | undefined): SettingsPageI
     case "voice":
     case "ring":
       return "voice";
+    case "editors":
+      return "editors";
     case "machines":
     case "devices":
     case "home":
@@ -267,6 +269,10 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
       "tailscale", "vpn", "remote", "host", "home", "cloud", "vm", "assistant", "always-on",
       "server", "move", "online", "away", "queued", "linked",
     ],
+  },
+  {
+    id: "editors", group: "workspace", title: "Editors", headerTitle: "Hardware & Editors",
+    subtitle: "PCB and schematic editors.", icon: "sliders", keywords: ["eda", "backend", "tscircuit", "kicad", "board", "schematic"],
   },
   {
     id: "about",

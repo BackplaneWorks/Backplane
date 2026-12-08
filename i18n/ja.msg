@@ -6279,3 +6279,8 @@ focus.zone.radar.empty = 停滞はありません。コミットメントと進�
 focus.act.delegate = 委任
 focus.act.drop = 取り下げ
 focus.act.park = 保留
+
+eda.editors = エディター
+eda.backend = EDA バックエンド
+eda.backend.detail = 基板、回路図、3D タブのソースを選択します。
+eda.auto = 自動

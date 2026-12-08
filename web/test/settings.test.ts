@@ -83,8 +83,8 @@ describe("Web Settings model", () => {
   test("defines clean grouped pages with valid group references and canonical IA order", () => {
     const groupIds = new Set(SETTINGS_GROUPS.map((g) => g.id));
     expect(SETTINGS_GROUPS.map((g) => g.label)).toEqual(["App", "Workspace", "System"]);
-    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "about"]);
-    expect(SETTINGS_PAGES.map((p) => p.title)).toEqual(["General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "About"]);
+    expect(SETTINGS_PAGES.map((p) => p.id)).toEqual(["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"]);
+    expect(SETTINGS_PAGES.map((p) => p.title)).toEqual(["General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "Editors", "About"]);
     const groupById = new Map(SETTINGS_GROUPS.map((g) => [g.id, g.label]));
     const seenIds = new Set<string>();
     const seenTitles = new Set<string>();
@@ -109,7 +109,7 @@ describe("Web Settings model", () => {
 
   test("filterSettingsNav returns all pages with no hits when query is empty", () => {
     const res = filterSettingsNav(SETTINGS_PAGES, SAMPLE_ITEMS, "   ");
-    expect(res.map((m) => m.page.id)).toEqual(["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "about"]);
+    expect(res.map((m) => m.page.id)).toEqual(["general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"]);
     expect(res.every((m) => m.hits.length === 0)).toBe(true);
   });
 
