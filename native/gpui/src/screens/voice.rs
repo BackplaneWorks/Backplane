@@ -108,7 +108,7 @@ impl Win {
             "countdown" => {
                 let ms = f["ms"].as_u64().unwrap_or(0);
                 self.screens.voice.countdown = (ms > 0).then(|| (thread.clone(), std::time::Instant::now() + std::time::Duration::from_millis(ms)));
-                if ms > 0 { cx.spawn(async move |w, cx| { for _ in 0..(ms / 100 + 2) { cx.background_executor().timer(std::time::Duration::from_millis(100)).await; if w.update(cx, |_, cx| cx.notify()).is_err() { break } } }).detach(); }
+                if ms > 0 { cx.spawn(async move |w, cx| { for _ in 0..(ms / 100 + 2) { cx.background_executor().timer(std::time::Duration::from_millis(100)).await; prof_cause!("voice.meter"); if w.update(cx, |_, cx| cx.notify()).is_err() { break } } }).detach(); }
             }
             _ => {}
         }
@@ -152,12 +152,12 @@ impl Win {
             // it goes now, shown at once like a typed message; Undo is on its bubble for a moment (the composer is free for the next words)
             let mut voice = f["voice"].clone(); if self.screens.voice.typed.remove(thread) { voice["edited"] = json!(true) } self.screens.voice.meta.remove(thread);
             self.voice_post(thread, &text, voice, cx); self.screens.voice.flash = Some(std::time::Instant::now());
-            cx.spawn(async move |w, cx| { cx.background_executor().timer(UNDO_ON_BUBBLE).await; let _ = w.update(cx, |w, cx| { w.screens.voice.recent.take_if(|r| r.3.elapsed() >= UNDO_ON_BUBBLE); cx.notify() }); }).detach();
+            cx.spawn(async move |w, cx| { cx.background_executor().timer(UNDO_ON_BUBBLE).await; prof_cause!("voice.undo"); let _ = w.update(cx, |w, cx| { w.screens.voice.recent.take_if(|r| r.3.elapsed() >= UNDO_ON_BUBBLE); cx.notify() }); }).detach();
             return
         }
         let v = &mut self.screens.voice; v.next += 1; let id = v.next;
         v.pending = Some(Pending { id, thread: thread.to_string(), text, cmd: cmd.clone() }); if cmd == "send" { v.flash = Some(std::time::Instant::now()) }
-        cx.spawn(async move |w, cx| { cx.background_executor().timer(FLASH).await; let _ = w.update(cx, |_, cx| cx.notify()); cx.background_executor().timer(UNDO - FLASH).await; let _ = w.update(cx, |w, cx| w.voice_deliver(id, cx)); }).detach();
+        cx.spawn(async move |w, cx| { cx.background_executor().timer(FLASH).await; prof_cause!("voice.flash"); let _ = w.update(cx, |_, cx| cx.notify()); cx.background_executor().timer(UNDO - FLASH).await; let _ = w.update(cx, |w, cx| w.voice_deliver(id, cx)); }).detach();
     }
     /// A dictated message goes now: through the outbox (turn.start, mode steer: it steers a running turn), with what the hub tells the agent of it,
     /// shown at once in the open thread.
@@ -196,7 +196,7 @@ impl Win {
             /* i18n-ok: drawn through trs in pending_view */ "Sent by voice"
         /* i18n-ok: drawn through trs in pending_view */ } else { "Draft cleared by voice" };
         self.screens.voice.said = Some((line.to_string(), std::time::Instant::now()));
-        cx.spawn(async move |w, cx| { cx.background_executor().timer(SAID).await; let _ = w.update(cx, |_, cx| cx.notify()); }).detach();
+        cx.spawn(async move |w, cx| { cx.background_executor().timer(SAID).await; prof_cause!("voice.said"); let _ = w.update(cx, |_, cx| cx.notify()); }).detach();
         cx.notify();
     }
     /// Always on: listening starts in the open thread (the hub picks Bub's chat when none is), after what is typed there.

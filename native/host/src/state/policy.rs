@@ -10,7 +10,7 @@ use super::watchdog;
 use crate::state::State;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{RwLock, RwLockWriteGuard};
 
 /// Settings the lean copy keeps: what the policies read (autosettle, liveness, wakes, locks, launches, the star ledger, told/alert/summary
 /// records) and nothing that grows with the log for its own sake (`stopped.<msg>`, `failed.<msg>`, token totals, uber op lines, session and
@@ -139,17 +139,17 @@ impl Policy {
     }
     /// The lock, even after a panic inside it: the copy may be half-folded then, so it is flagged and the host folds the log again
     /// (`take_poisoned`); until that finishes the policies decide nothing, and a later batch never panics on the poisoned lock.
-    fn lock(&self) -> RwLockWriteGuard<'_, Inner> {
-        self.inner.write().unwrap_or_else(|p| {
+    fn lock(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ {
+        prof_lock!("state.write", self.inner.write().unwrap_or_else(|p| {
             self.poisoned.store(true, Ordering::SeqCst);
             self.inner.clear_poison(); // the flag, not the lock, remembers it from here
-            let mut g = p.into_inner(); g.booting = Some(vec![]); g
-        })
+            let mut g: RwLockWriteGuard<'_, Inner> = p.into_inner(); g.booting = Some(vec![]); g
+        }))
     }
     /// The lock for reading (views, the ticker, a provider line): readers hold it together. Poisoned (a writer panicked), the write side
     /// flags it and starts the refold first, as `lock` does.
-    fn shared(&self) -> RwLockReadGuard<'_, Inner> {
-        match self.inner.read() { Ok(g) => g, Err(p) => { drop(p); drop(self.lock()); self.inner.read().unwrap_or_else(|p| p.into_inner()) } }
+    fn shared(&self) -> impl std::ops::Deref<Target = Inner> + '_ {
+        prof_lock!("state.read", match self.inner.read() { Ok(g) => g, Err(p) => { drop(p); drop(self.lock()); self.inner.read().unwrap_or_else(|p| p.into_inner()) } })
     }
     /// true once after the lock was found poisoned: the caller starts the fold of the log again
     /// The star nudge's count (STARN Star.accept) for one accepted human prompt (the caller's accepted-input boundary: turn.start, bots.say/post/tell from a

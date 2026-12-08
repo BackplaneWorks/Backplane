@@ -27,6 +27,7 @@ pub fn top_plan(moods: &[&str], max: usize) -> (Vec<usize>, usize, bool) {
 impl Backplane {
     /// The pill for the top bar's right group; none while the hub has no bots.
     pub(crate) fn top_crew(&mut self, cx: &mut Context<Self>, light: bool) -> Option<AnyElement> {
+        prof!("ui.crew.top");
         let c = |n: &str| theme::color(light, n);
         let started = self.started;
         let bots = self.crew_bots();

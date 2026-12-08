@@ -181,6 +181,7 @@ mod tests {
 }
 
 pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool, mut review_panel: Option<AnyElement>) -> AnyElement {
+    prof!("ui.viewer.tiles");
     use super::pane_header::{pane_header, Controls, Header, Identity};
     use super::panestate::{self, PaneState};
     use crate::i18n::trs;

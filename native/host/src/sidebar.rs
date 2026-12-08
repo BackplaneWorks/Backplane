@@ -344,6 +344,7 @@ pub struct Plan<'a> {
 }
 
 pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
+    prof!("present.sidebar.plan");
     let ix = signal::index(st);
     let mut kids_by: HashMap<&str, Vec<&str>> = HashMap::new();
     {
@@ -575,6 +576,7 @@ pub fn merge_ordered<T, K: Ord>(lists: Vec<Vec<T>>, key: &dyn Fn(&T) -> K) -> Ve
 }
 /// Every thread row of another machine's project carries that machine's marker (`crate::mirror::mark_of`) and name; this machine's rows carry none.
 pub fn label_rows(project: &mut Value, mark: &Value) {
+    prof!("present.sidebar.rows");
     if mark.is_null() { return }
     for k in ["threads", "snoozed", "settled", "archived"] { if let Some(a) = project[k].as_array_mut() { for r in a { r["machine"] = mark["name"].clone(); r["mark"] = mark.clone(); } } }
 }

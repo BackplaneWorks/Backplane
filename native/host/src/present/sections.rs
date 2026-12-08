@@ -1070,6 +1070,7 @@ fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value {
 
 /// The sections, top to bottom. `bub` is the uberbot's sidebar row (screen.rs `bots`), or null.
 pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value {
+    prof!("present.sections");
     let facts_of: Vec<Vec<Th>> = rows.iter().map(|p| p.threads.iter().map(|t| facts(st, p, t, c.now)).filter(listed).collect()).collect();
     let mut out = vec![];
     if bub.is_object() { out.push(json!({"id":"bub","kind":"bub","title":"","rows":[bub]})); }
@@ -1416,6 +1417,7 @@ pub fn folder_gone(p: &MergedProject) -> &'static str {
     if gone { "This folder is gone." } else { "" }
 }
 pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: bool) -> Value {
+    prof!("present.sections.page");
     let Some(p) = rows.iter().find(|p| p.key == key) else { return Value::Null };
     let ths: Vec<Th> = p.threads.iter().map(|t| facts(st, p, t, c.now)).filter(listed).collect();
     let (mut running, mut needs, mut recent, mut done) = (vec![], vec![], vec![], vec![]);

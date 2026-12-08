@@ -1,5 +1,6 @@
 //! state-probe NOW BATCH|none CHUNK...: fold the logs with the Rust State and print {tick, meta, quiet}: Auto.changes at NOW and the
 //! commit-path events (LEAN=1: with the lean state the policy host runs on) for the BATCH file.
+#[macro_use] #[path = "../devprof_macros.rs"] mod devprof_macros;
 #[path = "../state/mod.rs"]
 mod state;
 #[path = "../shelf.rs"]

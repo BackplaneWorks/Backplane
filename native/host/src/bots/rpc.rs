@@ -207,13 +207,14 @@ impl Bots {
     /// Non-blocking world lock attempt for synchronous tool-listing checks.
     pub(super) fn world_try_lock(&self) -> Result<MutexGuard<'_, World>, tokio::sync::TryLockError> { self.world.try_lock() }
     /// The world caught up with the log; the guard is the lock a request holds from decision to commit.
-    pub async fn world(&self) -> MutexGuard<'_, World> {
-        let mut g = self.world.lock().await;
+    pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
+        let mut g = prof_lock!("bots.world", self.world.lock().await);
         let behind = self.hub.store.len().saturating_sub(g.lines_seen());
         if behind > 4096 { // a long catch-up runs off the workers
             let store = self.hub.store.clone(); let mut w = std::mem::take(&mut *g);
             *g = tokio::task::spawn_blocking(move || { if let Err(e) = w.sync(&store) { eprintln!("bots: reading the log: {e:#}") } w }).await.unwrap_or_default();
         } else if behind > 0 {
+            prof!("bots.world.sync");
             if let Err(e) = g.sync(&self.hub.store) { eprintln!("bots: reading the log: {e:#}") }
         }
         if behind > 0 { self.refresh_threads(&g) }

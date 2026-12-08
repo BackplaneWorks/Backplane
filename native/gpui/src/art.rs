@@ -357,7 +357,7 @@ fn cat_tick(window: &mut Window, cx: &mut App) {
     let view = window.try_current_view();
     if !WAITING.with(|w| w.borrow_mut().insert(view)) { return }
     window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(CAT_STEP).await;
+        cx.background_executor().timer(CAT_STEP).await; prof_cause!("anim.cat");
         WAITING.with(|w| w.borrow_mut().remove(&view));
         let _ = cx.update(|window, cx| match view {
             Some(v) => cx.notify(v),

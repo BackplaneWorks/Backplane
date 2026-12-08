@@ -166,6 +166,7 @@ fn url_ok(u: &str) -> bool { (u.starts_with("http://") || u.starts_with("https:/
 
 /// Opt-in Executive Focus / Chief-of-Staff settings (Uberbot extension; off by default).
 fn focus_rows(st: &State) -> Vec<Value> {
+    prof!("present.settings.focus");
     let enabled = set(st, crate::bots::focus::SETTING_ENABLED, "off") == "on";
     let mut r = vec![row(
         "Executive Focus (Chief of Staff)",
@@ -1405,6 +1406,7 @@ pub fn mark_changed(rows: &mut [Value], fresh: &[Value]) {
 /// The rows shown while the dialog is open: the page menu (no page chosen) or one page, its first row the way back. A page's rows say what
 /// differs from a fresh hub (`mark_changed`), but setup's, which read the disk.
 pub fn view(st: &State, session: &Value, info: &Value) -> Value {
+    prof!("present.settings");
     let p = page(session);
     let rows = if p.is_empty() {
         // `words`, `notes`, `also`: what the page holds, for a client's search (the desktop finds "Group projects" under Appearance, Quiet hours by "night")

@@ -47,6 +47,7 @@ impl NativeSidebar {
     /// it pages (`membershipDigest`, the list's ids in order), so a log line that leaves a list as it was leaves its page, and its cursor, as they were (a cursor
     /// that carried the revision changed in every project on every line, and a remote view's unchanged update was those cursors, resent).
     pub fn prepare(p: &Value, mode: &str, query: &str, open: &Value, owners: Vec<String>) -> Option<Self> {
+        prof!("present.sidebar.prepare");
         if p["nativeSidebar"] != json!(1) || !key_valid(text(p,"nativeKey")) { return None }
         let old_ctx = parse(text(&p["local"], &format!("{PREFIX}context")));
         let mut ctx = json!({"hub":text(p,"hub"),"generation":text(p,"generation"),"epoch":text(p,"epoch"),

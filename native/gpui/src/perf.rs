@@ -143,28 +143,37 @@ fn sample() -> Sample {
 
 /// Whether the overlay is up.
 #[inline] pub fn on() -> bool { ON.load(Relaxed) }
+/// Whether the frame hooks run: the overlay is up, or this is a dev-profile build (devprof.rs measures every frame). A constant `on()` otherwise.
+#[inline] pub fn hooked() -> bool { on() || cfg!(feature = "dev-profile") }
 fn with<R>(f: impl FnOnce(&mut Perf, f64) -> R) -> Option<R> { STATE.with(|s| s.borrow_mut().as_mut().map(|(t0, p)| { let t = t0.elapsed().as_secs_f64() * 1000.0; f(p, t) })) }
 /// The key: up from empty, or down with everything measured dropped. Answers whether it is up now.
 pub fn toggle() -> bool {
     let up = !on(); STATE.with(|s| *s.borrow_mut() = up.then(|| (Instant::now(), Perf::default()))); ON.store(up, Relaxed); up
 }
 /// A frame from the hub (the one hook off the window's thread).
-#[inline] pub fn wire(bytes: usize) { if on() { WIRE_MSGS.fetch_add(1, Relaxed); WIRE_BYTES.fetch_add(bytes as u64, Relaxed); } }
-pub fn frame_start() { with(|p, t| p.frame_start(t)); }
-pub fn built() { with(|p, t| p.built(t)); }
-pub fn frame_end() { with(|p, t| p.frame_end(t)); }
-fn stamp(phase: Phase, name: &'static str) { with(|p, t| p.stamp(phase, name, t)); }
+#[inline] pub fn wire(bytes: usize) { prof_only! { crate::devprof::wire(bytes); } if on() { WIRE_MSGS.fetch_add(1, Relaxed); WIRE_BYTES.fetch_add(bytes as u64, Relaxed); } }
+pub fn frame_start() { prof_only! { crate::devprof::frame_start(); } with(|p, t| p.frame_start(t)); }
+pub fn built() { prof_only! { crate::devprof::built(); } with(|p, t| p.built(t)); }
+pub fn frame_end() { prof_only! { crate::devprof::frame_end(); } with(|p, t| p.frame_end(t)); }
+fn stamp(phase: Phase, name: &'static str) { prof_only! { crate::devprof::stamp(phase == Phase::Paint, name); } with(|p, t| p.stamp(phase, name, t)); }
+#[cfg(feature = "dev-profile")]
+pub fn stamp_pub(paint: bool, name: &'static str) { stamp(if paint { Phase::Paint } else { Phase::Prepaint }, name) }
 /// A hub event handled, which took from `t0` to now.
-pub fn event(name: &'static str, t0: Instant) { with(|p, t| p.event(name, t, t0.elapsed().as_secs_f64() * 1000.0)); }
+pub fn event(name: &'static str, t0: Instant) { prof_only! { crate::devprof::event(name, t0); } with(|p, t| p.event(name, t, t0.elapsed().as_secs_f64() * 1000.0)); }
 /// A picture applied: where its time went, and when the hub's frame arrived (hub>px counts from there, the wait for the window's thread included).
-pub fn picture(x: &Timing, apply_ms: f64) { with(|p, t| p.picture(t, x, apply_ms, x.at.map_or(t, |i| t - i.elapsed().as_secs_f64() * 1000.0))); }
+pub fn picture(x: &Timing, apply_ms: f64) { prof_only! { crate::devprof::picture(x, apply_ms); } with(|p, t| p.picture(t, x, apply_ms, x.at.map_or(t, |i| t - i.elapsed().as_secs_f64() * 1000.0))); }
 /// The overlay's text, for the script's `{"read":"perf"}`.
 pub fn lines() -> Option<Vec<String>> { with(|p, _| p.lines.iter().map(|l| l.to_string()).collect()) }
 
 /// A region starts here: nothing at all while the overlay is hidden.
 pub fn mark(name: &'static str) -> Option<AnyElement> {
-    on().then(|| canvas(move |_, _, _| stamp(Phase::Prepaint, name), move |_, _, _, _| stamp(Phase::Paint, name)).absolute().size_0().into_any_element())
+    hooked().then(|| canvas(move |_, _, _| stamp(Phase::Prepaint, name), move |_, _, _, _| stamp(Phase::Paint, name)).absolute().size_0().into_any_element())
 }
+/// What a dev-profile build draws over the window every frame: the input probe (unless the overlay, which has its own, is up) and the HUD when it is on. Nothing otherwise.
+#[cfg(feature = "dev-profile")]
+pub fn dev_elements(light: bool) -> Vec<AnyElement> { let mut v: Vec<AnyElement> = crate::devprof::hud(light).into_iter().collect(); if !on() { v.push(crate::devprof::probe()) } v }
+#[cfg(not(feature = "dev-profile"))]
+#[inline] pub fn dev_elements(_light: bool) -> [AnyElement; 0] { [] }
 /// The overlay: top right, over everything, with no hit regions (a press goes through to what is under it). Its last element closes the last region and listens for input
 /// (only while painted, so hidden there is no listener), in the capture phase so the time starts before anything handles the event.
 pub fn overlay(light: bool, key: &str) -> AnyElement {
@@ -177,6 +186,11 @@ pub fn overlay(light: bool, key: &str) -> AnyElement {
         window.on_mouse_event(|_: &MouseDownEvent, phase, _, _| if phase == DispatchPhase::Capture { with(|p, t| p.input(t)); });
         window.on_mouse_event(|_: &ScrollWheelEvent, phase, _, _| if phase == DispatchPhase::Capture { with(|p, t| p.input(t)); });
         window.on_key_event(|_: &KeyDownEvent, phase, _, _| if phase == DispatchPhase::Capture { with(|p, t| p.input(t)); });
+        prof_only! {
+            window.on_mouse_event(|_: &MouseDownEvent, phase, _, _| if phase == DispatchPhase::Capture { crate::devprof::input("mouse") });
+            window.on_mouse_event(|_: &ScrollWheelEvent, phase, _, _| if phase == DispatchPhase::Capture { crate::devprof::input("scroll") });
+            window.on_key_event(|_: &KeyDownEvent, phase, _, _| if phase == DispatchPhase::Capture { crate::devprof::input("key") });
+        }
     }).absolute().size_0();
     deferred(div().absolute().top(px(60.)).right(px(84.)).px_2().py_1().bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).text_size(crate::scale::tpx(11.)).line_height(crate::scale::tpx(15.)).font(art::mono_font()).whitespace_nowrap()
         .children(mark("overlay")).children(lines.into_iter().map(|l| div().child(l))).child(end)).with_priority(1000).into_any_element()
@@ -248,7 +262,7 @@ mod tests {
     }
     #[test] fn resident_memory_is_read_from_status() { assert_eq!(rss_of("Name:\tx\nVmPeak:\t9 kB\nVmRSS:\t  2048 kB\n"), Some(2.0)); assert_eq!(rss_of("Name:\tx\n"), None); }
     #[test] fn hidden_it_measures_nothing_and_up_it_starts_empty() {
-        assert!(!on()); assert!(mark("x").is_none(), "no element"); let n = WIRE_MSGS.load(Relaxed);
+        assert!(!on()); assert_eq!(mark("x").is_some(), cfg!(feature = "dev-profile"), "no element unless dev-profile measures every frame"); let n = WIRE_MSGS.load(Relaxed);
         wire(10); frame_start(); built(); frame_end(); event("picture", Instant::now()); assert_eq!(WIRE_MSGS.load(Relaxed), n); assert_eq!(lines(), None);
         assert!(toggle() && on()); wire(10); assert_eq!(WIRE_MSGS.load(Relaxed), n + 1); frame_start(); built(); frame_end(); assert_eq!(with(|p, _| p.stats("span", "frame").n), Some(1));
         assert!(!toggle()); assert_eq!(with(|_, _| ()), None, "what it measured is dropped"); assert!(toggle()); assert_eq!(with(|p, _| p.rows.len()), Some(0)); toggle();

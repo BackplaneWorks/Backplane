@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core"]
-default-members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core"]
+members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core", "crates/bp-prof"]
+default-members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core", "crates/bp-prof"]
 
 [package]
 name = "backplane-hub"
@@ -54,12 +54,17 @@ test = false
 [features]
 # test/update only: trust one more update key, read at run time (update/rel.rs). Never in a release: release.yml refuses a binary carrying it.
 e2e-trust = []
+# DEVELOPERS ONLY (docs/DEV-PROFILE.md): extreme profiling (RPC/lock/presenter/commit spans, slow traces, `backplane-hub dev-profile`, `dev.profile.*`).
+# Off by default; `BACKPLANE_DEV_PROFILE=1 scripts/dev-build.sh` turns it on locally. Never in a nightly or release: release.yml/nightly.yml refuse a binary
+# carrying bp_prof::MARKER (scripts/check-no-dev-profile.sh). Without it bp-prof is not even compiled in and every hook (src/devprof_macros.rs) is empty.
+dev-profile = ["dep:bp-prof"]
 
 [dependencies]
 bp-md = { path = "crates/bp-md" }
 bp-bundled = { path = "crates/bp-bundled" }
 bp-plat = { path = "crates/bp-plat" }
 bp-kicad-core = { path = "crates/bp-kicad-core" }
+bp-prof = { path = "crates/bp-prof", optional = true }
 anyhow = "1"
 libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

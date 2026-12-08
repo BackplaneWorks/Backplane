@@ -2114,6 +2114,7 @@ impl WorkingPulse {
 }
 impl Render for WorkingPulse {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        prof!("ui.timeline.view");
         let (d, dots) = crate::part::pulse(self.started.elapsed());
         if !self.ticking {
             self.ticking = true;

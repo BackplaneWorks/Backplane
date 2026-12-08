@@ -1,5 +1,6 @@
 //! Counts-only screen audit. No hub, helpers, agents or writes; bodies are read one indexed page at a time.
 //! Only synthetic logs are accepted; stdout contains counts and fixed refusal labels, never content or ids.
+#[macro_use] #[path = "../devprof_macros.rs"] mod devprof_macros;
 #[path="../state/mod.rs"] mod state;
 #[path="../store.rs"] mod store;
 use bp_plat::plat;

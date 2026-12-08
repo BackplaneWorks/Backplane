@@ -118,7 +118,7 @@ impl Bots {
     }
 
     /// The firing of one routine: `w` is the world it was decided on, let go before any delivery (an agent's actor must never wait on a lock held for it)
-    async fn fire_commit(&self, r: &Routine, w: tokio::sync::MutexGuard<'_, World>, now: u64, i: usize, gate: bool) -> Result<bool, String> {
+    async fn fire_commit(&self, r: &Routine, w: impl std::ops::DerefMut<Target = World> + Send + '_, now: u64, i: usize, gate: bool) -> Result<bool, String> {
         let alert_prev = if r.kind == "remind" { let th = w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default(); self.hub.setting(&format!("alert.{th}")).await.unwrap_or_default() } else { String::new() };
         let nr = self.hub.setting("notify.reminders").await.unwrap_or_default();
         let Some((mut ev, wake, filing)) = self.fire(&w, r, now, i, &alert_prev, &nr) else { return Ok(false) };

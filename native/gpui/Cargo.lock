@@ -526,6 +526,7 @@ dependencies = [
  "base64 0.22.1",
  "blade-graphics",
  "blade-macros",
+ "bp-prof",
  "bytemuck",
  "cef",
  "embed-resource",
@@ -735,6 +736,13 @@ dependencies = [
  "futures-io",
  "futures-lite 2.6.1",
  "piper",
+]
+
+[[package]]
+name = "bp-prof"
+version = "0.16.4"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

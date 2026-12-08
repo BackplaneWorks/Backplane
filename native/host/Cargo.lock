@@ -69,6 +69,7 @@ dependencies = [
  "bp-kicad-core",
  "bp-md",
  "bp-plat",
+ "bp-prof",
  "cfb",
  "ed25519-compact",
  "embed-resource",
@@ -158,6 +159,13 @@ dependencies = [
  "serde_json",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "bp-prof"
+version = "0.16.4"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

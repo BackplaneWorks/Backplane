@@ -316,7 +316,7 @@ fn pad_bindings(all: &[KeyBinding], close: &str) -> Vec<KeyBinding> {
     }
     v
 }
-pub fn bind_all(cx: &mut App, l: &Local) { cx.clear_key_bindings(); cx.bind_keys(bindings(l)); }
+pub fn bind_all(cx: &mut App, l: &Local) { cx.clear_key_bindings(); cx.bind_keys(bindings(l)); prof_only! { crate::devprof::bind(cx); } }
 
 /// The sidebar's threads, project by project: (project id, thread ids).
 pub fn sidebar(data: &Value) -> Vec<(String, Vec<String>)> {
@@ -577,7 +577,7 @@ impl Backplane {
     fn key_go(&mut self, id: Option<String>, cx: &mut Context<Self>) { if let Some(id) = id { self.select_id(id, cx); self.want_focus = true; } }
     /// The overlay up or down. Going up it asks for one more frame, so a quiet window shows the numbers of the frame that opened it instead of "measuring"; that is the only frame it ever asks for.
     fn perf_toggle(&mut self, cx: &mut Context<Self>) {
-        if crate::perf::toggle() { cx.spawn(async move |this, cx| { cx.background_executor().timer(crate::perf::REFRESH).await; let _ = this.update(cx, |_, cx| cx.notify()); }).detach(); }
+        if crate::perf::toggle() { cx.spawn(async move |this, cx| { cx.background_executor().timer(crate::perf::REFRESH).await; prof_cause!("perf.overlay"); let _ = this.update(cx, |_, cx| cx.notify()); }).detach(); }
         cx.notify();
     }
 }
@@ -631,6 +631,7 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, CycleLayers, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.key_layers(w, cx));
     let el = on!(el, ToggleViewerWindow, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.viewer_window_toggle(Some(w), cx));
     let el = on!(el, PerfOverlay, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.perf_toggle(cx));
+    #[cfg(feature = "dev-profile")] let el = on!(el, crate::devprof::ToggleHud, |_: &mut Backplane, _, cx: &mut Context<Backplane>| crate::devprof::toggle(cx));
     let el = on!(el, FoldProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_fold(true, cx));
     let el = on!(el, UnfoldProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_fold(false, cx));
     let el = on!(el, CommentKicad, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.kcomment_key(w, cx));

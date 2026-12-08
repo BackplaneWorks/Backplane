@@ -72,6 +72,7 @@ pub fn diff_files(hub_info: &Value, thread: &str) -> usize {
 }
 
 pub fn rail(input: RailInput<'_>) -> Value {
+    prof!("present.rail");
     let mut entries = Vec::new();
     let page = if input.diff && !input.no_project { "diff" } else { input.page };
     let add = |entries: &mut Vec<Value>, id: &str, label, icon, group, key, why: Option<&str>| {

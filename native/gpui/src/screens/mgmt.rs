@@ -303,7 +303,7 @@ pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut
             PlanStep::Open => { app.screens.mgmt.plan_next = None; if loaded && st["open"] != "plan" { set(app, toggled(&st, "plan"), json!({"open": "plan"}), cx); } }
             PlanStep::Pick(v) => { app.screens.mgmt.plan_next = Some((rel, at, true)); crate::viewers::boards::pick(app, v, cx); }
             // looked at again in a second (the board's page or list may come with no other change to draw); a few seconds at most
-            PlanStep::Wait => { cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_secs(1)).await; let _ = this.update(cx, |_, cx| cx.notify()); }).detach(); }
+            PlanStep::Wait => { cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_secs(1)).await; prof_cause!("mgmt.plan_wait"); let _ = this.update(cx, |_, cx| cx.notify()); }).detach(); }
         }
     }
     let st = app.screens.mgmt.state();

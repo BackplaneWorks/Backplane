@@ -195,6 +195,11 @@ jobs:
           check_no_e2e_trust "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" "backplane-hub"
           # the guard compiles the same updater for `backplane builds keep` (the desktop app's own updates where no guard runs)
           check_no_e2e_trust "native/guard/target/release/backplane${{ runner.os == 'Windows' && '.exe' || '' }}" "backplane"
+      - name: no developer profiling in a release or nightly
+        shell: bash
+        run: |
+          # feature dev-profile (docs/DEV-PROFILE.md) is for a developer's local build only: a binary carrying its marker, or a workflow that turns it on, is refused
+          scripts/check-no-dev-profile.sh "native/host/target/release/backplane-hub${{ runner.os == 'Windows' && '.exe' || '' }}" "native/gpui/target/release/backplane-gpui${{ runner.os == 'Windows' && '.exe' || '' }}"
       # The Bun version here is deploy/bun-version's: change them together, and update deploy/licenses/bun (NOTICE.md and Bun's LICENSE.md at that tag)
       # whenever it changes. scripts/licenses.sh refuses a package built with a Bun the notices do not name.
       # bun for the browser helper. Its download server has answered 504 more than once: a pinned version, kept in the Actions cache, and

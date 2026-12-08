@@ -364,6 +364,7 @@ fn small_btn(cx: &mut Context<Backplane>, light: bool, id: &str, icon: &'static 
 
 /// `actions`: the viewer pane's own controls (screens::viewer), at the end of the page's bar.
 pub fn files_page(cx: &mut Context<Backplane>, light: bool, files: &Value, ui: &FilesUi, actions: super::pane_header::Header) -> AnyElement {
+    prof!("ui.viewer.files");
     let bar = super::pane_header::pane_header(light, actions.identity, files_tools(cx, files), actions.controls);
     files_body(cx, light, files, ui, Some(bar))
 }
@@ -469,6 +470,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
 
 /// An image, PDF or text file the hub opened from the Files tab: a bar (Back, name, Download) over the preview.
 pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, open: &str, viewer: &Value, ui: &FilesUi, images: &super::images::Images, target: Option<&Target>, actions: AnyElement) -> AnyElement {
+    prof!("ui.viewer.preview");
     let c = |n: &str| theme::color(light, n);
     let name = viewer["file"]["name"].as_str().unwrap_or("").to_string();
     let url = viewer["file"]["url"].as_str().unwrap_or("").to_string();

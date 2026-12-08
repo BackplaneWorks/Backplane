@@ -6,7 +6,8 @@
 #   scripts/main-build.sh status     running or not, the tip it built last, the tip that failed
 # It builds in a checkout of its own (default <repo>/.backplane/worktrees/main-build, detached at the tip: a worktree of the one clone, like every lane), so no worker's untracked files or half edits are in a build, with one shared
 # target directory per crate (default ~/.cache/main-build). Always the newest tip, never a dropped build: a merge while a build runs lets it finish (and publish if it passed), then the newest tip is built. A tip that failed is not
-# tried again; the bar says why until a newer tip lands. It fetches origin every MAIN_FETCH s (default 60), so a push made elsewhere (jlcjak's) is built too. Env: MAIN_BRANCH (main), MAIN_REMOTE (origin), MAIN_WT, MAIN_TARGET, GPUI_DEV_DIR, MAIN_POLL (s, default 3), MAIN_MIN_FREE_GB (20), MAIN_JANITOR_EVERY (s, 3600), MAIN_JANITOR_FREE_GB (150), and dev-build.sh's.
+# tried again; the bar says why until a newer tip lands. It fetches origin every MAIN_FETCH s (default 60), so a push made elsewhere (jlcjak's) is built too. Env: MAIN_BRANCH (main), MAIN_REMOTE (origin), MAIN_WT, MAIN_TARGET, GPUI_DEV_DIR, MAIN_POLL (s, default 3), MAIN_MIN_FREE_GB (20), MAIN_JANITOR_EVERY (s, 3600), MAIN_JANITOR_FREE_GB (150), and dev-build.sh's
+# (BACKPLANE_DEV_PROFILE=1 scripts/main-build.sh: your own main builds with developer profiling, docs/DEV-PROFILE.md; never a nightly or release).
 # The disk janitor (worktree-gc.sh --apply: landed worktrees, idle target dirs, stale bp-tmp entries, sccache over its cap) runs every MAIN_JANITOR_EVERY s, and every 5 minutes
 # while the disk has under MAIN_JANITOR_FREE_GB (150 GB) free, so it acts long before the guard's "Disk nearly full" (under 75 GB on a machine with this janitor, BACKPLANE_DISK_WARN_GB); what it frees goes to $DEV/janitor.log.
 # $DEV/janitor points at it: the guard runs it too before it tells the person the disk is full.

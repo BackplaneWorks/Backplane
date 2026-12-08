@@ -206,7 +206,7 @@ impl Hub {
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page, bb) = match self.window_for(&p, before, shown.as_deref()).await { Some((w, pg, bb)) => (Some(w), Some(pg), bb), None => (None, None, false) };
+        let (window, page, bb) = match { prof!("view.window_for"); self.window_for(&p, before, shown.as_deref()).await } { Some((w, pg, bb)) => (Some(w), Some(pg), bb), None => (None, None, false) };
         if let (Some(w), Some(o)) = (&window, params.as_object_mut()) { o.insert("window".into(), w.clone()); }
         if let (Some(pg), Some(_)) = (&page, params.as_object_mut()) {
             let th = shown.as_deref().unwrap_or("");
@@ -244,7 +244,7 @@ impl Hub {
         // the picture is built on the blocking pool: the Rust screens are synchronous (tens of ms of sidebar for a big home, and a wait on the policies'
         // lock while a commit holds it), and on a runtime worker they held up every other connection's reads and writes scheduled there
         let presented = { let pr = self.presenter.clone(); let pp = params.clone(); let rt = tokio::runtime::Handle::current();
-            match tokio::task::spawn_blocking(move || rt.block_on(pr.view(&pp))).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
+            match tokio::task::spawn_blocking(prof_carry!(move || { prof!("present.view"); rt.block_on(pr.view(&pp)) })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
         let mut pol = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {} action {:?}{}: {e:#}", params["target"]["kind"].as_str().unwrap_or("?"), params["action"].as_str().unwrap_or(""), field_of(&params)); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
@@ -257,7 +257,7 @@ impl Hub {
         if m == "view.open" { c.view_id = view_id.clone(); c.target = target.clone(); }
         c.lastrev = rev;
         // a view.open keeps the bodies held: the next thread's picture is ops from the last one (the sidebar and chrome are the same), not the whole of it again
-        let mut result = self.assemble(&p, &view_id, rev, &pol);
+        let mut result = { prof!("view.assemble"); self.assemble(&p, &view_id, rev, &pol) };
         // the home (docs/PHONE-DATA.md, The home): where the uberbot lives, for the away row under Bub; a field of the picture, so the keyed delta carries it
         if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
             o.insert("home".into(), crate::net::home::now(&self.arc()).await);

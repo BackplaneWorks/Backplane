@@ -1,5 +1,6 @@
 //! rust-digest CHUNK1 [CHUNK2 ...]: fold events.jsonl files with the Rust State fold and print the canonical digest JSON
 //! (the Rust side of the differential oracle, test/parity/oracle/DIGEST.md).
+#[macro_use] #[path = "../devprof_macros.rs"] mod devprof_macros;
 #[path = "../state/mod.rs"]
 mod state;
 #[path = "../shelf.rs"]

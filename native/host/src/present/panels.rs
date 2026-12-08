@@ -10,6 +10,7 @@ fn set<'a>(st: &'a State, k: String) -> &'a str { st.settings.get(&k).map(String
 
 /// `{count: "3/7", head: "To-do 3/7", now: "the step in progress", rows: [{text, status}]}`, or null while the list is empty or hidden (a new turn of the agent hides a finished list: `todos.visible.<t>` is "0").
 pub fn todos(st: &State, thread: &str) -> Value {
+    prof!("present.panels");
     let list: Value = serde_json::from_str(set(st, format!("todos.{thread}"))).unwrap_or(Value::Null);
     let items: Vec<&Value> = list.as_array().into_iter().flatten().collect();
     if items.is_empty() || set(st, format!("todos.visible.{thread}")) == "0" { return Value::Null }

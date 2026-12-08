@@ -557,7 +557,7 @@ impl gpui::Element for Element_ {
         let wait = self.input.update(cx, |i, _| { i.blink.seen(sig, focused); if focused && !i.blink.pending { let w = i.blink.wait(); if w.is_some() { i.blink.pending = true; } w } else { None } });
         if let Some(w) = wait {
             let input = self.input.clone();
-            cx.spawn(async move |cx| { cx.background_executor().timer(w).await; let _ = input.update(cx, |i, cx| { i.blink.pending = false; cx.notify(); }); }).detach();
+            cx.spawn(async move |cx| { cx.background_executor().timer(w).await; prof_cause!("composer.blink"); let _ = input.update(cx, |i, cx| { i.blink.pending = false; cx.notify(); }); }).detach();
         }
         let rows = std::mem::take(&mut pre.rows);
         let (scroll, sx, empty, total, follow_sig) = (pre.scroll, pre.scroll_x, pre.empty, pre.total, pre.follow_sig);
@@ -581,6 +581,7 @@ impl gpui::Element for Element_ {
 
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        prof!("ui.composer");
         gpui::div().flex().key_context(self.ctx).track_focus(&self.focus).cursor(CursorStyle::IBeam).w_full()
             .on_action(cx.listener(Self::backspace)).on_action(cx.listener(Self::delete)).on_action(cx.listener(Self::word_backspace)).on_action(cx.listener(Self::word_delete)).on_action(cx.listener(Self::line_backspace)).on_action(cx.listener(Self::line_delete))
             .on_action(cx.listener(Self::left)).on_action(cx.listener(Self::right)).on_action(cx.listener(Self::word_left)).on_action(cx.listener(Self::word_right))
