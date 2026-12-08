@@ -393,7 +393,12 @@ describe("Management strip pure model", () => {
     expect(planStatePill({ id: "c1", state: "proposed" })).toEqual({ label: "Proposed", tone: "warn" });
     expect(planStatePill({ id: "c2", state: "routing", routed: 5, total: 12 })).toEqual({ label: "Routing 5/12", tone: "accent" });
     expect(planStatePill({ id: "c3", state: "failed" })).toEqual({ label: "Failed", tone: "bad" });
-    expect(planStatePill({ id: "c4", state: "blocked", problems: 2 })).toEqual({ label: "Blocked · 2", tone: "bad" });
+    expect(planStatePill({ id: "c4", state: "blocked", problems: 2 })).toEqual({ label: "Blocked (2 issues)", tone: "bad" });
+    expect(planStatePill({ id: "c5", state: "blocked", problems: 1 })).toEqual({ label: "Blocked (1 issue)", tone: "bad" });
+
+    const gPaused = resolvePlanGuide({ on: true, paused: true, total: 5, done: 2 });
+    expect(gPaused.phase).toBe("paused");
+    expect(gPaused.primary_action).toBe("resume");
 
     const gOff = resolvePlanGuide({ on: false, empty: true });
     expect(gOff.phase).toBe("off");

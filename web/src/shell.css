@@ -3090,7 +3090,15 @@ body.bp-resizing iframe {
     pointer-events: none;
   }
   .bp-right-area,
-  .bp-right-area.bp-has-viewer.bp-has-mgmt { width: 54%; min-width: 280px; }
+  .bp-right-area.bp-has-viewer,
+  .bp-right-area.bp-has-viewer.bp-viewer-wide,
+  .bp-right-area.bp-has-viewer.bp-has-split,
+  .bp-right-area.bp-has-viewer.bp-has-mgmt,
+  .bp-right-area.bp-has-viewer.bp-viewer-wide.bp-has-mgmt {
+    width: 56%;
+    min-width: 300px;
+    max-width: 65vw;
+  }
   .bp-right-area.bp-has-viewer .bp-mgmt-panel {
     position: absolute;
     inset: 0;
@@ -3178,11 +3186,16 @@ body.bp-resizing iframe {
   .bp-rail-lbl { font-size: 10px; max-width: none; }
   .bp-rail-badge { top: -3px; right: -11px; min-width: 12px; height: 12px; font-size: 8px; padding: 0 2px; }
   .bp-rail-dot { top: -1px; right: -3px; width: 5px; height: 5px; }
-  /* On phones, collapse the redundant mgmt strip while a viewer is open and Review is not active (Review rail button carries the Checks badge). */
-  .bp-right-area.bp-has-viewer:not(.bp-has-mgmt) .bp-mgmt-strip { display: none; }
+  /* Keep the mgmt strip visible on narrow/phone viewports when a board viewer is open so Plan routing remains reachable. */
 
   .bp-right-area,
-  .bp-right-area.bp-has-viewer.bp-has-mgmt {
+  .bp-right-area.bp-has-viewer,
+  .bp-right-area.bp-has-viewer.bp-viewer-wide,
+  .bp-right-area.bp-has-viewer.bp-has-split,
+  .bp-right-area.bp-has-viewer.bp-has-mgmt,
+  .bp-right-area.bp-has-viewer.bp-viewer-wide.bp-has-mgmt,
+  .bp-right-area:has(.bp-mgmt-panel.bp-plan-expanded),
+  .bp-right-area.bp-has-viewer.bp-has-mgmt:has(.bp-mgmt-panel.bp-plan-expanded) {
     position: fixed;
     top: 38px;
     bottom: 46px;
@@ -3190,6 +3203,7 @@ body.bp-resizing iframe {
     right: 0;
     width: auto;
     min-width: 0;
+    max-width: 100vw;
     border-left: 0;
     z-index: 25;
   }
@@ -3629,9 +3643,8 @@ button.primary.bp-send-btn.is-plan-exec {
   flex: 1 1 0;
   min-width: 0;
   text-align: center;
-  padding: 2px 4px;
-  border: 1px solid var(--line);
-  background: var(--panel);
+  padding: 2px 2px 3px;
+  border-bottom: 2px solid var(--line);
   color: var(--faint);
   font-family: var(--mono);
   font-size: 10px;
@@ -3639,22 +3652,33 @@ button.primary.bp-send-btn.is-plan-exec {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.bp-plan-step-sep {
+  flex-shrink: 0;
+  color: var(--faint);
+  font-size: 10px;
+}
 .bp-plan-step.is-done {
-  background: var(--raise);
-  border-color: var(--ok);
+  border-bottom-color: var(--ok);
   color: var(--ok);
 }
 .bp-plan-step.is-active {
-  background: var(--raise);
-  border-color: var(--accent);
+  border-bottom-color: var(--accent);
   color: var(--accent);
   font-weight: 700;
 }
 .bp-plan-step.is-blocked {
-  background: var(--raise);
-  border-color: var(--bad);
+  border-bottom-color: var(--bad);
   color: var(--bad);
   font-weight: 700;
+}
+.bp-plan-stop-btn {
+  border-color: var(--bad) !important;
+  color: var(--bad) !important;
+  background: var(--bg) !important;
+  font-weight: 700;
+}
+.bp-plan-stop-btn:hover {
+  background: var(--raise) !important;
 }
 .bp-plan-guide {
   display: flex;

@@ -1373,11 +1373,17 @@ export class MgmtStrip {
     const segs = d.empty ? [] : planProgressSegments(d);
     const segTotal = segs.reduce((acc, s) => acc + s.count, 0);
 
+    const guide = resolvePlanGuide(d);
+
     if (!d.empty) {
-      const badge = d.seed ? { key: "gpui.mgmt.plan.preview", label: "Preview", tone: "accent" } : planStatusBadge(d);
+      const badge = guide.badge_label
+        ? { key: "", label: guide.badge_label, tone: guide.badge_tone || "dim" }
+        : d.seed
+          ? { key: "gpui.mgmt.plan.preview", label: "Preview", tone: "accent" }
+          : planStatusBadge(d);
       const statusPill = document.createElement("span");
       statusPill.className = `bp-plan-status-badge tone-${badge.tone}`;
-      statusPill.textContent = t(badge.key, badge.label);
+      statusPill.textContent = badge.key ? t(badge.key, badge.label) : badge.label;
       toggleRow.appendChild(statusPill);
       if (rev > 0) {
         const revEl = document.createElement("span");
@@ -1391,13 +1397,15 @@ export class MgmtStrip {
         ? (d.status === "verified"
             ? `${totalN}/${totalN} ${t("gpui.mgmt.plan.st.verified", "verified").toLowerCase()}`
             : d.seed
-              ? `${totalN} ${t("gpui.mgmt.plan.routes", "routes")}`
-              : `${doneN}/${totalN} ${t("gpui.mgmt.plan.routed", "routed")}`)
+              ? `${totalN} ${totalN === 1 ? t("gpui.mgmt.plan.route", "route") : t("gpui.mgmt.plan.routes", "routes")}`
+              : awaiting > 0
+                ? `${awaiting} ${t("gpui.mgmt.plan.toreview", "to review")} · ${doneN}/${totalN} ${t("gpui.mgmt.plan.routed", "routed")}`
+                : `${doneN}/${totalN} ${t("gpui.mgmt.plan.routed", "routed")}`)
         : awaiting > 0
           ? t("web.plan.awaiting", "{n} awaiting approval", { n: awaiting })
           : t("gpui.mgmt.plan.nothing", "Nothing awaits your approval");
       toggleRow.appendChild(counts);
-      if (!d.live) {
+      if (!d.live && !d.seed) {
         const saved = document.createElement("span");
         saved.className = "bp-mgmt-pill";
         saved.textContent = t("gpui.mgmt.plan.saved", "saved plan");
@@ -1453,18 +1461,24 @@ export class MgmtStrip {
 
     const hasPlacements = Array.isArray(d.placements) && d.placements.length > 0;
     const isSeed = d.seed === true;
-    const guide = resolvePlanGuide(d);
 
     const stepper = document.createElement("div");
     stepper.className = "bp-plan-stepper";
     stepper.setAttribute("data-testid", "mgmt-plan-stepper");
-    for (const st of planStepperStates(guide.stage, guide.phase)) {
+    const stepList = planStepperStates(guide.stage, guide.phase);
+    stepList.forEach((st, idx) => {
       const cell = document.createElement("div");
       cell.className = `bp-plan-step is-${st.state}`;
       const prefix = st.state === "done" ? "✓ " : st.state === "blocked" ? "! " : `${st.num} `;
       cell.textContent = `${prefix}${st.label}`;
       stepper.appendChild(cell);
-    }
+      if (idx < stepList.length - 1) {
+        const sep = document.createElement("span");
+        sep.className = "bp-plan-step-sep";
+        sep.textContent = "›";
+        stepper.appendChild(sep);
+      }
+    });
     wrap.appendChild(stepper);
 
     const guideTone =
@@ -1472,7 +1486,7 @@ export class MgmtStrip {
         ? "ok"
         : guide.phase === "blocked" || guide.phase === "rejected"
           ? "bad"
-          : guide.phase === "awaiting" || guide.phase === "seed" || guide.phase === "partial"
+          : guide.phase === "awaiting" || guide.phase === "seed" || guide.phase === "partial" || guide.phase === "paused"
             ? "warn"
             : guide.phase === "routing" || guide.phase === "ready" || guide.phase === "routed"
               ? "accent"
@@ -1569,6 +1583,7 @@ export class MgmtStrip {
         case "use_seed": sendPlan("plan.seed", {}); break;
         case "approve_all": sendPlan("plan.approve", { layer: "", ids: [], approve: true }); break;
         case "stop": sendPlan("plan.stop", {}); break;
+        case "resume": sendPlan("plan.resume", {}); break;
         case "verify": sendPlan("plan.verify", {}); break;
         case "redo": sendPlan("plan.seed", { redo: true }); break;
         case "inspect_blocker": {
@@ -1588,10 +1603,13 @@ export class MgmtStrip {
     if (guide.primary_action && guide.primary_label) {
       const pBtn = document.createElement("button");
       pBtn.type = "button";
-      pBtn.className = "primary bp-mgmt-btn";
+      pBtn.className = guide.primary_action === "stop"
+        ? "bp-mgmt-btn bp-plan-stop-btn"
+        : "primary bp-mgmt-btn";
       const tidMap: Record<string, string> = {
         approve_all: "mgmt-plan-approve-all",
         stop: "mgmt-plan-stop",
+        resume: "mgmt-plan-resume",
         verify: "mgmt-plan-verify",
         use_seed: "mgmt-plan-seed-use",
         generate: "mgmt-plan-seed-generate",
@@ -2111,18 +2129,18 @@ export class MgmtStrip {
         lockBtn.addEventListener("click", () => commitItemFields(selItem!.id, { locked: !selItem!.locked }));
         top.appendChild(lockBtn);
 
-        if (selItem.state === "proposed" || selItem.state === "edited" || selItem.state === "rejected" || selItem.state === "failed" || selItem.state === "blocked") {
+        if (!isSeed && (selItem.state === "proposed" || selItem.state === "edited" || selItem.state === "rejected" || selItem.state === "failed")) {
           const okB = document.createElement("button");
           okB.type = "button";
           okB.className = "primary bp-mgmt-btn bp-plan-mini-btn";
           okB.setAttribute("data-testid", "mgmt-plan-ins-approve");
-          okB.textContent = selItem.state === "rejected" || selItem.state === "failed" || selItem.state === "blocked"
-            ? t("gpui.mgmt.plan.reapprove", "Re-approve")
+          okB.textContent = selItem.state === "rejected" || selItem.state === "failed"
+            ? t("gpui.mgmt.plan.retry", "Retry")
             : t("android.hub.machines.approve", "Approve");
           okB.addEventListener("click", () => sendPlan("plan.approve", { layer: "", ids: [selItem!.id], approve: true }));
           top.appendChild(okB);
         }
-        if (selItem.state === "proposed" || selItem.state === "edited" || selItem.state === "approved") {
+        if (!isSeed && (selItem.state === "proposed" || selItem.state === "edited" || selItem.state === "approved")) {
           const noB = document.createElement("button");
           noB.type = "button";
           noB.className = "bp-mgmt-btn bp-plan-mini-btn";
@@ -2286,7 +2304,7 @@ export class MgmtStrip {
     const listEl = document.createElement("div");
     listEl.className = "bp-mgmt-rows" + (this.planViewMode === "split" ? " bp-plan-split-list" : "");
     listEl.setAttribute("data-testid", "mgmt-plan-rows");
-    const doneWord = t("gpui.mgmt.plan.done", "done");
+    const routedWord = t("gpui.mgmt.plan.routed", "routed");
     const listLayers = planListLayersForView(this.planViewMode, mergedLayers, activeLayers);
     if (this.planViewMode === "split" && listLayers.length === 0) {
       const emptyRow = document.createElement("div");
@@ -2298,6 +2316,7 @@ export class MgmtStrip {
     }
     for (const l of listLayers) {
       const items = l.items ?? [];
+      if (this.planViewMode === "list" && items.length === 0) continue;
       const layerTitle = planLayerDisplayTitle(l.layer, d.copper_layers, canvasLayers) || l.layer;
       if (this.planViewMode === "split") {
         if (listLayers.length > 1) {
@@ -2311,7 +2330,7 @@ export class MgmtStrip {
           lbl.textContent = layerTitle;
           const meta = document.createElement("span");
           meta.className = "bp-dim";
-          meta.textContent = `${l.done ?? 0}/${items.length} ${doneWord}`;
+          meta.textContent = `${l.done ?? 0}/${items.length} ${routedWord}`;
           divHdr.append(bar, lbl, meta);
           listEl.appendChild(divHdr);
         }
@@ -2325,7 +2344,7 @@ export class MgmtStrip {
         lbl.textContent = layerTitle;
         const meta = document.createElement("span");
         meta.className = "bp-dim bp-mgmt-flex1";
-        meta.textContent = `${l.role ? `${l.role} · ` : ""}${l.done ?? 0}/${items.length} ${doneWord}`;
+        meta.textContent = `${l.role ? `${l.role} · ` : ""}${l.done ?? 0}/${items.length} ${routedWord}`;
         gtop.append(lbl, meta);
         const layerAwaiting = items.some((x) => x.state === "proposed" || x.state === "edited");
         if (!isSeed && l.status !== "approved" && layerAwaiting) {
@@ -2408,7 +2427,7 @@ export class MgmtStrip {
           const no = document.createElement("button");
           no.type = "button";
           no.className = "bp-mgmt-btn bp-plan-mini-btn";
-          no.textContent = "✗";
+          no.textContent = t("gpui.mgmt.plan.reject", "Reject");
           no.title = t("gpui.mgmt.plan.reject", "Reject");
           no.addEventListener("click", (e) => { e.stopPropagation(); sendPlan("plan.approve", { layer: "", ids: [it.id], approve: false }); });
           line.append(ok, no);
@@ -2421,6 +2440,20 @@ export class MgmtStrip {
           retry.title = t("gpui.mgmt.plan.reapprove", "Re-approve");
           retry.addEventListener("click", (e) => { e.stopPropagation(); sendPlan("plan.approve", { layer: "", ids: [it.id], approve: true }); });
           line.appendChild(retry);
+        } else if (!isSeed && it.state === "blocked") {
+          const fix = document.createElement("button");
+          fix.type = "button";
+          fix.className = "bp-mgmt-btn bp-plan-mini-btn";
+          fix.setAttribute("data-testid", `mgmt-plan-fix-${it.id}`);
+          fix.textContent = t("gpui.mgmt.plan.fix", "Fix");
+          fix.title = t("gpui.mgmt.plan.fix.hint", "Open route inspector to adjust width, layer, or note");
+          fix.addEventListener("click", (e) => {
+            e.stopPropagation();
+            this.planSelectedId = it.id;
+            sendPlan("plan.focus", { id: it.id });
+            this.render();
+          });
+          line.appendChild(fix);
         }
         row.appendChild(line);
         if (detailText) {
@@ -2446,10 +2479,11 @@ export class MgmtStrip {
           micro.appendChild(fill);
           row.appendChild(micro);
         }
-        if (it.problem_text) {
+        const problemMsg = it.problem_text || (it.state === "failed" ? t("gpui.mgmt.plan.failed.hint", "Routing failed — adjust width/layer or add a note, then retry") : "");
+        if (problemMsg) {
           const prob = document.createElement("div");
           prob.className = "bp-plan-problem";
-          prob.textContent = it.problem_text;
+          prob.textContent = problemMsg;
           row.appendChild(prob);
         }
 
@@ -2504,6 +2538,7 @@ export class MgmtStrip {
       const QUICK_RAILS = ["+3V3", "+5V", "GND", "+1V8", "+12V", "VBAT"];
       this.planCanvas.update(
         {
+          seed: isSeed,
           gridMode: this.planGridMode,
           syncZoom: this.planSyncZoom,
           shownLayers: activeLayers,
@@ -2526,16 +2561,6 @@ export class MgmtStrip {
     }
     if (this.planViewMode !== "canvas") {
       wrap.appendChild(listEl);
-    }
-
-    if ((d.draw?.bands?.length ?? 0) > 0 || (d.draw?.regions?.length ?? 0) > 0) {
-      const foot = document.createElement("div");
-      foot.className = "bp-plan-footer";
-      foot.textContent = t(
-        "gpui.mgmt.plan.drawn",
-        "The plan's corridors and planes are drawn on the board while this panel is open. Close it to hide them.",
-      );
-      wrap.appendChild(foot);
     }
 
     return wrap;

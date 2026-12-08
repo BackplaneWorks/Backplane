@@ -38,7 +38,7 @@ pub fn state_label(st_val: &str, routed: Option<u64>, total: Option<u64>, proble
         },
         "routed" => "Routed".into(),
         "verified" => "Verified".into(),
-        "blocked" => if problems > 0 { format!("Blocked · {problems}") } else { "Blocked".into() },
+        "blocked" => if problems == 1 { "Blocked (1 issue)".into() } else if problems > 1 { format!("Blocked ({problems} issues)") } else { "Blocked".into() },
         "failed" => "Failed".into(),
         "rejected" => "Rejected".into(),
         _ => "Proposed".into(),
@@ -95,6 +95,7 @@ pub fn build_guide(d: &Value) -> Value {
     let on = d["on"] == true;
     let live = d["live"] == true;
     let seed = d["seed"] == true;
+    let paused = d["paused"] == true;
     let empty = d["empty"] == true;
     let total = d["total"].as_u64().unwrap_or(0);
     let awaiting = d["awaiting"].as_u64().unwrap_or(0);
@@ -110,32 +111,18 @@ pub fn build_guide(d: &Value) -> Value {
     let mut proposed_n = 0u64;
     let mut edited_n = 0u64;
     let mut failed_n = 0u64;
-    let mut active_item = Value::Null;
     let mut blocker_item = Value::Null;
-    let mut step_idx = 0u64;
+    let mut flat_items: Vec<(u64, usize, String, &Value)> = Vec::new();
 
     for l in d["layers"].as_array().into_iter().flatten() {
-        let layer_title = l["title"].as_str().filter(|s| !s.is_empty()).unwrap_or_else(|| st(l, "layer"));
+        let layer_title = l["title"].as_str().filter(|s| !s.is_empty()).unwrap_or_else(|| st(l, "layer")).to_string();
         for it in l["items"].as_array().into_iter().flatten() {
-            step_idx += 1;
             let ist = st(it, "state");
             match ist {
                 "proposed" => proposed_n += 1,
                 "edited" => edited_n += 1,
                 "failed" => failed_n += 1,
                 _ => {}
-            }
-            if ist == "routing" && active_item.is_null() {
-                active_item = json!({
-                    "id": it["id"],
-                    "name": it["name"],
-                    "layer": layer_title,
-                    "routed": it["routed"].as_u64().unwrap_or(0),
-                    "total": it["total"].as_u64().unwrap_or(0),
-                    "step": step_idx,
-                    "steps": total.max(step_idx),
-                    "why": it["why"].as_str().unwrap_or("")
-                });
             }
             if matches!(ist, "blocked" | "failed") && blocker_item.is_null() {
                 blocker_item = json!({
@@ -146,6 +133,27 @@ pub fn build_guide(d: &Value) -> Value {
                     "problem_text": it["problem_text"].as_str().unwrap_or("")
                 });
             }
+            let ord = it["order"].as_u64().unwrap_or(u64::MAX);
+            let seq = flat_items.len();
+            flat_items.push((ord, seq, layer_title.clone(), it));
+        }
+    }
+    flat_items.sort_by_key(|(ord, seq, _, _)| (*ord, *seq));
+    let mut active_item = Value::Null;
+    for (idx, (_, _, layer_title, it)) in flat_items.iter().enumerate() {
+        if st(it, "state") == "routing" {
+            let step_num = (idx + 1) as u64;
+            active_item = json!({
+                "id": it["id"],
+                "name": it["name"],
+                "layer": layer_title,
+                "routed": it["routed"].as_u64().unwrap_or(0),
+                "total": it["total"].as_u64().unwrap_or(0),
+                "step": step_num,
+                "steps": total.max(step_num),
+                "why": it["why"].as_str().unwrap_or("")
+            });
+            break;
         }
     }
 
@@ -154,18 +162,21 @@ pub fn build_guide(d: &Value) -> Value {
     } else {
         ""
     };
+    let routes_word = |n: u64| if n == 1 { "route" } else { "routes" };
 
-    let (stage, phase, actor, headline, detail, primary_action, primary_label, primary_hint): (u8, &str, &str, String, String, &str, String, String) =
+    let (stage, phase, actor, headline, detail, primary_action, primary_label, primary_hint, badge_label, badge_tone): (u8, &str, &str, String, String, &str, String, String, &str, &str) =
         if !on && empty && !seed {
             (
                 0,
                 "off",
                 "you",
                 "Plan before routing is off".into(),
-                "Agents route directly as asked. Turn on to review corridors and power zones before copper is placed (4+ layers or >60 nets).".into(),
+                "Agents route directly as asked. Turn on for boards with 4+ copper layers or more than 60 nets to review corridors and power zones before copper is placed.".into(),
                 "enable",
                 "Turn on Plan before routing".into(),
                 "Requires agents to propose a routing plan and wait for your approval before routing copper".into(),
+                "Off",
+                "dim",
             )
         } else if empty && !seed {
             (
@@ -177,17 +188,34 @@ pub fn build_guide(d: &Value) -> Value {
                 "generate",
                 "Generate floorplan".into(),
                 "Builds an editable starting floorplan from the board's parts, net bundles, and power rails".into(),
+                "Empty",
+                "dim",
             )
         } else if seed {
             (
                 1,
                 "seed",
                 "you",
-                format!("Starting floorplan preview ({total} routes)"),
-                "Not saved or approved yet. Save as draft to edit/lock routes, or approve all to let the agent route.".into(),
+                format!("Starting floorplan preview ({total} {})", routes_word(total)),
+                "Not saved yet. Save this draft to review, edit, and approve routes before the agent places copper.".into(),
                 "use_seed",
                 "Save draft to review".into(),
                 "Saves this starting floorplan as a proposed plan so you can edit, lock, and approve routes".into(),
+                "Preview",
+                "accent",
+            )
+        } else if paused && !routing {
+            (
+                3,
+                "paused",
+                "you",
+                format!("Routing paused ({done}/{total} routed)"),
+                "Finished copper stays. Review or edit remaining routes below, then resume when ready.".into(),
+                "resume",
+                "Resume routing".into(),
+                "Clears the pause so the agent can continue routing approved corridors and planes".into(),
+                "Paused",
+                "warn",
             )
         } else if routing {
             let hl = if !active_item.is_null() {
@@ -202,13 +230,15 @@ pub fn build_guide(d: &Value) -> Value {
                     format!("Routing {nm} (step {s_i} of {s_n})")
                 }
             } else {
-                format!("Routing approved plan ({done}/{total} done)")
+                format!("Routing approved plan ({done}/{total} routed)")
             };
-            let det = if !active_item.is_null() {
+            let det = if !live {
+                "Saved routing snapshot — open the board in KiCad to monitor or stop live routing.".into()
+            } else if !active_item.is_null() {
                 let ly = st(&active_item, "layer");
-                format!("Placing copper inside your approved corridor on {ly}. Stop routing returns to planning; finished copper stays.")
+                format!("Placing copper inside your approved corridor on {ly}. Stop routing pauses and keeps finished copper.")
             } else {
-                "Placing copper only inside approved corridors and planes. Stop routing returns to planning; finished copper stays.".into()
+                "Placing copper only inside approved corridors and planes. Stop routing pauses and keeps finished copper.".into()
             };
             (
                 3,
@@ -216,28 +246,30 @@ pub fn build_guide(d: &Value) -> Value {
                 "agent",
                 hl,
                 det,
-                "stop",
-                "Stop routing".into(),
-                "Stops routing and returns to planning without deleting finished copper".into(),
+                if live { "stop" } else { "" },
+                if live { "Stop routing".into() } else { String::new() },
+                "Pauses routing and returns to planning without deleting finished copper".into(),
+                "Routing",
+                "accent",
             )
         } else if blocked > 0 || failed_n > 0 {
             let hl = if blocked > 0 && failed_n > 0 {
                 format!("{blocked} blocked, {failed_n} failed — fix before routing")
             } else if failed_n > 0 {
-                format!("{failed_n} {} failed — adjust and retry", if failed_n == 1 { "route" } else { "routes" })
+                format!("{failed_n} {} failed — adjust and retry", routes_word(failed_n))
             } else {
-                format!("{blocked} {} blocked by DRC or audit", if blocked == 1 { "route" } else { "routes" })
+                format!("{blocked} {} blocked by DRC or audit", routes_word(blocked))
             };
             let det = if !blocker_item.is_null() {
                 let nm = st(&blocker_item, "name");
                 let pt = st(&blocker_item, "problem_text");
                 if !pt.is_empty() {
-                    format!("{nm}: {pt}. Adjust width/layer or add a note, then re-approve.")
+                    format!("{nm}: {pt}. Adjust width/layer or add a note to clear the blocker.")
                 } else {
-                    format!("Select {nm} to inspect the issue, adjust width or layer, then re-approve to retry.")
+                    format!("Select {nm} to inspect the issue, adjust width or layer, then retry.")
                 }
             } else {
-                "Select a flagged route to inspect the problem, adjust width or layer, then re-approve.".into()
+                "Select a flagged route to inspect the problem, adjust width or layer, then retry.".into()
             };
             (
                 if done > 0 || failed_n > 0 { 3 } else { 2 },
@@ -247,18 +279,20 @@ pub fn build_guide(d: &Value) -> Value {
                 det,
                 "inspect_blocker",
                 "Inspect blocker".into(),
-                "Selects the first blocked or failed route so you can edit and re-approve it".into(),
+                "Selects the first blocked or failed route so you can fix width, layer, or notes".into(),
+                "Blocked",
+                "bad",
             )
         } else if awaiting > 0 {
             let hl = if edited_n > 0 && proposed_n > 0 {
-                format!("{awaiting} routes to review ({edited_n} edited by you)")
+                format!("{awaiting} {} to review ({edited_n} edited by you)", routes_word(awaiting))
             } else if edited_n > 0 {
-                format!("{edited_n} edited {} ready to approve", if edited_n == 1 { "route" } else { "routes" })
+                format!("{edited_n} edited {} ready to approve", routes_word(edited_n))
             } else {
-                format!("{awaiting} proposed {} awaiting your approval", if awaiting == 1 { "route" } else { "routes" })
+                format!("{awaiting} proposed {} awaiting your approval", routes_word(awaiting))
             };
             let det = if !live {
-                "Saved plan (board not open in KiCad). Open the board in KiCad to approve and route.".into()
+                "Approving saves your decision; the agent starts routing once the board is open in KiCad.".into()
             } else {
                 "Click any route to edit width, layer, lock, or add a note. The agent routes only what you approve.".into()
             };
@@ -271,24 +305,28 @@ pub fn build_guide(d: &Value) -> Value {
                 "approve_all",
                 format!("Approve all ({awaiting})"),
                 format!("Approves all {awaiting} awaiting corridors and planes so the agent can route them"),
+                "Awaiting review",
+                "warn",
             )
         } else if status == "verified" || (total > 0 && verified == total) {
             (
                 4,
                 "verified",
                 "done",
-                format!("All {total} routes verified"),
+                format!("All {total} {} verified", routes_word(total)),
                 "DRC, unrouted checks, and length/skew targets passed for every planned group.".into(),
                 "",
                 String::new(),
                 String::new(),
+                "Verified",
+                "ok",
             )
         } else if status == "routed" || (total > 0 && done == total) {
             (
                 4,
                 "routed",
                 "you",
-                format!("All {total} routes placed — ready to verify"),
+                format!("All {total} {} placed — ready to verify", routes_word(total)),
                 if live {
                     "Run Verify to check DRC, unrouted connections, and length/skew targets.".into()
                 } else {
@@ -297,6 +335,8 @@ pub fn build_guide(d: &Value) -> Value {
                 if live { "verify" } else { "" },
                 if live { "Verify plan".into() } else { String::new() },
                 "Checks DRC, unrouted nets, and length/skew targets on all routed groups".into(),
+                "Routed",
+                "ok",
             )
         } else if approved > 0 {
             (
@@ -314,6 +354,8 @@ pub fn build_guide(d: &Value) -> Value {
                 "",
                 String::new(),
                 String::new(),
+                "Approved",
+                "accent",
             )
         } else if status == "partial" && done > 0 {
             (
@@ -325,17 +367,21 @@ pub fn build_guide(d: &Value) -> Value {
                 if live { "verify" } else { "" },
                 if live { format!("Verify routed ({done})") } else { String::new() },
                 "Checks DRC and unrouted connections on the completed routes".into(),
+                "Partial",
+                "warn",
             )
         } else {
             (
                 2,
                 "rejected",
                 "you",
-                format!("All {total} routes rejected"),
+                format!("All {total} {} rejected", routes_word(total)),
                 "Re-approve individual routes below, regenerate a fresh floorplan, or ask the agent for a new proposal.".into(),
                 "redo",
                 "Regenerate floorplan".into(),
                 "Rebuilds unlocked routes from the board while keeping your locked items".into(),
+                "Rejected",
+                "bad",
             )
         };
 
@@ -343,6 +389,8 @@ pub fn build_guide(d: &Value) -> Value {
         "stage": stage,
         "phase": phase,
         "actor": actor,
+        "badge_label": badge_label,
+        "badge_tone": badge_tone,
         "headline": headline,
         "detail": detail,
         "primary_action": primary_action,
@@ -387,6 +435,7 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
     let der = |id: &str| plan["derived"]["items"][id].clone();
     let mut layers: Vec<String> = plan["layers"].as_array().into_iter().flatten().map(|l| st(l, "layer").to_string()).collect();
     let mut rows: Vec<(String, Value)> = vec![];
+    let is_seed = plan["seed"] == true;
     for c in plan["corridors"].as_array().into_iter().flatten() {
         let g = group(st(c, "group")); let d = der(st(c, "id"));
         let (r, t) = (d["routed"].as_u64().or(c["progress"]["routed"].as_u64()), d["total"].as_u64().or(c["progress"]["total"].as_u64()));
@@ -398,14 +447,14 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
         let to: Vec<String> = c["to"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
         let width = c["width"].as_f64().or_else(|| g["width"].as_f64());
         let imp = g["impedance"].as_str();
-        let probs = d["problems"].as_array().map_or(0, Vec::len);
+        let probs = d["problems"].as_array().map_or(0, Vec::len) + d["problem_count"].as_u64().unwrap_or(0) as usize;
         let why = corridor_why(&from, &to, nets_arr.len(), width, imp);
         let notes = item_notes(plan, cid);
         rows.push((st(c, "layer").to_string(), json!({"id": c["id"], "kind": "corridor", "name": g["name"].as_str().unwrap_or(st(c, "group")), "color": g["color"].as_str().unwrap_or("#8a8a8a"),
             "nets": nets_arr.len(), "net_names": net_preview, "from": from, "to": to, "why": why, "notes": notes,
             "state": ist, "state_label": state_label(ist, r, t, probs),
-            "can_approve": matches!(ist, "proposed" | "edited" | "rejected" | "failed" | "blocked"),
-            "can_reject": matches!(ist, "proposed" | "edited" | "approved"),
+            "can_approve": !is_seed && matches!(ist, "proposed" | "edited" | "rejected" | "failed"),
+            "can_reject": !is_seed && matches!(ist, "proposed" | "edited" | "approved"),
             "locked": c["locked"] == true, "edited": c["edited"] == true, "order": c["order"], "routed": r, "total": t,
             "width": width, "impedance": g["impedance"].clone(),
             "problems": probs, "problem_text": problem_text(&d)})));
@@ -414,14 +463,14 @@ pub fn data_with_board(plan: &Value, asks: &[Value], live: bool, pcb: Option<&st
         let d = der(st(p, "id"));
         let pid = st(p, "id");
         let ist = state(p, &d);
-        let probs = d["problems"].as_array().map_or(0, Vec::len);
+        let probs = d["problems"].as_array().map_or(0, Vec::len) + d["problem_count"].as_u64().unwrap_or(0) as usize;
         let why = plane_why(p["reference"].as_str(), p["priority"].as_u64());
         let notes = item_notes(plan, pid);
         rows.push((st(p, "layer").to_string(), json!({"id": p["id"], "kind": "plane", "name": p["net"], "color": p["color"].as_str().unwrap_or("#5a7a9a"), "nets": 1,
             "why": why, "notes": notes,
             "state": ist, "state_label": state_label(ist, None, None, probs),
-            "can_approve": matches!(ist, "proposed" | "edited" | "rejected" | "failed" | "blocked"),
-            "can_reject": matches!(ist, "proposed" | "edited" | "approved"),
+            "can_approve": !is_seed && matches!(ist, "proposed" | "edited" | "rejected" | "failed"),
+            "can_reject": !is_seed && matches!(ist, "proposed" | "edited" | "approved"),
             "locked": p["locked"] == true, "edited": p["edited"] == true, "reference": p["reference"], "priority": p["priority"],
             "problems": probs, "problem_text": problem_text(&d)})));
     }
@@ -732,8 +781,9 @@ pub async fn publish(hub: &Arc<Hub>, pro: &str) {
     let pcb = pcb_of(pro); if pcb.is_empty() { return }
     let (plan, live, _) = plan_shown(hub, &pcb).await;
     let mut d = if plan.is_null() { json!({"badge": {"n": 0, "tone": ""}, "empty": true, "live": live, "layers": []}) } else { data_with_board(&plan, &super::events::open_asks(&pcb), live, Some(&pcb)) };
-    // the person's switch, and plans an agent asked about on the project's other boards (the viewer shows one board; the plan may be another's)
+    // the person's switch, pause state, and plans an agent asked about on the project's other boards
     d["on"] = json!(super::is_on(hub.setting(super::SETTING).await.as_deref().unwrap_or("")));
+    d["paused"] = json!(super::is_paused(&pcb));
     d["guide"] = build_guide(&d);
     let top = project_top(pro);
     d["elsewhere"] = json!(elsewhere(&super::events::asking_boards(), &pcb, &top));
@@ -947,10 +997,10 @@ mod tests {
         let item0 = &d_seed["layers"][0]["items"][0];
         assert_eq!(item0["state_label"], "Proposed");
         assert_eq!(item0["why"], "U1 → J2 · 2 nets · 0.25mm · 90 ohm diff");
-        assert_eq!(item0["can_approve"], true);
-        assert_eq!(item0["can_reject"], true);
+        assert_eq!(item0["can_approve"], false, "unsaved seed items cannot be approved directly");
+        assert_eq!(item0["can_reject"], false, "unsaved seed items cannot be rejected directly");
 
-        // Awaiting with edited + note
+        // Awaiting with edited + note + offline !live copy consistency
         let awaiting_plan = json!({"layers": [{"layer": "F.Cu", "role": "signal", "status": "proposed"}],
             "groups": [{"id": "g1", "name": "SPI", "nets": ["SCK", "MOSI", "MISO"]}],
             "corridors": [
@@ -958,11 +1008,13 @@ mod tests {
                 {"id": "c2", "group": "g1", "layer": "F.Cu", "status": "proposed"}
             ],
             "notes": [{"id": "n1", "target": "c1", "text": "Keep away from crystal"}]});
-        let mut d_wait = data(&awaiting_plan, &[], true);
+        let mut d_wait = data(&awaiting_plan, &[], false);
         d_wait["on"] = json!(true);
         d_wait["guide"] = build_guide(&d_wait);
         assert_eq!((d_wait["guide"]["stage"].as_u64(), d_wait["guide"]["phase"].as_str(), d_wait["guide"]["primary_action"].as_str()), (Some(2), Some("awaiting"), Some("approve_all")));
+        assert!(d_wait["guide"]["detail"].as_str().unwrap().contains("Approving saves your decision"));
         assert!(d_wait["guide"]["headline"].as_str().unwrap().contains("1 edited by you"));
+        assert_eq!(d_wait["layers"][0]["items"][0]["can_approve"], true);
         assert_eq!(d_wait["layers"][0]["items"][0]["notes"], json!(["Keep away from crystal"]));
 
         // Ready (approved, waiting for agent to route)
@@ -974,21 +1026,30 @@ mod tests {
         d_ready["guide"] = build_guide(&d_ready);
         assert_eq!((d_ready["guide"]["stage"].as_u64(), d_ready["guide"]["phase"].as_str(), d_ready["guide"]["actor"].as_str()), (Some(3), Some("ready"), Some("agent")));
 
-        // Active routing mid-plan (step 2 of 3)
+        // Paused after Stop routing
+        let mut d_paused = d_ready.clone();
+        d_paused["paused"] = json!(true);
+        d_paused["guide"] = build_guide(&d_paused);
+        assert_eq!((d_paused["guide"]["phase"].as_str(), d_paused["guide"]["primary_action"].as_str(), d_paused["guide"]["badge_label"].as_str()), (Some("paused"), Some("resume"), Some("Paused")));
+
+        // Active routing mid-plan respects corridor order + gates stop on !live
         let routing_plan = json!({"layers": [{"layer": "In1.Cu", "role": "signal", "status": "approved"}],
             "groups": [{"id": "g1", "name": "DDR DQ0-7", "nets": ["D0", "D1"]}],
             "corridors": [
-                {"id": "c1", "group": "g1", "layer": "In1.Cu", "status": "routed"},
-                {"id": "c2", "group": "g1", "layer": "In1.Cu", "status": "routing", "progress": {"routed": 5, "total": 8}},
-                {"id": "c3", "group": "g1", "layer": "In1.Cu", "status": "approved"}
+                {"id": "c1", "group": "g1", "layer": "In1.Cu", "status": "routed", "order": 1},
+                {"id": "c3", "group": "g1", "layer": "In1.Cu", "status": "approved", "order": 3},
+                {"id": "c2", "group": "g1", "layer": "In1.Cu", "status": "routing", "order": 2, "progress": {"routed": 5, "total": 8}}
             ]});
         let mut d_rt = data(&routing_plan, &[], true);
         d_rt["on"] = json!(true);
         d_rt["guide"] = build_guide(&d_rt);
         assert_eq!((d_rt["guide"]["stage"].as_u64(), d_rt["guide"]["phase"].as_str(), d_rt["guide"]["primary_action"].as_str()), (Some(3), Some("routing"), Some("stop")));
-        assert_eq!(d_rt["guide"]["active_item"]["step"], 2);
+        assert_eq!(d_rt["guide"]["active_item"]["step"], 2, "step follows corridor order");
         assert_eq!(d_rt["guide"]["active_item"]["steps"], 3);
-        assert_eq!(d_rt["layers"][0]["items"][1]["state_label"], "Routing 5/8");
+        assert_eq!(d_rt["layers"][0]["items"][2]["state_label"], "Routing 5/8");
+        d_rt["live"] = json!(false);
+        d_rt["guide"] = build_guide(&d_rt);
+        assert_eq!(d_rt["guide"]["primary_action"], "", "offline saved routing snapshot does not promise live Stop");
 
         // Routed -> Verify, Verified -> Done
         let routed_plan = json!({"corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu", "status": "routed"}]});
@@ -1003,13 +1064,22 @@ mod tests {
         d_ver["guide"] = build_guide(&d_ver);
         assert_eq!((d_ver["guide"]["stage"].as_u64(), d_ver["guide"]["phase"].as_str(), d_ver["guide"]["actor"].as_str()), (Some(4), Some("verified"), Some("done")));
 
-        // Blocked / failed -> inspect_blocker + can_approve recovery
-        let failed_plan = json!({"corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu", "status": "failed"}]});
-        let mut d_fail = data(&failed_plan, &[], true);
-        d_fail["on"] = json!(true);
-        d_fail["guide"] = build_guide(&d_fail);
-        assert_eq!((d_fail["guide"]["phase"].as_str(), d_fail["guide"]["primary_action"].as_str()), (Some("blocked"), Some("inspect_blocker")));
-        assert_eq!(d_fail["layers"][0]["items"][0]["can_approve"], true, "failed items can be re-approved to retry");
+        // Blocked (derived problem_count) -> can_approve is FALSE; Failed -> can_approve is TRUE
+        let blocked_plan = json!({
+            "corridors": [
+                {"id": "c1", "group": "g1", "layer": "F.Cu", "status": "approved"},
+                {"id": "c2", "group": "g1", "layer": "F.Cu", "status": "failed"}
+            ],
+            "derived": {"items": {"c1": {"problem_count": 2}}}
+        });
+        let mut d_blk = data(&blocked_plan, &[], true);
+        d_blk["on"] = json!(true);
+        d_blk["guide"] = build_guide(&d_blk);
+        assert_eq!((d_blk["guide"]["phase"].as_str(), d_blk["guide"]["primary_action"].as_str()), (Some("blocked"), Some("inspect_blocker")));
+        assert_eq!(d_blk["layers"][0]["items"][0]["problems"], 2);
+        assert_eq!(d_blk["layers"][0]["items"][0]["state_label"], "Blocked (2 issues)");
+        assert_eq!(d_blk["layers"][0]["items"][0]["can_approve"], false, "blocked items require fixing geometry/DRC, not blind re-approve");
+        assert_eq!(d_blk["layers"][0]["items"][1]["can_approve"], true, "failed items can be re-approved to retry");
 
         // Rejected -> redo + can_approve recovery
         let rej_plan = json!({"corridors": [{"id": "c1", "group": "g1", "layer": "F.Cu", "status": "rejected"}]});

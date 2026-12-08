@@ -390,6 +390,8 @@ struct DataPlanFloorplannerView: View {
             }
         case "stop":
             Task { try? await client.planStop(pro) }
+        case "resume":
+            Task { try? await client.planResume(pro) }
         case "verify":
             Task { try? await client.planVerify(pro) }
         case "redo":

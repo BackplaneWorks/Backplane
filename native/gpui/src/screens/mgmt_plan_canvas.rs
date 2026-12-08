@@ -2074,14 +2074,15 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     let selected_id = app.screens.mgmt.plan_sel.clone();
     let entity = cx.entity();
 
+    let is_seed = d["seed"] == true;
     let mut cards: Vec<AnyElement> = Vec::with_capacity(shown.len());
     for l in &shown {
         let layer_name = l["layer"].as_str().unwrap_or("").to_string();
         let title = l["title"].as_str().filter(|s| !s.is_empty()).unwrap_or(&layer_name).to_string();
         let subtitle = l["subtitle"].as_str().filter(|s| !s.is_empty()).or_else(|| l["stackup"].as_str()).unwrap_or("").to_string();
-        let (st_label, st_tone) = layer_status_badge(l);
+        let (st_label, st_tone) = if is_seed { (trs("Preview"), "accent") } else { layer_status_badge(l) };
         let items = l["items"].as_array().cloned().unwrap_or_default();
-        let has_awaiting = items.iter().any(|i| matches!(i["state"].as_str(), Some("proposed" | "edited")));
+        let has_awaiting = !is_seed && items.iter().any(|i| matches!(i["state"].as_str(), Some("proposed" | "edited")));
         let is_power = l["role"] == "power" || (!items.is_empty() && items.iter().all(|i| i["kind"] == "plane"));
 
         let ln_paint = layer_name.clone();
@@ -2207,8 +2208,8 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                     .when(has_awaiting, |hdr| {
                         let lo = ln_ok.clone();
                         let ln = ln_no.clone();
-                        hdr.child(small_btn(cx, light, format!("mgmt:plan:card-ok:{ln_ok}"), "✓".into(), false, move |a, cx| mgmt_plan::approve(a, &lo, &[], true, cx))) // i18n-ok: a mark
-                            .child(small_btn(cx, light, format!("mgmt:plan:card-no:{ln_no}"), "✗".into(), false, move |a, cx| mgmt_plan::approve(a, &ln, &[], false, cx))) // i18n-ok: a mark
+                        hdr.child(small_btn(cx, light, format!("mgmt:plan:card-ok:{ln_ok}"), trs("Approve"), false, move |a, cx| mgmt_plan::approve(a, &lo, &[], true, cx)))
+                            .child(small_btn(cx, light, format!("mgmt:plan:card-no:{ln_no}"), trs("Reject"), false, move |a, cx| mgmt_plan::approve(a, &ln, &[], false, cx)))
                     }),
             );
         if !subtitle.is_empty() {

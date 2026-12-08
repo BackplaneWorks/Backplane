@@ -1958,6 +1958,10 @@ final class DataClient {
         let target = pro.isEmpty ? mgmtProject : pro
         _ = try await call("plan.stop", ["pro": target], as: DEmpty.self)
     }
+    func planResume(_ pro: String) async throws {
+        let target = pro.isEmpty ? mgmtProject : pro
+        _ = try await call("plan.resume", ["pro": target], as: DEmpty.self)
+    }
     func planEnable(_ pro: String, on: Bool) async throws {
         let target = pro.isEmpty ? mgmtProject : pro
         _ = try await call("plan.enable", ["pro": target, "on": on], as: DEmpty.self)

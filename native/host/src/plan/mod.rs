@@ -16,7 +16,7 @@ pub mod place;
 
 use crate::{agents::mcp::ToolSet, api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock}};
 
 pub const CAP: &str = "routing-plan";
 /// When a board is routed by plan: 4 or more copper layers, or more than 60 nets (what agents are told; `needs_plan` is the rule).
@@ -164,6 +164,16 @@ pub fn summary(plan: &Value) -> Value {
 
 // ---- the tools ----
 
+/// Per-board pause state set by `plan.stop` and cleared by `plan.resume`.
+static PAUSED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+fn paused_set() -> &'static Mutex<HashSet<String>> { PAUSED.get_or_init(Default::default) }
+pub fn is_paused(pcb: &str) -> bool { !pcb.is_empty() && paused_set().lock().unwrap().contains(pcb) }
+pub fn set_paused(pcb: &str, paused: bool) {
+    if pcb.is_empty() { return }
+    let mut g = paused_set().lock().unwrap();
+    if paused { g.insert(pcb.to_string()); } else { g.remove(pcb); }
+}
+
 /// What each thread last read of each board's plan (for `changes`).
 static SEEN: OnceLock<Mutex<HashMap<(String, String), Value>>> = OnceLock::new();
 fn seen() -> &'static Mutex<HashMap<(String, String), Value>> { SEEN.get_or_init(Default::default) }
@@ -280,12 +290,18 @@ pub async fn tool(hub: &Arc<Hub>, thread: &str, name: &str, a: &Value) -> Result
         }
         "plan_update" => call(hub, Some(thread), &pcb, "UpdatePlan", json!({"board": spec(&pcb), "base": a["base"].as_u64().unwrap_or(0), "ops": a["ops"].to_string()})).await?,
         "plan_route" => {
+            if is_paused(&pcb) {
+                return Err("routing is paused by the person (Stop routing); wait until they press Resume routing in the Plan panel".into());
+            }
             // the audit gate, here, before KiCad is asked
             let p = read_plan(hub, Some(thread), &pcb, false).await?;
             gate(&p, &ids)?;
             call(hub, Some(thread), &pcb, "RoutePlan", json!({"board": spec(&pcb), "ids": ids, "max_nets": a["max_nets"].as_i64().unwrap_or(0)})).await.map_err(|e| route_busy(&e))?
         }
-        "plan_stop" => call(hub, Some(thread), &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await?,
+        "plan_stop" => {
+            set_paused(&pcb, true);
+            call(hub, Some(thread), &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await?
+        }
         "plan_verify" => {
             let mut r = call(hub, Some(thread), &pcb, "VerifyPlan", json!({"board": spec(&pcb)})).await?;
             let probs = place::check(&placements_now(&pcb).await, &part_boxes(&pcb));
@@ -951,7 +967,7 @@ pub fn refused(err: &str) -> String {
 }
 pub struct Rpc;
 impl RpcHandler for Rpc {
-    fn methods(&self) -> &'static [&'static str] { &["plan.approve", "plan.update", "plan.stop", "plan.verify", "plan.get", "plan.focus", "plan.enable", "plan.seed"] }
+    fn methods(&self) -> &'static [&'static str] { &["plan.approve", "plan.update", "plan.stop", "plan.resume", "plan.verify", "plan.get", "plan.focus", "plan.enable", "plan.seed"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let path = if !sv(p, "pro").is_empty() { sv(p, "pro") } else { sv(p, "path") };
@@ -974,13 +990,29 @@ impl RpcHandler for Rpc {
                     }
                     "plan.seed" => seed_save(hub, &pcb, p["redo"] == true).await,
                     "plan.focus" => panel::focus(hub, if sv(p, "pro").is_empty() { sv(p, "path") } else { sv(p, "pro") }, sv(p, "id")).await,
-                    "plan.stop" => { let r = call(hub, None, &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await; events::settle(hub, &pcb).await; r }
+                    "plan.stop" => {
+                        set_paused(&pcb, true);
+                        let r = call(hub, None, &pcb, "StopPlanRouting", json!({"board": spec(&pcb)})).await;
+                        events::settle(hub, &pcb).await;
+                        if !path.is_empty() { panel::publish(hub, path).await }
+                        match r {
+                            Ok(mut v) => { if v.is_object() { v["paused"] = json!(true); } Ok(v) }
+                            Err(_) => Ok(json!({"paused": true})),
+                        }
+                    }
+                    "plan.resume" => {
+                        set_paused(&pcb, false);
+                        events::settle(hub, &pcb).await;
+                        if !path.is_empty() { panel::publish(hub, path).await }
+                        Ok(json!({"resumed": true}))
+                    }
                     "plan.verify" => { let r = call(hub, None, &pcb, "VerifyPlan", json!({"board": spec(&pcb)})).await; events::settle(hub, &pcb).await; r }
                     _ if p["board"] == true || p["panel"] == true => {
                         let (plan, live, _) = panel::plan_shown(hub, &pcb).await;
                         let mut pan = if plan.is_null() { Value::Null } else { panel::data_with_board(&plan, &events::open_asks(&pcb), live, Some(&pcb)) };
                         if pan.is_object() {
                             pan["on"] = json!(is_on(hub.setting(SETTING).await.as_deref().unwrap_or("")));
+                            pan["paused"] = json!(is_paused(&pcb));
                             pan["guide"] = panel::build_guide(&pan);
                         }
                         Ok(json!({"plan": plan, "panel": pan, "pro": path}))
@@ -1309,5 +1341,18 @@ mod tests {
         let batch_out = merge_preserved_holes_into_ops(&live_plan, &batch);
         assert_eq!(batch_out[0]["fields"]["outline"].as_array().unwrap().len(), 1);
         assert_eq!(batch_out[1]["fields"]["outline"].as_array().unwrap().len(), 1, "subsequent flat move must keep holes cleared");
+    }
+
+    #[test] fn plan_pause_and_resume_state_and_rpc_methods() {
+        let pcb = "/tmp/backplane-test-pause-resume-board.kicad_pcb";
+        assert!(!is_paused(pcb));
+        set_paused(pcb, true);
+        assert!(is_paused(pcb));
+        set_paused(pcb, false);
+        assert!(!is_paused(pcb));
+        let ms = crate::api::RpcHandler::methods(&Rpc);
+        assert!(ms.contains(&"plan.stop"));
+        assert!(ms.contains(&"plan.resume"));
+        assert!(ms.contains(&"plan.seed"));
     }
 }

@@ -374,6 +374,7 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                         .onFailure { errMsg = it.message ?: Msg.android_failed_generic }
                 }
                 "stop" -> scope.launch { runCatching { DataClient.planStop(pro) } }
+                "resume" -> scope.launch { runCatching { DataClient.planResume(pro) } }
                 "verify" -> scope.launch { runCatching { DataClient.planVerify(pro) } }
                 "redo" -> scope.launch {
                     runCatching { DataClient.planSeed(pro, redo = true) }

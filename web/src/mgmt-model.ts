@@ -139,6 +139,8 @@ export interface PlanGuide {
   stage: number;
   phase: string;
   actor: string;
+  badge_label?: string;
+  badge_tone?: string;
   headline: string;
   detail: string;
   primary_action: string;
@@ -286,6 +288,7 @@ export interface PlanInfo {
   board?: PlanBoardGeom;
   board_trimmed?: boolean;
   seed?: boolean;
+  paused?: boolean;
   placements?: PlanPlacement[];
   copper_layers?: PlanCopperLayer[];
   notes?: Array<{ id?: string; text?: string; by?: string }>;
@@ -615,7 +618,11 @@ export function planStatePill(item: PlanItem): { label: string; tone: "ok" | "ac
       case "routed": label = "Routed"; break;
       case "verified": label = "Verified"; break;
       case "blocked":
-        label = (item.problems ?? 0) > 0 ? `Blocked · ${item.problems}` : "Blocked";
+        label = (item.problems ?? 0) === 1
+          ? "Blocked (1 issue)"
+          : (item.problems ?? 0) > 1
+            ? `Blocked (${item.problems} issues)`
+            : "Blocked";
         break;
       case "failed": label = "Failed"; break;
       case "rejected": label = "Rejected"; break;
@@ -686,19 +693,30 @@ export function resolvePlanGuide(d: PlanInfo): PlanGuide {
     };
   }
   if (seed) {
+    const rw = totalN === 1 ? "route" : "routes";
     return {
-      stage: 1, phase: "seed", actor: "you",
-      headline: `Starting floorplan preview (${totalN} routes)`,
-      detail: "Not saved or approved yet. Save as draft to edit/lock routes, or approve all to let the agent route.",
+      stage: 1, phase: "seed", actor: "you", badge_label: "Preview", badge_tone: "accent",
+      headline: `Starting floorplan preview (${totalN} ${rw})`,
+      detail: "Not saved yet. Save this draft to review, edit, and approve routes before the agent places copper.",
       primary_action: "use_seed", primary_label: "Save draft to review",
+    };
+  }
+  if (d.paused && !routing) {
+    return {
+      stage: 3, phase: "paused", actor: "you", badge_label: "Paused", badge_tone: "warn",
+      headline: `Routing paused (${doneN}/${totalN} routed)`,
+      detail: "Finished copper stays. Review or edit remaining routes below, then resume when ready.",
+      primary_action: "resume", primary_label: "Resume routing",
     };
   }
   if (routing) {
     return {
-      stage: 3, phase: "routing", actor: "agent",
-      headline: `Routing approved plan (${doneN}/${totalN} done)`,
-      detail: "Placing copper inside approved corridors and planes. Stop routing returns to planning; finished copper stays.",
-      primary_action: "stop", primary_label: "Stop routing",
+      stage: 3, phase: "routing", actor: "agent", badge_label: "Routing", badge_tone: "accent",
+      headline: `Routing approved plan (${doneN}/${totalN} routed)`,
+      detail: live
+        ? "Placing copper inside approved corridors and planes. Stop routing pauses and keeps finished copper."
+        : "Saved routing snapshot — open the board in KiCad to monitor or stop live routing.",
+      primary_action: live ? "stop" : "", primary_label: live ? "Stop routing" : "",
     };
   }
   if (blocked > 0) {
