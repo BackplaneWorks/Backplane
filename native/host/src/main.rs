@@ -17,7 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::{handshake::server::ErrorResponse, protocol::WebSocketConfig, Message};
 
-const USAGE: &str = "usage: backplane-hub --home DIR --port N [--host ADDR] [--no-tailscale | --tailscale | --tailscale-https | --tailnet-only] [--foreground] [--headless] [--no-tray]\n       backplane-hub --render MODEL...\n       backplane-hub --dump-tray-icons DIR\n       backplane-hub --help | --version\n";
+const USAGE: &str = "usage: backplane-hub --home DIR --port N [--host ADDR] [--no-tailscale | --tailscale | --tailscale-https | --tailnet-only] [--foreground] [--headless] [--no-tray]\n       backplane-hub --mcp-serve --project DIR [--project DIR ...] [--kicad PATH] [--home DIR] [--http PORT]\n       backplane-hub --plan-approve BOARD.kicad_pcb [--layer LAYER] [--id ID ...] [--reject] [--kicad PATH] [--home DIR]\n       backplane-hub --render MODEL...\n       backplane-hub --dump-tray-icons DIR\n       backplane-hub --help | --version\n";
 
 struct Args { window: Option<PathBuf>, home: PathBuf, port: u16, host: String, version: String, commit: String, tailscale: bool, https: bool }
 
@@ -155,6 +155,8 @@ async fn hub_main(inherited: Option<String>) {
     plat::hub::raise_nofile();
     if std::env::args().nth(1).as_deref() == Some("--agent-reaper") { std::process::exit(agents::proc::reaper_main()) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-stdio") { std::process::exit(agents::mcp_stdio::main()) }
+    if std::env::args().nth(1).as_deref() == Some("--mcp-serve") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(agents::mcp_serve::serve_cli(&a).await) }
+    if std::env::args().nth(1).as_deref() == Some("--plan-approve") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(agents::mcp_serve::plan_approve_cli(&a).await) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-run") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--mcp-headers") { let a: Vec<String> = std::env::args().skip(2).collect(); std::process::exit(mcpx::run::headers_main(&a)) }
     if std::env::args().nth(1).as_deref() == Some("--render") { std::process::exit(render_cli()) }
