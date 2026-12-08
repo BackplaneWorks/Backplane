@@ -90,29 +90,6 @@ static NEXT_CLIENT: AtomicU64 = AtomicU64::new(if cfg!(test) { 1 << 20 } else { 
 pub struct Conn { pub local_view_socket: bool, pub sent: Vec<(String, Value)>, pub client: u64, pub gen: String, pub view_id: String, pub target: Value, pub cbor: bool, pub lastrev: u64 }
 
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
-/// (zone name, POSIX rule): TZ or /etc/timezone or /etc/localtime, the rule from the zone file's footer.
-fn machine_zone() -> (String, String) {
-    #[cfg(windows)] {
-        // Windows: no /etc/localtime or zoneinfo: TZ, else the system's zone key mapped to IANA, its rule from the built-in table
-        let name = std::env::var("TZ").ok().filter(|z| !z.is_empty()).or_else(windows_zone).unwrap_or_else(|| "UTC".into());
-        let rule = crate::settings::zone::rule(&name);
-        return (name, if rule.is_empty() { "UTC0".into() } else { rule })
-    }
-    #[allow(unreachable_code)]
-    let name = std::env::var("TZ").ok().filter(|z| !z.is_empty()).or_else(|| std::fs::read_to_string("/etc/timezone").ok().map(|s| s.trim().to_string()))
-        .or_else(|| std::fs::read_link("/etc/localtime").ok().and_then(|p| p.to_string_lossy().split("zoneinfo/").nth(1).map(str::to_string))).unwrap_or_else(|| "UTC".into());
-    let rule = std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok().and_then(|b| { let s = String::from_utf8_lossy(&b).into_owned(); let t = s.trim_end_matches('\n'); t.rsplit('\n').next().map(str::to_string) })
-        .filter(|r| !r.is_empty() && r.len() < 80 && r.is_ascii()).unwrap_or_else(|| "UTC0".into());
-    (name, rule)
-}
-#[cfg(windows)]
-fn windows_zone() -> Option<String> {
-    use windows_sys::Win32::System::Time::{GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION};
-    let mut z: DYNAMIC_TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
-    if unsafe { GetDynamicTimeZoneInformation(&mut z) } == u32::MAX { return None }
-    let n = z.TimeZoneKeyName.iter().position(|c| *c == 0).unwrap_or(z.TimeZoneKeyName.len());
-    crate::settings::zone::from_windows(&String::from_utf16_lossy(&z.TimeZoneKeyName[..n])).map(str::to_string)
-}
 pub fn limits() -> Value { json!({"replyBytes":262144,"entries":32,"recent":24,"searchResults":25,"searchCandidates":128,"chunkBytes":65536}) }
 pub fn capabilities() -> Value { json!({"version":1,"views":{"version":1,"websocketQuery":"view=1","renderers":["mobile"],"compatibility":"explicit-only"},"data":{"proto":"data/1","features":crate::data::FEATURES}}) }
 pub fn error(id: &Value, code: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"error":{"code":code,"retryable":false,"compatibilityRequired":false}}) }
@@ -155,16 +132,53 @@ impl Hub {
 
     /// hub's start-up housekeeping events, written once when the log lacks them (a hub that already ran
     /// here has them): the machine's id, the time zone and its rule, empty account and allowance state.
+    /// Also heals any non-UTC `tz.rule.<name>` stuck on the bad `"UTC0"` fallback once a real rule resolves.
     fn bootstrap(&self) -> Result<()> {
         let have = |k: &str| self.model.try_read().map_or(true, |m| m.setting_seq(k).is_some());
         let at = now_ms() / 1000;
-        let zone = machine_zone();
+        let zone = crate::settings::zone::machine_zone();
         let mut evs: Vec<Value> = vec![];
         let mut set = |k: &str, v: String| evs.push(json!({"$":"SettingSet","key":k,"value":v,"at":at}));
         if !have("machine.id") { let mut b = [0u8; 24]; let _ = crate::plat::fs::random(&mut b); set("machine.id", format!("m{}", hex::encode(b))) }
         if !have("accounts.inventory") { set("accounts.inventory", "{\"version\":1,\"revision\":0,\"profiles\":[],\"error\":\"\"}".into()) }
         if !have("allowance.codex") { set("allowance.codex", format!("{{\"provider\":\"codex\",\"at\":0,\"attempted_at\":{at},\"state\":\"error\",\"auth\":\"unknown\",\"windows\":[],\"source\":\"codex-app-server\",\"phase\":\"complete\"}}")) }
-        if !have("tz.machine") { set("tz.machine", zone.0.clone()); set(&format!("tz.rule.{}", zone.0), zone.1.clone()); set("tz.checked", at.to_string()) }
+        let wrote_machine_rule = if !have("tz.machine") {
+            let rk = format!("tz.rule.{}", zone.0);
+            set("tz.machine", zone.0.clone());
+            set(&rk, zone.1.clone());
+            set("tz.checked", at.to_string());
+            Some(rk)
+        } else { None };
+        let stale_rules: Vec<(String, String)> = {
+            let m = self.model.try_read().map_err(|_| anyhow::anyhow!("model busy at start"))?;
+            let mut out: Vec<(String, String)> = m.settings_with_prefix("tz.rule.").filter_map(|(k, seq)| {
+                if wrote_machine_rule.as_deref() == Some(k.as_str()) { return None }
+                let name = k.strip_prefix("tz.rule.")?.to_string();
+                if crate::settings::zone::utc(&name) { return None }
+                let line = self.store.get(seq as usize - 1).ok()?;
+                let val = serde_json::from_str::<Value>(&line).ok()?.get("value")?.as_str()?.to_string();
+                (val == "UTC0").then_some((k, name))
+            }).collect();
+            for zkey in ["tz.machine", "person.tz", "person.tz.device"] {
+                let Some(seq) = m.setting_seq(zkey) else { continue };
+                let Some(name) = self.store.get(seq as usize - 1).ok()
+                    .and_then(|l| serde_json::from_str::<Value>(&l).ok())
+                    .and_then(|v| v["value"].as_str().map(str::to_string))
+                    .filter(|n| !n.is_empty() && !crate::settings::zone::utc(n)) else { continue };
+                let rk = format!("tz.rule.{name}");
+                if wrote_machine_rule.as_deref() == Some(rk.as_str()) { continue }
+                if m.setting_seq(&rk).is_none() && !out.iter().any(|(k, _)| k == &rk) { out.push((rk, name)); }
+            }
+            out
+        };
+        for (key, name) in stale_rules {
+            let fresh = if name == zone.0 && !zone.1.is_empty() && zone.1 != "UTC0" {
+                zone.1.clone()
+            } else {
+                crate::settings::zone::rule(&name)
+            };
+            if !fresh.is_empty() && fresh != "UTC0" { set(&key, fresh); }
+        }
         // projects whose root folder is gone: " <id> <id> "
         let missing = { let m = self.model.try_read().map_err(|_| anyhow::anyhow!("model busy at start"))?;
             let mut ids: Vec<&String> = m.projects.iter().filter(|(_, p)| !p.removed && !p.root.is_empty() && !std::path::Path::new(&p.root).exists()).map(|(i, _)| i).collect(); ids.sort();
@@ -1000,6 +1014,56 @@ mod tests {
         assert_eq!(h.revision().await, r0 + 1); assert_eq!(Store::open(&dir.join("events.jsonl")).unwrap().len(), n0 + 1);
         assert_eq!(h.setting("k").await.as_deref(), Some("v"));
         drop(h); let again = Hub::start(cfg(&dir), Arc::new(Canned { reply: json!({}) })).await.unwrap(); assert_eq!(again.store.len(), n0 + 1, "a restart writes no second set of housekeeping events");
+    }
+
+    #[tokio::test] async fn bootstrap_heals_stale_utc0_rules_once_and_preserves_utc_zones() {
+        let dir = home("tz-heal");
+        let seed = [
+            json!({"$":"SettingSet","key":"machine.id","value":"mtest","at":1}),
+            json!({"$":"SettingSet","key":"accounts.inventory","value":"{}","at":1}),
+            json!({"$":"SettingSet","key":"allowance.codex","value":"{}","at":1}),
+            json!({"$":"SettingSet","key":"tz.machine","value":"Europe/Prague","at":1}),
+            json!({"$":"SettingSet","key":"tz.rule.Europe/Prague","value":"UTC0","at":1}),
+            json!({"$":"SettingSet","key":"tz.rule.America/New_York","value":"UTC0","at":1}),
+            json!({"$":"SettingSet","key":"tz.rule.Etc/UTC","value":"UTC0","at":1}),
+            json!({"$":"SettingSet","key":"tz.rule.UTC","value":"UTC0","at":1}),
+            json!({"$":"SettingSet","key":"tz.rule.Etc/Universal","value":"UTC0","at":1}),
+            json!({"$":"SettingSet","key":"tz.rule.Mars/Olympus","value":"UTC0","at":1}),
+            json!({"$":"SettingSet","key":"tz.checked","value":"1","at":1}),
+        ];
+        std::fs::write(dir.join("events.jsonl"), seed.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+        let h = Hub::start(cfg(&dir), Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        assert_eq!(h.setting("tz.rule.Europe/Prague").await.as_deref(), Some("CET-1CEST,M3.5.0,M10.5.0/3"));
+        assert_eq!(h.setting("tz.rule.America/New_York").await.as_deref(), Some("EST5EDT,M3.2.0,M11.1.0"));
+        assert_eq!(h.setting("tz.rule.Etc/UTC").await.as_deref(), Some("UTC0"));
+        assert_eq!(h.setting("tz.rule.UTC").await.as_deref(), Some("UTC0"));
+        assert_eq!(h.setting("tz.rule.Etc/Universal").await.as_deref(), Some("UTC0"));
+        assert_eq!(h.setting("tz.rule.Mars/Olympus").await.as_deref(), Some("UTC0"));
+        let n1 = h.store.len();
+        assert_eq!(n1, seed.len() + 2, "only the two resolvable non-UTC stale rules are rewritten");
+        drop(h);
+        let again = Hub::start(cfg(&dir), Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        assert_eq!(again.store.len(), n1, "a subsequent restart writes nothing once healed");
+
+        // Missing rules for existing non-UTC tz.machine / person.tz.device are backfilled once
+        let dir2 = home("tz-backfill");
+        let seed2 = [
+            json!({"$":"SettingSet","key":"machine.id","value":"mtest2","at":1}),
+            json!({"$":"SettingSet","key":"accounts.inventory","value":"{}","at":1}),
+            json!({"$":"SettingSet","key":"allowance.codex","value":"{}","at":1}),
+            json!({"$":"SettingSet","key":"tz.machine","value":"Europe/Prague","at":1}),
+            json!({"$":"SettingSet","key":"person.tz.device","value":"Asia/Tokyo","at":1}),
+            json!({"$":"SettingSet","key":"tz.checked","value":"1","at":1}),
+        ];
+        std::fs::write(dir2.join("events.jsonl"), seed2.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+        let h2 = Hub::start(cfg(&dir2), Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        assert_eq!(h2.setting("tz.rule.Europe/Prague").await.as_deref(), Some("CET-1CEST,M3.5.0,M10.5.0/3"));
+        assert_eq!(h2.setting("tz.rule.Asia/Tokyo").await.as_deref(), Some("JST-9"));
+        let n2 = h2.store.len();
+        assert_eq!(n2, seed2.len() + 2);
+        drop(h2);
+        let again2 = Hub::start(cfg(&dir2), Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        assert_eq!(again2.store.len(), n2);
     }
 }
 
