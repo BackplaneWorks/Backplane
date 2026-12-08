@@ -94,9 +94,10 @@ async function fixture(temp) {
   await fs.writeFile(path.join(project, 'mfg', 'bom.csv'), bom(2400));
   await fs.writeFile(path.join(project, 'docs', 'bring-up.md'), '# Bring-up\n\nSee README.\n');
   execFileSync('convert', ['-size', '960x640', 'gradient:#1e3a5f-#0d1b2a', '-fill', '#5fb3ff', '-draw', 'circle 480,320 480,140', '-fill', 'white', '-pointsize', '44', '-gravity', 'center', '-annotate', '0', 'render 01', path.join(project, 'renders', 'turntable-01.png')]);
-  execFileSync('convert', ['-size', '612x792', 'xc:white', '-fill', '#222', '-pointsize', '28', '-annotate', '+60+100', 'DRV8316 datasheet', '-pointsize', '14', '-annotate', '+60+140', '3-phase smart gate driver, page 1', 'page1.pdf'], { cwd: temp });
-  execFileSync('convert', ['-size', '612x792', 'xc:white', '-fill', '#222', '-pointsize', '18', '-annotate', '+60+100', 'Page 2: pin configuration', 'page2.pdf'], { cwd: temp });
-  execFileSync('convert', [path.join(temp, 'page1.pdf'), path.join(temp, 'page2.pdf'), path.join(project, 'docs', 'datasheets', 'drv8316.pdf')]);
+  execFileSync('convert', ['-size', '612x792', 'xc:white', '-fill', '#222', '-pointsize', '28', '-annotate', '+60+100', 'DRV8316 datasheet', '-pointsize', '14', '-annotate', '+60+140', '3-phase smart gate driver, page 1', 'page1.png'], { cwd: temp });
+  execFileSync('convert', ['-size', '612x792', 'xc:white', '-fill', '#222', '-pointsize', '18', '-annotate', '+60+100', 'Page 2: pin configuration', 'page2.png'], { cwd: temp });
+  // pages drawn as PNG and joined into a PDF (ImageMagick here may not read PDFs, only write them)
+  execFileSync('convert', [path.join(temp, 'page1.png'), path.join(temp, 'page2.png'), path.join(project, 'docs', 'datasheets', 'drv8316.pdf')]);
   execFileSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=24', '-t', '3', '-pix_fmt', 'yuv420p', path.join(project, 'renders', 'turntable.mp4')]);
   // a repository, then work on top: one file changed, one new, one ignored
   const git = (...a) => execFileSync('git', a, { cwd: project, env: { ...process.env, GIT_AUTHOR_NAME: 'f', GIT_AUTHOR_EMAIL: 'f@x', GIT_COMMITTER_NAME: 'f', GIT_COMMITTER_EMAIL: 'f@x' } });
