@@ -15,65 +15,110 @@ use serde_json::{json, Value};
 
 const FUEL: usize = 4_000_000;
 
-fn ident(v: &Value) -> String {
-    match v.as_object() {
-        Some(o) => {
-            let key = o.get("key").and_then(Value::as_str).unwrap_or("");
-            if !key.is_empty() { return format!("k:{key}") }
-            let id = o.get("id").and_then(Value::as_str).unwrap_or("");
-            if id.is_empty() { String::new() } else { format!("i:{id}") }
-        }
-        None => String::new(),
+#[inline]
+fn ident_ref(v: &Value) -> Option<(u8, &str)> {
+    let o = v.as_object()?;
+    if let Some(key) = o.get("key").and_then(Value::as_str) {
+        if !key.is_empty() { return Some((0, key)) }
     }
+    if let Some(id) = o.get("id").and_then(Value::as_str) {
+        if !id.is_empty() { return Some((1, id)) }
+    }
+    None
 }
 fn same_keys(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool { a.len() == b.len() && a.keys().zip(b.keys()).all(|(x, y)| x == y) }
 
-/// The ops from `old` to `new`. Some([]) exactly when they are equal; None: send `new` whole (out of fuel).
-pub fn diff(old: &Value, new: &Value) -> Option<Vec<Op>> {
-    if old == new { return Some(vec![]) }
-    let mut ops: Vec<Op> = Vec::new();
-    // a stack of pairs still to compare, the next one on top
-    let mut work: Vec<(&Value, &Value, Vec<Step>)> = vec![(old, new, vec![])];
-    let mut fuel = FUEL;
-    while let Some((o, n, at)) = work.pop() {
-        if fuel == 0 { return None } fuel -= 1;
-        if o == n { continue }
-        match (o, n) {
-            (Value::Object(a), Value::Object(b)) => {
-                if same_keys(a, b) {
-                    let mut tasks: Vec<(&Value, &Value, Vec<Step>)> = Vec::with_capacity(a.len());
-                    for ((k, x), (_, y)) in a.iter().zip(b.iter()) { let mut p = at.clone(); p.push(Step::Key(k.clone())); tasks.push((x, y, p)); }
-                    work.extend(tasks.into_iter().rev());
-                } else { ops.push(Op::Set(at, n.clone())) }
-            }
-            (Value::Array(a), Value::Array(b)) => {
-                let (oi, ni): (Vec<String>, Vec<String>) = (a.iter().map(ident).collect(), b.iter().map(ident).collect());
-                if oi == ni {
-                    let tasks: Vec<_> = a.iter().zip(b.iter()).enumerate().map(|(i, (x, y))| { let mut p = at.clone(); p.push(Step::At(i)); (x, y, p) }).collect();
-                    work.extend(tasks.into_iter().rev());
-                } else if keyed(&ni) {
-                    let mut old_pos: std::collections::HashMap<&str, usize> = std::collections::HashMap::with_capacity(oi.len());
-                    for (i, id) in oi.iter().enumerate() {
-                        if !id.is_empty() { old_pos.entry(id.as_str()).or_insert(i); }
-                    }
-                    let mut specs = Vec::with_capacity(b.len()); let mut tasks = Vec::new();
-                    for (j, x) in b.iter().enumerate() {
-                        match old_pos.get(ni[j].as_str()).copied() {
-                            Some(i) => { specs.push(Spec::Old(i)); let mut p = at.clone(); p.push(Step::At(j)); tasks.push((&a[i], x, p)); }
-                            None => specs.push(Spec::New(x.clone())),
-                        }
-                    }
-                    ops.push(Op::Rebuild(at, specs));
-                    work.extend(tasks.into_iter().rev());
-                } else { ops.push(Op::Rebuild(at, unkeyed(a, b))) }
-            }
-            _ => ops.push(Op::Set(at, n.clone())),
-        }
-    }
-    if ops.is_empty() { None } else { Some(ops) }
+enum StepRef<'a> { Key(&'a str), At(usize) }
+
+fn materialize_path(at: &[StepRef<'_>]) -> Vec<Step> {
+    at.iter().map(|s| match s {
+        StepRef::Key(k) => Step::Key((*k).to_string()),
+        StepRef::At(i) => Step::At(*i),
+    }).collect()
 }
 
-fn keyed(ids: &[String]) -> bool { let mut seen = std::collections::HashSet::new(); ids.iter().all(|x| !x.is_empty() && seen.insert(x.as_str())) }
+fn keyed_ref(b: &[Value]) -> bool {
+    let mut seen: std::collections::HashSet<(u8, &str)> = std::collections::HashSet::with_capacity(b.len());
+    b.iter().all(|v| ident_ref(v).is_some_and(|id| seen.insert(id)))
+}
+
+fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mut Vec<Op>, fuel: &mut usize) -> bool {
+    if *fuel == 0 { return false }
+    *fuel -= 1;
+    match (o, n) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(a), Value::Bool(b)) => {
+            if a != b { ops.push(Op::Set(materialize_path(at), n.clone())); }
+            true
+        }
+        (Value::Number(a), Value::Number(b)) => {
+            if a != b { ops.push(Op::Set(materialize_path(at), n.clone())); }
+            true
+        }
+        (Value::String(a), Value::String(b)) => {
+            if a != b { ops.push(Op::Set(materialize_path(at), n.clone())); }
+            true
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            if same_keys(a, b) {
+                for ((k, x), (_, y)) in a.iter().zip(b.iter()) {
+                    at.push(StepRef::Key(k.as_str()));
+                    if !diff_node(x, y, at, ops, fuel) { return false }
+                    at.pop();
+                }
+            } else {
+                ops.push(Op::Set(materialize_path(at), n.clone()));
+            }
+            true
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            let same_idents = a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| ident_ref(x) == ident_ref(y));
+            if same_idents {
+                for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                    at.push(StepRef::At(i));
+                    if !diff_node(x, y, at, ops, fuel) { return false }
+                    at.pop();
+                }
+            } else if keyed_ref(b) {
+                let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
+                for (i, v) in a.iter().enumerate() {
+                    if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }
+                }
+                let mut specs = Vec::with_capacity(b.len());
+                let mut reused: Vec<(usize, usize)> = Vec::new();
+                for (j, x) in b.iter().enumerate() {
+                    let id = ident_ref(x).unwrap();
+                    match old_pos.get(&id).copied() {
+                        Some(i) => { specs.push(Spec::Old(i)); reused.push((i, j)); }
+                        None => specs.push(Spec::New(x.clone())),
+                    }
+                }
+                ops.push(Op::Rebuild(materialize_path(at), specs));
+                for (i, j) in reused {
+                    at.push(StepRef::At(j));
+                    if !diff_node(&a[i], &b[j], at, ops, fuel) { return false }
+                    at.pop();
+                }
+            } else {
+                ops.push(Op::Rebuild(materialize_path(at), unkeyed(a, b)));
+            }
+            true
+        }
+        _ => {
+            ops.push(Op::Set(materialize_path(at), n.clone()));
+            true
+        }
+    }
+}
+
+/// The ops from `old` to `new`. Some([]) exactly when they are equal; None: send `new` whole (out of fuel).
+pub fn diff(old: &Value, new: &Value) -> Option<Vec<Op>> {
+    let mut ops: Vec<Op> = Vec::new();
+    let mut at: Vec<StepRef<'_>> = Vec::with_capacity(16);
+    let mut fuel = FUEL;
+    if !diff_node(old, new, &mut at, &mut ops, &mut fuel) { return None }
+    Some(ops)
+}
 
 fn unkeyed(a: &[Value], b: &[Value]) -> Vec<Spec> {
     let (lo, ln) = (a.len(), b.len());

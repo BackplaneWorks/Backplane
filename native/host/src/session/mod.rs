@@ -170,7 +170,7 @@ impl Hub {
         // the home moved: the window is told where the same bot or chat is now (its identity fields stay the request's), and opens it there
         if let Some(next) = self.follow_home(&p).await {
             let pol = json!({"remoteReady": false, "nextTarget": next, "session": p.get("session").cloned().unwrap_or(Value::Null), "cmds": []});
-            return vec![json!({"t":"reply","id":id,"ok":true,"result":self.assemble(&p, &view_id, rev, &pol)})]
+            return vec![json!({"t":"reply","id":id,"ok":true,"result":self.assemble(&p, &view_id, rev, pol)})]
         }
         let mut params = p.clone();
         strip_hub_owned(&mut params);   // window, page, reads and local are the hub's: whatever the client sent is gone before the hub's own are put in
@@ -258,13 +258,13 @@ impl Hub {
         if let Some(code) = policy_error(&pol) { return vec![error(&id, code)] }
         if let Some(o) = pol.as_object_mut() { o.remove("refused"); o.remove("stale"); }
         actor::local_out(c.client, &view_id, &p["target"], &mut pol);
-        let mut pol = actor::apply(c.client, &view_id, &p, &pol);
+        actor::apply_in_place(c.client, &view_id, &p, &mut pol);
         actor::mask_page_reply(&p, &mut pol);
         let target = p["target"].clone();
         if m == "view.open" { c.view_id = view_id.clone(); c.target = target.clone(); }
         c.lastrev = rev;
         // a view.open keeps the bodies held: the next thread's picture is ops from the last one (the sidebar and chrome are the same), not the whole of it again
-        let mut result = { prof!("view.assemble"); self.assemble(&p, &view_id, rev, &pol) };
+        let mut result = { prof!("view.assemble"); self.assemble(&p, &view_id, rev, pol) };
         // the home (docs/PHONE-DATA.md, The home): where the uberbot lives, for the away row under Bub; a field of the picture, so the keyed delta carries it
         if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
             Box::pin(self.enrich_shown(o)).await;
@@ -434,32 +434,51 @@ impl Hub {
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets
     /// the ops from it ({"viewDelta":{version, base, token, ops}}) in place of the body's fields, else the whole body
     /// with a token to name it. The last three bodies of the view are kept.
-    fn delta_reply(c: &mut Conn, p: &Value, result: Value) -> Value {
+    fn delta_reply(c: &mut Conn, p: &Value, mut result: Value) -> Value {
         let offered = p["viewDelta"]["version"] == json!(1);
         let rev = p["requestRevision"].as_u64().unwrap_or(0);
         if !(offered && result["remoteReady"] == json!(true) && result.get("shown").is_some() && result.get("nextTarget").is_none() && rev > 0) { return result }
         let token = rev.to_string();
         let base = p["viewDelta"]["token"].as_str().unwrap_or("").to_string();
         let mut body = Map::new();
-        for k in ["shown", "session", "window", "overlay"] { if let Some(v) = result.get(k) { body.insert(k.into(), v.clone()); } }
+        if let Some(obj) = result.as_object_mut() {
+            for k in ["shown", "session", "window", "overlay"] {
+                if let Some(v) = obj.remove(k) { body.insert(k.into(), v); }
+            }
+        }
         let body = Value::Object(body);
         let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("").to_string();
         let old = if base.is_empty() { None } else { c.sent.iter().find(|(t, _)| *t == base).map(|(_, b)| b) };
         let mut meta = Map::new(); meta.insert("version".into(), json!(1));
-        let strip = |r: &Value| { let mut o = Map::new(); for (k, v) in r.as_object().unwrap() { if !["shown", "session", "window", "overlay"].contains(&k.as_str()) { o.insert(k.clone(), v.clone()); } } o };
         let out = match old.and_then(|b| crate::delta::diff(b, &body)) {
-            Some(ops) => { let mut o = strip(&result); meta.insert("base".into(), json!(base)); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::ops_json(&ops, &draft)); o.insert("viewDelta".into(), Value::Object(meta)); Value::Object(o) }
-            None if crate::delta::draft_is_long(&draft) => { let mut o = strip(&result); meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::whole_ops(&body, &draft)); o.insert("viewDelta".into(), Value::Object(meta)); Value::Object(o) }
-            None => { let mut o = result.as_object().unwrap().clone(); meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token)); o.insert("viewDelta".into(), Value::Object(meta)); Value::Object(o) }
+            Some(ops) => {
+                meta.insert("base".into(), json!(base)); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::ops_json(&ops, &draft));
+                if let Some(o) = result.as_object_mut() { o.insert("viewDelta".into(), Value::Object(meta)); }
+                result
+            }
+            None if crate::delta::draft_is_long(&draft) => {
+                meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::whole_ops(&body, &draft));
+                if let Some(o) = result.as_object_mut() { o.insert("viewDelta".into(), Value::Object(meta)); }
+                result
+            }
+            None => {
+                if let (Some(o), Some(bo)) = (result.as_object_mut(), body.as_object()) {
+                    for (k, v) in bo { o.insert(k.clone(), v.clone()); }
+                    meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));
+                    o.insert("viewDelta".into(), Value::Object(meta));
+                }
+                result
+            }
         };
         c.sent.retain(|(t, _)| *t != token); c.sent.insert(0, (token, body)); c.sent.truncate(SENT_KEEP);
         out
     }
 
     /// Hub.thin.result: identity fields in front, in the order the JS hub gives them.
-    fn assemble(&self, p: &Value, view_id: &str, rev: u64, pol: &Value) -> Value {
+    fn assemble(&self, p: &Value, view_id: &str, rev: u64, mut pol: Value) -> Value {
         let mut o = Map::new();
-        o.insert("remoteReady".into(), json!(pol.get("remoteReady").and_then(Value::as_bool).unwrap_or(false)));
+        let remote_ready = pol.get("remoteReady").and_then(Value::as_bool).unwrap_or(false);
+        o.insert("remoteReady".into(), json!(remote_ready));
         o.insert("viewRevision".into(), json!(rev.to_string()));
         o.insert("renderer".into(), json!("mobile"));
         o.insert("viewId".into(), json!(view_id));
@@ -470,16 +489,18 @@ impl Hub {
         o.insert("hub".into(), p["hub"].clone());
         o.insert("version".into(), json!(1));
         o.insert("mailDraftContext".into(), Value::Null);
-        if pol.get("remoteReady") == Some(&json!(false)) {
-            if let Some(n) = pol.get("nextTarget") { o.insert("nextTarget".into(), n.clone()); }
-            o.insert("session".into(), pol.get("session").cloned().unwrap_or(Value::Null));
-            o.insert("cmds".into(), pol.get("cmds").cloned().unwrap_or(json!([])));
+        let mut po = pol.as_object_mut();
+        if !remote_ready && po.as_ref().and_then(|m| m.get("remoteReady")) == Some(&json!(false)) {
+            if let Some(n) = po.as_mut().and_then(|m| m.remove("nextTarget")) { o.insert("nextTarget".into(), n); }
+            o.insert("session".into(), po.as_mut().and_then(|m| m.remove("session")).unwrap_or(Value::Null));
+            o.insert("cmds".into(), po.as_mut().and_then(|m| m.remove("cmds")).unwrap_or(json!([])));
         } else {
             o.insert("window".into(), empty_window());
-            o.insert("cmds".into(), pol.get("cmds").cloned().unwrap_or(json!([])));
-            o.insert("session".into(), pol.get("session").cloned().unwrap_or(Value::Null));
-            o.insert("shown".into(), crate::wire::shown_with_side_by_side(pol.get("shown").cloned().unwrap_or(Value::Null)));
-            if let Some(ov) = pol.get("overlay") { o.insert("overlay".into(), ov.clone()); }
+            o.insert("cmds".into(), po.as_mut().and_then(|m| m.remove("cmds")).unwrap_or(json!([])));
+            o.insert("session".into(), po.as_mut().and_then(|m| m.remove("session")).unwrap_or(Value::Null));
+            let shown = po.as_mut().and_then(|m| m.remove("shown")).unwrap_or(Value::Null);
+            o.insert("shown".into(), crate::wire::shown_with_side_by_side(shown));
+            if let Some(ov) = po.as_mut().and_then(|m| m.remove("overlay")) { o.insert("overlay".into(), ov); }
         }
         Value::Object(o)
     }

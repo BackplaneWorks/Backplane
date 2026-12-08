@@ -146,7 +146,7 @@ struct DiskSlice { off: u64, len: u32, last_seq: u32 }
 /// Disk-backed read-only prefix of `Model` (`ckpt/model.bin`, fmt 2).
 /// Keeps `settings` (160k+ keys), `all`, `own`, and `sent` on disk via `pread`
 /// with a tiny 1-in-64 sparse index (~150 KB) for O(log N) setting lookups.
-struct DiskModel {
+pub(crate) struct DiskModel {
     file: File,
     settings_off: u64,
     settings_end: u64,
@@ -180,7 +180,7 @@ impl DiskModel {
         if self.file.read_exact_at(&mut raw, s.off).is_err() { return Vec::new() }
         (0..s.len as usize).map(|i| Ent { seq: crate::ckpt::le32(&raw, i * 8), ord: crate::ckpt::le32(&raw, i * 8 + 4) }).collect()
     }
-    fn setting_seq(&self, key: &str) -> Option<u32> {
+    pub(crate) fn setting_seq(&self, key: &str) -> Option<u32> {
         if self.settings_idx.is_empty() { return None }
         let bi = match self.settings_idx.binary_search_by(|(k, _)| k.as_ref().cmp(key)) {
             Ok(i) => i,
@@ -263,7 +263,7 @@ pub struct Model {
     pub next_ord: u32,
     /// the log lines folded so far (every line counts, entries or not): where a checkpoint resumes
     pub lines: u32,
-    disk: Option<DiskModel>,
+    disk: Option<std::sync::Arc<DiskModel>>,
     all: Vec<u32>,                          // tail of all[ord-1] = seq after disk.all_len
     own: HashMap<String, Vec<Ent>>,         // thread -> tail (or materialized full) entries (seq ascending)
     sent: HashMap<String, Vec<Ent>>,        // thread -> tail (or materialized full) sent entries
@@ -339,7 +339,7 @@ impl Model {
         Ok(m)
     }
     fn merged_settings(&self) -> BTreeMap<String, u32> {
-        let mut m = self.disk.as_ref().map_or_else(BTreeMap::new, DiskModel::all_settings);
+        let mut m = self.disk.as_ref().map_or_else(BTreeMap::new, |d| d.all_settings());
         for (k, v) in &self.settings {
             match v {
                 Some(seq) => { m.insert(k.clone(), *seq); }
@@ -349,7 +349,7 @@ impl Model {
         m
     }
     fn merged_all(&self) -> Vec<u32> {
-        let mut v = self.disk.as_ref().map_or_else(Vec::new, DiskModel::all_vec);
+        let mut v = self.disk.as_ref().map_or_else(Vec::new, |d| d.all_vec());
         v.extend_from_slice(&self.all);
         v
     }
@@ -533,7 +533,7 @@ impl Model {
         let (own, sent) = (read_index(&h["own"])?, read_index(&h["sent"])?);
         if at != flen { return None }
         let disk = DiskModel { file, settings_off, settings_end, settings_count, settings_idx, all_off, all_len, own, sent };
-        Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(disk), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
+        Some(Model { next_ord: h["next_ord"].as_u64()? as u32, lines: lines as u32, disk: Some(std::sync::Arc::new(disk)), all: vec![], own: HashMap::new(), sent: HashMap::new(), own_mat: HashSet::new(), sent_mat: HashSet::new(),
             threads: meta.threads, projects: meta.projects, settings: BTreeMap::new(), dead: vec![] })
     }
     pub fn apply_line(&mut self, seq: u32, line: &str) { self.lines = self.lines.max(seq); if let Ok(e) = serde_json::from_str::<Ev>(line) { self.apply(seq, &e) } }
@@ -808,6 +808,15 @@ impl Model {
         if let Some(v) = self.settings.get(key) { return *v }
         self.disk.as_ref().and_then(|d| d.setting_seq(key))
     }
+    /// Non-blocking in-memory check for `setting_seq`: returns `Ok(seq)` if resolved in RAM,
+    /// or `Err(disk)` so the caller can drop `model.read()` before doing disk `pread`.
+    pub(crate) fn setting_seq_or_disk(&self, key: &str) -> Result<Option<u32>, std::sync::Arc<DiskModel>> {
+        if let Some(v) = self.settings.get(key) { return Ok(*v) }
+        match &self.disk {
+            Some(d) => Err(std::sync::Arc::clone(d)),
+            None => Ok(None),
+        }
+    }
     /// Keys starting with `prefix`, in order, with the log line of their latest value.
     pub fn settings_with_prefix(&self, prefix: &str) -> impl Iterator<Item = (String, u32)> {
         let mut out = BTreeMap::new();
@@ -1054,5 +1063,36 @@ mod tests {
             let rb = Model::hydrate_row(&s, ent, cut).unwrap();
             assert_eq!(ra.json(), rb.json(), "row parity cut={cut}");
         }
+    }
+
+    #[test]
+    fn setting_seq_or_disk_resolves_ram_and_returns_disk_arc_off_lock() {
+        let dir = crate::plat::tmp::dir("model-disk-setting-offlock");
+        let log_path = dir.join("events.jsonl");
+        let s = Store::open(&log_path).unwrap();
+        let mut lines = Vec::new();
+        for i in 0..80 {
+            lines.push(format!(r#"{{"$":"SettingSet","key":"k.{i:03}","value":"v{i}","at":{}}}"#, i + 1));
+        }
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        s.append_many(&line_refs).unwrap();
+        let m = Model::build(&s).expect("build model");
+        assert!(m.save(&s).expect("save checkpoint"), "checkpoint saved");
+        let mut loaded = Model::load(&s).expect("checkpoint loaded");
+        // Disk-backed key returns Err(Arc<DiskModel>) so caller can drop model.read() before pread.
+        match loaded.setting_seq_or_disk("k.042") {
+            Err(disk) => {
+                assert_eq!(disk.setting_seq("k.042"), Some(43));
+                assert_eq!(disk.setting_seq("k.missing"), None);
+            }
+            Ok(v) => panic!("expected Err(Arc<DiskModel>) for disk-backed key, got Ok({v:?})"),
+        }
+        // RAM-overridden key resolves directly in memory without touching DiskModel.
+        loaded.apply_line(81, r#"{"$":"SettingSet","key":"k.042","value":"v42-new","at":100}"#);
+        assert!(matches!(loaded.setting_seq_or_disk("k.042"), Ok(Some(81))));
+        // Cleared key resolves to Ok(None) in RAM without touching DiskModel.
+        loaded.apply_line(82, r#"{"$":"SettingSet","key":"k.042","value":"","at":101}"#);
+        assert!(matches!(loaded.setting_seq_or_disk("k.042"), Ok(None)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

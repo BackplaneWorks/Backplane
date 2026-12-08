@@ -740,7 +740,7 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     let far = vec![("laptop".to_string(), &far_st)];
     let rows = merged_projects(&s, &far, &|_| false, &origin, "desk", &reg);
     let bp = rows.iter().find(|p| p.key == "desk/p1").unwrap();
-    let thread_ids: Vec<&str> = bp.threads.iter().map(|t| t.id.as_str()).collect();
+    let thread_ids: Vec<&str> = bp.threads.iter().map(|t| t.id.as_ref()).collect();
     assert!(thread_ids.contains(&"t1") && thread_ids.contains(&"runner"), "normal threads kept: {thread_ids:?}");
     assert!(!thread_ids.iter().any(|id| id.contains("run1794") || id.contains("mailcoord-")), "no mailroom runs in merged project: {thread_ids:?}");
     assert_eq!(bp.last_activity, NOW - 300, "mailroom runs must not bump project last_activity");

@@ -123,6 +123,23 @@ pub fn repo_rel_of_root(root: &str) -> String {
     c.write().unwrap().insert(root.to_string(), (std::time::Instant::now(), r.clone()));
     r
 }
+/// True when the origin/repo_rel root caches have not been refreshed in the last 55s (so `Recent::view` can warm them outside `state.read`).
+pub fn roots_cache_due() -> bool {
+    static LAST_WARM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let prev = LAST_WARM.load(std::sync::atomic::Ordering::Relaxed);
+    if now.saturating_sub(prev) < 55 { return false }
+    LAST_WARM.compare_exchange(prev, now, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok()
+}
+/// Pre-warm `origin_of_root` and `repo_rel_of_root` for `roots` outside `state.read` so the 60s TTL never causes disk I/O under the policies lock.
+pub fn warm_project_roots(roots: &[String]) {
+    for r in roots {
+        if !r.is_empty() {
+            let _ = origin_of_root(r);
+            let _ = repo_rel_of_root(r);
+        }
+    }
+}
 /// A project folder's normalized origin ("" for none), read from its git config (no process), kept for a minute.
 pub fn origin_of_root(root: &str) -> String {
     static CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
