@@ -45,6 +45,7 @@ pub mod vrender;
 pub mod solidread;
 pub mod project;
 pub mod tscircuit;
+mod tscircuit_inputs;
 pub mod watch;
 pub mod xprobe;
 pub mod reload;

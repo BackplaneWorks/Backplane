@@ -1000,11 +1000,7 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let path = session["drafts"]["@f.tsci"].as_str().unwrap_or_else(|| set(st, "tscircuit.path", ""));
     let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).and_then(|t| st.projects.get(&t.project));
     let configured = set(st, "tscircuit.path", "");
-    let binary = if cfg!(windows) { "tsci.cmd" } else { "tsci" };
-    let candidate = if !configured.is_empty() { Some(std::path::PathBuf::from(configured)).filter(|p| p.is_file()) }
-        else { project.map(|p| std::path::Path::new(&p.root).join("node_modules/.bin").join(binary)).filter(|p| p.is_file())
-            .or_else(|| std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|p| p.join(binary)).find(|p| p.is_file()))) };
-    let status = candidate.map(|p| format!("Found {}", p.display())).unwrap_or_else(|| "Not found. Install in your project with npm install tscircuit.".into());
+    let status = crate::files::kicad::project::cli_status(std::path::Path::new(project.map_or("", |p| p.root.as_str())), configured);
     v.push(row_f("tscircuit CLI", &status,
         vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", true)]));
     v.extend([
@@ -2512,7 +2508,7 @@ mod tests {
         "setting:order.enabled", "setting:order.estimates", "setting:plan.routing", "setting:recall.bots", "setting:restart.continue", "setting:settle.done",
         "setting:settle.idle.minutes", "setting:settle.personal.minutes", "setting:sidebar.attention", "setting:sidebar.groups", "setting:sidebar.view",
         "setting:telemetry.reset", "setting:telemetry.share", "setting:text.model", "setting:text.provider", "setting:thread.env", "setting:ui.theme",
-        "setting:update.channel", "setting:viewer.board3d", "setting:viewer.designMode", "setting:viewer.mech", "setting:voice.always",
+        "setting:eda.backend", "setting:update.channel", "setting:viewer.board3d", "setting:viewer.designMode", "setting:viewer.mech", "setting:voice.always",
         "setting:voice.cmd.auto", "setting:voice.cmd.cancel", "setting:voice.cmd.newline", "setting:voice.cmd.scratch", "setting:voice.cmd.send",
         "setting:voice.device", "setting:voice.engine", "setting:voice.eot", "setting:voice.eot.jev", "setting:voice.eot.threshold", "setting:voice.model",
         "solidcraft-path", "telemetry-on", "tz-set", "voice-jev-model", "voice-op", "voice-phrases", "voice-term"];

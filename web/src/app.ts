@@ -1602,7 +1602,7 @@ function mountApp(): void {
     hasSkills: () => hub.hasFeature("skillsettings"),
     onSkillsPage: async (ui, fields) => hub.rpc("skill.page", { ui, fields }),
     onSkillsAct: async (action, value, ui, fields) => hub.rpc("skill.page.act", { action, value, ui, fields }),
-    onLoadLimits: async () => hub.rpc("limits.get", {}),
+    onLoadLimits: async editors => hub.rpc("limits.get", {editors, thread:selectedThreadId}),
     onLoadEnterprise: async () => hub.rpc("enterprise", { op: "status" }),
     onAccountsPage: async () => hub.rpc("accounts.page", {}),
     onAccountView: async (profile) => hub.rpc("account.view", { profile }),

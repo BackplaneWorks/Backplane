@@ -75,6 +75,28 @@ fn altium(root: &str, pro: &str, pcb: &str, sch: &str) -> Files {
 /// Files.is_altium: the project is an Altium one (its files are read by altium/, edited through Altium)
 pub fn is_altium(f: &Files) -> bool { f.pro.to_lowercase().ends_with(".prjpcb") }
 
+pub fn cli_path(root: &Path, configured: &str) -> Option<std::path::PathBuf> {
+    let binary = if cfg!(windows) { "tsci.cmd" } else { "tsci" };
+    if !configured.is_empty() { return Some(std::path::PathBuf::from(configured)).filter(|p| p.is_file()) }
+    let local = root.join("node_modules/.bin").join(binary);
+    if root.is_absolute() && local.is_file() { return Some(local) }
+    std::env::split_paths(&std::env::var_os("PATH")?).flat_map(|dir| [dir.join(binary), dir.join(if cfg!(windows) { "tscircuit.cmd" } else { "tscircuit" })]).find(|p| p.is_file())
+}
+
+pub fn cli_status(root: &Path, configured: &str) -> String {
+    let Some(path) = cli_path(root, configured) else {
+        return "Not found. Install in your project with npm install tscircuit.".into()
+    };
+    let version = path.canonicalize().ok().and_then(|p| {
+        p.ancestors().skip(1).take(4).find_map(|dir| {
+            let bytes = std::fs::read(dir.join("package.json")).ok()?;
+            let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+            matches!(package["name"].as_str(),Some("tscircuit" | "@tscircuit/cli")).then(|| package["version"].as_str().map(str::to_owned)).flatten()
+        })
+    });
+    format!("{}{}", path.display(), version.map(|v| format!(" · {v}")).unwrap_or_default())
+}
+
 /// Select the entry deterministically. Ordinary React packages often have an index.tsx.
 pub fn circuit_entry(root: &Path) -> Option<String> {
     let files = names(root);
@@ -94,7 +116,14 @@ pub fn circuit_entry(root: &Path) -> Option<String> {
     None
 }
 
-pub fn read(root: &str) -> Files { read_with(root, "auto") }
+static BACKEND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_backend(value: &str) {
+    BACKEND.store(match value { "kicad" => 1, "tscircuit" => 2, _ => 0 }, std::sync::atomic::Ordering::Release);
+}
+pub fn backend() -> &'static str {
+    match BACKEND.load(std::sync::atomic::Ordering::Acquire) { 1 => "kicad", 2 => "tscircuit", _ => "auto" }
+}
+pub fn read(root: &str) -> Files { read_with(root, backend()) }
 
 pub fn read_with(root: &str, backend: &str) -> Files {
     let circuit = || circuit_entry(Path::new(root)).map(|entry| {
@@ -146,6 +175,8 @@ mod tests {
         assert!(read(root).pcb.ends_with("existing.kicad_pcb"));
         touch(dir.join("existing.kicad_pro"));
         assert!(read(root).pro.ends_with("existing.kicad_pro"));
+        assert!(read_with(root, "tscircuit").pcb.ends_with("board.circuit.tsx"));
+        assert!(read_with(root, "kicad").pcb.ends_with("existing.kicad_pcb"));
     }
     #[test] fn project_in_the_root_wins_and_prefers_the_matching_name() {
         let r = tmp("a"); for f in ["x.kicad_pro", "x.kicad_pcb", "other.kicad_pcb", "x.kicad_sch", "sub/y.kicad_pro", "sub/y.kicad_pcb"] { touch(r.join(f)) }
