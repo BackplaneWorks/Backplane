@@ -2,7 +2,9 @@
 # Real screenshots of the GPUI Files tab's explorer, editor and viewers: the Rust hub alone on a temp home with a git project (a changed
 # Rust file, a 2400-row BOM, Markdown, a picture, a 2-page PDF, a video, a deep tree and long names), stand-in agents only, an isolated
 # Xvfb display. The client follows test/files/files-editor-script.json and takes its own shots (`files: shot:PATH`). Dark, then light.
-# usage: BP_TMP=… desktop-files-editor-run.sh CLIENT_BIN HUB_BIN ASSETS_DIR OUTDIR
+# DRAG=1: dark only, the client just shows the Files tab and test/files/xdnd-row.py drags the rendered `BOM #2 100%.csv` row (real X
+# input) onto an independent GTK3 window, which must receive that file's exact URI (OUTDIR/drag.log, a shot mid-drag).
+# usage: BP_TMP=… [DRAG=1] desktop-files-editor-run.sh CLIENT_BIN HUB_BIN ASSETS_DIR OUTDIR
 set -eu
 ME=$(cd "$(dirname "$0")/.." && pwd)
 CLIENT=$1; HUBBIN=$2; ASSETS=$3; OUT=$4
@@ -57,6 +59,7 @@ for i in range(2400):
     rows.append(f'{p}{i // 5 + 1},{v},{fp},"{d}, {v}, automotive grade, -40 to 125 C",{1 + i % 4},{p}{1000 + i * 13},{0.002 + (i % 17) * 0.011:.4f}')
 w('mfg/bom.csv', '\n'.join(rows) + '\n')
 w('docs/bring-up.md', '# Bring-up\n\nSee README.\n')
+w('BOM #2 100%.csv', 'Ref,Qty\nR1,2\n')
 for e in ['kicad_pcb', 'kicad_sch']: shutil.copy(os.path.join(FIX, 'plot', 'ecc83-pp.' + e), os.path.join(P, 'ecc83-pp.' + e))
 w('ecc83-pp.kicad_pro', '{}'); os.makedirs(os.path.join(P, 'mech'), exist_ok=True); shutil.copy(os.path.join(FIX, 'mesh', 'bracket.step'), os.path.join(P, 'mech', 'bracket.step'))
 os.makedirs(os.path.join(P, 'renders'), exist_ok=True); os.makedirs(os.path.join(P, 'docs/datasheets'), exist_ok=True)
@@ -77,7 +80,8 @@ mkdir -p $R/bin $R/fakehome/.cache $R/downloads $R/trash
 printf '#!/bin/sh\nexec %s %s "$@"\n' "$(command -v bun)" "$ME/test/tools/claude_standin.ts" > $R/bin/claude; chmod +x $R/bin/claude
 for n in codex grok muse; do printf '#!/bin/sh\nexit 1\n' > $R/bin/$n; chmod +x $R/bin/$n; done
 export LC_ALL=C
-for TH in dark light; do
+THEMES='dark light'; SCRIPT=files-editor-script.json; [ -n "${DRAG:-}" ] && { THEMES=dark; SCRIPT=files-drag-script.json; }
+for TH in $THEMES; do
   # each theme starts from the fixture as made (the dark run saved an edit and moved a file to the Trash)
   H=$R/home-$TH; mkdir -p $H; if [ -d $R/proj.orig ]; then rm -rf $P; cp -a $R/proj.orig $P; else cp -a $P $R/proj.orig; fi
   python3 - "$H" "$P" <<'PY'
@@ -86,7 +90,7 @@ H, P = sys.argv[1], sys.argv[2]; NOW = int(time.time())
 ev = [{"$": "ProjectCreated", "id": "p1", "title": "driver", "root": P, "at": NOW}, {"$": "ThreadCreated", "id": "t1", "project": "p1", "title": "driver bring-up", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": NOW}]
 open(H + "/events.jsonl", "w").write("".join(json.dumps(e, separators=(",", ":")) + "\n" for e in ev))
 PY
-  sed -e "s#@SHOTS@#$OUT/$TH#g" $ME/test/files/files-editor-script.json > $R/script-$TH.json
+  sed -e "s#@SHOTS@#$OUT/$TH#g" $ME/test/files/$SCRIPT > $R/script-$TH.json
   systemd-run --user --scope -q -- nice -n 19 sh -c '
   set -eu
   cleanup() { for f in client i3 xvfb hub; do [ -f '$R'/$f.pid ] && kill $(cat '$R'/$f.pid) 2>/dev/null || true; done; sleep 1; }
@@ -104,6 +108,7 @@ PY
   export DISPLAY='$DISP' VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=2 BACKPLANE_GPUI_ASSETS='$ASSETS' BACKPLANE_GPUI_DOWNLOADS='$R'/downloads
   '$CLIENT' --url http://127.0.0.1:'$PORT' --token-file '$H'/token --theme '$TH' --script '$R'/script-'$TH'.json --exit-after 150 > '$OUT'/'$TH'.client.log 2>&1 &
   echo $! > '$R'/client.pid
+  '"${DRAG:+sleep 14; python3 $ME/test/files/xdnd-row.py \"$P/BOM #2 100%.csv\" 500 261 > $OUT/drag.log 2>&1 & sleep 4.2; import -window root $OUT/drag-mid.png; wait \$!; cat $OUT/drag.log; kill \$(cat $R/client.pid)}"'
   wait $(cat '$R'/client.pid) || true
   '
   echo "--- $TH steps"; grep -E 'GPUI_METRIC .*"event":"files"' $OUT/$TH.client.log | grep -o '"step":"[^"]*","ok":[a-z]*\(,"error":"[^"]*"\)\?' | grep -v '"ok":true' || echo "all files steps ok"
