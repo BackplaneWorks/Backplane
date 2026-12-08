@@ -17,6 +17,77 @@ pub async fn artifact(home: &Path, root: &str, source: &str, revision: &str, kin
     artifact_for(home, root, source, revision, format, configured).await
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Cli {
+    Direct(PathBuf),
+    BunX(PathBuf),
+    Bunx(PathBuf),
+}
+
+impl Cli {
+    fn path(&self) -> &Path {
+        match self {
+            Cli::Direct(p) | Cli::BunX(p) | Cli::Bunx(p) => p,
+        }
+    }
+}
+
+fn resolve_cli_with(
+    found_cli: Option<PathBuf>,
+    configured: &str,
+    found_bun: Option<PathBuf>,
+    found_bunx: Option<PathBuf>,
+) -> Result<Cli, String> {
+    if let Some(path) = found_cli {
+        return Ok(Cli::Direct(path));
+    }
+    if !configured.is_empty() {
+        return Err("Configured tsci executable was not found. Check Settings → Editors.".into());
+    }
+    // Prefer `bun x --no-install tscircuit` over `bunx`: works identically on all OSes and avoids
+    // Windows `.cmd`/`.ps1` shim issues when `bun.exe` is installed without `bunx.exe`.
+    if let Some(bun) = found_bun {
+        return Ok(Cli::BunX(bun));
+    }
+    if let Some(bunx) = found_bunx {
+        return Ok(Cli::Bunx(bunx));
+    }
+    Ok(Cli::Bunx(PathBuf::from("bunx")))
+}
+
+async fn canonicalize_clean(path: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || crate::plat::fs::canonicalize(&p))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+async fn rename_atomic(from: PathBuf, to: PathBuf) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || crate::plat::fs::rename(&from, &to))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+fn strip_root_prefix(location: &str, root: &Path) -> String {
+    let loc_norm = location.replace('\\', "/");
+    let root_norm = root.to_string_lossy().replace('\\', "/");
+    let root_trimmed = root_norm.trim_end_matches('/');
+    let stripped = if cfg!(windows) {
+        if loc_norm.len() >= root_trimmed.len()
+            && loc_norm[..root_trimmed.len()].eq_ignore_ascii_case(root_trimmed)
+        {
+            &loc_norm[root_trimmed.len()..]
+        } else {
+            &loc_norm
+        }
+    } else {
+        loc_norm.strip_prefix(root_trimmed).unwrap_or(&loc_norm)
+    };
+    stripped.trim_start_matches(['/', '\\']).to_string()
+}
+
 pub async fn artifact_for(home: &Path, root: &str, source: &str, revision: &str, format: &str, configured: &str) -> Result<PathBuf, String> {
     let name = match format {
         "circuit-json" => "design.circuit.json",
@@ -30,16 +101,19 @@ pub async fn artifact_for(home: &Path, root: &str, source: &str, revision: &str,
         _ => return Err("Unsupported tscircuit export format".into()),
     };
     if !is_source(source) && !source.ends_with(".circuit.json") { return Err("Expected a TSX entry or Circuit JSON file".into()) }
-    let source = tokio::fs::canonicalize(source).await.map_err(|e| e.to_string())?;
-    let root = tokio::fs::canonicalize(root).await.map_err(|e| e.to_string())?;
+    // Use plat::fs::canonicalize so Windows paths do not carry a `\\?\` verbatim UNC prefix that
+    // breaks cmd.exe `.cmd` shims, Bun/Node relative module resolution, and error path stripping.
+    let source = canonicalize_clean(source).await?;
+    let root = canonicalize_clean(root).await?;
     if !source.starts_with(&root) { return Err("Circuit source is outside the project".into()) }
-    let cli = match super::project::cli_path(&root, configured) {
-        Some(path) => path,
-        None if configured.is_empty() => PathBuf::from("bunx"),
-        None => return Err("Configured tsci executable was not found. Check Settings → Editors.".into()),
-    };
+    let cli = resolve_cli_with(
+        super::project::cli_path(&root, configured),
+        configured,
+        super::project::bun_path(),
+        super::project::bunx_path(),
+    )?;
     let mut digest = Sha256::new();
-    for field in [source.as_os_str().as_encoded_bytes(), revision.as_bytes(), cli.as_os_str().as_encoded_bytes()] {
+    for field in [source.as_os_str().as_encoded_bytes(), revision.as_bytes(), cli.path().as_os_str().as_encoded_bytes()] {
         digest.update(field.len().to_le_bytes());
         digest.update(field);
     }
@@ -68,12 +142,12 @@ pub async fn artifact_for(home: &Path, root: &str, source: &str, revision: &str,
         } else {
             export(&cli, &root, &source, "json", &temporary).await?;
         }
-        tokio::fs::rename(&temporary, &snapshot).await.map_err(|e| e.to_string())?;
+        rename_atomic(temporary, snapshot.clone()).await?;
     }
     if format == "circuit-json" { return Ok(snapshot) }
     let output = stage.0.join(name);
     export(&cli, &root, &snapshot, format, &output).await?;
-    tokio::fs::rename(output, &artifact).await.map_err(|e| e.to_string())?;
+    rename_atomic(output, artifact.clone()).await?;
     Ok(artifact)
 }
 
@@ -94,9 +168,13 @@ pub async fn checks(artifact: &Path) -> Result<serde_json::Value, String> {
     }).await.map_err(|e| e.to_string())?
 }
 
-async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &Path) -> Result<(), String> {
-    let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Shell, cli);
-    if cli == Path::new("bunx") { cmd.args(["--no-install", "tscircuit"]); }
+async fn export(cli: &Cli, root: &Path, source: &Path, format: &str, output: &Path) -> Result<(), String> {
+    let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Shell, cli.path());
+    match cli {
+        Cli::Direct(_) => {}
+        Cli::BunX(_) => { cmd.args(["x", "--no-install", "tscircuit"]); }
+        Cli::Bunx(_) => { cmd.args(["--no-install", "tscircuit"]); }
+    }
     cmd.current_dir(root).arg("export").arg(source)
         .args(["--disable-parts-engine", "--format", format, "--output"]).arg(output)
         .stdin(std::process::Stdio::null()).kill_on_drop(true);
@@ -105,16 +183,20 @@ async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &P
         .map_err(|e| format!("Cannot start tsci ({e}). Install with npm install tscircuit in the project."))?;
     if !result.status.success() {
         let error = String::from_utf8_lossy(&result.stderr);
+        let stdout = String::from_utf8_lossy(&result.stdout);
         // Some CLI releases discard the location carried by Bun's parser. Reparse only the
         // failing entry (without bundling imports) so the viewer can identify the edit.
-        if error.contains("Syntax Error") && source.extension().is_some_and(|ext| ext == "tsx") {
-            let mut parser = crate::proc::tokio_cmd(crate::proc::Kind::Shell, "bun");
+        if (error.contains("Syntax Error") || stdout.contains("Syntax Error"))
+            && source.extension().is_some_and(|ext| ext == "tsx")
+        {
+            let bun = super::project::bun_path().unwrap_or_else(|| PathBuf::from("bun"));
+            let mut parser = crate::proc::tokio_cmd(crate::proc::Kind::Shell, bun);
             parser.arg("build").arg(source).args(["--no-bundle", "--target", "bun", "--outdir"])
                 .arg(output.parent().unwrap_or(root)).kill_on_drop(true);
             if let Ok(Ok(detail)) = tokio::time::timeout(Duration::from_secs(5), parser.output()).await {
                 let detail = String::from_utf8_lossy(&detail.stderr);
                 if let Some(location) = detail.lines().find_map(|l| l.trim().strip_prefix("at ")) {
-                    let relative = location.strip_prefix(&*root.to_string_lossy()).unwrap_or(location).trim_start_matches(['/', '\\']);
+                    let relative = strip_root_prefix(location, root);
                     let excerpt = detail.lines().find(|l| l.contains(" | ")).unwrap_or("");
                     let column = relative.rsplit(':').next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(1);
                     let gutter = excerpt.find(" | ").map_or(0, |i| i + 3);
@@ -123,7 +205,9 @@ async fn export(cli: &Path, root: &Path, source: &Path, format: &str, output: &P
                 }
             }
         }
-        let message = error.lines().rev().find(|s| !s.trim().is_empty()).unwrap_or("Compilation failed");
+        let message = error.lines().rev().find(|s| !s.trim().is_empty())
+            .or_else(|| stdout.lines().rev().find(|s| !s.trim().is_empty()))
+            .unwrap_or("Compilation failed");
         return Err(format!("{}: {message}", source.file_name().unwrap_or_default().to_string_lossy()))
     }
     Ok(())
@@ -162,6 +246,40 @@ mod tests {
         assert!(error.contains("outside the project"));
     }
 
+    #[test]
+    fn strip_root_prefix_handles_mixed_separators() {
+        assert_eq!(strip_root_prefix("/tmp/proj/src/board.tsx:12:4", Path::new("/tmp/proj")), "src/board.tsx:12:4");
+        assert_eq!(strip_root_prefix(r"C:\proj\src\board.tsx:12:4", Path::new(r"C:\proj")), "src/board.tsx:12:4");
+        assert_eq!(strip_root_prefix("C:/proj/src/board.tsx:12:4", Path::new(r"C:\proj")), "src/board.tsx:12:4");
+    }
+
+    #[test]
+    fn resolve_cli_prefers_direct_then_bun_x_then_bunx() {
+        assert_eq!(
+            resolve_cli_with(Some(PathBuf::from("/p/tsci")), "", Some(PathBuf::from("/p/bun")), Some(PathBuf::from("/p/bunx"))),
+            Ok(Cli::Direct(PathBuf::from("/p/tsci")))
+        );
+        assert_eq!(
+            resolve_cli_with(None, "", Some(PathBuf::from("/p/bun")), Some(PathBuf::from("/p/bunx"))),
+            Ok(Cli::BunX(PathBuf::from("/p/bun")))
+        );
+        assert_eq!(
+            resolve_cli_with(None, "", None, Some(PathBuf::from("/p/bunx"))),
+            Ok(Cli::Bunx(PathBuf::from("/p/bunx")))
+        );
+        assert!(resolve_cli_with(None, "/missing/tsci", Some(PathBuf::from("/p/bun")), None).is_err());
+    }
+
+    #[tokio::test]
+    async fn canonicalize_clean_strips_windows_verbatim_prefix() {
+        let dir = crate::plat::tmp::dir("circuit-canon");
+        let file = dir.join("board.circuit.tsx");
+        std::fs::write(&file, "").unwrap();
+        let got = canonicalize_clean(file.to_str().unwrap()).await.unwrap();
+        let s = got.to_string_lossy();
+        assert!(!s.starts_with(r"\\?\"), "canonical path must not keep Windows verbatim prefix: {s}");
+    }
+
     #[tokio::test]
     #[ignore = "requires an installed tscircuit compiler in TSCI_TEST_CLI"]
     async fn real_tsx_and_json_render_as_native_plots() {
@@ -185,7 +303,12 @@ mod tests {
         for kind in [0, 1, 2] {
             let output = artifact(&cache, root, source.to_str().unwrap(), "first", kind, &cli).await.unwrap();
             if kind == 2 {
-                assert!(std::fs::read(output).unwrap().starts_with(b"glTF"));
+                let bytes = std::fs::read(&output).unwrap();
+                assert!(bytes.starts_with(b"glTF"));
+                let tris = super::super::glb::tris(&bytes).expect("glb::tris parses tsci GLB");
+                assert!(!tris.is_empty(), "tsci GLB should contain renderable triangles");
+                let solid = super::super::solid::of(&tris).expect("solid::of encodes tsci GLB");
+                assert!(solid.n > 0);
             } else {
                 match super::super::plotread::read_in(kind, output.to_str().unwrap(), None) {
                     super::super::plotgen::Read::Plot(p, _) => assert!(!p.cs.is_empty()),
