@@ -69,7 +69,7 @@ pub struct Chips { pub pills: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> }
 fn chip_runs(line: &str, start: usize, base: &TextRun, chips: &Chips) -> Vec<TextRun> {
     let mut spans: Vec<(usize, usize, gpui::Hsla)> = vec![];
     for (r, mark, name) in &chips.pills {
-        if r.start >= start && r.end <= start + line.len() && r.len() > 1 { let a = r.start - start; let cut = line[a..].chars().next().map_or(1, char::len_utf8); spans.push((a, a + cut, *mark)); spans.push((a + cut, r.end - start, *name)); }
+        if r.start >= start && r.end <= start + line.len() && !r.is_empty() && (r.len() > 1 || mark == name) { let a = r.start - start; let cut = line[a..].chars().next().map_or(1, char::len_utf8); spans.push((a, a + cut, *mark)); spans.push((a + cut, r.end - start, *name)); }
     }
     spans.sort_by_key(|s| s.0);
     let (mut runs, mut at) = (vec![], 0);
@@ -144,6 +144,13 @@ pub struct Composer {
     elsewhere: bool,
     /// The message brought back by Up (its place among the messages sent, newest first, and its text); the box still showing that text is "untouched".
     pub recalled: Option<(usize, String)>,
+    /// The Files tab's code editor (context "CodeInput", screens/codeedit.rs): no pills, Enter is a new line, Tab indents, and the text takes `syntax`'s colours.
+    pub code: bool,
+    /// Colour spans over the text (byte ranges, sorted, not overlapping): syntax highlighting, and the find bar's matches (`marks`, painted behind).
+    pub syntax: Vec<(Range<usize>, gpui::Hsla)>,
+    pub marks: Vec<Range<usize>>,
+    /// Line numbers painted in this many pixels left of the text (the parent leaves that padding); 0 for none.
+    pub gutter: f32,
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
@@ -157,13 +164,18 @@ impl Composer {
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
         /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
-            rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None }
+            rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
+            code: ctx == "CodeInput", syntax: vec![], marks: vec![], gutter: 0. }
     }
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.pills.live = None; self.sync(cx); }
     /// The draft's reference words as the hub knows them (word, a `$word` that names no skill): the box draws each as a pill. True when that changed what is drawn.
     pub fn set_skills(&mut self, known: Vec<(String, bool)>, cx: &mut Context<Self>) -> bool { if self.pills.known == known { return false } self.pills.known = known; cx.notify(); true }
     /// The pills of the draft as drawn now: each one's place and whether it names no skill.
-    pub fn pill_marks(&self) -> Vec<(Range<usize>, bool)> { if self.masked { vec![] } else { self.pills.marks(self.ed.text()) } }
+    pub fn pill_marks(&self) -> Vec<(Range<usize>, bool)> { if self.masked || self.code { vec![] } else { self.pills.marks(self.ed.text()) } }
+    /// The editor's text model (the code editor's find and replace select and replace through it).
+    pub fn editor_mut(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) { self.edit(cx, f); }
+    /// Scroll so the caret's row shows (a find's match): the next frame follows the caret again.
+    pub fn reveal_caret(&mut self, cx: &mut Context<Self>) { self.followed = None; cx.notify(); }
     /// Replace the draft text and place the caret at UTF-8 byte offset `caret` (clamped to a char boundary).
     pub fn set_with_caret(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
         self.ed.set(&text); self.pills.live = None;
@@ -207,6 +219,7 @@ impl Composer {
     /// A key or a click on the text: `f` does it, then the pills settle (screens/pills.rs `Draft::settle`): the word being typed is found again, and a caret
     /// left inside a pill goes to an edge, the nearer one for a click (`nearest`).
     fn settled(&mut self, cx: &mut Context<Self>, nearest: bool, f: impl FnOnce(&mut Editor)) {
+        if self.code { f(&mut self.ed); return self.sync(cx); }
         if !super::pills::has_sigil(self.ed.text()) { f(&mut self.ed); self.pills.settle(&mut self.ed, "", 0, nearest); return self.sync(cx); }
         let (old, head) = (self.ed.text().to_string(), self.ed.head());
         f(&mut self.ed); self.pills.settle(&mut self.ed, &old, head, nearest); self.sync(cx);
@@ -252,7 +265,7 @@ impl Composer {
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) { if self.popup_open { cx.emit(ComposerEvent::PopupMove(1)); } else if self.recalling() && recalled_at(self.ed.text(), self.recalled.as_ref()).is_some() { cx.emit(ComposerEvent::Recall(1)); } else { self.vertical(1, false, cx); } }
     /// Up and Down bring back sent messages: the main message box only, while it is empty or shows a recalled message as it was brought back.
     /* i18n-ok: a key context */ fn recalling(&self) -> bool { self.ctx == "Composer" && untouched(self.ed.text(), self.recalled.as_ref()) }
-    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) { if self.popup_open { cx.emit(ComposerEvent::PopupPick); } else if tabs_between_fields(self.ctx) { window.focus_next(); } }
+    fn tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<Self>) { if self.code { return self.edit(cx, |e| e.insert("    ")); } if self.popup_open { cx.emit(ComposerEvent::PopupPick); } else if tabs_between_fields(self.ctx) { window.focus_next(); } }
     fn back_tab(&mut self, _: &BackTab, window: &mut Window, _: &mut Context<Self>) { if !self.popup_open && tabs_between_fields(self.ctx) { window.focus_prev(); } }
     fn sel_up(&mut self, _: &SelUp, _: &mut Window, cx: &mut Context<Self>) { self.vertical(-1, true, cx); }
     fn sel_down(&mut self, _: &SelDown, _: &mut Window, cx: &mut Context<Self>) { self.vertical(1, true, cx); }
@@ -475,7 +488,7 @@ impl gpui::Element for Element_ {
         let marked = if empty { None } else { input.ed.marked.clone() };
         let marks = if empty || marked.is_some() { vec![] } else { input.pill_marks() };
         // a pill: its sigil in the accent and the rest of the word as the text around it; a `$word` that names no skill is dim
-        let chips = if empty || input.masked { Chips::default() } else { let a = theme::color(light, "accent");
+        let chips = if empty || input.masked { Chips::default() } else if input.code { Chips { pills: input.syntax.iter().map(|(r, c)| (r.clone(), *c, *c)).collect() } } else { let a = theme::color(light, "accent");
             Chips { pills: marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect() } };
         let rows = shape_rows(window, &text, &base, marked.as_ref(), font_size, wrap_width_for(input.max_lines, Some(bounds.size.width)), lh, &chips);
         let total = rows.last().map_or(lh, |r| r.top + r.height(lh));
@@ -535,6 +548,16 @@ impl gpui::Element for Element_ {
                 }
             }
         }
+        // the find bar's matches: a warm tint behind each (one row's part each, as a selection is drawn)
+        if !empty && !input.marks.is_empty() {
+            let tint: gpui::Hsla = gpui::Hsla::from(theme::color(light, "warn")).opacity(0.28);
+            for m in &input.marks {
+                let Some(r) = rows.iter().rev().find(|w| w.start <= m.start) else { continue };
+                if m.end > r.start + r.len { continue }
+                let (pa, pb) = (r.pos(m.start - r.start, lh), r.pos(m.end - r.start, lh));
+                if pa.y == pb.y { pill_quads.push(fill(Bounds::from_corners(point(origin.x + pa.x, origin.y + r.top + pa.y), point(origin.x + pb.x.max(pa.x + px(2.)), origin.y + r.top + pa.y + lh)), tint)); }
+            }
+        }
         Prepaint { rows, carets, sel, pills: pill_quads, empty, scroll, scroll_x: sx, total, follow_sig }
     }
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), pre: &mut Prepaint, window: &mut Window, cx: &mut App) {
@@ -545,6 +568,27 @@ impl gpui::Element for Element_ {
         // a pill at a row's start or end reaches a little past the text's own box, into the padding around it (a one-row box scrolls sideways and keeps its edge)
         let side = if self.input.read(cx).max_lines > 1.0 { px((PILL_OUT + 2.) * crate::scale::s()) } else { px(0.) };
         let mask = Bounds::from_corners(point(bounds.left() - side, bounds.top()), point(bounds.right() + side, bounds.bottom()));
+        let gutter = px(self.input.read(cx).gutter * crate::scale::s());
+        if gutter > px(0.) {
+            // line numbers: the first row of each logical line, right-aligned in the padding the parent left, the caret's line brighter
+            let (light, head, text) = { let i = self.input.read(cx); (i.light, i.ed.head(), i.content.clone()) };
+            let style = window.text_style();
+            let fs = style.font_size.to_pixels(window.rem_size()) * 0.9;
+            let caret_line = text[..head.min(text.len())].matches('\n').count();
+            let gm = Bounds::from_corners(point(bounds.left() - gutter, bounds.top()), point(bounds.left(), bounds.bottom()));
+            window.with_content_mask(Some(ContentMask { bounds: gm }), |window| {
+                for (n, r) in pre.rows.iter().enumerate() {
+                    let y = origin.y + r.top;
+                    if y + lh < bounds.top() || y > bounds.bottom() { continue }
+                    let label: SharedString = (n + 1).to_string().into();
+                    let color = theme::color(light, if n == caret_line { "dim" } else { "faint" });
+                    let run = TextRun { len: label.len(), font: style.font(), color: color.into(), background_color: None, underline: None, strikethrough: None };
+                    let line = window.text_system().shape_line(label, fs, &[run], None);
+                    let x = bounds.left() - px(10.) - line.width;
+                    let _ = line.paint(point(x, y + (lh - fs * 1.2) / 2.), lh, window, cx);
+                }
+            });
+        }
         window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
             for q in pre.sel.drain(..) { window.paint_quad(q); }
             for q in pre.pills.drain(..) { window.paint_quad(q); }
@@ -611,7 +655,7 @@ pub fn bindings() -> Vec<KeyBinding> { bindings_for(crate::keys::mac()) }
 pub fn bindings_for(mac: bool) -> Vec<KeyBinding> {
     let mut v: Vec<KeyBinding> = Vec::new();
     let sec = |k: &str| format!("{}-{k}", if mac { "cmd" } else { "ctrl" });
-    /* i18n-ok: key contexts */ for ctx in ["Composer", "AskInput", "ImpInput", "PickInput", "FindInput", "PadLength"] {
+    /* i18n-ok: key contexts */ for ctx in ["Composer", "AskInput", "ImpInput", "PickInput", "FindInput", "PadLength", "CodeInput"] {
     let c = Some(ctx);
     v.extend([
         KeyBinding::new("backspace", Backspace, c), KeyBinding::new("shift-backspace", Backspace, c),
@@ -643,6 +687,8 @@ pub fn bindings_for(mac: bool) -> Vec<KeyBinding> {
         ]);
     }
     }
+    // the Files tab's code editor: Enter is a new line
+    v.push(KeyBinding::new("enter", Newline, Some("CodeInput")));
     v.extend([KeyBinding::new("enter", Go, Some("AskInput")), KeyBinding::new("enter", Go, Some("PickInput")), KeyBinding::new("enter", Go, Some("PadLength")),
         // the find bar: Enter the next match, Shift+Enter the previous (bound after the editing keys, so it is not a new line there)
         KeyBinding::new("enter", Go, Some("FindInput")), KeyBinding::new("shift-enter", GoBack, Some("FindInput"))]);

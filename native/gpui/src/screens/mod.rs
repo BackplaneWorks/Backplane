@@ -48,6 +48,8 @@ pub mod composer;
 pub mod edit;
 pub mod histbar;
 pub mod filesui;
+pub mod codeedit;
+pub mod syntax;
 pub mod history;
 pub mod images;
 pub mod pair;
