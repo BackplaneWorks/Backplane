@@ -22,7 +22,7 @@ backplane-hub dev-profile diff   [--home DIR] [--base SHA] [--head SHA] [--min-s
 backplane-hub dev-profile commits | path
 ```
 
-`DIR` defaults to `$BACKPLANE_HOME`. In the window: **Ctrl+Alt+P** (or the palette's *Dev profiler HUD*) shows the HUD, bottom left: frame
+`DIR` defaults to `$BACKPLANE_HOME`. In the window: **Ctrl+Alt+P** (or the palette's *Dev profiler HUD*) shows the HUD, top right of the thread: frame
 p50/p95/p99/max, jank, the per-frame split, the top spans of the last 5 s, what triggered repaints and at what rate, the slowest
 input-to-paint, and the hub's top RPCs (`dev.profile.report`, asked every 2 s while the HUD is up).
 

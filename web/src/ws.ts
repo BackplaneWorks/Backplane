@@ -1,6 +1,7 @@
 // data/1 JSON + binary CBOR WebSocket client for Backplane web UI.
 // Authenticates strictly via the HttpOnly __Host-bp_web cookie (never ?token=).
 import { RawInflater } from "./inflate";
+import { DEV_PROFILE, devRecord } from "./dev-profile";
 import type { NoProviderNotice } from "./provider-notice";
 
 export interface HomeMoving {
@@ -174,12 +175,13 @@ export class HubClient {
         return;
       }
       const id = this.nextId++;
+      const t0 = DEV_PROFILE ? performance.now() : 0;
       const timer = window.setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`RPC timeout: ${method}`));
       }, timeoutMs);
       this.pending.set(id, {
-        resolve: resolve as (v: unknown) => void,
+        resolve: DEV_PROFILE ? (v: unknown) => { devRecord("rpc." + method, performance.now() - t0); (resolve as (v: unknown) => void)(v); } : resolve as (v: unknown) => void,
         reject,
         timer,
       });
@@ -210,6 +212,10 @@ export class HubClient {
     this.ws = ws;
 
     const handleJson = (text: string): void => {
+      if (DEV_PROFILE) { const t0 = performance.now(); try { handleJsonInner(text); } finally { devRecord("ws.frame", performance.now() - t0); } return; }
+      handleJsonInner(text);
+    };
+    const handleJsonInner = (text: string): void => {
       let frame: JsonFrame;
       try {
         frame = JSON.parse(text) as JsonFrame;

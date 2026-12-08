@@ -28,6 +28,19 @@ pub fn rpc(m: &str, p: &Value, home: &std::path::Path) -> Option<Value> {
             if p["text"] == true { r["text"] = json!(bp_prof::report::text_report(&r)) }
             Some(r)
         }
+        // the web client's values (web/src/dev-profile.ts, a `bun web/build.ts --dev-profile` bundle): ms durations per name, bounded here too
+        "dev.profile.web" => {
+            let mut spans: Vec<(String, bp_prof::hist::Hist)> = vec![];
+            for (k, v) in p["spans"].as_object().into_iter().flatten().take(256) {
+                let name = bp_prof::intern("web", k).trim_start_matches("web.").to_string(); let mut h = bp_prof::hist::Hist::default();
+                for x in v.as_array().into_iter().flatten().take(4096) { if let Some(ms) = x.as_f64().filter(|m| m.is_finite() && *m >= 0.0) { h.add((ms * 1e6) as u64) } }
+                if h.n > 0 { spans.push((name, h)) }
+            }
+            let counters: Vec<(String, u64)> = p["counters"].as_object().into_iter().flatten().take(64).map(|(k, v)| (bp_prof::intern("web", k).trim_start_matches("web.").to_string(), v.as_u64().unwrap_or(0))).collect();
+            let ua = p["ua"].as_str().unwrap_or("").chars().take(120).collect::<String>();
+            let s = bp_prof::write_external(home, "web", option_env!("BACKPLANE_COMMIT").unwrap_or("unknown"), option_env!("BACKPLANE_DEV_DIRTY") == Some("1"), 10_000, &spans, &counters, json!({"os": "browser", "ua": ua}));
+            Some(json!({"written": s["spans"].as_array().map_or(0, |a| a.len())}))
+        }
         "dev.profile.flush" => { let s = bp_prof::flush_now(); Some(json!({"written": s.is_some(), "dir": bp_prof::dir_of(home)})) }
         _ => None,
     }

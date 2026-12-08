@@ -17,7 +17,7 @@ pub mod hist;
 pub mod report;
 mod snap;
 
-pub use snap::{start, Config, flush_now, live, live_recent, dir_of};
+pub use snap::{start, Config, flush_now, live, live_recent, dir_of, write_external};
 use hist::Hist;
 use std::{cell::RefCell, collections::HashMap, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Arc, Mutex, OnceLock, Weak}, time::Instant};
 
@@ -61,7 +61,7 @@ pub fn note_site(name: &'static str, file: &'static str, line: u32, module: &'st
 pub fn intern(prefix: &'static str, s: &str) -> &'static str {
     static I: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
     let mut m = I.get_or_init(Default::default).lock().unwrap();
-    let ok = !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:".contains(&b));
+    let ok = !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b));
     let key = if ok { format!("{prefix}.{s}") } else { format!("{prefix}.other") };
     if let Some(v) = m.get(&key) { return v }
     if m.len() >= MAX_DYN_NAMES { let o = format!("{prefix}.other"); if let Some(v) = m.get(&o) { return v } let v: &'static str = Box::leak(o.clone().into_boxed_str()); m.insert(o, v); return v }
@@ -256,9 +256,17 @@ impl Carry {
 }
 
 /// An async root: the future's spans (on whichever thread polls it) nest under it; it finishes when the future does. Inside another trace it is a child span.
-pub struct Traced<F> { inner: F, name: &'static str, st: TState }
+pub struct Traced<F> { inner: F, name: &'static str, st: TState, done: bool }
 enum TState { Fresh, Root(Arc<Mutex<Trace>>, Instant), Child(Option<Span>) }
-pub fn traced<F: std::future::Future>(name: &'static str, inner: F) -> Traced<F> { Traced { inner, name, st: TState::Fresh } }
+pub fn traced<F: std::future::Future>(name: &'static str, inner: F) -> Traced<F> { Traced { inner, name, st: TState::Fresh, done: false } }
+/// A root dropped before it finished (a request whose connection went away): its time so far is still recorded, counted under `trace.cancelled`,
+/// and kept whole when slow, noted "cancelled"; the trace is never left current anywhere (it is only current while being polled).
+impl<F> Drop for Traced<F> {
+    fn drop(&mut self) {
+        if self.done { return }
+        if let TState::Root(t, t0) = &self.st { count("trace.cancelled", 1); record(self.name, t0.elapsed().as_nanos() as u64); t.lock().unwrap().note.push_str("cancelled"); finish(t.clone(), ns_since(Instant::now())); }
+    }
+}
 impl<F: std::future::Future> std::future::Future for Traced<F> {
     type Output = F::Output;
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
@@ -271,10 +279,10 @@ impl<F: std::future::Future> std::future::Future for Traced<F> {
         match &mut this.st {
             TState::Root(t, t0) => {
                 let prev = set_current(Some(t.clone())); let r = inner.poll(cx); set_current(prev);
-                if r.is_ready() { let end = Instant::now(); record(this.name, end.duration_since(*t0).as_nanos() as u64); finish(t.clone(), ns_since(end)); }
+                if r.is_ready() { this.done = true; let end = Instant::now(); record(this.name, end.duration_since(*t0).as_nanos() as u64); finish(t.clone(), ns_since(end)); }
                 r
             }
-            TState::Child(s) => { let r = inner.poll(cx); if r.is_ready() { drop(s.take()) } r }
+            TState::Child(s) => { let r = inner.poll(cx); if r.is_ready() { this.done = true; drop(s.take()) } r }
             TState::Fresh => unreachable!(),
         }
     }
@@ -339,6 +347,14 @@ mod tests {
         while f.as_mut().poll(&mut cx).is_pending() {}
         let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.async").unwrap();
         let names: Vec<_> = s.nodes.iter().map(|n| (n.name, n.parent)).collect(); assert_eq!(names, vec![("test.child1", -1), ("test.blocking", 0)]);
+    }
+    #[test] fn a_root_dropped_before_it_finishes_is_still_recorded() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner()); set_slow_ms("testroot", 0.0);
+        let mut f = Box::pin(traced("testroot.cancelled", std::future::pending::<()>()));
+        let w = std::task::Waker::noop(); let mut cx = std::task::Context::from_waker(&w); use std::future::Future;
+        assert!(f.as_mut().poll(&mut cx).is_pending()); assert!(current().is_none(), "never left current"); drop(f);
+        let d = drain(); assert_eq!(d.hists["testroot.cancelled"].n, 1); assert_eq!(d.counters["trace.cancelled"], 1);
+        assert!(slow_ring().lock().unwrap().iter().any(|s| s.name == "testroot.cancelled" && s.note.contains("cancelled")));
     }
     #[test] fn locks_record_wait_and_hold() {
         let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

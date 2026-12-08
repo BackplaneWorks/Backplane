@@ -7,7 +7,12 @@ import { gzipSync } from "node:zlib";
 const WEB_DIR = import.meta.dir;
 const ROOT = resolve(WEB_DIR, "..");
 const SRC_DIR = join(WEB_DIR, "src");
-const DIST_DIR = join(WEB_DIR, "dist");
+// --dev-profile (developers only, docs/DEV-PROFILE.md): the client with its profiler (src/dev-profile.ts), written to web/dist-dev-profile/, never
+// to web/dist (what the hub embeds and ships). Every other build defines __BP_DEV_PROFILE__ false, the minifier drops the profiler, and a bundle
+// that still holds its marker is refused below.
+const DEV_PROFILE = process.argv.includes("--dev-profile");
+const DEV_MARK = "bp-dev-profile-web-enabled";
+const DIST_DIR = join(WEB_DIR, DEV_PROFILE ? "dist-dev-profile" : "dist");
 const STYLE_SRC = join(ROOT, "assets/web/style.css");
 const PROVIDERS_DIR = join(ROOT, "assets/providers");
 const I18N_DIR = join(ROOT, "i18n");
@@ -465,10 +470,17 @@ async function buildInto(outDir: string): Promise<void> {
     splitting: false,
     naming: "[name].[ext]",
     plugins: [i18nPlugin, providerMarksPlugin, viewerPlugin, xtermCspPlugin],
+    define: { __BP_DEV_PROFILE__: DEV_PROFILE ? "true" : "false" },
   });
   if (!res.success) {
     for (const log of res.logs) console.error(log);
     process.exit(1);
+  }
+  for (const f of walkFiles(assetsDir)) {
+    if (!f.endsWith(".js")) continue;
+    const has = readFileSync(f, "utf8").includes(DEV_MARK);
+    if (!DEV_PROFILE && has) { console.error(`the developer profiler leaked into a production bundle: ${f}`); process.exit(1); }
+    if (DEV_PROFILE && f.endsWith("app.js") && !has) { console.error(`the dev-profile build lost its profiler: ${f}`); process.exit(1); }
   }
 
   // Copy HTML shells, favicons, and lazy vendor assets (xterm.css loaded only when Terminal opens)

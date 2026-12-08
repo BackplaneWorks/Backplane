@@ -22,7 +22,7 @@ cef = ["dep:cef"]
 # DEVELOPERS ONLY (docs/DEV-PROFILE.md): every frame measured (build/layout/prepaint/paint, regions, repaint causes, input-to-paint), the
 # Ctrl+Alt+P HUD and snapshots beside the hub's. Off by default; `BACKPLANE_DEV_PROFILE=1 scripts/dev-build.sh` turns it on locally. Never in a
 # nightly or release: release.yml/nightly.yml refuse a binary carrying bp_prof::MARKER. Without it bp-prof is not compiled in and every hook is empty.
-dev-profile = ["dep:bp-prof"]
+dev-profile = ["dep:bp-prof", "gpui/dev-profile"]
 
 [dependencies]
 time = "0.3"

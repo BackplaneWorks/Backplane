@@ -81,6 +81,17 @@ pub fn flush_now() -> Option<Value> {
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) { let _ = writeln!(f, "{line}"); }
     Some(snap)
 }
+/// A snapshot measured elsewhere (the web client's, posted to the hub: `dev.profile.web`), written as `<home>/dev-profile/<app>.jsonl` with the
+/// same schema and rotation. Names are bounded by the caller.
+pub fn write_external(home: &Path, app: &str, commit: &str, dirty: bool, window_ms: u64, spans: &[(String, Hist)], counters: &[(String, u64)], platform: Value) -> Value {
+    let mut sp: Vec<Value> = spans.iter().map(|(k, h)| { let mut v = h.to_json(); v["name"] = json!(k); v }).collect(); sp.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let snap = json!({"schema_version": crate::SCHEMA, "kind": "bp-prof.snapshot", "app": app, "commit": commit, "dirty": dirty, "ts_ms": crate::now_ms(), "window_ms": window_ms,
+        "platform": platform, "spans": sp, "counters": counters.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<Map<String, Value>>(), "slow": []});
+    let dir = dir_of(home); let _ = std::fs::create_dir_all(&dir); let path = dir.join(format!("{app}.jsonl")); let line = snap.to_string();
+    rotate(&path, line.len() as u64);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) { let _ = writeln!(f, "{line}"); }
+    snap
+}
 /// `<app>.jsonl` past the cap becomes `<app>.1.jsonl`, the older ones shift up, the oldest past KEEP_FILES goes.
 fn rotate(path: &Path, adding: u64) {
     let len = std::fs::metadata(path).map_or(0, |m| m.len());
