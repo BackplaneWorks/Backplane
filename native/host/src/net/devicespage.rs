@@ -23,11 +23,15 @@ fn state_of(session: &Value) -> String {
     Value::Object(d).to_string()
 }
 /// The page for a session: `{rows, state}`.
-pub fn page(session: &Value) -> Value {
-    let info = json!({"devices": super::start::routes().map_or(Value::Null, |r| r.devices()), "shares": crate::files::share::listed_now()});
+pub fn page_with_info(session: &Value, extra_info: Option<&Value>) -> Value {
+    let mut info = json!({"devices": super::start::routes().map_or(Value::Null, |r| r.devices()), "shares": crate::files::share::listed_now()});
+    if let Some(ts401) = extra_info.and_then(|v| v.get("tailscale.serve401")) {
+        info["tailscale.serve401"] = ts401.clone();
+    }
     let rows = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::settings::devices(st, session, &info))).unwrap_or_default();
     json!({"rows": rows, "state": state_of(session)})
 }
+pub fn page(session: &Value) -> Value { page_with_info(session, None) }
 
 /// Browser-only projection. Build rows from the device list so native approval
 /// codes, invitations, action buttons and session drafts never enter the reply.
@@ -72,19 +76,37 @@ async fn browser_action(hub: &Hub, action: &str, value: &str) -> Result<(), &'st
 
 pub struct DevicesPage;
 impl RpcHandler for DevicesPage {
-    fn methods(&self) -> &'static [&'static str] { &["devices.page", "devices.page.act"] }
+    fn methods(&self) -> &'static [&'static str] { &["devices.page", "devices.page.act", "tailscale.serve.fix"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+            if method == "tailscale.serve.fix" {
+                let mode = s("mode");
+                return vec![match super::listener::fix_serve_root_required(hub, &super::listener::Cli, &mode).await {
+                    Ok(res) => json!({"t":"reply","id":id,"ok":true,"result":res}),
+                    Err(msg) => json!({"t":"reply","id":id,"ok":false,"error":msg}),
+                }];
+            }
             let mut session = session_of(&s("state"));
             if method == "devices.page.act" {
                 let action = s("action");
                 if !action.starts_with("device-") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown action"})] }
                 let (a, v) = (action.clone(), s("value"));
+                if a == "device-tailscale-fix" {
+                    return vec![match super::listener::fix_serve_root_required(hub, &super::listener::Cli, &v).await {
+                        Ok(_) => {
+                            let info2 = hub.info_now();
+                            let mut reply = page_with_info(&session, Some(&info2));
+                            reply["t"] = json!("reply"); reply["id"] = id.clone(); reply["ok"] = json!(true); reply
+                        }
+                        Err(msg) => json!({"t":"reply","id":id,"ok":false,"error":msg}),
+                    }];
+                }
                 if matches!(a.as_str(), "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny") {
                     let result = browser_action(hub, &a, &v).await;
+                    let info = hub.info_now();
                     return vec![match result {
-                        Ok(()) => { let mut reply = page(&session); reply["t"] = json!("reply"); reply["id"] = id.clone(); reply["ok"] = json!(true); reply }
+                        Ok(()) => { let mut reply = page_with_info(&session, Some(&info)); reply["t"] = json!("reply"); reply["id"] = id.clone(); reply["ok"] = json!(true); reply }
                         Err(msg) => json!({"t":"reply","id":id,"ok":false,"error":msg})
                     }]
                 }
@@ -93,7 +115,8 @@ impl RpcHandler for DevicesPage {
                 match patch { Some(patch) => crate::session::patch::merge(&mut session, &patch), None => return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown action"})] }
             }
             let mut r = json!({"t":"reply","id":id,"ok":true});
-            let pg = page(&session);
+            let info = hub.info_now();
+            let pg = page_with_info(&session, Some(&info));
             r["rows"] = pg["rows"].clone(); r["state"] = pg["state"].clone();
             vec![r]
         })

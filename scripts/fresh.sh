@@ -19,6 +19,68 @@ if [ -z "${BIN:-}" ]; then [ -f "$DEV/CURRENT" ] && BIN=$DEV/builds/$(head -1 "$
 die() { echo "fresh: $*" >&2; exit 1; }
 alive() { [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null; }
 pid() { cat "$D/$1.pid" 2>/dev/null || true; }
+serve_is_ours() {
+  tailscale serve status 2>/dev/null | awk -v p=":$1 " -v t="http://127.0.0.1:$PORT" 'index($0,"ts.net"p){on=1;next} /^https:/{on=0} on&&($NF==t||$NF==t"/"){f=1} END{exit f?0:1}'
+}
+warn_serve_cleanup() {
+  local stale=${1:-} json info
+  json=$(tailscale serve status --json 2>/dev/null || true)
+  info=$(printf '%s' "$json" | python3 -I -c '
+import json, sys
+stale = sys.argv[1]
+try:
+    d = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    d = {}
+bad = []
+def scan(obj, svc=None):
+    if not isinstance(obj, dict):
+        return
+    web = obj.get("Web")
+    if isinstance(web, dict):
+        for hp, entry in web.items():
+            port = hp.rsplit(":", 1)[-1] if ":" in hp else ""
+            handlers = (entry or {}).get("Handlers") if isinstance(entry, dict) else None
+            if not isinstance(handlers, dict):
+                continue
+            for h in handlers.values():
+                if not isinstance(h, dict):
+                    continue
+                p = h.get("Path")
+                pr = h.get("Proxy")
+                if isinstance(p, str) and p:
+                    bad.append((svc, port, p))
+                elif isinstance(pr, str) and pr.lower().startswith("unix:"):
+                    bad.append((svc, port, pr))
+    for k in ("Services", "Foreground"):
+        sub = obj.get(k)
+        if isinstance(sub, dict):
+            for name, child in sub.items():
+                scan(child, name if k == "Services" else svc)
+scan(d)
+seen, parts, cmds = set(), [], []
+for svc, port, target in sorted(set(bad)):
+    if not port:
+        continue
+    parts.append(f"{svc}:{port} -> {target}" if svc else f":{port} -> {target}")
+    cmd = f"sudo tailscale serve --service={svc} --https={port} off" if svc else f"sudo tailscale serve --https={port} off"
+    if cmd not in seen:
+        seen.add(cmd); cmds.append(cmd)
+if stale:
+    cmd = f"sudo tailscale serve --https={stale} off"
+    if cmd not in seen:
+        seen.add(cmd); cmds.append(cmd)
+if parts:
+    print("offending path/unix handler(s): " + ", ".join(parts))
+if cmds:
+    print("cleanup: " + " && ".join(cmds))
+' "$stale" 2>/dev/null || true)
+  if [ -n "$info" ]; then
+    printf '%s\n' "$info" | while IFS= read -r line; do echo "fresh: $line" >&2; done
+  elif [ -n "$stale" ]; then
+    echo "fresh: cleanup: sudo tailscale serve --https=$stale off" >&2
+  fi
+}
 case "$PORT" in 3787|3788) die "port $PORT is Backplane's";; esac
 case "$(realpath -m "$D")" in "$HOME/.backplane-bend"*|"$HOME/.backplane-gpui"|"$HOME/.backplane-gpui/"*|"$HOME/.backplane-gpui-copy"*|"$HOME/.backplane-gpui-side"*|"$HOME/.local/share/backplane"*) die "$D is another install's folder";; esac
 cmd=${1:-start}
@@ -45,7 +107,16 @@ case "$cmd" in
         for w in client hub; do p=$(pid $w); if alive "$p"; then kill "$p"; i=0; while alive "$p" && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done; fi; rm -f "${D:?}/${w:?}.pid"; done; rm -f "${D:?}/pair-qr.png"
         [ -f "$D/tailnet.port" ] && { tp=$(cat "$D/tailnet.port")
           # only our own entry: it must still proxy to this hub's port; if another process took the port over, it is theirs and stays
-          if tailscale serve status 2>/dev/null | awk -v p=":$tp " -v t="http://127.0.0.1:$PORT" 'index($0,"ts.net"p){on=1;next} /^https:/{on=0} on&&$NF==t{f=1} END{exit f?0:1}'; then tailscale serve --https="$tp" off >/dev/null 2>&1 || true; echo "removed the tailscale serve entry on $tp"; else echo "left the tailscale serve entry on $tp alone (it does not proxy to this hub)"; fi
+          if serve_is_ours "$tp"; then
+            if off_err=$(tailscale serve --https="$tp" off 2>&1); then
+              echo "removed the tailscale serve entry on $tp"
+            else
+              echo "fresh: warning: could not remove tailscale serve entry on $tp: $off_err" >&2
+              warn_serve_cleanup "$tp"
+            fi
+          else
+            echo "left the tailscale serve entry on $tp alone (it does not proxy to this hub)"
+          fi
           rm -f "$D/tailnet.port"; }
         echo stopped; exit 0;;
   reset) printf 'Delete %s (all fresh projects and threads)? [y/N] ' "$D"; read -r a; [ "$a" = y ] || exit 1
@@ -67,7 +138,20 @@ if ! alive "$(pid hub)"; then
   # first (the builds and tests agents start run in scopes of their own, scripts/lib-buildslot.sh); it took the whole hub scope on Nov 12 01:25 and 02:16.
   # OOMPolicy=continue: the kernel killing one process in this scope (a 45 GB test client, Nov 13 04:42) no longer makes systemd stop the hub with it;
   # agents and their jobs run in scopes of their own (native/host/src/memscope.rs)
-  TN=; if [ -n "${FRESH_TAILNET_PORT:-}" ]; then case "$FRESH_TAILNET_PORT" in 443|3787|3788|"$PORT") die "FRESH_TAILNET_PORT $FRESH_TAILNET_PORT is not free to use";; esac; if tailscale serve status 2>/dev/null | grep -q "ts.net:$FRESH_TAILNET_PORT "; then die "tailscale serve port $FRESH_TAILNET_PORT is already used on this machine (tailscale serve status): pick another FRESH_TAILNET_PORT"; fi; TN="--tailnet-only"; echo "$FRESH_TAILNET_PORT" > "$D/tailnet.port"; fi
+  TN=; if [ -n "${FRESH_TAILNET_PORT:-}" ]; then
+    case "$FRESH_TAILNET_PORT" in 443|3787|3788|"$PORT") die "FRESH_TAILNET_PORT $FRESH_TAILNET_PORT is not free to use";; esac
+    if tailscale serve status 2>/dev/null | grep -q "ts.net:$FRESH_TAILNET_PORT "; then
+      if serve_is_ours "$FRESH_TAILNET_PORT"; then
+        echo "fresh: warning: stale tailscale serve entry on :$FRESH_TAILNET_PORT still points to http://127.0.0.1:$PORT (Tailscale 1.106+ blocks non-root serve edits when any path/unix handler exists); degrading to local HTTP." >&2
+        warn_serve_cleanup "$FRESH_TAILNET_PORT"
+      else
+        die "tailscale serve port $FRESH_TAILNET_PORT is already used on this machine (tailscale serve status): pick another FRESH_TAILNET_PORT"
+      fi
+    else
+      TN="--tailnet-only"; echo "$FRESH_TAILNET_PORT" > "$D/tailnet.port"
+    fi
+  fi
+  LOG_OFF=$(stat -c %s "$D/hub.log" 2>/dev/null || echo 0)
   # under the guard when the build has one (it keeps the hub up: docs/HUB-RESILIENCE.md). hub.pid is then the guard's, and stopping it stops the hub. The log is kept across starts: a crash's last words are what matters.
   if [ -x "$BIN/backplane" ]; then
     case "$(realpath -m "$BIN")" in "$(realpath -m "$DEV/builds")"/*) WHICH=(--builds "$DEV" --build "$(basename "$BIN")");; *) WHICH=(--bin "$BIN");; esac
@@ -83,8 +167,16 @@ if ! alive "$(pid hub)"; then
   for i in $(seq 1 100); do curl -sf -m1 "http://127.0.0.1:$PORT/hello" > /dev/null 2>&1 && break; alive "$(pid hub)" || { tail -5 "$D/hub.log"; die "the hub exited"; }; sleep 0.1; done
   echo "hub on 127.0.0.1:$PORT, home $H"
   if [ -n "$TN" ]; then   # the tailnet listener and `tailscale serve` come up just after the hub starts answering: say when they have, or that they have not
-    for i in $(seq 1 100); do grep -aq "on your tailnet:" "$D/hub.log" 2>/dev/null && break; alive "$(pid hub)" || break; sleep 0.2; done
-    if grep -a "on your tailnet:" "$D/hub.log" 2>/dev/null | tail -1; then echo "pair your phone: $0 pair"; else echo "fresh: the tailnet address did not come up in 20 s: tailscale up? see $D/hub.log" >&2; fi
+    new_log() { tail -c +"$((LOG_OFF + 1))" "$D/hub.log" 2>/dev/null; }
+    for i in $(seq 1 100); do new_log | grep -aq "on your tailnet:" && break; alive "$(pid hub)" || break; sleep 0.2; done
+    tailnet_line=$(new_log | grep -a "on your tailnet:" | tail -1 || true)
+    if [ -n "$tailnet_line" ]; then
+      printf '%s\n' "$tailnet_line"
+      echo "pair your phone: $0 pair"
+    else
+      echo "fresh: the tailnet address did not come up in 20 s: tailscale up? see $D/hub.log" >&2
+      new_log | grep -a -E "must be root to serve a path or Unix socket|sudo tailscale serve" | tail -3 >&2 || true
+    fi
   fi
 fi
 alive "$(pid client)" && { echo "window already open (pid $(pid client))"; exit 0; }

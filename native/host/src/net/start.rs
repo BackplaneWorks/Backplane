@@ -101,6 +101,7 @@ pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: b
                         tokio::spawn(async move { super::listener::webprovision::monitor(browser_hub, &super::listener::Cli).await; });
                     }
                     // the tailnet listener: owner trust by whois, the pairing link, and what clients are told ("tailscale")
+                    super::listener::remember_https_config(port, https);
                     let (h, r, host) = (hub.clone(), routes.clone(), host.to_string()); let r2 = routes.clone();
                     tokio::spawn(async move {
                         let token = std::fs::read_to_string(h.cfg.home.join("token")).unwrap_or_default().trim().to_string();
@@ -109,10 +110,21 @@ pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: b
                         let st = super::listener::start(h.clone(), Arc::new(super::listener::Cli), peering, r, &host, port, &token).await;
                         let mut state = if matches!(st, super::listener::State::Reachable { .. }) { "reachable" } else { "unavailable" };
                         if https {
-                            if let Some(link) = super::listener::https(&super::listener::Cli, &r2, port, &token).await {
-                                println!("Backplane over HTTPS on your tailnet: {} (pair in Settings)", link.trim_end_matches(&format!("/#token={token}")));
-                                h.set_info("tailnet", "https").await; state = "reachable";
-                            } else { eprintln!("backplane: tailscale serve did not give an HTTPS address") }
+                            match super::listener::https_detailed(&super::listener::Cli, &r2, port, &token).await {
+                                super::listener::HttpsOutcome::Ready(link) => {
+                                    println!("Backplane over HTTPS on your tailnet: {} (pair in Settings)", link.trim_end_matches(&format!("/#token={token}")));
+                                    h.set_info("tailscale.serve401", "").await;
+                                    h.set_info("tailnet", "https").await; state = "reachable";
+                                }
+                                super::listener::HttpsOutcome::RootRequired { status_json, https_port } => {
+                                    let payload = super::tailnet::serve_root_required_payload(&status_json, Some(https_port), None);
+                                    h.set_info("tailscale.serve401", &payload.to_string()).await;
+                                    eprintln!("backplane: tailscale serve did not give an HTTPS address");
+                                }
+                                super::listener::HttpsOutcome::Unavailable => {
+                                    eprintln!("backplane: tailscale serve did not give an HTTPS address");
+                                }
+                            }
                         }
                         h.set_info("tailscale", state).await;
                     });
