@@ -45,14 +45,38 @@ pub fn home_of(f: &Facts) -> Value {
     if !moving.is_null() { o["moving"] = moving; }
     o
 }
-/// A move as the client draws it, `{to, state, step?, note?}`, from either side's record; null when none runs and none just failed.
+/// A move as the client draws it, `{to, state, step?, note?, done?, total?}`, from either side's record; null when none runs and none just failed.
 fn moving_of(m: &Value) -> Value {
     let state = m["state"].as_str().unwrap_or("");
     if state != "moving" && state != "failed" { return Value::Null }
     let mut o = json!({"to": m["to"].as_str().unwrap_or(""), "state": state});
     if let Some(s) = m["step"].as_str().filter(|s| !s.is_empty()) { o["step"] = json!(s); }
     if let Some(n) = m["note"].as_str().or(m["why"].as_str()).filter(|s| !s.is_empty()) { o["note"] = json!(n); }
+    if let (Some(done), Some(total)) = (m["done"].as_u64(), m["total"].as_u64().filter(|&t| t > 0)) {
+        o["done"] = json!(done);
+        o["total"] = json!(total);
+    }
     o
+}
+/// Combine the persisted `home.moving` setting (`here`) with the in-memory move job (`job`) so the sending side's live `step`/`note`/`done`/`total`
+/// always ride on top of `home.moving`'s `to` instead of being shadowed by it.
+pub(crate) fn merge_moving(here: Option<Value>, job: Value) -> Value {
+    match here {
+        Some(mut h) if h["state"] == "moving" && job["state"] == "moving" => {
+            if let Some(s) = job["step"].as_str().filter(|s| !s.is_empty()) { h["step"] = json!(s); }
+            if let Some(n) = job["note"].as_str().filter(|s| !s.is_empty()) { h["note"] = json!(n); }
+            if h["to"].as_str().unwrap_or("").is_empty() {
+                if let Some(t) = job["to"].as_str().filter(|s| !s.is_empty()) { h["to"] = json!(t); }
+            }
+            if let (Some(done), Some(total)) = (job["done"].as_u64(), job["total"].as_u64().filter(|&t| t > 0)) {
+                h["done"] = json!(done);
+                h["total"] = json!(total);
+            }
+            h
+        }
+        Some(h) => h,
+        None => job,
+    }
 }
 
 /// This machine's name, read once (`botnet::name` runs `hostname`; the home is read every few seconds per connection).
@@ -68,9 +92,9 @@ pub async fn read(hub: &Arc<Hub>) -> Facts {
         .or_else(|| bots.as_ref().and_then(|b| b.mid_known(&link))).unwrap_or_default();
     let queued = if link.is_empty() { 0 } else { crate::net::farsend::global().map_or(0, |o| o.items().iter().filter(|h| h.link == link).count()) };
     let now = crate::hub::now_ms() / 1000;
-    // the machine coming home says so in `home.moving`; the one sending has the job (net/homemove.rs `home.status`)
+    // the machine coming home says so in `home.moving`; the one sending has the live job (step, note, done, total) in `job_at(now)`
     let here: Value = serde_json::from_str(&hub.setting("home.moving").await.unwrap_or_default()).unwrap_or(Value::Null);
-    let moving = crate::net::homemove::active_move(&here, now).unwrap_or_else(|| crate::net::homemove::job_at(now));
+    let moving = merge_moving(crate::net::homemove::active_move(&here, now), crate::net::homemove::job_at(now));
     Facts { away_since: if link.is_empty() { None } else { hub.mirrors().away_since(&link) }, at, boat_link: boat["link"].as_str().unwrap_or("").to_string(),
         me_id, me_name: NAME.get_or_init(crate::net::botnet::name).await.clone(), home_id, queued, moving }
 }
@@ -120,5 +144,12 @@ mod tests {
         let h = home_of(&Facts { moving: json!({"state":"moving","step":"log","note":"94000 events"}), ..Default::default() });
         assert_eq!(h["moving"], json!({"to":"","state":"moving","step":"log","note":"94000 events"}), "the sending side's job");
         assert!(home_of(&Facts { moving: json!({"state":"done"}), ..peer(None) }).get("moving").is_none(), "a finished move is no move");
+    }
+    #[test] fn live_job_progress_merges_onto_persisted_moving_setting() {
+        let here = Some(json!({"to":"bot-home","state":"moving","at":10}));
+        let job = json!({"state":"moving","step":"files","note":"120 / 600 files","done":120,"total":600,"at":11});
+        let merged = merge_moving(here, job);
+        let h = home_of(&Facts { moving: merged, ..Default::default() });
+        assert_eq!(h["moving"], json!({"to":"bot-home","state":"moving","step":"files","note":"120 / 600 files","done":120,"total":600}));
     }
 }

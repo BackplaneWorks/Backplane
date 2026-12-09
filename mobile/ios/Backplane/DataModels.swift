@@ -674,6 +674,12 @@ struct DHomeMoving: Codable, Equatable {
     let state: String
     let step: String?
     let note: String?
+    let done: Int?
+    let total: Int?
+    var progress: Double? {
+        guard state == "moving", let done, let total, total > 0 else { return nil }
+        return min(max(Double(done) / Double(total), 0), 1)
+    }
 }
 struct DHome: Codable, Equatable {
     let kind: String
@@ -787,11 +793,25 @@ struct DPresenceHome: Decodable, Equatable {
         here = (try? c.decode(Bool.self, forKey: .here)) ?? false; online = (try? c.decode(Bool.self, forKey: .online)) ?? true
     }
 }
+struct DPresenceMove: Decodable, Equatable {
+    let state: String; let phase: String; let done: Int?; let total: Int?
+    enum CodingKeys: String, CodingKey { case state, phase, done, total }
+    init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        state = c.str(.state); phase = c.str(.phase)
+        done = try? c.decode(Int.self, forKey: .done)
+        total = try? c.decode(Int.self, forKey: .total)
+    }
+    var progress: Double? {
+        guard state == "moving", let done, let total, total > 0 else { return nil }
+        return min(max(Double(done) / Double(total), 0), 1)
+    }
+}
 struct DPresence: Decodable, Equatable {
     let bid: String; let name: String; let home: DPresenceHome?
     let state: String; let labelKey: String; let args: [DPresenceArg]; let tone: String; let attention: Bool
-    let actions: [DPresenceAction]; let revision: String
-    enum CodingKeys: String, CodingKey { case bid, name, home, state, label_key, args, tone, attention, allowed_actions, revision }
+    let actions: [DPresenceAction]; let revision: String; let move: DPresenceMove?
+    enum CodingKeys: String, CodingKey { case bid, name, home, state, label_key, args, tone, attention, allowed_actions, revision, move }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         bid = c.str(.bid); name = c.str(.name); home = try? c.decode(DPresenceHome.self, forKey: .home)
@@ -799,7 +819,9 @@ struct DPresence: Decodable, Equatable {
         args = (try? c.decode([DPresenceArg].self, forKey: .args)) ?? []
         attention = (try? c.decode(Bool.self, forKey: .attention)) ?? false
         actions = (try? c.decode([DPresenceAction].self, forKey: .allowed_actions)) ?? []
+        move = try? c.decode(DPresenceMove.self, forKey: .move)
     }
+    var moveProgress: Double? { move?.progress }
     /// The line to draw, nil while there is nothing to know or for a key this build has no words for (never a key on screen).
     func line() -> (text: String, isError: Bool)? {
         guard attention, !labelKey.isEmpty else { return nil }

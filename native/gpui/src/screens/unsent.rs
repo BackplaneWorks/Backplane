@@ -216,9 +216,9 @@ impl Unsent {
             })
             .collect()
     }
-    /// The RPC method for sending `i`: `bots.say` in a bot chat (when not carrying voice metadata), else `turn.start`.
+    /// The RPC method for sending `i`: `bots.say` in a local bot chat (when not carrying voice metadata), else `turn.start` (far bots `<link>~<id>` go via `turn.start` to their `<link>~<thread>`).
     pub fn method(i: &Item) -> &'static str {
-        if i.bot.as_deref().is_some_and(|b| !b.is_empty()) && i.voice.is_none() { "bots.say" } else { "turn.start" }
+        if i.bot.as_deref().is_some_and(|b| !b.is_empty() && !b.contains('~')) && i.voice.is_none() { "bots.say" } else { "turn.start" }
     }
     /// The request that sends one (as the composer's Send does: mode steer, into a running turn at once).
     /// (`thread` is the window's key, `<hub>|<id>`: the hub is asked about its own id.)
@@ -277,6 +277,9 @@ mod tests {
         let resent = reopened.next().unwrap();
         assert_eq!(resent.msg, msg);
         assert_eq!(Unsent::method(&resent), "bots.say");
+        let far_bot = Item { bot: Some("p9~b1".into()), thread: "h|p9~t1".into(), ..resent.clone() };
+        assert_eq!(Unsent::method(&far_bot), "turn.start", "far bot chats must use turn.start so they ride the far outbox");
+        assert_eq!(Unsent::request(&far_bot)["thread"], "p9~t1");
         // If hub already committed the message before restarting, ack_seen clears it and bubble_entries deduplicates
         let entries = vec![json!({"id": msg, "kind": "user", "text": "hello bot", "stamp": "14:33"})];
         assert!(reopened.ack_seen("t1", &entries));

@@ -229,8 +229,8 @@ pub fn send(cx: &SendCtx, session: &Value) -> Option<ActOut> {
     if cx.bot_thread && cx.bot.is_none() { return Some(say("This bot's thread is not ready, so nothing was sent. Your text is still here.")) }
     let rid = session["rid"].as_u64().unwrap_or(0);
     // Rpc.text: {"id":rid,"m":"turn.start","p":{thread,text,msg,mode}} in this key order
-    // a bot's thread is talked to as the bot (Bots.say: its wake, its memory, the star count); the thread's account is the bot's own
-    let (m, p) = match &cx.bot { Some(b) => ("bots.say", json!({"bot": b, "text": text, "msg": msg_id(cx.cid, cx.now_s, rid)})), None => ("turn.start", bind(json!({"thread": sel, "text": text, "msg": msg_id(cx.cid, cx.now_s, rid), "mode": "steer"}), cx.binding.as_deref())) };
+    // a local bot's thread is talked to as the bot (Bots.say: its wake, its memory, the star count); a far bot (<link>~<id>) goes via `turn.start` to its `<link>~<thread>` so it rides the far outbox
+    let (m, p) = match &cx.bot { Some(b) if !b.contains('~') => ("bots.say", json!({"bot": b, "text": text, "msg": msg_id(cx.cid, cx.now_s, rid)})), _ => ("turn.start", bind(json!({"thread": sel, "text": text, "msg": msg_id(cx.cid, cx.now_s, rid), "mode": "steer"}), cx.binding.as_deref())) };
     let request = format!("{{\"id\":{rid},\"m\":\"{m}\",\"p\":{}}}", serde_json::to_string(&p).ok()?);
     let mut drafts = Map::new();
     for k in [sel.to_string(), format!("@att:{sel}"), format!("@reply:{sel}"), format!("@reply.q:{sel}"), format!("@reply.full:{sel}")] { drafts.insert(k, json!("")); }
@@ -435,7 +435,7 @@ pub fn act_with_session(params: &Value, session: &Value, facts: &dyn Facts) -> O
             let Some(text) = facts.last_person_text(sel).filter(|t| !t.trim().is_empty()) else { return Some(say("There is no message of yours in this thread to send again.")) };
             let rid = session["rid"].as_u64().unwrap_or(0);
             let msg = msg_id(s(params, "cid"), params["now"].as_u64().unwrap_or(0) / 1000, rid);
-            let (m, p) = match facts.bot_of(sel) { Some(b) => ("bots.say", json!({"bot": b, "text": text, "msg": msg})), None => ("turn.start", bind(json!({"thread": sel, "text": text, "msg": msg, "mode": "steer", "retry": true}), facts.account_binding(sel).as_deref())) };
+            let (m, p) = match facts.bot_of(sel) { Some(b) if !b.contains('~') => ("bots.say", json!({"bot": b, "text": text, "msg": msg})), _ => ("turn.start", bind(json!({"thread": sel, "text": text, "msg": msg, "mode": "steer", "retry": true}), facts.account_binding(sel).as_deref())) };
             let request = format!("{{\"id\":{rid},\"m\":\"{m}\",\"p\":{}}}", serde_json::to_string(&p).ok()?);
             let mut outbox = Map::new(); outbox.insert(rid.to_string(), json!(request));
             Some(ActOut { session_patch: json!({"rid": rid + 1, "outbox": outbox}), cmds: vec![json!({"type": "send", "hub": hub, "text": request}), json!({"type": "scroll"})] })

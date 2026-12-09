@@ -821,13 +821,26 @@ struct DataThreadsView: View {
     @ViewBuilder private var bubRows: some View { ForEach(client.bots.filter { $0.uber && !$0.thread.isEmpty }) { b in botRow(b) } }
     @ViewBuilder private var awayRow: some View {
         if let away = client.presence != nil ? client.presence?.line() : client.home?.awayLine() {
+            let prog = client.presence?.moveProgress ?? client.home?.moving?.progress
             // one contained row: the line, whole, and its × when the hub offers to put it away (a move that did not happen)
-            HStack(alignment: .top, spacing: 8) {
-                Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
-                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                if client.presence?.offers("dismiss") == true {
-                    Button { Task { await client.presenceAct("dismiss") } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }
-                        .buttonStyle(.plain).accessibilityLabel(Tr.k("presence.act.dismiss")).accessibilityIdentifier("data.home.away.dismiss")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(away.text).dmono(11).foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    if client.presence?.offers("dismiss") == true {
+                        Button { Task { await client.presenceAct("dismiss") } } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }
+                            .buttonStyle(.plain).accessibilityLabel(Tr.k("presence.act.dismiss")).accessibilityIdentifier("data.home.away.dismiss")
+                    }
+                }
+                if let prog {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(BackplaneDesign.line)
+                            Capsule().fill(BackplaneDesign.accent).frame(width: g.size.width * prog)
+                        }
+                    }
+                    .frame(height: 3)
+                    .accessibilityIdentifier("data.home.away.progress")
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
