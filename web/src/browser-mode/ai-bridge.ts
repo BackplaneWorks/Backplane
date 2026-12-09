@@ -1,12 +1,12 @@
 // Pluggable Browser AI Provider Bridge for Backplane WASM Mode.
 // Solves feeding Claude / Codex / Gemini into a wholly-in-browser hardware IDE via 3 transports:
 //   Mode A — BYOK Direct Browser API (Anthropic direct-browser-access, OpenAI, Google Gemini)
-//            with Web Crypto AES-GCM encrypted local key storage (keys never leave the browser
-//            except to the chosen provider's official API).
-//   Mode B — Backplane Hub / Cloud OAuth Relay (connect to local/Tailscale/Cloud hub to reuse
-//            existing Claude/Codex/Gemini OAuth sessions with zero API keys in the browser).
+//            with non-extractable Web Crypto AES-GCM CryptoKey stored in IndexedDB.
+//   Mode B — Backplane Hub / Cloud OAuth Relay over WebSocket (`data/1` protocol: hello ->
+//            turn.start -> streaming turn.delta / turn.done) to reuse existing Claude/Codex/Gemini
+//            OAuth sessions with zero API keys in the browser.
 //   Mode C — Local Ollama / OpenAI-compatible endpoint (http://127.0.0.1:11434/v1).
-// All modes share a unified tool-calling engine wired directly to the browser's OPFS workspace
+// All modes share a unified 6-tool runtime wired directly to the browser's OPFS workspace
 // and `bp-wasm-core.wasm` KiCad + SolidCraft state.
 
 import type { OpfsWorkspace } from "./opfs";
@@ -17,14 +17,20 @@ export type AiTransportMode = "byok-claude" | "byok-openai" | "byok-gemini" | "h
 export interface AiProviderConfig {
   mode: AiTransportMode;
   model: string;
-  /** Encrypted at rest in localStorage via BrowserKeyVault. */
+  /** Encrypted at rest using non-extractable AES-GCM CryptoKey in IndexedDB. */
   apiKey?: string;
-  /** Mode B: Backplane Hub WebSocket/HTTPS URL (e.g. https://box.tailnet.ts.net:3799). */
+  /** Mode B: Backplane Hub WebSocket/HTTPS URL (e.g. https://box.tailnet.ts.net:3799 or ws://127.0.0.1:3799/ws). */
   hubUrl?: string;
   /** Mode B: Paired session token for Hub Relay. */
   hubToken?: string;
+  /** Mode B: Optional target thread ID on the Hub. */
+  hubThreadId?: string;
   /** Mode C: Ollama / OpenAI-compatible base URL. */
   ollamaUrl?: string;
+  /** Optional API endpoint overrides (for testing or corporate proxies). */
+  anthropicUrl?: string;
+  openaiUrl?: string;
+  geminiBaseUrl?: string;
 }
 
 export interface ToolCallRecord {
@@ -67,127 +73,158 @@ export const MODE_LABELS: Record<AiTransportMode, string> = {
   "byok-claude": "BYOK · Claude (Anthropic Direct)",
   "byok-openai": "BYOK · Codex / OpenAI Direct",
   "byok-gemini": "BYOK · Gemini Direct",
-  "hub-relay": "Hub / Cloud OAuth Relay",
+  "hub-relay": "Hub / Cloud OAuth Relay (WS)",
   "ollama": "Local Ollama / OpenAI-Compat",
   "local-inspector": "Local WASM Inspector (No Key)",
 };
 
-// --- Web Crypto AES-GCM Key Vault (keys encrypted at rest in localStorage) ---
+// --- Non-Extractable Web Crypto AES-GCM Key Vault in IndexedDB ---
 
-const VAULT_STORAGE_PREFIX = "bp_wasm_vault_v1_";
-const VAULT_SALT_KEY = "bp_wasm_vault_salt_v1";
+const IDB_NAME = "bp-wasm-key-vault-v2";
+const IDB_KEY_STORE = "keys";
+const IDB_SECRET_STORE = "secrets";
+const MASTER_KEY_ID = "master-aes-gcm-non-extractable";
 
-function toBase64(bytes: Uint8Array): string {
-  let s = "";
-  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-  return btoa(s);
+function openVaultDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_KEY_STORE)) db.createObjectStore(IDB_KEY_STORE);
+      if (!db.objectStoreNames.contains(IDB_SECRET_STORE)) db.createObjectStore(IDB_SECRET_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+  });
 }
 
-function fromBase64(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+function idbGet<T>(db: IDBDatabase, store: string, key: string): Promise<T | undefined> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, "readonly");
+    const req = tx.objectStore(store).get(key);
+    req.onsuccess = () => resolve(req.result as T | undefined);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function idbPut(db: IDBDatabase, store: string, key: string, val: unknown): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).put(val, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function idbDelete(db: IDBDatabase, store: string, key: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function idbClear(db: IDBDatabase, store: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, "readwrite");
+    tx.objectStore(store).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
 }
 
 export class BrowserKeyVault {
   private memFallback = new Map<string, string>();
+  private cachedKey: CryptoKey | null = null;
 
-  private async deriveKey(): Promise<CryptoKey | null> {
-    if (typeof crypto === "undefined" || !crypto.subtle) return null;
-    let saltB64 = "";
-    try {
-      saltB64 = localStorage.getItem(VAULT_SALT_KEY) || "";
-      if (!saltB64) {
-        const raw = crypto.getRandomValues(new Uint8Array(16));
-        saltB64 = toBase64(raw);
-        localStorage.setItem(VAULT_SALT_KEY, saltB64);
-      }
-    } catch {
-      return null;
+  private hasIndexedDbVault(): boolean {
+    return typeof indexedDB !== "undefined" && typeof crypto !== "undefined" && Boolean(crypto.subtle);
+  }
+
+  /** Returns a non-extractable AES-256-GCM CryptoKey persisted only as an opaque handle in IndexedDB. */
+  private async getOrCreateMasterKey(db: IDBDatabase): Promise<CryptoKey> {
+    if (this.cachedKey) return this.cachedKey;
+    const existing = await idbGet<CryptoKey>(db, IDB_KEY_STORE, MASTER_KEY_ID);
+    if (existing) {
+      this.cachedKey = existing;
+      return existing;
     }
-    const originSeed = typeof window !== "undefined" ? window.location.origin : "backplane-wasm";
-    const keyMat = await crypto.subtle.importKey(
-      "raw",
-      new TextEncoder().encode(`backplane-browser-vault::${originSeed}`),
-      "PBKDF2",
-      false,
-      ["deriveKey"]
-    );
-    const saltBytes = fromBase64(saltB64);
-    return crypto.subtle.deriveKey(
-      { name: "PBKDF2", salt: saltBytes.slice().buffer, iterations: 60_000, hash: "SHA-256" },
-      keyMat,
+    const fresh = await crypto.subtle.generateKey(
       { name: "AES-GCM", length: 256 },
-      false,
+      false, // non-extractable: raw key bytes can never be read by JS
       ["encrypt", "decrypt"]
     );
+    await idbPut(db, IDB_KEY_STORE, MASTER_KEY_ID, fresh);
+    this.cachedKey = fresh;
+    return fresh;
   }
 
   async saveSecret(slot: string, value: string): Promise<void> {
     if (!value) {
-      this.clearSecret(slot);
+      await this.clearSecret(slot);
       return;
     }
-    const key = await this.deriveKey();
-    if (!key) {
+    if (!this.hasIndexedDbVault()) {
       this.memFallback.set(slot, value);
       return;
     }
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const ct = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv },
-      key,
-      new TextEncoder().encode(value)
-    );
-    const payload = JSON.stringify({ iv: toBase64(iv), ct: toBase64(new Uint8Array(ct)) });
+    const db = await openVaultDb();
     try {
-      localStorage.setItem(VAULT_STORAGE_PREFIX + slot, payload);
-    } catch {
-      this.memFallback.set(slot, value);
+      const key = await this.getOrCreateMasterKey(db);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ct = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv },
+        key,
+        new TextEncoder().encode(value)
+      );
+      await idbPut(db, IDB_SECRET_STORE, slot, { iv, ct: new Uint8Array(ct) });
+    } finally {
+      db.close();
     }
   }
 
   async loadSecret(slot: string): Promise<string> {
-    const key = await this.deriveKey();
-    if (!key) return this.memFallback.get(slot) || "";
+    if (!this.hasIndexedDbVault()) {
+      return this.memFallback.get(slot) || "";
+    }
+    const db = await openVaultDb();
     try {
-      const raw = localStorage.getItem(VAULT_STORAGE_PREFIX + slot);
-      if (!raw) return "";
-      const parsed = JSON.parse(raw) as { iv: string; ct: string };
-      const ivBytes = fromBase64(parsed.iv);
-      const ctBytes = fromBase64(parsed.ct);
+      const rec = await idbGet<{ iv: Uint8Array; ct: Uint8Array }>(db, IDB_SECRET_STORE, slot);
+      if (!rec) return "";
+      const key = await this.getOrCreateMasterKey(db);
       const pt = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: ivBytes.slice().buffer },
+        { name: "AES-GCM", iv: rec.iv.slice().buffer },
         key,
-        ctBytes.slice().buffer
+        rec.ct.slice().buffer
       );
       return new TextDecoder().decode(pt);
     } catch {
       return "";
+    } finally {
+      db.close();
     }
   }
 
-  clearSecret(slot: string): void {
+  async clearSecret(slot: string): Promise<void> {
     this.memFallback.delete(slot);
+    if (!this.hasIndexedDbVault()) return;
+    const db = await openVaultDb();
     try {
-      localStorage.removeItem(VAULT_STORAGE_PREFIX + slot);
-    } catch {
-      // ignore
+      await idbDelete(db, IDB_SECRET_STORE, slot);
+    } finally {
+      db.close();
     }
   }
 
-  clearAll(): void {
+  async clearAll(): Promise<void> {
     this.memFallback.clear();
+    if (!this.hasIndexedDbVault()) return;
+    const db = await openVaultDb();
     try {
-      const toRemove: string[] = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && k.startsWith(VAULT_STORAGE_PREFIX)) toRemove.push(k);
-      }
-      for (const k of toRemove) localStorage.removeItem(k);
-    } catch {
-      // ignore
+      await idbClear(db, IDB_SECRET_STORE);
+    } finally {
+      db.close();
     }
   }
 }
@@ -362,6 +399,18 @@ const SYSTEM_PROMPT =
   "You are Backplane Browser AI running directly inside a wholly-in-browser WASM hardware IDE (KiCad + SolidCraft + OPFS). " +
   "Use the provided tools (`list_files`, `read_file`, `write_file`, `inspect_pcb`, `inspect_cad`, `open_viewer`) to inspect real boards, schematics, and SolidCraft assemblies in OPFS before answering. Be concise and engineering-focused.";
 
+export function resolveHubWsUrl(rawUrl: string, token?: string): string {
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  let wsUrl = trimmed;
+  if (wsUrl.startsWith("https://")) wsUrl = "wss://" + wsUrl.slice("https://".length);
+  else if (wsUrl.startsWith("http://")) wsUrl = "ws://" + wsUrl.slice("http://".length);
+  else if (!wsUrl.startsWith("ws://") && !wsUrl.startsWith("wss://")) wsUrl = "wss://" + wsUrl;
+  const u = new URL(wsUrl);
+  if (!u.pathname || u.pathname === "/") u.pathname = "/ws";
+  if (token) u.searchParams.set("token", token);
+  return u.toString();
+}
+
 // --- Main Bridge Runner ---
 
 export class BrowserAiBridge {
@@ -381,7 +430,8 @@ export class BrowserAiBridge {
     userPrompt: string,
     history: ChatTurnMessage[],
     ctx: ToolRuntimeContext,
-    onToolUpdate?: (tc: ToolCallRecord) => void
+    onToolUpdate?: (tc: ToolCallRecord) => void,
+    onStreamDelta?: (textSoFar: string) => void
   ): Promise<ChatTurnMessage> {
     const id = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const providerLabel = `${MODE_LABELS[cfg.mode]} · ${cfg.model}`;
@@ -390,7 +440,7 @@ export class BrowserAiBridge {
       return this.runLocalInspector(id, providerLabel, userPrompt, ctx, onToolUpdate);
     }
     if (cfg.mode === "hub-relay") {
-      return this.runHubRelay(id, providerLabel, cfg, userPrompt, ctx, onToolUpdate);
+      return this.runHubRelay(id, providerLabel, cfg, userPrompt, ctx, onToolUpdate, onStreamDelta);
     }
     if (cfg.mode === "byok-claude") {
       return this.runAnthropicDirect(id, providerLabel, cfg, userPrompt, history, ctx, onToolUpdate);
@@ -431,7 +481,7 @@ export class BrowserAiBridge {
       const parsed = JSON.parse(pcbTc.result);
       if (parsed.widthMm !== undefined) {
         lines.push(
-          `**PCB Analysis (` + pcb.path + `):** ${parsed.widthMm} × ${parsed.heightMm} mm · ${parsed.copperLayers} copper layers · ${parsed.thicknessMm} mm thick · **${parsed.footprintCount} footprints**, **${parsed.netCount} nets**, ${parsed.segmentCount} segments, ${parsed.viaCount} vias, ${parsed.holeCount} drill holes.`
+          `**PCB Analysis (${pcb.path}):** ${parsed.widthMm} × ${parsed.heightMm} mm · ${parsed.copperLayers} copper layers · ${parsed.thicknessMm} mm thick · **${parsed.footprintCount} footprints**, **${parsed.netCount} nets**, ${parsed.segmentCount} segments, ${parsed.viaCount} vias, ${parsed.holeCount} drill holes.`
         );
       }
     }
@@ -443,7 +493,7 @@ export class BrowserAiBridge {
       const parsed = JSON.parse(cadTc.result);
       if (parsed.ok) {
         lines.push(
-          `**SolidCraft CAD (` + sc.path + `):** ${parsed.title} (${parsed.role}, ${parsed.units}) · ${(parsed.links || []).length} linked parts · ${(parsed.features || []).length} features · ${(parsed.files || []).length} container entries.`
+          `**SolidCraft CAD (${sc.path}):** ${parsed.title} (${parsed.role}, ${parsed.units}) · ${(parsed.links || []).length} linked parts · ${(parsed.features || []).length} features · ${(parsed.files || []).length} container entries.`
         );
       }
     }
@@ -475,7 +525,8 @@ export class BrowserAiBridge {
     ctx: ToolRuntimeContext,
     onToolUpdate?: (tc: ToolCallRecord) => void
   ): Promise<ChatTurnMessage> {
-    if (!cfg.apiKey) throw new Error("Enter your Anthropic API key (stored encrypted in your browser vault).");
+    if (!cfg.apiKey) throw new Error("Enter your Anthropic API key (stored encrypted in your IndexedDB vault).");
+    const endpoint = cfg.anthropicUrl || "https://api.anthropic.com/v1/messages";
     const tools = BROWSER_AI_TOOLS.map((t) => ({
       name: t.name,
       description: t.description,
@@ -486,7 +537,7 @@ export class BrowserAiBridge {
 
     const toolCalls: ToolCallRecord[] = [];
     for (let step = 0; step < 5; step++) {
-      const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      const resp = await fetch(endpoint, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -538,11 +589,11 @@ export class BrowserAiBridge {
   ): Promise<ChatTurnMessage> {
     const isOllama = cfg.mode === "ollama";
     if (!isOllama && !cfg.apiKey) {
-      throw new Error("Enter your OpenAI API key (stored encrypted in your browser vault).");
+      throw new Error("Enter your OpenAI API key (stored encrypted in your IndexedDB vault).");
     }
     const base = isOllama
       ? (cfg.ollamaUrl || "http://127.0.0.1:11434/v1").replace(/\/+$/, "")
-      : "https://api.openai.com/v1";
+      : (cfg.openaiUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
 
     const tools = BROWSER_AI_TOOLS.map((t) => ({
       type: "function",
@@ -607,9 +658,10 @@ export class BrowserAiBridge {
     ctx: ToolRuntimeContext,
     onToolUpdate?: (tc: ToolCallRecord) => void
   ): Promise<ChatTurnMessage> {
-    if (!cfg.apiKey) throw new Error("Enter your Gemini API key (stored encrypted in your browser vault).");
+    if (!cfg.apiKey) throw new Error("Enter your Gemini API key (stored encrypted in your IndexedDB vault).");
     const model = cfg.model || DEFAULT_MODELS["byok-gemini"];
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const base = (cfg.geminiBaseUrl || "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
+    const url = `${base}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
 
     const contents: any[] = history.slice(-8).map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
@@ -657,36 +709,151 @@ export class BrowserAiBridge {
     return { id, role: "assistant", text: "Reached tool-call turn limit.", toolCalls, providerLabel, timestamp: Date.now() };
   }
 
-  /** Mode B: Backplane Hub / Cloud OAuth Relay (reuses existing Claude/Codex/Gemini OAuth sessions). */
+  /**
+   * Mode B: Real Backplane Hub / Cloud OAuth Relay over WebSocket (`data/1` JSON RPC).
+   * Connects to `<hubUrl>/ws`, authenticates via hello/token, attaches live OPFS + WASM
+   * workspace summary, dispatches `turn.start`, streams `turn.delta` / `entry` chunks,
+   * and resolves cleanly on `turn.done` / `turn.end` (or Hub tool callback requests).
+   */
   private async runHubRelay(
     id: string,
     providerLabel: string,
     cfg: AiProviderConfig,
     userPrompt: string,
     ctx: ToolRuntimeContext,
-    onToolUpdate?: (tc: ToolCallRecord) => void
+    onToolUpdate?: (tc: ToolCallRecord) => void,
+    onStreamDelta?: (textSoFar: string) => void
   ): Promise<ChatTurnMessage> {
-    const hubUrl = (cfg.hubUrl || "").trim().replace(/\/+$/, "");
-    if (!hubUrl) {
-      throw new Error("Enter your Backplane Hub URL (e.g. https://your-box.tailnet.ts.net:3799) to relay through your existing Claude/Codex/Gemini OAuth sessions.");
+    const rawUrl = (cfg.hubUrl || "").trim();
+    if (!rawUrl) {
+      throw new Error("Enter your Backplane Hub URL (e.g. https://box.tailnet.ts.net:3799 or ws://127.0.0.1:3799/ws) to relay through your existing Claude/Codex/Gemini OAuth sessions.");
     }
-    // Collect live workspace context from OPFS + WASM before relaying to the Hub.
+
+    const toolCalls: ToolCallRecord[] = [];
     const listTc = await executeBrowserTool(ctx, "list_files", {});
+    toolCalls.push(listTc);
     onToolUpdate?.(listTc);
 
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (cfg.hubToken) headers.authorization = `Bearer ${cfg.hubToken}`;
-
-    const hello = await fetch(`${hubUrl}/hello`, { headers });
-    if (!hello.ok) {
-      throw new Error(`Backplane Hub relay unreachable at ${hubUrl}/hello (HTTP ${hello.status})`);
+    // Attach active PCB/CAD summary from WASM so the remote Hub agent has full context
+    const active = ctx.activeFile();
+    let contextBlock = `OPFS Workspace (${ctx.workspace.getProjectName()}):\n${listTc.result}`;
+    if (active?.endsWith(".kicad_pcb")) {
+      const pcbTc = await executeBrowserTool(ctx, "inspect_pcb", { path: active });
+      toolCalls.push(pcbTc);
+      onToolUpdate?.(pcbTc);
+      contextBlock += `\n\nActive PCB Summary:\n${pcbTc.result}`;
+    } else if (active?.endsWith(".sc")) {
+      const cadTc = await executeBrowserTool(ctx, "inspect_cad", { path: active });
+      toolCalls.push(cadTc);
+      onToolUpdate?.(cadTc);
+      contextBlock += `\n\nActive SolidCraft CAD Summary:\n${cadTc.result}`;
     }
-    const helloData = (await hello.json()) as Record<string, unknown>;
+
+    const wsUrl = resolveHubWsUrl(rawUrl, cfg.hubToken);
+    const fullPrompt = `${userPrompt}\n\n<browser_opfs_context>\n${contextBlock}\n</browser_opfs_context>`;
+
+    const transcript = await new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(wsUrl);
+      let acc = "";
+      let reqId = 1;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.close(); } catch { /* ignore */ }
+          reject(new Error(`Hub WebSocket relay timed out after 30s (${wsUrl})`));
+        }
+      }, 30_000);
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { ws.close(); } catch { /* ignore */ }
+        if (err) reject(err);
+        else resolve(acc || "(Hub turn completed with empty transcript)");
+      };
+
+      const sendRpc = (method: string, params: Record<string, unknown>) => {
+        ws.send(JSON.stringify({ id: reqId++, method, params }));
+      };
+
+      ws.addEventListener("open", () => {
+        sendRpc("hello", {
+          protocol: "data/1",
+          client: "backplane-browser-wasm",
+          token: cfg.hubToken || undefined,
+        });
+      });
+
+      ws.addEventListener("message", async (ev) => {
+        let frame: any;
+        try {
+          frame = JSON.parse(typeof ev.data === "string" ? ev.data : new TextDecoder().decode(ev.data as ArrayBuffer));
+        } catch {
+          return;
+        }
+
+        // Hello response -> dispatch turn.start
+        if (frame.id === 1) {
+          if (frame.error) {
+            finish(new Error(`Hub auth/hello failed: ${frame.error.message || JSON.stringify(frame.error)}`));
+            return;
+          }
+          sendRpc("turn.start", {
+            thread: cfg.hubThreadId || frame.result?.defaultThread || "browser-wasm-relay",
+            prompt: fullPrompt,
+            model: cfg.model || undefined,
+          });
+          return;
+        }
+
+        // turn.start RPC error
+        if (frame.id === 2 && frame.error) {
+          finish(new Error(`Hub turn.start failed: ${frame.error.message || JSON.stringify(frame.error)}`));
+          return;
+        }
+
+        // Streaming push events from Hub
+        const evType = frame.t || frame.event || frame.type || "";
+        if (evType === "turn.delta" || evType === "delta" || evType === "text") {
+          const chunk = String(frame.text ?? frame.delta ?? frame.data?.text ?? "");
+          if (chunk) {
+            acc += chunk;
+            onStreamDelta?.(acc);
+          }
+        } else if (evType === "tool.call" && frame.name) {
+          // Optional Hub -> Browser OPFS tool callback!
+          const rec = await executeBrowserTool(ctx, String(frame.name), (frame.args as Record<string, unknown>) || {});
+          toolCalls.push(rec);
+          onToolUpdate?.(rec);
+          sendRpc("tool.result", { callId: frame.callId, ok: rec.ok, result: rec.result });
+        } else if (evType === "turn.done" || evType === "turn.end" || evType === "done") {
+          const finalTxt = String(frame.text ?? frame.data?.text ?? "");
+          if (finalTxt && !acc) acc = finalTxt;
+          finish();
+        } else if (evType === "turn.error" || evType === "error") {
+          finish(new Error(String(frame.message || frame.error || "Hub turn failed")));
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        finish(new Error(`Could not connect to Backplane Hub WebSocket at ${wsUrl}`));
+      });
+
+      ws.addEventListener("close", (ev) => {
+        if (!settled) {
+          if (acc) finish();
+          else finish(new Error(`Hub WebSocket closed before turn completed (code ${ev.code})`));
+        }
+      });
+    });
+
     return {
       id,
       role: "assistant",
-      text: `Connected to Backplane Hub relay (${String(helloData.name || hubUrl)}). Prompt queued with OPFS workspace context: "${userPrompt.slice(0, 120)}".`,
-      toolCalls: [listTc],
+      text: transcript,
+      toolCalls,
       providerLabel,
       timestamp: Date.now(),
     };

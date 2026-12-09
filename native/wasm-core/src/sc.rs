@@ -99,8 +99,58 @@ pub fn read_zip(bytes: &[u8]) -> Result<Vec<ZipEntry>, String> {
     Ok(entries)
 }
 
-/// Parse a SolidCraft `.sc` container and return structured catalog + geometry metadata.
+/// Parse a SolidCraft `.sc` file (either `solidcraft-container/1` ZIP OR `solidcraft/15` raw JSON)
+/// and return structured catalog + geometry metadata.
 pub fn parse_sc_container(bytes: &[u8]) -> Value {
+    // Support SolidCraft's native JSON format (`{"format": "solidcraft/15", ...}`, e.g. pi-case.sc)
+    let trimmed = bytes.iter().position(|b| !b.is_ascii_whitespace()).map(|i| &bytes[i..]).unwrap_or(&[]);
+    if trimmed.starts_with(b"{") {
+        if let Ok(doc) = serde_json::from_slice::<Value>(trimmed) {
+            let fmt = doc
+                .get("format")
+                .and_then(|v| v.as_str())
+                .unwrap_or("solidcraft/json");
+            let title = doc
+                .get("name")
+                .and_then(|v| v.as_str())
+                .or_else(|| doc.get("title").and_then(|v| v.as_str()))
+                .unwrap_or("SolidCraft Design");
+            let units = doc.get("units").and_then(|v| v.as_str()).unwrap_or("mm");
+            let features: Vec<Value> = doc
+                .get("features")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .take(128)
+                        .map(|f| {
+                            json!({
+                                "id": f.get("id").and_then(|v| v.as_str()).unwrap_or(""),
+                                "type": f.get("type").or_else(|| f.get("kind")).and_then(|v| v.as_str()).unwrap_or("feature"),
+                                "name": f.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                                "params": f.get("params").cloned().unwrap_or(Value::Null),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let parameters = doc.get("parameters").cloned().unwrap_or_else(|| json!({}));
+            return json!({
+                "ok": true,
+                "format": fmt,
+                "role": "part",
+                "title": title,
+                "units": units,
+                "links": [],
+                "occurrences": 0,
+                "features": features,
+                "parameters": parameters,
+                "files": [{ "name": "document.json", "bytes": bytes.len() }],
+                "embeddedAssets": [],
+                "documentJson": String::from_utf8_lossy(bytes),
+            });
+        }
+    }
+
     let entries = match read_zip(bytes) {
         Ok(e) => e,
         Err(err) => {

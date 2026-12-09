@@ -11,7 +11,7 @@ import { Solid3DViewer } from "./viewers/solid3d";
 import type { SolidViewName } from "./viewers/viewer-tools";
 import { buildZipArchive, OpfsWorkspace, type WorkspaceFileEntry } from "./browser-mode/opfs";
 import { BpWasmCore, type WasmBoardSummary, type WasmSolidCraftDoc } from "./browser-mode/wasm-core";
-import { getOcctStatus, loadCadFromOpfs } from "./browser-mode/solidcraft-wasm";
+import { getOcctStatus, getSolidCraftWebStatus, loadCadFromOpfs } from "./browser-mode/solidcraft-wasm";
 import { checkIsolationCapabilities, PcbJamBridge } from "./browser-mode/pcbjam-bridge";
 import {
   BrowserAiBridge,
@@ -22,7 +22,7 @@ import {
   type ChatTurnMessage,
 } from "./browser-mode/ai-bridge";
 
-type ViewerTab = "board" | "schematic" | "solid" | "pcbjam" | "code";
+type ViewerTab = "board" | "schematic" | "solid" | "split" | "pcbjam" | "code";
 
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -85,8 +85,17 @@ class BackplaneWasmApp {
   constructor(root: HTMLElement) {
     this.root = root;
     this.pcbJam = new PcbJamBridge(this.workspace, {
-      onStateChange: () => {
-        if (this.activeTab === "pcbjam") this.renderPcbJamStage();
+      onStateChange: (diag) => {
+        if (
+          this.activeTab === "pcbjam" &&
+          (diag.state === "not-installed" || diag.state === "no-isolation" || diag.state === "origin-blocked" || diag.state === "error")
+        ) {
+          this.renderPcbJamStage();
+        }
+        const badge = this.toolbarEl?.querySelector('[data-ref="pcbjam-badge"]');
+        if (badge) {
+          badge.textContent = `GPL-3.0 Separate Origin · ${diag.state}`;
+        }
         this.updateDiagnosticsBadge();
       },
       onFileSaved: async (path) => {
@@ -116,12 +125,14 @@ class BackplaneWasmApp {
     await this.refreshFiles();
     this.updateDiagnosticsBadge();
 
-    // Auto-load sample project if `?sample=1` is requested in URL
+    // Only auto-load sample project when `?sample=1` is requested; otherwise show clean First-Run Empty State
     const params = new URLSearchParams(window.location.search);
-    if (params.get("sample") === "1" || this.files.length === 0) {
+    if (params.get("sample") === "1") {
       await this.loadSampleProject();
-    } else {
+    } else if (this.files.length > 0) {
       await this.autoOpenFirstFile();
+    } else {
+      this.renderFirstRunEmptyState();
     }
   }
 
@@ -162,9 +173,10 @@ class BackplaneWasmApp {
 
         <section class="bpw-pane bpw-pane-center" data-testid="wasm-viewer-pane">
           <div class="bpw-tabs" role="tablist">
-            <button class="bpw-tab active" data-tab="board" data-testid="tab-board">Board 2D (WASM)</button>
+            <button class="bpw-tab active" data-tab="board" data-testid="tab-board">Board 2D</button>
             <button class="bpw-tab" data-tab="schematic" data-testid="tab-schematic">Schematic 2D</button>
-            <button class="bpw-tab" data-tab="solid" data-testid="tab-solid">SolidCraft 3D (OCCT)</button>
+            <button class="bpw-tab" data-tab="solid" data-testid="tab-solid">3D CAD</button>
+            <button class="bpw-tab" data-tab="split" data-testid="tab-split">Split 2D | 3D</button>
             <button class="bpw-tab" data-tab="pcbjam" data-testid="tab-pcbjam">KiCad Full (PCBJam)</button>
             <button class="bpw-tab" data-tab="code" data-testid="tab-code">Source / OPFS</button>
           </div>
@@ -224,7 +236,7 @@ class BackplaneWasmApp {
     this.promptInputEl = q("prompt-input");
     this.dropOverlayEl = q("drop-overlay");
 
-    for (const tab of ["board", "schematic", "solid", "pcbjam", "code"] as ViewerTab[]) {
+    for (const tab of ["board", "schematic", "solid", "split", "pcbjam", "code"] as ViewerTab[]) {
       const btn = this.root.querySelector(`[data-tab="${tab}"]`) as HTMLButtonElement;
       this.tabButtons.set(tab, btn);
       btn.addEventListener("click", () => void this.switchTab(tab));
@@ -469,6 +481,8 @@ class BackplaneWasmApp {
           : this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "glb" || f.kind === "stl")?.path;
       if (target) await this.openFile(target, "solid");
       else this.renderEmptyStage("No .sc, .step, .stl, or .glb file in OPFS workspace.");
+    } else if (tab === "split") {
+      await this.renderSplitView();
     } else if (tab === "pcbjam") {
       this.renderPcbJamStage();
     } else if (tab === "code") {
@@ -503,6 +517,8 @@ class BackplaneWasmApp {
       await this.render2DPlot(path, tab === "schematic");
     } else if (tab === "solid") {
       await this.renderSolidCad(path);
+    } else if (tab === "split") {
+      await this.renderSplitView();
     } else if (tab === "pcbjam") {
       this.renderPcbJamStage();
     } else {
@@ -520,7 +536,102 @@ class BackplaneWasmApp {
   private renderEmptyStage(msg: string): void {
     this.destroyViewers();
     this.toolbarEl.innerHTML = "";
-    this.stageEl.innerHTML = `<div class="bpw-pcbjam-card"><p>${escapeHtml(msg)}</p></div>`;
+    this.stageEl.innerHTML = `<div class="bpw-pcbjam-card" data-testid="plot-error-card"><p>${escapeHtml(msg)}</p></div>`;
+  }
+
+  private renderFirstRunEmptyState(): void {
+    this.destroyViewers();
+    this.toolbarEl.innerHTML = "";
+    this.stageEl.innerHTML = `
+      <div class="bpw-empty-hero" data-testid="first-run-empty">
+        <h2>Backplane Browser WASM Workspace</h2>
+        <p>Drop a KiCad project (<code>.kicad_pcb</code>, <code>.kicad_sch</code>) or SolidCraft / STEP CAD file (<code>.sc</code>, <code>.step</code>, <code>.glb</code>, <code>.stl</code>) anywhere to persist it in your browser's OPFS — zero native hub required.</p>
+        <div class="bpw-empty-actions">
+          <button class="bpw-btn bpw-btn-primary" data-ref="empty-sample">Load Sample Hardware Project</button>
+          <button class="bpw-btn" data-ref="empty-files">Import Files</button>
+          <button class="bpw-btn" data-ref="empty-folder">Import Folder</button>
+        </div>
+      </div>
+    `;
+    this.stageEl.querySelector('[data-ref="empty-sample"]')?.addEventListener("click", () => void this.loadSampleProject());
+    this.stageEl.querySelector('[data-ref="empty-files"]')?.addEventListener("click", () =>
+      (this.root.querySelector('[data-ref="input-files"]') as HTMLInputElement)?.click()
+    );
+    this.stageEl.querySelector('[data-ref="empty-folder"]')?.addEventListener("click", () =>
+      (this.root.querySelector('[data-ref="input-folder"]') as HTMLInputElement)?.click()
+    );
+    this.setStatus("Workspace empty — drop files or load sample project", `bp-wasm-core v${this.wasmCore.getVersion()}`);
+  }
+
+  private async renderSplitView(): Promise<void> {
+    this.destroyViewers();
+    this.toolbarEl.innerHTML = "";
+    this.stageEl.innerHTML = "";
+
+    const pcbFile = this.files.find((f) => f.kind === "pcb")?.path;
+    const cadFile = this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "glb" || f.kind === "stl")?.path;
+    if (!pcbFile || !cadFile) {
+      this.renderEmptyStage("Split 2D | 3D requires at least one .kicad_pcb and one .sc/.step/.stl/.glb file in OPFS.");
+      return;
+    }
+
+    const fitBtn = document.createElement("button");
+    fitBtn.className = "bpw-btn";
+    fitBtn.textContent = "Fit Both";
+    fitBtn.addEventListener("click", () => {
+      this.plotViewer?.fit();
+      this.solidViewer?.fit();
+    });
+    const badge = document.createElement("span");
+    badge.className = "bpw-badge bpw-badge-accent";
+    badge.textContent = `Split · ${pcbFile} | ${cadFile}`;
+    this.toolbarEl.append(fitBtn, badge);
+
+    const grid = document.createElement("div");
+    grid.className = "bpw-split-stage";
+    grid.setAttribute("data-testid", "split-2d-3d-stage");
+    grid.innerHTML = `
+      <div class="bpw-split-half">
+        <div class="bpw-split-label"><span>2D PCB · ${escapeHtml(pcbFile)}</span><span data-ref="split-pcb-ms">parsing…</span></div>
+        <div class="bpw-canvas-wrap" data-ref="split-pcb-wrap"></div>
+      </div>
+      <div class="bpw-split-half">
+        <div class="bpw-split-label"><span>3D CAD · ${escapeHtml(cadFile)}</span><span data-ref="split-cad-ms">tessellating…</span></div>
+        <div class="bpw-canvas-wrap" data-ref="split-cad-wrap"></div>
+      </div>
+    `;
+    this.stageEl.appendChild(grid);
+
+    const pcbWrap = grid.querySelector('[data-ref="split-pcb-wrap"]') as HTMLElement;
+    const cadWrap = grid.querySelector('[data-ref="split-cad-wrap"]') as HTMLElement;
+    const pcbMsEl = grid.querySelector('[data-ref="split-pcb-ms"]') as HTMLElement;
+    const cadMsEl = grid.querySelector('[data-ref="split-cad-ms"]') as HTMLElement;
+
+    const pcbBytes = await this.workspace.readFile(pcbFile);
+    const plot = this.wasmCore.parsePcb(pcbBytes, pcbFile, this.lightTheme);
+    this.plotViewer = new Plot2DViewer(pcbWrap, {});
+    this.plotViewer.setTheme(this.lightTheme);
+    this.plotViewer.setFrame(plot.frame);
+    this.plotViewer.fit();
+    pcbMsEl.textContent = `bp-wasm-core · ${plot.parseMs} ms`;
+
+    const loaded = await loadCadFromOpfs(this.workspace, this.wasmCore, cadFile);
+    if (loaded.mesh) {
+      this.solidViewer = new Solid3DViewer(cadWrap, {});
+      this.solidViewer.setTheme(this.lightTheme);
+      this.solidViewer.loadRawMesh(
+        cadFile,
+        loaded.mesh.positions,
+        loaded.mesh.normals,
+        loaded.mesh.colors,
+        loaded.mesh.center,
+        loaded.mesh.radius
+      );
+      cadMsEl.textContent = `${loaded.engine} · ${loaded.mesh.triCount.toLocaleString()} tris · ${loaded.tessellateMs} ms`;
+    } else {
+      cadMsEl.textContent = loaded.engine;
+    }
+    this.setStatus(`Split View active: ${pcbFile} + ${cadFile}`, `${plot.pieceCount} 2D prims · ${loaded.mesh?.triCount ?? 0} 3D tris`);
   }
 
   private async render2DPlot(path: string, isSch: boolean): Promise<void> {
@@ -529,9 +640,17 @@ class BackplaneWasmApp {
     this.layerMasks = { off: 0, dim: 0, lift: 255 };
 
     const bytes = await this.workspace.readFile(path);
-    const plot = isSch
-      ? this.wasmCore.parseSch(bytes, path, this.lightTheme)
-      : this.wasmCore.parsePcb(bytes, path, this.lightTheme);
+    let plot;
+    try {
+      plot = isSch
+        ? this.wasmCore.parseSch(bytes, path, this.lightTheme)
+        : this.wasmCore.parsePcb(bytes, path, this.lightTheme);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.renderEmptyStage(`Failed to parse ${path}: ${msg}`);
+      this.setStatus(`Parse error in ${path}`, "bp-wasm-core");
+      return;
+    }
     this.lastBoardSummary = isSch ? null : this.wasmCore.boardSummary(bytes);
 
     // Toolbar: Fit + Layer toggles
@@ -548,7 +667,7 @@ class BackplaneWasmApp {
       const s = this.lastBoardSummary;
       const badge = document.createElement("span");
       badge.className = "bpw-badge";
-      badge.textContent = `${s.widthMm}×${s.heightMm} mm · ${s.copperLayers}L · ${s.footprintCount} parts · ${s.netCount} nets`;
+      badge.textContent = `${s.widthMm} × ${s.heightMm} mm · ${s.copperLayers}L · ${s.footprintCount} parts · ${s.netCount} nets`;
       leftGroup.appendChild(badge);
     }
 
@@ -627,32 +746,38 @@ class BackplaneWasmApp {
     rightGroup.appendChild(engineBadge);
     this.toolbarEl.append(leftGroup, rightGroup);
 
-    // If `.sc` SolidCraft container, render a compact header strip with real parsed container metadata
+    // If `.sc` SolidCraft container/JSON, render a compact 1-line header strip with truncated feature list
     if (loaded.scDoc) {
       const sc: WasmSolidCraftDoc = loaded.scDoc;
       const meta = document.createElement("div");
       meta.className = "bpw-sc-meta";
       meta.setAttribute("data-testid", "solidcraft-sc-meta");
-      const linkSummary = (sc.links || []).map((l) => l.path).join(", ") || "none";
-      const featSummary = (sc.features || []).map((f) => f.name || f.type).join(" → ") || "none";
+      const linkSummary = (sc.links || []).map((l) => l.path).slice(0, 2).join(", ") || "self-contained";
+      const allFeats = (sc.features || []).map((f) => f.name || f.type).filter(Boolean);
+      const featPreview =
+        allFeats.length > 3
+          ? `${allFeats.slice(0, 3).join(" → ")} (+${allFeats.length - 3} more)`
+          : allFeats.join(" → ") || "solid";
       meta.innerHTML = `
-        <span><strong>${escapeHtml(sc.title || path)}</strong> · ${escapeHtml(sc.role.toUpperCase())} (${escapeHtml(sc.units || "mm")})</span>
-        <span>Links: ${escapeHtml(linkSummary)} · Features: ${escapeHtml(featSummary)}</span>
+        <span><strong>${escapeHtml(sc.title || path)}</strong> · ${escapeHtml(sc.role)} (${escapeHtml(sc.units || "mm")})</span>
+        <span>Links: ${escapeHtml(linkSummary)} · Features: ${escapeHtml(featPreview)}</span>
       `;
       this.stageEl.appendChild(meta);
     }
 
     if (!loaded.mesh) {
+      const occtSt = getOcctStatus();
+      const scSt = getSolidCraftWebStatus();
       const card = document.createElement("div");
       card.className = "bpw-pcbjam-card";
+      card.setAttribute("data-testid", "cad-error-card");
       card.innerHTML = `
-        <h3>SolidCraft / STEP 3D Runtime</h3>
-        <p>${escapeHtml(loaded.note || "No 3D mesh decoded for this file.")}</p>
-        <div class="bpw-code-block">scripts/fetch-wasm-runtimes.sh</div>
-        <p>Once OpenCASCADE WASM (<code>occt-import-js</code>) is staged under <code>web/dist/wasm/occt-import-js/</code>, B-rep <code>.step</code> and <code>.sc</code> files tessellate 100% locally in the browser.</p>
+        <h3>3D CAD Geometry Unavailable</h3>
+        <p>${escapeHtml(loaded.note || "No 3D mesh could be decoded for this file.")}</p>
+        <p>Engine status: OpenCASCADE WASM = <code>${escapeHtml(occtSt.state)}</code> · SolidCraft Web WASM = <code>${escapeHtml(scSt.state)}</code></p>
       `;
       this.stageEl.appendChild(card);
-      this.setStatus(loaded.note || "Metadata only", `${loaded.engine}`);
+      this.setStatus(loaded.note || "Could not decode 3D model", `${loaded.engine}`);
       return;
     }
 
@@ -686,7 +811,6 @@ class BackplaneWasmApp {
     this.stageEl.innerHTML = "";
 
     const diag = this.pcbJam.getDiagnostics();
-    const iso = checkIsolationCapabilities();
 
     const leftGroup = document.createElement("div");
     leftGroup.className = "bpw-toolbar-group";
@@ -702,7 +826,8 @@ class BackplaneWasmApp {
 
     const badge = document.createElement("span");
     badge.className = "bpw-badge";
-    badge.textContent = `GPL-3.0 ISOLATED BRIDGE · COOP/COEP ${iso.crossOriginIsolated ? "ON" : "OFF"}`;
+    badge.setAttribute("data-ref", "pcbjam-badge");
+    badge.textContent = `GPL-3.0 Separate Origin · ${diag.state}`;
     this.toolbarEl.append(leftGroup, badge);
 
     const panel = document.createElement("div");
@@ -717,13 +842,13 @@ class BackplaneWasmApp {
     card.className = "bpw-pcbjam-card";
     card.setAttribute("data-testid", "pcbjam-status-card");
     card.innerHTML = `
-      <h3>KiCad Full Editor · Isolated PCBJam WASM Bridge (GPL-3.0 Boundary)</h3>
-      <p><strong>License hygiene:</strong> Backplane keeps PCBJam / KiCad-WASM strictly isolated outside Backplane's core source tree. The full C++ KiCad + wxWidgets WASM runtime mounts in a sandboxed iframe and syncs <code>.kicad_pcb</code>/<code>.kicad_sch</code> files with OPFS over <code>postMessage</code>.</p>
+      <h3>KiCad Full Editor · Separate-Origin PCBJam WASM Bridge (GPL-3.0 Boundary)</h3>
+      <p><strong>License &amp; sandbox hygiene:</strong> Backplane keeps PCBJam / KiCad-WASM strictly isolated on a <strong>separate origin</strong> (<code>PORT+1</code> or external host) outside Backplane's source tree. The sandboxed iframe has zero DOM/OPFS/IndexedDB access and syncs <code>.kicad_pcb</code>/<code>.kicad_sch</code> files exclusively over <code>postMessage</code>.</p>
       <p><strong>Status:</strong> ${escapeHtml(diag.message)}</p>
-      <div class="bpw-code-block">scripts/fetch-pcbjam-wasm.sh</div>
+      <div class="bpw-code-block">scripts/fetch-pcbjam-wasm.sh --build</div>
       <div style="display:flex;gap:6px;margin-top:10px;">
-        <input class="bpw-input" data-ref="pcbjam-url" value="${escapeHtml(diag.bundleUrl)}" placeholder="/vendor-gpl/pcbjam/index.html">
-        <button class="bpw-btn bpw-btn-primary" data-ref="pcbjam-mount">Mount Runtime</button>
+        <input class="bpw-input" data-ref="pcbjam-url" data-testid="pcbjam-url-input" value="${escapeHtml(diag.bundleUrl)}" placeholder="http://127.0.0.1:4174/vendor-gpl/pcbjam/index.html">
+        <button class="bpw-btn bpw-btn-primary" data-ref="pcbjam-mount" data-testid="pcbjam-mount-btn">Mount Runtime</button>
       </div>
       <p style="margin-top:10px;">Meanwhile, the <strong>Board 2D (WASM)</strong> and <strong>Schematic 2D</strong> tabs render your files instantaneously using Backplane's own Rust <code>bp-wasm-core.wasm</code>.</p>
     `;
@@ -793,6 +918,7 @@ class BackplaneWasmApp {
     const iso = checkIsolationCapabilities();
     const storage = await this.workspace.getDiagnostics();
     const occt = getOcctStatus();
+    const scWeb = getSolidCraftWebStatus();
     const pcbjam = this.pcbJam.getDiagnostics();
 
     const row = (k: string, v: string, cls: "ok" | "warn" | "err") =>
@@ -800,15 +926,16 @@ class BackplaneWasmApp {
 
     this.diagModalEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <strong style="font-family:var(--bpw-mono);font-size:11px;">BROWSER WASM DIAGNOSTICS</strong>
+        <strong style="font-family:var(--bpw-mono);font-size:11px;">Browser WASM Diagnostics</strong>
         <button class="bpw-btn" data-ref="diag-close" style="padding:1px 6px;">✕</button>
       </div>
-      ${row("crossOriginIsolated", iso.crossOriginIsolated ? "true (COOP+COEP)" : "false", iso.crossOriginIsolated ? "ok" : "warn")}
-      ${row("SharedArrayBuffer", iso.sharedArrayBuffer ? "available (pthreads OK)" : "unavailable", iso.sharedArrayBuffer ? "ok" : "warn")}
+      ${row("crossOriginIsolated", iso.crossOriginIsolated ? "true (COOP+COEP)" : "false (pthreads disabled)", iso.crossOriginIsolated ? "ok" : "warn")}
+      ${row("SharedArrayBuffer", iso.sharedArrayBuffer ? "available" : "unavailable", iso.sharedArrayBuffer ? "ok" : "warn")}
       ${row("OPFS Workspace", `${storage.backend.toUpperCase()} · ${storage.fileCount} files (${formatBytes(storage.usageBytes)})`, storage.supported ? "ok" : "warn")}
       ${row("bp-wasm-core.wasm", this.wasmCore.isLoaded() ? `v${this.wasmCore.getVersion()} (${this.wasmCore.getLoadMs()} ms)` : "not loaded", this.wasmCore.isLoaded() ? "ok" : "err")}
+      ${row("SolidCraft Web WASM", scWeb.state + (scWeb.loadMs ? ` (${scWeb.loadMs} ms)` : ""), scWeb.state === "ready" ? "ok" : scWeb.state === "unavailable" ? "warn" : "ok")}
       ${row("OpenCASCADE WASM", occt.state + (occt.loadMs ? ` (${occt.loadMs} ms)` : ""), occt.state === "ready" ? "ok" : occt.state === "unavailable" ? "warn" : "ok")}
-      ${row("PCBJam GPL Bridge", pcbjam.state, pcbjam.state === "ready" ? "ok" : "warn")}
+      ${row("PCBJam GPL Bridge", `${pcbjam.state} (separate origin: ${pcbjam.separateOrigin ? "yes" : "no"})`, pcbjam.state === "ready" ? "ok" : "warn")}
     `;
     this.diagModalEl.hidden = false;
     this.diagModalEl.querySelector('[data-ref="diag-close"]')?.addEventListener("click", () => {
@@ -849,12 +976,12 @@ class BackplaneWasmApp {
     // BYOK Direct (Claude / OpenAI / Gemini)
     this.aiConfigEl.innerHTML = `
       <input class="bpw-input" data-ref="cfg-model" value="${escapeHtml(this.aiModel)}" placeholder="Model ID">
-      <input class="bpw-input" data-ref="cfg-apikey" type="password" value="${escapeHtml(savedKey)}" placeholder="API Key (AES-GCM encrypted in browser vault)">
+      <input class="bpw-input" data-ref="cfg-apikey" type="password" value="${escapeHtml(savedKey)}" placeholder="API Key (non-extractable AES-GCM CryptoKey in IndexedDB)">
       <div style="display:flex;gap:6px;align-items:center;">
         <button class="bpw-btn" data-ref="cfg-save-key">Save to Vault</button>
         <button class="bpw-btn" data-ref="cfg-wipe-key">Wipe</button>
       </div>
-      <div class="bpw-ai-note">Key stays in your browser (Web Crypto AES-GCM), sent only to the provider API.</div>
+      <div class="bpw-ai-note">Encrypted with a non-extractable Web Crypto AES-256-GCM key in IndexedDB; sent only to the provider API.</div>
     `;
 
     this.aiConfigEl.querySelector('[data-ref="cfg-save-key"]')?.addEventListener("click", async () => {

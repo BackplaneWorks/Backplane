@@ -3827,6 +3827,11 @@ function mountPopoutApp(spec: PopoutSpec): void {
 }
 
 function boot(): void {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("mode") === "wasm" || window.location.hash === "#wasm") {
+    window.location.replace("/wasm.html" + window.location.search);
+    return;
+  }
   const popout = parsePopoutHash(window.location.hash);
   if (popout) mountPopoutApp(popout);
   else mountApp();

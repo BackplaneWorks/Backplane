@@ -4,7 +4,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LANE="${BP_WASM_LANE:-wasm-p3-neon}"
+DEFAULT_LANE="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null | tr '/ ' '--' || echo wasm-core)"
+LANE="${BP_WASM_LANE:-$DEFAULT_LANE}"
 OUT="$ROOT/web/vendor/bp-wasm-core/bp-wasm-core.wasm"
 mkdir -p "$(dirname "$OUT")"
 

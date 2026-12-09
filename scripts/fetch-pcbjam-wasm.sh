@@ -1,19 +1,30 @@
 #!/usr/bin/env bash
-# Stage or build the isolated GPL-3.0 PCBJam / KiCad-WASM runtime outside Backplane's source tree.
+# Stage or build the isolated GPL-3.0 PCBJam / KiCad-WASM runtime strictly outside Backplane's source tree.
 #
 # LICENSE BOUNDARY (CRITICAL):
 # PCBJam (`https://github.com/PCBJam/pcbjam`) and `PCBJam/kicad-source-mirror` are GPL-3.0.
-# This script keeps all GPL-3.0 artifacts in an isolated scratch/runtime directory
-# (`$BP_TMP/wasm-runtimes/vendor-gpl/pcbjam` by default) mounted by `scripts/serve-wasm.ts`
-# at `/vendor-gpl/pcbjam/` and loaded by Backplane exclusively inside a sandboxed iframe
-# over `postMessage` (`web/src/browser-mode/pcbjam-bridge.ts`).
+# This script keeps all GPL-3.0 sources and WASM artifacts in an isolated scratch/runtime directory
+# (`$BP_TMP/wasm-runtimes/vendor-gpl/pcbjam` by default) served on a **separate origin** (`PORT+1`)
+# by `scripts/serve-wasm.ts` and mounted by Backplane exclusively inside a separate-origin sandboxed
+# iframe over `postMessage` (`web/src/browser-mode/pcbjam-bridge.ts`).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/lib-bptmp.sh"
 
-DEST="${1:-$BP_TMP/wasm-runtimes/vendor-gpl/pcbjam}"
+PCBJAM_REPO="https://github.com/PCBJam/pcbjam.git"
+PCBJAM_COMMIT="${PCBJAM_COMMIT:-4ae64e6a}"
+DEST="${BP_PCBJAM_DIR:-$BP_TMP/wasm-runtimes/vendor-gpl/pcbjam}"
 PCBJAM_URL="${PCBJAM_BUNDLE_URL:-}"
+BUILD_FROM_SRC=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --build) BUILD_FROM_SRC=1 ;;
+    *) DEST="$arg" ;;
+  esac
+done
+
 mkdir -p "$DEST"
 
 if [ -n "$PCBJAM_URL" ]; then
@@ -25,18 +36,34 @@ if [ -n "$PCBJAM_URL" ]; then
   exit 0
 fi
 
+if [ "$BUILD_FROM_SRC" = "1" ]; then
+  SRC_DIR="$BP_TMP/pcbjam-gpl-src"
+  if [ ! -d "$SRC_DIR/.git" ]; then
+    git clone --recursive "$PCBJAM_REPO" "$SRC_DIR"
+  fi
+  git -C "$SRC_DIR" fetch origin
+  git -C "$SRC_DIR" checkout "$PCBJAM_COMMIT"
+  git -C "$SRC_DIR" submodule update --init --recursive
+  if ! command -v emcc >/dev/null 2>&1; then
+    echo "fetch-pcbjam-wasm: emcc (Emscripten SDK) is required to compile PCBJam from source." >&2
+    exit 1
+  fi
+  echo "Building pinned PCBJam ($PCBJAM_COMMIT) in isolated directory $SRC_DIR ..."
+  (cd "$SRC_DIR" && npm ci && npm run build)
+  cp -a "$SRC_DIR/dist/." "$DEST/"
+  echo "Built and staged isolated GPL-3.0 PCBJam WASM bundle at $DEST"
+  exit 0
+fi
+
 cat <<EOF
 PCBJam / KiCad-WASM (GPL-3.0) isolated staging helper
 =====================================================
-Target directory: $DEST
+Pinned upstream commit: $PCBJAM_REPO @ $PCBJAM_COMMIT
+Isolated output dir:    $DEST (served on separate origin PORT+1 by scripts/serve-wasm.ts)
 
-To stage a prebuilt PCBJam WASM bundle:
+Option 1 — Stage a prebuilt GPL-3.0 PCBJam WASM bundle:
   PCBJAM_BUNDLE_URL=https://.../pcbjam-wasm.tar.gz scripts/fetch-pcbjam-wasm.sh
 
-To build from upstream GPL-3.0 source in an isolated directory (outside Backplane):
-  git clone --recursive https://github.com/PCBJam/pcbjam.git "$BP_TMP/pcbjam-src"
-  # Follow PCBJam's Emscripten + wxWidgets build instructions, then copy its dist/ to:
-  #   $DEST
-  # and restart:
-  #   bun scripts/serve-wasm.ts
+Option 2 — Build pinned upstream PCBJam from source in \$BP_TMP (requires Emscripten emcc):
+  scripts/fetch-pcbjam-wasm.sh --build
 EOF
