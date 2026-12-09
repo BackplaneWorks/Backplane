@@ -2564,11 +2564,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
 @Composable private fun PicZoomable(bytes: ByteArray, size: Int, zoom: Boolean) {
     var full by remember(bytes) { mutableStateOf(false) }
     Box(if (zoom) Modifier.clickable { full = true }.testTag("thread.image") else Modifier) { Pic(bytes, size) }
-    if (full) androidx.compose.ui.window.Dialog(onDismissRequest = { full = false }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black).clickable { full = false }, contentAlignment = Alignment.Center) {
-            AnimatedPic(bytes, Modifier.fillMaxSize())
-        }
-    }
+    if (full) ZoomPicDialog({ full = false }) { m, close -> ZoomPic(bytes, m, close) }
 }
 @Composable private fun PicById(id: String, size: Int, zoom: Boolean = false) {
     var b by remember(id) { mutableStateOf<ByteArray?>(null) }

@@ -409,8 +409,10 @@ private fun ImageBlock(b: MdBlock.Img, tid: String?) {
     var failed by remember(b.url) { mutableStateOf(false) }
     LaunchedEffect(b.url) { if (bmp == null) { bmp = MdPics.load(b.url, tid); failed = bmp == null } }
     val m = bmp
+    var full by remember(b.url) { mutableStateOf(false) }
+    if (full && m != null) ZoomPicDialog({ full = false }) { mod, close -> ZoomPic(m, b.alt, mod, close) }
     when {
-        m != null -> androidx.compose.foundation.Image(m, b.alt, Modifier.widthIn(max = (m.width / 2).dp).heightIn(max = 360.dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(8.dp)).testTag("md.image"), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
+        m != null -> androidx.compose.foundation.Image(m, b.alt, Modifier.widthIn(max = (m.width / 2).dp).heightIn(max = 360.dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(8.dp)).clickable { full = true }.testTag("md.image"), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
         failed -> Text(b.alt.ifEmpty { b.url }, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
         else -> Box(Modifier.fillMaxWidth().height(96.dp).background(dcs.surfaceVariant))
     }

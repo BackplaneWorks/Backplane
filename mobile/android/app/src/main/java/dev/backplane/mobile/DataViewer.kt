@@ -1603,7 +1603,7 @@ private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () 
             failed -> DMono(Msg.android_file_bad, dcs.error, 12, Modifier.padding(16.dp))
             b == null -> CircularProgressIndicator(Modifier.padding(24.dp))
             ext(path) in imageExt -> {
-                AnimatedPic(b, Modifier.fillMaxSize().padding(8.dp).testTag("preview.image"), contentScale = ContentScale.Fit)
+                ZoomPic(b, Modifier.fillMaxSize().padding(8.dp).testTag("preview.image"))
             }
             ext(path) == "pdf" -> PdfPreview(b)
             ext(path) in textExt || b.size < 200_000 && b.none { it.toInt() == 0 } -> {
