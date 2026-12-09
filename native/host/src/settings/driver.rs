@@ -316,14 +316,70 @@ pub(crate) async fn preflight(hub: &Arc<Hub>, thread: &str) {
 
 // ---- the hub side ----
 
+/// Shared global settings + provider capabilities read by `world_of` and `returns`.
+async fn global_world_settings(hub: &Arc<Hub>) -> (HashMap<String, String>, Value) {
+    let mut settings: HashMap<String, String> = hub
+        .settings_batch(
+            &["fallback.", "allowance.", "account.limit."],
+            &["accounts.inventory", "tz.machine"],
+        )
+        .await
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("fallback.input."))
+        .collect();
+    // Keep exact compatibility: only non-missing keys are present (settings_batch already omits missing).
+    settings.shrink_to_fit();
+    let mut caps = (*models::info_value()).clone();
+    if let Some(o) = caps.as_object_mut() { o.retain(|_, v| v.is_array()); }
+    (settings, caps)
+}
+
+fn thread_world_keys(thread: &str, provider: &str) -> [String; 5] {
+    [
+        accounts::binding_key(thread, provider),
+        format!("account.failover.pending.{thread}"),
+        tried_key(thread),
+        fb::preference_key(thread),
+        format!("effort.{thread}"),
+    ]
+}
+
+/// Build a `World` from pre-loaded global settings + capabilities plus this thread's 5 keys (1 brief `model.read()`).
+async fn world_with_globals(
+    hub: &Arc<Hub>,
+    thread: &str,
+    provider: String,
+    model: String,
+    globals: &HashMap<String, String>,
+    caps: &Value,
+) -> World {
+    let tkeys = thread_world_keys(thread, &provider);
+    let exact: Vec<&str> = tkeys.iter().map(String::as_str).collect();
+    let mut settings = globals.clone();
+    for (k, v) in hub.settings_batch(&[], &exact).await {
+        settings.insert(k, v);
+    }
+    World { now: now_ms() / 1000, thread: thread.into(), provider, model, settings, caps: caps.clone() }
+}
+
 /// What a decision reads: every global key of the fallback, and of the `account.` keys only this thread's and the holds (a log has one binding per thread, and each read goes to the store).
 async fn world_of(hub: &Arc<Hub>, thread: &str, provider: String, model: String) -> World {
-    let keys: Vec<String> = { let m = hub.model().await;
-        let mut v: Vec<String> = ["fallback.", "accounts.inventory", "tz.machine", "allowance."].iter().flat_map(|p| m.settings_with_prefix(p).map(|(k, _)| k.to_string()).collect::<Vec<_>>()).filter(|k| !k.starts_with("fallback.input.")).collect();
-        v.extend(m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()));
-        v.extend([accounts::binding_key(thread, &provider), format!("account.failover.pending.{thread}"), tried_key(thread), fb::preference_key(thread), format!("effort.{thread}")]); v };
-    let mut settings = HashMap::new();
-    for k in keys { if let Some(v) = hub.setting(&k).await { settings.insert(k, v); } }
+    let tkeys = thread_world_keys(thread, &provider);
+    let exact: [&str; 7] = [
+        "accounts.inventory",
+        "tz.machine",
+        &tkeys[0],
+        &tkeys[1],
+        &tkeys[2],
+        &tkeys[3],
+        &tkeys[4],
+    ];
+    let settings: HashMap<String, String> = hub
+        .settings_batch(&["fallback.", "allowance.", "account.limit."], &exact)
+        .await
+        .into_iter()
+        .filter(|(k, _)| !k.starts_with("fallback.input."))
+        .collect();
     let mut caps = (*models::info_value()).clone();
     if let Some(o) = caps.as_object_mut() { o.retain(|_, v| v.is_array()); }
     World { now: now_ms() / 1000, thread: thread.into(), provider, model, settings, caps }
@@ -534,15 +590,18 @@ pub fn signin_ready(f: &ResumeFacts, rec: &Value, profile: &str) -> bool {
 /// conversation handed over (a new sign-in is a new store: the old native session is not there). A person's pin on the account moves to the new epoch with it.
 pub(crate) async fn signed_in(ag: &Arc<Agents>, profile: &str, now_s: u64) -> usize {
     let hub = ag.hub.clone();
-    let keys: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("provider.resume.").map(|(k, _)| k.to_string()).collect() };
-    let inv = hub.setting("accounts.inventory").await.unwrap_or_default();
+    let batch = hub.settings_batch(&["provider.resume."], &["accounts.inventory"]).await;
+    let inv = batch.get("accounts.inventory").cloned().unwrap_or_default();
     let p = accounts::profile(&inv, profile);
     let (epoch, provider) = (p["epoch"].as_u64().unwrap_or(0), p["provider"].as_str().unwrap_or("").to_string());
     if p["state"] != "connected" { return 0 }
     let mut n = 0;
-    for k in keys {
-        let th = k.trim_start_matches("provider.resume.").to_string();
-        let rec: Value = serde_json::from_str(&hub.setting(&k).await.unwrap_or_default()).unwrap_or(Value::Null);
+    for (k, raw) in batch {
+        let Some(th) = k.strip_prefix("provider.resume.") else { continue };
+        let th = th.to_string();
+        if raw.is_empty() { continue }
+        let rec: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        if rec["signin"].as_str() != Some(profile) { continue }
         if !signin_ready(&resume_facts(&hub, &th).await, &rec, profile) { continue }
         let chosen = hub.setting(&accounts::chosen_key(&th, &provider)).await.unwrap_or_default();
         let c: Value = serde_json::from_str(&chosen).unwrap_or(Value::Null);
@@ -561,14 +620,18 @@ pub(crate) async fn signed_in(ag: &Arc<Agents>, profile: &str, now_s: u64) -> us
 /// account whose hold ended at its reset is checked at once (its sign-in and usage); a reading that shows a full window that resets later is a hold too (`health_holds`), so
 /// no thread, launch or routine starts on it before then.
 pub(crate) async fn sweep_holds(hub: &Arc<Hub>, now_s: u64) {
-    let keys: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()).collect() };
+    let batch = hub.settings_batch(&["account.limit."], &["accounts.inventory", "allowance.claude", "allowance.codex"]).await;
     let mut held = HashMap::new();
-    for k in &keys { if let Some(v) = hub.setting(k).await { if !v.is_empty() { held.insert(k.clone(), v); } } }
-    let inv: Value = serde_json::from_str(&hub.setting("accounts.inventory").await.unwrap_or_default()).unwrap_or(Value::Null);
+    for (k, v) in &batch {
+        if k.starts_with("account.limit.") && !v.is_empty() {
+            held.insert(k.clone(), v.clone());
+        }
+    }
+    let inv: Value = serde_json::from_str(batch.get("accounts.inventory").map(String::as_str).unwrap_or("")).unwrap_or(Value::Null);
     let get = |k: &str| held.get(k).cloned().unwrap_or_default(); let names: Vec<String> = held.keys().cloned().collect();
     // the CLI's own login too: its reading is the default allowance (on Nov 7 its weekly-limit hold, with no reset, outlived the limit by a day)
-    let default_claude = fb::default_profile("claude", &hub.setting("allowance.claude").await.unwrap_or_default());
-    let default_codex = fb::default_profile("codex", &hub.setting("allowance.codex").await.unwrap_or_default());
+    let default_claude = fb::default_profile("claude", batch.get("allowance.claude").map(String::as_str).unwrap_or(""));
+    let default_codex = fb::default_profile("codex", batch.get("allowance.codex").map(String::as_str).unwrap_or(""));
     let profiles: Vec<&Value> = inv["profiles"].as_array().into_iter().flatten().chain([&default_claude, &default_codex]).collect();
     let mut ev: Vec<Value> = vec![]; let mut check: Vec<String> = vec![];
     for p in &profiles {
@@ -598,13 +661,74 @@ pub fn health_holds(profiles: &[&Value], get: &dyn Fn(&str) -> String, now: u64)
 /// The account a thread left has reset: the thread goes back to it, between turns. A thread the order moved to another provider (`fallback.intent`) goes back up the order
 /// first: to the highest provider above the one it is on that has an account free again, and stays marked until it is back where it started.
 pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
-    let intents: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("fallback.intent.").map(|(k, _)| k.to_string()).collect() };
-    for k in intents {
-        let intent = hub.setting(&k).await.unwrap_or_default(); if intent.is_empty() { continue }
-        let th = k.trim_start_matches("fallback.intent.").to_string();
-        let (provider, model, idle) = { let m = hub.model().await; match m.threads.get(&th) { Some(t) if !t.deleted && !t.archived => (t.provider.clone(), t.model.clone(), t.turn != "running"), _ => { drop(m); let _ = hub.commit_many(&[set(&k, "", now_s)]).await; continue } } };
-        if !idle || !hub.setting(&format!("provider.resume.{th}")).await.unwrap_or_default().is_empty() { continue }
-        let mut w = world_of(hub, &th, provider, model).await; w.now = now_s;
+    let batch = hub.settings_batch(&["fallback.intent.", "account.failover.preference."], &[]).await;
+    let mut intents: Vec<(String, String, String)> = Vec::new();
+    let mut prefs: Vec<(String, String, String)> = Vec::new();
+    for (k, v) in batch {
+        if v.is_empty() { continue }
+        if let Some(th) = k.strip_prefix("fallback.intent.") {
+            intents.push((k.clone(), th.to_string(), v));
+        } else if let Some(th) = k.strip_prefix("account.failover.preference.") {
+            prefs.push((k.clone(), th.to_string(), v));
+        }
+    }
+    if intents.is_empty() && prefs.is_empty() { return }
+
+    // Snapshot thread state for all candidate threads in a single brief `model.read()` guard.
+    let states: HashMap<String, Option<(String, String, bool)>> = {
+        let m = hub.model().await;
+        let mut map = HashMap::with_capacity(intents.len() + prefs.len());
+        for (_, th, _) in intents.iter().chain(prefs.iter()) {
+            map.entry(th.clone()).or_insert_with(|| {
+                m.threads.get(th)
+                    .filter(|t| !t.deleted && !t.archived)
+                    .map(|t| (t.provider.clone(), t.model.clone(), t.turn != "running"))
+            });
+        }
+        map
+    };
+
+    // Clear stale keys for deleted/archived threads in one commit, and collect live idle candidates.
+    let mut clear_dead: Vec<Value> = Vec::new();
+    let mut live_intents: Vec<(String, String, String, String, String)> = Vec::new();
+    for (k, th, intent) in intents {
+        match states.get(&th).and_then(|o| o.as_ref()) {
+            Some((provider, model, true)) => live_intents.push((k, th, intent, provider.clone(), model.clone())),
+            Some((_, _, false)) => {}
+            None => clear_dead.push(set(&k, "", now_s)),
+        }
+    }
+    let mut live_prefs: Vec<(String, String, String, String, String)> = Vec::new();
+    for (k, th, raw) in prefs {
+        match states.get(&th).and_then(|o| o.as_ref()) {
+            Some((provider, model, true)) => live_prefs.push((k, th, raw, provider.clone(), model.clone())),
+            Some((_, _, false)) => {}
+            None => clear_dead.push(set(&k, "", now_s)),
+        }
+    }
+    if !clear_dead.is_empty() { let _ = hub.commit_many(&clear_dead).await; }
+    if live_intents.is_empty() && live_prefs.is_empty() { return }
+
+    // Batch-check `provider.resume.*` and load shared global world settings once for the tick.
+    let resume_keys: Vec<String> = live_intents.iter().map(|(_, th, _, _, _)| format!("provider.resume.{th}"))
+        .chain(live_prefs.iter().map(|(_, th, _, _, _)| format!("provider.resume.{th}")))
+        .collect();
+    let resume_refs: Vec<&str> = resume_keys.iter().map(String::as_str).collect();
+    let resumes = hub.settings_batch(&[], &resume_refs).await;
+    let waiting_resume = |th: &str| resumes.get(&format!("provider.resume.{th}")).is_some_and(|v| !v.is_empty());
+
+    live_intents.retain(|(_, th, _, _, _)| !waiting_resume(th));
+    live_prefs.retain(|(_, th, _, _, _)| !waiting_resume(th));
+    if live_intents.is_empty() && live_prefs.is_empty() { return }
+
+    let (mut globals, mut caps) = global_world_settings(hub).await;
+    let mut dirty = false;
+    let mut switched: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for (k, th, intent, provider, model) in live_intents {
+        if dirty { let g = global_world_settings(hub).await; globals = g.0; caps = g.1; dirty = false; }
+        let mut w = world_with_globals(hub, &th, provider, model, &globals, &caps).await;
+        w.now = now_s;
         w.settings.remove(&tried_key(&th)); // between turns: what the last request left is no bar to the way back up
         if !w.chain_on() { continue }
         let Some((to, account)) = w.best(true) else { continue };
@@ -612,24 +736,51 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
         let asked = fb::Target::parse(&intent); let model = if asked.provider == to.provider { asked.model.clone() } else { to.model.clone() };
         let say = format!("Back on {}: it has reset", w.target_name(&fb::Target { provider: to.provider.clone(), model: model.clone() }, &account));
         if let Err(e) = ask(hub, "fallback.switch", json!({"thread":th,"provider":to.provider,"model":model,"say":say})).await { eprintln!("driver: {th}: could not go back up the order: {e}"); continue }
+        dirty = true;
+        switched.insert(th.clone());
         if let Some((id, epoch)) = account { if let Err(e) = ask(hub, "accounts.choose", json!({"thread":th,"profile":id,"epoch":epoch,"by":"return"})).await { eprintln!("driver: {th}: could not choose the account it went back to: {e}") } }
         // back where it started: nothing to return to any more (the switch cleared the mark); somewhere in between: still marked, it goes on up as more resets come
         if fb::Target::parse(&intent).provider != to.provider { let _ = hub.commit_many(&[set(&k, &intent, now_s)]).await; }
     }
-    let keys: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("account.failover.preference.").map(|(k, _)| k.to_string()).collect() };
-    for k in keys {
-        let raw = hub.setting(&k).await.unwrap_or_default(); if raw.is_empty() { continue }
-        let th = k.trim_start_matches("account.failover.preference.").to_string();
-        let (provider, model, idle) = { let m = hub.model().await; match m.threads.get(&th) { Some(t) if !t.deleted && !t.archived => (t.provider.clone(), t.model.clone(), t.turn != "running"), _ => { drop(m); let _ = hub.commit_many(&[set(&k, "", now_s)]).await; continue } } };
-        if !idle || !hub.setting(&format!("provider.resume.{th}")).await.unwrap_or_default().is_empty() { continue }
-        let w = world_of(hub, &th, provider, model).await; let get = |k: &str| w.get(k);
-        let (cur_id, cur_epoch) = w.binding();
-        let Some((id, epoch)) = fb::preference_ready(&raw, &w.provider, &accounts::binding_show(&cur_id, cur_epoch), &w.inventory(), &get, now_s) else { continue };
-        let say = format!("Back on {}: it has reset", w.name(&id));
+    if live_prefs.is_empty() { return }
+    if dirty { let g = global_world_settings(hub).await; globals = g.0; caps = g.1; dirty = false; }
+    let binding_keys: Vec<String> = live_prefs.iter().map(|(_, th, _, provider, _)| accounts::binding_key(th, provider)).collect();
+    let binding_refs: Vec<&str> = binding_keys.iter().map(String::as_str).collect();
+    let bindings = hub.settings_batch(&[], &binding_refs).await;
+    let mut inv_profiles: Vec<Value> = serde_json::from_str::<Value>(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""))
+        .ok()
+        .and_then(|v| v["profiles"].as_array().cloned())
+        .unwrap_or_default();
+
+    for (k, th, raw, provider, model) in live_prefs {
+        if dirty {
+            let g = global_world_settings(hub).await; globals = g.0; caps = g.1; dirty = false;
+            inv_profiles = serde_json::from_str::<Value>(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""))
+                .ok()
+                .and_then(|v| v["profiles"].as_array().cloned())
+                .unwrap_or_default();
+        }
+        let (raw, provider, model, cur_bind_raw) = if switched.contains(&th) {
+            let fresh_raw = hub.setting(&k).await.unwrap_or_default();
+            if fresh_raw.is_empty() { continue }
+            let Some((p, m)) = ({ let gm = hub.model().await; gm.threads.get(&th).filter(|t| !t.deleted && !t.archived && t.turn != "running").map(|t| (t.provider.clone(), t.model.clone())) }) else { continue };
+            let b = hub.setting(&accounts::binding_key(&th, &p)).await.unwrap_or_default();
+            (fresh_raw, p, m, b)
+        } else {
+            let b = bindings.get(&accounts::binding_key(&th, &provider)).cloned().unwrap_or_default();
+            (raw, provider, model, b)
+        };
+        let bval: Value = serde_json::from_str(&cur_bind_raw).unwrap_or(Value::Null);
+        let (cur_id, cur_epoch) = (bval["id"].as_str().unwrap_or("").to_string(), bval["epoch"].as_u64().unwrap_or(0));
+        let get = |key: &str| globals.get(key).cloned().unwrap_or_default();
+        let Some((id, epoch)) = fb::preference_ready(&raw, &provider, &accounts::binding_show(&cur_id, cur_epoch), &inv_profiles, &get, now_s) else { continue };
+        let name = accounts::label(&id, &accounts::profile(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""), &id));
+        let say = format!("Back on {name}: it has reset");
         if let Err(e) = ask(hub, "accounts.choose", json!({"thread":th,"profile":id,"epoch":epoch,"by":"return","say":say})).await { eprintln!("driver: {th}: could not go back to its account: {e}"); continue }
+        dirty = true;
         // its hold is over (its reset came): the record goes, so nothing that starts a turn reads it as out any more
-        let over: Vec<Value> = [fb::hold_key(&w.provider, &id, epoch), fb::hold_model_key(&w.provider, &id, epoch, &w.model)].into_iter()
-            .filter(|k| serde_json::from_str::<Value>(&w.get(k)).map_or(false, |o| { let e = fb::hold_end(&o); e > 0 && e <= now_s })).map(|k| set(&k, "", now_s)).collect();
+        let over: Vec<Value> = [fb::hold_key(&provider, &id, epoch), fb::hold_model_key(&provider, &id, epoch, &model)].into_iter()
+            .filter(|hk| serde_json::from_str::<Value>(&get(hk)).map_or(false, |o| { let e = fb::hold_end(&o); e > 0 && e <= now_s })).map(|hk| set(&hk, "", now_s)).collect();
         if !over.is_empty() { let _ = hub.commit_many(&over).await; }
     }
 }
@@ -663,11 +814,14 @@ async fn resume_facts(hub: &Arc<Hub>, th: &str) -> ResumeFacts {
 pub struct ResumeTicker;
 /// The ready resumes: `(record key, thread)`. Reads only.
 pub async fn ready_resumes(hub: &Arc<Hub>, now_s: u64) -> Vec<(String, String)> {
-    let keys: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("provider.resume.").map(|(k, _)| k.to_string()).collect() };
+    let recs = hub.settings_with_prefix("provider.resume.").await;
     let mut out = vec![];
-    for k in keys {
+    for (k, raw) in recs {
+        if raw.is_empty() { continue }
+        let rec: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let reset = rec["reset"].as_u64().unwrap_or(0);
+        if reset == 0 || now_s < reset { continue }
         let th = k.trim_start_matches("provider.resume.").to_string();
-        let rec: Value = serde_json::from_str(&hub.setting(&k).await.unwrap_or_default()).unwrap_or(Value::Null);
         if resume_ready(&resume_facts(hub, &th).await, &rec, now_s) { out.push((k, th)) }
     }
     out

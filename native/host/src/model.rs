@@ -207,7 +207,7 @@ impl DiskModel {
         }
         None
     }
-    fn settings_with_prefix(&self, prefix: &str, out: &mut BTreeMap<String, u32>) {
+    pub(crate) fn settings_with_prefix(&self, prefix: &str, out: &mut BTreeMap<String, u32>) {
         if self.settings_idx.is_empty() { return }
         let mut bi = match self.settings_idx.binary_search_by(|(k, _)| k.as_ref().cmp(prefix)) {
             Ok(i) => i,
@@ -277,6 +277,43 @@ pub struct Model {
     /// message's lines are found in the log (`settle`, right after the lines are applied: every caller that applies lines has the store). Never saved:
     /// a model with one waiting is not checkpointed.
     dead: Vec<(String, String, u32)>,
+}
+
+/// Snapshot of `Model` setting deltas + `Arc<DiskModel>` taken under a brief `model.read()` guard
+/// so disk `pread`s run completely outside the lock.
+pub(crate) struct SettingsSnapshot {
+    disk: Option<std::sync::Arc<DiskModel>>,
+    prefixes: Vec<String>,
+    ram_deltas: Vec<(String, Option<u32>)>,
+    exact_ram: Vec<(String, Option<Option<u32>>)>,
+}
+impl SettingsSnapshot {
+    pub(crate) fn resolve_seqs(self) -> BTreeMap<String, u32> {
+        let mut out = BTreeMap::new();
+        if let Some(d) = &self.disk {
+            for p in &self.prefixes {
+                d.settings_with_prefix(p, &mut out);
+            }
+        }
+        for (k, v) in self.ram_deltas {
+            match v {
+                Some(s) => { out.insert(k, s); }
+                None => { out.remove(&k); }
+            }
+        }
+        for (k, ram) in self.exact_ram {
+            match ram {
+                Some(Some(s)) => { out.insert(k, s); }
+                Some(None) => { out.remove(&k); }
+                None => {
+                    if let Some(s) = self.disk.as_ref().and_then(|d| d.setting_seq(&k)) {
+                        out.insert(k, s);
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Pre-serialized model snapshot built under the `Model` read lock and written to disk outside the lock.
@@ -817,6 +854,26 @@ impl Model {
             None => Ok(None),
         }
     }
+    /// Pure in-memory snapshot for resolving setting prefixes and exact keys outside `model.read()`.
+    /// Clones only the `Arc<DiskModel>` handle and matching RAM deltas (zero disk `pread` under the lock).
+    pub(crate) fn settings_snapshot(&self, prefixes: &[&str], exact: &[&str]) -> SettingsSnapshot {
+        let mut ram_deltas: Vec<(String, Option<u32>)> = Vec::new();
+        for &prefix in prefixes {
+            for (k, v) in self.settings.range(prefix.to_string()..).take_while(|(k, _)| k.starts_with(prefix)) {
+                ram_deltas.push((k.clone(), *v));
+            }
+        }
+        let mut exact_ram: Vec<(String, Option<Option<u32>>)> = Vec::with_capacity(exact.len());
+        for &k in exact {
+            exact_ram.push((k.to_string(), self.settings.get(k).copied()));
+        }
+        SettingsSnapshot {
+            disk: self.disk.as_ref().map(std::sync::Arc::clone),
+            prefixes: prefixes.iter().map(|s| (*s).to_string()).collect(),
+            ram_deltas,
+            exact_ram,
+        }
+    }
     /// Keys starting with `prefix`, in order, with the log line of their latest value.
     pub fn settings_with_prefix(&self, prefix: &str) -> impl Iterator<Item = (String, u32)> {
         let mut out = BTreeMap::new();
@@ -1093,6 +1150,42 @@ mod tests {
         // Cleared key resolves to Ok(None) in RAM without touching DiskModel.
         loaded.apply_line(82, r#"{"$":"SettingSet","key":"k.042","value":"","at":101}"#);
         assert!(matches!(loaded.setting_seq_or_disk("k.042"), Ok(None)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_snapshot_resolves_disk_and_ram_off_lock() {
+        let dir = crate::plat::tmp::dir("model-settings-snap-offlock");
+        let log_path = dir.join("events.jsonl");
+        let s = Store::open(&log_path).unwrap();
+        let mut lines = Vec::new();
+        for i in 0..40 {
+            lines.push(format!(r#"{{"$":"SettingSet","key":"p.{i:02}","value":"v{i}","at":{}}}"#, i + 1));
+        }
+        lines.push(r#"{"$":"SettingSet","key":"exact.one","value":"e1","at":50}"#.to_string());
+        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        s.append_many(&line_refs).unwrap();
+        let m = Model::build(&s).expect("build model");
+        assert!(m.save(&s).expect("save checkpoint"));
+        let mut loaded = Model::load(&s).expect("load checkpoint");
+        // Apply RAM override, RAM addition, and RAM deletion over disk checkpoint.
+        loaded.apply_line(42, r#"{"$":"SettingSet","key":"p.05","value":"v5-new","at":60}"#);
+        loaded.apply_line(43, r#"{"$":"SettingSet","key":"p.99","value":"v99","at":61}"#);
+        loaded.apply_line(44, r#"{"$":"SettingSet","key":"p.10","value":"","at":62}"#);
+        let snap = loaded.settings_snapshot(&["p."], &["exact.one", "exact.missing"]);
+        // Drop model borrow before resolving disk preads.
+        let expected: BTreeMap<String, u32> = loaded.settings_with_prefix("p.").collect();
+        let expected_exact = loaded.setting_seq("exact.one");
+        drop(loaded);
+        let got = snap.resolve_seqs();
+        for (k, seq) in &expected {
+            assert_eq!(got.get(k), Some(seq), "prefix mismatch for {k}");
+        }
+        assert_eq!(got.get("p.05"), Some(&42));
+        assert_eq!(got.get("p.99"), Some(&43));
+        assert!(!got.contains_key("p.10"), "cleared key must be absent");
+        assert_eq!(got.get("exact.one"), expected_exact.as_ref());
+        assert!(!got.contains_key("exact.missing"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

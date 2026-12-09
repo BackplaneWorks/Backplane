@@ -557,6 +557,26 @@ impl Hub {
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
         v["value"].as_str().map(str::to_string)
     }
+    /// Read settings matching any of `prefixes` or `exact` keys in a single brief in-memory `model.read()` guard;
+    /// all disk checkpoint `pread`s and log reads happen after the lock is released.
+    pub async fn settings_batch(&self, prefixes: &[&str], exact: &[&str]) -> std::collections::BTreeMap<String, String> {
+        let snap = prof_lock!("model.read", self.model.read().await).settings_snapshot(prefixes, exact);
+        let seqs = snap.resolve_seqs();
+        let mut out = std::collections::BTreeMap::new();
+        for (k, seq) in seqs {
+            if let Some(val) = self.store.get(seq as usize - 1).ok()
+                .and_then(|l| serde_json::from_str::<Value>(&l).ok())
+                .and_then(|v| v["value"].as_str().map(str::to_string))
+            {
+                out.insert(k, val);
+            }
+        }
+        out
+    }
+    /// Read all settings whose key starts with `prefix`, off the `model.read()` lock.
+    pub async fn settings_with_prefix(&self, prefix: &str) -> std::collections::BTreeMap<String, String> {
+        self.settings_batch(&[prefix], &[]).await
+    }
     /// A receiver that hears the log's new length after every commit.
     pub fn subscribe(&self) -> broadcast::Receiver<u64> { self.changed.subscribe() }
     /// Streamed text of a running turn, not yet an event: shown to views as the thread's live reply.
