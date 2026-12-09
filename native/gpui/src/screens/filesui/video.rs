@@ -125,10 +125,18 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, v: &Video, images: &Images
         let ready = (0..=v.at).rev().take(16).find_map(|k| match images.peek(&frame_url(v, k)) { Some(Slot::Ready(img)) => Some((frame_url(v, k), img)), _ => None });
         let pic: AnyElement = match ready {
             Some((url, img)) => {
-                // the frame fitted into the box as it was last laid out (its own size from the JPEG's header), centred
-                let b = frame_box.bounds().size; let (bw, bh) = (f32::from(b.width).max(160.), f32::from(b.height).max(120.));
-                let (w, h) = super::super::images::dims(&img.bytes).map_or((bw, bh), |(w, h)| { let k = (bw / w as f32).min(bh / h as f32); (w as f32 * k, h as f32 * k) });
-                gpui::img(images.decoded(&url).map_or(ImageSource::Image(img), ImageSource::Render)).id("vid-frame").w(px(w)).h(px(h)).flex_none().into_any_element()
+                // Fit the frame inside the visible box without cropping, keeping its aspect ratio.
+                let b = frame_box.bounds().size;
+                let (bw, bh) = ((f32::from(b.width) - 16.).max(160.), (f32::from(b.height) - 16.).max(120.));
+                let (w, h) = super::super::images::dims(&img.bytes)
+                    .map_or((bw, bh), |(iw, ih)| fit_box(iw, ih, bw, bh));
+                gpui::img(images.decoded(&url).map_or(ImageSource::Image(img), ImageSource::Render))
+                    .id("vid-frame")
+                    .w(px(w))
+                    .h(px(h))
+                    .object_fit(ObjectFit::Contain)
+                    .flex_none()
+                    .into_any_element()
             }
             None => div().into_any_element(),
         };
@@ -153,12 +161,19 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, v: &Video, images: &Images
             .child(scrub)
             .child(div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("dim")).font_family("monospace").child(format!("{} / {}", clock(ms_of(v, v.at)), clock(total))));
         let mut col = div().size_full().flex().flex_col().min_h_0()
-            .child(div().id("vid-box").flex_1().min_h_0().flex().items_center().justify_center().overflow_y_scroll().track_scroll(frame_box).bg(gpui::black()).child(pic))
+            .child(div().id("vid-box").flex_1().min_h_0().overflow_hidden().flex().items_center().justify_center().track_scroll(frame_box).bg(gpui::black()).child(pic))
             .child(controls);
         if v.capped { col = col.child(div().px_3().py_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.b.files.video.first", &[("total", clock(total).into())]))); }
         col.into_any_element()
     };
     div().size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().flex().flex_col().child(body)).into_any_element()
+}
+
+/// Fit `(iw, ih)` inside `(bw, bh)` preserving aspect ratio without cropping.
+pub fn fit_box(iw: u32, ih: u32, bw: f32, bh: f32) -> (f32, f32) {
+    if iw == 0 || ih == 0 || bw <= 0. || bh <= 0. { return (bw.max(1.), bh.max(1.)); }
+    let k = (bw / iw as f32).min(bh / ih as f32);
+    ((iw as f32 * k).max(1.), (ih as f32 * k).max(1.))
 }
 
 #[cfg(test)]
@@ -169,5 +184,13 @@ mod tests {
         assert_eq!(clock(0), "0:00"); assert_eq!(clock(1_499), "0:01"); assert_eq!(clock(61_000), "1:01");
         let v = Video { dir: "/h/video/v1-1-2".into(), fps: 8, frames: 12, ..Default::default() };
         assert_eq!(frame_url(&v, 0), "/img?path=%2Fh%2Fvideo%2Fv1-1-2%2Ff00001.jpg"); assert_eq!(ms_of(&v, 8), 1000);
+    }
+    #[test] fn video_frame_fits_inside_viewport_without_cropping() {
+        let (w, h) = fit_box(1920, 1080, 640., 400.);
+        assert!(w <= 640.01 && h <= 400.01);
+        assert!((w / h - 16. / 9.).abs() < 0.01);
+        let (pw, ph) = fit_box(1080, 1920, 640., 400.);
+        assert!(pw <= 640.01 && ph <= 400.01);
+        assert!((ph - 400.).abs() < 0.01);
     }
 }
