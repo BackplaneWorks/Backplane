@@ -8,12 +8,21 @@ use std::sync::Mutex;
 /// The three buttons a viewer listens to; the table decides what each does.
 pub const BUTTONS: [MouseButton; 3] = [MouseButton::Left, MouseButton::Middle, MouseButton::Right];
 static SET: Mutex<(String, String, bool)> = Mutex::new((String::new(), String::new(), false));
+/// What the Back and Forward buttons do (`mouse.nav`), from the same object.
+static NAV: Mutex<crate::mouse::Nav> = Mutex::new(crate::mouse::Nav::History);
 
-/// Take the hub's `mouse` object ({"2d", "3d", "invert"}); nothing there leaves what was.
+/// Take the hub's `mouse` object ({"2d", "3d", "invert", "nav"}); nothing there leaves what was.
 pub fn apply(m: &serde_json::Value) {
     if !m.is_object() { return }
     if let Ok(mut s) = SET.lock() { *s = (m["2d"].as_str().unwrap_or("").to_string(), m["3d"].as_str().unwrap_or("").to_string(), crate::mouse::inverted(m["invert"].as_str().unwrap_or(""))); }
+    if let Ok(mut n) = NAV.lock() { *n = crate::mouse::Nav::parse(m["nav"].as_str().unwrap_or("")); }
 }
+/// What a mouse's Back and Forward buttons do outside a web page.
+pub fn nav() -> crate::mouse::Nav { NAV.lock().map_or(crate::mouse::Nav::History, |n| *n) }
+/// Whether they are a web page's own Back and Forward while the pointer is over it: yes, unless the person turned the buttons off.
+pub fn nav_pages() -> bool { nav() != crate::mouse::Nav::Off }
+/// The two of them, for the one listener each place has.
+pub const NAV_BUTTONS: [MouseButton; 2] = [MouseButton::Navigate(gpui::NavigationDirection::Back), MouseButton::Navigate(gpui::NavigationDirection::Forward)];
 pub fn scheme(kind: Kind) -> Scheme { let t = SET.lock().map(|s| if kind == Kind::Plot { s.0.clone() } else { s.1.clone() }).unwrap_or_default(); Scheme::parse(kind, &t) }
 pub fn plot() -> Scheme { scheme(Kind::Plot) }
 pub fn solid() -> Scheme { scheme(Kind::Solid) }
@@ -46,6 +55,12 @@ mod tests {
         assert_eq!(solid().wheels[0], crate::mouse::Action::Pan);
         apply(&serde_json::json!({"2d": "", "3d": "", "invert": ""}));
         assert_eq!(plot().base, crate::mouse::Preset::Kicad); assert!(!invert());
+        // the Back and Forward buttons: the history unless the hub says otherwise (an older hub sends no `nav`)
+        assert_eq!(nav(), crate::mouse::Nav::History); assert!(nav_pages());
+        apply(&serde_json::json!({"nav": "threads"})); assert_eq!(nav(), crate::mouse::Nav::Threads); assert!(nav_pages());
+        apply(&serde_json::json!({"nav": "off"})); assert_eq!(nav(), crate::mouse::Nav::Off); assert!(!nav_pages());
+        apply(&serde_json::Value::Null); assert_eq!(nav(), crate::mouse::Nav::Off, "no object leaves what was");
+        apply(&serde_json::json!({})); assert_eq!(nav(), crate::mouse::Nav::History);
     }
     /// Regression guard for #1887: macOS GPUIView must register right and middle (other) mouse drag selectors so
     /// right/middle button drags in viewers reach `handle_view_event` and convert to `MouseMoveEvent`.

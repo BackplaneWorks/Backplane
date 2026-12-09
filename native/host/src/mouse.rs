@@ -162,6 +162,19 @@ pub const PAN_LINE: f32 = 40.0;
 /// What `mouse.invert` stores, as a bool.
 pub fn inverted(v: &str) -> bool { v == "on" }
 
+/// The setting for a mouse's Back and Forward buttons (the thumb buttons): `mouse.nav`.
+pub const NAV_KEY: &str = "mouse.nav";
+/// What those two buttons do outside a web page (over one they are the page's own Back and Forward, unless they are off): go through the places
+/// the person was at, as a browser's do (the default: empty or unknown text); go to the thread above or below in the sidebar; or nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)] pub enum Nav { History, Threads, Off }
+impl Nav {
+    pub const ALL: [Nav; 3] = [Nav::History, Nav::Threads, Nav::Off];
+    pub fn name(self) -> &'static str { match self { Nav::History => "history", Nav::Threads => "threads", Nav::Off => "off" } }
+    pub fn parse(v: &str) -> Nav { match v.trim() { "threads" => Nav::Threads, "off" => Nav::Off, _ => Nav::History } }
+    /// The words Settings shows for it (catalogued).
+    pub fn label(self) -> &'static str { match self { Nav::History => "history", Nav::Threads => "prev / next thread", Nav::Off => "nothing" } }
+}
+
 /// The Settings page's rows for one kind, as `(input key, label, current action name, [(action name, value to store)])`: the buttons are
 /// every action the input can take, each carrying the whole setting text it would make (so a press is the generic `setting key=value`).
 pub fn rows(kind: Kind, text: &str) -> Vec<(&'static str, Action, Vec<(Action, String)>)> {
@@ -181,6 +194,10 @@ mod tests {
     const CT: Mods = Mods { shift: false, ctrl: true, alt: false };
     const AL: Mods = Mods { shift: false, ctrl: false, alt: true };
 
+    #[test] fn the_back_and_forward_buttons_default_to_the_history() {
+        assert_eq!((Nav::parse(""), Nav::parse("history"), Nav::parse("threads"), Nav::parse(" off "), Nav::parse("sideways")), (Nav::History, Nav::History, Nav::Threads, Nav::Off, Nav::History));
+        for n in Nav::ALL { assert_eq!(Nav::parse(n.name()), n); }
+    }
     #[test] fn kicad_plot_is_kicads_own_defaults() {
         let s = Scheme::parse(Kind::Plot, "");
         assert_eq!(s.base, Preset::Kicad);

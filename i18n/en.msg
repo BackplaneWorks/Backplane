@@ -2244,6 +2244,8 @@ gpui.dl.that.file.is.not.there = that file is not there any more
 gpui.dl.the.hub.does.not.share = the hub does not share that file
 gpui.dl.the.hub.kept.changing.the = the hub kept changing the file
 gpui.dl.the.hub.sent.the.file = the hub sent the file in a form this client does not read
+gpui.go.back = Go back
+gpui.go.forward = Go forward
 
 # ---- gpui-c: viewers, plots, terminal, drawing pad ----
 gpui.c.commit = Commit
@@ -5399,6 +5401,9 @@ mouse.chooseaninputforitabove41 = Choose an input for it above.
 mouse.nothingissettopan42 = Nothing is set to pan
 mouse.nothingissettozoom43 = Nothing is set to zoom
 mouse.nothingissettorotate44 = Nothing is set to rotate
+mouse.nav.buttons = Back and forward buttons
+mouse.nav.note = A mouse's two thumb buttons. Over a web page they are the page's own.
+mouse.nav.history = history
 gpui.review.mark = Read-only
 gpui.review.mark.tip = Review mode: the design files are read-only for this thread
 gpui.review.why = Read-only: this request looked like a review, so Backplane refuses changes to the design files.

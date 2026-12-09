@@ -2267,6 +2267,8 @@ gpui.dl.that.file.is.not.there = そのファイルはもうありません
 gpui.dl.the.hub.does.not.share = ハブはそのファイルを共有していません
 gpui.dl.the.hub.kept.changing.the = ハブ上のファイルが変わり続けました
 gpui.dl.the.hub.sent.the.file = ハブがこのクライアントの読めない形式でファイルを送りました
+gpui.go.back = 戻る
+gpui.go.forward = 進む
 
 # ---- gpui-c: viewers, plots, terminal, drawing pad ----
 gpui.c.commit = コミット
@@ -5422,6 +5424,9 @@ mouse.chooseaninputforitabove41 = 上で操作を割り当ててください。
 mouse.nothingissettopan42 = パンに割り当てた操作がありません
 mouse.nothingissettozoom43 = ズームに割り当てた操作がありません
 mouse.nothingissettorotate44 = 回転に割り当てた操作がありません
+mouse.nav.buttons = 戻る／進むボタン
+mouse.nav.note = マウスの2つのサイドボタン。ウェブページの上ではそのページの戻る／進むになります。
+mouse.nav.history = 履歴
 gpui.review.mark = 読み取り専用
 gpui.review.mark.tip = レビューモード：このスレッドでは設計ファイルは読み取り専用です
 gpui.review.why = 読み取り専用：この依頼はレビューと判断されたため、Backplaneは設計ファイルへの変更を拒否します。

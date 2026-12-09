@@ -2730,6 +2730,8 @@ gpui.dl.that.file.is.not.there	that file is not there any more	そのファイ�
 gpui.dl.the.hub.does.not.share	the hub does not share that file	ハブはそのファイルを共有していません	el hub no comparte ese archivo
 gpui.dl.the.hub.kept.changing.the	the hub kept changing the file	ハブ上のファイルが変わり続けました	el archivo del hub no dejaba de cambiar
 gpui.dl.the.hub.sent.the.file	the hub sent the file in a form this client does not read	ハブがこのクライアントの読めない形式でファイルを送りました	el hub envió el archivo en una forma que este cliente no lee
+gpui.go.back	Go back	戻る	Ir atrás
+gpui.go.forward	Go forward	進む	Ir adelante
 gpui.c.commit	Commit	コミット	Commit
 gpui.c.diff.cut	… the rest of the diff is not shown	… 差分の残りは表示されていません	… el resto del diff no se muestra
 gpui.c.loading.board	Loading the board…	基板を読み込み中…	Cargando la placa…
@@ -5265,6 +5267,9 @@ mouse.chooseaninputforitabove41	Choose an input for it above.	上で操作を割
 mouse.nothingissettopan42	Nothing is set to pan	パンに割り当てた操作がありません	Nada está asignado a desplazar
 mouse.nothingissettozoom43	Nothing is set to zoom	ズームに割り当てた操作がありません	Nada está asignado a zoom
 mouse.nothingissettorotate44	Nothing is set to rotate	回転に割り当てた操作がありません	Nada está asignado a girar
+mouse.nav.buttons	Back and forward buttons	戻る／進むボタン	Botones de atrás y adelante
+mouse.nav.note	A mouse's two thumb buttons. Over a web page they are the page's own.	マウスの2つのサイドボタン。ウェブページの上ではそのページの戻る／進むになります。	Los dos botones laterales del ratón. Sobre una página web son los de la página.
+mouse.nav.history	history	履歴	historial
 gpui.review.mark	Read-only	読み取り専用	Solo lectura
 gpui.review.mark.tip	Review mode: the design files are read-only for this thread	レビューモード：このスレッドでは設計ファイルは読み取り専用です	Modo revisión: los archivos de diseño son de solo lectura en este hilo
 gpui.review.why	Read-only: this request looked like a review, so Backplane refuses changes to the design files.	読み取り専用：この依頼はレビューと判断されたため、Backplaneは設計ファイルへの変更を拒否します。	Solo lectura: esta petición parecía una revisión, así que Backplane rechaza cambios en los archivos de diseño.

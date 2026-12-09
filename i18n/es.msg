@@ -2245,6 +2245,8 @@ gpui.dl.that.file.is.not.there = ese archivo ya no está
 gpui.dl.the.hub.does.not.share = el hub no comparte ese archivo
 gpui.dl.the.hub.kept.changing.the = el archivo del hub no dejaba de cambiar
 gpui.dl.the.hub.sent.the.file = el hub envió el archivo en una forma que este cliente no lee
+gpui.go.back = Ir atrás
+gpui.go.forward = Ir adelante
 
 # ---- gpui-c: viewers, plots, terminal, drawing pad ----
 gpui.c.commit = Commit
@@ -5399,6 +5401,9 @@ mouse.chooseaninputforitabove41 = Elige arriba una entrada para ello.
 mouse.nothingissettopan42 = Nada está asignado a desplazar
 mouse.nothingissettozoom43 = Nada está asignado a zoom
 mouse.nothingissettorotate44 = Nada está asignado a girar
+mouse.nav.buttons = Botones de atrás y adelante
+mouse.nav.note = Los dos botones laterales del ratón. Sobre una página web son los de la página.
+mouse.nav.history = historial
 gpui.review.mark = Solo lectura
 gpui.review.mark.tip = Modo revisión: los archivos de diseño son de solo lectura en este hilo
 gpui.review.why = Solo lectura: esta petición parecía una revisión, así que Backplane rechaza cambios en los archivos de diseño.
