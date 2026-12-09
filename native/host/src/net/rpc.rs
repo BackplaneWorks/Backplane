@@ -610,6 +610,8 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     if m.starts_with("home.") || m == "bot.stage.delta" { return json_reply(&super::homemove::serve(hub, &link, m, &p).await) }
     // the owner's sync accounts (settings/accounts_sync.rs): only ever between the owner's own machines (checked above)
     if m == "accounts.sync" || m == "accounts.drop" { return json_reply(&crate::settings::accounts_sync::serve(hub, &link, m, &p).await) }
+    // the owner's Enterprise session sync (net/enterprise_hub.rs): keeps headless Enterprise Cloud Hubs fresh when desktop signs in
+    if m == "enterprise.sync" { return json_reply(&super::enterprise_hub::serve_sync(hub, &p).await) }
     // sign in there (settings/accounts_there.rs): this machine signed in to its agents from the client the owner is using
     if m == "signin.state" || m == "signin.act" { return json_reply(&crate::settings::accounts_there::serve(hub, &link, m, &p).await) }
     // fleet updates (update/fleet.rs): coordinated Backplane + provider CLI updates across the owner's machines
