@@ -1069,13 +1069,13 @@ impl Backplane {
                 .strip_prefix("home.import:").or_else(|| raw.strip_prefix("home.file:"))
                 .or_else(|| raw.strip_prefix("home.finish:")).unwrap_or(raw).trim();
             let low = clean.to_ascii_lowercase();
-            let msg = if low.contains("enospc") || low.contains("no space left on device") {
-                let who = if to.is_empty() { "The target machine" } else { to };
-                format!("Uberbot did not move: {who} is out of disk space.")
+            let note = if low.contains("enospc") || low.contains("no space left on device") {
+                let who = if to.is_empty() { /* i18n-ok: fallback machine label */ "The target machine" } else { to };
+                /* i18n-ok: humanized disk-full detail matching host rows */ format!("{who} is out of disk space.")
             } else {
-                format!("Uberbot did not move: {clean}")
+                clean.to_string()
             };
-            Some((msg, true))
+            Some((crate::i18n::tf("home.move.failed.note", &[("note", note.into())]), true))
         } else if presence.is_object() {
             presence_line(presence)
         } else {
@@ -1087,11 +1087,22 @@ impl Backplane {
             && self.data["home"]["name"].as_str().is_some_and(|n| !n.is_empty());
         if held_elsewhere {
             let name = self.data["home"]["name"].as_str().unwrap_or("");
-            said = Some((format!("Uberbot runs on {name}"), false));
+            said = Some((/* i18n-ok: remote holder sidebar label */ format!("Uberbot runs on {name}"), false));
+        }
+        let pending_reclaim = said.is_none()
+            && self.data["info"]["home.reclaim"].as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .is_some_and(|r| r["demoted"] != true && r["dismissed"] != true && !r["from_name"].as_str().unwrap_or("").is_empty());
+        if pending_reclaim {
+            let from = self.data["info"]["home.reclaim"].as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|r| r["from_name"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            said = Some((/* i18n-ok: pending reclaim sidebar warning */ format!("Waiting for {from} to stop its old copy"), false));
         }
         if let Some((line, bad)) = said {
             let dismissible = if presence.is_object() { presence_offers(presence, "dismiss") } else { home_move_dismissible(&self.data["home"]) };
-            let retrying = presence["tone"] == "warn" || self.data["home"]["moving"]["step"] == "retrying";
+            let retrying = pending_reclaim || presence["tone"] == "warn" || self.data["home"]["moving"]["step"] == "retrying";
             let prog = move_progress(presence, &self.data["home"]);
             let mut top = div().flex().items_center().gap_1()
                 .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else if retrying { c("warn") } else { c("dim") })
@@ -1114,7 +1125,7 @@ impl Backplane {
                                 this.open_settings(cx);
                             }
                         }))
-                        .child("Retry"),
+                        .child(crate::i18n::t("tools.retry")),
                 );
             }
             if dismissible {
