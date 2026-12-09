@@ -173,14 +173,18 @@ final class PlotChunk: @unchecked Sendable {
     }
 
     // a polygon as a triangle fan, turned counter-clockwise, so the
-    // stencil's winding count fills every polygon of a layer as one union
+    // stencil's winding count fills every polygon of a layer as one union.
+    // Accumulate shifted signed area in Double so small teardrops at large board
+    // coordinates (e.g. 150,000 um) never lose sign precision in Float32.
     static func fan(_ p: [Float], into tris: inout [Float]) {
         let n = p.count / 2
         guard n >= 3 else { return }
-        var area: Float = 0
+        let x0 = Double(p[0]), y0 = Double(p[1])
+        var area: Double = 0
         for k in 0..<n {
             let j = (k + 1) % n
-            area += p[2 * k] * p[2 * j + 1] - p[2 * j] * p[2 * k + 1]
+            area += (Double(p[2 * k]) - x0) * (Double(p[2 * j + 1]) - y0)
+                - (Double(p[2 * j]) - x0) * (Double(p[2 * k + 1]) - y0)
         }
         for k in 1..<(n - 1) {
             let (a, b) = area >= 0 ? (k, k + 1) : (k + 1, k)

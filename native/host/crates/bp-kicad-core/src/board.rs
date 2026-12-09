@@ -76,7 +76,37 @@ pub fn key(x: &Sx, fallback: impl FnOnce() -> String) -> String {
     let t = x.attr("tstamp"); if !t.is_empty() { return t.to_string() }
     fallback()
 }
-fn pts(xs: &[Sx], pl: &Place) -> Vec<Pt> { let mut o = Vec::with_capacity(xs.len()); for x in xs { if x.name() == "xy" { o.push(pl.at(pt(x))) } } o }
+fn pts(xs: &[Sx], pl: &Place) -> Vec<Pt> {
+    let mut o = Vec::with_capacity(xs.len());
+    for x in xs {
+        match x.name() {
+            "xy" => o.push(pl.at(pt(x))),
+            "arc" => {
+                let v = arc_points(pl.at(at(x, "start")), pl.at(at(x, "mid")), pl.at(at(x, "end")));
+                for (i, p) in v.into_iter().enumerate() {
+                    if i == 0 && o.last().is_some_and(|l| (l.x - p.x).abs() < 1e-4 && (l.y - p.y).abs() < 1e-4) { continue; }
+                    o.push(p);
+                }
+            }
+            _ => {}
+        }
+    }
+    o
+}
+/// Ensure a filled polygon ring has positive signed area (clockwise in KiCad's Y-down frame)
+/// using origin-shifted f64 shoelace accumulation so large board coordinates never cancel.
+/// Reversing a KiCad fractured ring (outer boundary + zero-width bridge holes) preserves holes
+/// while ensuring overlapping pads, teardrops, and pours always union under nonzero fill.
+pub fn normalize_winding(ps: &mut [Pt]) {
+    if ps.len() < 3 { return; }
+    let (x0, y0) = (ps[0].x as f64, ps[0].y as f64);
+    let mut area2 = 0.0f64;
+    for i in 0..ps.len() {
+        let j = (i + 1) % ps.len();
+        area2 += (ps[i].x as f64 - x0) * (ps[j].y as f64 - y0) - (ps[j].x as f64 - x0) * (ps[i].y as f64 - y0);
+    }
+    if area2 < 0.0 { ps.reverse(); }
+}
 fn dist(a: Pt, b: Pt) -> f32 { fl::hypot(b.x - a.x, b.y - a.y) }
 fn rect(a: Pt, b: Pt, pl: &Place) -> Vec<Pt> { vec![pl.at(a), pl.at(Pt { x: b.x, y: a.y }), pl.at(b), pl.at(Pt { x: a.x, y: b.y })] }
 
@@ -106,8 +136,8 @@ fn prim_of(x: &Sx, pl: &Place) -> Option<Prim> {
         0 => Prim::Seg { a: pl.at(at(x, "start")), b: pl.at(at(x, "end")), w: width(x) },
         1 => Prim::Line { ps: arc_points(pl.at(at(x, "start")), pl.at(at(x, "mid")), pl.at(at(x, "end"))), w: width(x) },
         2 => Prim::Circ { c: pl.at(at(x, "center")), r: dist(at(x, "center"), at(x, "end")), w: width(x), fill: filled(x) },
-        3 => Prim::Poly { ps: rect(at(x, "start"), at(x, "end"), pl), w: width(x), fill: filled(x) },
-        4 => Prim::Poly { ps: pts(x.get("pts").args(), pl), w: width(x), fill: filled(x) },
+        3 => { let fill = filled(x); let mut ps = rect(at(x, "start"), at(x, "end"), pl); if fill { normalize_winding(&mut ps); } Prim::Poly { ps, w: width(x), fill } }
+        4 => { let fill = filled(x); let mut ps = pts(x.get("pts").args(), pl); if fill { normalize_winding(&mut ps); } Prim::Poly { ps, w: width(x), fill } }
         _ => return None,
     })
 }
@@ -131,7 +161,7 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
         for (i, p) in x.get("primitives").args().iter().enumerate() {
             // a primitive's polygon is filled unless it says otherwise (KiCad's default for pad primitives)
             let Some(mut prim) = prim_of(p, &fr) else { continue };
-            if let Prim::Poly { fill, .. } = &mut prim { if p.get("fill").name().is_empty() { *fill = true } }
+            if let Prim::Poly { ps, fill, .. } = &mut prim { if p.get("fill").name().is_empty() { *fill = true; normalize_winding(ps); } }
             out.push(Item { key: format!("{key}/p{i}"), sig, layer, prim, info: info.clone() });
         }
         if x.get("options").get("anchor").arg(0) == "circle" { "circle" } else { "rect" }
@@ -196,7 +226,9 @@ fn zone(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
     let home = Place::new(0.0, 0.0, 0.0);
     for (i, c) in x.args().iter().enumerate() {
         if c.name() == "filled_polygon" {
-            out.push(Item { key: format!("{key}/f{i}"), sig, layer: layer_id(c.attr("layer")), prim: Prim::Poly { ps: pts(c.get("pts").args(), &home), w: 0.0, fill: true }, info: Arc::from(format!("{base}{}", kv("layer", c.attr("layer")))) });
+            let mut ps = pts(c.get("pts").args(), &home);
+            normalize_winding(&mut ps);
+            out.push(Item { key: format!("{key}/f{i}"), sig, layer: layer_id(c.attr("layer")), prim: Prim::Poly { ps, w: 0.0, fill: true }, info: Arc::from(format!("{base}{}", kv("layer", c.attr("layer")))) });
         }
     }
 }
@@ -332,5 +364,37 @@ mod tests {
         assert_eq!(poly.len(), 36, "4 corners x 9 points each");
         // No vertex sits at the sharp corner (1.0, 0.5) because r = 0.25 mm trims it
         assert!(poly.iter().all(|p| !(p.x > 0.98 && p.y > 0.48)), "sharp corner must be rounded: {poly:?}");
+    }
+    #[test] fn teardrop_filled_polygon_normalizes_ccw_winding_and_discretizes_arcs() {
+        let signed_area2 = |ps: &[Pt]| -> f64 {
+            let (x0, y0) = (ps[0].x as f64, ps[0].y as f64);
+            (0..ps.len()).map(|i| {
+                let j = (i + 1) % ps.len();
+                (ps[i].x as f64 - x0) * (ps[j].y as f64 - y0) - (ps[j].x as f64 - x0) * (ps[i].y as f64 - y0)
+            }).sum()
+        };
+        // Real CCW KiCad teardrop zone at ~150 mm board offset (negative raw signed area in KiCad Y-down).
+        let ccw_td = b"(zone (net 1) (net_name \"VBUS\") (layer \"F.Cu\") (attr (teardrop (type padvia))) (filled_polygon (layer \"F.Cu\") (pts (xy 146.86 100.495) (xy 147.16 100.495) (xy 147.46 99.917886) (xy 147.01 99.594) (xy 146.56 99.917886))))";
+        let mut o = vec![]; form(&mut o, &parse(ccw_td), 0, 0);
+        let Prim::Poly { ps, fill: true, .. } = &o[0].prim else { panic!("expected filled poly") };
+        assert_eq!(ps.len(), 5);
+        assert!(signed_area2(ps) > 0.0, "CCW teardrop must be normalized to positive signed area (CW in Y-down)");
+
+        // Concave curved teardrop with (arc ...) segments inside (pts ...), CCW raw winding.
+        let arc_td = b"(zone (net 1) (layer \"F.Cu\") (attr (teardrop (type padvia))) (filled_polygon (layer \"F.Cu\") (pts (xy 10.0 10.1) (arc (start 10.0 10.1) (mid 10.5 10.2) (end 11.0 10.6)) (xy 11.4 10.0) (arc (start 11.0 9.4) (mid 10.5 9.8) (end 10.0 9.9)))))";
+        let mut o2 = vec![]; form(&mut o2, &parse(arc_td), 0, 0);
+        let Prim::Poly { ps: aps, fill: true, .. } = &o2[0].prim else { panic!("expected filled poly") };
+        assert!(aps.len() > 20, "arc segments inside (pts ...) must be discretized, got {}", aps.len());
+        assert!(signed_area2(aps) > 0.0, "curved teardrop must have positive signed area");
+
+        // Fractured copper pour (CCW outer 10x10 square with CW 2x2 hole joined by zero-width bridge).
+        let mut pour = vec![
+            Pt { x: 0.0, y: 0.0 }, Pt { x: 0.0, y: 10.0 }, Pt { x: 10.0, y: 10.0 }, Pt { x: 10.0, y: 0.0 },
+            Pt { x: 4.0, y: 4.0 }, Pt { x: 6.0, y: 4.0 }, Pt { x: 6.0, y: 6.0 }, Pt { x: 4.0, y: 6.0 },
+            Pt { x: 4.0, y: 4.0 }, Pt { x: 10.0, y: 0.0 },
+        ];
+        normalize_winding(&mut pour);
+        let a = signed_area2(&pour);
+        assert!((a - 2.0 * (100.0 - 4.0)).abs() < 1e-3, "fractured pour must keep outer minus hole area (96*2=192), got {a}");
     }
 }
