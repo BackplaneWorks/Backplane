@@ -215,7 +215,9 @@ export function menuFor(path: string, dir: boolean, far: boolean): MenuItem[] {
   if (!root) items.push({ id: "open-default", label: "Open with Default App", disabled: far, hint: farHint });
   items.push({ id: "download", label: dir ? "Download as Zip" : "Download" });
   items.push(sep("s1"));
-  items.push({ id: "copy-path", label: "Copy Path", key: "⌥⌘C" }, { id: "copy-rel", label: "Copy Relative Path", key: "⇧⌥⌘C" });
+  // a linked machine's absolute path names a folder of that machine, of no use here: only the project path is offered (as the desktop)
+  if (!far) items.push({ id: "copy-path", label: "Copy Path", key: "⌥⌘C" });
+  items.push({ id: "copy-rel", label: "Copy Relative Path", key: "⇧⌥⌘C" });
   items.push(sep("s2"));
   items.push({ id: "new-file", label: "New File…" }, { id: "new-folder", label: "New Folder…" });
   if (!root) {
