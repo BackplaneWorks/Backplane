@@ -472,9 +472,12 @@ export function parseStlMesh(bytes: Uint8Array): RawTriangleMesh {
     if (x < minX) minX = x; if (x > maxX) maxX = x;
     if (y < minY) minY = y; if (y > maxY) maxY = y;
     if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-    colors[i * 4] = 0.42;
-    colors[i * 4 + 1] = 0.48;
-    colors[i * 4 + 2] = 0.56;
+    // Crisp CAD studio aluminum tone with subtle normal-elevation contrast so faces & bevels stay distinct
+    const ny = normals[i * 3 + 1] || 0;
+    const shade = 0.90 + 0.14 * Math.max(-1, Math.min(1, ny));
+    colors[i * 4] = Math.min(1, 0.44 * shade);
+    colors[i * 4 + 1] = Math.min(1, 0.51 * shade);
+    colors[i * 4 + 2] = Math.min(1, 0.59 * shade);
     colors[i * 4 + 3] = 1.0;
   }
 

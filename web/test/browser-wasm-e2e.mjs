@@ -304,6 +304,13 @@ try {
   await page.screenshot({ path: path.join(OUT_DIR, "08-malformed-and-saved-key.png") });
   console.log("Saved: 08-malformed-and-saved-key.png");
 
+  // 8b. Hub OAuth Relay (Mode B) configuration screenshot
+  await page.click('[data-file-path="ecc83-pp.kicad_pcb"]');
+  await page.selectOption('[data-testid="ai-mode-select"]', "hub-relay");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(OUT_DIR, "09-hub-relay-config.png") });
+  console.log("Saved: 09-hub-relay-config.png");
+
   // 8. Non-isolated server (`--no-isolation`) diagnostics screenshot
   const page2 = await context.newPage();
   await page2.goto(`http://127.0.0.1:${noIsoPort}/wasm.html?sample=1`, { waitUntil: "networkidle" });
