@@ -380,16 +380,29 @@ fn open_message(error: &Option<String>, waited: Duration) -> Option<(String, Str
     }
     /* i18n-ok: drawn through trs */ (waited > Duration::from_secs(8)).then(|| ("The browser has not opened in 8 seconds.".to_string(), "The hub's browser helper may be missing or still starting (it downloads Chrome the first time). Press Retry; if it keeps failing, check that backplane-browser sits next to backplane-hub.".to_string()))
 }
+/// Over the Browser page a mouse's Back and Forward buttons are the page's own, as its toolbar's two arrows (`mouse.nav` off: nobody's). The
+/// press stops here, so the window's own history (screens/navhist.rs) does not move under a web page.
+fn page_nav(el: Stateful<Div>, cx: &mut Context<BrowserPage>) -> Stateful<Div> {
+    crate::mousecfg::NAV_BUTTONS.into_iter().fold(el, |el, b| el.on_mouse_down(b, cx.listener(move |this, _: &MouseDownEvent, w, cx| {
+        cx.stop_propagation();
+        if let Some(a) = page_nav_act(b, crate::mousecfg::nav_pages()) { this.header_press(a, w, cx); }
+    })))
+}
+/// What a thumb button does on the page: Back, Forward, or nothing when the buttons are off (or it is no thumb button).
+pub fn page_nav_act(b: MouseButton, on: bool) -> Option<chrome::Act> {
+    match b { MouseButton::Navigate(NavigationDirection::Back) if on => Some(chrome::Act::Back), MouseButton::Navigate(NavigationDirection::Forward) if on => Some(chrome::Act::Forward), _ => None }
+}
+
 impl Render for BrowserPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         prof!("ui.viewer.browser");
         for old in self.retired.drain(..) { let _ = window.drop_image(old); } // a painted RenderImage stays in the atlas until it is dropped
         #[cfg(feature = "cef")]
-        if let Some(c) = &self.cef { return div().id("browser-page").size_full().child(c.clone()).into_any_element(); }
+        if let Some(c) = &self.cef { return page_nav(div().id("browser-page").size_full(), cx).child(c.clone()).into_any_element(); }
         let c = |n: &str| theme::color(self.light, n);
         let status = self.status.clone();
         if self.cef_starting {
-            return div().id("browser-page").size_full().child(
+            return page_nav(div().id("browser-page").size_full(), cx).child(
                 div().id("browser-view").size_full().bg(c("bg")).flex().flex_col().items_center().justify_center().gap_3().px_6().text_size(crate::scale::tpx(13.)).text_color(c("dim"))
                     .child(div().max_w(px(480.)).child(trs(&status)))
             ).into_any_element();
@@ -415,7 +428,7 @@ impl Render for BrowserPage {
         let light = self.light;
         let bar = self.bar.render(self.header_owner.as_ref(), light, size, content, window, cx);
         let banner = (!self.banner.is_empty()).then(|| div().px_3().py_1().text_size(crate::scale::tpx(12.)).bg(c("panel")).border_b_1().border_color(c("line")).text_color(c("warn")).child(trs(&self.banner)));
-        div().id("browser-page").size_full().flex().flex_col().children(banner).child(div().flex_1().min_h_0().child(bar)).into_any_element()
+        page_nav(div().id("browser-page").size_full(), cx).flex().flex_col().children(banner).child(div().flex_1().min_h_0().child(bar)).into_any_element()
     }
 }
 
@@ -590,6 +603,13 @@ impl Bar {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn the_thumb_buttons_are_the_pages_back_and_forward_unless_they_are_off() {
+        use gpui::{MouseButton, NavigationDirection};
+        let (back, forward) = (MouseButton::Navigate(NavigationDirection::Back), MouseButton::Navigate(NavigationDirection::Forward));
+        assert_eq!((super::page_nav_act(back, true), super::page_nav_act(forward, true)), (Some(super::chrome::Act::Back), Some(super::chrome::Act::Forward)));
+        assert_eq!((super::page_nav_act(back, false), super::page_nav_act(forward, false)), (None, None));
+        assert_eq!(super::page_nav_act(MouseButton::Left, true), None);
+    }
     /// What the page keeps in English (the e2e report reads it) is drawn in Japanese through the catalog's templates, the technical reason left as it is.
     #[test] fn the_pages_status_and_banner_read_in_japanese() {
         crate::i18n::with_lang("ja", || {

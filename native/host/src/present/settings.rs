@@ -912,6 +912,8 @@ fn privacy(st: &State, info: &Value) -> Vec<Value> {
 fn mouse(st: &State) -> Vec<Value> {
     use crate::mouse::{self as m, Kind, Scheme};
     let mut v = vec![row("Zoom direction", "Applies to the wheel and a trackpad's pinch in every viewer.", vec![btn("Normal", "setting", &format!("{}=off", m::INVERT_KEY), !m::inverted(set(st, m::INVERT_KEY, ""))), btn("Inverted", "setting", &format!("{}=on", m::INVERT_KEY), m::inverted(set(st, m::INVERT_KEY, "")))])];
+    let nav = m::Nav::parse(set(st, m::NAV_KEY, ""));
+    v.push(row("Back and forward buttons", "A mouse's two thumb buttons. Over a web page they are the page's own.", m::Nav::ALL.iter().map(|n| btn(n.label(), "setting", &format!("{}={}", m::NAV_KEY, n.name()), *n == nav)).collect()));
     for (kind, title) in [(Kind::Plot, "Board and schematic"), (Kind::Solid, "3D and STEP")] {
         let text = set(st, kind.key(), "");
         let s = Scheme::parse(kind, text);
@@ -1327,7 +1329,7 @@ fn mouse_page(st: &State) -> Vec<Value> {
     let mut v = vec![]; let mut section: Option<String> = None;
     for mut r in mouse(st) {
         let label = s(&r, "label").to_string();
-        if label == "Zoom direction" { v.push(r); continue }
+        if label == "Zoom direction" || label == "Back and forward buttons" { v.push(r); continue }
         if label == "Board and schematic" || label == "3D and STEP" {
             let note = s(&r, "note").replace("A preset sets every input below.", "A preset sets every input (each one is under Advanced).");
             r["note"] = json!(note); section = Some(format!("{label}: each input")); v.push(r); continue
@@ -2191,6 +2193,23 @@ mod tests {
     }
     fn pg_rows(page: &str, kv: &[(&str, &str)], drafts: Value, info: Value) -> Vec<Value> {
         let v = view(&st(kv), &json!({"open": {"settings": true}, "drafts": {"@settings.page": page, "x": drafts}}), &info); v["rows"].as_array().unwrap().clone()
+    }
+    #[test] fn the_back_and_forward_buttons_row_sets_mouse_nav_and_lights_what_is_stored() {
+        let row = |kv: &[(&str, &str)]| pg_rows("mouse", kv, json!({}), json!({})).into_iter().find(|r| r["label"] == "Back and forward buttons").expect("the row is on the page");
+        let lit = |r: &Value| r["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        // nothing stored, or text from a newer build: the history, as a browser's buttons
+        let r = row(&[]);
+        assert_eq!(r["buttons"].as_array().unwrap().iter().map(|b| (b["label"].as_str().unwrap(), b["action"].as_str().unwrap(), b["value"].as_str().unwrap())).collect::<Vec<_>>(),
+            [("history", "setting", "mouse.nav=history"), ("prev / next thread", "setting", "mouse.nav=threads"), ("nothing", "setting", "mouse.nav=off")]);
+        assert_eq!(lit(&r), ["mouse.nav=history"]); assert_eq!(lit(&row(&[("mouse.nav", "sideways")])), ["mouse.nav=history"]);
+        // beside the zoom direction, above the two presets, never among the inputs under "each input"
+        let labels: Vec<String> = pg_rows("mouse", &[], json!({}), json!({})).iter().map(|r| r["label"].as_str().unwrap_or("").to_string()).collect();
+        let at = |l: &str| labels.iter().position(|x| x == l).unwrap_or_else(|| panic!("{l} in {labels:?}"));
+        assert_eq!(at("Back and forward buttons"), at("Zoom direction") + 1); assert!(at("Back and forward buttons") < at("Board and schematic"));
+        assert_eq!(lit(&row(&[("mouse.nav", "threads")])), ["mouse.nav=threads"]); assert_eq!(lit(&row(&[("mouse.nav", "off")])), ["mouse.nav=off"]);
+        // a press is the generic setting action, as every other row of the page
+        let o = act("h", &json!({"rid": 5}), "setting", "mouse.nav=off").unwrap();
+        assert_eq!(o.cmds[0]["text"], json!(r#"{"id":5,"m":"setting.set","p":{"key":"mouse.nav","value":"off"}}"#));
     }
     #[test] fn the_mouse_page_round_trips_through_the_setting_and_the_picture() {
         // a press is the generic `setting key=value` carrying the whole text; the stored text comes back as the lit button and in the picture's `mouse`

@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Do { AddBeside, /** the viewer's own window (detach.rs): out, back, or to the front */ Viewer(String), Rail(String, String), SolidCraft(String), Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
+pub enum Do { AddBeside, /** the viewer's own window (detach.rs): out, back, or to the front */ Viewer(String), Rail(String, String), SolidCraft(String), Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, /** back or forward through the places this window showed (navhist.rs) */ Back, Forward, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
     /** the sidebar's "Add project" (the hub's folder picker) */ AddProject, /** Find across threads (Ctrl+Shift+F) */ FindAll, /** the sidebar's filter, focused */ Filter, /** the Improvements panel */ Improvements, /** Plan mode's next setting (Shift+Tab) */ PlanMode,
     /** dev-profile builds only: the profiler HUD up or down (devprof.rs) */ #[cfg(feature = "dev-profile")] DevHud,
     /** a Settings page (the hub's `settingsPages`, or this app's own: `@accounts`, `@hubs`, `@keys`) and the other words it is found by, lowercase */ SettingsPage(String, String) }
@@ -19,7 +19,7 @@ pub fn shortcut(it: &Item, current: &str, l: &crate::local::Local) -> String {
     let id = match &it.what {
         Do::Rail(id, key) => return crate::ui::rail_hint(l, id, key),
         Do::Action(a, v) => crate::keys::id_for(a, v, current),
-        Do::Sidebar => "sidebar", Do::Models => "models", Do::Prev => "prev", Do::Next => "next", Do::Uber => "uber", Do::FindAll => "search", Do::Viewer(a) if a == "dock" || a == "popout" => "viewer-window", _ => "",
+        Do::Sidebar => "sidebar", Do::Models => "models", Do::Prev => "prev", Do::Next => "next", Do::Back => "back", Do::Forward => "forward", Do::Uber => "uber", Do::FindAll => "search", Do::Viewer(a) if a == "dock" || a == "popout" => "viewer-window", _ => "",
     };
     if id.is_empty() { String::new() } else { crate::keys::hint(l, id) }
 }
@@ -162,6 +162,8 @@ fn items(data: &Value, can_embed: bool) -> Vec<Item> {
         if !pid.is_empty() && pid != "chats" { v.push(Item { label: crate::i18n::t("gpui.swarm.new"), place: ptitle, kind: "action", what: Do::Action("swarm-new".into(), pid), row: Value::Null }); }
         v.push(Item { label: trs("Previous thread"), place: String::new(), kind: "action", what: Do::Prev, row: Value::Null });
         v.push(Item { label: trs("Next thread"), place: String::new(), kind: "action", what: Do::Next, row: Value::Null });
+        v.push(Item { label: trs("Go back"), place: String::new(), kind: "action", what: Do::Back, row: Value::Null });
+        v.push(Item { label: trs("Go forward"), place: String::new(), kind: "action", what: Do::Forward, row: Value::Null });
     }
     if data["bots"].as_array().map_or(false, |b| b.iter().any(|b| b["uber"] == true)) { v.push(Item { label: trs("Uberbot chat"), place: String::new(), kind: "action", what: Do::Uber, row: Value::Null }); }
     v.extend(head_items(data));
@@ -347,7 +349,7 @@ impl Backplane {
         // the keyboard goes back to KiCad after a choice that leaves the editor on show and wants none itself (a thread: only when it is
         // the one on show; the sidebar, streamer mode); one that opens something to type in (settings, the model picker, a find, the hub's
         // actions) keeps it
-        let gives_back = matches!(it.what, Do::Thread(_) | Do::Prev | Do::Next | Do::Sidebar | Do::Streamer);
+        let gives_back = matches!(it.what, Do::Thread(_) | Do::Prev | Do::Next | Do::Back | Do::Forward | Do::Sidebar | Do::Streamer);
         match it.what {
             // a thread of this hub: as its sidebar row does (the thread drawn at once from the cache, its viewer and editor as they were left);
             // the hub's `select` action left a thread with its viewer open closed (the embedded KiCad gone with it)
@@ -406,6 +408,7 @@ impl Backplane {
             Do::Sidebar => self.sidebar_toggle(cx),
             #[cfg(feature = "dev-profile")] Do::DevHud => crate::devprof::toggle(cx),
             Do::Models => self.models_pending = true,
+            Do::Back | Do::Forward => self.nav_step(it.what == Do::Forward, cx),
             Do::Prev | Do::Next => { let n = crate::keys::neighbour(&self.data, &self.selected, it.what == Do::Next); if let Some(id) = n { self.select_id(id, cx); } }
             Do::Uber => { let id = self.data["bots"].as_array().into_iter().flatten().find(|b| b["uber"] == true).map(|b| crate::string(b, "id")); if let Some(id) = id { self.go("bot", id, cx); } }
             Do::Shortcuts => self.keysheet_toggle(cx),
@@ -487,6 +490,8 @@ pub(crate) fn selected_snapshot(data: &Value, p: &Palette) -> Value {
         Do::Models => "models".into(),
         Do::Prev => "prev".into(),
         Do::Next => "next".into(),
+        Do::Back => "back".into(),
+        Do::Forward => "forward".into(),
         Do::Uber => "uber".into(),
         Do::Shortcuts => "shortcuts".into(),
         Do::Streamer => "streamer".into(),

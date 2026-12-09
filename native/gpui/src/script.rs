@@ -899,12 +899,14 @@ impl Backplane {
                 // Real pointer route: what a person's mouse does at the control's drawn rect, dispatched through GPUI's own window input.
                 // Deferred: the click handlers update this entity, so the dispatch must run after this update has ended.
                 // "right:<id>": the right button; "link=<text>": the last message link drawn (the newest row) whose address contains the text
-                let (right, target) = match id.strip_prefix("right:") { Some(t) => (true, t.to_string()), None => (false, id.clone()) };
+                // "back:<id>", "forward:<id>": a mouse's thumb buttons, pressed over that control
+                let thumb = [("back:", gpui::NavigationDirection::Back, "back"), ("forward:", gpui::NavigationDirection::Forward, "forward")].into_iter().find_map(|(p, d, n)| id.strip_prefix(p).map(|t| (t.to_string(), gpui::MouseButton::Navigate(d), n)));
+                let (right, target) = match (&thumb, id.strip_prefix("right:")) { (Some((t, _, _)), _) => (false, t.clone()), (None, Some(t)) => (true, t.to_string()), (None, None) => (false, id.clone()) };
                 let rect = match target.strip_prefix("link=") {
                     Some(want) => self.link_and_copy_rects().into_iter().rev().find(|(l, href, _)| l.starts_with("link:") && href.contains(want)).map(|(_, _, b)| [f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width).min(16.), f32::from(b.size.height)]),
                     None => crate::art::ctl_rects().get(target.as_str()).copied(),
                 }.filter(|r| r[2] > 0. && r[3] > 0.);
-                let (button, button_name) = if right { (gpui::MouseButton::Right, "right") } else if middle { (gpui::MouseButton::Middle, "middle") } else { (gpui::MouseButton::Left, "left") };
+                let (button, button_name) = if let Some((_, b, n)) = thumb { (b, n) } else if right { (gpui::MouseButton::Right, "right") } else if middle { (gpui::MouseButton::Middle, "middle") } else { (gpui::MouseButton::Left, "left") };
                 let win = cx.windows().into_iter().next();
                 let entity = cx.entity();
                 match (rect, win) {

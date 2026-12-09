@@ -6,7 +6,7 @@ use crate::i18n::{tr, trs};
 use gpui::{actions, prelude::*, *};
 use serde_json::Value;
 
-actions!(keys, [NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, ModelPicker, PrevThread, NextThread, UberChat, AlwaysOn, SettleThread, FocusComposer, CycleLayers, PerfOverlay,
+actions!(keys, [NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, ModelPicker, PrevThread, NextThread, GoBack, GoForward, UberChat, AlwaysOn, SettleThread, FocusComposer, CycleLayers, PerfOverlay,
     AccountMenu, Account1, Account2, Account3, Account4, Account5, Account6, Account7, Account8, Account9,
     PickUp, PickDown, PickLeft, PickRight, PickTab, PickBackTab, PickEnter, MenuUp, MenuDown, MenuHome, MenuEnd, MenuEnter,
     Project1, Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9,
@@ -81,6 +81,8 @@ pub const TABLE: &[Entry] = &[
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("threads", "Go to thread 1…9 of the project", "Sidebar", "secondary-1…9", Fixed),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("prev", "Previous thread", "Sidebar", "secondary-shift-[", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("next", "Next thread", "Sidebar", "secondary-shift-]", Rebind),
+    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("back", "Go back", "Sidebar", "alt-left", Rebind),
+    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("forward", "Go forward", "Sidebar", "alt-right", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("fold", "Fold the project's threads (the row under the pointer, else the open one), after a press on a project row", "Sidebar", "left", Fixed),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("unfold", "Unfold the project's threads", "Sidebar", "right", Fixed),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("uber", "Uberbot chat", "Sidebar", "secondary-shift-u", Rebind),
@@ -230,6 +232,9 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         KeyBinding::new(&k("new"), NewThread, None), KeyBinding::new(&k("new-chat"), NewChat, None), KeyBinding::new(&k("diff"), OpenDiff, None), KeyBinding::new(&k("files"), OpenFiles, None),
         KeyBinding::new(&k("stop"), StopTurn, None), KeyBinding::new(&k("models"), ModelPicker, None), KeyBinding::new(&k("account"), AccountMenu, None),
         KeyBinding::new(&k("prev"), PrevThread, None), KeyBinding::new(&k("next"), NextThread, None),
+        // back and forward through the places this window showed (screens/navhist.rs), as a mouse's thumb buttons; a field, the shell and a web page keep the chord
+        // (Alt+Left is a word in a field on a Mac and in a shell, and a web page's own Back)
+        KeyBinding::new(&k("back"), GoBack, Some(NOT_FIELD)), KeyBinding::new(&k("forward"), GoForward, Some(NOT_FIELD)),
         KeyBinding::new(&k("uber"), UberChat, None), KeyBinding::new(&k("always"), AlwaysOn, None), KeyBinding::new(&k("settle"), SettleThread, None), KeyBinding::new(&k("layers"), CycleLayers, Some(NOT_FIELD)), KeyBinding::new(&k("perf"), PerfOverlay, None), KeyBinding::new(&k("viewer-window"), ToggleViewerWindow, None),
         KeyBinding::new("/", FocusComposer, Some(SLASH)), KeyBinding::new(&k("focus-key"), FocusComposer, Some(NOT_SHELL)), KeyBinding::new(&k("find"), crate::FindInThreadKey, Some(NOT_SHELL)),
         KeyBinding::new("?", ShowKeys, Some(FREE)), KeyBinding::new("shift-/", ShowKeys, Some(FREE)), KeyBinding::new("shift-?", ShowKeys, Some(FREE)), KeyBinding::new("f1", ShowKeys, None), KeyBinding::new("f2", RenameThread, Some(NO_FIELD)),
@@ -483,7 +488,7 @@ impl Backplane {
         cmd
     }
     /// A bare key does nothing while something covers the page.
-    fn covered(&self) -> bool { self.screens.palette.open || self.screens.lightbox.is_some() || self.screens.picker_open || self.screens.acct.menu || crate::screens::settings::is_open(self) || self.data["tour"].is_object() || crate::screens::migrate::is_up(&self.data) }
+    pub(crate) fn covered(&self) -> bool { self.screens.palette.open || self.screens.lightbox.is_some() || self.screens.picker_open || self.screens.acct.menu || crate::screens::settings::is_open(self) || self.data["tour"].is_object() || crate::screens::migrate::is_up(&self.data) }
     /// The hints on show now: what is held, but none while the window is not the one in use, something covers it, the pad is open or the keyboard is in the shell
     /// (every key is the shell's there); on a Mac Alt shows nothing from the message box, where Option+digit types a character.
     pub(crate) fn hint_mode(&self, window: &Window, cx: &App) -> Held {
@@ -615,6 +620,8 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, MenuEnter, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.ctx_enter(w, cx));
     let el = on!(el, PrevThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| { let n = neighbour(&this.data, &this.selected, false); this.key_go(n, cx) });
     let el = on!(el, NextThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| { let n = neighbour(&this.data, &this.selected, true); this.key_go(n, cx) });
+    let el = on!(el, GoBack, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.nav_step(false, cx) });
+    let el = on!(el, GoForward, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.nav_step(true, cx) });
     let el = on!(el, CloseWindow, |this: &mut Backplane, _: &mut Window, _: &mut Context<Backplane>| this.close_window()); // Cmd+W (#1198): the red button's path
     let el = on!(el, AlwaysOn, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.voice_always_toggle(cx));
     let el = on!(el, UberChat, |this: &mut Backplane, _, cx: &mut Context<Backplane>| {

@@ -12,7 +12,7 @@ The phone apps are touch-only and have no mouse: they are out of scope.
 ## Settings
 
 `mouse.2d`, `mouse.3d`: a preset name, then what differs from it (`kicad;middle=zoom;wheel=pan`). Empty is the KiCad preset. `mouse.invert`: `on`
-reverses the zoom direction of the wheel and the pinch. The hub puts all three in its picture as `mouse` (`present/screen.rs`).
+reverses the zoom direction of the wheel and the pinch. `mouse.nav`: the Back and Forward buttons (below). The hub puts all four in its picture as `mouse` (`present/screen.rs`).
 Every input has exactly one action, so two actions never fight for an input; picking an action for an input replaces what it did, and the page
 names an action nothing reaches ("Nothing is set to zoom").
 
@@ -20,6 +20,25 @@ Inputs: left, middle, right drag; Shift, Ctrl (Cmd on a Mac) or Alt with the lef
 Actions for a drag: nothing, pan, zoom (3D adds rotate, roll). For a wheel: nothing, zoom, pan, pan sideways, pan up and down.
 Select is a click without moving, with no key held, on the button chosen. Two-finger scroll (a trackpad's pixel deltas) either pans, with Ctrl
 (the pinch the system sends as Ctrl+scroll) zooming, or is the wheel like any other. A pinch (macOS: gpui's `PinchEvent`) zooms or is off.
+
+## Back and Forward buttons
+
+A mouse's two thumb buttons (gpui's `MouseButton::Navigate`: X11 buttons 8 and 9, Wayland `BTN_SIDE`/`BTN_BACK` and `BTN_EXTRA`/`BTN_FORWARD`,
+Windows XBUTTON1 and 2, macOS buttons 3 and 4) are not a viewer's: `mousecfg::button` gives a viewer none for them. `mouse.nav` says what they do
+(`Nav` in `mouse.rs`; the hub's picture carries it as `mouse.nav`, Settings draws the row "Back and forward buttons"):
+
+- `history` (empty, the default): back and forward through the places this window showed, as a browser's: threads, project pages, bots and rooms.
+  The history is `native/gpui/src/screens/navhist.rs`, pure: each frame it hears the place on show (`place`, `History::see`), so every way of
+  getting somewhere counts (a sidebar row, the palette, a link, a key, a thread the hub opened); a press is `History::step`. A new place after going
+  back ends Forward. It keeps the last 50 places while the app runs and is not stored. A place that is gone (a deleted thread) is dropped when a
+  step to it ends somewhere else.
+- `threads`: the thread above (Back) or below (Forward) in the sidebar, as the Previous thread and Next thread keys.
+- `off`: nothing, anywhere.
+
+Over the Browser page the two buttons are the page's own Back and Forward (`viewers/browser.rs` `page_nav`, both the embedded Chromium and the
+hub's frames) unless they are `off`; the press stops there. While something covers the window (Settings, the palette, a picture shown large) a
+press does nothing. The history also has keys, Go back and Go forward (Alt+Left, Alt+Right; Settings, Keyboard), and the same two commands in the
+palette; they do not depend on `mouse.nav`.
 
 ## The KiCad preset, and where it comes from
 
