@@ -1222,20 +1222,28 @@ fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value {
 /// The sections, top to bottom. `bub` is the uberbot's sidebar row (screen.rs `bots`), or null.
 pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value {
     prof!("present.sections");
-    let facts_of: Vec<Vec<Th>> = rows.iter().map(|p| p.threads.iter().map(|t| facts(st, p, t, c.now)).filter(listed).collect()).collect();
+    let mut facts_of: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
+    for p in rows {
+        let mut v = Vec::with_capacity(p.threads.len());
+        for t in &p.threads {
+            let f = facts(st, p, t, c.now);
+            if listed(&f) { v.push(f); }
+        }
+        facts_of.push(v);
+    }
     let swarm_cache = SwarmCache::new(rows);
     build_with(st, rows, bub, c, &facts_of, &swarm_cache)
 }
 
 /// Combined `build` + `jump` sharing a single `SwarmCache` and a single pass of `facts_here` over all threads.
 pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> (Value, Value) {
-    let (sections, facts_jump, swarm_cache) = {
+    let (sections, facts_build, facts_jump_overrides, swarm_cache) = {
         prof!("present.sections");
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
-        let mut fj: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
-        for p in rows {
-            let mut b_vec = Vec::with_capacity(p.threads.len());
-            let mut j_vec = Vec::with_capacity(p.threads.len());
+        let mut fj_overrides: HashMap<usize, Vec<Th>> = HashMap::new();
+        for (pi, p) in rows.iter().enumerate() {
+            let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
+            let mut j_vec: Option<Vec<Th>> = None;
             for t in &p.threads {
                 let mut unhid = facts_here(t);
                 if !t.machine.is_empty() {
@@ -1248,26 +1256,34 @@ pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) 
                     }
                     let hid = hidden_at(st, &t.id) >= t.activity.max(1);
                     let b_th = if hid && unhid.word != "idle" {
+                        if j_vec.is_none() {
+                            let mut jv = Vec::with_capacity(p.threads.len());
+                            for prev in &b_vec { jv.push(Th { t: prev.t, word: prev.word, show: prev.show, needs: prev.needs, kid: prev.kid, settled: prev.settled }); }
+                            j_vec = Some(jv);
+                        }
                         Th { t, word: "idle", show: visible_word("idle", t.pinned), needs: false, kid: unhid.kid, settled: unhid.settled }
                     } else {
                         Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled }
                     };
                     if listed(&b_th) { b_vec.push(b_th); }
-                    if listed(&unhid) { j_vec.push(unhid); }
+                    if let Some(jv) = j_vec.as_mut() {
+                        if listed(&unhid) { jv.push(unhid); }
+                    }
                 } else if listed(&unhid) {
-                    let copy = Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled };
-                    b_vec.push(copy);
-                    j_vec.push(unhid);
+                    if let Some(jv) = j_vec.as_mut() {
+                        jv.push(Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled });
+                    }
+                    b_vec.push(unhid);
                 }
             }
             fb.push(b_vec);
-            fj.push(j_vec);
+            if let Some(jv) = j_vec { fj_overrides.insert(pi, jv); }
         }
         let sc = SwarmCache::new(rows);
         let sections = build_with(st, rows, bub, c, &fb, &sc);
-        (sections, fj, sc)
+        (sections, fb, fj_overrides, sc)
     };
-    let jump_val = jump_with(st, rows, c, Some(&facts_jump), &swarm_cache);
+    let jump_val = jump_with_overrides(st, rows, c, &facts_build, &facts_jump_overrides, &swarm_cache);
     (sections, jump_val)
 }
 
@@ -1741,7 +1757,14 @@ pub fn jump(st: &State, rows: &[MergedProject], c: &Ctx) -> Value {
     jump_with(st, rows, c, None, &swarm_cache)
 }
 
+fn jump_with_overrides<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, base_facts: &[Vec<Th<'a>>], overrides: &HashMap<usize, Vec<Th<'a>>>, swarm_cache: &SwarmCache<'a>) -> Value {
+    jump_with_inner(st, rows, c, Some((base_facts, overrides)), swarm_cache)
+}
 fn jump_with<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_facts: Option<&[Vec<Th<'a>>]>, swarm_cache: &SwarmCache<'a>) -> Value {
+    let empty = HashMap::new();
+    jump_with_inner(st, rows, c, pre_facts.map(|pf| (pf, &empty)), swarm_cache)
+}
+fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_facts: Option<(&[Vec<Th<'a>>], &HashMap<usize, Vec<Th<'a>>>)>, swarm_cache: &SwarmCache<'a>) -> Value {
     enum JumpKind<'a> {
         Chat { id: &'a str, word: &'static str, t: &'a crate::state::Thread },
         Project(&'a MergedProject<'a>),
@@ -1761,7 +1784,8 @@ fn jump_with<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_fact
             self.label_owned.as_deref().unwrap_or(self.label)
         }
     }
-    let mut cands: Vec<JumpCand> = Vec::with_capacity(rows.len() + 256);
+    let total_threads: usize = rows.iter().map(|p| p.threads.len()).sum();
+    let mut cands: Vec<JumpCand> = Vec::with_capacity(rows.len() + total_threads + 32);
     for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
         let Some(t) = st.threads.get(id) else { continue };
         if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
@@ -1785,8 +1809,9 @@ fn jump_with<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_fact
             let val = json!({"kind":"swarm","label":r["title"],"place":p.name,"action":"room","value":qid(c.hub, text_of(&r, "nav").trim_start_matches("@room:")),"word":r["word"],"status":r["status"],"want":r["want"]});
             cands.push(JumpCand { rank: 3, activity: act, label: "", label_owned: Some(title), kind: JumpKind::Swarm(val) });
         }
-        if let Some(pf) = pre_facts {
-            for f in &pf[pi] {
+        if let Some((pf, ov)) = pre_facts {
+            let list = ov.get(&pi).map(Vec::as_slice).unwrap_or_else(|| pf[pi].as_slice());
+            for f in list {
                 let t = f.t;
                 let rank = if f.needs { 0 } else if f.show { 1 } else { 3 };
                 let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };

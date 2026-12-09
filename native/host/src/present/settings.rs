@@ -58,7 +58,12 @@ const AKA: &[(&str, &[&str])] = &[
 ];
 fn aka(id: &str) -> String { AKA.iter().find(|(p, _)| *p == id).map_or(String::new(), |(_, a)| a.join("\n")) }
 /// The pages for a client's command palette (Ctrl+K "phone", "usage"…): id, title and other names (`aka`), in the menu's order.
-pub fn palette_pages() -> Value { Value::Array(PAGES.iter().map(|(id, title)| json!({"id": id, "title": title, "aka": AKA.iter().find(|(p, _)| p == id).map_or(&[][..], |(_, a)| *a)})).collect()) }
+pub fn palette_pages() -> Value {
+    static CACHED: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        Value::Array(PAGES.iter().map(|(id, title)| json!({"id": id, "title": title, "aka": AKA.iter().find(|(p, _)| p == id).map_or(&[][..], |(_, a)| *a)})).collect())
+    });
+    CACHED.clone()
+}
 pub fn group_of(id: &str) -> &'static str { GROUPS.iter().find(|(_, ps)| ps.contains(&id)).map_or("", |(g, _)| *g) }
 /// Map any legacy page id to its canonical 9-section slug so saved sessions, deep links, and palette shortcuts never break.
 pub fn canon(id: &str) -> &str {

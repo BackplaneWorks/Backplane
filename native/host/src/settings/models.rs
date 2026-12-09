@@ -17,6 +17,9 @@ static LIVE: RwLock<Option<(String, String, String, Arc<Value>, Arc<Value>)>> = 
 /// them as `accepts: {claude: [...]}` only when there are some, so every sanitizer (`model_compatible`) keeps a gateway thread's model; the picker never lists them
 /// from there (a thread on the gateway gets its account's catalog, present/keys.rs `info_for_thread`).
 static ACCEPTS: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// Monotonic generation bumped whenever `LIVE` or `ACCEPTS` changes, so caches of `Hub::info()` invalidate immediately.
+static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Relaxed) }
 fn served(raw: &str) -> (String, String, String, Arc<Value>, Arc<Value>) {
     let accepts = ACCEPTS.read().map(|a| a.clone()).unwrap_or_default();
     let mut parsed = serde_json::from_str::<Value>(raw).unwrap_or(Value::Null);
@@ -31,7 +34,9 @@ pub fn set_accepts(mut ids: Vec<String>) -> bool {
     { let mut a = ACCEPTS.write().unwrap_or_else(|e| e.into_inner()); if *a == ids { return false } *a = ids; }
     let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
     let raw = g.as_ref().map(|x| x.0.clone()).unwrap_or_else(builtin);
-    *g = Some(served(&raw)); true
+    *g = Some(served(&raw));
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
 }
 static BUILTIN_VAL: OnceLock<Arc<Value>> = OnceLock::new();
 static BUILTIN_ALL_VAL: OnceLock<Arc<Value>> = OnceLock::new();
@@ -47,7 +52,9 @@ pub fn mark_probed() { PROBED_HERE.store(true, std::sync::atomic::Ordering::Rela
 pub fn set_live(info: &str) -> bool {
     let mut g = LIVE.write().unwrap_or_else(|e| e.into_inner());
     if g.as_ref().map_or(false, |(i, _, _, _, _)| i == info) { return false }
-    *g = Some(served(info)); true
+    *g = Some(served(info));
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
 }
 
 /// Agy.version: the pinned Antigravity agent.

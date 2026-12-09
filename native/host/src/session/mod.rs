@@ -211,7 +211,10 @@ impl Hub {
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
         let (window, page, bb) = match { prof!("view.window_for"); self.window_for(&p, before, shown.as_deref()).await } { Some((w, pg, bb)) => (Some(w), Some(pg), bb), None => (None, None, false) };
-        if let (Some(w), Some(o)) = (&window, params.as_object_mut()) { o.insert("window".into(), w.clone()); }
+        // The Rust presenter only checks `window.is_object()` and `window.remaining`; line 272 inserts the full `window` into `result` after presentation.
+        if let (Some(w), Some(o)) = (&window, params.as_object_mut()) {
+            o.insert("window".into(), if self.presenter.wants_log() { w.clone() } else { json!({"remaining": w["remaining"]}) });
+        }
         if let (Some(pg), Some(_)) = (&page, params.as_object_mut()) {
             let th = shown.as_deref().unwrap_or("");
             let mut pj = page_json(th, before, pg); pj["backendBefore"] = json!(bb); params["page"] = pj;

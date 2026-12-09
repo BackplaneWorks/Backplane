@@ -35,6 +35,7 @@ pub struct Hub {
     pub desks: Arc<crate::settings::alerts::Desks>,
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
     outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    info_gen: AtomicU64, info_cache: std::sync::Mutex<Option<(u64, u64, Arc<Value>)>>,
 }
 
 #[cfg(test)]
@@ -110,7 +111,7 @@ impl Hub {
         let model = Model::open(&store)?;
         crate::startup::mark("model built");
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
-            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), me: Default::default(), outboxes: Default::default() });
+            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), info_cache: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
         if let Err(e) = hub.bootstrap() { crate::guard::degraded("log writes", &format!("{e:#}")); }
@@ -199,16 +200,29 @@ impl Hub {
     pub fn set_tailnet(&self, on: bool) { self.tailnet.store(on, Relaxed); }
 
     /// The hub's info map as a joining client gets it (the Settings pages read it).
-    pub fn info_now(&self) -> Value { self.info() }
+    pub fn info_now(&self) -> Value { (*self.info_arc()).clone() }
+    /// Cached `Arc<Value>` of `info()` — invalidated whenever `models` or `extra_info` changes.
+    pub fn info_arc(&self) -> Arc<Value> {
+        let mgen = crate::settings::models::generation();
+        let igen = self.info_gen.load(Relaxed);
+        if let Some((mg, ig, ref v)) = *self.info_cache.lock().unwrap() {
+            if mg == mgen && ig == igen { return v.clone() }
+        }
+        let built = Arc::new(self.info());
+        *self.info_cache.lock().unwrap() = Some((mgen, igen, built.clone()));
+        built
+    }
     fn info(&self) -> Value {
         let c = &self.cfg;
-        json!({"cad.install":"","accounts.live":"{\"version\":1,\"revision\":0,\"default_allowance\":null,\"error\":\"\",\"profiles\":[],\"attempts\":[]}",
+        let Value::Object(mut o) = json!({"cad.install":"","accounts.live":"{\"version\":1,\"revision\":0,\"default_allowance\":null,\"error\":\"\",\"profiles\":[],\"attempts\":[]}",
             "telemetry.channel":"release","telemetry.id":"","telemetry.live":"","os":c.os,"arch":c.arch,"home":c.home.to_string_lossy(),
             "listen":c.listen,"models":crate::settings::models::info(),"models.all":crate::settings::models::all(),"machines":"","bots.remote":"[]","tailnet":"off","update":"package","tailscale":"off",
             "freecad":"","kicad.cli":"","kicad.fork":"","kicad.commit":"","kicad.status":"checking","kicad.source":"path","kicad.version":"",
             "kicad.api":"0","kicad.caps":"","kicad.why":"","kicad.min":"10.99.0-bp.4","kicad.can_install":"","kicad.ipc.servers":"",
-            "browser.engine.live":"","browser.engine.err":""})
-        .as_object().map(|o| { let mut o = o.clone(); crate::wire::side_by_side_info(&mut o); for (k, v) in self.extra_info.lock().unwrap().iter() { o.insert(k.clone(), json!(v)); } Value::Object(o) }).unwrap_or(Value::Null)
+            "browser.engine.live":"","browser.engine.err":""}) else { return Value::Null };
+        crate::wire::side_by_side_info(&mut o);
+        for (k, v) in self.extra_info.lock().unwrap().iter() { o.insert(k.clone(), json!(v)); }
+        Value::Object(o)
     }
 
     /// Hub info a module publishes (a terminal's state, a browser engine's...): joining clients get it through `info()`, every
@@ -224,6 +238,7 @@ impl Hub {
                 if !m.contains_key(key) && m.len() >= 256 { return false }
                 m.insert(key.to_string(), value.to_string());
             }
+            self.info_gen.fetch_add(1, Relaxed);
         }
         let frame = json!({"t":"info","info":{key:value}});
         self.push_all(&frame);

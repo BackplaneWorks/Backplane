@@ -133,6 +133,14 @@ pub fn from_screen(models_raw: Option<&str>, probed_here: Option<bool>, inventor
     check(&models, inventory).map_or(Value::Null, |n| n.json())
 }
 
+/// Same as `from_screen` when the caller already holds a parsed `models` `Value` (avoids re-parsing `models` JSON on every view update).
+pub fn from_screen_value(models: &Value, probed_here: Option<bool>, inventory: &str) -> Value {
+    if probed_here == Some(false) {
+        return Value::Null;
+    }
+    check(models, inventory).map_or(Value::Null, |n| n.json())
+}
+
 /// Pure send guard predicate for testability without mutating process-global `models` state.
 pub fn guard_for(models: &Value, inventory: &str, client: u64, retry: bool, has_content: bool) -> Option<&'static str> {
     if client == 0 || retry || !has_content {

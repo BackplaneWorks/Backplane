@@ -55,10 +55,14 @@ fn bind_all<F: Facts>(f: &F, cmds: &mut [Value]) {
 
 /// `params` is the object the hub builds for a view request (`session`, `action`, `value`, `cid`, `hub`, `now` in ms, `target`).
 pub fn dispatch<F: Facts>(f: &F, params: &Value) -> Option<Dispatched> {
+    dispatch_with_session(f, params, &params["session"])
+}
+/// Same as `dispatch`, taking the already-adopted `session` directly without cloning `params` (which holds `page`, `window`, `hubInfo`).
+pub fn dispatch_with_session<F: Facts>(f: &F, params: &Value, in_session: &Value) -> Option<Dispatched> {
     let (hub, action, value) = (s(params, "hub"), s(params, "action"), s(params, "value"));
     if action.is_empty() { return None }
-    let mut session = params["session"].clone();
-    let sel = match params["target"]["kind"].as_str() { Some("thread") => s(&params["target"], "id"), Some("bot") => s(&params["session"], "sel"), _ => "" }; // a bot's Chat is its thread
+    let mut session = in_session.clone();
+    let sel = match params["target"]["kind"].as_str() { Some("thread") => s(&params["target"], "id"), Some("bot") => s(in_session, "sel"), _ => "" }; // a bot's Chat is its thread
     // "back" (Back to the original, on a fork): the thread it was forked from is selected, as a click on its row would
     let back;
     let (action, value) = if action == "back" {
@@ -67,30 +71,30 @@ pub fn dispatch<F: Facts>(f: &F, params: &Value) -> Option<Dispatched> {
         if back.is_empty() || !select::Facts::thread_exists(f, &back) { return None }
         ("select", back.as_str())
     } else { (action, value) };
-    let (cmds, next_target, has_fab) = if let Some(o) = composer::act(params, f) {
+    let (cmds, next_target, has_fab) = if let Some(o) = composer::act_with_session(params, in_session, f) {
         patch::merge(&mut session, &o.session_patch); (o.cmds, None, false)
     } else if action == "fold" && value.len() > 1 && matches!(value.as_bytes()[0], b'0' | b'1') {
         // a run of tool calls opened or shut (Fold.run.open): "<1|0><first id>"; the choice is kept in the session's info as `fold:<id>`, which the rows read
         let key = format!("fold:{}", &value[1..]);
         patch::merge(&mut session, &json!({"info": {key: if value.as_bytes()[0] == b'1' { "1" } else { "0" }}})); (vec![], None, false)
-    } else if let Some(o) = crate::commands::reorder::act(hub, &params["session"], action, value, &|k, i| f.order_of(k, i)) {
+    } else if let Some(o) = crate::commands::reorder::act(hub, in_session, action, value, &|k, i| f.order_of(k, i)) {
         patch::merge(&mut session, &o.session_patch); (o.cmds, o.next_target, false)
-    } else if let Some(o) = cmdact::act(&cmdact::Req { hub, session: &params["session"], sel, action, value, title_of: &|t| f.title_of(t) }) {
+    } else if let Some(o) = cmdact::act(&cmdact::Req { hub, session: in_session, sel, action, value, title_of: &|t| f.title_of(t) }) {
         patch::merge(&mut session, &o.session_patch);
         // Remove project while one of its threads is on show: back to the start, as a deleted thread's Delete does (the thread stayed on
         // screen with a live composer, its project gone from the sidebar)
         let gone = removes_shown(action, value, &f.project_of(sel));
         if gone { patch::merge(&mut session, &json!({"sel": ""})); }
         (o.cmds, if gone { Some(json!({"kind": "recent", "id": ""})) } else { o.next_target }, false)
-    } else if let Some(o) = thread_actions::act(f, hub, &params["session"], sel, action, value) {
+    } else if let Some(o) = thread_actions::act(f, hub, in_session, sel, action, value) {
         patch::merge(&mut session, &o.session_patch); (o.cmds, None, !o.look)
-    } else if let Some(o) = pages::act_for(hub, &params["session"], sel, action, value, || {
+    } else if let Some(o) = pages::act_for(hub, in_session, sel, action, value, || {
         let root = crate::files::kicad::canonical::design_root(&f.root_of(sel));
         crate::present::viewer::has_management(&root)
     }) {
         patch::merge(&mut session, &o.session_patch); (o.cmds, None, !o.look)
     } else if action == "select" {
-        let o = select::select(f, hub, &params["session"], value)?;
+        let o = select::select(f, hub, in_session, value)?;
         patch::merge(&mut session, &o.session_patch); (o.cmds, Some(o.next_target), true)
     } else { return None };
     // the post-hook's Dv.sync / Mpage.sync / Fv.sync would add commands for what is on show now: not ported (the helper's)
