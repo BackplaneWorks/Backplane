@@ -2107,6 +2107,91 @@ mod tests {
         srv.abort();
     }
 
+    #[tokio::test]
+    async fn two_hub_enterprise_sync_unblocks_revoked_cloud_hub_over_far_ws() {
+        use crate::enterprise::policy;
+        use crate::net::{
+            enterprise_hub,
+            farstore::FarStore,
+            farsync::FarSync,
+            peering::tests::{know, link_by_code, node_extra},
+            peerws,
+        };
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Tiny mock Enterprise control plane on loopback returning /v1/me (200) and /v1/policy (404).
+        let mock_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mock_url = format!("http://127.0.0.1:{}", mock_l.local_addr().unwrap().port());
+        let mock_srv = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut s, _)) = mock_l.accept().await else { break };
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.contains("GET /v1/me ") {
+                    let body = r#"{"email":"person@example.com","tenantName":"Acme","role":"org_admin"}"#;
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".to_string()
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let a = node_extra("ent-sync-a", false, false, None).await;
+        let b = node_extra("ent-sync-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link_id = link_by_code(&b, &a).await;
+
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
+        b.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url_b = format!("http://127.0.0.1:{}", lb.local_addr().unwrap().port());
+        let hb_srv = b.hub.clone();
+        let srv = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = lb.accept().await else { break };
+                let h = hb_srv.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let conn = tokio::spawn(peerws::connect_outbound(a.hub.clone(), sa.clone(), link_id.clone(), url_b));
+        for _ in 0..50 {
+            if peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id) { break; }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id));
+
+        // Hub A (desktop) has an active Enterprise session; Hub B (Cloud Hub) has an expired/revoked session blocking turns.
+        enterprise_hub::write_credentials(&a.home, &mock_url, "bpe_u_desktop_fresh").unwrap();
+        let resolved = policy::resolve_policy(None, None, crate::hub::now_ms());
+        policy::set_active(&a.home, resolved);
+
+        enterprise_hub::write_credentials(&b.home, &mock_url, "bpe_u_stale_revoked").unwrap();
+        policy::set_revoked(&b.home, "Sign-in expired or token revoked.");
+        assert!(policy::state_for(&b.home).check_rpc("turn.start", &json!({"thread":"t1","text":"hi"})).is_err(), "revoked Cloud Hub must block turn.start before sync");
+
+        // Hub A pushes its active session over live /far/ws -> Hub B recovers automatically to Active and allows turn.start.
+        enterprise_hub::push_to_link(&a.hub, &link_id).await;
+        assert!(matches!(policy::state_for(&b.home), policy::PolicyState::Active(_)), "Hub B must transition Revoked -> Active after enterprise.sync");
+        assert!(policy::state_for(&b.home).check_rpc("turn.start", &json!({"thread":"t1","text":"hi"})).is_ok(), "Hub B must allow turn.start after enterprise.sync");
+        let synced = crate::enterprise::read_secrets(&b.home).expect("Hub B should have synced secrets/enterprise.json");
+        assert_eq!((synced.url, synced.token), (mock_url, "bpe_u_desktop_fresh".to_string()));
+
+        policy::clear(&a.home);
+        policy::clear(&b.home);
+        conn.abort();
+        srv.abort();
+        mock_srv.abort();
+    }
+
     #[test]
     fn streaming_store_helpers_match_full_log_carry_and_providers() {
         let d = crate::plat::tmp::dir("homemove-stream-parity");
