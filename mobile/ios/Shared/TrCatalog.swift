@@ -2653,6 +2653,25 @@ gpui.the.hub.refused	The hub refused	ハブが拒否しました	El hub lo recha
 gpui.a.folder.name.is.one	A folder name is one plain name, not starting with a dot	フォルダ名はドットで始まらない単一の名前にしてください	El nombre de carpeta debe ser un nombre simple que no empiece por punto
 gpui.a.name.is.one.plain	A name is one plain name, not starting with a dot	名前はドットで始まらない単一の名前にしてください	Un nombre debe ser simple y no empezar por punto
 gpui.b.files.no.preview	{name} has no preview here	{name} はここではプレビューできません	{name} no tiene vista previa aquí
+gpui.b.files.playing	Playing {name} in the system's video player	{name} をシステムの動画プレーヤーで再生しています	Reproduciendo {name} en el reproductor de vídeo del sistema
+gpui.b.files.search	Search files	ファイルを検索	Buscar archivos
+gpui.b.files.newfile	New file	新しいファイル	Nuevo archivo
+gpui.b.files.menu.newfile	New File…	新規ファイル…	Nuevo archivo…
+gpui.b.files.menu.newfolder	New Folder…	新規フォルダー…	Nueva carpeta…
+gpui.b.files.menu.copyabs	Copy Path	パスをコピー	Copiar ruta
+gpui.b.files.menu.copyrel	Copy Relative Path	相対パスをコピー	Copiar ruta relativa
+gpui.b.files.menu.rename	Rename…	名前を変更…	Cambiar nombre…
+gpui.b.files.menu.zip	Download as Zip	Zip でダウンロード	Descargar como Zip
+gpui.b.files.menu.remote	remote	リモート	remoto
+gpui.b.files.video.first	Plays the first minute of {total}	{total} のうち最初の 1 分を再生します	Reproduce el primer minuto de {total}
+gpui.b.files.video.system	Open in the system player	システムのプレーヤーで開く	Abrir en el reproductor del sistema
+gpui.b.files.video.prep	Preparing the video…	動画を準備しています…	Preparando el vídeo…
+gpui.b.files.video.none	This video has no frames to show	この動画には表示できるフレームがありません	Este vídeo no tiene fotogramas que mostrar
+gpui.b.files.git.modified	Modified	変更あり	Modificado
+gpui.b.files.git.untracked	Untracked	未追跡	Sin seguimiento
+gpui.b.files.git.conflict	Conflict	競合	Conflicto
+gpui.b.files.git.ignored	Ignored by git	git で無視	Ignorado por git
+gpui.b.files.git.holds	Holds changes	変更を含む	Contiene cambios
 gpui.b.files.copied	Copied {path}	{path} をコピーしました	Copiado {path}
 gpui.no.hub.address.to.download	No hub address to download from	ダウンロード元のハブのアドレスがありません	Sin dirección de hub desde la que descargar
 gpui.this.entry.cannot.be.downloaded	This entry cannot be downloaded	この項目はダウンロードできません	Esta entrada no se puede descargar
@@ -2667,7 +2686,7 @@ gpui.b.files.items	{n, plural, one {# item} other {# items}}	{n, plural, other {
 gpui.b.files.of	{shown, number} of {n, number}	{n, number}件中{shown, number}件	{shown, number} de {n, number}
 gpui.new.folder	New folder	新しいフォルダ	Nueva carpeta
 gpui.rename.to	Rename to	新しい名前	Renombrar a
-gpui.b.files.delete.ask	Delete {path}? This cannot be undone.	{path} を削除しますか？元に戻せません。	¿Eliminar {path}? Esto no se puede deshacer.
+gpui.b.files.delete.ask	Move {path} to the Trash? You can restore it from there.	{path} をゴミ箱に移動しますか？ゴミ箱から元に戻せます。	¿Mover {path} a la Papelera? Podrás recuperarlo desde allí.
 gpui.keep	Keep	残す	Conservar
 gpui.b.files.more	… {n, number} more; filter to find them	…ほか{n, number}件。絞り込んで探してください	… {n, number} más; filtra para encontrarlos
 gpui.empty.folder.drop.files.here	Empty folder. Drop files here to upload.	空のフォルダです。ここにファイルをドロップするとアップロードします。	Carpeta vacía. Suelta archivos aquí para subirlos.
@@ -4655,6 +4674,15 @@ android.download.share	Share	共有	Compartir
 android.download.retry	Retry	再試行	Reintentar
 android.download.noapp	No app here opens that file.	このファイルを開けるアプリがありません。	Ninguna app aquí abre ese archivo.
 android.download.button	Download	ダウンロード	Descargar
+android.files.share	Share	共有	Compartir
+android.files.saved	Saved	保存しました	Guardado
+android.files.conflict	The file changed on disk since it was opened	開いた後にファイルがディスク上で変更されました	El archivo cambió en el disco desde que se abrió
+android.files.read	Read	表示	Leer
+android.files.edit	Edit	編集	Editar
+android.files.unsaved	Unsaved	未保存	Sin guardar
+android.files.save	Save	保存	Guardar
+android.files.reload	Reload	再読み込み	Recargar
+android.files.overwrite	Overwrite	上書き	Sobrescribir
 mobile.diff.summary	{files} files, +{added} −{removed}	{files} ファイル、+{added} −{removed}	{files} archivos, +{added} −{removed}
 mobile.diff.summary.one	1 file, +{added} −{removed}	1 ファイル、+{added} −{removed}	1 archivo, +{added} −{removed}
 mobile.diff.new	new	新規	nuevo
@@ -6187,6 +6215,37 @@ fleet.state.failed	failed	件失敗	con error
 fleet.state.updated	Updated	更新済み	Actualizado
 fleet.state.uptodate	Up to date	最新	Al día
 fleet.state.waiting	Waiting for idle	アイドル待機中	Esperando inactividad
+gpui.b.files.replaced	Replaced {n, plural, one {# match} other {# matches}}	{n} 件を置換しました	Reemplazadas {n, plural, one {# coincidencia} other {# coincidencias}}
+gpui.b.files.saved.file	Saved {name}	{name}を保存しました	Guardado {name}
+gpui.b.files.conflict	“{name}” changed on disk since you opened it.	「{name}」は開いた後にディスク上で変更されました。	«{name}» cambió en el disco desde que lo abriste.
+gpui.b.files.matches	{n, plural, one {# match} other {# matches}}	{n} 件	{n, plural, one {# coincidencia} other {# coincidencias}}
+gpui.b.files.caret	Ln {line}, Col {col}	{line} 行, {col} 列	Lín {line}, Col {col}
+gpui.b.files.csv.rows	{n, plural, one {# row} other {# rows}} · {cols} columns	{n} 行 · {cols} 列	{n, plural, one {# fila} other {# filas}} · {cols} columnas
+gpui.files.ed.against	Against the last commit	前回のコミットとの差分	Contra el último commit
+gpui.files.ed.asking	Asking git for the last commit…	git に前回のコミットを問い合わせ中…	Pidiendo a git el último commit…
+gpui.files.ed.csv.hint	Click a column to sort; BOM values sort by value	列をクリックで並べ替え（BOM の値は数値順）	Haz clic en una columna para ordenar; los valores de la BOM se ordenan por valor
+gpui.files.ed.copy.rel	Copy relative path	相対パスをコピー	Copiar ruta relativa
+gpui.files.ed.duplicate	Duplicate	複製	Duplicar
+gpui.files.ed.duplicated	Duplicated	複製しました	Duplicado
+gpui.files.ed.find	Find	検索	Buscar
+gpui.files.ed.nohead	Git holds no earlier version of this file: everything is new	git にこのファイルの以前の版はありません。すべて新規です	Git no tiene una versión anterior de este archivo: todo es nuevo
+gpui.files.ed.trash	Move to Trash	ゴミ箱に移動	Mover a la papelera
+gpui.files.ed.trashed	Moved to the Trash	ゴミ箱に移動しました	Movido a la papelera
+gpui.files.ed.nochanges	No changes since the last commit	前回のコミットから変更はありません	Sin cambios desde el último commit
+gpui.files.ed.open.folder	Open in Folder	フォルダで開く	Abrir en la carpeta
+gpui.files.ed.open.default	Open with Default App	既定のアプリで開く	Abrir con la app predeterminada
+gpui.files.ed.overwrite	Overwrite	上書き	Sobrescribir
+gpui.files.ed.readonly	Read-only: too large to edit here	読み取り専用：ここで編集するには大きすぎます	Solo lectura: demasiado grande para editar aquí
+gpui.files.ed.replace.with	Replace with	置換後	Reemplazar con
+gpui.files.ed.reveal.finder	Reveal in Finder	Finder で表示	Mostrar en el Finder
+gpui.files.ed.reveal.explorer	Show in File Explorer	エクスプローラーで表示	Mostrar en el Explorador de archivos
+gpui.files.ed.revealed	Shown in the file manager	ファイルマネージャーで表示しました	Mostrado en el gestor de archivos
+gpui.files.ed.table	Table	表	Tabla
+gpui.files.ed.changed	The file changed on disk since it was opened	開いた後にファイルがディスク上で変更されました	El archivo cambió en el disco desde que se abrió
+gpui.files.ed.binary	This file is binary: it has no text to show here.	このファイルはバイナリです。表示できるテキストはありません。	Este archivo es binario: no tiene texto que mostrar aquí.
+gpui.files.ed.table.empty	This table is empty	この表は空です	Esta tabla está vacía
+gpui.files.ed.unsaved	Unsaved	未保存	Sin guardar
+gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cambios sin guardar
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -7533,6 +7592,12 @@ fleet.state.waiting	Waiting for idle	アイドル待機中	Esperando inactividad
     /// gpui.b.files.no.preview = {name} has no preview here
     static func gpui_b_files_no_preview(name: String) -> String { f("gpui.b.files.no.preview", ["name": name]) }
 
+    /// gpui.b.files.playing = Playing {name} in the system's video player
+    static func gpui_b_files_playing(name: String) -> String { f("gpui.b.files.playing", ["name": name]) }
+
+    /// gpui.b.files.video.first = Plays the first minute of {total}
+    static func gpui_b_files_video_first(total: String) -> String { f("gpui.b.files.video.first", ["total": total]) }
+
     /// gpui.b.files.copied = Copied {path}
     static func gpui_b_files_copied(path: String) -> String { f("gpui.b.files.copied", ["path": path]) }
 
@@ -7563,7 +7628,7 @@ fleet.state.waiting	Waiting for idle	アイドル待機中	Esperando inactividad
     /// gpui.b.files.of = {shown, number} of {n, number}
     static func gpui_b_files_of(shown: Int, n: Int) -> String { f("gpui.b.files.of", ["shown": String(shown), "n": String(n)]) }
 
-    /// gpui.b.files.delete.ask = Delete {path}? This cannot be undone.
+    /// gpui.b.files.delete.ask = Move {path} to the Trash? You can restore it from there.
     static func gpui_b_files_delete_ask(path: String) -> String { f("gpui.b.files.delete.ask", ["path": path]) }
 
     /// gpui.b.files.more = … {n, number} more; filter to find them
@@ -10010,4 +10075,22 @@ fleet.state.waiting	Waiting for idle	アイドル待機中	Esperando inactividad
 
     /// solidcraft.web.stage.wasm.for = Loading the CAD engine for {name} ({pct}%)…
     static func solidcraft_web_stage_wasm_for(name: String, pct: String) -> String { f("solidcraft.web.stage.wasm.for", ["name": name, "pct": pct]) }
+
+    /// gpui.b.files.replaced = Replaced {n, plural, one {# match} other {# matches}}
+    static func gpui_b_files_replaced(n: Int) -> String { f("gpui.b.files.replaced", ["n": String(n)]) }
+
+    /// gpui.b.files.saved.file = Saved {name}
+    static func gpui_b_files_saved_file(name: String) -> String { f("gpui.b.files.saved.file", ["name": name]) }
+
+    /// gpui.b.files.conflict = “{name}” changed on disk since you opened it.
+    static func gpui_b_files_conflict(name: String) -> String { f("gpui.b.files.conflict", ["name": name]) }
+
+    /// gpui.b.files.matches = {n, plural, one {# match} other {# matches}}
+    static func gpui_b_files_matches(n: Int) -> String { f("gpui.b.files.matches", ["n": String(n)]) }
+
+    /// gpui.b.files.caret = Ln {line}, Col {col}
+    static func gpui_b_files_caret(line: String, col: String) -> String { f("gpui.b.files.caret", ["line": line, "col": col]) }
+
+    /// gpui.b.files.csv.rows = {n, plural, one {# row} other {# rows}} · {cols} columns
+    static func gpui_b_files_csv_rows(n: Int, cols: String) -> String { f("gpui.b.files.csv.rows", ["n": String(n), "cols": cols]) }
 }
