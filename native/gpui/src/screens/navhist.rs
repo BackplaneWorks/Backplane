@@ -15,8 +15,10 @@ pub enum Place { Thread(String), Page(String), Bot(String), Room(String) }
 /// How many places Back remembers; the oldest go first.
 pub const CAP: usize = 50;
 
-/// What the screen shows: a project's page over everything, else the open bot or room, else the thread selected. None before the first thread is here.
-pub fn place(data: &Value, selected: &str, page: Option<&str>) -> Option<Place> {
+/// What the screen shows: a project's page over everything, else the open bot or room, else the thread selected. None before the first thread is
+/// here, and while the thread selected is not the hub's yet (`hub` false: it is drawn from the client's cache, or as "Loading…"): a press on a
+/// row selects at once, before the hub has said the thread exists, and a thread that is gone must never count as shown (`History::see`).
+pub fn place(data: &Value, selected: &str, hub: bool, page: Option<&str>) -> Option<Place> {
     if let Some(p) = page.filter(|p| !p.is_empty()) { return Some(Place::Page(p.to_string())) }
     let id = string(&data["bot"], "id");
     match data["bot"]["kind"].as_str() {
@@ -24,7 +26,7 @@ pub fn place(data: &Value, selected: &str, page: Option<&str>) -> Option<Place> 
         Some("room") if !id.is_empty() => return Some(Place::Room(id)),
         _ => {}
     }
-    (!selected.is_empty()).then(|| Place::Thread(selected.to_string()))
+    (hub && !selected.is_empty()).then(|| Place::Thread(selected.to_string()))
 }
 
 #[derive(Default, Debug)]
@@ -76,10 +78,13 @@ pub fn press(nav: Nav, dir: NavigationDirection, covered: bool) -> Press {
 impl Backplane {
     /// Each frame: the history hears what is on show.
     pub(crate) fn nav_see(&mut self) {
-        if let Some(at) = place(&self.data, &self.selected, self.project_page.as_deref()) { self.screens.nav.see(at); }
+        if let Some(at) = place(&self.data, &self.selected, self.thread_source == "hub", self.project_page.as_deref()) { self.screens.nav.see(at); }
     }
     /// Go back or forward one place (the keys, the palette, and the thumb buttons when they are set to).
     pub(crate) fn nav_step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        self.ctx_close(cx); // a right-click menu was for the place being left
+        // a view open in place of the thread's messages (subview.rs) is the nearest thing to go back from: Back shuts it and stays on the thread
+        if !forward && self.screens.panels.sub_view.is_some() { return self.sub_back(cx) }
         let Some(to) = self.screens.nav.step(forward) else { return };
         match to {
             // a thread of another machine opens through the hub, as the palette opens it; this hub's own at once, from the cache
@@ -109,15 +114,19 @@ mod tests {
 
     #[test] fn the_place_is_the_page_then_the_bot_or_room_then_the_thread() {
         let none = json!({});
-        assert_eq!(place(&none, "", None), None, "nothing is open yet");
-        assert_eq!(place(&none, "t1", None), Some(t("t1")));
-        assert_eq!(place(&none, "t1", Some("p1")), Some(Place::Page("p1".into())), "a project's page is over its thread");
-        assert_eq!(place(&json!({"bot": {"kind": "bot", "id": "h|b1"}}), "t1", None), Some(Place::Bot("h|b1".into())));
-        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", None), Some(Place::Room("r1".into())));
-        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", Some("p1")), Some(Place::Page("p1".into())));
+        assert_eq!(place(&none, "", true, None), None, "nothing is open yet");
+        assert_eq!(place(&none, "t1", true, None), Some(t("t1")));
+        assert_eq!(place(&none, "t1", true, Some("p1")), Some(Place::Page("p1".into())), "a project's page is over its thread");
+        assert_eq!(place(&json!({"bot": {"kind": "bot", "id": "h|b1"}}), "t1", true, None), Some(Place::Bot("h|b1".into())));
+        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", true, None), Some(Place::Room("r1".into())));
+        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", true, Some("p1")), Some(Place::Page("p1".into())));
         // another machine's page (kind remote) and a bot with no id are not places of their own: the thread under them is
-        assert_eq!(place(&json!({"bot": {"kind": "remote", "id": "m"}}), "t1", None), Some(t("t1")));
-        assert_eq!(place(&json!({"bot": {"kind": "bot"}}), "t1", None), Some(t("t1")));
+        assert_eq!(place(&json!({"bot": {"kind": "remote", "id": "m"}}), "t1", true, None), Some(t("t1")));
+        assert_eq!(place(&json!({"bot": {"kind": "bot"}}), "t1", true, None), Some(t("t1")));
+        // a thread selected that the hub has not shown yet (from the cache, or "Loading…") is no place: it may be gone
+        assert_eq!(place(&none, "t1", false, None), None);
+        assert_eq!(place(&json!({"bot": {"kind": "room", "id": "r1"}}), "t1", false, None), Some(Place::Room("r1".into())), "the room the hub last showed is still what is known");
+        assert_eq!(place(&none, "t1", false, Some("p1")), Some(Place::Page("p1".into())), "a page opens at once, from what the sidebar holds");
     }
     #[test] fn back_and_forward_walk_the_places_seen() {
         let mut h = seen(&[t("a"), t("b"), t("c")]);
@@ -172,7 +181,8 @@ mod tests {
         assert_eq!(h.step(true), Some(Place::Room("r".into()))); h.see(Place::Room("r".into()));
         assert_eq!(h.step(true), Some(t("b")));
     }
-    /// The thread Back names was deleted: the hub shows another instead, and the dead one is not kept.
+    /// The thread Back names was deleted: the hub shows another instead, and the dead one is not kept. (The frames between, with the dead thread
+    /// selected and "Loading…" drawn, are no place at all: `place` with `hub` false, so `see` never hears of it.)
     #[test] fn a_step_to_a_place_that_is_gone_drops_it() {
         let mut h = seen(&[t("a"), t("gone"), t("b")]);
         assert_eq!(h.step(false), Some(t("gone")));

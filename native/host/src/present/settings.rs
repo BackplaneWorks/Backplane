@@ -1457,7 +1457,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
     ("KiCad", "path kicad-cli install cad pcb schematic board eda"), ("FreeCAD", "path install mechanical cad 3d step"), ("SolidCraft", "path install step cad 3d mechanical"), ("Mech tab", "mechanical viewer step 3d cad solidcraft freecad"),
     ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
-    ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Ordering", "buy it order boards parts purchase"),
+    ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Ordering", "buy it order boards parts purchase"),
     ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale proxy network remote"),
     ("Pair another computer", "link machine code cloud vm uberbot move agents sign in"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
     ("Share anonymous usage", "telemetry analytics privacy data"), ("Replay first run", "setup onboarding again"), ("Standing rules", "instructions always")];
@@ -2645,7 +2645,7 @@ mod tests {
     const INVENTORY: &[&str] = &["board-add", "browser-start", "dev-star", "device-invite", "device-web-access", "freecad-install-ask", "freecad-path", "tscircuit-path", "hook-secret", "hook-url",
         "kicad-install-ask", "kicad-path", "machine-code", "machine-pair", "notify-quiet", "ob-replay", "open-url", "ring-op", "ring-search", "rule-add", "secret-save",
         "setting:agent.model", "setting:agent.provider", "setting:agent.thinking", "setting:fallback.chain", "setting:fallback.on", "setting:files.max.mb",
-        "setting:git.auto_push", "setting:git.off_branch", "setting:kicad.ipc", "setting:mouse.2d", "setting:mouse.3d", "setting:mouse.invert",
+        "setting:git.auto_push", "setting:git.off_branch", "setting:kicad.ipc", "setting:mouse.2d", "setting:mouse.3d", "setting:mouse.invert", "setting:mouse.nav",
         "setting:notify.all", "setting:notify.needs", "setting:notify.quiet.urgent", "setting:notify.reminders", "setting:notify.settled",
         "setting:order.enabled", "setting:order.estimates", "setting:plan.routing", "setting:recall.bots", "setting:restart.continue", "setting:settle.done",
         "setting:settle.idle.minutes", "setting:settle.personal.minutes", "setting:sidebar.attention", "setting:sidebar.groups", "setting:sidebar.view",
