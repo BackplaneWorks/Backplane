@@ -15,6 +15,29 @@ pub const BEARER_VAR: &str = "BACKPLANE_MCP_BEARER_TOKEN";
 pub fn split_key(url: &str) -> (&str, &str) { match url.split_once("?k=") { Some((u, k)) => (u, k), None => (url, "") } }
 /// What Codex's env carries for the thread's MCP key (nothing when the url has none).
 pub fn bearer_env(url: &str) -> Vec<(String, String)> { let k = split_key(url).1; if k.is_empty() { vec![] } else { vec![(BEARER_VAR.to_string(), k.to_string())] } }
+/// Resolves the `CODEX_HOME` directory where Backplane writes its per-turn Windows profile file (`bp-<unique>.config.toml`).
+/// Must match the `CODEX_HOME` that `proc::spawn_with` hands to `codex`:
+/// - Non-Windows: unused (empty).
+/// - Named account (`acct_codex_home` from `acct_env`): that account's `CODEX_HOME` (restored after `STORE_ENV` scrub).
+/// - Test mode (stand-in agents): empty so the driver falls back to `proc::run_dir`.
+/// - Side-by-side person mode: `<person_home>/.codex`.
+/// - Default login: `<user_home>/.codex` — never an inherited `$CODEX_HOME`, because `proc::spawn_with` strips
+///   `STORE_ENV` (including `CODEX_HOME`) before spawning default-login agents so they use the user's default login.
+pub fn resolve_codex_home(
+    windows: bool,
+    acct_codex_home: Option<&str>,
+    test_mode: bool,
+    person: bool,
+    person_home: Option<&std::path::Path>,
+    user_home: &str,
+) -> String {
+    if !windows { return String::new() }
+    if let Some(dir) = acct_codex_home.filter(|d| !d.is_empty()) { return dir.to_string() }
+    if test_mode { return String::new() }
+    if person { return person_home.map(|h| h.join(".codex").to_string_lossy().into_owned()).unwrap_or_default() }
+    if user_home.is_empty() { return String::new() }
+    std::path::Path::new(user_home).join(".codex").to_string_lossy().into_owned()
+}
 /// Codex profile TOML (`$CODEX_HOME/<profile>.config.toml`): carries `developer_instructions`, reasoning settings,
 /// and all MCP server configs off the command line so argv stays tiny on every OS (never hits Windows' 32K limit).
 pub fn profile_toml(a: &ArgsIn) -> String {
@@ -176,7 +199,37 @@ pub fn error_text(o: &Value) -> &'static str {
     let m = o.get("message").and_then(Value::as_str).or_else(|| o.get("error").and_then(|e| e.get("message")).and_then(Value::as_str)).unwrap_or("").to_lowercase();
     if m.contains("too many requests") || m.contains("http 429") || m.contains("status: 429") { "Provider is rate limited (HTTP 429). Waiting for the provider to retry; your message is kept." }
     else if m.contains("reconnecting") { "Provider connection interrupted. The provider is retrying; your message is kept." }
+    else if m.contains("os error 206") || m.contains("filename or extension is too long") { "Provider hit Windows' command-line or path length limit (os error 206). If the turn fails, try switching runtime to Full access or enabling Windows Long Paths." }
     else { "Provider reported an error. Your message is kept; waiting for the provider's next result." }
+}
+
+const WIN_206_HINT_SANDBOX: &str = "Hint (Windows): Codex's Windows sandbox can hit Windows' 32K command-line or 260-char path limit (os error 206). Try switching this thread's runtime to Full access, enabling Windows Long Paths (LongPathsEnabled=1), or moving the project to a shorter path.";
+const WIN_206_HINT_FULL: &str = "Hint (Windows): Windows' 260-char path limit or Codex CLI's command-line limit was hit (os error 206). Try enabling Windows Long Paths (LongPathsEnabled=1), moving the project to a shorter path, and updating Codex CLI.";
+const WIN_PROFILE_HINT: &str = "Hint (Windows): Backplane passes Codex instructions via a per-turn profile file (<CODEX_HOME>/bp-*.config.toml) to avoid os error 206. Update Codex CLI to v0.167+ (Settings > Agents > Codex) so `-p <profile>` loads profile files.";
+
+/// Detects Windows-specific Codex failure strings (`os error 206` / `filename or extension is too long`,
+/// or an older Codex CLI that does not recognize Backplane's `bp-*` profile file) and returns a concise,
+/// actionable hint. Returns `None` on non-Windows or for unrelated errors.
+pub fn windows_error_hint(msg: &str, runtime: &str, windows: bool) -> Option<&'static str> {
+    if !windows { return None }
+    let l = msg.to_ascii_lowercase();
+    if l.contains("os error 206") || l.contains("filename or extension is too long") {
+        // "" and "full-access" both map to --dangerously-bypass-approvals-and-sandbox (`sandbox()`).
+        let full = runtime.is_empty() || runtime == "full-access";
+        return Some(if full { WIN_206_HINT_FULL } else { WIN_206_HINT_SANDBOX });
+    }
+    if l.contains("config profile") && l.contains("bp-") && l.contains("not found") {
+        return Some(WIN_PROFILE_HINT);
+    }
+    None
+}
+
+/// Appends [`windows_error_hint`] once to a Codex error message on Windows (leaves other errors and OSes untouched).
+pub fn enrich_error(msg: String, runtime: &str, windows: bool) -> String {
+    let Some(hint) = windows_error_hint(&msg, runtime, windows) else { return msg };
+    if msg.contains("Hint (Windows):") { return msg }
+    let trimmed = msg.trim_end();
+    if trimmed.is_empty() { hint.to_string() } else { format!("{trimmed}\n\n{hint}") }
 }
 
 /// A line that ends a Codex tool call: its step waits for it (tool.done), or it is a completed shell/edit item.
@@ -350,7 +403,46 @@ mod tests {
         assert_eq!(t.events[0]["data"], r#"[{"id":"1","text":"a","form":"","status":"completed"},{"id":"2","text":"b","form":"","status":"pending"}]"#);
         let e = c.codex_line(&ev(r#"{"type":"error","message":"HTTP 429 slow down"}"#), "codex", "m", 3); assert!(e.events[0]["summary"].as_str().unwrap().contains("rate limited"));
         assert!(!e.events[0]["summary"].as_str().unwrap().contains("slow down"));
-        let u = c.codex_line(&ev(r#"{"type":"context.usage","used":5,"window":100}"#), "codex", "m", 4); assert_eq!(u.events[0]["used"], 5);
+        let e206 = c.codex_line(&ev(r#"{"type":"error","message":"failed to load AGENTS.md: The filename or extension is too long. (os error 206)"}"#), "codex", "m", 4);
+        assert!(e206.events[0]["summary"].as_str().unwrap().contains("os error 206") && e206.events[0]["summary"].as_str().unwrap().contains("Full access"));
+        let u = c.codex_line(&ev(r#"{"type":"context.usage","used":5,"window":100}"#), "codex", "m", 5); assert_eq!(u.events[0]["used"], 5);
+    }
+    #[test] fn resolve_codex_home_matches_spawn_env_on_windows() {
+        use std::path::Path;
+        // Non-Windows: profile files are not used
+        assert_eq!(resolve_codex_home(false, Some("C:/acct"), false, false, None, "C:/Users/me"), "");
+        // Named account: uses the account's own CODEX_HOME (restored by proc::spawn_with after STORE_ENV scrub)
+        assert_eq!(resolve_codex_home(true, Some("C:/bp/accounts/codex-1"), false, false, None, "C:/Users/me"), "C:/bp/accounts/codex-1");
+        // Test mode without named account: empty so driver falls back to run_dir
+        assert_eq!(resolve_codex_home(true, None, true, false, None, "C:/Users/me"), "");
+        // Side-by-side person mode: person_home/.codex (or empty if unavailable)
+        assert_eq!(resolve_codex_home(true, None, false, true, Some(Path::new("/person")), "/user"), Path::new("/person").join(".codex").to_string_lossy());
+        assert_eq!(resolve_codex_home(true, None, false, true, None, "/user"), "");
+        // Default login: always user_home/.codex (never an inherited CODEX_HOME stripped by STORE_ENV)
+        assert_eq!(resolve_codex_home(true, None, false, false, None, "/user"), Path::new("/user").join(".codex").to_string_lossy());
+        assert_eq!(resolve_codex_home(true, Some(""), false, false, None, "/user"), Path::new("/user").join(".codex").to_string_lossy());
+        assert_eq!(resolve_codex_home(true, None, false, false, None, ""), "");
+    }
+    #[test] fn windows_codex_error_hints_cover_206_and_profile_compat() {
+        // Sandboxed runtimes (auto / approval-required): recommend Full access + LongPaths + shorter path
+        let auto_msg = enrich_error("failed to load AGENTS.md: The filename or extension is too long. (os error 206)".into(), "auto", true);
+        assert!(auto_msg.contains("Full access") && auto_msg.contains("LongPathsEnabled=1"), "{auto_msg}");
+        let appr_msg = enrich_error("The filename or extension is too long.".into(), "approval-required", true);
+        assert!(appr_msg.contains("Full access") && appr_msg.contains("Hint (Windows):"), "{appr_msg}");
+        // Full-access / empty runtime: does not redundantly suggest switching to Full access
+        let full_msg = enrich_error("os error 206".into(), "full-access", true);
+        assert!(full_msg.contains("LongPathsEnabled=1") && !full_msg.contains("Full access"), "{full_msg}");
+        let empty_rt = enrich_error("os error 206".into(), "", true);
+        assert!(empty_rt.contains("LongPathsEnabled=1") && !empty_rt.contains("Full access"), "{empty_rt}");
+        // Older Codex CLI that does not recognize bp-*.config.toml profile files
+        let prof_msg = enrich_error("codex exited before the turn ended (exit 1): Error: config profile `bp-123-0` not found".into(), "auto", true);
+        assert!(prof_msg.contains("v0.167+") && prof_msg.contains("bp-*.config.toml"), "{prof_msg}");
+        // Unrelated profile name or non-206 error stays untouched
+        assert_eq!(enrich_error("Error: config profile `custom` not found".into(), "auto", true), "Error: config profile `custom` not found");
+        assert_eq!(enrich_error("network timeout".into(), "auto", true), "network timeout");
+        // Idempotent (never appends twice) and never alters non-Windows errors
+        assert_eq!(enrich_error(auto_msg.clone(), "auto", true), auto_msg);
+        assert_eq!(enrich_error("os error 206".into(), "auto", false), "os error 206");
     }
     #[test] fn the_ride_holds_each_message_once_and_empties() {
         let v = ride_add("", "m1", "one"); let v = ride_add(&v, "m2", "two"); assert_eq!(ride_add(&v, "m1", "again"), v);
