@@ -31,7 +31,8 @@ Windows XBUTTON1 and 2, macOS buttons 3 and 4) are not a viewer's: `mousecfg::bu
   The history is `native/gpui/src/screens/navhist.rs`, pure: each frame it hears the place on show (`place`, `History::see`), so every way of
   getting somewhere counts (a sidebar row, the palette, a link, a key, a thread the hub opened); a press is `History::step`. A new place after going
   back ends Forward. It keeps the last 50 places while the app runs and is not stored. A place that is gone (a deleted thread) is dropped when a
-  step to it ends somewhere else.
+  step to it ends somewhere else; a thread counts as shown only once the hub has shown it, never from the cache or as "Loading…". Back first
+  shuts a view open in place of the thread's messages (`subview.rs`), and a step closes an open right-click menu.
 - `threads`: the thread above (Back) or below (Forward) in the sidebar, as the Previous thread and Next thread keys.
 - `off`: nothing, anywhere.
 
