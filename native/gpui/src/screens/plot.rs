@@ -148,7 +148,7 @@ impl Chunk {
             else {
                 let n = v.next() as usize;
                 for _ in 0..n.min(1 << 20) { if !v.more() { break; } let (x, y) = point(&mut v); pts.extend([x, y]); }
-                if mode == 0 { fan(&pts, &mut c.tris); if pts.len() >= 6 { c.polys.push(pts.clone()); is_poly = true; } } else { path(&pts, r, &mut c.caps); }
+                if mode == 0 { normalize_poly_winding(&mut pts); fan(&pts, &mut c.tris); if pts.len() >= 6 { c.polys.push(pts.clone()); is_poly = true; } } else { path(&pts, r, &mut c.caps); }
             }
             if !pts.is_empty() {
                 let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
@@ -173,14 +173,39 @@ fn path(p: &[f32], r: f32, caps: &mut Vec<f32>) {
     let mut k = 2;
     while k + 1 < p.len() { caps.extend([p[k - 2], p[k - 1], p[k], p[k + 1], r]); k += 2; }
 }
+/// Signed twice-area of a flat `[x0, y0, x1, y1, ...]` polygon, accumulated in f64 shifted by
+/// the first vertex so large board offsets (e.g. 150,000 um) never lose sign precision on small teardrops.
+pub fn poly_signed_area2(p: &[f32]) -> f64 {
+    let n = p.len() / 2;
+    if n < 3 { return 0.0; }
+    let (x0, y0) = (p[0] as f64, p[1] as f64);
+    let mut area = 0.0f64;
+    for k in 0..n {
+        let j = (k + 1) % n;
+        area += (p[2 * k] as f64 - x0) * (p[2 * j + 1] as f64 - y0)
+            - (p[2 * j] as f64 - x0) * (p[2 * k + 1] as f64 - y0);
+    }
+    area
+}
+/// Normalize a flat `[x0, y0, ...]` polygon ring to positive signed area (CW in KiCad Y-down),
+/// preserving fractured-ring holes while ensuring overlapping fills union cleanly under nonzero fill.
+pub fn normalize_poly_winding(p: &mut [f32]) {
+    if poly_signed_area2(p) < 0.0 {
+        let n = p.len() / 2;
+        for k in 0..n / 2 {
+            let j = n - 1 - k;
+            p.swap(2 * k, 2 * j);
+            p.swap(2 * k + 1, 2 * j + 1);
+        }
+    }
+}
 /// A polygon as a triangle fan, turned counter-clockwise.
 fn fan(p: &[f32], tris: &mut Vec<f32>) {
     let n = p.len() / 2;
     if n < 3 { return; }
-    let mut area = 0f32;
-    for k in 0..n { let j = (k + 1) % n; area += p[2 * k] * p[2 * j + 1] - p[2 * j] * p[2 * k + 1]; }
+    let area = poly_signed_area2(p);
     for k in 1..n - 1 {
-        let (a, b) = if area >= 0. { (k, k + 1) } else { (k + 1, k) };
+        let (a, b) = if area >= 0.0 { (k, k + 1) } else { (k + 1, k) };
         tris.extend([p[0], p[1], p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1]]);
     }
 }
@@ -698,5 +723,32 @@ mod tests {
         let mut s = Store::default();
         assert!(s.receive(&o).is_ok(), "deferred cache insertion must not self-evict head_hash mid-frame");
         assert_eq!(s.frame.as_ref().unwrap().chunks.len(), 5);
+    }
+    #[test] fn ccw_teardrop_at_large_board_coords_normalizes_to_positive_winding() {
+        // Concave curved teardrop at 150,000 um offset in CCW winding (negative signed area in Y-down).
+        // Naive f32 shoelace without origin shift loses precision here; shifted f64 must normalize it to > 0.
+        let mut poly = vec![
+            150_000.0f32, 100_100.0,
+            150_300.0, 100_120.0,
+            150_600.0, 100_220.0,
+            150_850.0, 100_450.0,
+            151_200.0, 100_000.0,
+            150_850.0, 99_550.0,
+            150_600.0, 99_780.0,
+            150_300.0, 99_880.0,
+            150_000.0, 99_900.0,
+        ];
+        // Reverse to guarantee CCW input
+        if poly_signed_area2(&poly) > 0.0 {
+            let n = poly.len() / 2;
+            for k in 0..n / 2 {
+                let j = n - 1 - k;
+                poly.swap(2 * k, 2 * j);
+                poly.swap(2 * k + 1, 2 * j + 1);
+            }
+        }
+        assert!(poly_signed_area2(&poly) < 0.0);
+        normalize_poly_winding(&mut poly);
+        assert!(poly_signed_area2(&poly) > 0.0, "normalized teardrop must have positive signed area");
     }
 }

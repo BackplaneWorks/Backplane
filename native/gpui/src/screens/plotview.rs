@@ -131,12 +131,18 @@ impl Geo {
     /// double-alpha cap overlap and up to 16x fewer draw calls.
     fn tessellate(chunks: &[std::sync::Arc<Chunk>], v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> Geo {
         let key = TessKey::of(chunks, v, Bounds::new(o, size(px(w), px(h))), pad);
-        // Group decoded stroke-only chunks by (layer, color, alpha, own, r) to chain segments across plotgen's 16 hash buckets.
-        type BucketKey = (u32, u32, u32, bool, u32);
-        let mut groups: std::collections::HashMap<BucketKey, Vec<usize>> = std::collections::HashMap::new();
+        // Group decoded stroke-only chunks by (layer, color, alpha, own, r) to chain segments across plotgen's 16 hash buckets,
+        // and decoded fill-only chunks by (layer, color, alpha, own) so overlapping pads, teardrops, and pours on the same
+        // translucent copper layer tessellate as one non-overlapping union with zero double-alpha seams.
+        type StrokeKey = (u32, u32, u32, bool, u32);
+        type FillKey = (u32, u32, u32, bool);
+        let mut stroke_groups: std::collections::HashMap<StrokeKey, Vec<usize>> = std::collections::HashMap::new();
+        let mut fill_groups: std::collections::HashMap<FillKey, Vec<usize>> = std::collections::HashMap::new();
         for (i, c) in chunks.iter().enumerate() {
             if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
-                groups.entry((c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits())).or_default().push(i);
+                stroke_groups.entry((c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits())).or_default().push(i);
+            } else if c.caps.is_empty() && !c.polys.is_empty() && !c.pieces.is_empty() {
+                fill_groups.entry((c.layer, c.color, c.alpha.to_bits(), c.own)).or_default().push(i);
             }
         }
         // Build work items: each item outputs into `slot_idx` (and marks sibling buckets as merged/None).
@@ -146,7 +152,16 @@ impl Geo {
             if merged_skip[i] { continue; }
             if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
                 let bk = (c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits());
-                if let Some(idxs) = groups.get(&bk) {
+                if let Some(idxs) = stroke_groups.get(&bk) {
+                    if idxs.len() > 1 && idxs[0] == i {
+                        for &sib in &idxs[1..] { merged_skip[sib] = true; }
+                        jobs.push((i, idxs.clone()));
+                        continue;
+                    }
+                }
+            } else if c.caps.is_empty() && !c.polys.is_empty() && !c.pieces.is_empty() {
+                let fk = (c.layer, c.color, c.alpha.to_bits(), c.own);
+                if let Some(idxs) = fill_groups.get(&fk) {
                     if idxs.len() > 1 && idxs[0] == i {
                         for &sib in &idxs[1..] { merged_skip[sib] = true; }
                         jobs.push((i, idxs.clone()));
@@ -164,7 +179,11 @@ impl Geo {
                 ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)), out)
             } else {
                 let group_cs: Vec<&Chunk> = idxs.iter().map(|&idx| chunks[idx].as_ref()).collect();
-                let (paths, out) = merged_stroke_paths(&group_cs, v_c, o, w, h, pad, sp_local);
+                let (paths, out) = if group_cs[0].caps.is_empty() {
+                    merged_fill_paths(&group_cs, v_c, o, w, h, pad, sp_local)
+                } else {
+                    merged_stroke_paths(&group_cs, v_c, o, w, h, pad, sp_local)
+                };
                 ((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(group_cs[0], 1.0), out)), out)
             }
         };
@@ -189,7 +208,11 @@ impl Geo {
                             chunk_paths(&cs[0], &v_copy, o, w, h, pad, measure.then_some(&mut local_sp))
                         } else {
                             let refs: Vec<&Chunk> = cs.iter().map(|c| c.as_ref()).collect();
-                            merged_stroke_paths(&refs, &v_copy, o, w, h, pad, measure.then_some(&mut local_sp))
+                            if refs[0].caps.is_empty() {
+                                merged_fill_paths(&refs, &v_copy, o, w, h, pad, measure.then_some(&mut local_sp))
+                            } else {
+                                merged_stroke_paths(&refs, &v_copy, o, w, h, pad, measure.then_some(&mut local_sp))
+                            }
                         };
                         (slot, (!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(&cs[0], 1.0), out)), out)
                     }).collect::<Vec<_>>();
@@ -230,17 +253,59 @@ impl Geo {
         let (w0, h0) = (f32::from_bits(prev.key.size[0]), f32::from_bits(prev.key.size[1]));
         let eff_pad = pad + shift;
         let ids: std::collections::HashMap<usize, usize> = prev.key.chunks.iter().enumerate().map(|(j, id)| (*id, j)).collect();
-        let mut per = Vec::with_capacity(chunks.len()); let mut culled = false; let mut made = 0;
-        for c in chunks {
+        // Mirror `tessellate`'s bucket grouping so merged stroke/fill groups stay merged across live replots.
+        type StrokeKey = (u32, u32, u32, bool, u32);
+        type FillKey = (u32, u32, u32, bool);
+        let mut stroke_groups: std::collections::HashMap<StrokeKey, Vec<usize>> = std::collections::HashMap::new();
+        let mut fill_groups: std::collections::HashMap<FillKey, Vec<usize>> = std::collections::HashMap::new();
+        for (i, c) in chunks.iter().enumerate() {
+            if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
+                stroke_groups.entry((c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits())).or_default().push(i);
+            } else if c.caps.is_empty() && !c.polys.is_empty() && !c.pieces.is_empty() {
+                fill_groups.entry((c.layer, c.color, c.alpha.to_bits(), c.own)).or_default().push(i);
+            }
+        }
+        let mut per: Vec<Option<(std::sync::Arc<Vec<Path<Pixels>>>, Hsla, bool)>> = vec![None; chunks.len()];
+        let mut merged_skip = vec![false; chunks.len()];
+        let mut culled = false; let mut made = 0;
+        for (i, c) in chunks.iter().enumerate() {
+            if merged_skip[i] { continue; }
+            let group_idxs: Option<&Vec<usize>> = if !c.caps.is_empty() && c.polys.is_empty() && !c.pieces.is_empty() {
+                stroke_groups.get(&(c.layer, c.color, c.alpha.to_bits(), c.own, c.r.to_bits())).filter(|v| v.len() > 1 && v[0] == i)
+            } else if c.caps.is_empty() && !c.polys.is_empty() && !c.pieces.is_empty() {
+                fill_groups.get(&(c.layer, c.color, c.alpha.to_bits(), c.own)).filter(|v| v.len() > 1 && v[0] == i)
+            } else { None };
+            if let Some(idxs) = group_idxs {
+                for &sib in &idxs[1..] { merged_skip[sib] = true; }
+                let all_kept = idxs.iter().all(|&k| ids.contains_key(&(std::sync::Arc::as_ptr(&chunks[k]) as usize)));
+                let keep = if all_kept {
+                    ids.get(&(std::sync::Arc::as_ptr(c) as usize)).and_then(|j| prev.chunks.get(*j)).and_then(|e| e.as_ref()).filter(|e| !e.2)
+                } else { None };
+                match keep {
+                    Some((paths, col, _)) => per[i] = Some((paths.clone(), *col, false)),
+                    None => {
+                        made += idxs.len();
+                        let refs: Vec<&Chunk> = idxs.iter().map(|&k| chunks[k].as_ref()).collect();
+                        let (paths, out) = if c.caps.is_empty() {
+                            merged_fill_paths(&refs, &v0, o0, w0, h0, eff_pad, sp.as_deref_mut())
+                        } else {
+                            merged_stroke_paths(&refs, &v0, o0, w0, h0, eff_pad, sp.as_deref_mut())
+                        };
+                        culled |= out;
+                        per[i] = (!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out));
+                    }
+                }
+                continue;
+            }
             // a kept chunk must be whole: one that was culled has paths only of what the old canvas and pad covered
             let keep = ids.get(&(std::sync::Arc::as_ptr(c) as usize)).and_then(|j| prev.chunks.get(*j)).and_then(|e| e.as_ref()).filter(|e| !e.2);
             match keep {
-                Some((paths, col, _)) => per.push(Some((paths.clone(), *col, false))),
+                Some((paths, col, _)) => per[i] = Some((paths.clone(), *col, false)),
                 None => {
                     made += 1;
                     let (paths, out) = chunk_paths(c, &v0, o0, w0, h0, eff_pad, sp.as_deref_mut());
                     culled |= out;
-                    per.push((!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out)));
+                    per[i] = (!paths.is_empty()).then(|| (std::sync::Arc::new(paths), color(c, 1.0), out));
                 }
             }
         }
@@ -512,6 +577,64 @@ fn merged_stroke_paths(cs: &[&Chunk], v: &View, o: Point<Pixels>, w: f32, h: f32
     (out, culled)
 }
 
+/// Tessellate a group of fill-only chunks sharing `(layer, color, alpha, own)` (plotgen's 16 hash buckets)
+/// into a single `PathBuilder::fill()` (`FillRule::NonZero`) with every polygon normalized to positive
+/// signed area. Overlapping pads, teardrops, and copper pours on the same translucent copper layer
+/// therefore tessellate into one non-overlapping union with zero missing wedges and zero double-alpha seams.
+fn merged_fill_paths(cs: &[&Chunk], v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> (Vec<Path<Pixels>>, bool) {
+    let mut out = Vec::new();
+    let mut culled = false;
+    let mut t = sp.as_ref().map(|_| std::time::Instant::now());
+    let mut lap = |k: usize, sp: &mut Option<&mut [f32; 3]>| { if let (Some(t), Some(sp)) = (t.as_mut(), sp.as_mut()) { let n = std::time::Instant::now(); sp[k] += n.duration_since(*t).as_secs_f32() * 1000.0; *t = n; } };
+
+    let poly_margin = 50. + pad;
+    let (pvx0, pvy0) = v.to_plot(-poly_margin, -poly_margin, w, h);
+    let (pvx1, pvy1) = v.to_plot(w + poly_margin, h + poly_margin, w, h);
+    let (pcx0, pcy0, pcx1, pcy1) = (-poly_margin, -poly_margin, w + poly_margin, h + poly_margin);
+
+    let mut pb = PathBuilder::fill().with_style(PathStyle::Fill(gpui::FillOptions::non_zero()));
+    let mut any = false;
+    let mut pts: Vec<(f32, f32)> = Vec::new();
+    let mut clipped: Vec<(f32, f32)> = Vec::new();
+
+    for &c in cs {
+        if c.has_bbox && (c.bbox[2] < pvx0 || c.bbox[0] > pvx1 || c.bbox[3] < pvy0 || c.bbox[1] > pvy1) {
+            culled = true;
+            continue;
+        }
+        let has_pb = c.poly_bboxes.len() == c.polys.len();
+        for (idx, poly) in c.polys.iter().enumerate() {
+            let needs_clip;
+            if has_pb {
+                let b = c.poly_bboxes[idx];
+                if b[2] < pvx0 || b[0] > pvx1 || b[3] < pvy0 || b[1] > pvy1 { culled = true; continue; }
+                needs_clip = b[0] < pvx0 || b[2] > pvx1 || b[1] < pvy0 || b[3] > pvy1;
+            } else {
+                let (mut minx, mut maxx, mut miny, mut maxy) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                for p in poly.chunks_exact(2) { let q = v.to_px(p[0], p[1], w, h); minx = minx.min(q.0); maxx = maxx.max(q.0); miny = miny.min(q.1); maxy = maxy.max(q.1); }
+                if maxx < pcx0 || minx > pcx1 || maxy < pcy0 || miny > pcy1 { culled = true; continue; }
+                needs_clip = minx < pcx0 || maxx > pcx1 || miny < pcy0 || maxy > pcy1;
+            }
+            outline(poly, v, w, h, &mut pts);
+            if pts.len() < 3 { continue; }
+            normalize_screen_winding(&mut pts);
+            let draw_pts: &[(f32, f32)] = if needs_clip {
+                clip_polygon(&pts, pcx0, pcy0, pcx1, pcy1, &mut clipped);
+                if clipped.len() < 3 { culled = true; continue; }
+                culled = true;
+                &clipped
+            } else {
+                &pts
+            };
+            for (i, p) in draw_pts.iter().enumerate() { let q = point(o.x + px(p.0), o.y + px(p.1)); if i == 0 { pb.move_to(q) } else { pb.line_to(q) } }
+            pb.close(); any = true;
+        }
+    }
+    lap(0, &mut sp);
+    if any { if let Ok(path) = pb.build() { lap(1, &mut sp); out.push(path); } }
+    (out, culled)
+}
+
 /// A chunk's geometry as paths in canvas pixels (its colour is the caller's: one chunk, one colour), and whether anything of it was culled
 /// for lying outside the canvas and `pad`. The chunk's stroke width is in micrometres on the capsule (radius = width / 2).
 fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, mut sp: Option<&mut [f32; 3]>) -> (Vec<Path<Pixels>>, bool) {
@@ -630,7 +753,7 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
         if any_dot { if let Ok(path) = dots.build() { lap(1, &mut sp); out.push(path); } }
     }
     if !c.polys.is_empty() {
-        let mut pb = PathBuilder::fill(); let mut any = false;
+        let mut pb = PathBuilder::fill().with_style(PathStyle::Fill(gpui::FillOptions::non_zero())); let mut any = false;
         let mut pts: Vec<(f32, f32)> = Vec::new();
         let mut clipped: Vec<(f32, f32)> = Vec::new();
         let has_pb = c.poly_bboxes.len() == c.polys.len();
@@ -652,6 +775,7 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
             }
             outline(poly, v, w, h, &mut pts);
             if pts.len() < 3 { continue; }
+            normalize_screen_winding(&mut pts);
             let draw_pts: &[(f32, f32)] = if needs_clip {
                 clip_polygon(&pts, pcx0, pcy0, pcx1, pcy1, &mut clipped);
                 if clipped.len() < 3 { culled = true; continue; }
@@ -696,6 +820,20 @@ pub fn outline(poly: &[f32], v: &View, w: f32, h: f32, out: &mut Vec<(f32, f32)>
     }
     // the last point kept may sit on the first: the outline closes there anyway
     while out.len() > 1 { let (f, l) = (out[0], out[out.len() - 1]); if (f.0 - l.0).abs() < FINE && (f.1 - l.1).abs() < FINE { out.pop(); } else { break } }
+}
+/// Ensure a screen-space polygon ring has positive signed area (CW in Y-down screen coordinates)
+/// using origin-shifted f64 shoelace accumulation so overlapping fills (pads, teardrops, pours)
+/// always have matching winding under `FillRule::NonZero` and never cancel each other out.
+pub fn normalize_screen_winding(pts: &mut [(f32, f32)]) {
+    if pts.len() < 3 { return; }
+    let (x0, y0) = (pts[0].0 as f64, pts[0].1 as f64);
+    let mut area2 = 0.0f64;
+    for i in 0..pts.len() {
+        let j = (i + 1) % pts.len();
+        area2 += (pts[i].0 as f64 - x0) * (pts[j].1 as f64 - y0)
+            - (pts[j].0 as f64 - x0) * (pts[i].1 as f64 - y0);
+    }
+    if area2 < 0.0 { pts.reverse(); }
 }
 
 /// Resolve what a tap should select given the currently picked piece, whether a probe is active, and the hit under the cursor.
@@ -2013,5 +2151,204 @@ mod tests {
         assert!(should_double_click_fit(true, 2, true, false), "double-clicking empty off-board background still fits");
         assert!(!should_double_click_fit(true, 1, true, false), "single click off-board clears selection without fitting");
         assert!(!should_double_click_fit(true, 2, false, false), "drag release never triggers double-click fit");
+    }
+    #[test] fn overlapping_pad_and_opposite_winding_teardrops_union_without_holes_or_double_alpha() {
+        // SMD pad centered at (0, 0), 1400 x 800 um (CW in Y-down)
+        let pad = vec![
+            -700., -400., 700., -400., 700., 400., -700., 400.,
+        ];
+        // Right concave curved teardrop entering from x=+1500 into pad center (CCW in Y-down — opposite of pad!)
+        let td_right_ccw = vec![
+            1500., -80., 1200., -110., 950., -200., 720., -360.,
+            0., 0.,
+            720., 360., 950., 200., 1200., 110., 1500., 80.,
+        ];
+        // Left concave curved teardrop entering from x=-1500 into pad center (CW in Y-down)
+        let td_left_cw = vec![
+            -1500., -80., -1200., -110., -950., -200., -720., -360.,
+            0., 0.,
+            -720., 360., -950., 200., -1200., 110., -1500., 80.,
+        ];
+        let mk_fill = |polys: Vec<Vec<f32>>| {
+            let mut pieces = Vec::new();
+            let mut pts = Vec::new();
+            let mut poly_bboxes = Vec::new();
+            for poly in &polys {
+                let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                for q in poly.chunks_exact(2) { x0 = x0.min(q[0]); x1 = x1.max(q[0]); y0 = y0.min(q[1]); y1 = y1.max(q[1]); }
+                poly_bboxes.push([x0, y0, x1, y1]);
+                pieces.push(super::super::plot::Piece { info: 0, bbox: [x0, y0, x1, y1], at: pts.len() as u32, n: (poly.len() / 2) as u32, kind: 0 });
+                pts.extend_from_slice(poly);
+            }
+            std::sync::Arc::new(Chunk { layer: 12, color: 0xc86446, alpha: 0.75, polys, poly_bboxes, bbox: [-1500., -400., 1500., 400.], has_bbox: true, pieces, pts, ..Default::default() })
+        };
+        // Put pad + right CCW teardrop in bucket 0, left CW teardrop in bucket 1 (simulating plotgen's 16 hash buckets).
+        let c0 = mk_fill(vec![pad.clone(), td_right_ccw.clone()]);
+        let c1 = mk_fill(vec![td_left_cw.clone()]);
+        let v = View { cx: 0., cy: 0., scale: 0.1 };
+        let bd = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(200.)));
+        let geo = Geo::tessellate(&[c0.clone(), c1.clone()], &v, bd.origin, 400., 200., 0.0, None);
+        // Both fill buckets on F.Cu must merge into a single draw call (slot 0 present, slot 1 merged/None) -> zero double-alpha seams!
+        assert!(geo.chunks[0].is_some(), "merged fill group emits into first bucket");
+        assert!(geo.chunks[1].is_none(), "sibling fill bucket is merged so pad & teardrops never double-alpha");
+        // Geo::renew with unchanged chunks must keep the merged group intact (0 re-tessellated).
+        let (kept, made) = Geo::renew(Some(&geo), &[c0.clone(), c1.clone()], &v, bd.origin, 400., 200., 0.0, None);
+        assert_eq!(made, 0, "unchanged merged fill group must be reused");
+        assert!(kept.chunks[0].is_some() && kept.chunks[1].is_none());
+
+        // Verify tessellated geometry covers the pad center, right overlap wedge, and both curved necks with ZERO holes and ZERO overlapping triangles.
+        let mut fb = lyon::path::Path::builder();
+        for poly in [&pad, &td_right_ccw, &td_left_cw] {
+            let mut scr: Vec<(f32, f32)> = poly.chunks_exact(2).map(|q| v.to_px(q[0], q[1], 400., 200.)).collect();
+            normalize_screen_winding(&mut scr);
+            for (i, &(x, y)) in scr.iter().enumerate() {
+                if i == 0 { fb.begin(lyon::math::point(x, y)); } else { fb.line_to(lyon::math::point(x, y)); }
+            }
+            fb.end(true);
+        }
+        let path = fb.build();
+        let mut geom: lyon::tessellation::VertexBuffers<[f32; 2], u32> = lyon::tessellation::VertexBuffers::new();
+        let mut tess = lyon::tessellation::FillTessellator::new();
+        tess.tessellate_path(&path, &lyon::tessellation::FillOptions::non_zero(), &mut lyon::tessellation::BuffersBuilder::new(&mut geom, |fv: lyon::tessellation::FillVertex| [fv.position().x, fv.position().y])).expect("tessellate");
+        let hits_at = |wx: f32, wy: f32| -> usize {
+            let (px0, py0) = v.to_px(wx, wy, 400., 200.);
+            geom.indices.chunks_exact(3).filter(|tri| {
+                let [a, b, c] = [geom.vertices[tri[0] as usize], geom.vertices[tri[1] as usize], geom.vertices[tri[2] as usize]];
+                let s1 = (b[0] - a[0]) * (py0 - a[1]) - (b[1] - a[1]) * (px0 - a[0]);
+                let s2 = (c[0] - b[0]) * (py0 - b[1]) - (c[1] - b[1]) * (px0 - b[0]);
+                let s3 = (a[0] - c[0]) * (py0 - c[1]) - (a[1] - c[1]) * (px0 - c[0]);
+                (s1 >= 0. && s2 >= 0. && s3 >= 0.) || (s1 <= 0. && s2 <= 0. && s3 <= 0.)
+            }).count()
+        };
+        // Every probe point inside the pad, inside the right-teardrop overlap wedge, and inside both curved necks must be covered EXACTLY ONCE.
+        for (label, wx, wy) in [
+            ("pad center", 0., 100.),
+            ("right overlap wedge (formerly missing hole!)", 450., 0.),
+            ("left overlap wedge (formerly double-alpha!)", -450., 0.),
+            ("right curved neck", 1100., 0.),
+            ("left curved neck", -1100., 0.),
+        ] {
+            assert_eq!(hits_at(wx, wy), 1, "{label} at ({wx}, {wy}) must be covered by exactly 1 triangle");
+        }
+        // Outside the concave curved flank must NOT be filled (no naive triangle-fan chord spanning the concavity!).
+        assert_eq!(hits_at(1150., -260.), 0, "concave exterior above right curved flank must stay empty");
+        assert_eq!(hits_at(-1150., 260.), 0, "concave exterior below left curved flank must stay empty");
+    }
+    /// Visual before/after close-up capture of curved teardrops entering opposite sides of SMD pads.
+    /// Run with: `TEARDROP_SHOT_DIR=/path cargo test --offline capture_teardrop_before_after_shots -- --ignored --nocapture`
+    #[test] #[ignore] fn capture_teardrop_before_after_shots() {
+        let dir = std::env::var("TEARDROP_SHOT_DIR").unwrap_or_else(|_| ".".into());
+        let (w, h) = (960u32, 480u32);
+        let (wf, hf) = (w as f32, h as f32);
+        let bg = [0x64u8, 0x86, 0x9a, 0xff];
+        let cu_rgb = 0xd0785au32;
+        let cu_a = 0.78f32;
+        let roundrect = |cx: f32, cy: f32, rw: f32, rh: f32, r: f32| -> Vec<(f32, f32)> {
+            let (hw, hh) = (rw * 0.5, rh * 0.5);
+            let (ix, iy) = (hw - r, hh - r);
+            let corners = [
+                (ix, -iy, -std::f32::consts::FRAC_PI_2, 0.0),
+                (ix, iy, 0.0, std::f32::consts::FRAC_PI_2),
+                (-ix, iy, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
+                (-ix, -iy, std::f32::consts::PI, std::f32::consts::PI * 1.5),
+            ];
+            let mut out = Vec::new();
+            for (ox, oy, a0, a1) in corners {
+                for i in 0..=8 {
+                    let a = a0 + (a1 - a0) * (i as f32 / 8.0);
+                    out.push((cx + ox + r * a.cos(), cy + oy + r * a.sin()));
+                }
+            }
+            out
+        };
+        // Curved concave teardrop entering a pad from x_neck toward x_tip inside pad
+        let curved_td = |x_neck: f32, y_c: f32, x_pad_edge: f32, x_tip: f32, half_neck: f32, half_flare: f32, ccw: bool| -> Vec<(f32, f32)> {
+            let mut pts = Vec::new();
+            let steps = 12usize;
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let x = x_neck + (x_pad_edge - x_neck) * t;
+                let y = y_c - (half_neck + (half_flare - half_neck) * t * t);
+                pts.push((x, y));
+            }
+            pts.push((x_tip, y_c));
+            for i in (0..=steps).rev() {
+                let t = i as f32 / steps as f32;
+                let x = x_neck + (x_pad_edge - x_neck) * t;
+                let y = y_c + (half_neck + (half_flare - half_neck) * t * t);
+                pts.push((x, y));
+            }
+            if ccw { pts.reverse(); }
+            pts
+        };
+        let pad_l = roundrect(290., 240., 170., 110., 26.);
+        let pad_r = roundrect(620., 240., 170., 110., 26.);
+        let td_l_out = curved_td(110., 240., 210., 305., 14., 52., true);
+        let td_l_mid = curved_td(455., 240., 370., 275., 14., 52., false);
+        let td_r_mid = curved_td(455., 240., 540., 635., 14., 52., false);
+        let td_r_out = curved_td(800., 240., 700., 605., 14., 52., true);
+        let track_r = vec![(795., 226.), (950., 226.), (950., 254.), (795., 254.)];
+        let track_l = vec![(10., 226.), (115., 226.), (115., 254.), (10., 254.)];
+        let track_m = vec![(445., 226.), (465., 226.), (465., 254.), (445., 254.)];
+
+        let raster_tris = |img: &mut [u8], verts: &[[f32; 2]], idxs: &[u32], color: u32, alpha: f32| {
+            let (sr, sg, sb) = (((color >> 16) & 255) as f32, ((color >> 8) & 255) as f32, (color & 255) as f32);
+            let a = alpha.clamp(0.0, 1.0);
+            for tri in idxs.chunks_exact(3) {
+                let [p0, p1, p2] = [verts[tri[0] as usize], verts[tri[1] as usize], verts[tri[2] as usize]];
+                let minx = p0[0].min(p1[0]).min(p2[0]).floor().max(0.0) as i32;
+                let maxx = p0[0].max(p1[0]).max(p2[0]).ceil().min(wf - 1.0) as i32;
+                let miny = p0[1].min(p1[1]).min(p2[1]).floor().max(0.0) as i32;
+                let maxy = p0[1].max(p1[1]).max(p2[1]).ceil().min(hf - 1.0) as i32;
+                let edge = |ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32| (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+                let area = edge(p0[0], p0[1], p1[0], p1[1], p2[0], p2[1]);
+                if area.abs() < 1e-6 { continue; }
+                let sign = if area > 0.0 { 1.0 } else { -1.0 };
+                for y in miny..=maxy {
+                    for x in minx..=maxx {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        if edge(p0[0], p0[1], p1[0], p1[1], px, py) * sign >= 0.0
+                            && edge(p1[0], p1[1], p2[0], p2[1], px, py) * sign >= 0.0
+                            && edge(p2[0], p2[1], p0[0], p0[1], px, py) * sign >= 0.0
+                        {
+                            let i = ((y as u32 * w + x as u32) * 4) as usize;
+                            img[i] = (sr * a + img[i] as f32 * (1.0 - a)).round() as u8;
+                            img[i + 1] = (sg * a + img[i + 1] as f32 * (1.0 - a)).round() as u8;
+                            img[i + 2] = (sb * a + img[i + 2] as f32 * (1.0 - a)).round() as u8;
+                        }
+                    }
+                }
+            }
+        };
+        let fill_polys = |img: &mut [u8], polys: &[&[(f32, f32)]], opts: lyon::tessellation::FillOptions, norm: bool| {
+            let mut fb = lyon::path::Path::builder();
+            for &poly in polys {
+                let mut pts = poly.to_vec();
+                if norm { normalize_screen_winding(&mut pts); }
+                for (i, &(x, y)) in pts.iter().enumerate() {
+                    if i == 0 { fb.begin(lyon::math::point(x, y)); } else { fb.line_to(lyon::math::point(x, y)); }
+                }
+                fb.end(true);
+            }
+            let path = fb.build();
+            let mut geom: lyon::tessellation::VertexBuffers<[f32; 2], u32> = lyon::tessellation::VertexBuffers::new();
+            let mut tess = lyon::tessellation::FillTessellator::new();
+            tess.tessellate_path(&path, &opts, &mut lyon::tessellation::BuffersBuilder::new(&mut geom, |fv: lyon::tessellation::FillVertex| [fv.position().x, fv.position().y])).unwrap();
+            raster_tris(img, &geom.vertices, &geom.indices, cu_rgb, cu_a);
+        };
+
+        // BEFORE: unmerged buckets + FillOptions::even_odd() (old PathBuilder::fill() default) without winding normalization.
+        // Bucket 0 has pads + outer CCW teardrops (EvenOdd punches missing wedges); Bucket 1 has inner teardrops (double-alpha X seams).
+        let mut before = vec![0u8; (w * h * 4) as usize];
+        for px in before.chunks_exact_mut(4) { px.copy_from_slice(&bg); }
+        fill_polys(&mut before, &[&pad_l, &pad_r, &td_l_out, &td_r_out], lyon::tessellation::FillOptions::even_odd(), false);
+        fill_polys(&mut before, &[&td_l_mid, &td_r_mid, &track_l, &track_m, &track_r], lyon::tessellation::FillOptions::even_odd(), false);
+        image::save_buffer(format!("{dir}/teardrop_before.png"), &before, w, h, image::ColorType::Rgba8).unwrap();
+
+        // AFTER: merged fill group + normalize_screen_winding + FillOptions::non_zero().
+        let mut after = vec![0u8; (w * h * 4) as usize];
+        for px in after.chunks_exact_mut(4) { px.copy_from_slice(&bg); }
+        fill_polys(&mut after, &[&pad_l, &pad_r, &td_l_out, &td_l_mid, &td_r_mid, &td_r_out, &track_l, &track_m, &track_r], lyon::tessellation::FillOptions::non_zero(), true);
+        image::save_buffer(format!("{dir}/teardrop_after.png"), &after, w, h, image::ColorType::Rgba8).unwrap();
     }
 }

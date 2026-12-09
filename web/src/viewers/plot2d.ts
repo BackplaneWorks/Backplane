@@ -470,7 +470,8 @@ export class Plot2DViewer {
     const ex0 = vx0 - pad, ey0 = vy0 - pad, ex1 = vx1 + pad, ey1 = vy1 + pad;
 
     if (ch.mode === 0) {
-      // Fill polygons with screen-space sub-pixel vertex decimation
+      // Fill polygons with screen-space sub-pixel vertex decimation and consistent CW winding
+      // (positive signed area in Y-down) so overlapping pads & teardrops never cancel under nonzero fill.
       ctx.fillStyle = baseColor;
       ctx.beginPath();
       let count = 0;
@@ -478,10 +479,20 @@ export class Plot2DViewer {
         const p = ch.pieces[pi];
         if (p.x1 < ex0 || p.x0 > ex1 || p.y1 < ey0 || p.y0 > ey1) continue;
         if (p.n < 3) continue;
-        let lx = (pts[p.at] - cx) * scale + halfW;
-        let ly = (pts[p.at + 1] - cy) * scale + halfH;
+        const ox = pts[p.at], oy = pts[p.at + 1];
+        let area2 = 0;
+        for (let k = 0; k < p.n; k++) {
+          const j = (k + 1) % p.n;
+          area2 += (pts[p.at + k * 2] - ox) * (pts[p.at + j * 2 + 1] - oy)
+            - (pts[p.at + j * 2] - ox) * (pts[p.at + k * 2 + 1] - oy);
+        }
+        const rev = area2 < 0;
+        const firstIdx = rev ? p.n - 1 : 0;
+        let lx = (pts[p.at + firstIdx * 2] - cx) * scale + halfW;
+        let ly = (pts[p.at + firstIdx * 2 + 1] - cy) * scale + halfH;
         ctx.moveTo(lx, ly);
-        for (let k = 1; k < p.n; k++) {
+        for (let step = 1; step < p.n; step++) {
+          const k = rev ? p.n - 1 - step : step;
           const sx = (pts[p.at + k * 2] - cx) * scale + halfW;
           const sy = (pts[p.at + k * 2 + 1] - cy) * scale + halfH;
           if (Math.abs(sx - lx) < FINE_PX && Math.abs(sy - ly) < FINE_PX) continue;

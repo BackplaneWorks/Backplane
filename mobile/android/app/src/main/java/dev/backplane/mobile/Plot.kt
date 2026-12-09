@@ -163,17 +163,22 @@ class PlotChunk(val layer: Int, val color: Int, val alpha: Float, val own: Boole
         }
 
         // a polygon as a triangle fan, turned counter-clockwise, so the
-        // stencil's winding count fills every polygon of a layer as one union
+        // stencil's winding count fills every polygon of a layer as one union.
+        // Accumulate shifted signed area in Double so small teardrops at large board
+        // coordinates (e.g. 150,000 um) never lose sign precision in Float32.
         private fun fan(p: FloatArray, n: Int, tris: Floats) {
             if (n < 3) return
-            var area = 0f
+            val x0 = p[0].toDouble()
+            val y0 = p[1].toDouble()
+            var area = 0.0
             for (k in 0 until n) {
                 val j = (k + 1) % n
-                area += p[2 * k] * p[2 * j + 1] - p[2 * j] * p[2 * k + 1]
+                area += (p[2 * k].toDouble() - x0) * (p[2 * j + 1].toDouble() - y0) -
+                    (p[2 * j].toDouble() - x0) * (p[2 * k + 1].toDouble() - y0)
             }
             for (k in 1 until n - 1) {
-                val a = if (area >= 0) k else k + 1
-                val b = if (area >= 0) k + 1 else k
+                val a = if (area >= 0.0) k else k + 1
+                val b = if (area >= 0.0) k + 1 else k
                 tris.add(p[0], p[1], p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1])
             }
         }
