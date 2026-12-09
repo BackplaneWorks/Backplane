@@ -742,7 +742,7 @@ mod tests {
         assert!(s(&rs[0], "note").contains("assistant runs on cloud-vm."));
         assert_eq!((rs[1]["step"].as_str(), s(&rs[1]["buttons"][0], "action")), (Some("done"), "machine-steps-hide"));
         assert_eq!(s(&rs[3], "note"), "Cloud VM · Connected · Uberbot runs here\nhttp://127.0.0.1:3796");
-        assert_eq!(rs[4]["buttons"], json!([{"label": "Move Uberbot back to this computer", "action": "machine-home", "value": "back", "on": false}, {"label": "Reclaim here now", "action": "machine-home-reclaim-ask", "value": "reclaim", "on": false}]));
+        assert_eq!(rs[4]["buttons"], json!([{"label": "Move back", "action": "machine-home", "value": "back", "on": false}, {"label": "Reclaim here now", "action": "machine-home-reclaim-ask", "value": "reclaim", "on": false}]));
         // put away: the machine's own row has the agents and the button
         let rs = page(&Facts { hidden: vec!["p1".into()], ..facts(&d, &info, &at) }, &|_| String::new());
         assert_eq!(labels(&rs)[..3], ["This computer: desk", "Your machines", "cloud-vm"]);

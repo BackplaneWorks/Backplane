@@ -5929,6 +5929,7 @@ machines.setup.ui.moves = Moves
 machines.setup.ui.stays = Stays
 machines.setup.ui.available = Available
 machines.setup.ui.connecting = Connecting
+machines.setup.ui.reconnecting = Reconnecting
 machines.setup.ui.failed = Failed
 machines.setup.ui.paired = Paired
 machines.setup.ui.absent = Not installed

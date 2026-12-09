@@ -5952,6 +5952,7 @@ machines.setup.ui.moves = 移動するもの
 machines.setup.ui.stays = ここに残るもの
 machines.setup.ui.available = 利用可能
 machines.setup.ui.connecting = 接続中
+machines.setup.ui.reconnecting = 再接続中
 machines.setup.ui.failed = 失敗
 machines.setup.ui.paired = ペアリング済み
 machines.setup.ui.absent = 未インストール

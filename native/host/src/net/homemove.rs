@@ -1101,6 +1101,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }
         }
         "home.finish" => {
+            let _guard = hub.home_move.ownership.lock().await;
             *hub.home_move.seen.lock().unwrap() = None;
             let mut ev: Vec<Value> = p["revive"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| matches!(gs(e, "$"), "BotSet" | "RoomSet" | "HookSet" | "UberSet")).collect();
             let now = now_s();
@@ -1812,7 +1813,7 @@ pub fn evaluate_preflight_response(
         }
         if cb["ok"] != true {
             all_reasons.push(format!(
-                "{name} cannot reach this computer back over the peer link. Check your network connection so move-back and remote tools can work."
+                "{name} cannot reach this computer back over the network. Check your connection so move-back and remote tools can work."
             ));
         } else {
             all_reasons.push(format!(
@@ -2668,7 +2669,7 @@ pub fn rows_with(
                     vec![]
                 } else {
                     vec![
-                        btn("Move Uberbot back to this computer", "back"),
+                        btn("Move back", "back"),
                         json!({"label": "Reclaim here now", "action": "machine-home-reclaim-ask", "value": "reclaim", "on": false}),
                     ]
                 },
@@ -2780,12 +2781,15 @@ pub fn rows_with(
                 b["phase"] = json!("failed");
                 blocked_rows.push(b);
             } else if prov_blocked {
-                let reason = pf
-                    .and_then(|p| p["reasons"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
-                    .unwrap_or("Uberbot's AI provider is not signed in on this machine.");
+                let prov_id = pf.map(|p| gs(p, "uber")).unwrap_or("claude");
+                let prov_name = crate::present::onboard::AGENTS
+                    .iter()
+                    .find(|a| a.id == prov_id)
+                    .map_or("its AI provider", |a| a.name);
+                let reason = format!("Uberbot needs {prov_name} signed in on {lname} to answer messages.");
                 let mut b = row(
                     &format!("Sign in required on {lname}"),
-                    reason,
+                    &reason,
                     vec![
                         json!({"label": "Sign in agents", "action": "machine-signin-open", "value": lid, "on": true}),
                         json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
@@ -2793,7 +2797,7 @@ pub fn rows_with(
                 );
                 b["sub"] = json!(true);
                 b["tone"] = json!("warn");
-                b["phase"] = json!("blocked");
+                b["phase"] = json!("signin");
                 blocked_rows.push(b);
             } else if !moving {
                 buttons.push(btn(&format!("Move Uberbot to {lname}"), lid));
@@ -2813,7 +2817,7 @@ pub fn rows_with(
     if uber && !has_remote_holder && rec.is_object() && rec["dismissed"] != true && rec["epoch"].as_u64().unwrap_or(0) > 0 {
         let from_name = if gs(&rec, "from_name").is_empty() { "the previous machine" } else { gs(&rec, "from_name") };
         let demoted = rec["demoted"] == true;
-        let (label, note, tone) = if demoted {
+        let (label, note, tone, btns) = if demoted {
             let n_bots = rec["retired_bots"].as_u64().unwrap_or(0);
             let n_routines = rec["retired_routines"].as_u64().unwrap_or(0);
             let detail = if n_bots > 0 || n_routines > 0 {
@@ -2827,19 +2831,17 @@ pub fn rows_with(
                 format!("Old copy on {from_name} stopped"),
                 format!("Uberbot is active on this computer. {from_name} reconnected and its old copy was stopped{detail} so routines cannot run twice. Moving Uberbot back later restores your routines."),
                 "ok",
+                vec![json!({"label": "Dismiss", "action": "machine-home-reclaim-dismiss", "value": "reclaim", "on": false})],
             )
         } else {
             (
                 "Uberbot reclaimed on this computer".to_string(),
-                format!("Uberbot is running on this computer again. Waiting for {from_name} to reconnect so its old copy can be stopped automatically."),
+                format!("Uberbot is running on this computer again. Until {from_name} reconnects, routines may still run on both machines — its old copy will be stopped automatically as soon as it reconnects."),
                 "warn",
+                vec![],
             )
         };
-        let mut x = row(
-            &label,
-            &note,
-            vec![json!({"label": "Dismiss", "action": "machine-home-reclaim-dismiss", "value": "reclaim", "on": false})],
-        );
+        let mut x = row(&label, &note, btns);
         x["sub"] = json!(true);
         x["tone"] = json!(tone);
         r.push(x);
@@ -2891,7 +2893,7 @@ pub fn rows_with(
                 } else {
                     String::new()
                 };
-                format!("Reconnecting (attempt {attempt} of {max_attempts}){step_part} — paused, will resume automatically.")
+                format!("Attempt {attempt} of {max_attempts}{step_part} — paused, will resume automatically.")
             }
             "moving" if step == "back" => "Moving back to this computer now.".to_string(),
             "moving" => progress_summary(step, gs(&mv, "note")),
@@ -2928,11 +2930,7 @@ pub fn rows_with(
             }
             buttons.push(json!({"label": "Dismiss", "action": "machine-home-dismiss", "value": "dismiss", "on": false}));
         }
-        let mut x = row(
-            if is_retrying { "Uberbot move · Reconnecting" } else { "Uberbot move" },
-            note.trim(),
-            buttons,
-        );
+        let mut x = row("Uberbot move", note.trim(), buttons);
         if is_retrying {
             x["tone"] = json!("warn");
             x["phase"] = json!("retrying");
@@ -3115,7 +3113,7 @@ mod tests {
         let r = rows(true, "", "", &linked); assert_eq!(r.len(), 1); assert_eq!(r[0]["label"], "Uberbot"); assert_eq!(r[0]["buttons"].as_array().unwrap().len(), 1, "only a paired machine");
         assert_eq!((r[0]["buttons"][0]["action"].as_str(), r[0]["buttons"][0]["value"].as_str(), r[0]["buttons"][0]["label"].as_str()), (Some("machine-home"), Some("L1"), Some("Move Uberbot to cloud-vm")));
         let at = json!({"link":"L1","name":"cloud-vm","url":"u","at":1}).to_string();
-        let r = rows(false, &at, "", &linked); assert!(r[0]["note"].as_str().unwrap().starts_with("Runs on cloud-vm")); assert_eq!((r[0]["buttons"][0]["value"].as_str(), r[0]["buttons"][0]["label"].as_str()), (Some("back"), Some("Move Uberbot back to this computer")));
+        let r = rows(false, &at, "", &linked); assert!(r[0]["note"].as_str().unwrap().starts_with("Runs on cloud-vm")); assert_eq!((r[0]["buttons"][0]["value"].as_str(), r[0]["buttons"][0]["label"].as_str()), (Some("back"), Some("Move back")));
         assert!(rows(false, "", "", &linked).is_empty(), "no uberbot here and none elsewhere: nothing to move");
         assert!(rows(true, "", "", &json!([])).is_empty(), "nowhere to move it from this row (a set-up list has the move as its step)");
         let mv = json!({"state":"moving","step":"log","note":"94000 events"}).to_string(); let r = rows(true, "", &mv, &linked); assert!(r[0]["buttons"].as_array().unwrap().is_empty() && r[1]["note"].as_str().unwrap().starts_with("Copying history: 94000 events"));
@@ -4168,7 +4166,7 @@ mod tests {
         // 8. UI rows: retrying during away-flap has tone="warn", phase="retrying", AND preserves progress bar + step!
         let mv_retry = json!({"state": "moving", "step": "retrying", "prev_step": "files", "prev_note": "7 / 12 files", "done": 7, "total": 12, "retrying": true, "attempt": 3, "max_attempts": 5}).to_string();
         let rs_retry = rows_with(true, "", &mv_retry, &offer, "", "", false, false);
-        let r_row = rs_retry.iter().find(|r| r["label"] == "Uberbot move · Reconnecting").unwrap();
+        let r_row = rs_retry.iter().find(|r| r["label"] == "Uberbot move").unwrap();
         assert_eq!((r_row["tone"].as_str(), r_row["phase"].as_str()), (Some("warn"), Some("retrying")));
         assert!(r_row["progress"].as_f64().unwrap() > 0.5, "progress bar must stay visible during retry: {r_row}");
         assert!(r_row["note"].as_str().unwrap().contains("7 / 12 files"), "step progress must stay visible during retry: {r_row}");

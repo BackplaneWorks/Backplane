@@ -71,7 +71,7 @@ export function setupStatus(row: SetupRow): string {
   const cloud: Record<string,string> = {available:"Available",connecting:"Connecting",failed:"Failed",paired:"Paired"};
   const agent: Record<string,string> = {absent:"Not installed",installing:"Installing",installed:"Installed","signing-in":"Signing in",
     "device-code":"Waiting for browser",oauth:"Waiting for browser",verifying:"Verifying","signed-in":"Signed in",failed:"Failed"};
-  const transfer: Record<string,string> = {moving:"Moving",retrying:"Reconnecting",blocked:"Update required"};
+  const transfer: Record<string,string> = {moving:"Moving",retrying:"Reconnecting",blocked:"Update required",signin:"Sign-in required"};
   return (row.vmId ? cloud[phase] : row.provider ? agent[phase] : transfer[phase]) ?? "";
 }
 
@@ -122,7 +122,7 @@ export class MachineSetup {
         t("web.machines.hint.move.stays", undefined, {here:trs("this computer")}),
       ].join(" ");
       this.names = new Map(page.rows.filter(row => row.machine).map(row => [row.machine!,row.label]));
-      const display = setupRows(page.rows);
+      const display = setupRows(page.rows.filter(row => !(!row.sub && row.label === "Fleet updates" && row.buttons?.some(b => b.action === "fleet-update-start"))));
       const fingerprint = JSON.stringify(display);
       if (this.fingerprint !== fingerprint) {
         // Keep an unchanged form (and its input) when a different provider changes status.
@@ -176,7 +176,12 @@ export class MachineSetup {
     const code = row.phase === "device-code" ? row.deviceCode : undefined;
     const note = (row.note ?? "").split("\n").filter(line =>
       !(code && line.includes(code)) && !(row.readiness && /^(Moves to |Stays on )/.test(line))).map(trs).join("\n");
-    if (note) content.append(element("div","bp-settings-row-detail" + (row.tone === "bad" ? " bp-bad" : row.tone === "warn" ? " bp-warn" : row.tone === "ok" ? " bp-ok" : ""),note));
+    if (note) {
+      const detail = element("div","bp-settings-row-detail" + (row.tone === "bad" ? " bp-bad" : row.tone === "warn" ? " bp-warn" : row.tone === "ok" ? " bp-ok" : ""),note);
+      if (row.tone === "ok") detail.style.color = "var(--ok, #3fb950)";
+      else if (row.tone === "warn") detail.style.color = "var(--warn, #d29922)";
+      content.append(detail);
+    }
     if (typeof row.progress === "number" && Number.isFinite(row.progress)) {
       const pct = Math.max(0, Math.min(1, row.progress)) * 100;
       const track = element("div","bp-move-progress");
