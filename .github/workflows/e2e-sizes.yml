@@ -93,7 +93,7 @@ jobs:
           wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
           mkdir -p sizes-desktop
           cp native/host/target/debug/backplane-hub native/gpui/target/debug/backplane-gpui sizes-desktop/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sizes-desktop-ubuntu-22.04
           path: sizes-desktop
@@ -135,7 +135,7 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/sizes/report.md" ] && cat "$RUNNER_TEMP/sizes/report.md" >> "$GITHUB_STEP_SUMMARY"
           true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: sizes-ubuntu-22.04-${{ matrix.size }}
@@ -198,7 +198,7 @@ jobs:
           wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
           mkdir -p sizes-desktop
           cp native/host/target/debug/backplane-hub.exe native/gpui/target/debug/backplane-gpui.exe sizes-desktop/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sizes-desktop-windows-latest
           path: sizes-desktop
@@ -239,7 +239,7 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/sizes/report.md" ] && cat "$RUNNER_TEMP/sizes/report.md" >> "$GITHUB_STEP_SUMMARY"
           true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: sizes-windows-latest-${{ matrix.size }}
@@ -281,7 +281,7 @@ jobs:
           wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
           mkdir -p sizes-desktop
           cp native/host/target/debug/backplane-hub native/gpui/target/debug/backplane-gpui sizes-desktop/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sizes-desktop-macos-latest
           path: sizes-desktop
@@ -322,7 +322,7 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/sizes/report.md" ] && cat "$RUNNER_TEMP/sizes/report.md" >> "$GITHUB_STEP_SUMMARY"
           true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: sizes-macos-latest-${{ matrix.size }}
@@ -363,7 +363,7 @@ jobs:
           wait $a; ra=$?; wait $b; rb=$?; [ $((ra | rb)) -eq 0 ] || exit 1
           mkdir sizes-build
           cp native/host/target/debug/backplane-hub mobile/android/app/build/outputs/apk/debug/app-debug.apk sizes-build/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: sizes-build, path: sizes-build, retention-days: 1 }
 
   android:
@@ -404,7 +404,7 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/sizes-android/report.md" ] && cat "$RUNNER_TEMP/sizes-android/report.md" >> "$GITHUB_STEP_SUMMARY"
           true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: sizes-android-${{ matrix.size }}-${{ matrix.orient }}
@@ -458,7 +458,7 @@ jobs:
         with:
           path: mobile/ios/build/dd
           key: ${{ steps.ios-dd-cache.outputs.cache-primary-key }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: sizes-ios-build, path: sizes-ios-build, retention-days: 1 }
 
   # One shard per simulator (portrait and landscape, three Dynamic Type sizes inside). The quick set is the iPhone SE at the default size.
@@ -499,7 +499,7 @@ jobs:
         run: |
           [ -f "$RUNNER_TEMP/sizes-ios/report.md" ] && cat "$RUNNER_TEMP/sizes-ios/report.md" >> "$GITHUB_STEP_SUMMARY"
           true
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: sizes-ios-${{ strategy.job-index }}
