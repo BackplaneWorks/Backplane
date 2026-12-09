@@ -466,6 +466,9 @@ const JS_ROUTINE_STEPS: &str = include_str!("../../../../test/bots/fixtures/js-r
     assert_eq!((rem["id"].as_str().unwrap(), rem["thread"].as_str().unwrap(), rem["text"].as_str().unwrap()), ("r1", th.as_str(), "drink\twater"));
     let al = ev.iter().rev().find(|e| e["$"] == "SettingSet" && e["key"] == format!("alert.{th}").as_str()).unwrap()["value"].as_str().unwrap().to_string();
     let f: Vec<&str> = al.split('\t').collect(); assert_eq!((f[0], f[1], f[4]), ("reminder", "remind-r1", "drink water"));
+    // a deleted/retired bot's routines and reminders never fire (prevents duplicate alerts after move/demote)
+    for e in [json!({"$":"RoutineSet","id":"r2","bot":ada,"name":"water2","cron":"","prompt":"stale","on":true,"at":past}), json!({"$":"RoutinePlan","id":"r2","once":past + 10,"tz":"person","kind":"remind","at":past}), json!({"$":"BotDeleted","id":ada,"at":past + 35})] { hub.commit(&e).await.unwrap(); }
+    assert_eq!(bots.tick_at(past + 40).await, 0, "retired bot must not fire routines or reminders");
 }
 
 #[test] fn routines_plan_reads_like_bots_plan() {

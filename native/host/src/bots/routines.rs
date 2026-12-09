@@ -155,6 +155,7 @@ impl Bots {
             let w = self.world().await;
             let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
             let Some(r) = w.routines.get(id).filter(|r| plan_of(r).due(&z, now, mo, me)).cloned() else { continue };
+            if !r.bot.is_empty() && !w.live(&r.bot) { continue }
             let uber = w.uber_is(&r.bot);
             if uber && !w.fires(&super::uber::gid(&w.me(), &r.id), plan_of(&r).slot_next(&z, mo, me)) { continue }
             if let Ok(true) = self.fire_commit(&r, w, now, i, uber).await { n += 1 }
