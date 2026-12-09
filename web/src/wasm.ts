@@ -964,16 +964,26 @@ class BackplaneWasmApp {
     const scWeb = getSolidCraftWebStatus();
     const pcbjam = this.pcbJam.getDiagnostics();
 
-    const row = (k: string, v: string, cls: "ok" | "warn" | "err") =>
-      `<div class="bpw-diag-row"><span>${escapeHtml(k)}</span><span><span class="bpw-dot ${cls}" style="margin-right:5px;"></span>${escapeHtml(v)}</span></div>`;
+    const row = (k: string, v: string, cls: "ok" | "warn" | "err", hint = "") =>
+      `<div class="bpw-diag-row"><div class="bpw-diag-main"><span>${escapeHtml(k)}</span><span><span class="bpw-dot ${cls}" style="margin-right:5px;"></span>${escapeHtml(v)}</span></div>${hint ? `<div class="bpw-diag-hint">${escapeHtml(hint)}</div>` : ""}</div>`;
 
     this.diagModalEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <strong style="font-family:var(--bpw-mono);font-size:11px;">Browser WASM Diagnostics</strong>
         <button class="bpw-btn" data-ref="diag-close" style="padding:1px 6px;">✕</button>
       </div>
-      ${row("crossOriginIsolated", iso.crossOriginIsolated ? "true (COOP+COEP)" : "false · serve via scripts/serve-wasm.ts (COOP+COEP)", iso.crossOriginIsolated ? "ok" : "warn")}
-      ${row("SharedArrayBuffer", iso.sharedArrayBuffer ? "available" : "unavailable (KiCad pthreads disabled)", iso.sharedArrayBuffer ? "ok" : "warn")}
+      ${row(
+        "crossOriginIsolated",
+        iso.crossOriginIsolated ? "true (COOP+COEP)" : "false",
+        iso.crossOriginIsolated ? "ok" : "warn",
+        iso.crossOriginIsolated ? "" : "Serve via scripts/serve-wasm.ts (COOP: same-origin, COEP: require-corp) to enable WASM pthreads."
+      )}
+      ${row(
+        "SharedArrayBuffer",
+        iso.sharedArrayBuffer ? "available" : "unavailable",
+        iso.sharedArrayBuffer ? "ok" : "warn",
+        iso.sharedArrayBuffer ? "" : "KiCad-WASM pthreads disabled until cross-origin isolated."
+      )}
       ${row("OPFS Workspace", `${storage.backend.toUpperCase()} · ${storage.fileCount} files (${formatBytes(storage.usageBytes)})`, storage.supported ? "ok" : "warn")}
       ${row("bp-wasm-core.wasm", this.wasmCore.isLoaded() ? `v${this.wasmCore.getVersion()} (${this.wasmCore.getLoadMs()} ms)` : "not loaded", this.wasmCore.isLoaded() ? "ok" : "err")}
       ${row("SolidCraft Web WASM", scWeb.state + (scWeb.loadMs ? ` (${scWeb.loadMs} ms)` : ""), scWeb.state === "ready" ? "ok" : scWeb.state === "unavailable" ? "warn" : "ok")}
@@ -982,10 +992,11 @@ class BackplaneWasmApp {
         "PCBJam GPL Bridge",
         pcbjam.state === "ready"
           ? pcbjam.runtimeKind === "kicad-wasm"
-            ? "KiCad runtime running (separate origin)"
-            : "bridge connected (mock fixture · separate origin)"
-          : `${pcbjam.state} (separate origin: ${pcbjam.separateOrigin ? "yes" : "no"})`,
-        pcbjam.state === "ready" ? "ok" : "warn"
+            ? "KiCad runtime running"
+            : "bridge connected (mock)"
+          : pcbjam.state,
+        pcbjam.state === "ready" ? "ok" : "warn",
+        `Separate origin: ${pcbjam.separateOrigin ? "verified" : "blocked"} (${pcbjam.bundleUrl})`
       )}
     `;
     this.diagModalEl.hidden = false;

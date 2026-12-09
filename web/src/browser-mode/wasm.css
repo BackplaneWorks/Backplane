@@ -436,15 +436,29 @@ html, body {
 
 .bpw-split-label {
   height: 24px;
+  min-height: 24px;
   padding: 0 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background: var(--bpw-surface);
   border-bottom: 1px solid var(--bpw-border);
   font-family: var(--bpw-mono);
   font-size: 10px;
   color: var(--bpw-muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.bpw-split-label > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bpw-split-label > span:last-child {
+  flex-shrink: 0;
 }
 
 .bpw-empty-hero {
@@ -646,8 +660,8 @@ html, body {
 }
 
 .bpw-progress-track {
-  width: 240px;
-  height: 4px;
+  width: 260px;
+  height: 6px;
   background: var(--bpw-surface-2);
   border: 1px solid var(--bpw-border-strong);
   overflow: hidden;
@@ -753,19 +767,18 @@ html, body {
   outline: none;
 }
 
-/* Centered Diagnostics Modal (never overlaps toolbar badges or AI panel) */
+/* Right-Side Diagnostics Drawer (anchored under Diagnostics button, never covers tab bar or center viewer) */
 .bpw-diag-modal {
   position: fixed;
-  top: 52px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 480px;
-  max-width: calc(100vw - 32px);
+  top: 44px;
+  right: 8px;
+  width: 342px;
+  max-width: calc(100vw - 16px);
   background: var(--bpw-surface);
   border: 1px solid var(--bpw-border-strong);
-  padding: 14px 16px;
+  padding: 12px 14px;
   z-index: 95;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.58);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
 }
 
 .bpw-diag-modal[hidden] {
@@ -774,12 +787,25 @@ html, body {
 
 .bpw-diag-row {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 5px 0;
+  flex-direction: column;
+  padding: 6px 0;
   border-bottom: 1px solid var(--bpw-border);
   font-family: var(--bpw-mono);
   font-size: 11px;
+  gap: 2px;
+}
+
+.bpw-diag-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bpw-diag-hint {
+  font-size: 10px;
+  color: var(--bpw-muted);
+  line-height: 1.35;
 }
 
 .bpw-diag-row:last-child {

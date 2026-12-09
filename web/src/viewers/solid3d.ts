@@ -647,7 +647,10 @@ export class Solid3DViewer {
   /** Named camera view preset matching native/gpui/src/viewers/solid.rs Camera::named. */
   setView(view: SolidViewName): void {
     const fov = (35 * Math.PI) / 180;
-    this.dist = (this.radius / Math.sin(fov * 0.5)) * 1.15;
+    const rect = this.canvas.getBoundingClientRect();
+    const aspect = rect.width > 1 && rect.height > 1 ? rect.width / rect.height : 1;
+    const halfFov = aspect < 1 ? Math.atan(Math.tan(fov * 0.5) * aspect) : fov * 0.5;
+    this.dist = (this.radius / Math.sin(halfFov)) * 1.18;
     this.target = [this.center[0], this.center[1], this.center[2]];
     const { yaw, pitch } = solidViewAngles(view);
     this.yaw = yaw;
