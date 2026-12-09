@@ -133,6 +133,8 @@ do {
 do {
     expect(DPageActionPending.pendingLabel(action: "machine-home", value: "p1") == "Moving…", "machine-home -> Moving…")
     expect(DPageActionPending.pendingLabel(action: "machine-home-replace", value: "p1") == "Moving…", "machine-home-replace -> Moving…")
+    expect(DPageActionPending.pendingLabel(action: "machine-home-reclaim", value: "reclaim") == "Reclaiming…", "machine-home-reclaim -> Reclaiming…")
+    expect(DPageActionPending.pendingLabel(action: "machine-home-preflight", value: "p1") == "Checking…", "machine-home-preflight -> Checking…")
     expect(DPageActionPending.pendingLabel(action: "alwayson-move", value: "p1") == "Moving…", "alwayson-move -> Moving…")
     expect(DPageActionPending.pendingLabel(action: "alwayson-move-replace", value: "p1") == "Moving…", "alwayson-move-replace -> Moving…")
     expect(DPageActionPending.pendingLabel(action: "secret-save", value: "@signin\u{1f}p1\u{1f}claude") == "Sending…", "secret-save @signin -> Sending…")

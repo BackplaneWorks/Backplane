@@ -383,6 +383,8 @@ struct DPageActionPending: Equatable {
     static func pendingLabel(action: String, value: String) -> String? {
         switch action {
         case "machine-home", "machine-home-replace", "alwayson-move", "alwayson-move-replace": return "Moving…"
+        case "machine-home-reclaim": return "Reclaiming…"
+        case "machine-home-preflight": return "Checking…"
         case "secret-save": return value.hasPrefix("@signin") ? "Sending…" : nil
         case "machine-signin", "machine-signin-sync": return "Starting…"
         case "machine-signin-install": return "Installing…"
