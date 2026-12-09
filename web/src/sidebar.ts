@@ -601,6 +601,7 @@ export interface SidebarCallbacks {
   onMoveToMachine?: (threadId: string, targets: Array<{ label: string; value: string; note?: string }>) => void;
   /** Dismiss a failed home move banner (`home.move.dismiss`). */
   onDismissHomeMove?: () => void;
+  onRetryHomeMove?: (to: string) => void;
 }
 
 export interface HomeBannerState {
@@ -652,15 +653,19 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
   if (!home) return null;
   if (home.moving?.state === "moving") {
     const step = home.moving.step ?? "";
-    const pct = home.moving.total && home.moving.total > 0 && home.moving.done !== undefined
-      ? ` (${Math.round((Math.min(home.moving.done, home.moving.total) * 100) / home.moving.total)}%)`
+    const hasCount = home.moving.total && home.moving.total > 0 && home.moving.done !== undefined;
+    const pct = hasCount
+      ? Math.round((Math.min(home.moving.done!, home.moving.total!) * 100) / home.moving.total!)
+      : null;
+    const countPart = hasCount
+      ? ` · ${step && step !== "retrying" ? step : "files"} ${home.moving.done}/${home.moving.total} (${pct}%)`
       : "";
     if (step === "retrying") {
-      const text = t("home.moving.retrying", "Reconnecting to {to}…").replace("{to}", home.moving.to) + pct;
+      const text = t("home.moving.retrying", "Reconnecting to {to}…").replace("{to}", home.moving.to) + countPart;
       return { text, isError: false, dismissible: false };
     }
-    const text = pct
-      ? t("home.moving.pct", "Moving Uberbot to {to}").replace("{to}", home.moving.to) + pct
+    const text = hasCount
+      ? t("home.moving.pct", "Moving Uberbot to {to}").replace("{to}", home.moving.to) + countPart
       : step
         ? t("home.moving.step", "Moving Uberbot to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", step)
         : t("home.moving", "Moving Uberbot to {to}…").replace("{to}", home.moving.to);
@@ -1274,7 +1279,9 @@ export class SidebarView {
 
   /** The banner under the sidebar's head: the bot's presence line when the hub sends one, else (a hub from before it) the home's. */
   public setHome(home: HomeInfo | null, presence?: PresenceInfo | null): void {
-    let st = presence ? presenceBannerState(presence) : homeBannerState(home);
+    let st = home?.moving?.state === "failed" && home.moving.note
+      ? homeBannerState(home)
+      : (presence ? presenceBannerState(presence) : homeBannerState(home));
     if (!st && home?.moving) st = homeBannerState(home);
     if (!st && home && home.kind !== "local" && home.online && home.name) {
       st = {
@@ -1328,12 +1335,16 @@ export class SidebarView {
     dismissBtn.setAttribute("aria-label", label);
     dismissBtn.addEventListener("click", () => this.cb.onDismissHomeMove?.());
     if (st.isError) {
+      const retryTo = home?.moving?.to?.trim() || "";
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "bp-side-home-retry";
       retryBtn.textContent = t("common.retry", "Retry");
       retryBtn.style.cssText = "background:none;border:none;color:var(--accent,#58a6ff);cursor:pointer;font:inherit;padding:0 4px;flex-shrink:0;";
-      retryBtn.addEventListener("click", () => this.cb.onOpenSettings?.());
+      retryBtn.addEventListener("click", () => {
+        if (retryTo && this.cb.onRetryHomeMove) this.cb.onRetryHomeMove(retryTo);
+        else this.cb.onOpenSettings?.();
+      });
       this.homeBanner.replaceChildren(textEl, retryBtn, dismissBtn);
       return;
     }

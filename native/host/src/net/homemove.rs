@@ -2746,7 +2746,8 @@ pub fn rows_with(
                     (
                         format!("Enterprise sign-in expired on {lname}"),
                         vec![
-                            json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": true}),
+                            json!({"label": "Sign in to Enterprise", "action": "settings-page", "value": "enterprise", "on": true}),
+                            json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
                             json!({"label": "Retry sync", "action": "machine-enterprise-sync", "value": lid, "on": false}),
                         ],
                     )

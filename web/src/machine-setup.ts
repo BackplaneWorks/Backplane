@@ -231,6 +231,13 @@ export class MachineSetup {
             window.open(url.href,"_blank","noopener,noreferrer"); return;
           }
           if (b.action === "copy") { await navigator.clipboard.writeText(b.value); return; }
+          if (b.action === "settings-page") {
+            const target = b.value.toLowerCase();
+            const nav = Array.from(document.querySelectorAll<HTMLButtonElement>(".bp-settings-nav button"))
+              .find(el => el.textContent?.trim().toLowerCase().includes(target));
+            nav?.click();
+            return;
+          }
           if (b.action === "machine-terminal-open") {
             if (!b.destination || b.value !== b.destination) throw Error("Terminal destination mismatch.");
             this.api.terminal(b.destination,b.machineName || this.names.get(b.destination) || b.destination); return;

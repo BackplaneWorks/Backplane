@@ -27,6 +27,7 @@ fn destination<'a>(
         | "machine-home-reclaim-dismiss"
         | "machine-home-dismiss"
         | "machine-home-preflight"
+        | "settings-page"
         | "machine-enterprise-sync"
         | "enterprise-vm-connect"
         | "enterprise-vm-disconnect"
