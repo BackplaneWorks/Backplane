@@ -94,7 +94,7 @@ pub async fn read(hub: &Arc<Hub>) -> Facts {
     let now = crate::hub::now_ms() / 1000;
     // the machine coming home says so in `home.moving`; the one sending has the live job (step, note, done, total) in `job_at(now)`
     let here: Value = serde_json::from_str(&hub.setting("home.moving").await.unwrap_or_default()).unwrap_or(Value::Null);
-    let moving = merge_moving(crate::net::homemove::active_move(&here, now), crate::net::homemove::job_at(now));
+    let moving = merge_moving(crate::net::homemove::active_move(&here, now), crate::net::homemove::job_at(hub, now));
     Facts { away_since: if link.is_empty() { None } else { hub.mirrors().away_since(&link) }, at, boat_link: boat["link"].as_str().unwrap_or("").to_string(),
         me_id, me_name: NAME.get_or_init(crate::net::botnet::name).await.clone(), home_id, queued, moving }
 }

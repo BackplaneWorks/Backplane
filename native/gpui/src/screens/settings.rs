@@ -1128,7 +1128,12 @@ fn setup_status(row: &Value) -> Option<(&'static str, &'static str)> {
             "failed" => ("machines.setup.ui.failed","bad"), "paired" => ("machines.setup.ui.paired","ok"), _ => return None,
         })
     }
-    if !row["provider"].is_string() { return None }
+    if !row["provider"].is_string() {
+        return match phase {
+            "retrying" => Some(("machines.setup.ui.connecting", "warn")),
+            _ => None,
+        };
+    }
     Some(match phase {
         "absent" => ("machines.setup.ui.absent","dim"), "installing" => ("machines.setup.ui.installing","warn"),
         "installed" => ("machines.setup.ui.installed","dim"), "signing-in" => ("machines.setup.ui.signing","warn"),
@@ -1268,8 +1273,9 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     // a download's share done (setup's and Settings' KiCad install): a thin bar under the words
     if let Some(p) = r.raw["progress"].as_f64() {
         let p = p.clamp(0., 1.) as f32;
+        let fill = if r.raw["phase"] == "retrying" { c("warn") } else { c("accent") };
         left = left.child(div().id(SharedString::from(format!("row-progress-{i}"))).mt_1().h(px(4.)).w_full().max_w(px(360.)).rounded(px(2.)).bg(c("raise"))
-            .child(div().h_full().rounded(px(2.)).bg(c("accent")).w(relative(p))));
+            .child(div().h_full().rounded(px(2.)).bg(fill).w(relative(p))));
     }
     // a quiet way out under the words (not a button: the row's own action, or none, stays the thing to press)
     if let Some(l) = r.raw["sublink"].as_object() {

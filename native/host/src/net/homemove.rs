@@ -19,6 +19,47 @@ use sha2::{Digest, Sha256};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex}};
 
 fn now_s() -> u64 { now_ms() / 1000 }
+
+/// Per-hub runtime state for home moves (replaces process-global statics so multiple hubs in-process
+/// never bleed move state, held messages, import dedup hashes, or preflight caches into each other).
+#[derive(Default)]
+pub struct MoveRuntime {
+    pub state: Mutex<Option<Value>>,
+    pub warn: Mutex<Vec<String>>,
+    moving: Mutex<Option<Moving>>,
+    seen: Mutex<Option<HashSet<[u8; 32]>>>,
+    preflight: Mutex<Option<HashMap<String, Value>>>,
+    pub ownership: tokio::sync::Mutex<()>,
+}
+
+/// Sanitize raw transport / RPC / OS error strings into plain-English user-facing copy.
+pub fn humanize_move_error(target: &str, raw: &str) -> String {
+    let mut s = raw.trim();
+    for prefix in [
+        "home.import:", "home.file:", "home.finish:", "home.begin:",
+        "home.adopt:", "home.secret:", "home.state:", "home.pull:",
+        "home.retire:", "home.move.preflight:", "home.reconcile:",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim();
+        }
+    }
+    let low = s.to_ascii_lowercase();
+    let who = if target.is_empty() { "The target machine" } else { target };
+    if low.contains("enospc") || low.contains("no space left on device") {
+        return format!("{who} is out of disk space. Free up space there and try again.");
+    }
+    if low.contains("eacces") || low.contains("permission denied") {
+        return format!("{who} could not write files because of a permissions error.");
+    }
+    if low.contains("econnrefused") || low.contains("connection refused") {
+        return format!("Could not connect to {who}. Make sure Backplane is running there.");
+    }
+    if low.contains("/far/rpc") || low.contains("/far/ws") || low.contains("nat/firewall") {
+        return format!("{who} cannot reach this computer back over the network.");
+    }
+    s.to_string()
+}
 /// The uberbot of this hub, as the bots lane folds it (UberSet is not a SettingSet: `Hub::setting` does not have it); "" for none.
 pub async fn uber(hub: &Arc<Hub>) -> String { match crate::bots::api::of(hub) { Some(b) => b.world_read().await.uber_bot(), None => String::new() } }
 /// Whether this hub has an uberbot and whether it is an untouched/empty default vs an active one with user history or config.
@@ -492,9 +533,10 @@ pub async fn set_reclaim_confirm(hub: &Arc<Hub>, open: bool) -> Result<Value, St
 }
 
 /// Build the full local demotion event list for a stale remote hub (Uberbot, local bots, routines, rooms, hooks).
-async fn local_demote_events(hub: &Arc<Hub>, now: u64) -> (Vec<Value>, usize, usize, usize, usize) {
+/// Also returns the retired hook ids so the caller can forget their on-disk secrets via `hooks::forget`.
+async fn local_demote_events(hub: &Arc<Hub>, now: u64) -> (Vec<Value>, usize, usize, usize, usize, Vec<String>) {
     let Some(bots) = crate::bots::api::of(hub) else {
-        return (vec![], 0, 0, 0, 0);
+        return (vec![], 0, 0, 0, 0, vec![]);
     };
     let w = bots.world().await;
     let mut ev = Vec::new();
@@ -529,7 +571,7 @@ async fn local_demote_events(hub: &Arc<Hub>, now: u64) -> (Vec<Value>, usize, us
         ev.push(json!({"$":"HookSet","id":id,"bot":"","name":"","revoked":true,"at":now}));
         n_hooks += 1;
     }
-    (ev, n_bots, n_routines, n_rooms, n_hooks)
+    (ev, n_bots, n_routines, n_rooms, n_hooks, hook_ids)
 }
 
 /// Reconcile a stale remote holder after a local `Reclaim here now`: sends `home.reconcile` (with
@@ -552,7 +594,28 @@ pub async fn reconcile_peer(hub: &Arc<Hub>, link: &str) -> Result<Value, String>
         "holder_mid": holder_mid,
         "holder_name": holder_name,
     });
-    let res = far_move(hub, link, "home.reconcile", &payload).await;
+    let res = match far_move(hub, link, "home.reconcile", &payload).await {
+        Ok(v) => Ok(v),
+        Err(e) if e.contains("not something this machine does") || e.contains("501") || e.contains("not something this machine shares") => {
+            // Older peer without `home.reconcile`: fall back to `home.retire` so stale Uberbot is still retired.
+            let store = hub.store.clone();
+            let now = now_s();
+            let retire = tokio::task::spawn_blocking(move || reclaim_events_from_store(&store, now))
+                .await
+                .ok()
+                .and_then(|r| r.ok())
+                .map(|(_, ret, _)| ret)
+                .unwrap_or_else(|| vec![json!({"$":"UberSet","bot":"","uid":"","at":now})]);
+            far_move(
+                hub,
+                link,
+                "home.retire",
+                &json!({"retire": retire, "uid": uid, "leaseTerm": 0, "reclaimEpoch": epoch}),
+            )
+            .await
+        }
+        Err(e) => Err(e),
+    };
     match res {
         Ok(v) => {
             let mut updated = if rec.is_object() { rec } else { json!({"epoch": epoch, "from_link": link}) };
@@ -601,13 +664,16 @@ pub fn on_peer_connected(hub: &Arc<Hub>, link: &str, hello: &Value) {
                 .find(|(id, _, _)| id == &l)
                 .map(|(_, n, _)| n)
                 .unwrap_or_else(|| l.clone());
-            let _ = apply_demotion(&h, &l, peer_epoch, "", &peer_name).await;
+            let _ = apply_demotion(&h, &l, peer_epoch, "", "", &peer_name).await;
         }
     });
 }
 
 /// Apply split-brain demotion on this hub when another machine holds a newer `reclaim_epoch`.
-async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, holder_mid: &str, holder_name: &str) -> Result<Value, String> {
+/// Guards against an unrelated paired peer demoting a home that did not come from it (requires
+/// `home.here.from == link` or a matching Uberbot `uid`).
+async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, expected_uid: &str, holder_mid: &str, holder_name: &str) -> Result<Value, String> {
+    let _guard = hub.home_move.ownership.lock().await;
     let local_epoch = current_reclaim_epoch(hub).await;
     if epoch < local_epoch {
         return Err("reclaim epoch is stale".into());
@@ -617,8 +683,20 @@ async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, holder_mid: &str
     if epoch == local_epoch && (!local_holds || (!holder_mid.is_empty() && holder_mid == me_mid)) {
         return Ok(json!({"demoted": false, "already_demoted": true, "epoch": local_epoch}));
     }
+    if local_holds {
+        let here: Value = serde_json::from_str(&hub.setting("home.here").await.unwrap_or_default()).unwrap_or(Value::Null);
+        let from_matches = !link.is_empty() && gs(&here, "from") == link;
+        let local_uid = match crate::bots::api::of(hub) {
+            Some(b) => b.world_read().await.uid(),
+            None => String::new(),
+        };
+        let uid_matches = !expected_uid.is_empty() && !local_uid.is_empty() && expected_uid == local_uid;
+        if !from_matches && !uid_matches {
+            return Err("this machine's Uberbot does not belong to that peer's home".into());
+        }
+    }
     let now = now_s();
-    let (mut ev, n_bots, n_routines, n_rooms, n_hooks) = local_demote_events(hub, now).await;
+    let (mut ev, n_bots, n_routines, n_rooms, n_hooks, hook_ids) = local_demote_events(hub, now).await;
     let peer_url = hub
         .far_machines()
         .into_iter()
@@ -641,8 +719,11 @@ async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, holder_mid: &str
     ev.push(json!({"$":"SettingSet","key":"home.moving","value":"","at":now}));
     ev.push(json!({"$":"SettingSet","key":"home.at","value":at_val,"at":now}));
     hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
-    *STATE.lock().unwrap() = None;
-    WARN.lock().unwrap().clear();
+    for h in &hook_ids {
+        crate::bots::hooks::forget(&hub.cfg.home, h);
+    }
+    *hub.home_move.state.lock().unwrap() = None;
+    hub.home_move.warn.lock().unwrap().clear();
     hub.set_info("home.move", "").await;
     publish_offer(hub).await;
     if let Some(b) = crate::bots::api::of(hub) {
@@ -665,6 +746,7 @@ async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, holder_mid: &str
 /// (without waiting for the remote holder to run `home.pull`). Bumps persisted `reclaim_epoch`,
 /// notifies the old holder if reachable, and automatically demotes any stale copy when it reconnects.
 pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
+    let _guard = hub.home_move.ownership.lock().await;
     let _ = set_reclaim_confirm(hub, false).await;
     if !uber(hub).await.is_empty() {
         return Ok(already_here());
@@ -708,8 +790,8 @@ pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
     revive.push(json!({"$":"SettingSet","key":"home.switching","value":"","at":now}));
     revive.push(json!({"$":"SettingSet","key":"home.moving","value":"","at":now}));
     hub.commit_many(&revive).await.map_err(|e| format!("{e:#}"))?;
-    *STATE.lock().unwrap() = None;
-    WARN.lock().unwrap().clear();
+    *hub.home_move.state.lock().unwrap() = None;
+    hub.home_move.warn.lock().unwrap().clear();
     hub.set_info("home.move", "").await;
     publish_reclaim_info(hub).await;
     publish_offer(hub).await;
@@ -717,7 +799,7 @@ pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
     let mut demoted_now = old_link.is_empty();
     if !old_link.is_empty() {
         // Attempt immediate reconciliation if the old holder is currently connected; otherwise
-        // `on_peer_connected` will reconcile automatically the instant it reconnects.
+        // `on_peer_connected` and the periodic sweep will reconcile automatically when it reconnects.
         if super::peerws::connected(&hub.cfg.home, &old_link) {
             if reconcile_peer(hub, &old_link).await.is_ok() {
                 demoted_now = true;
@@ -831,8 +913,6 @@ fn root_dir(hub: &Hub, root: &str) -> Option<PathBuf> {
 
 // ---- the receiving side (far requests from an owner's machine) ----
 
-static SEEN: Mutex<Option<HashSet<[u8; 32]>>> = Mutex::new(None);
-
 pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     let ok = |v: Value| { let mut v = v; v["ok"] = json!(true); v };
     let no = |e: &str| json!({"ok": false, "error": e});
@@ -843,7 +923,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let status = uber_status(hub).await;
             let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
             let epoch = current_reclaim_epoch(hub).await;
-            ok(json!({"mid":mid,"uber": status.uber, "uber_empty": status.empty, "uber_used": status.used, "version": hub.cfg.version, "commit": hub.cfg.commit, "features": super::peerver::PEER_FEATURES, "capabilities": super::peerver::REQUIRED_MOVE_CAPABILITIES, "reclaim_epoch": epoch, "lines": hub.store.len(), "here": hub.setting("home.here").await.unwrap_or_default(), "at": hub.setting("home.at").await.unwrap_or_default(), "move": STATE.lock().unwrap().clone().unwrap_or(Value::Null)}))
+            ok(json!({"mid":mid,"uber": status.uber, "uber_empty": status.empty, "uber_used": status.used, "version": hub.cfg.version, "commit": hub.cfg.commit, "features": super::peerver::PEER_FEATURES, "capabilities": super::peerver::REQUIRED_MOVE_CAPABILITIES, "reclaim_epoch": epoch, "lines": hub.store.len(), "here": hub.setting("home.here").await.unwrap_or_default(), "at": hub.setting("home.at").await.unwrap_or_default(), "move": hub.home_move.state.lock().unwrap().clone().unwrap_or(Value::Null)}))
         }
         "home.ping" => {
             let mid = crate::bots::api::of(hub).map(|bots| bots.my_mid()).unwrap_or_default();
@@ -861,7 +941,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let epoch = current_reclaim_epoch(hub).await;
             let (ent_state, ent_err) = super::enterprise_hub::enterprise_policy_status(&hub.cfg.home);
             let nonce = gs(p, "nonce");
-            // Active bidirectional callback probe: verify this target can call back to `link` over `/far/ws` or `/far/rpc`.
+            // Active bidirectional callback probe: verify this target can call back to `link` over `/far/ws` and `/far/rpc`.
             let cb_t0 = std::time::Instant::now();
             let via_ws = super::peerws::connected(&hub.cfg.home, link);
             let (cb_code, cb_body) = hub.far_raw_paired(link, "home.ping", &json!({"nonce": nonce})).await;
@@ -878,7 +958,8 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             } else {
                 format!("callback returned HTTP {cb_code}: {}", cb_body.chars().take(120).collect::<String>())
             };
-            let moving = STATE.lock().unwrap().as_ref().is_some_and(|s| {
+            // A hub waiting in `step: "back"` is specifically waiting to receive this `home.pull`, not running a conflicting move.
+            let moving = hub.home_move.state.lock().unwrap().as_ref().is_some_and(|s| {
                 s["state"] == "moving" && gs(s, "step") != "back"
             });
             ok(json!({
@@ -906,9 +987,10 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
         }
         "home.reconcile" => {
             let epoch = p["epoch"].as_u64().unwrap_or(0);
+            let expected_uid = gs(p, "uid");
             let holder_mid = gs(p, "holder_mid");
             let holder_name = gs(p, "holder_name");
-            match apply_demotion(hub, link, epoch, holder_mid, holder_name).await {
+            match apply_demotion(hub, link, epoch, expected_uid, holder_mid, holder_name).await {
                 Ok(v) => ok(v),
                 Err(e) => json!({"ok": false, "stale": e.contains("stale"), "epoch": current_reclaim_epoch(hub).await, "error": e}),
             }
@@ -1002,8 +1084,9 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             // the lines this hub holds already (a move back carries what came from here): taken once
             let fresh: Vec<String> = {
                 let store = hub.store.clone();
+                let h = hub.clone();
                 tokio::task::spawn_blocking(move || {
-                    let mut g = SEEN.lock().unwrap();
+                    let mut g = h.home_move.seen.lock().unwrap();
                     if g.is_none() { *g = Some(seen_hashes_from_store(&store)); }
                     let seen = g.as_mut().unwrap();
                     lines.into_iter().filter(|l| seen.insert(line_hash(l))).collect()
@@ -1018,15 +1101,13 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }
         }
         "home.finish" => {
-            *SEEN.lock().unwrap() = None;
+            *hub.home_move.seen.lock().unwrap() = None;
             let mut ev: Vec<Value> = p["revive"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| matches!(gs(e, "$"), "BotSet" | "RoomSet" | "HookSet" | "UberSet")).collect();
             let now = now_s();
             let local_epoch = current_reclaim_epoch(hub).await;
-            let incoming_epoch = p["reclaimEpoch"].as_u64();
-            if let Some(ep) = incoming_epoch {
-                if ep < local_epoch {
-                    return no("stale reclaim epoch: this machine has a newer ownership generation");
-                }
+            let incoming_epoch = p["reclaimEpoch"].as_u64().unwrap_or(0);
+            if incoming_epoch < local_epoch {
+                return no("stale reclaim epoch: this machine has a newer ownership generation");
             }
             let replace = p["replace"] == true;
             let cleanup = match existing_uber_cleanup(hub, &ev, replace, now).await {
@@ -1040,8 +1121,8 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }
             ev.push(json!({"$":"SettingSet","key":"home.here","value":json!({"from":link,"at":now}).to_string(),"at":now}));
             ev.push(json!({"$":"SettingSet","key":"home.at","value":"","at":now}));
-            if let Some(ep) = incoming_epoch.filter(|&ep| ep > local_epoch) {
-                ev.push(json!({"$":"SettingSet","key":RECLAIM_EPOCH_KEY,"value":ep.to_string(),"at":now}));
+            if incoming_epoch > local_epoch {
+                ev.push(json!({"$":"SettingSet","key":RECLAIM_EPOCH_KEY,"value":incoming_epoch.to_string(),"at":now}));
             }
             // APNs: the sender's key, written into apns/ above, named here
             let a = &p["apns"];
@@ -1125,13 +1206,12 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             // `check` + log/disk scan + reverse `home.state` RPC) asynchronously so `home.pull` never times out
             // the caller's `/far/rpc` wait. The caller polls `home.state` for live progress or failure.
             let local_epoch = current_reclaim_epoch(hub).await;
-            if let Some(ep) = p["reclaimEpoch"].as_u64() {
-                if ep < local_epoch {
-                    return no("stale reclaim epoch: this machine has a newer ownership generation");
-                }
+            let incoming_epoch = p["reclaimEpoch"].as_u64().unwrap_or(0);
+            if incoming_epoch < local_epoch {
+                return no("stale reclaim epoch: this machine has a newer ownership generation");
             }
             if !hub.setting("home.here").await.unwrap_or_default().contains(link) && uber(hub).await.is_empty() { return no("the home is not here") }
-            if STATE.lock().unwrap().as_ref().map_or(false, |s| s["state"] == "moving" && gs(s, "step") != "back") { return no("a move is running") }
+            if hub.home_move.state.lock().unwrap().as_ref().map_or(false, |s| s["state"] == "moving") { return no("a move is running") }
             let h = hub.clone();
             let l = link.to_string();
             tokio::spawn(async move {
@@ -1156,8 +1236,28 @@ fn same_host(a: &str, b: &str) -> bool {
 pub fn moving_note(v: &str, now: u64) -> Option<(&'static str, String)> {
     let v: Value = serde_json::from_str(v).ok()?; let to = gs(&v, "to");
     match gs(&v, "state") {
-        "moving" if !to.is_empty() => Some(("work", format!("Moving to {to}"))),
-        "failed" if now <= v["at"].as_u64().unwrap_or(0) + FAILED_SHOWN_S => Some(("error", format!("Did not move to {to}: {}", gs(&v, "why")))),
+        "moving" if gs(&v, "step") == "retrying" && !to.is_empty() => {
+            let attempt = v["attempt"].as_u64().unwrap_or(0);
+            let max = v["max_attempts"].as_u64().unwrap_or(5);
+            if attempt > 0 {
+                Some(("warn", format!("Reconnecting to {to} ({attempt}/{max})")))
+            } else {
+                Some(("warn", format!("Reconnecting to {to}…")))
+            }
+        }
+        "moving" if !to.is_empty() => {
+            let done = v["done"].as_u64();
+            let total = v["total"].as_u64().filter(|&t| t > 0);
+            if let (Some(d), Some(t)) = (done, total) {
+                Some(("work", format!("Moving to {to} ({}%)", (d.min(t) * 100) / t)))
+            } else {
+                Some(("work", format!("Moving to {to}")))
+            }
+        }
+        "failed" if now <= v["at"].as_u64().unwrap_or(0) + FAILED_SHOWN_S => {
+            let clean = humanize_move_error(to, gs(&v, "why"));
+            Some(("error", format!("Did not move to {to}: {clean}")))
+        }
         _ => None,
     }
 }
@@ -1175,7 +1275,6 @@ pub fn moved_thread(at: &str, thread: &str, project: Option<&str>, there: &dyn F
 /// restarts mid-move loses none of them: `recover` delivers them on the next start, to the new home when the move finished, else here.
 #[derive(Clone, serde::Serialize, serde::Deserialize, Default)]
 struct Moving { link: String, threads: HashSet<String>, held: Vec<Value>, #[serde(skip)] path: Option<PathBuf> }
-static MOVING: Mutex<Option<Moving>> = Mutex::new(None);
 fn held_path(home: &Path) -> PathBuf { home.join("home-held.json") }
 impl Moving {
     fn save(&self) {
@@ -1196,7 +1295,7 @@ async fn set_moving(hub: &Arc<Hub>, v: Value) { let _ = hub.commit(&json!({"$":"
 pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value) -> Option<Result<(), String>> {
     if crate::net::far::is(thread) { return None }
     let held_msg: Option<(String, String)> = {
-        let mut g = MOVING.lock().unwrap();
+        let mut g = hub.home_move.moving.lock().unwrap();
         if let Some(m) = g.as_mut() {
             if m.threads.contains(thread) {
                 let mut q = p.clone();
@@ -1232,7 +1331,7 @@ pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value) -> Option<Result
 /// sent on to the new home after one (once: the far outbox keys it by its message id, the owner takes an id once).
 pub async fn hold_delivery(hub: &Arc<Hub>, thread: &str, d: &Value) -> Option<Result<(), String>> {
     if crate::net::far::is(thread) { return None }
-    { let mut g = MOVING.lock().unwrap(); if let Some(m) = g.as_mut() { if m.threads.contains(thread) { let mut q = d.clone(); q["via"] = json!("deliver"); m.hold(q); return Some(Ok(())) } } }
+    { let mut g = hub.home_move.moving.lock().unwrap(); if let Some(m) = g.as_mut() { if m.threads.contains(thread) { let mut q = d.clone(); q["via"] = json!("deliver"); m.hold(q); return Some(Ok(())) } } }
     let at_s = hub.setting("home.at").await.unwrap_or_default(); if at_s.is_empty() { return None }
     let at: Value = serde_json::from_str(&at_s).ok()?; let link = gs(&at, "link").to_string(); if link.is_empty() { return None }
     let project = hub.model().await.threads.get(thread).map(|t| t.project.clone());
@@ -1254,24 +1353,24 @@ fn forward(to: &str, link: &str, p: &Value) -> Result<(), String> {
     out.hold(to, link, q, crate::net::farsend::now_ms()); Ok(())
 }
 /// A move's hold on `threads` toward `link`, as `begin` sets it (the tests set it alone).
-#[cfg(test)] pub(crate) fn hold_for(home: &Path, link: &str, threads: &[&str]) { let m = Moving { link: link.into(), threads: threads.iter().map(|t| t.to_string()).collect(), held: vec![], path: Some(held_path(home)) }; m.save(); *MOVING.lock().unwrap() = Some(m); }
+#[cfg(test)] pub(crate) fn hold_for(hub: &Arc<Hub>, link: &str, threads: &[&str]) { let m = Moving { link: link.into(), threads: threads.iter().map(|t| t.to_string()).collect(), held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *hub.home_move.moving.lock().unwrap() = Some(m); }
 /// The process ends mid-move (the tests' restart): what was held is only on disk.
-#[cfg(test)] pub(crate) fn forget_in_memory() { *MOVING.lock().unwrap() = None; }
-#[cfg(test)] pub(crate) fn held_now() -> usize { MOVING.lock().unwrap().as_ref().map_or(0, |m| m.held.len()) }
+#[cfg(test)] pub(crate) fn forget_in_memory(hub: &Arc<Hub>) { *hub.home_move.moving.lock().unwrap() = None; }
+#[cfg(test)] pub(crate) fn held_now(hub: &Arc<Hub>) -> usize { hub.home_move.moving.lock().unwrap().as_ref().map_or(0, |m| m.held.len()) }
 /// The end of a move: the held messages go to the new home (`moved`) or, when it failed, to this hub's own threads as they would have.
 pub(crate) async fn release(hub: &Arc<Hub>, moved: bool) {
-    let Some(m) = MOVING.lock().unwrap().take() else { return };
+    let Some(m) = hub.home_move.moving.lock().unwrap().take() else { return };
     deliver_held(hub, m, moved).await
 }
 /// A hub that starts with held messages on disk and no move running (it restarted mid-move): they go now, to the new home when the move had
 /// finished (`home.at` names that machine), else here.
 pub async fn recover(hub: &Arc<Hub>) {
-    if MOVING.lock().unwrap().is_some() { return }
+    if hub.home_move.moving.lock().unwrap().is_some() { return }
     let path = held_path(&hub.cfg.home);
     let Some(mut m) = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Moving>(&b).ok()) else { return };
     m.path = Some(path);
     if hub.setting("home.switching").await.is_some_and(|link| link == m.link) {
-        *MOVING.lock().unwrap() = Some(m);
+        *hub.home_move.moving.lock().unwrap() = Some(m);
         return;
     }
     let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
@@ -1510,13 +1609,11 @@ pub async fn uber_provider(hub: &Arc<Hub>) -> String {
 }
 /// The memory a home's hub needs free to take it (it folds the log at about 200 MB and runs the bots' agents).
 const MIN_MEM_MB: u64 = 600;
-/// Structured per-link preflight results cached in memory and published to `info["home.preflight"]`
+/// Structured per-link preflight results cached per-hub and published to `info["home.preflight"]`
 /// so Settings → Machines immediately reflects blocked states (capabilities, auth, callback) and clears on success.
-static PREFLIGHT: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
-
 async fn publish_preflight_cache(hub: &Arc<Hub>, link: &str, entry: Value) {
     let map_json = {
-        let mut g = PREFLIGHT.lock().unwrap();
+        let mut g = hub.home_move.preflight.lock().unwrap();
         let m = g.get_or_insert_with(HashMap::new);
         if entry.is_null() {
             m.remove(link);
@@ -1663,17 +1760,20 @@ pub fn evaluate_preflight_response(
     // 3. Check Enterprise session state (and auto-sync result if attempted).
     let target_ent = gs(&v, "enterprise_state");
     let target_ent_err = gs(&v, "enterprise_error");
+    let mut auto_sync_attempted = false;
     if source_enterprise_active && target_ent != "active" {
         match enterprise_sync_result {
             Some(Ok(true)) => {} // auto-sync succeeded and verified active
             Some(Err(err)) => {
+                auto_sync_attempted = true;
                 auth_sync_failed = true;
                 if primary_code.is_none() {
                     primary_code = Some(C::EnterpriseSyncFailed.as_str().to_string());
                     block_kind = "enterprise_auth";
                 }
+                let clean_err = humanize_move_error(name, &err);
                 all_reasons.push(format!(
-                    "Enterprise session on {name} could not be synced: {err}. Sync Enterprise sign-in and try again."
+                    "Automatic Enterprise session sync to {name} failed ({clean_err}). Sign in on {name}, then recheck."
                 ));
             }
             _ => {
@@ -1689,6 +1789,7 @@ pub fn evaluate_preflight_response(
             }
         }
     } else if target_ent == "revoked" {
+        auto_sync_attempted = true;
         auth_sync_failed = true;
         if primary_code.is_none() {
             primary_code = Some(C::EnterpriseSyncFailed.as_str().to_string());
@@ -1696,27 +1797,28 @@ pub fn evaluate_preflight_response(
         }
         let detail = if target_ent_err.is_empty() { "sign-in expired or revoked" } else { target_ent_err };
         all_reasons.push(format!(
-            "Enterprise sign-in on {name} is expired or revoked ({detail}). Sign in again before moving Uberbot."
+            "Enterprise sign-in on {name} is expired or revoked ({detail}). Sign in again on {name}, then recheck."
         ));
     }
 
-    // 4. Check bidirectional callback reachability (`/far/ws` + `/far/rpc` back to source).
+    // 4. Check bidirectional callback reachability (`/far/ws` AND `/far/rpc` back to source).
     let cb = &v["callback"];
-    if cb["ok"] != true {
+    let cb_ws_ok = cb["via_ws"] == true;
+    if cb["ok"] != true || !cb_ws_ok {
         callback_failed = true;
         if primary_code.is_none() {
             primary_code = Some(C::CallbackUnreachable.as_str().to_string());
             block_kind = "callback";
         }
-        let cb_err = gs(cb, "error");
-        let suffix = if cb_err.is_empty() {
-            String::new()
+        if cb["ok"] != true {
+            all_reasons.push(format!(
+                "{name} cannot reach this computer back over the peer link. Check your network connection so move-back and remote tools can work."
+            ));
         } else {
-            format!(" ({cb_err})")
-        };
-        all_reasons.push(format!(
-            "{name} cannot reach this computer back over the peer link{suffix}. Check the network connection so move-back and remote tools can work."
-        ));
+            all_reasons.push(format!(
+                "{name} does not have an active live link to this computer. Wait for both machines to connect, then recheck."
+            ));
+        }
     }
 
     // 5. Existing target readiness checks (provider sign-in, disk, memory, probation, already moving).
@@ -1760,6 +1862,7 @@ pub fn evaluate_preflight_response(
         "block_kind": block_kind,
         "update_required": update_required,
         "auth_sync_failed": auth_sync_failed,
+        "auto_sync_attempted": auto_sync_attempted,
         "callback_failed": callback_failed,
         "missing_capabilities": missing,
         "missing_labels": missing_labels,
@@ -1865,7 +1968,6 @@ pub async fn check(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
 
 // ---- the sending side ----
 
-static STATE: Mutex<Option<Value>> = Mutex::new(None);
 /// Returns `v` when it represents a live move or a non-expired failed move at unix seconds `now`.
 pub(crate) fn active_move(v: &Value, now: u64) -> Option<Value> {
     match gs(v, "state") {
@@ -1878,18 +1980,18 @@ pub(crate) fn active_move(v: &Value, now: u64) -> Option<Value> {
     }
 }
 /// The sending side's move job at unix seconds `now` while it runs or before a failed state expires, else null.
-pub fn job_at(now: u64) -> Value {
-    STATE.lock().unwrap().as_ref().and_then(|v| active_move(v, now)).unwrap_or(Value::Null)
+pub fn job_at(hub: &Arc<Hub>, now: u64) -> Value {
+    hub.home_move.state.lock().unwrap().as_ref().and_then(|v| active_move(v, now)).unwrap_or(Value::Null)
 }
 /// The sending side's move job while it runs or after it failed (`{state, step, note}`), else null: the home object's `moving` (net/home.rs).
-pub fn job() -> Value { job_at(now_s()) }
+pub fn job(hub: &Arc<Hub>) -> Value { job_at(hub, now_s()) }
 /// Dismiss a failed home move banner/state on this hub. Leaves an active `"moving"` job untouched.
 pub async fn dismiss(hub: &Arc<Hub>) -> Value {
     let cleared_state = {
-        let mut g = STATE.lock().unwrap();
+        let mut g = hub.home_move.state.lock().unwrap();
         if g.as_ref().is_some_and(|v| v["state"] != "moving") {
             *g = None;
-            WARN.lock().unwrap().clear();
+            hub.home_move.warn.lock().unwrap().clear();
             true
         } else {
             false
@@ -1908,7 +2010,6 @@ pub async fn dismiss(hub: &Arc<Hub>) -> Value {
     json!({"home": crate::net::home::now(hub).await})
 }
 /// The check's warnings for the move running now (or the last one), shown with its state: what the bots there wait for (`warnings`).
-static WARN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 async fn tell(hub: &Arc<Hub>, state: &str, step: &str, note: &str) {
     tell_full(hub, state, step, note, None, None, true).await;
 }
@@ -1927,7 +2028,7 @@ async fn tell_full(
     detail: Option<(&str, &str, bool)>,
     log: bool,
 ) {
-    let mut v = json!({"state": state, "step": step, "note": note, "warnings": WARN.lock().unwrap().clone(), "at": now_s()});
+    let mut v = json!({"state": state, "step": step, "note": note, "warnings": hub.home_move.warn.lock().unwrap().clone(), "at": now_s()});
     if let Some((done, total)) = progress {
         if total > 0 {
             v["done"] = json!(done);
@@ -1940,16 +2041,18 @@ async fn tell_full(
         if replace_needed {
             v["replace_needed"] = json!(true);
         }
-    } else if state == "moving" {
-        // Keep target machine link/name across step and progress updates.
-        let prev = STATE.lock().unwrap().clone();
+    } else if state == "moving" || state == "failed" {
+        // Keep target machine link/name across step, progress, and mid-transfer failure updates
+        // so failure rows name the target machine and offer `Retry move`.
+        let prev = hub.home_move.state.lock().unwrap().clone();
         if let Some(p) = prev {
             if !gs(&p, "link").is_empty() { v["link"] = json!(gs(&p, "link")); }
             if !gs(&p, "to").is_empty() { v["to"] = json!(gs(&p, "to")); }
         }
     }
-    *STATE.lock().unwrap() = Some(v.clone());
+    *hub.home_move.state.lock().unwrap() = Some(v.clone());
     hub.set_info("home.move", &v.to_string()).await;
+    hub.bump_views();
     if log {
         eprintln!("backplane: home move: {state} {step} {note}");
     }
@@ -1994,7 +2097,7 @@ async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Valu
     let size = p.to_string().len();
     let t0 = std::time::Instant::now();
     let max_tries = MOVE_BACKOFF_S.len() + 1;
-    let prev_state = STATE.lock().unwrap().clone();
+    let prev_state = hub.home_move.state.lock().unwrap().clone();
     let mut n = 0usize;
     let (code, text) = loop {
         let (c, t) = hub.far_raw_paired(link, m, p).await;
@@ -2002,39 +2105,48 @@ async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Valu
         if !(c == 0 || (c >= 500 && c != 501)) || n > MOVE_BACKOFF_S.len() {
             break (c, t);
         }
-        if prev_state.as_ref().is_some_and(|s| s["state"] == "moving") {
-            let mut retrying = prev_state.clone().unwrap_or_else(|| json!({"state": "moving"}));
+        let cur_state = hub.home_move.state.lock().unwrap().clone();
+        if let Some(prev) = cur_state.as_ref().filter(|s| s["state"] == "moving") {
+            let mut retrying = prev.clone();
+            let prev_step = gs(prev, "step").to_string();
+            let prev_note = gs(prev, "note").to_string();
+            if !prev_step.is_empty() && prev_step != "retrying" {
+                retrying["prev_step"] = json!(prev_step);
+            }
+            if !prev_note.is_empty() && retrying.get("prev_note").is_none() {
+                retrying["prev_note"] = json!(prev_note);
+            }
             retrying["state"] = json!("moving");
             retrying["step"] = json!("retrying");
             retrying["retrying"] = json!(true);
             retrying["attempt"] = json!(n + 1);
             retrying["max_attempts"] = json!(max_tries);
-            retrying["note"] = json!(format!(
-                "Reconnecting (attempt {} of {max_tries}) — transfer paused, will resume automatically",
-                n + 1
-            ));
             retrying["at"] = json!(now_s());
-            *STATE.lock().unwrap() = Some(retrying.clone());
+            *hub.home_move.state.lock().unwrap() = Some(retrying.clone());
             hub.set_info("home.move", &retrying.to_string()).await;
+            hub.bump_views();
             let to_name = gs(&retrying, "to").to_string();
             if !to_name.is_empty() {
-                set_moving(hub, json!({"to": to_name, "state": "moving", "step": "retrying", "at": now_s()})).await;
+                set_moving(hub, json!({"to": to_name, "state": "moving", "step": "retrying", "attempt": n + 1, "max_attempts": max_tries, "at": now_s()})).await;
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(MOVE_BACKOFF_S[n - 1])).await;
     };
     if n > 1 && code == 200 {
-        // Restore prior moving step so the warning badge clears immediately once the link recovers.
+        // Restore prior moving step & progress note so the warning badge clears immediately once the link recovers.
         if let Some(mut restored) = prev_state {
             if restored["state"] == "moving" {
                 if let Some(o) = restored.as_object_mut() {
                     o.remove("retrying");
                     o.remove("attempt");
                     o.remove("max_attempts");
+                    o.remove("prev_step");
+                    o.remove("prev_note");
                 }
                 restored["at"] = json!(now_s());
-                *STATE.lock().unwrap() = Some(restored.clone());
+                *hub.home_move.state.lock().unwrap() = Some(restored.clone());
                 hub.set_info("home.move", &restored.to_string()).await;
+                hub.bump_views();
             }
         }
     }
@@ -2150,8 +2262,26 @@ async fn send_lines_progress(hub: &Arc<Hub>, link: &str, lines: &[String], progr
 /// The whole move of the home from this hub to `link`. Err with what went wrong; a failure after the sender retired is undone.
 pub async fn move_to(hub: &Arc<Hub>, link: &str) -> Result<Value, String> { move_to_with(hub, link, false).await }
 /// Like `move_to`, with an explicit `replace` flag to replace even an active/used Uberbot on `link`.
+/// Enforces server-side `preflight` before any data moves.
 pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<Value, String> {
+    move_to_inner(hub, link, replace, false).await
+}
+async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done: bool) -> Result<Value, String> {
     let Some((_, name, url)) = hub.far_machines().into_iter().find(|(id, _, _)| id == link) else { return Err("no such machine is linked".into()) };
+    if !preflight_done {
+        let c = match preflight(hub, link).await {
+            Ok(c) => c,
+            Err(e) => {
+                tell_detail(hub, "failed", "checking", &e, Some((link, &name, false))).await;
+                return Err(e);
+            }
+        };
+        if c["ready"] != true {
+            let why = c["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+            tell_detail(hub, "failed", "checking", &why, Some((link, &name, false))).await;
+            return Err(why);
+        }
+    }
     tell_detail(hub, "moving", "checking", &name, Some((link, &name, false))).await;
     let st = match far_move(hub, link, "home.state", &json!({})).await { Ok(v) => v, Err(e) => { tell_detail(hub, "failed", "checking", &e, Some((link, &name, false))).await; return Err(e) } };
     let bots = crate::bots::api::of(hub).ok_or("bots are not running")?;
@@ -2355,7 +2485,7 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
     let l = l.to_string();
     let c = match check(hub, &l).await { Ok(c) => c, Err(e) => { tell(hub, "failed", "checking", &e).await; return Err(e) } };
     let name = gs(&c, "machine").to_string();
-    *WARN.lock().unwrap() = c["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+    *hub.home_move.warn.lock().unwrap() = c["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
     if c["ready"] != true {
         let why = c["reasons"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
         let rc = c["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
@@ -2367,10 +2497,10 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
         return Err(why);
     }
     let threads = carried_threads(hub).await;
-    { let m = Moving { link: l.clone(), threads, held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *MOVING.lock().unwrap() = Some(m); }
+    { let m = Moving { link: l.clone(), threads, held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save(); *hub.home_move.moving.lock().unwrap() = Some(m); }
     set_moving(hub, json!({"to": name, "state": "moving", "at": now_s()})).await;
     let h = hub.clone(); tokio::spawn(async move {
-        let r = move_to_with(&h, &l, replace).await;
+        let r = move_to_inner(&h, &l, replace, true).await;
         match &r {
             Ok(_) => set_moving(&h, Value::Null).await,
             Err(e) => {
@@ -2393,7 +2523,7 @@ pub async fn start_with(hub: &Arc<Hub>, to: &str, replace: bool) -> Result<Value
     if hub.setting("home.switching").await.is_some_and(|link| !link.is_empty()) {
         return Err("a previous home move is awaiting confirmation".into());
     }
-    if STATE.lock().unwrap().as_ref().map_or(false, |s| s["state"] == "moving") { return Err("a move is running".into()) }
+    if hub.home_move.state.lock().unwrap().as_ref().map_or(false, |s| s["state"] == "moving") { return Err("a move is running".into()) }
     if to == "back" {
         let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
         // already here: nothing to do and nothing failed (a press that arrives late, or twice)
@@ -2550,9 +2680,9 @@ pub fn rows_with(
         r.push(x);
         if reclaim_confirm && !moving {
             let mut c = row(
-                &format!("Confirm reclaiming Uberbot from {holder_name}"),
+                &format!("Reclaim Uberbot from {holder_name}?"),
                 &format!(
-                    "This immediately restores Uberbot, bots, rooms, and hooks on this computer from your local history and bumps the ownership generation. As soon as {holder_name} reconnects, its stale copy will be automatically demoted and paused so routines never fire twice."
+                    "Uberbot will start running on this computer again from your local history. Anything Uberbot did on {holder_name} since the move will not be brought back. When {holder_name} reconnects, its old copy will be stopped automatically so routines never run twice."
                 ),
                 vec![
                     json!({"label": "Confirm reclaim here now", "action": "machine-home-reclaim", "value": "reclaim", "on": true}),
@@ -2610,27 +2740,39 @@ pub fn rows_with(
                 let reason = pf
                     .and_then(|p| p["reasons"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
                     .unwrap_or("Enterprise session sync to this machine failed.");
-                let mut b = row(
-                    &format!("Sign-in sync required on {lname}"),
-                    reason,
-                    vec![
-                        json!({"label": format!("Sync Enterprise session to {lname}"), "action": "machine-enterprise-sync", "value": lid, "on": true}),
-                        json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
-                    ],
-                );
+                let auto_tried = pf.is_some_and(|p| p["auto_sync_attempted"] == true || gs(p, "enterprise_state") == "revoked");
+                let (title, btns) = if auto_tried {
+                    (
+                        format!("Enterprise sign-in expired on {lname}"),
+                        vec![
+                            json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": true}),
+                            json!({"label": "Retry sync", "action": "machine-enterprise-sync", "value": lid, "on": false}),
+                        ],
+                    )
+                } else {
+                    (
+                        format!("Sign-in sync required on {lname}"),
+                        vec![
+                            json!({"label": format!("Sync Enterprise session to {lname}"), "action": "machine-enterprise-sync", "value": lid, "on": true}),
+                            json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
+                        ],
+                    )
+                };
+                let mut b = row(&title, reason, btns);
                 b["sub"] = json!(true);
                 b["tone"] = json!("bad");
                 b["phase"] = json!("failed");
                 blocked_rows.push(b);
             } else if cb_blocked {
-                let reason = pf
+                let raw_reason = pf
                     .and_then(|p| p["reasons"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
                     .unwrap_or("Target machine cannot call back to this computer over the peer link.");
+                let reason = humanize_move_error(lname, raw_reason);
                 let mut b = row(
                     &format!("{lname} cannot reach this computer back"),
-                    reason,
+                    &reason,
                     vec![
-                        json!({"label": "Check connection", "action": "machine-home-preflight", "value": lid, "on": true}),
+                        json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": true}),
                     ],
                 );
                 b["sub"] = json!(true);
@@ -2670,7 +2812,6 @@ pub fn rows_with(
     // Post-reclaim & stale-remote-copy demotion status banner (persisted across restarts until dismissed).
     if uber && !has_remote_holder && rec.is_object() && rec["dismissed"] != true && rec["epoch"].as_u64().unwrap_or(0) > 0 {
         let from_name = if gs(&rec, "from_name").is_empty() { "the previous machine" } else { gs(&rec, "from_name") };
-        let epoch = rec["epoch"].as_u64().unwrap_or(1);
         let demoted = rec["demoted"] == true;
         let (label, note, tone) = if demoted {
             let n_bots = rec["retired_bots"].as_u64().unwrap_or(0);
@@ -2678,19 +2819,19 @@ pub fn rows_with(
             let detail = if n_bots > 0 || n_routines > 0 {
                 let b_word = if n_bots == 1 { "bot" } else { "bots" };
                 let r_word = if n_routines == 1 { "routine" } else { "routines" };
-                format!(" ({n_bots} {b_word}, {n_routines} {r_word} paused)")
+                format!(" ({n_bots} {b_word} stopped, {n_routines} {r_word} removed on {from_name})")
             } else {
                 String::new()
             };
             (
-                format!("Stale copy on {from_name} demoted and paused"),
-                format!("Uberbot was reclaimed on this computer (generation #{epoch}). {from_name} reconnected and its stale copy was demoted{detail} so duplicate routines cannot fire."),
+                format!("Old copy on {from_name} stopped"),
+                format!("Uberbot is active on this computer. {from_name} reconnected and its old copy was stopped{detail} so routines cannot run twice. Moving Uberbot back later restores your routines."),
                 "ok",
             )
         } else {
             (
-                format!("Uberbot reclaimed locally (generation #{epoch})"),
-                format!("Uberbot is running on this computer again. Waiting for {from_name} to reconnect so its stale copy can be automatically demoted and paused."),
+                "Uberbot reclaimed on this computer".to_string(),
+                format!("Uberbot is running on this computer again. Waiting for {from_name} to reconnect so its old copy can be stopped automatically."),
                 "warn",
             )
         };
@@ -2710,52 +2851,79 @@ pub fn rows_with(
         let total = mv["total"].as_u64().filter(|&t| t > 0);
         let step = gs(&mv, "step");
         let is_retrying = gs(&mv, "state") == "moving" && (mv["retrying"] == true || step == "retrying");
+        let target_name = {
+            let t = gs(&mv, "to");
+            if !t.is_empty() {
+                t.to_string()
+            } else {
+                let l = gs(&mv, "link");
+                targets.iter().find(|x| gs(x, "id") == l).map(|x| gs(x, "name").to_string()).unwrap_or_default()
+            }
+        };
+        let progress_summary = |st: &str, detail: &str| -> String {
+            let pct = match (done, total) {
+                (Some(d), Some(t)) => format!(" ({}%)", (d.min(t) * 100) / t),
+                _ => String::new(),
+            };
+            let label = step_label(st);
+            if detail.is_empty() {
+                format!("{label}{pct}")
+            } else {
+                format!("{label}: {detail}{pct}")
+            }
+        };
         let note = match gs(&mv, "state") {
             "moving" if is_retrying => {
-                let raw = gs(&mv, "note");
-                if raw.is_empty() {
-                    "Reconnecting to target machine — transfer paused, will resume automatically.".to_string()
+                let attempt = mv["attempt"].as_u64().unwrap_or(2);
+                let max_attempts = mv["max_attempts"].as_u64().unwrap_or(5);
+                let prev_step = {
+                    let ps = gs(&mv, "prev_step");
+                    if !ps.is_empty() { ps } else if step != "retrying" { step } else { "" }
+                };
+                let prev_note = {
+                    let pn = gs(&mv, "prev_note");
+                    if !pn.is_empty() { pn } else { gs(&mv, "note") }
+                };
+                let step_part = if !prev_step.is_empty() {
+                    format!(" · {}", progress_summary(prev_step, prev_note))
+                } else if !prev_note.is_empty() && !prev_note.starts_with("Reconnecting") {
+                    format!(" · {prev_note}")
                 } else {
-                    raw.to_string()
-                }
+                    String::new()
+                };
+                format!("Reconnecting (attempt {attempt} of {max_attempts}){step_part} — paused, will resume automatically.")
             }
             "moving" if step == "back" => "Moving back to this computer now.".to_string(),
-            "moving" => {
-                let pct = match (done, total) {
-                    (Some(d), Some(t)) => format!(" ({}%)", (d.min(t) * 100) / t),
-                    _ => String::new(),
-                };
-                let label = step_label(step);
-                let detail = gs(&mv, "note");
-                if detail.is_empty() {
-                    format!("{label}{pct}")
-                } else {
-                    format!("{label}: {detail}{pct}")
-                }
-            }
+            "moving" => progress_summary(step, gs(&mv, "note")),
             _ => {
-                let raw = gs(&mv, "note");
-                if raw.contains("stayed on this computer") {
-                    format!("The move did not finish: {raw}")
+                let clean = humanize_move_error(&target_name, gs(&mv, "note"));
+                if clean.contains("stayed on this computer") {
+                    format!("The move did not finish: {clean}")
                 } else {
-                    format!("The move did not finish: {raw}\nNothing was lost: Uberbot stayed on this computer.")
+                    format!("The move did not finish: {clean}\nNothing was lost: Uberbot stayed on this computer.")
                 }
             }
         };
         let mut buttons = vec![];
         if gs(&mv, "state") == "failed" {
             let link = gs(&mv, "link");
-            if mv["replace_needed"] == true && uber && !has_remote_holder {
-                if let Some(t) = targets.iter().find(|l| gs(l, "id") == link) {
-                    let target_name = if gs(t, "name").is_empty() { gs(&mv, "to") } else { gs(t, "name") };
-                    buttons.push(json!({"label": format!("Replace and move to {target_name}"), "action": "machine-home-replace", "value": link, "on": false}));
-                }
-            } else if !link.is_empty() && uber && !has_remote_holder && targets.iter().any(|l| gs(l, "id") == link) {
-                let target_name = targets.iter().find(|l| gs(l, "id") == link).map(|l| gs(l, "name")).unwrap_or_else(|| gs(&mv, "to"));
-                // Only show Retry move if target is not capability-blocked.
-                let cap_blocked = pf_map.get(link).is_some_and(|p| p["update_required"] == true);
-                if !cap_blocked {
-                    buttons.push(btn(&format!("Retry move to {target_name}"), link));
+            let retry_target = if !link.is_empty() {
+                targets.iter().find(|l| gs(l, "id") == link).copied()
+            } else if !target_name.is_empty() {
+                targets.iter().find(|l| gs(l, "name").eq_ignore_ascii_case(&target_name)).copied()
+            } else {
+                None
+            };
+            if let Some(t) = retry_target.filter(|_| uber && !has_remote_holder) {
+                let tid = gs(t, "id");
+                let tname = if gs(t, "name").is_empty() { &target_name } else { gs(t, "name") };
+                if mv["replace_needed"] == true {
+                    buttons.push(json!({"label": format!("Replace and move to {tname}"), "action": "machine-home-replace", "value": tid, "on": true}));
+                } else {
+                    let cap_blocked = pf_map.get(tid).is_some_and(|p| p["update_required"] == true);
+                    if !cap_blocked {
+                        buttons.push(json!({"label": "Retry move", "action": "machine-home", "value": tid, "on": true}));
+                    }
                 }
             }
             buttons.push(json!({"label": "Dismiss", "action": "machine-home-dismiss", "value": "dismiss", "on": false}));
@@ -2768,6 +2936,9 @@ pub fn rows_with(
         if is_retrying {
             x["tone"] = json!("warn");
             x["phase"] = json!("retrying");
+            if let (Some(d), Some(t)) = (done, total) {
+                x["progress"] = json!((d.min(t) as f64) / (t as f64));
+            }
         } else if gs(&mv, "state") == "failed" {
             x["tone"] = json!("bad");
             x["phase"] = json!("failed");
@@ -2803,7 +2974,7 @@ impl RpcHandler for HomeRpc {
             let reply = |v: Value| vec![json!({"t":"reply","id":id,"ok":true,"result":v})];
             let fail = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
             match m {
-                "home.status" => reply(STATE.lock().unwrap().clone().unwrap_or(json!({"state":"idle"}))),
+                "home.status" => reply(hub.home_move.state.lock().unwrap().clone().unwrap_or(json!({"state":"idle"}))),
                 "home.move" => match start_with(hub, gs(p, "to"), p["replace"] == true).await { Ok(v) => reply(v), Err(e) => fail(&e) },
                 "home.move.dismiss" => reply(dismiss(hub).await),
                 "home.reclaim" => match reclaim(hub).await { Ok(v) => reply(v), Err(e) => fail(&e) },
@@ -2855,16 +3026,29 @@ pub fn install(hub: &Arc<Hub>) {
         recover(&h).await;
         // a row still saying "Moving to" after a restart cut the move: it says the move did not happen, or nothing once the home is there
         if let Ok(v) = serde_json::from_str::<Value>(&h.setting("home.moving").await.unwrap_or_default()) {
-            if gs(&v, "state") == "moving" && MOVING.lock().unwrap().is_none() {
+            if gs(&v, "state") == "moving" && h.home_move.moving.lock().unwrap().is_none() {
                 let there = !h.setting("home.at").await.unwrap_or_default().is_empty();
                 let rc = botmove::PreflightReasonCode::RestartedDuringMove.as_str();
                 set_moving(&h, if there { Value::Null } else { json!({"to": gs(&v, "to"), "state": "failed", "why": "this machine restarted during the move; Uberbot stayed on this computer", "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()}) }).await;
             }
         }
         let me = crate::bots::ring::base(&h).await; if me.starts_with("https://") { crate::push::set_hub_url(&me) }
-        // while the home is elsewhere, this hub's Ring page follows that machine's ring (its record is asked for each minute)
+        // Periodic sweep: keep Ring page fresh while home is elsewhere, and retry any pending
+        // post-reclaim demotion if the old holder is connected (handles transient 5xx after WS hello).
         loop {
-            if !h.setting("home.at").await.unwrap_or_default().is_empty() { if let Some(b) = crate::bots::api::of(&h) { b.ring_publish().await; } }
+            if !h.setting("home.at").await.unwrap_or_default().is_empty() {
+                if let Some(b) = crate::bots::api::of(&h) { b.ring_publish().await; }
+            } else if !uber(&h).await.is_empty() {
+                let rec = reclaim_record(&h).await;
+                let from_link = gs(&rec, "from_link").to_string();
+                if rec.is_object()
+                    && rec["demoted"] != true
+                    && !from_link.is_empty()
+                    && super::peerws::connected(&h.cfg.home, &from_link)
+                {
+                    let _ = reconcile_peer(&h, &from_link).await;
+                }
+            }
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
@@ -3088,16 +3272,16 @@ mod tests {
         tell(&hub, "failed", "checking", "that machine is away").await;
         set_moving(&hub, json!({"to":"boat","state":"failed","why":"that machine is away","at":ts})).await;
 
-        assert_eq!(job()["state"], "failed");
+        assert_eq!(job(&hub)["state"], "failed");
         assert_eq!(crate::net::home::now(&hub).await["moving"]["state"], "failed");
-        assert_eq!(job_at(ts + FAILED_SHOWN_S + 1), Value::Null);
+        assert_eq!(job_at(&hub, ts + FAILED_SHOWN_S + 1), Value::Null);
 
         let reply = HomeRpc.call(&hub, &Caller { gen: "test".into(), client: 1 }, &json!(7), "home.move.dismiss", &json!({})).await;
         assert_eq!(reply.len(), 1);
         assert_eq!(reply[0]["ok"], true);
         assert!(reply[0]["result"]["home"].is_object());
         assert!(reply[0]["result"]["home"].get("moving").is_none());
-        assert_eq!(job(), Value::Null);
+        assert_eq!(job(&hub), Value::Null);
         assert!(hub.setting("home.moving").await.unwrap_or_default().is_empty());
         assert!(hub.info_now().get("home.move").is_none());
         assert!(crate::net::home::now(&hub).await.get("moving").is_none());
@@ -3107,8 +3291,8 @@ mod tests {
         let active_reply = HomeRpc.call(&hub, &Caller { gen: "test".into(), client: 1 }, &json!(8), "home.move.dismiss", &json!({})).await;
         assert_eq!(active_reply[0]["result"]["home"]["moving"]["state"], "moving");
 
-        *STATE.lock().unwrap() = None;
-        WARN.lock().unwrap().clear();
+        *hub.home_move.state.lock().unwrap() = None;
+        hub.home_move.warn.lock().unwrap().clear();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -3819,7 +4003,7 @@ mod tests {
         assert_eq!(
             err_row["buttons"],
             json!([
-                {"label": "Replace and move to bot-home", "action": "machine-home-replace", "value": "p1", "on": false},
+                {"label": "Replace and move to bot-home", "action": "machine-home-replace", "value": "p1", "on": true},
                 {"label": "Dismiss", "action": "machine-home-dismiss", "value": "dismiss", "on": false}
             ])
         );
@@ -3948,7 +4132,7 @@ mod tests {
         assert_eq!(ent["reason_code"], "presence.move.failed.enterprise_sync_failed");
         assert_eq!(ent["auth_sync_failed"], true);
 
-        // 6. One-way callback failed -> CallbackUnreachable.
+        // 6. One-way callback failed -> CallbackUnreachable. Also verify `via_ws: false` alone blocks!
         let cb_body = json!({
             "ok": true, "mid": "m2", "version": "0.16.0", "commit": "abc",
             "capabilities": super::super::peerver::REQUIRED_MOVE_CAPABILITIES,
@@ -3961,6 +4145,17 @@ mod tests {
         assert_eq!(cb["reason_code"], "presence.move.failed.callback_unreachable");
         assert_eq!(cb["callback_failed"], true);
 
+        let cb_nows_body = json!({
+            "ok": true, "mid": "m2", "version": "0.16.0", "commit": "abc",
+            "capabilities": super::super::peerver::REQUIRED_MOVE_CAPABILITIES,
+            "enterprise_state": "active",
+            "callback": {"ok": true, "via_ws": false, "code": 200, "rtt_ms": 5, "error": ""},
+            "ready": {"log_read_max": 12, "proto": {"min": 3, "max": 4}, "disk_mb": 9000, "mem_mb": 4000, "providers": {"claude": {"installed": true, "signed": "yes"}}}
+        }).to_string();
+        let cb_nows = evaluate_preflight_response("bot-home", "L1", ("0.16.0", "abc"), 200, &cb_nows_body, "claude", &need, 512, true, None);
+        assert_eq!(cb_nows["ready"], false, "callback without active /far/ws must be rejected");
+        assert_eq!(cb_nows["reason_code"], "presence.move.failed.callback_unreachable");
+
         // 7. UI rows: capabilities-blocked target MUST hide Move button and show "Update <target> first".
         let offer = json!([{"id": "L1", "name": "backplane-cloud-staging", "state": "paired"}]);
         let pf_json = json!({"L1": old}).to_string();
@@ -3970,17 +4165,28 @@ mod tests {
         let blk = rs.iter().find(|r| r["label"].as_str().unwrap_or("").contains("Update backplane-cloud-staging")).unwrap();
         assert_eq!(blk["buttons"][0]["label"], "Update backplane-cloud-staging first");
 
-        // 8. UI rows: retrying during away-flap has tone="warn" & phase="retrying", distinct from failed.
-        let mv_retry = json!({"state": "moving", "step": "retrying", "retrying": true, "attempt": 2, "max_attempts": 5, "note": "Reconnecting (attempt 2 of 5) — transfer paused, will resume automatically"}).to_string();
+        // 8. UI rows: retrying during away-flap has tone="warn", phase="retrying", AND preserves progress bar + step!
+        let mv_retry = json!({"state": "moving", "step": "retrying", "prev_step": "files", "prev_note": "7 / 12 files", "done": 7, "total": 12, "retrying": true, "attempt": 3, "max_attempts": 5}).to_string();
         let rs_retry = rows_with(true, "", &mv_retry, &offer, "", "", false, false);
         let r_row = rs_retry.iter().find(|r| r["label"] == "Uberbot move · Reconnecting").unwrap();
         assert_eq!((r_row["tone"].as_str(), r_row["phase"].as_str()), (Some("warn"), Some("retrying")));
+        assert!(r_row["progress"].as_f64().unwrap() > 0.5, "progress bar must stay visible during retry: {r_row}");
+        assert!(r_row["note"].as_str().unwrap().contains("7 / 12 files"), "step progress must stay visible during retry: {r_row}");
 
-        // 9. UI rows: post-reclaim demoted banner has tone="ok".
+        // 9. UI rows: post-reclaim demoted banner has tone="ok" and accurate copy matching RoutineDeleted.
         let rec = json!({"epoch": 2, "from_name": "backplane-cloud-staging", "demoted": true, "retired_bots": 2, "retired_routines": 1, "dismissed": false}).to_string();
         let rs_demoted = rows_with(true, "", "", &offer, "", &rec, false, false);
-        let d_row = rs_demoted.iter().find(|r| r["label"].as_str().unwrap_or("").contains("demoted and paused")).unwrap();
+        let d_row = rs_demoted.iter().find(|r| r["label"].as_str().unwrap_or("").contains("Old copy on backplane-cloud-staging stopped")).unwrap();
         assert_eq!(d_row["tone"], "ok");
+        assert!(d_row["note"].as_str().unwrap().contains("2 bots stopped, 1 routine removed"), "{d_row}");
+
+        // 10. UI rows: failure sanitizes ENOSPC + strips RPC prefix + offers Retry move.
+        let mv_fail = json!({"state": "failed", "step": "log", "link": "L1", "to": "backplane-cloud-staging", "note": "home.import: disk write error: ENOSPC"}).to_string();
+        let rs_fail = rows_with(true, "", &mv_fail, &offer, "", "", false, false);
+        let f_row = rs_fail.iter().find(|r| r["label"] == "Uberbot move").unwrap();
+        assert!(!f_row["note"].as_str().unwrap().contains("home.import:"), "must not leak RPC prefix: {f_row}");
+        assert!(f_row["note"].as_str().unwrap().contains("out of disk space"), "must translate ENOSPC: {f_row}");
+        assert!(f_row["buttons"].as_array().unwrap().iter().any(|b| b["label"] == "Retry move"), "must offer Retry move: {f_row}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -4054,15 +4260,19 @@ mod tests {
         let mcp_hits_a = Arc::new(AtomicUsize::new(0));
         a.hub.set_far_mcp(Arc::new(CountMcp(mcp_hits_a.clone())));
 
-        // Install and start Feed on A and B so `/far/rpc` `turn.start` observes imported & local threads.
+        // Install and start Feed + real Outbox on A and B so `/far/ws` mirrors replicate organically!
         let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
         let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
         let fa = crate::net::feed::Feed::new();
         let fb = crate::net::feed::Feed::new();
+        let rxa = fa.pushes();
+        let rxb = fb.pushes();
         fa.start(&a.hub).await;
         fb.start(&b.hub).await;
         let _ = sa.feed.set(fa);
         let _ = sb.feed.set(fb);
+        let ob_a = tokio::spawn(crate::net::outbox::run(a.hub.clone(), a.p.clone(), crate::net::outbox::Outbox::new(), rxa));
+        let ob_b = tokio::spawn(crate::net::outbox::run(b.hub.clone(), b.p.clone(), crate::net::outbox::Outbox::new(), rxb));
         a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
         b.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sb.clone(), false)));
         peerws::start(&a.hub, sa.clone());
@@ -4112,22 +4322,8 @@ mod tests {
         assert_eq!(pf["callback"]["ok"], true, "bidirectional callback probe must succeed: {pf}");
         assert!(matches!(policy::state_for(&b.home), policy::PolicyState::Active(_)), "Hub B must be Active post-preflight");
 
-        // Phase 2: Full move A -> B over /far/ws + /far/rpc.
-        // Mirror B's bot on A once B receives it so `verify` sees `has_bot`.
-        let a_hub_m = a.hub.clone();
-        let b_bots_m = bots_b.clone();
-        let lid_m = link_id.clone();
-        let mirror_task = tokio::spawn(async move {
-            for _ in 0..80 {
-                if b_bots_m.world_read().await.uber_bot() == "b-bub" {
-                    a_hub_m.mirrors().fold(&lid_m, &[json!({"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":10})]);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
+        // Phase 2: Full move A -> B over /far/ws + /far/rpc (real outbox::run replicates mirrors organically!).
         let moved = move_to_with(&a.hub, &link_id, false).await.expect("move A -> B must succeed");
-        let _ = mirror_task.await;
         assert_eq!(moved["bots"], 2, "{moved}");
         assert_eq!(bots_b.world_read().await.uber_bot(), "b-bub");
         assert!(bots_a.world_read().await.uber_bot().is_empty());
@@ -4143,48 +4339,28 @@ mod tests {
         assert_eq!(mrep["ok"], true, "{mrep}");
         assert!(mcp_hits_a.load(Ordering::SeqCst) >= 1, "A must serve remote mcp.call");
 
-        // Phase 4: Clean async `home.pull` move-back B -> A (returns immediately, completes asynchronously).
-        let b_hub_m = b.hub.clone();
-        let a_bots_m = bots_a.clone();
-        let lid_m2 = link_id.clone();
-        let mirror_back = tokio::spawn(async move {
-            for _ in 0..100 {
-                if a_bots_m.world_read().await.uber_bot() == "b-bub" {
-                    b_hub_m.mirrors().fold(&lid_m2, &[json!({"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":20})]);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
+        // Phase 4: Clean async `home.pull` move-back B -> A (returns immediately, completes asynchronously via real outbox!).
         let pull_ack = start(&a.hub, "back").await.expect("async home.pull must acknowledge immediately");
         assert_eq!(pull_ack["started"], true);
-        for _ in 0..100 {
+        for _ in 0..150 {
             if bots_a.world_read().await.uber_bot() == "b-bub" { break; }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        let _ = mirror_back.await;
         assert_eq!(bots_a.world_read().await.uber_bot(), "b-bub", "Uberbot must return to A via async home.pull");
 
-        // Phase 5: Move A -> B again, disconnect /far/ws, run `Reclaim here now` on A, verify stale epoch rejection,
+        // Phase 5: Move A -> B again, disconnect /far/ws, run `Reclaim here now` on A, verify stale epoch rejection
+        // (both explicit epoch 0 AND omitted `reclaimEpoch`!), unrelated-peer demotion guard,
         // then reconnect /far/ws and verify automatic split-brain demotion on B (bots + routines retired!).
-        let a_hub_m3 = a.hub.clone();
-        let b_bots_m3 = bots_b.clone();
-        let lid_m3 = link_id.clone();
-        let mirror_again = tokio::spawn(async move {
-            for _ in 0..80 {
-                if b_bots_m3.world_read().await.uber_bot() == "b-bub" {
-                    a_hub_m3.mirrors().fold(&lid_m3, &[json!({"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":30})]);
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        });
         move_to_with(&a.hub, &link_id, false).await.expect("second move A -> B must succeed");
-        let _ = mirror_again.await;
         assert_eq!(bots_b.world_read().await.uber_bot(), "b-bub");
         // Ensure B has the active routine before disconnect.
         b.hub.commit(&json!({"$":"RoutineSet","id":"rt-daily","bot":"b-bub","name":"Daily Brief","kind":"cron","cron":"0 9 * * *","on":true,"at":50})).await.unwrap();
         assert!(!bots_b.world_read().await.routines["rt-daily"].deleted);
+
+        // Guard check: an unrelated peer cannot demote B's Uberbot!
+        let unrelated = serve(&b.hub, "L-unrelated-peer", "home.reconcile", &json!({"epoch": 9, "uid": "u-wrong", "holder_mid": "m-other", "holder_name": "Other"})).await;
+        assert_eq!(unrelated["ok"], false, "unrelated peer must not demote B's Uberbot: {unrelated}");
+        assert_eq!(bots_b.world_read().await.uber_bot(), "b-bub");
 
         // Sever /far/ws so B is unreachable during reclaim (true split-brain!).
         peerws::disconnect(&a.home, &link_id);
@@ -4201,16 +4377,20 @@ mod tests {
         // B still holds stale copy while disconnected.
         assert_eq!(bots_b.world_read().await.uber_bot(), "b-bub");
 
-        // Stale `home.finish` and `home.pull` with reclaimEpoch: 0 must be rejected on A.
+        // Stale `home.finish` and `home.pull` with reclaimEpoch: 0 OR omitted must be rejected on A!
         let stale_fin = serve(&a.hub, &link_id, "home.finish", &json!({"revive": [], "leaseTerm": 99, "reclaimEpoch": 0})).await;
         assert_eq!(stale_fin["ok"], false, "stale home.finish must be rejected: {stale_fin}");
         assert!(stale_fin["error"].as_str().unwrap_or("").contains("stale reclaim epoch"));
+        let omitted_fin = serve(&a.hub, &link_id, "home.finish", &json!({"revive": [], "leaseTerm": 99})).await;
+        assert_eq!(omitted_fin["ok"], false, "omitted reclaimEpoch on home.finish must be rejected: {omitted_fin}");
         let stale_pull = serve(&a.hub, &link_id, "home.pull", &json!({"reclaimEpoch": 0})).await;
         assert_eq!(stale_pull["ok"], false, "stale home.pull must be rejected: {stale_pull}");
+        let omitted_pull = serve(&a.hub, &link_id, "home.pull", &json!({})).await;
+        assert_eq!(omitted_pull["ok"], false, "omitted reclaimEpoch on home.pull must be rejected: {omitted_pull}");
 
         // Reconnect /far/ws -> automatic split-brain reconciliation demotes B's Uberbot, bots, and routines!
         let conn2 = tokio::spawn(peerws::connect_outbound(a.hub.clone(), sa.clone(), link_id.clone(), url_b));
-        for _ in 0..80 {
+        for _ in 0..160 {
             if bots_b.world_read().await.uber_bot().is_empty()
                 && reclaim_record(&a.hub).await["demoted"] == true
             {
@@ -4219,14 +4399,73 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(bots_b.world_read().await.uber_bot().is_empty(), "stale Uberbot on B must be demoted on reconnect");
-        assert!(bots_b.world_read().await.routines["rt-daily"].deleted, "stale routine on B must be paused/deleted on reconnect");
+        assert!(bots_b.world_read().await.routines["rt-daily"].deleted, "stale routine on B must be deleted on reconnect");
         assert_eq!(current_reclaim_epoch(&b.hub).await, 1, "B must adopt reclaim_epoch=1");
         assert_eq!(reclaim_record(&a.hub).await["demoted"], true, "A must record stale copy as demoted");
 
         policy::clear(&a.home);
         policy::clear(&b.home);
         conn2.abort();
+        ob_a.abort();
+        ob_b.abort();
         srv_b.abort();
         mock_srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn away_flap_retry_recovers_and_reclaim_record_survives_restart() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        // 1. Verify `tries` retries transient 503/502 and recovers without retrying permanent 501.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let h2 = hits.clone();
+        let (code, body, attempts) = tries(&[1, 1], Duration::from_millis(5), move || {
+            let n = h2.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if n < 2 { (503, "temporary flap".to_string()) } else { (200, r#"{"ok":true}"#.to_string()) }
+            }
+        }).await;
+        assert_eq!((code, attempts), (200, 3));
+        assert!(body.contains("true"));
+
+        let hits_501 = Arc::new(AtomicUsize::new(0));
+        let h501 = hits_501.clone();
+        let (c501, _, a501) = tries(&[1, 1], Duration::from_millis(5), move || {
+            h501.fetch_add(1, Ordering::SeqCst);
+            async { (501, "not implemented".to_string()) }
+        }).await;
+        assert_eq!((c501, a501), (501, 1), "501 must fail fast with zero retries");
+
+        // 2. Verify `home.reclaim_epoch` and `home.reclaim_record` survive hub restart!
+        let home = crate::plat::tmp::dir("hm-reclaim-restart");
+        {
+            let hub1 = Hub::start(
+                crate::hub::Cfg { home: home.to_path_buf(), version: "0.18.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+                Arc::new(crate::presenter::Canned { reply: json!({}) }),
+            ).await.unwrap();
+            let _bots1 = crate::bots::Bots::start_with(hub1.clone(), Arc::new(DummyInbox)).await;
+            hub1.commit_many(&[
+                json!({"$":"ThreadCreated","id":"t1","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+                json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t1","at":1}),
+                json!({"$":"UberSet","bot":"b1","uid":"u1","at":1}),
+                json!({"$":"UberSet","bot":"","uid":"","at":2}),
+                json!({"$":"BotDeleted","id":"b1","at":2}),
+                json!({"$":"SettingSet","key":"home.at","value":json!({"link":"L-cloud","name":"backplane-cloud-staging","at":2}).to_string(),"at":2}),
+            ]).await.unwrap();
+            let res = reclaim(&hub1).await.expect("reclaim succeeds");
+            assert_eq!(res["epoch"], 1);
+            assert_eq!(reclaim_record(&hub1).await["demoted"], false);
+        }
+        // Re-open the same home directory on a fresh Hub instance (simulated restart).
+        let hub2 = Hub::start(
+            crate::hub::Cfg { home: home.to_path_buf(), version: "0.18.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        assert_eq!(current_reclaim_epoch(&hub2).await, 1, "reclaim_epoch must survive restart");
+        let rec2 = reclaim_record(&hub2).await;
+        assert_eq!(rec2["from_link"], "L-cloud");
+        assert_eq!(rec2["demoted"], false, "pending un-demoted reclaim_record must survive restart");
+        publish_reclaim_info(&hub2).await;
+        assert!(hub2.info_now().get("home.reclaim").is_some(), "reclaim banner info must re-publish on restart");
     }
 }

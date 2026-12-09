@@ -9,6 +9,8 @@ export interface HomeMoving {
   state: "moving" | "failed";
   step?: string;
   note?: string;
+  done?: number;
+  total?: number;
 }
 
 export interface HomeInfo {
