@@ -1059,13 +1059,33 @@ impl Backplane {
         if let Some(r) = crate::screens::voice::always_row(cx, light, &self.screens.voice, self.screens.voice.always_wanted) { rows.push(r); }
         // the bot's one line (the hub's presence: its key and values, said from this client's catalog); a hub from before it sends the home alone
         let presence = &self.data["presence"];
-        let said = if presence.is_object() { presence_line(presence) } else { home_away_line(&self.data["home"]) };
+        let mut said = if presence.is_object() { presence_line(presence) } else { home_away_line(&self.data["home"]) };
+        let held_elsewhere = said.is_none()
+            && self.data["home"]["kind"].as_str().is_some_and(|k| !k.is_empty() && k != "local")
+            && self.data["home"]["online"].as_bool() == Some(true)
+            && self.data["home"]["name"].as_str().is_some_and(|n| !n.is_empty());
+        if held_elsewhere {
+            let name = self.data["home"]["name"].as_str().unwrap_or("");
+            said = Some((format!("Uberbot runs on {name}"), false));
+        }
         if let Some((line, bad)) = said {
             let dismissible = if presence.is_object() { presence_offers(presence, "dismiss") } else { home_move_dismissible(&self.data["home"]) };
+            let retrying = presence["tone"] == "warn" || self.data["home"]["moving"]["step"] == "retrying";
             let prog = move_progress(presence, &self.data["home"]);
             let mut top = div().flex().items_center().gap_1()
-                .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else { c("dim") })
+                .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else if retrying { c("warn") } else { c("dim") })
                 .child(div().flex_1().min_w_0().child(line));
+            if bad && dismissible {
+                top = top.child(
+                    div().id("home-away-retry").flex_shrink_0().px_1().cursor_pointer()
+                        .text_color(c("accent")).hover(|s| s.text_color(c("text")).bg(c("raise")))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.screens.settings_ui.left = "machines".into();
+                            this.open_settings(cx);
+                        }))
+                        .child("Retry"),
+                );
+            }
             if dismissible {
                 top = top.child(
                     /* i18n-ok: a ui: id the drivers press */ with_rect(div().id("home-away-dismiss"), || "ui:Dismiss home move".to_string())
@@ -1080,11 +1100,18 @@ impl Backplane {
             }
             let mut row = div().id("home-away-row").px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
                 .flex().flex_col().gap_1().child(top);
+            if held_elsewhere {
+                row = row.cursor_pointer().on_click(cx.listener(|this, _, _, cx| {
+                    this.screens.settings_ui.left = "machines".into();
+                    this.open_settings(cx);
+                }));
+            }
             if let Some((done, total)) = prog {
                 let frac = (done.min(total) as f32 / total as f32).clamp(0., 1.);
+                let bar_color = if retrying { c("warn") } else { c("accent") };
                 row = row.child(
                     div().id("home-away-progress").h(px(2.)).w_full().bg(c("line"))
-                        .child(div().h_full().w(relative(frac)).bg(c("accent"))),
+                        .child(div().h_full().w(relative(frac)).bg(bar_color)),
                 );
             }
             rows.push(row.into_any_element());
