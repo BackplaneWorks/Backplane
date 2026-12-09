@@ -199,17 +199,22 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
 
     // 4. Size budget: JS + CSS <= 500 KB gzipped. It was 300 KB (P1); Plan Mode and Enterprise brought the
     //    bundle to 36 bytes under that even after the strips, so any further web change failed here.
-    //    The Files editor (assets/editor.js: CodeMirror 6 and its merge view, imported only when a file is opened) is not part of
-    //    what a page loads; it has a budget of its own, so neither grows unnoticed.
+    //    The Files editor (assets/editor.js: CodeMirror 6 and its merge view, imported only when a file is opened)
+    //    and the standalone Browser WASM app (assets/wasm.js + assets/wasm.css, loaded only by wasm.html) are not
+    //    part of what a normal hub page loads; each has a budget of its own, so neither grows unnoticed.
     let gz = manifest["totalAssetGzipBytes"]
         .as_u64()
         .expect("totalAssetGzipBytes must be a number");
     let editor = manifest["outputs"]["assets/editor.js"]["gzipBytes"].as_u64().unwrap_or(0);
+    let wasm = manifest["outputs"]["assets/wasm.js"]["gzipBytes"].as_u64().unwrap_or(0)
+        + manifest["outputs"]["assets/wasm.css"]["gzipBytes"].as_u64().unwrap_or(0);
     assert!(
-        gz - editor <= 500 * 1024,
-        "web bundle exceeds the 500 KB gz budget: {} bytes (and the lazy editor {editor})", gz - editor
+        gz - editor - wasm <= 500 * 1024,
+        "web bundle exceeds the 500 KB gz budget: {} bytes (editor {editor}, wasm {wasm})",
+        gz - editor - wasm
     );
     assert!(editor <= 320 * 1024, "the lazy Files editor chunk exceeds its 320 KB gz budget: {editor} bytes");
+    assert!(wasm <= 64 * 1024, "the standalone Browser WASM bundle exceeds its 64 KB gz budget: {wasm} bytes");
 
     // 5. S8 CSP guard: HTML shells must contain no inline scripts or inline style attributes.
     for html_name in ["index.html", "pair.html"] {
