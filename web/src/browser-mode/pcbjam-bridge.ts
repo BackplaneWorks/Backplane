@@ -1,11 +1,15 @@
 // Isolated GPL-3.0 KiCad-WASM / PCBJam Host Adapter.
 //
-// LICENSE BOUNDARY (CRITICAL):
+// LICENSE & SECURITY BOUNDARY (CRITICAL):
 // PCBJam (`github.com/PCBJam/pcbjam`) and `kicad-source-mirror` are GPL-3.0.
-// This file contains ZERO GPL-3.0 source code. It is a clean, MIT/Backplane host adapter
-// that mounts an external or separately-fetched GPL-3.0 PCBJam WASM bundle inside a sandboxed
-// iframe and exchanges KiCad project files (`.kicad_pro`, `.kicad_sch`, `.kicad_pcb`) over
-// `window.postMessage` using transferable ArrayBuffers synced with Backplane's OPFS workspace.
+// This file contains ZERO GPL-3.0 source code. It mounts an external or separately-staged
+// GPL-3.0 PCBJam WASM bundle strictly on a **SEPARATE ORIGIN** (e.g. dedicated GPL port
+// `PORT+1` or external HTTPS host) inside a sandboxed iframe, and exchanges KiCad project
+// files (`.kicad_pro`, `.kicad_sch`, `.kicad_pcb`) exclusively over `window.postMessage`
+// using transferable ArrayBuffers synced with Backplane's OPFS workspace.
+//
+// Because the iframe origin is strictly verified to differ from `window.location.origin`,
+// the GPL runtime can NEVER access Backplane's DOM, OPFS, or IndexedDB Key Vault directly.
 
 import type { OpfsWorkspace } from "./opfs";
 
@@ -14,6 +18,7 @@ export type PcbJamBridgeState =
   | "checking"
   | "not-installed"
   | "no-isolation"
+  | "origin-blocked"
   | "booting"
   | "ready"
   | "error";
@@ -21,6 +26,7 @@ export type PcbJamBridgeState =
 export interface PcbJamDiagnostics {
   state: PcbJamBridgeState;
   bundleUrl: string;
+  separateOrigin: boolean;
   crossOriginIsolated: boolean;
   sharedArrayBuffer: boolean;
   message: string;
@@ -32,14 +38,21 @@ export interface PcbJamCallbacks {
   onFileSaved?: (path: string, bytes: number) => void;
 }
 
-const STORAGE_URL_KEY = "bp_wasm_pcbjam_url";
-const DEFAULT_BUNDLE_URL = "/vendor-gpl/pcbjam/index.html";
+const STORAGE_URL_KEY = "bp_wasm_pcbjam_url_v2";
+
+export function defaultPcbJamBundleUrl(): string {
+  if (typeof window !== "undefined" && window.location.hostname === "127.0.0.1") {
+    const port = Number(window.location.port || 4173);
+    return `${window.location.protocol}//127.0.0.1:${port + 1}/vendor-gpl/pcbjam/index.html`;
+  }
+  return "http://127.0.0.1:4174/vendor-gpl/pcbjam/index.html";
+}
 
 export function getSavedPcbJamUrl(): string {
   try {
-    return localStorage.getItem(STORAGE_URL_KEY) || DEFAULT_BUNDLE_URL;
+    return localStorage.getItem(STORAGE_URL_KEY) || defaultPcbJamBundleUrl();
   } catch {
-    return DEFAULT_BUNDLE_URL;
+    return defaultPcbJamBundleUrl();
   }
 }
 
@@ -59,6 +72,29 @@ export function checkIsolationCapabilities(): { crossOriginIsolated: boolean; sh
   return { crossOriginIsolated: coi, sharedArrayBuffer: sab };
 }
 
+/** Pure security/license boundary check: ensures the GPL-3.0 runtime runs on a separate origin. */
+export function validateSeparateOrigin(
+  bundleUrl: string,
+  hostOrigin: string
+): { ok: boolean; resolvedOrigin: string; reason?: string } {
+  try {
+    const resolved = new URL(bundleUrl, hostOrigin);
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+      return { ok: false, resolvedOrigin: resolved.origin, reason: `Unsupported protocol: ${resolved.protocol}` };
+    }
+    if (resolved.origin === hostOrigin) {
+      return {
+        ok: false,
+        resolvedOrigin: resolved.origin,
+        reason: `Refused same-origin mount (${resolved.origin}): GPL-3.0 PCBJam runtime must run on a separate origin (e.g. dedicated port ${Number(new URL(hostOrigin).port || 4173) + 1}) so iframe sandbox isolation cannot be bypassed.`,
+      };
+    }
+    return { ok: true, resolvedOrigin: resolved.origin };
+  } catch {
+    return { ok: false, resolvedOrigin: "", reason: `Invalid PCBJam bundle URL: ${bundleUrl}` };
+  }
+}
+
 export class PcbJamBridge {
   private iframe: HTMLIFrameElement | null = null;
   private workspace: OpfsWorkspace;
@@ -66,7 +102,7 @@ export class PcbJamBridge {
   private bundleUrl: string;
   private allowedOrigin = "";
   private state: PcbJamBridgeState = "idle";
-  private message = "Idle";
+  private message = "Idle (separate-origin GPL-3.0 boundary active)";
   private syncedFiles: string[] = [];
   private onMessageBound: (ev: MessageEvent) => void;
 
@@ -82,9 +118,12 @@ export class PcbJamBridge {
 
   getDiagnostics(): PcbJamDiagnostics {
     const iso = checkIsolationCapabilities();
+    const hostOrigin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:4173";
+    const sep = validateSeparateOrigin(this.bundleUrl, hostOrigin);
     return {
       state: this.state,
       bundleUrl: this.bundleUrl,
+      separateOrigin: sep.ok,
       crossOriginIsolated: iso.crossOriginIsolated,
       sharedArrayBuffer: iso.sharedArrayBuffer,
       message: this.message,
@@ -99,11 +138,11 @@ export class PcbJamBridge {
   }
 
   setBundleUrl(url: string): void {
-    this.bundleUrl = url.trim() || DEFAULT_BUNDLE_URL;
+    this.bundleUrl = url.trim() || defaultPcbJamBundleUrl();
     setSavedPcbJamUrl(this.bundleUrl);
   }
 
-  /** Probe whether the isolated GPL-3.0 PCBJam WASM bundle is present and COOP/COEP is active. */
+  /** Probe whether the isolated separate-origin GPL-3.0 PCBJam WASM bundle is present and COOP/COEP is active. */
   async probe(): Promise<PcbJamDiagnostics> {
     const iso = checkIsolationCapabilities();
     if (!iso.crossOriginIsolated || !iso.sharedArrayBuffer) {
@@ -114,36 +153,43 @@ export class PcbJamBridge {
       return this.getDiagnostics();
     }
 
-    this.update("checking", `Checking isolated KiCad-WASM bundle at ${this.bundleUrl}…`);
+    const hostOrigin = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:4173";
+    const originCheck = validateSeparateOrigin(this.bundleUrl, hostOrigin);
+    if (!originCheck.ok) {
+      this.update("origin-blocked", originCheck.reason || "Separate origin required");
+      return this.getDiagnostics();
+    }
+
+    this.update("checking", `Checking isolated separate-origin KiCad-WASM bundle at ${this.bundleUrl}…`);
     try {
-      const resp = await fetch(this.bundleUrl, { method: "HEAD" });
+      const resp = await fetch(this.bundleUrl, { method: "HEAD", mode: "cors" });
       if (!resp.ok) {
         this.update(
           "not-installed",
-          `No local GPL-3.0 PCBJam WASM bundle found at ${this.bundleUrl}. Run scripts/fetch-pcbjam-wasm.sh or set a custom PCBJam URL below.`
+          `No GPL-3.0 PCBJam WASM bundle staged at ${this.bundleUrl}. Run scripts/fetch-pcbjam-wasm.sh or set a separate-origin PCBJam URL below.`
         );
         return this.getDiagnostics();
       }
-      this.update("idle", `PCBJam WASM bundle available at ${this.bundleUrl}`);
+      this.update("idle", `PCBJam WASM bundle available at ${this.bundleUrl} (separate origin verified)`);
       return this.getDiagnostics();
     } catch {
       this.update(
         "not-installed",
-        `Could not reach PCBJam WASM bundle at ${this.bundleUrl}. Run scripts/fetch-pcbjam-wasm.sh to stage it locally.`
+        `Could not reach separate-origin PCBJam WASM bundle at ${this.bundleUrl}. Run scripts/fetch-pcbjam-wasm.sh to stage it.`
       );
       return this.getDiagnostics();
     }
   }
 
-  /** Mount the isolated PCBJam WASM runtime iframe and sync OPFS KiCad project files into EmFS. */
-  async mount(container: HTMLElement, entryFile?: string): Promise<void> {
+  /** Mount the separate-origin PCBJam WASM runtime iframe and sync OPFS KiCad project files into EmFS. */
+  async mount(container: HTMLElement, entryFile?: string): Promise<boolean> {
     const diag = await this.probe();
-    if (diag.state === "no-isolation" || diag.state === "not-installed") {
-      return;
+    if (diag.state === "no-isolation" || diag.state === "not-installed" || diag.state === "origin-blocked") {
+      return false;
     }
 
     this.destroyIframe();
-    this.update("booting", "Booting isolated KiCad-WASM runtime (Emscripten + WebGL + pthreads)…");
+    this.update("booting", "Booting separate-origin KiCad-WASM runtime (Emscripten + WebGL + pthreads)…");
 
     const resolved = new URL(this.bundleUrl, window.location.href);
     this.allowedOrigin = resolved.origin;
@@ -154,8 +200,9 @@ export class PcbJamBridge {
     const iframe = document.createElement("iframe");
     iframe.className = "bp-pcbjam-frame";
     iframe.setAttribute("data-testid", "pcbjam-wasm-frame");
-    iframe.setAttribute("title", "KiCad WASM (Isolated GPL-3.0 Runtime)");
-    // Strict sandbox boundary: runs isolated GPL-3.0 WASM artifact without direct DOM access to Backplane shell.
+    iframe.setAttribute("title", "KiCad WASM (Separate-Origin Isolated GPL-3.0 Runtime)");
+    // Separate-origin sandbox: `allow-same-origin` only grants the iframe its OWN separate origin (for EmFS/IndexedDB),
+    // never Backplane's origin, DOM, OPFS, or Key Vault.
     iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-downloads");
     iframe.setAttribute("allow", "cross-origin-isolated");
     iframe.src = resolved.toString();
@@ -165,9 +212,10 @@ export class PcbJamBridge {
 
     this.iframe = iframe;
     container.replaceChildren(iframe);
+    return true;
   }
 
-  /** Stream all KiCad project files from OPFS to the isolated EmFS runtime via transferable buffers. */
+  /** Stream all KiCad project files from OPFS to the separate-origin EmFS runtime via transferable buffers. */
   async syncProjectToRuntime(activeFile?: string): Promise<string[]> {
     if (!this.iframe?.contentWindow) return [];
     const all = await this.workspace.listFiles();
@@ -190,7 +238,7 @@ export class PcbJamBridge {
         activeFile: activeFile || this.syncedFiles[0] || "",
         files: payload,
       },
-      this.allowedOrigin || window.location.origin,
+      this.allowedOrigin,
       transfers
     );
     return this.syncedFiles;
@@ -200,19 +248,19 @@ export class PcbJamBridge {
     if (!this.iframe?.contentWindow) return;
     this.iframe.contentWindow.postMessage(
       { type: "bp:pcbjam:save-request" },
-      this.allowedOrigin || window.location.origin
+      this.allowedOrigin
     );
   }
 
   private async handleMessage(ev: MessageEvent): Promise<void> {
     if (!this.iframe || ev.source !== this.iframe.contentWindow) return;
-    if (this.allowedOrigin && ev.origin !== this.allowedOrigin) return;
+    if (!this.allowedOrigin || ev.origin !== this.allowedOrigin) return;
     const msg = ev.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
 
     switch (msg.type) {
       case "bp:pcbjam:ready":
-        this.update("ready", "KiCad-WASM runtime ready (OPFS <-> EmFS synced)");
+        this.update("ready", "KiCad-WASM runtime ready (separate-origin OPFS <-> EmFS synced)");
         await this.syncProjectToRuntime();
         break;
       case "bp:pcbjam:status":
