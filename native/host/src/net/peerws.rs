@@ -429,8 +429,21 @@ struct Registry {
     syncs: HashMap<PathBuf, Arc<FarSync>>,
     peers: HashMap<(PathBuf, String), Arc<PeerHandle>>,
     draining: HashMap<(PathBuf, String), DrainState>,
+    last_ws_ts: HashMap<(PathBuf, String), u64>,
     ops_handlers: HashMap<PathBuf, OpsHandler>,
     exec_handlers: HashMap<PathBuf, ExecHandler>,
+}
+
+/// Monotonic Unix-second timestamp for outbound `/far/ws` upgrade signatures per `(home, link)`.
+/// `/far/ws` signs an empty body, so reconnecting within the same wall-clock second would otherwise
+/// reuse the exact `(ts, sig)` pair and be rejected by the peer's `Seen` replay cache (`401 already seen`).
+/// Bumping by 1 second stays well inside `sign::WINDOW` (300 s) and remains wire-compatible with older hubs.
+fn next_ws_ts(home: &Path, link: &str, now: u64) -> u64 {
+    let mut r = reg().lock().unwrap();
+    let entry = r.last_ws_ts.entry((home.to_path_buf(), link.to_string())).or_insert(0);
+    let next = now.max(entry.saturating_add(1));
+    *entry = next;
+    next
 }
 
 fn reg() -> &'static Mutex<Registry> {
@@ -935,13 +948,14 @@ async fn connect_outbound_with(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let sig = sign::header(&secret, now, "");
+    let ts = next_ws_ts(&hub.cfg.home, &link, now);
+    let sig = sign::header(&secret, ts, "");
     let req = {
         let mut req = ws_url.into_client_request()?;
         req.headers_mut()
             .insert("X-Backplane-Peer", HeaderValue::from_str(&link)?);
         req.headers_mut()
-            .insert("X-Backplane-Timestamp", HeaderValue::from_str(&now.to_string())?);
+            .insert("X-Backplane-Timestamp", HeaderValue::from_str(&ts.to_string())?);
         req.headers_mut()
             .insert("X-Backplane-Signature", HeaderValue::from_str(&sig)?);
         req
@@ -1739,5 +1753,63 @@ mod tests {
             a.hub.mirrors().away_since(&link_id).is_some(),
             "expired draining peer must flip to away when still unreachable"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn same_second_reconnect_is_not_rejected_as_replay() {
+        use crate::net::{
+            farstore::FarStore,
+            peering::tests::{know, link_by_code, node_extra},
+        };
+
+        let a = node_extra("peerws-replay-a", false, false, None).await;
+        let b = node_extra("peerws-replay-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link_id = link_by_code(&b, &a).await;
+
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        start(&a.hub, sa.clone());
+        start(&b.hub, sb.clone());
+
+        let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url_b = format!("http://127.0.0.1:{}", lb.local_addr().unwrap().port());
+        let hb_srv = b.hub.clone();
+        let srv_b = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = lb.accept().await else { break };
+                let h = hb_srv.clone();
+                tokio::spawn(async move {
+                    let _ = crate::wire::serve(h, s).await;
+                });
+            }
+        });
+
+        // Connect, disconnect immediately (same wall-clock second), and reconnect twice in rapid succession.
+        for attempt in 0..3 {
+            let conn = tokio::spawn(connect_outbound(
+                a.hub.clone(),
+                sa.clone(),
+                link_id.clone(),
+                url_b.clone(),
+            ));
+            for _ in 0..60 {
+                if connected(&a.home, &link_id) && connected(&b.home, &link_id) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            assert!(
+                connected(&a.home, &link_id) && connected(&b.home, &link_id),
+                "attempt {attempt}: rapid /far/ws reconnect must not be rejected as replay"
+            );
+            disconnect(&a.home, &link_id);
+            disconnect(&b.home, &link_id);
+            conn.abort();
+            disconnect_for_test(&a.home, &link_id);
+            disconnect_for_test(&b.home, &link_id);
+        }
+        srv_b.abort();
     }
 }
