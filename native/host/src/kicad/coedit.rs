@@ -294,8 +294,10 @@ fn build_info_payload(pro: &str, pc: &ProjectCoedit) -> Value {
 /// Publish the current `kicad.coedit.<digest>` snapshot for `pro` without allowing an older async task to overwrite a newer one.
 fn publish_project_state(pro: &str, expected_seq: u64, payload: Value) {
     let Some(hub) = HUB.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return };
+    // off a runtime (a plain #[test] while another test has bound a hub) there is nothing to publish on: spawning would panic
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
     let pro_s = pro.to_string();
-    tokio::spawn(async move {
+    rt.spawn(async move {
         let current = state().lock().unwrap().projects.get(&pro_s).map(|p| p.pub_seq).unwrap_or(0);
         if current > expected_seq { return }
         hub.set_info(&format!("kicad.coedit.{}", super::kserve::digest(&pro_s)), &payload.to_string()).await;
