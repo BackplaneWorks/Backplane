@@ -10,6 +10,10 @@ on:
     inputs:
       tag: { type: string, required: true }
       nightly: { type: boolean, default: false }
+      platforms:
+        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), or linux-x64"
+        type: string
+        default: all
   workflow_dispatch:
     inputs:
       tag:
@@ -25,6 +29,14 @@ on:
         description: "only the Android app: the release-signed APK and AAB as the archive-android artifact, nothing else built"
         type: boolean
         default: false
+      platforms:
+        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), or linux-x64"
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - linux-x64
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -45,12 +57,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # the oldest runner images, so the archives run on older glibc (22.04: glibc 2.35)
-          - { target: linux-x64, os: ubuntu-22.04 }
-          - { target: linux-arm64, os: ubuntu-22.04-arm }
-          - { target: darwin-arm64, os: macos-latest }
-          - { target: windows-x64, os: windows-latest }
+        # the oldest runner images, so the archives run on older glibc (22.04: glibc 2.35).
+        # platforms=linux or linux-x64 skips darwin-arm64 and windows-x64 for fast Cloud Hub nightlies.
+        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: build ${{ matrix.target }}
     # a nightly may build on faster machines, named by repo variables (unset: GitHub's): NIGHTLY_LINUX_RUNNER (Boat CI: boat), NIGHTLY_MAC_RUNNER (the Mac mini's
     # self-hosted runner label), NIGHTLY_WIN_RUNNER; a RELEASE_* variable below, when set, comes first.
@@ -515,6 +524,7 @@ jobs:
   # is plain to see, and publish needs it: no release goes out without the APK. Its artifact is named archive-android, so publish's archive-* download picks the APK and
   # AAB up. A dry run also builds the same app under a side id (dev.backplane.mobile.rel, artifact android-sideid, never published), which installs beside a phone's own app.
   android:
+    if: ${{ !inputs.platforms || inputs.platforms == 'all' }}
     name: build android
     runs-on: ubuntu-latest
     env:
@@ -626,7 +636,7 @@ jobs:
 
   publish:
     needs: [build, android]
-    # a tag publishes only with every job green; a dry run (workflow_dispatch) still makes its artifact when only android failed, without the APK/AAB
+    # a tag publishes only with every job green; a dry run (workflow_dispatch) or nightly still publishes when android failed or was skipped (platforms=linux/linux-x64)
     if: always() && needs.build.result == 'success' && (needs.android.result == 'success' || github.event_name == 'workflow_dispatch' || inputs.nightly)
     runs-on: ubuntu-latest
     permissions:
@@ -690,7 +700,10 @@ jobs:
             out=backplane-$TAG-$t.tar.gz; [ $t != linux-x64 ] || out=backplane-$TAG-linux-x64-cef.tar.gz
             tar -C compat -czf "$out" backplane-$t
           done
-          sha256sum backplane-$TAG-*.tar.gz backplane-$TAG-*.zip $(ls backplane-$TAG-android.apk backplane-$TAG-android.aab 2>/dev/null) install.sh | sort -k2 > SHA256SUMS
+          shopt -s nullglob
+          files=(backplane-$TAG-*.tar.gz backplane-$TAG-*.zip)
+          for f in backplane-$TAG-android.apk backplane-$TAG-android.aab; do [ -f "$f" ] && files+=("$f"); done
+          sha256sum "${files[@]}" install.sh | sort -k2 > SHA256SUMS
           cat SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -736,8 +749,11 @@ jobs:
           # Repository tag ruleset "Protect release tags" must exclude refs/tags/v*-nightly.* so GITHUB_TOKEN can create and prune nightly tags.
           for f in manifest.json manifest.json.sig manifest.json.keyid; do cp "$f" "nightly-$f"; done
           git tag "$TAG" "${{ github.sha }}" && git push origin "refs/tags/$TAG"
-          gh release create "$TAG" --verify-tag --prerelease --draft --title "$TAG" --notes "Nightly build of ${{ github.sha }} (main). Not a release: Settings, Update channel, nightly takes these." \
-            backplane-*.tar.gz backplane-*.zip $(ls backplane-$TAG-android.apk backplane-$TAG-android.aab 2>/dev/null) install.sh SHA256SUMS
+          shopt -s nullglob
+          files=(backplane-*.tar.gz backplane-*.zip)
+          for f in backplane-$TAG-android.apk backplane-$TAG-android.aab; do [ -f "$f" ] && files+=("$f"); done
+          gh release create "$TAG" --verify-tag --prerelease --draft --title "$TAG" --notes "Nightly build of ${{ github.sha }} (main; platforms: ${{ inputs.platforms || 'all' }}). Not a release: Settings, Update channel, nightly takes these." \
+            "${files[@]}" install.sh SHA256SUMS
           gh release upload "$TAG" nightly-manifest.json nightly-manifest.json.sig nightly-manifest.json.keyid
           gh release edit "$TAG" --draft=false
 
@@ -751,11 +767,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: linux-x64, os: ubuntu-22.04 }
-          - { target: linux-arm64, os: ubuntu-22.04-arm }
-          - { target: darwin-arm64, os: macos-latest }
-          - { target: windows-x64, os: windows-latest }
+        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     name: smoke ${{ matrix.target }}
     # the smoke draws the client, so it runs only where a session is ours to use: RELEASE_MAC_SMOKE_RUNNER and RELEASE_WIN_SMOKE_RUNNER (bp-win's
     # bp-win-nightly), never the build runners (bp-winbuild has no desktop; the Mac mini's screen is the person's). Unset, GitHub's images.

@@ -15,6 +15,14 @@ on:
         description: Build even when main has not moved since the last nightly
         type: boolean
         default: false
+      platforms:
+        description: "Platforms to build: all (full nightly), linux (linux-x64 + linux-arm64, fast Cloud Hub update), or linux-x64"
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - linux-x64
 concurrency:
   group: nightly
   cancel-in-progress: false
@@ -26,11 +34,13 @@ jobs:
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       go: ${{ steps.t.outputs.go }}
+      platforms: ${{ steps.t.outputs.platforms }}
     steps:
       - id: t
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force && '1' || '' }}
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
         run: |
           set -eu
           # the newest version taken: a vX.Y.Z tag, or a release/X.Y.Z branch (a release being cut)
@@ -44,11 +54,30 @@ jobs:
           tag="$next-nightly.$day.$((n + 1))"
           go=true
           if [ -n "$last" ] && [ -z "$FORCE" ]; then
-            was=$(gh release view "$last" -R "$GITHUB_REPOSITORY" --json targetCommitish -q .targetCommitish || true)
-            if [ "$was" = "$GITHUB_SHA" ]; then go=false; echo "main is still at ${GITHUB_SHA:0:10}, the last nightly ($last): nothing to build"; fi
+            info=$(gh release view "$last" -R "$GITHUB_REPOSITORY" --json targetCommitish,assets || true)
+            was=$(printf '%s' "$info" | jq -r '.targetCommitish // ""')
+            if [ "$was" = "$GITHUB_SHA" ]; then
+              # A fast Linux-only nightly on this commit must not suppress the scheduled full nightly (all platforms).
+              case "$PLATFORMS" in
+                linux-x64) want="backplane-$last-linux-x64-native.tar.gz" ;;
+                linux) want="backplane-$last-linux-x64-native.tar.gz backplane-$last-linux-arm64-native.tar.gz" ;;
+                *) want="backplane-$last-linux-x64-native.tar.gz backplane-$last-linux-arm64-native.tar.gz backplane-$last-darwin-arm64-native.tar.gz backplane-$last-windows-x64-native.zip" ;;
+              esac
+              have=$(printf '%s' "$info" | jq -r '.assets[].name')
+              missing=
+              for a in $want; do
+                printf '%s\n' "$have" | grep -qxF "$a" || missing="${missing:+$missing, }$a"
+              done
+              if [ -z "$missing" ]; then
+                go=false
+                echo "main is still at ${GITHUB_SHA:0:10}, the last nightly ($last) already covers $PLATFORMS: nothing to build"
+              else
+                echo "main is still at ${GITHUB_SHA:0:10}, but last nightly ($last) lacks $missing: building ($PLATFORMS)"
+              fi
+            fi
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"; echo "go=$go" >> "$GITHUB_OUTPUT"
-          echo "nightly $tag of ${GITHUB_SHA:0:10} (newest version taken: $top; last nightly: ${last:-none}; go: $go)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"; echo "go=$go" >> "$GITHUB_OUTPUT"; echo "platforms=$PLATFORMS" >> "$GITHUB_OUTPUT"
+          echo "nightly $tag of ${GITHUB_SHA:0:10} (platforms: $PLATFORMS; newest version taken: $top; last nightly: ${last:-none}; go: $go)"
   # (built by release.yml, whose "no developer profiling in a release or nightly" step refuses a hub or window built with feature dev-profile:
   # scripts/check-no-dev-profile.sh. Never add `--features dev-profile` or BACKPLANE_DEV_PROFILE here.)
   release:
@@ -58,6 +87,7 @@ jobs:
     with:
       tag: ${{ needs.plan.outputs.tag }}
       nightly: true
+      platforms: ${{ needs.plan.outputs.platforms }}
     secrets: inherit
     permissions:
       contents: write

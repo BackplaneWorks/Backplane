@@ -69,22 +69,25 @@ bq_scope() { BQ_SCOPE=()
 # bq_run CALLBACK CMD...: run CMD holding a slot, waiting for a free one (CALLBACK, if any, is run once when it has to wait, with the number of local builds ahead of it). `flock -o` closes the lock's descriptor in CMD,
 # so nothing CMD leaves running in the background (a sleep, a server) can keep the slot after CMD ends; the flock process itself holds it until CMD exits.
 # BQ_FAIR (the merge gate, which holds no lock while it waits): waiters take turns, first come first served. Each takes a ticket
-# ($d/line.<ns>.<pid>) when it first has to wait; only the oldest live ticket tries for a slot or a box, the others say their place every minute.
+# ($d/line.<ns>.<pid>.<start> for local-slot waiters, $d/boatline.<ns>.<pid>.<start> for Boat-only BUILD_SLOTS=0 waiters) when it first
+# has to wait; only the oldest live ticket in its queue tries, the others say their place every minute. Separate queues ensure a Boat-only
+# waiter (which never takes a local slot) cannot head-of-line block local-slot waiters when local slots are idle, and vice versa.
 # A ticket goes when its command starts (a slot: inside the slot; a box: just before it is tried, and back under the same name if every box was busy).
-# a ticket names its waiter by pid and start time (line.<ns>.<pid>.<start>): a pid given out again is not the waiter
+# a ticket names its waiter by pid and start time (<pre>.<ns>.<pid>.<start>): a pid given out again is not the waiter
 bq_start() { [ -r "/proc/$1/stat" ] && sed 's/^.*) //' "/proc/$1/stat" | cut -d' ' -f20 || ps -o lstart= -p "$1" 2>/dev/null | tr -cd '0-9'; }
-bq_line() { local d=$1 f p st r; for f in "$d"/line.*; do [ -e "$f" ] || continue; r=${f##*/line.}; p=$(printf '%s' "$r" | cut -d. -f2); st=$(printf '%s' "$r" | cut -d. -f3)
+bq_line() { local d=$1 pre=${2:-line} f p st r; for f in "$d"/"$pre".*; do [ -e "$f" ] || continue; r=${f##*/"$pre".}; p=$(printf '%s' "$r" | cut -d. -f2); st=$(printf '%s' "$r" | cut -d. -f3)
   { kill -0 "$p" 2>/dev/null && [ "$(bq_start "$p")" = "$st" ]; } || { rm -f "$f"; continue; }; echo "$f"; done | sort; }
-bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n rc waited=0 tick=0 tk= said=-60 pl; shift; mkdir -p "$d"; bq_scope
+bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n rc waited=0 tick=0 tk= said=-60 pl qpre=line; shift; mkdir -p "$d"; bq_scope
+  [ -z "${BQ_MAIN:-}" ] && [ "$(bq_slots)" = 0 ] && qpre=boatline
   local run=("$@")
-  # BQ_FAIR: a newcomer joins the line at once when someone already waits in it, rather than taking a slot from under them
-  if [ -n "${BQ_FAIR:-}" ] && [ -n "$(bq_line "$d")" ]; then waited=1; [ -n "$cb" ] && "$cb" "$(bq_slots)"; tk=$d/line.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap 'rm -f "$tk"' EXIT; fi
+  # BQ_FAIR: a newcomer joins its queue at once when someone already waits in it, rather than taking a slot/box from under them
+  if [ -n "${BQ_FAIR:-}" ] && [ -n "$(bq_line "$d" "$qpre")" ]; then waited=1; [ -n "$cb" ] && "$cb" "$(bq_slots)"; tk=$d/$qpre.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap 'rm -f "$tk"' EXIT; fi
   while :; do n=$(bq_slots)
     if [ -n "$tk" ]; then                                   # in the line: only its head tries
       [ -e "$tk" ] || : > "$tk"
-      pl=$(bq_line "$d" | grep -n -x -F "$tk" | cut -d: -f1)
+      pl=$(bq_line "$d" "$qpre" | grep -n -x -F "$tk" | cut -d: -f1)
       if [ "${pl:-1}" != 1 ]; then
-        [ $((tick - said)) -lt 60 ] || { echo "cargo-q: waiting for a build slot or a Boat box: place $pl in line ($((tick / 60)) min so far)" >&2; said=$tick; }
+        [ $((tick - said)) -lt 60 ] || { echo "cargo-q: waiting for $([ "$qpre" = boatline ] && echo 'a Boat box' || echo 'a build slot or a Boat box'): place $pl in line ($((tick / 60)) min so far)" >&2; said=$tick; }
         if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then rm -f "$tk"; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s (place $pl in line): giving up" >&2; return 75; fi
         tick=$((tick + 1)); sleep 1; continue
       fi
@@ -98,7 +101,7 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
     if [ -n "${BQ_OFFLOAD:-}" ] && [ -z "${BQ_MAIN:-}" ] && [ $((tick % 5)) = 0 ] && bq_offload_now "$tick" && bo_ready; then
       [ -z "$tk" ] || rm -f "$tk"; bo_try "$@"; rc=$?; case "$rc" in 98|200) [ -z "$tk" ] || : > "$tk";; *) return "$rc";; esac; fi
     if [ "$waited" = 0 ]; then waited=1; [ -n "$cb" ] && "$cb" "$n"
-      [ -z "${BQ_FAIR:-}" ] || { tk=$d/line.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap 'rm -f "$tk"' EXIT; }; fi
+      [ -z "${BQ_FAIR:-}" ] || { tk=$d/$qpre.$(date +%s%N).$$.$(bq_start $$); : > "$tk"; trap 'rm -f "$tk"' EXIT; }; fi
     # BQ_WAIT_MAX (seconds; the merge gate sets it): a wait that long ends with a line instead of waiting for good
     if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then [ -z "$tk" ] || rm -f "$tk"; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($n here$([ -n "${BQ_OFFLOAD:-}" ] && echo ', and no Boat box free' || echo ', Boat not usable for this command')): giving up" >&2; return 75; fi
     tick=$((tick + 1)); sleep 1; done; }
