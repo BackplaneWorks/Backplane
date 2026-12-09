@@ -1274,13 +1274,22 @@ export class SidebarView {
 
   /** The banner under the sidebar's head: the bot's presence line when the hub sends one, else (a hub from before it) the home's. */
   public setHome(home: HomeInfo | null, presence?: PresenceInfo | null): void {
-    const st = presence ? presenceBannerState(presence) : homeBannerState(home);
+    let st = presence ? presenceBannerState(presence) : homeBannerState(home);
+    if (!st && home && home.kind !== "local" && home.online && home.name) {
+      st = {
+        text: t("home.remote.online", "Uberbot runs on {name}").replace("{name}", home.name),
+        isError: false,
+        dismissible: false,
+      };
+    }
     if (!st) {
       this.homeBanner.className = "bp-side-home bp-hidden";
       this.homeBanner.replaceChildren();
       return;
     }
-    this.homeBanner.className = st.isError ? "bp-side-home bp-bad" : "bp-side-home bp-dim";
+    const retrying = presence?.tone === "warn" || home?.moving?.step === "retrying";
+    this.homeBanner.className = st.isError ? "bp-side-home bp-bad" : retrying ? "bp-side-home bp-warn" : "bp-side-home bp-dim";
+    this.homeBanner.style.color = retrying && !st.isError ? "var(--warn, #d29922)" : "";
     const textEl = document.createElement("span");
     textEl.className = "bp-side-home-text";
     textEl.textContent = st.text;
@@ -1297,6 +1306,16 @@ export class SidebarView {
     dismissBtn.title = label;
     dismissBtn.setAttribute("aria-label", label);
     dismissBtn.addEventListener("click", () => this.cb.onDismissHomeMove?.());
+    if (st.isError) {
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "bp-side-home-retry";
+      retryBtn.textContent = t("common.retry", "Retry");
+      retryBtn.style.cssText = "background:none;border:none;color:var(--accent,#58a6ff);cursor:pointer;font:inherit;padding:0 4px;flex-shrink:0;";
+      retryBtn.addEventListener("click", () => this.cb.onOpenSettings?.());
+      this.homeBanner.replaceChildren(textEl, retryBtn, dismissBtn);
+      return;
+    }
     this.homeBanner.replaceChildren(textEl, dismissBtn);
   }
 

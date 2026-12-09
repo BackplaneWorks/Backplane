@@ -53,7 +53,7 @@ pub fn move_capability_label(cap: &str) -> &'static str {
         "async_home_pull" => "reliable move-back",
         "far_bot_turn" => "remote bot messaging",
         "enterprise_sync" => "Enterprise session sync",
-        "reclaim_epoch" => "split-brain protection",
+        "reclaim_epoch" => "duplicate-copy protection",
         _ => "bot transfer support",
     }
 }

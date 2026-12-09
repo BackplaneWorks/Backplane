@@ -2726,7 +2726,7 @@ pub fn rows_with(
                 let mut b = row(
                     &format!("Update {lname} before moving Uberbot"),
                     &format!(
-                        "{lname} is missing required transfer capabilities ({labels}). Update {lname} first so Uberbot cannot be stranded there."
+                        "{lname} needs a Backplane update before Uberbot can move safely ({labels}). Update {lname} first so Uberbot cannot be stranded there."
                     ),
                     vec![
                         json!({"label": format!("Update {lname} first"), "action": "fleet-update-start", "value": "", "on": true}),
@@ -2761,13 +2761,13 @@ pub fn rows_with(
                 };
                 let mut b = row(&title, reason, btns);
                 b["sub"] = json!(true);
-                b["tone"] = json!("bad");
+                b["tone"] = json!("warn");
                 b["phase"] = json!("failed");
                 blocked_rows.push(b);
             } else if cb_blocked {
                 let raw_reason = pf
                     .and_then(|p| p["reasons"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
-                    .unwrap_or("Target machine cannot call back to this computer over the peer link.");
+                    .unwrap_or("Target machine cannot call back to this computer over the network.");
                 let reason = humanize_move_error(lname, raw_reason);
                 let mut b = row(
                     &format!("{lname} cannot reach this computer back"),
@@ -2777,7 +2777,7 @@ pub fn rows_with(
                     ],
                 );
                 b["sub"] = json!(true);
-                b["tone"] = json!("bad");
+                b["tone"] = json!("warn");
                 b["phase"] = json!("failed");
                 blocked_rows.push(b);
             } else if prov_blocked {
