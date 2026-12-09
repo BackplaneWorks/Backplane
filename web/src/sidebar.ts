@@ -1275,6 +1275,7 @@ export class SidebarView {
   /** The banner under the sidebar's head: the bot's presence line when the hub sends one, else (a hub from before it) the home's. */
   public setHome(home: HomeInfo | null, presence?: PresenceInfo | null): void {
     let st = presence ? presenceBannerState(presence) : homeBannerState(home);
+    if (!st && home?.moving) st = homeBannerState(home);
     if (!st && home && home.kind !== "local" && home.online && home.name) {
       st = {
         text: t("home.remote.online", "Uberbot runs on {name}").replace("{name}", home.name),
@@ -1293,8 +1294,28 @@ export class SidebarView {
     const textEl = document.createElement("span");
     textEl.className = "bp-side-home-text";
     textEl.textContent = st.text;
+    const makeProgress = (): HTMLElement | null => {
+      const mv = home?.moving;
+      if (mv?.state !== "moving" || !mv.total || mv.total <= 0) return null;
+      const pct = Math.max(0, Math.min(100, Math.round((Math.min(mv.done ?? 0, mv.total) * 100) / mv.total)));
+      const track = document.createElement("div");
+      track.className = "bp-side-home-progress";
+      track.style.cssText = "margin-top:4px;height:2px;width:100%;background:var(--line,#2a2d35);overflow:hidden;";
+      const fill = document.createElement("div");
+      fill.style.cssText = `height:100%;width:${pct}%;background:${retrying ? "var(--warn,#d29922)" : "var(--accent,#58a6ff)"};`;
+      track.append(fill);
+      return track;
+    };
     if (!st.dismissible) {
-      this.homeBanner.replaceChildren(textEl);
+      const bar = makeProgress();
+      if (bar) {
+        const wrap = document.createElement("div");
+        wrap.style.cssText = "display:flex;flex-direction:column;width:100%;";
+        wrap.append(textEl, bar);
+        this.homeBanner.replaceChildren(wrap);
+      } else {
+        this.homeBanner.replaceChildren(textEl);
+      }
       return;
     }
     const dismissBtn = document.createElement("button");
