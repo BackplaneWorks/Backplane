@@ -658,9 +658,19 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             None => no("no registry"),
         },
         "home.pull" => {
-            // the machine that asks wants the home back: this hub moves it there
+            // the machine that asks wants the home back: acknowledge immediately and run `begin` (which runs
+            // `check` + log/disk scan + reverse `home.state` RPC) asynchronously so `home.pull` never times out
+            // the caller's `/far/rpc` wait. The caller polls `home.state` for live progress or failure.
             if !hub.setting("home.here").await.unwrap_or_default().contains(link) && uber(hub).await.is_empty() { return no("the home is not here") }
-            match begin(hub, link).await { Ok(()) => ok(json!({"started": true})), Err(e) => no(&e) }
+            if STATE.lock().unwrap().as_ref().map_or(false, |s| s["state"] == "moving") { return no("a move is running") }
+            let h = hub.clone();
+            let l = link.to_string();
+            tokio::spawn(async move {
+                if let Err(e) = begin(&h, &l).await {
+                    eprintln!("backplane: home move: home.pull begin failed: {e}");
+                }
+            });
+            ok(json!({"started": true}))
         }
         _ => no("not something this machine does"),
     }
