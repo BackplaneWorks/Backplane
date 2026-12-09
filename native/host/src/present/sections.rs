@@ -1740,6 +1740,8 @@ pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: b
     // what a client's page head draws (the shape of a sidebar project row): its id here, else on the newest machine
     head["id"] = json!(qid(c.hub, &pid_of(p))); head["title"] = json!(p.name); head["root"] = json!(p.folder); head["nav"] = json!(p.key);
     head["gone"] = json!(folder_gone(p));
+    // what the project's threads cost, all of them (present/keys.rs `project_usage`): the page's chip and its panel
+    head["usage"] = super::keys::project_usage(st, p.here.as_deref().unwrap_or(""));
     let mut sections = vec![
         json!({"id":"running","title":"Running","rows":running}),
         json!({"id":"needs","title":"Needs you","rows":needs}),

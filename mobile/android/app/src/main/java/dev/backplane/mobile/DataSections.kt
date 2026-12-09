@@ -1270,6 +1270,37 @@ private fun ProjectNote(title: String, tag: String, empty: String, load: suspend
 @Composable
 fun SectionRename(s: DSection, close: () -> Unit) { TextPrompt(Msg.sidebar_sections_rename, s.title, Msg.menu_rename, close) { DataClient.sidebarAct("group-rename", s.group + "\u001f" + it) } }
 
+/** A project's spend, as the hub says it (host present/tokstats.rs `project`): tokens and estimated cost of every thread of the project, what the
+ *  total leaves out (`notes`: models with no cost data, turns that ended without usage), and its biggest models. Null when nothing ran yet. */
+data class DProjectUsage(val chip: String, val tokens: String, val cost: String, val tip: String, val complete: Boolean, val notes: List<String>, val models: List<Triple<String, String, String>>, val more: String, val note: String) {
+    companion object {
+        fun of(o: JSONObject?): DProjectUsage? {
+            if (o == null || o.optString("chip").isEmpty()) return null
+            val ns = o.optJSONArray("notes"); val ms = o.optJSONArray("models")
+            return DProjectUsage(o.optString("chip"), o.optString("tokens"), o.optString("cost"), o.optString("tip"), o.optBoolean("complete", true),
+                (0 until (ns?.length() ?: 0)).map { ns!!.optString(it) },
+                (0 until (ms?.length() ?: 0)).map { ms!!.getJSONObject(it).let { m -> Triple(m.optString("model"), m.optString("tokens"), m.optString("cost")) } },
+                o.optString("more"), o.optString("note"))
+        }
+    }
+}
+
+/** The project page's spend line under its folder: tokens and estimated cost, "+" when some of it has no cost; a tap shows what it is made of. */
+@Composable
+fun ProjectUsageLine(u: DProjectUsage) {
+    var open by remember(u) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp).padding(bottom = 8.dp).testTag("project.page.usage")) {
+        DMono(u.chip, if (u.complete) dcs.onSurfaceVariant else dwarn, 11)
+        if (open) {
+            DMono(u.tip, dfaint, 10, Modifier.padding(top = 4.dp), lines = 2)
+            u.models.forEach { (m, t, c) -> Row(Modifier.fillMaxWidth().padding(top = 2.dp)) { DMono(Tr.t(m), dcs.onSurface, 11, Modifier.weight(1f)); DMono("$t · $c", dcs.onSurfaceVariant, 11) } }
+            if (u.more.isNotEmpty()) DMono(u.more, dfaint, 11, Modifier.padding(top = 2.dp))
+            u.notes.forEach { DMono(Tr.t(it), dwarn, 11, Modifier.padding(top = 4.dp), lines = 3) }
+            if (u.note.isNotEmpty()) DMono(Tr.t(u.note), dfaint, 10, Modifier.padding(top = 4.dp), lines = 3)
+        }
+    }
+}
+
 /** Each project page's open folds ("<key>/done", "<key>/older") for this app run: the page comes back as it was left after a thread opened from it. */
 private val pageFolds = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
 
@@ -1316,6 +1347,8 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
             if (pr.root.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { DMono(pr.root, dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.path"), lines = 2) }
             // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
             if (pr.gone) DMono(Msg.android_project_gone, dcs.error, 12, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.gone"))
+            // what every thread of the project cost (tokens, estimated cost, and what it leaves out), as the desktop's page says it
+            DataClient.pageUsage[p.key]?.let { ProjectUsageLine(it) }
             val hasProjectRail = DataClient.has("rail") && DataClient.has("rail.project")
             val hasGerbers = DataClient.has("gerbers")
             var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }

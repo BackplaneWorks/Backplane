@@ -606,7 +606,99 @@ pub fn usage(x: &In) -> Value {
         "agents": agents, "unpriced": unpriced, "unpricedNote": unpriced_note, "note": "Costs are estimates at the model's API rates.", "actions": actions})
 }
 
+/// A project's spend for its page: every thread of it (`mixes`: each thread's lines by agent and model, `tok.<epoch>.tm.<t>`, state/fam.rs
+/// `mix_add`), added up. A turn no agent priced is priced at its model's API rate by `price_fn` when read, as the Context panel does, so turns
+/// recorded before Backplane priced their model count too and the log never changes. What the total cannot say is said, not guessed:
+/// the models no source has a rate for (their tokens count, their cost does not), tokens of turns whose model was not recorded, and turns
+/// that ended without usage. `chip` is "" for a project with no recorded turn.
+pub fn project(mixes: &[&str], price_fn: Option<&dyn Fn(&str, u64, u64, u64, u64) -> Option<u64>>) -> Value {
+    #[derive(Default)]
+    struct Row { provider: String, model: String, turns: u64, tok: u64, cost: u64, priced: bool, est: bool, unpriced: u64 }
+    let (mut rows, mut order): (std::collections::HashMap<(String, String), Row>, Vec<(String, String)>) = Default::default();
+    let (mut threads, mut turns, mut no_usage, mut unrecorded) = (0u64, 0u64, 0u64, 0u64);
+    for mix in mixes {
+        let ls = mix_lines(mix);
+        if ls.iter().any(|l| part(&l.2, 0) > 0) { threads += 1 }
+        for (pv, mo, tv, est_t, unp) in ls {
+            let (t_in, t_cr, t_cw, t_out, t_cost, t_ct) = (part(&tv, 1), part(&tv, 2), part(&tv, 3), part(&tv, 4), part(&tv, 6), part(&tv, 7));
+            let tok = t_in + t_cr + t_cw + t_out;
+            turns += part(&tv, 0); no_usage += part(&tv, 0).saturating_sub(part(&tv, 8));
+            let none = mo.is_empty() || mo == "default";
+            let (mut cost, mut est, mut unp) = (t_cost, est_t > 0, unp);
+            // the same re-pricing as the thread's panel (`usage`): a line no one priced at all, or one Backplane estimated, at the full rate; a
+            // line the agent priced in part, its unpriced share of the tokens
+            if unp > 0 && !none {
+                if let Some(full) = price_fn.and_then(|f| f(&format!("{pv}|{mo}"), t_in, t_cr, t_cw, t_out)) {
+                    let add = if t_ct == 0 || est_t > 0 { full.saturating_sub(t_cost) } else if tok > 0 { ((full as u128) * (unp as u128) / (tok as u128)) as u64 } else { 0 };
+                    cost = cost.saturating_add(add); est = true; unp = 0;
+                }
+            }
+            if none { unrecorded += unp; unp = 0 }
+            // a bare family alias ("opus") is named as the thread's panel names it, so it never reads as a second row of a versioned model
+            let name = if none { "Model not recorded".to_string() } else { let d = model_nice(&mo).0; if matches!(d.as_str(), "Opus" | "Sonnet" | "Haiku" | "Fable") { format!("{d} (earlier)") } else { d } };
+            let key = (pv.to_ascii_lowercase(), name.to_ascii_lowercase());
+            let r = rows.entry(key.clone()).or_insert_with(|| { order.push(key); Row { provider: agent_name(&pv), model: name, ..Default::default() } });
+            r.turns += part(&tv, 0); r.tok += tok; r.cost = r.cost.saturating_add(cost); r.est |= est; r.unpriced += unp;
+            r.priced |= cost > 0 || (t_ct > 0 && unp == 0);
+        }
+    }
+    let mut rows: Vec<Row> = order.into_iter().filter_map(|k| rows.remove(&k)).filter(|r| r.tok > 0 || r.cost > 0).collect();
+    rows.sort_by(|a, b| b.cost.cmp(&a.cost).then(b.tok.cmp(&a.tok)).then(a.model.cmp(&b.model)).then(a.provider.cmp(&b.provider)));
+    let (tok, cost) = (rows.iter().map(|r| r.tok).sum::<u64>(), rows.iter().map(|r| r.cost).sum::<u64>());
+    let (priced, est) = (rows.iter().any(|r| r.priced), rows.iter().any(|r| r.est));
+    let missing: Vec<&Row> = rows.iter().filter(|r| r.unpriced > 0).collect();
+    let left_out: u64 = missing.iter().map(|r| r.unpriced).sum();
+    let mut notes: Vec<String> = vec![];
+    match missing.len() {
+        0 => {}
+        1 => notes.push(format!("No cost data for {}: {} tokens not in the cost", missing[0].model, human(left_out))),
+        n => notes.push(format!("No cost data for {n} models ({}): {} tokens not in the cost", missing.iter().map(|r| r.model.as_str()).collect::<Vec<_>>().join(", "), human(left_out))),
+    }
+    if unrecorded > 0 { notes.push(format!("{} tokens had no model recorded: not in the cost", human(unrecorded))) }
+    if no_usage > 0 { notes.push(format!("{} turn{} ended without usage", num(no_usage), if no_usage == 1 { "" } else { "s" })) }
+    let cost_s = cost_words_clean(cost, priced, est);
+    let chip = if turns == 0 { String::new() } else if priced { format!("{} tok · {cost_s}{}", short(tok), if notes.is_empty() { "" } else { "+" }) } else { format!("{} tok", short(tok)) };
+    let shown = 6;
+    let more = (rows.len() > shown).then(|| { let rest = &rows[shown..];
+        format!("{} more · {} · {}", rest.len(), human(rest.iter().map(|r| r.tok).sum()), cost_words_clean(rest.iter().map(|r| r.cost).sum(), rest.iter().any(|r| r.priced), rest.iter().any(|r| r.est))) });
+    let models: Vec<Value> = rows.iter().take(shown).map(|r| json!({"model": r.model, "provider": r.provider, "tokens": human(r.tok), "turns": r.turns,
+        "cost": cost_words_clean(r.cost, r.priced, r.est), "priced": r.priced, "share": r.tok as f64 / tok.max(1) as f64,
+        "tip": format!("{} · {} turn{} · {} tokens", r.provider, num(r.turns), if r.turns == 1 { "" } else { "s" }, num(r.tok))})).collect();
+    json!({"chip": chip, "tokens": human(tok), "cost": cost_s, "complete": notes.is_empty(), "estimate": est,
+        "tip": format!("{} tokens · {} turn{} · {} thread{}", num(tok), num(turns), if turns == 1 { "" } else { "s" }, num(threads), if threads == 1 { "" } else { "s" }),
+        "costTip": if priced { usd(cost) } else { String::new() }, "models": models, "more": more.unwrap_or_default(), "notes": notes,
+        "note": "An estimate at each model's API rates, for every thread of the project."})
+}
+
 #[cfg(test)] mod tests { use super::*;
+    /// Dec 9: a project page's total: every thread's lines added up, past turns no agent priced priced when read, and what it leaves out said
+    #[test] fn a_projects_total_adds_every_thread_prices_old_turns_and_says_what_it_leaves_out() {
+        // Gemini 4 Neon at $3 / $0.15 / $15 a million tokens (input, cache read, output): nano-dollars a token are 3000 / 150 / 15000
+        let price = |m: &str, i: u64, r: u64, w: u64, o: u64| m.ends_with("gemini-4-neon").then(|| i * 3000 + r * 150 + w * 3000 + o * 15000);
+        let a = "claude|claude-opus-5-5\t2/100/1000/0/50/0/2000000000/2/2/0/0\nantigravity|gemini-4-neon\t3/1000/10000/0/500/0/0/0/3/0/11500";
+        let b = "codex|gpt-9-mystery\t1/200/0/0/100/0/0/0/1/0/300\ncodex|default\t2/400/0/0/100/0/0/0/1/0/500\nclaude|claude-opus-5-5\t1/10/0/0/5/0/50000000/1/1/0/0";
+        let v = project(&[a, b], Some(&price));
+        // $2.05 Claude said, and the Antigravity turns recorded with no cost: 1000 in, 10k cache, 500 out is $0.012
+        assert_eq!(v["cost"], "~$2.06"); assert_eq!(v["costTip"], "$2.06");
+        assert_eq!(v["tokens"], "13.5k"); assert_eq!(v["tip"], "13,465 tokens · 9 turns · 2 threads");
+        assert_eq!(v["chip"], "13k tok · ~$2.06+", "\"+\": some of it has no cost");
+        assert_eq!(v["complete"], false); assert_eq!(v["estimate"], true);
+        let mystery = model_nice("gpt-9-mystery").0;
+        assert_eq!(v["notes"], json!([format!("No cost data for {mystery}: 300 tokens not in the cost"), "500 tokens had no model recorded: not in the cost", "1 turn ended without usage"]));
+        let rows: Vec<String> = v["models"].as_array().unwrap().iter().map(|r| format!("{}/{}={}/{}", r["provider"].as_str().unwrap(), r["model"].as_str().unwrap(), r["tokens"].as_str().unwrap(), r["cost"].as_str().unwrap())).collect();
+        assert_eq!(rows, ["Claude/Opus 5.5=1.2k/$2.05".to_string(), "Antigravity/gemini-4-neon=11.5k/~$0.0120".to_string(), "Codex/Model not recorded=500/—".to_string(), format!("Codex/{mystery}=300/—")], "by cost then tokens, the same model of two threads one row");
+        // with no rate to price by, the old turns stay out and say so
+        let v = project(&[a], None);
+        assert_eq!((v["chip"].as_str(), v["cost"].as_str()), (Some("13k tok · $2.00+"), Some("$2.00")));
+        assert_eq!(v["notes"][0], "No cost data for gemini-4-neon: 11.5k tokens not in the cost");
+        // a line its agent priced in part: the unpriced share of its tokens at the rate
+        let v = project(&["antigravity|gemini-4-neon\t2/0/0/0/2000/0/10000000/1/2/0/1000"], Some(&price));
+        assert_eq!((v["cost"].as_str(), v["complete"].as_bool()), (Some("~$0.0250"), Some(true)), "$0.01 said, and half of the $0.03 the rate gives");
+        assert_eq!(v["chip"], "2k tok · ~$0.0250");
+        // nothing run yet: nothing to show
+        let v = project(&[], Some(&price)); assert_eq!((v["chip"].as_str(), v["complete"].as_bool()), (Some(""), Some(true)));
+        let v = project(&["claude|opus\t1/10/0/0/5/0/1000/1/1/0/0"], None); assert_eq!(v["models"][0]["model"], "Opus (earlier)", "as the thread's panel names a bare alias");
+    }
     #[test] fn the_token_button_says_tokens_cost_and_context_once_known() {
         assert_eq!(chip("45000/200000", "2/2000/14000/1000/1000/10/12300000/2/2", "", ""), "18k tok · $0.0123 · ctx 22%");
         assert_eq!(chip("", "", "", ""), ""); assert_eq!(chip("1200/0", "", "", ""), "1.2k ctx"); assert_eq!(chip("", "1/10/0/0/5/0/0/0/1", "", ""), "15 tok", "no cost told: none shown");

@@ -823,8 +823,11 @@ object DataClient {
         if (!has("sections")) return null
         val open = openArr(); if (older) open.put("page-older")
         val r = runCatching { call("sidebar.sections", JSONObject().put("open", open).put("page", key).put("pageDone", done)) }.getOrNull() ?: return null
+        DProjectUsage.of(r.optJSONObject("page")?.optJSONObject("project")?.optJSONObject("usage"))?.let { pageUsage[key] = it } ?: pageUsage.remove(key)
         return DSection.list(r.optJSONObject("page")?.optJSONArray("sections"))
     }
+    /** Each project page's spend as its last read said it (the page head's `usage`, host present/tokstats.rs `project`), by the page's key. */
+    val pageUsage = androidx.compose.runtime.mutableStateMapOf<String, DProjectUsage>()
     private var sectionsDue = false
     /** A thread or project moved (a push): ask for the sections again, once for a burst. */
     private fun sectionsMoved() { if (!has("sections") || sectionsDue) return; sectionsDue = true; scope.launch { kotlinx.coroutines.delay(400); sectionsDue = false; loadSections() } }
