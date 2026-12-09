@@ -129,6 +129,8 @@ async function main(binary, output) {
       const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp, BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'fixture-mask-files', BP_STREAM_N: '3', BP_STREAM_MS: '100',
         BP_WEB_STANDIN: standin, BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents, BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
         BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9', BACKPLANE_TRASH_DIR: trashDir, BACKPLANE_OPEN: 'true' };
+      // BP_WEB_FAR_HUB: this hub is "Desk", paired at the end with a second real hub "Bench" (see the remote stage below)
+      if (process.env.BP_WEB_FAR_HUB) Object.assign(env, { BACKPLANE_NAME: 'Desk', BACKPLANE_URL: 'http://127.0.0.1:' + nativePort, BACKPLANE_VAULT_KEYRING: 'file' });
       const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       const logs = []; for (const s of [child.stdout, child.stderr]) s.on('data', c => logs.push(c));
       const exited = once(child, 'exit');
@@ -273,6 +275,68 @@ async function main(binary, output) {
             check('drag-out carries DownloadURL, uri-list and the path', payload.dl.startsWith('application/octet-stream:README.md:') && payload.text === 'README.md', JSON.stringify(payload));
             const bytes = await page.evaluate(async u => (await fetch(u, { credentials: 'same-origin' })).text(), payload.uri);
             check('the dragged URL downloads the file', bytes === await fs.readFile(path.join(project, 'README.md'), 'utf8'));
+            // BP_WEB_FAR_HUB=<hub binary>: a linked machine's project. A second real hub ("Bench") owns it and this one pairs with it over signed
+            // peering (machines.code / pair / approve, the view socket through test/e2e/presence/rpc.py); its thread is opened here and its Files
+            // tab drawn over the link: Reveal and Open with Default App greyed `remote`, its folders opened in place, a file opened from inside.
+            if (process.env.BP_WEB_FAR_HUB) {
+              const farHome = path.join(temp, 'bench', 'hub'), farProj = path.join(temp, 'bench', 'proj');
+              await fs.mkdir(path.join(farProj, 'firmware', 'src'), { recursive: true }); await fs.mkdir(farHome, { recursive: true }); await fs.mkdir(path.join(temp, 'bench', 'fh'), { recursive: true });
+              await fs.writeFile(path.join(farProj, 'README.md'), '# Motor driver board\n\nOn the bench machine.\n');
+              await fs.writeFile(path.join(farProj, 'firmware', 'src', 'motor.rs'), 'pub const TRIP_MA: u32 = 4_200;\n');
+              const probe2 = createServer(); probe2.listen(0, '127.0.0.1'); await once(probe2, 'listening'); const farPort = probe2.address().port; await new Promise(r => probe2.close(r));
+              const bench = spawn(process.env.BP_WEB_FAR_HUB, ['--home', farHome, '--port', String(farPort), '--host', '127.0.0.1', '--no-tailscale', '--foreground'], { cwd: farProj, detached: true, stdio: 'ignore',
+                env: { PATH: process.env.PATH, HOME: path.join(temp, 'bench', 'fh'), TMPDIR: temp, BACKPLANE_NAME: 'Bench', BACKPLANE_URL: 'http://127.0.0.1:' + farPort, BACKPLANE_AGENTS: agents, BACKPLANE_NO_UPDATE: '1', BACKPLANE_VAULT_KEYRING: 'file', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9', BP_WEB_STANDIN: standin } });
+              try {
+                for (let i = 0; !(await fs.stat(path.join(farHome, 'token')).then(st => st.size > 0, () => false)); ++i) { if (i > 300) throw Error('Bench did not start'); await Bun.sleep(100); }
+                await Bun.sleep(1500);
+                const helper = new URL('../test/e2e/presence/rpc.py', import.meta.url).pathname;
+                const call = (port, tok, m, p = {}) => JSON.parse(execFileSync('python3', ['-I', helper, 'http://127.0.0.1:' + port, tok, m, JSON.stringify(p)], { encoding: 'utf8' }).trim());
+                const farTok = (await fs.readFile(path.join(farHome, 'token'), 'utf8')).trim();
+                call(farPort, farTok, 'setting.set', { key: 'onboard.done', value: '1' });
+                const pa = call(farPort, farTok, 'project.add', { path: farProj, title: 'Motor driver (Bench)' }); const ta = pa.thread ?? pa.result?.thread;
+                call(farPort, farTok, 'thread.rename', { thread: ta, title: 'Driver bring-up on Bench' });
+                call(farPort, farTok, 'turn.start', { thread: ta, text: 'Look at the README' }); await Bun.sleep(500); // a thread with a turn: the linked machine's sidebar shows it
+                const code = call(farPort, farTok, 'machines.code').code;
+                const pair = call(nativePort, credential, 'machines.pair', { address: 'http://127.0.0.1:' + farPort, code });
+                let req; for (let i = 0; i < 80 && !req; ++i) { req = (call(farPort, farTok, 'machines.requests').requests ?? [])[0]; if (!req) await Bun.sleep(150); }
+                assert.ok(req, 'the pairing request never reached Bench');
+                call(farPort, farTok, 'machines.approve', { request: req.id });
+                let linked = false; for (let i = 0; i < 80 && !linked; ++i) { linked = call(nativePort, credential, 'machines.attempt', { attempt: pair.attempt }).state === 'linked'; if (!linked) await Bun.sleep(150); }
+                check('Desk and Bench are linked over signed peering', linked);
+                for (let i = 0; i < 80; ++i) { const ms = call(nativePort, credential, 'mesh.machines', { refresh: true }).machines ?? []; if (ms.some(x => x.name === 'Bench' && x.projects?.length)) break; await Bun.sleep(250); }
+                await page.reload(); await id('sidebar-list').waitFor();
+                const far = page.locator('[data-testid^="thread-row-"][data-testid*="~"]').first();
+                // the linked machine's project, unfolded, shows its thread
+                for (let i = 0; i < 40 && !await far.isVisible().catch(() => false); ++i) {
+                  await page.locator('[data-testid^="project-fold-"][data-testid*="~"]').first().click({ timeout: 500 }).catch(() => {});
+                  await page.waitForTimeout(600);
+                  if (!await far.isVisible().catch(() => false)) await id('section-toggle-quiet').click({ timeout: 500 }).catch(() => {});
+                }
+                // the web sidebar may list the linked project before its threads: a new thread there (its +, a thread.create on Bench) opens on that project
+                if (await far.isVisible().catch(() => false)) await far.click();
+                else {
+                  await page.locator('[data-testid^="new-thread-"][data-testid*="~"]').first().click(); await page.waitForTimeout(5000);
+                  // the thread made there comes back over the link: opened again from its row once it has
+                  await page.reload(); await id('sidebar-list').waitFor();
+                  for (let i = 0; i < 30 && !await far.isVisible().catch(() => false); ++i) { await page.locator('[data-testid^="project-fold-"][data-testid*="~"]').first().click({ timeout: 500 }).catch(() => {}); await page.waitForTimeout(700); }
+                  await far.click();
+                }
+                await id('timeline').waitFor({ timeout: 20000 }).catch(() => {});
+                if (process.env.BP_WEB_DEBUG) await shot('light-g-remote-debug');
+                if (!await page.locator('.bp-fx').isVisible().catch(() => false)) await id('rail-files').click({ timeout: 5000 });
+                await rowOf('README.md').waitFor({ timeout: 20000 }); await page.waitForTimeout(800);
+                await rowOf('README.md').click({ button: 'right' }); await page.locator('.bp-fx-menu').waitFor();
+                const dis = await page.locator('.bp-fx-menu .bp-fx-mi[data-id="reveal"]').isDisabled();
+                check('on a linked machine Reveal is greyed (a file there has no window here)', dis);
+                await shot('light-g-remote-menu');
+                await page.keyboard.press('Escape');
+                await expand('firmware'); await rowOf('firmware/src').waitFor({ timeout: 15000 }); await expand('firmware/src');
+                await rowOf('firmware/src/motor.rs').waitFor({ timeout: 15000 }); await rowOf('firmware/src/motor.rs').click();
+                await page.locator('.cm-content').first().waitFor({ timeout: 20000 }); await page.waitForTimeout(800);
+                check('a linked machine\'s file opens in the editor from inside its tree', (await page.locator('.cm-content').first().innerText()).includes('TRIP_MA'));
+                await shot('light-g2-remote-tree-file');
+              } finally { try { process.kill(-bench.pid, 'SIGTERM'); } catch {} }
+            }
           });
         } finally { ws.close(); }
       } finally {
