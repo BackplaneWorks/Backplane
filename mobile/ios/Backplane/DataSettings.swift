@@ -980,6 +980,15 @@ struct DataSettingsPageView: View {
                                 .dmono(12)
                                 .foregroundStyle(away.isError ? BackplaneDesign.bad : BackplaneDesign.dim)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if let prog = client.presence?.moveProgress ?? h.moving?.progress {
+                                GeometryReader { g in
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(BackplaneDesign.line)
+                                        Capsule().fill(BackplaneDesign.accent).frame(width: g.size.width * prog)
+                                    }
+                                }
+                                .frame(height: 3)
+                            }
                         }
                         if let f = client.fleet?.line() {
                             Text(f.text)

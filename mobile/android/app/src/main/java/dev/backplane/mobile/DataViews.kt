@@ -319,12 +319,21 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit) {
     MigrateBanner()
     HubBanner(hub)
     (DataClient.presence?.let { it.line() } ?: DataClient.home?.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
-        Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("home.away"), verticalAlignment = Alignment.CenterVertically) {
-            // the whole sentence, wrapped: a move that failed says why and what to do, and that is the part an ellipsis would cut
-            DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 8)
-            // the hub offers it on a line that can be put away (a move that failed): pressed, the hub clears it for every client
-            if (DataClient.presence?.offers("dismiss") == true) Box(Modifier.size(40.dp).clickable { DataClient.presenceAct("dismiss") }.testTag("home.away.dismiss"), contentAlignment = Alignment.Center) {
-                Icon(Icons.Default.Close, Msg.presence_act_dismiss, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        val prog = DataClient.presence?.moveProgress ?: DataClient.home?.moving?.progress
+        Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("home.away")) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                // the whole sentence, wrapped: a move that failed says why and what to do, and that is the part an ellipsis would cut
+                DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 8)
+                // the hub offers it on a line that can be put away (a move that failed): pressed, the hub clears it for every client
+                if (DataClient.presence?.offers("dismiss") == true) Box(Modifier.size(40.dp).clickable { DataClient.presenceAct("dismiss") }.testTag("home.away.dismiss"), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Close, Msg.presence_act_dismiss, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (prog != null) {
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.fillMaxWidth().height(3.dp).background(dcs.outlineVariant).testTag("home.away.progress")) {
+                    Box(Modifier.fillMaxWidth(prog).fillMaxHeight().background(dcs.primary))
+                }
             }
         }
     }

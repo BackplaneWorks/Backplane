@@ -748,6 +748,11 @@ internal fun SettingsSubScreen(
                                     Text(DataClient.presence?.whereText ?: whereText, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     (DataClient.presence?.let { it.line() } ?: h.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
                                         DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, lines = 8)
+                                        (DataClient.presence?.moveProgress ?: h.moving?.progress)?.let { prog ->
+                                            Box(Modifier.fillMaxWidth().height(3.dp).background(dcs.outlineVariant)) {
+                                                Box(Modifier.fillMaxWidth(prog).fillMaxHeight().background(dcs.primary))
+                                            }
+                                        }
                                     }
                                     DataClient.fleet?.line()?.let { (line, attention) ->
                                         DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.testTag("settings.home.fleet"), lines = 4)

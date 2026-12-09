@@ -181,7 +181,7 @@ const SKIP_T: &[&str] = &["UberOp", "LockChanged", "SessionSet", "WorktreeSet", 
 const DEVICE_T: &[&str] = &["DeviceRegistered", "DevicePrefs", "DeviceDropped"];
 /// Settings of this machine, or naming it, or a project thread's: they stay.
 const SKIP_K: &[&str] = &["machine.", "peer.", "uber.", "projects.", "probe:", "layout:", "lock.", "locks.", "accounts.", "account.", "allowance.", "limit.", "session.", "tz.checked",
-    "restart.", "liveness.", "hub.", "update.", "sandbox.", "far.", "home.", "push.apns.", "ring.front"];
+    "restart.", "liveness.", "hub.", "update.", "sandbox.", "far.", "home.", "push.apns.", "ring.front", "enterprise."];
 
 fn subject(e: &Value) -> &str {
     for k in ["thread", "room", "bot", "hook"] { let v = gs(e, k); if !v.is_empty() { return v } }
@@ -217,6 +217,8 @@ pub fn carry(lines: &[String], now: u64) -> Carry {
         }
     }
     let mut c = Carry::default();
+    let mut last_setting: HashMap<String, String> = HashMap::new();
+    let mut setting_order: Vec<String> = Vec::new();
     for (l, e) in lines.iter().zip(ev.iter()) {
         let Some(e) = e else { continue };
         let t = gs(e, "$");
@@ -224,6 +226,9 @@ pub fn carry(lines: &[String], now: u64) -> Carry {
         if t == "SettingSet" {
             let k = gs(e, "key");
             if SKIP_K.iter().any(|p| k.starts_with(p)) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
+            if !last_setting.contains_key(k) { setting_order.push(k.to_string()); }
+            last_setting.insert(k.to_string(), l.clone());
+            continue;
         } else if !DEVICE_T.contains(&t) {
             let s = subject(e);
             if s.is_empty() || desk.contains(s) { continue }
@@ -231,6 +236,12 @@ pub fn carry(lines: &[String], now: u64) -> Carry {
         }
         hex64(l, &mut c.hashes);
         c.lines.push(l.clone());
+    }
+    for k in setting_order {
+        if let Some(l) = last_setting.remove(&k) {
+            hex64(&l, &mut c.hashes);
+            c.lines.push(l);
+        }
     }
     let ub = uber.as_ref().map(|u| gs(u, "bot").to_string()).unwrap_or_default();
     for id in bot_order.iter().filter(|b| bots.contains_key(*b)) {
@@ -284,6 +295,8 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
     // Pass 2: filter carried lines and collect active uberbot's UberOps in original log order.
     let mut c = Carry::default();
     let mut ops = Vec::new();
+    let mut last_setting: HashMap<String, String> = HashMap::new();
+    let mut setting_order: Vec<String> = Vec::new();
     for a in (from..to).step_by(STEP) {
         let b = (a + STEP).min(to);
         let chunk = store.range(a, b).map_err(|e| format!("{e:#}"))?;
@@ -309,11 +322,20 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
             if t == "SettingSet" {
                 let k = gs(&e, "key");
                 if SKIP_K.iter().any(|p| k.starts_with(p)) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
+                if !last_setting.contains_key(k) { setting_order.push(k.to_string()); }
+                last_setting.insert(k.to_string(), l);
+                continue;
             } else if !DEVICE_T.contains(&t) {
                 let s = subject(&e);
                 if s.is_empty() || desk.contains(s) { continue }
                 if ["parent", "by", "source"].iter().any(|f| desk.contains(gs(&e, f))) { continue }
             }
+            hex64(&l, &mut c.hashes);
+            c.lines.push(l);
+        }
+    }
+    for k in setting_order {
+        if let Some(l) = last_setting.remove(&k) {
             hex64(&l, &mut c.hashes);
             c.lines.push(l);
         }
@@ -694,7 +716,31 @@ async fn set_moving(hub: &Arc<Hub>, v: Value) { let _ = hub.commit(&json!({"$":"
 /// failed. After a move, a message to the old copy of a moved thread goes to the new home (a client that still had it open).
 pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value) -> Option<Result<(), String>> {
     if crate::net::far::is(thread) { return None }
-    { let mut g = MOVING.lock().unwrap(); if let Some(m) = g.as_mut() { if m.threads.contains(thread) { let mut q = p.clone(); q["thread"] = json!(thread); if gs(&q, "msg").is_empty() { q["msg"] = json!(format!("hm{}", now_ms())) } m.hold(q); return Some(Ok(())) } } }
+    let held_msg: Option<(String, String)> = {
+        let mut g = MOVING.lock().unwrap();
+        if let Some(m) = g.as_mut() {
+            if m.threads.contains(thread) {
+                let mut q = p.clone();
+                q["thread"] = json!(thread);
+                let msg_id = if gs(&q, "msg").is_empty() {
+                    let id = format!("hm{}", now_ms());
+                    q["msg"] = json!(id);
+                    id
+                } else {
+                    gs(&q, "msg").to_string()
+                };
+                let text = gs(&q, "text").to_string();
+                m.hold(q);
+                Some((msg_id, text))
+            } else { None }
+        } else { None }
+    };
+    if let Some((msg_id, text)) = held_msg {
+        if !text.is_empty() {
+            hub.incoming_add(thread, &msg_id, &crate::voice::mark::split(&text).0, now_s());
+        }
+        return Some(Ok(()));
+    }
     let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).ok()?;
     let link = gs(&at, "link"); if link.is_empty() { return None }
     let project = hub.model().await.threads.get(thread).map(|t| t.project.clone());
@@ -811,7 +857,12 @@ async fn deliver_held(hub: &Arc<Hub>, mut m: Moving, moved: bool) {
             false
         };
         let item = m.held.remove(0);
-        if !delivered {
+        if delivered {
+            if item["via"] != "deliver" {
+                let msg_id = gs(&item, "msg");
+                if !msg_id.is_empty() { hub.incoming_done(&th, msg_id); }
+            }
+        } else {
             failed.push(item);
         }
         if failed.is_empty() {
@@ -1053,20 +1104,49 @@ pub async fn dismiss(hub: &Arc<Hub>) -> Value {
 /// The check's warnings for the move running now (or the last one), shown with its state: what the bots there wait for (`warnings`).
 static WARN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 async fn tell(hub: &Arc<Hub>, state: &str, step: &str, note: &str) {
-    tell_detail(hub, state, step, note, None).await;
+    tell_full(hub, state, step, note, None, None, true).await;
 }
 async fn tell_detail(hub: &Arc<Hub>, state: &str, step: &str, note: &str, detail: Option<(&str, &str, bool)>) {
+    tell_full(hub, state, step, note, None, detail, true).await;
+}
+async fn tell_progress(hub: &Arc<Hub>, step: &str, note: &str, done: usize, total: usize, log: bool) {
+    tell_full(hub, "moving", step, note, Some((done, total)), None, log).await;
+}
+async fn tell_full(
+    hub: &Arc<Hub>,
+    state: &str,
+    step: &str,
+    note: &str,
+    progress: Option<(usize, usize)>,
+    detail: Option<(&str, &str, bool)>,
+    log: bool,
+) {
     let mut v = json!({"state": state, "step": step, "note": note, "warnings": WARN.lock().unwrap().clone(), "at": now_s()});
+    if let Some((done, total)) = progress {
+        if total > 0 {
+            v["done"] = json!(done);
+            v["total"] = json!(total);
+        }
+    }
     if let Some((link, target, replace_needed)) = detail {
         v["link"] = json!(link);
         v["to"] = json!(target);
         if replace_needed {
             v["replace_needed"] = json!(true);
         }
+    } else if state == "moving" {
+        // Keep target machine link/name across step and progress updates.
+        let prev = STATE.lock().unwrap().clone();
+        if let Some(p) = prev {
+            if !gs(&p, "link").is_empty() { v["link"] = json!(gs(&p, "link")); }
+            if !gs(&p, "to").is_empty() { v["to"] = json!(gs(&p, "to")); }
+        }
     }
     *STATE.lock().unwrap() = Some(v.clone());
     hub.set_info("home.move", &v.to_string()).await;
-    eprintln!("backplane: home move: {state} {step} {note}");
+    if log {
+        eprintln!("backplane: home move: {state} {step} {note}");
+    }
 }
 /// Why machine `name` gave no answer to `what` (the check, the move), from the code and body of its reply, by the rule Sign in there uses
 /// (settings/accounts_there.rs `answer`): only a hub from before this needs the update: it answers 501, the generic far path's 403 "not something this
@@ -1119,14 +1199,16 @@ async fn far(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Value, St
     let v: Value = serde_json::from_str(&text).map_err(|_| format!("{m}: not JSON"))?;
     if v["ok"] == true { Ok(v) } else { Err(format!("{m}: {}", gs(&v, "error"))) }
 }
-/// Every file under `dir`, relative to it (no links followed).
-fn walk(dir: &Path, rel: &str, out: &mut Vec<String>) {
+/// Every file under `dir`, relative to it (no links followed). When `skip_git` is true, `.git` directories are skipped:
+/// bot workspaces are `git init`'d locally for turn snapshots and accumulate thousands of unpacked loose objects that are not needed on the target.
+fn walk(dir: &Path, rel: &str, skip_git: bool, out: &mut Vec<String>) {
     let Ok(rd) = std::fs::read_dir(dir.join(rel)) else { return };
     for e in rd.flatten() {
         let Ok(ft) = e.file_type() else { continue };
         let name = e.file_name().to_string_lossy().into_owned();
+        if skip_git && name == ".git" && ft.is_dir() { continue }
         let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-        if ft.is_dir() { walk(dir, &r, out) } else if ft.is_file() { out.push(r) }
+        if ft.is_dir() { walk(dir, &r, skip_git, out) } else if ft.is_file() { out.push(r) }
     }
 }
 async fn send_file(hub: &Arc<Hub>, link: &str, root: &str, rel: &str, path: &Path) -> Result<(), String> {
@@ -1139,8 +1221,52 @@ async fn send_file(hub: &Arc<Hub>, link: &str, root: &str, rel: &str, path: &Pat
         off = end; if off >= bytes.len() { return Ok(()) }
     }
 }
+/// Maximum concurrent `home.file` uploads during a home move (works with any peer build).
+const FILE_CONCURRENCY: usize = 16;
+/// Minimum interval between intermediate progress broadcasts so tight loops do not flood WS frames.
+const PROGRESS_TICK: std::time::Duration = std::time::Duration::from_millis(250);
+
+async fn send_files_concurrent(hub: &Arc<Hub>, link: &str, items: Vec<(&'static str, String, PathBuf)>) -> Result<(), String> {
+    let total = items.len();
+    if total == 0 {
+        tell_progress(hub, "files", "0 / 0 files", 0, 0, true).await;
+        return Ok(());
+    }
+    tell_progress(hub, "files", &format!("0 / {total} files"), 0, total, true).await;
+    let mut iter = items.into_iter();
+    let mut set: tokio::task::JoinSet<Result<(), String>> = tokio::task::JoinSet::new();
+    let mut done = 0usize;
+    let mut last_tick = std::time::Instant::now();
+    for _ in 0..FILE_CONCURRENCY {
+        let Some((root, rel, path)) = iter.next() else { break };
+        let h = hub.clone(); let l = link.to_string();
+        set.spawn(async move { send_file(&h, &l, root, &rel, &path).await });
+    }
+    while let Some(res) = set.join_next().await {
+        match res {
+            Ok(Ok(())) => {
+                done += 1;
+                if done == total || last_tick.elapsed() >= PROGRESS_TICK {
+                    last_tick = std::time::Instant::now();
+                    tell_progress(hub, "files", &format!("{done} / {total} files"), done, total, done == total).await;
+                }
+                if let Some((root, rel, path)) = iter.next() {
+                    let h = hub.clone(); let l = link.to_string();
+                    set.spawn(async move { send_file(&h, &l, root, &rel, &path).await });
+                }
+            }
+            Ok(Err(e)) => { set.abort_all(); return Err(e); }
+            Err(e) => { set.abort_all(); return Err(format!("home.file task failed: {e}")); }
+        }
+    }
+    Ok(())
+}
 async fn send_lines(hub: &Arc<Hub>, link: &str, lines: &[String]) -> Result<usize, String> {
+    send_lines_progress(hub, link, lines, None).await
+}
+async fn send_lines_progress(hub: &Arc<Hub>, link: &str, lines: &[String], progress: Option<(usize, usize)>) -> Result<usize, String> {
     let (mut i, mut took) = (0usize, 0usize);
+    let mut last_tick = std::time::Instant::now();
     while i < lines.len() {
         let (mut j, mut size) = (i, 0usize);
         while j < lines.len() {
@@ -1151,6 +1277,13 @@ async fn send_lines(hub: &Arc<Hub>, link: &str, lines: &[String]) -> Result<usiz
         }
         let v = far_move(hub, link, "home.import", &json!({"lines": &lines[i..j]})).await?;
         took += v["took"].as_u64().unwrap_or(0) as usize; i = j;
+        if let Some((base, total)) = progress {
+            let done = (base + i).min(total);
+            if done == total || last_tick.elapsed() >= PROGRESS_TICK {
+                last_tick = std::time::Instant::now();
+                tell_progress(hub, "log", &format!("{done} / {total} events"), done, total, done == total).await;
+            }
+        }
     }
     Ok(took)
 }
@@ -1193,7 +1326,11 @@ pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<V
         let cur_term = { bots.world().await.lease().1 };
         let peer_sec = crate::net::botnet::peer_secret(&home, link);
         if let Ok(items) = crate::settings::vault::read_other(&home) {
-            for (nm, purpose, value) in items {
+            let total = items.len();
+            if total > 0 {
+                tell_progress(hub, "vault", &format!("0 / {total} secrets"), 0, total, false).await;
+            }
+            for (idx, (nm, purpose, value)) in items.into_iter().enumerate() {
                 if !peer_sec.is_empty() && !target_mid.is_empty() && !uid.is_empty() {
                     let key = custody::derive_sealing_key(peer_sec.as_bytes(), target_mid);
                     let env = custody::seal_secret_random(&key, &uid, cur_term, &nm, value.as_bytes())
@@ -1202,21 +1339,29 @@ pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<V
                 } else {
                     far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "value": value})).await?;
                 }
+                let done = idx + 1;
+                tell_progress(hub, "vault", &format!("{done} / {total} secrets"), done, total, false).await;
             }
         }
         // the sync accounts arrive whole: their registry entries with their tokens (the vault entries above are only the tokens; a renewal made since is in this one)
         tell(hub, "moving", step("accounts"), "").await;
         crate::settings::accounts_sync::push_to(hub, link).await?;
-        tell(hub, "moving", step("files"), "").await;
         let bots_dir = crate::bots::relocate::root(&home);
-        for b in &c.bots { let mut fs = vec![]; walk(&bots_dir, b, &mut fs); for f in fs { send_file(hub, link, "bots", &f, &bots_dir.join(&f)).await?; } }
-        let mut fs = vec![]; for d in ["mail", "ring"] { walk(&home, d, &mut fs); }
+        let mut all_files: Vec<(&'static str, String, PathBuf)> = Vec::new();
+        for b in &c.bots {
+            let mut fs = vec![];
+            walk(&bots_dir, b, true, &mut fs);
+            for f in fs { let p = bots_dir.join(&f); all_files.push(("bots", f, p)); }
+        }
+        let mut fs = vec![]; for d in ["mail", "ring"] { walk(&home, d, false, &mut fs); }
         for h in &c.hooks { for f in [format!("secrets/hooks/{h}"), format!("secrets/hooks/{h}.token")] { if home.join(&f).is_file() { fs.push(f) } } }
         if home.join("secrets/ring.key").is_file() { fs.push("secrets/ring.key".into()) }
-        let mut imgs = vec![]; walk(&home, "message-images", &mut imgs);
+        let mut imgs = vec![]; walk(&home, "message-images", false, &mut imgs);
         fs.extend(imgs.into_iter().filter(|f| f.rsplit('/').next().and_then(|n| n.split('.').next()).map_or(false, |s| c.hashes.contains(&s.to_ascii_lowercase()))));
-        for f in fs { send_file(hub, link, "home", &f, &home.join(&f)).await?; }
-        tell(hub, "moving", step("log"), &format!("{} events", c.lines.len())).await;
+        for f in fs { let p = home.join(&f); all_files.push(("home", f, p)); }
+        send_files_concurrent(hub, link, all_files).await?;
+        let total_lines = c.lines.len() + ops.len();
+        tell_progress(hub, "log", &format!("0 / {total_lines} events"), 0, total_lines, true).await;
         if !uid.is_empty() && !c.lines.is_empty() {
             let mut h = String::new();
             for l in &c.lines { h = botmove::chain_hash(&h, l); }
@@ -1231,8 +1376,8 @@ pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<V
             // Best-effort warm staging on targets that support `bot.stage.delta`; falls back cleanly on older builds.
             let _ = far(hub, link, "bot.stage.delta", &serde_json::to_value(&delta).unwrap_or(Value::Null)).await;
         }
-        send_lines(hub, link, &c.lines).await?;
-        send_lines(hub, link, &ops).await?;
+        send_lines_progress(hub, link, &c.lines, Some((0, total_lines))).await?;
+        send_lines_progress(hub, link, &ops, Some((c.lines.len(), total_lines))).await?;
         Ok(())
     }.await;
     if let Err(e) = r { tell(hub, "failed", "copying", &e).await; return Err(e) }
@@ -1443,7 +1588,19 @@ pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
     } else { return r }
     // (a move that is done says nothing more: the row above says where the uberbot runs now)
     if !matches!(gs(&mv, "state"), "" | "idle" | "done") {
-        let note = match gs(&mv, "state") { "moving" if gs(&mv, "step") == "back" => "Moving back to this computer now.".to_string(), "moving" => format!("Moving now: {} {}", gs(&mv, "step"), gs(&mv, "note")), _ => format!("The move did not finish: {}", gs(&mv, "note")) };
+        let done = mv["done"].as_u64();
+        let total = mv["total"].as_u64().filter(|&t| t > 0);
+        let note = match gs(&mv, "state") {
+            "moving" if gs(&mv, "step") == "back" => "Moving back to this computer now.".to_string(),
+            "moving" => {
+                let pct = match (done, total) {
+                    (Some(d), Some(t)) => format!(" ({}%)", (d.min(t) * 100) / t),
+                    _ => String::new(),
+                };
+                format!("Moving now: {} {}{}", gs(&mv, "step"), gs(&mv, "note"), pct)
+            }
+            _ => format!("The move did not finish: {}", gs(&mv, "note")),
+        };
         let mut buttons = vec![];
         if gs(&mv, "state") == "failed" && mv["replace_needed"] == true && uber && gs(&at, "name").is_empty() {
             let link = gs(&mv, "link");
@@ -1452,7 +1609,14 @@ pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
                 buttons.push(json!({"label": format!("Replace and move to {target_name}"), "action": "machine-home-replace", "value": link, "on": false}));
             }
         }
-        let mut x = row("Uberbot move", note.trim(), buttons); if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") } r.push(x);
+        let mut x = row("Uberbot move", note.trim(), buttons);
+        if gs(&mv, "state") == "failed" { x["tone"] = json!("bad") }
+        if gs(&mv, "state") == "moving" {
+            if let (Some(d), Some(t)) = (done, total) {
+                x["progress"] = json!((d.min(t) as f64) / (t as f64));
+            }
+        }
+        r.push(x);
         if let Some(w) = warn_note(&mv) { let mut x = row("Not signed in there yet", &w, vec![]); x["tone"] = json!("warn"); r.push(x); }
     }
     r
@@ -2395,5 +2559,40 @@ mod tests {
         let rs_wrong = rows(true, "", &wrong_link, &offer);
         let err_wrong = rs_wrong.iter().find(|r| r["label"] == "Uberbot move").expect("Uberbot move row");
         assert!(err_wrong["buttons"].as_array().unwrap().is_empty(), "{err_wrong}");
+    }
+
+    #[test]
+    fn walk_skip_git_excludes_dot_git_and_rows_emits_progress() {
+        let dir = crate::plat::tmp::dir("homemove-walk-git");
+        let bot = dir.join("b1");
+        std::fs::create_dir_all(bot.join(".git/objects/ab")).unwrap();
+        std::fs::create_dir_all(bot.join("notes")).unwrap();
+        std::fs::write(bot.join(".git/objects/ab/1234"), b"loose").unwrap();
+        std::fs::write(bot.join("notes/plan.md"), b"keep").unwrap();
+        let mut out = vec![];
+        walk(&dir, "b1", true, &mut out);
+        assert_eq!(out, vec!["b1/notes/plan.md".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let offer = json!([{"id": "p1", "name": "bot-home", "state": "paired"}]);
+        let mv = json!({"state": "moving", "step": "files", "note": "30 / 60 files", "done": 30, "total": 60}).to_string();
+        let rs = rows(true, "", &mv, &offer);
+        let row = rs.iter().find(|r| r["label"] == "Uberbot move").expect("Uberbot move row");
+        assert!(row["note"].as_str().unwrap_or("").contains("30 / 60 files (50%)"), "{row}");
+        assert_eq!(row["progress"].as_f64(), Some(0.5));
+    }
+
+    #[test]
+    fn carry_deduplicates_setting_set_last_write_wins() {
+        let lines = vec![
+            json!({"$":"SettingSet","key":"registry.m.desktop","value":"v1","at":1}).to_string(),
+            json!({"$":"SettingSet","key":"registry.m.desktop","value":"v2","at":2}).to_string(),
+            json!({"$":"SettingSet","key":"registry.m.desktop","value":"v3","at":3}).to_string(),
+            json!({"$":"SettingSet","key":"notify.all","value":"on","at":4}).to_string(),
+        ];
+        let c = carry(&lines, 10);
+        assert_eq!(c.lines.len(), 2, "only the latest SettingSet per key is carried: {:?}", c.lines);
+        assert!(c.lines[0].contains("\"v3\""));
+        assert!(c.lines[1].contains("\"notify.all\""));
     }
 }

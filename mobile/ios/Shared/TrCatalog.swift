@@ -2147,8 +2147,13 @@ presence.unreachable.since.queued	{bot} cannot be reached · {home} has not answ
 presence.restarting	{home} is restarting · {bot} will be back shortly	{home} を再起動中 · {bot} はまもなく戻ります	{home} se está reiniciando · {bot} volverá enseguida
 presence.moving	Moving {bot} to {to}…	{bot} を {to} に移動中…	Moviendo {bot} a {to}…
 presence.moving.out	Moving {bot} to another machine…	{bot} を別のマシンに移動中…	Moviendo {bot} a otra máquina…
+presence.moving.out.progress	Moving {bot} to another machine · {done}/{total} ({pct}%)	{bot} を別のマシンに移動中 · {done}/{total} ({pct}%)	Moviendo {bot} a otra máquina · {done}/{total} ({pct}%)
 presence.moving.checking	Moving {bot} to {to} · checking that it is ready	{bot} を {to} に移動中 · 準備を確認しています	Moviendo {bot} a {to} · comprobando que está lista
 presence.moving.copying	Moving {bot} to {to} · copying	{bot} を {to} に移動中 · コピーしています	Moviendo {bot} a {to} · copiando
+presence.moving.files	Moving {bot} to {to} · copying files	{bot} を {to} に移動中 · ファイルをコピーしています	Moviendo {bot} a {to} · copiando archivos
+presence.moving.files.progress	Moving {bot} to {to} · files {done}/{total} ({pct}%)	{bot} を {to} に移動中 · ファイル {done}/{total} ({pct}%)	Moviendo {bot} a {to} · archivos {done}/{total} ({pct}%)
+presence.moving.log	Moving {bot} to {to} · copying history	{bot} を {to} に移動中 · 履歴をコピーしています	Moviendo {bot} a {to} · copiando historial
+presence.moving.log.progress	Moving {bot} to {to} · history {done}/{total} ({pct}%)	{bot} を {to} に移動中 · 履歴 {done}/{total} ({pct}%)	Moviendo {bot} a {to} · historial {done}/{total} ({pct}%)
 presence.moving.switching	Moving {bot} to {to} · switching over	{bot} を {to} に移動中 · 切り替えています	Moviendo {bot} a {to} · cambiando
 presence.moving.back	Bringing {bot} back to {to}…	{bot} を {to} に戻しています…	Trayendo {bot} de vuelta a {to}…
 presence.moving.undoing	The move to {to} did not finish · putting {bot} back on {home}	{to} への移動は完了しませんでした · {bot} を {home} に戻しています	El traslado a {to} no terminó · devolviendo {bot} a {home}
@@ -7193,11 +7198,26 @@ gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cam
     /// presence.moving.out = Moving {bot} to another machine…
     static func presence_moving_out(bot: String) -> String { f("presence.moving.out", ["bot": bot]) }
 
+    /// presence.moving.out.progress = Moving {bot} to another machine · {done}/{total} ({pct}%)
+    static func presence_moving_out_progress(bot: String, done: String, total: String, pct: String) -> String { f("presence.moving.out.progress", ["bot": bot, "done": done, "total": total, "pct": pct]) }
+
     /// presence.moving.checking = Moving {bot} to {to} · checking that it is ready
     static func presence_moving_checking(bot: String, to: String) -> String { f("presence.moving.checking", ["bot": bot, "to": to]) }
 
     /// presence.moving.copying = Moving {bot} to {to} · copying
     static func presence_moving_copying(bot: String, to: String) -> String { f("presence.moving.copying", ["bot": bot, "to": to]) }
+
+    /// presence.moving.files = Moving {bot} to {to} · copying files
+    static func presence_moving_files(bot: String, to: String) -> String { f("presence.moving.files", ["bot": bot, "to": to]) }
+
+    /// presence.moving.files.progress = Moving {bot} to {to} · files {done}/{total} ({pct}%)
+    static func presence_moving_files_progress(bot: String, to: String, done: String, total: String, pct: String) -> String { f("presence.moving.files.progress", ["bot": bot, "to": to, "done": done, "total": total, "pct": pct]) }
+
+    /// presence.moving.log = Moving {bot} to {to} · copying history
+    static func presence_moving_log(bot: String, to: String) -> String { f("presence.moving.log", ["bot": bot, "to": to]) }
+
+    /// presence.moving.log.progress = Moving {bot} to {to} · history {done}/{total} ({pct}%)
+    static func presence_moving_log_progress(bot: String, to: String, done: String, total: String, pct: String) -> String { f("presence.moving.log.progress", ["bot": bot, "to": to, "done": done, "total": total, "pct": pct]) }
 
     /// presence.moving.switching = Moving {bot} to {to} · switching over
     static func presence_moving_switching(bot: String, to: String) -> String { f("presence.moving.switching", ["bot": bot, "to": to]) }

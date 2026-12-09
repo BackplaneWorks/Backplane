@@ -301,7 +301,9 @@ fun parseDelivery(o: JSONObject?): DDelivery? = o?.takeIf { it.optString("label_
 }
 
 /** The designated home machine for Bub and shared state (docs/PHONE-DATA.md, The home). */
-data class DHomeMoving(val to: String, val state: String, val step: String = "", val note: String = "")
+data class DHomeMoving(val to: String, val state: String, val step: String = "", val note: String = "", val done: Int? = null, val total: Int? = null) {
+    val progress: Float? get() = if (state == "moving" && done != null && total != null && total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+}
 data class DHome(
     val kind: String,
     val id: String,
@@ -337,7 +339,13 @@ data class DHome(
     }
 }
 fun parseHome(o: JSONObject?): DHome? = o?.takeIf { it.optString("kind").isNotEmpty() }?.let {
-    val mv = it.optJSONObject("moving")?.let { m -> DHomeMoving(m.str("to"), m.str("state"), m.str("step"), m.str("note")) }
+    val mv = it.optJSONObject("moving")?.let { m ->
+        DHomeMoving(
+            m.str("to"), m.str("state"), m.str("step"), m.str("note"),
+            done = if (m.has("done") && !m.isNull("done")) m.optInt("done") else null,
+            total = if (m.has("total") && !m.isNull("total")) m.optInt("total") else null,
+        )
+    }
     DHome(
         kind = it.str("kind"),
         id = it.str("id"),
@@ -356,6 +364,7 @@ data class DPresenceHome(val mid: String, val name: String, val kind: String, va
 data class DPresence(
     val bid: String, val name: String, val home: DPresenceHome?, val state: String, val labelKey: String,
     val args: Map<String, Any>, val tone: String, val attention: Boolean, val actions: List<String>, val revision: String,
+    val moveProgress: Float? = null,
 ) {
     /** The line to draw; null while there is nothing to know or for a key this build has no words for (never a key on screen). */
     fun line(): Pair<String, Boolean>? {
@@ -517,11 +526,18 @@ fun parsePresence(o: JSONObject?): DPresence? = o?.takeIf { it.optString("bid").
     val args = LinkedHashMap<String, Any>()
     it.optJSONArray("args")?.let { a -> for (i in 0 until a.length()) a.optJSONObject(i)?.let { x -> args[x.optString("k")] = presenceArg(x) } }
     val acts = it.optJSONArray("allowed_actions")?.let { a -> (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.optString("id") } } ?: emptyList()
+    val moveProgress = it.optJSONObject("move")?.let { m ->
+        if (m.str("state") == "moving" && m.has("done") && m.has("total")) {
+            val t = m.optInt("total", 0)
+            if (t > 0) (m.optInt("done", 0).toFloat() / t.toFloat()).coerceIn(0f, 1f) else null
+        } else null
+    }
     DPresence(
         bid = it.str("bid"), name = it.str("name"),
         home = it.optJSONObject("home")?.let { h -> DPresenceHome(h.str("mid"), h.str("name"), h.str("kind"), h.optBoolean("here"), h.optBoolean("online", true)) },
         state = it.str("state"), labelKey = it.str("label_key"), args = args, tone = it.str("tone"),
         attention = it.optBoolean("attention"), actions = acts, revision = it.str("revision"),
+        moveProgress = moveProgress,
     )
 }
 

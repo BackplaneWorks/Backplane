@@ -41,7 +41,9 @@ pub struct Facts {
 }
 
 /// The move's phases a client has a line for; any other is said without one.
-const PHASES: &[&str] = &["checking", "copying", "switching", "back", "undoing"];
+const PHASES: &[&str] = &["checking", "copying", "files", "log", "switching", "back", "undoing"];
+/// Phases that can also carry live `done` / `total` counts (`presence.moving.<phase>.progress`).
+const PROGRESS_PHASES: &[&str] = &["files", "log"];
 
 fn arg(k: &str, v: Value) -> Value { json!({"k": k, "v": v}) }
 /// A time of day: `v` is unix ms, the client writes it as its own clock does.
@@ -86,10 +88,34 @@ pub fn presence_of(f: &Facts) -> Value {
             ("move_failed", code, key, "bad", a)
         }
         Some("moving") => {
-            let (phase, to) = (mv["step"].as_str().unwrap_or(""), mv["to"].as_str().unwrap_or(""));
+            let raw_phase = mv["step"].as_str().unwrap_or("");
+            let phase = match raw_phase {
+                "devices" | "vault" | "accounts" => "copying",
+                other => other,
+            };
+            let to = mv["to"].as_str().unwrap_or("");
+            let done = mv["done"].as_u64();
+            let total = mv["total"].as_u64().filter(|&t| t > 0);
             let known = PHASES.contains(&phase);
-            let key = if to.is_empty() { "presence.moving.out".to_string() } else if known { format!("presence.moving.{phase}") } else { "presence.moving".into() };
-            ("moving", if known { phase } else { "moving" }, key, "", if to.is_empty() { vec![] } else { vec![arg("to", json!(to))] })
+            let mut a = if to.is_empty() { vec![] } else { vec![arg("to", json!(to))] };
+            let key = match (to.is_empty(), done, total) {
+                (true, Some(d), Some(t)) => {
+                    a.push(arg("done", json!(d)));
+                    a.push(arg("total", json!(t)));
+                    a.push(arg("pct", json!((d.min(t) * 100) / t)));
+                    "presence.moving.out.progress".to_string()
+                }
+                (true, _, _) => "presence.moving.out".to_string(),
+                (false, Some(d), Some(t)) if PROGRESS_PHASES.contains(&phase) => {
+                    a.push(arg("done", json!(d)));
+                    a.push(arg("total", json!(t)));
+                    a.push(arg("pct", json!((d.min(t) * 100) / t)));
+                    format!("presence.moving.{phase}.progress")
+                }
+                (false, _, _) if known => format!("presence.moving.{phase}"),
+                (false, _, _) => "presence.moving".into(),
+            };
+            ("moving", if known { phase } else { "moving" }, key, "", a)
         }
         // it said it is restarting (its link is quiet meanwhile, and is not counted away): nothing is wrong and it is coming back
         _ if !here && f.restarting => ("updating", "home.restarting", "presence.restarting".into(), "", vec![]),
@@ -126,7 +152,14 @@ pub fn presence_of(f: &Facts) -> Value {
         "quiet": state == "updating",
         "worksOn": works, "standby": [], "queued": queued, "allowed_actions": acts,
     });
-    if !mv.is_null() { o["move"] = json!({"to": mv["to"], "phase": mv["step"].as_str().unwrap_or(""), "state": mv["state"]}) }
+    if !mv.is_null() {
+        let mut m = json!({"to": mv["to"], "phase": mv["step"].as_str().unwrap_or(""), "state": mv["state"]});
+        if let (Some(done), Some(total)) = (mv["done"].as_u64(), mv["total"].as_u64().filter(|&t| t > 0)) {
+            m["done"] = json!(done);
+            m["total"] = json!(total);
+        }
+        o["move"] = m;
+    }
     o["revision"] = json!(revision(&o));
     o
 }
@@ -263,7 +296,16 @@ mod tests {
         assert_eq!((p["state"].as_str(), p["reason_code"].as_str(), p["label_key"].as_str()), (Some("moving"), Some("copying"), Some("presence.moving.copying")));
         assert_eq!(p["move"], json!({"to":"Mac mini","phase":"copying","state":"moving"}));
         assert_eq!(p["allowed_actions"], json!([]), "nothing else is offered while it moves");
-        f.home.moving["step"] = json!("log"); assert_eq!(presence_of(&f)["label_key"], "presence.moving", "a phase without a line of its own is said plainly");
+        f.home.moving["step"] = json!("mystery"); assert_eq!(presence_of(&f)["label_key"], "presence.moving", "a phase without a line of its own is said plainly");
+        f.home.moving = json!({"to":"Mac mini","state":"moving","step":"files","done":120,"total":600});
+        let p = presence_of(&f);
+        assert_eq!(p["label_key"], "presence.moving.files.progress");
+        assert_eq!(p["move"], json!({"to":"Mac mini","phase":"files","state":"moving","done":120,"total":600}));
+        assert!(args(&p).contains(&("pct".to_string(), json!(20))));
+        f.home.moving = json!({"to":"Mac mini","state":"moving","step":"log","done":500,"total":1000});
+        assert_eq!(presence_of(&f)["label_key"], "presence.moving.log.progress");
+        f.home.moving = json!({"to":"Mac mini","state":"moving","step":"vault"});
+        assert_eq!(presence_of(&f)["label_key"], "presence.moving.copying");
         f.home.moving = json!({"to":"Mac mini","state":"failed","why":"disk full there"});
         let p = presence_of(&f);
         assert_eq!((p["state"].as_str(), p["reason_code"].as_str(), p["label_key"].as_str(), p["tone"].as_str()), (Some("move_failed"), Some("move.failed"), Some("presence.move.failed"), Some("bad")), "words it has no code for: said plainly");
@@ -298,9 +340,10 @@ mod tests {
     #[test] fn every_key_the_hub_can_send_is_in_all_three_catalogs() {
         let mut keys: Vec<String> = ["presence.awake", "presence.awake.here", "presence.asleep", "presence.asleep.since", "presence.asleep.queued", "presence.asleep.since.queued",
             "presence.unreachable", "presence.unreachable.since", "presence.unreachable.queued", "presence.unreachable.since.queued", "presence.restarting",
-            "presence.moving", "presence.moving.out", "presence.move.failed", "presence.move.failed.out", "presence.stale", "presence.act.move.here", "presence.act.dismiss",
+            "presence.moving", "presence.moving.out", "presence.moving.out.progress", "presence.move.failed", "presence.move.failed.out", "presence.stale", "presence.act.move.here", "presence.act.dismiss",
             "presence.kind.cloud", "presence.kind.org", "presence.kind.selfhosted", "presence.kind.desktop", "presence.home.here", "presence.home.kind"].map(String::from).to_vec();
         keys.extend(PHASES.iter().map(|p| format!("presence.moving.{p}")));
+        keys.extend(PROGRESS_PHASES.iter().map(|p| format!("presence.moving.{p}.progress")));
         keys.extend(super::super::homemove::botmove::ALL_PREFLIGHT_REASON_CODES.iter().map(|c| super::super::homemove::botmove::catalog_key(c)));
         for lang in ["en", "es", "ja"] {
             let text = std::fs::read_to_string(format!("{}/../../i18n/{lang}.msg", env!("CARGO_MANIFEST_DIR"))).unwrap();

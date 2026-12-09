@@ -1062,12 +1062,12 @@ impl Backplane {
         let said = if presence.is_object() { presence_line(presence) } else { home_away_line(&self.data["home"]) };
         if let Some((line, bad)) = said {
             let dismissible = if presence.is_object() { presence_offers(presence, "dismiss") } else { home_move_dismissible(&self.data["home"]) };
-            let mut row = div().id("home-away-row").px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
-                .flex().items_center().gap_1()
+            let prog = move_progress(presence, &self.data["home"]);
+            let mut top = div().flex().items_center().gap_1()
                 .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else { c("dim") })
                 .child(div().flex_1().min_w_0().child(line));
             if dismissible {
-                row = row.child(
+                top = top.child(
                     /* i18n-ok: a ui: id the drivers press */ with_rect(div().id("home-away-dismiss"), || "ui:Dismiss home move".to_string())
                         .flex_shrink_0().px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
                         .tooltip(crate::keys::tip_raw(&crate::i18n::t("approval.dismiss"), "", light))
@@ -1076,6 +1076,15 @@ impl Backplane {
                             cx.notify();
                         }))
                         .child("×"),
+                );
+            }
+            let mut row = div().id("home-away-row").px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
+                .flex().flex_col().gap_1().child(top);
+            if let Some((done, total)) = prog {
+                let frac = (done.min(total) as f32 / total as f32).clamp(0., 1.);
+                row = row.child(
+                    div().id("home-away-progress").h(px(2.)).w_full().bg(c("line"))
+                        .child(div().h_full().w(relative(frac)).bg(c("accent"))),
                 );
             }
             rows.push(row.into_any_element());
@@ -2553,6 +2562,18 @@ pub(crate) fn home_move_dismissible(home: &Value) -> bool {
     home.get("moving").and_then(|m| m["state"].as_str()) == Some("failed")
 }
 
+/// Live move progress `(done, total)` for the sidebar banner progress bar, from `presence.move` or `home.moving`.
+pub(crate) fn move_progress(presence: &Value, home: &Value) -> Option<(u64, u64)> {
+    for mv in [presence.get("move"), home.get("moving")].into_iter().flatten() {
+        if mv["state"] == "moving" {
+            if let (Some(done), Some(total)) = (mv["done"].as_u64(), mv["total"].as_u64().filter(|&t| t > 0)) {
+                return Some((done.min(total), total));
+            }
+        }
+    }
+    None
+}
+
 /// Command sent when the user dismisses a failed home-move banner.
 pub(crate) fn home_move_dismiss_cmd() -> Command {
     Command::Rpc("home.move.dismiss".into(), crate::screens::settings::Secret(serde_json::json!({})), "home-move-dismiss")
@@ -2629,6 +2650,11 @@ mod home_tests {
         /* i18n-ok: test */ assert_eq!(presence_line(&p), Some(("Bub did not move: Mac mini is short of disk space. Free some space there, then try again. Bub still lives on Desktop.".into(), true)));
         assert!(presence_offers(&p, "dismiss") && !presence_offers(&p, "move_here"));
         assert_eq!(presence_line(&json!({"attention":true,"label_key":"presence.some.later.state","args":[]})), None, "a key this build has no words for is not drawn as a key");
+        let prog = json!({"attention":true,"label_key":"presence.moving.files.progress","args":[{"k":"bot","v":"Bub"},{"k":"to","v":"bot-home"},{"k":"done","v":120},{"k":"total","v":600},{"k":"pct","v":20}],"tone":"","move":{"state":"moving","phase":"files","done":120,"total":600}});
+        /* i18n-ok: test */ assert_eq!(presence_line(&prog), Some(("Moving Bub to bot-home · files 120/600 (20%)".into(), false)));
+        assert_eq!(super::move_progress(&prog, &Value::Null), Some((120, 600)));
+        assert_eq!(super::move_progress(&Value::Null, &json!({"moving":{"state":"moving","done":50,"total":100}})), Some((50, 100)));
+        assert_eq!(super::move_progress(&Value::Null, &json!({"moving":{"state":"failed","done":50,"total":100}})), None);
     }
     #[test]
     fn fleet_line_says_the_hubs_key_and_nothing_for_one_machine_or_a_line_with_a_hole() {
