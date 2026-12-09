@@ -73,6 +73,10 @@ pub struct FilesUi {
     pub dir: String,
     pub texts: HashMap<String, Text>,
     pub pdf: Pdf,
+    /// Image / PDF preview zoom factor (1.0 = Fit, 0.25..=6.0).
+    pub img_zoom: f32,
+    /// Last opened image/PDF URL (resets zoom on file change).
+    pub preview_url: String,
     /// The preview's scroll (a note's `#` links move it).
     pub preview_scroll: ScrollHandle,
     /// The text file open in the editor (screens/codeedit.rs).
@@ -333,6 +337,10 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     // a picture (or a PDF's drawn page) is asked for here, before the frame's image poll looks (ui.rs): asked only while the tile draws, it
     // came after that look, and nothing drew again when it arrived ("Loading…" for good)
     let pic = match open.as_str() { "image" => url.clone(), "pdf" if !this.screens.files.pdf.png.is_empty() => format!("/img?path={}", super::attach::enc(&this.screens.files.pdf.png)), _ => String::new() };
+    if matches!(open.as_str(), "image" | "pdf") && !url.is_empty() && this.screens.files.preview_url != url {
+        this.screens.files.preview_url = url.clone();
+        this.screens.files.img_zoom = 1.0;
+    }
     if !pic.is_empty() { let _ = this.screens.images.get(this.screens.attacher.target.as_ref(), &pic); }
     match open.as_str() {
         "text" if !url.is_empty() && !this.screens.files.texts.contains_key(&url) => fetch_text(this, url, cx),
@@ -713,18 +721,72 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
     let mut bar = viewer::bar_wrap(light)
         .child(small_btn(cx, light, "fm-back", "chevron-left", &trs("Files"), Do::Back))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(12.)).child(name.clone()));
+    let zoom = if ui.img_zoom > 0.0 { ui.img_zoom.clamp(0.25, 6.0) } else { 1.0 };
+    if matches!(open, "image" | "pdf") {
+        let pct = (zoom * 100.0).round() as u32;
+        bar = bar
+            .child(viewer::tall(div().id("img-zoom-out")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_size(crate::scale::tpx(11.)).child("−") // i18n-ok: math minus symbol
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let cur = if this.screens.files.img_zoom > 0.0 { this.screens.files.img_zoom } else { 1.0 };
+                    this.screens.files.img_zoom = clamp_zoom(cur * 0.8);
+                    cx.notify();
+                })))
+            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{pct}%")))
+            .child(viewer::tall(div().id("img-zoom-in")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_size(crate::scale::tpx(11.)).child("+")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let cur = if this.screens.files.img_zoom > 0.0 { this.screens.files.img_zoom } else { 1.0 };
+                    this.screens.files.img_zoom = clamp_zoom(cur * 1.25);
+                    cx.notify();
+                })))
+            .child(viewer::tall(div().id("img-zoom-fit")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().text_size(crate::scale::tpx(11.)).child(trs("Fit"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.screens.files.img_zoom = 1.0;
+                    cx.notify();
+                })));
+    }
     if open == "pdf" && ui.pdf.pages > 0 {
         let (p, n) = (ui.pdf.page, ui.pdf.pages);
-        bar = bar.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{p} / {n}")))
-            .child(div().id("pdf-prev").px_2().cursor_pointer().when(p <= 1, |d| d.opacity(0.35)).child(crate::art::icon("chevron-left", 14., c("text"))).on_click(cx.listener(move |this, _, _, cx| { if p > 1 { ask_pdf(this, p - 1); cx.notify(); } })))
-            .child(div().id("pdf-next").px_2().cursor_pointer().when(p >= n, |d| d.opacity(0.35)).child(crate::art::icon("chevron-right", 14., c("text"))).on_click(cx.listener(move |this, _, _, cx| { if p < n { ask_pdf(this, p + 1); cx.notify(); } })));
+        bar = bar
+            .child(viewer::tall(div().id("pdf-prev")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(p <= 1, |d| d.opacity(0.35))
+                .child(crate::art::icon("chevron-left", 14., c("text")))
+                .on_click(cx.listener(move |this, _, _, cx| { if p > 1 { ask_pdf(this, p - 1); cx.notify(); } })))
+            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(format!("{p} / {n}")))
+            .child(viewer::tall(div().id("pdf-next")).px_2().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().when(p >= n, |d| d.opacity(0.35))
+                .child(crate::art::icon("chevron-right", 14., c("text")))
+                .on_click(cx.listener(move |this, _, _, cx| { if p < n { ask_pdf(this, p + 1); cx.notify(); } })));
     }
     let doc_ok = open == "text" && ui.doc.is_some();
     if doc_ok { if let Some(d) = ui.doc.as_ref() { for t in super::codeedit::tools(cx, light, d, ui.far) { bar = bar.child(t); } } }
     let bar = bar.child(actions);
     let img_el = |url: &str| -> AnyElement {
         match images.get(target, url) {
-            Slot::Ready(img) => { let (w, h) = super::images::dims(&img.bytes).map_or((480., 360.), |(w, h)| super::images::fit(w, h, 480., 4000.)); div().p_3().child(div().w(px(w)).h(px(h)).flex_none().child(gpui::img(images.decoded(url).map_or(ImageSource::Image(img), ImageSource::Render)).id(SharedString::from(format!("fimg-{url}"))).size_full().object_fit(ObjectFit::Contain))).into_any_element() }
+            Slot::Ready(img) => {
+                let dims = super::images::dims(&img.bytes);
+                let (w, h) = dims.map_or((480. * zoom, 360. * zoom), |(dw, dh)| {
+                    let (fw, fh) = super::images::fit(dw, dh, 560., 4000.);
+                    (fw * zoom, fh * zoom)
+                });
+                let meta = image_meta_line(dims, img.bytes.len() as u64);
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .when(!meta.is_empty(), |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(meta)))
+                    .child(
+                        div()
+                            .w(px(w))
+                            .h(px(h))
+                            .flex_none()
+                            .child(
+                                gpui::img(images.decoded(url).map_or(ImageSource::Image(img), ImageSource::Render))
+                                    .id(SharedString::from(format!("fimg-{url}")))
+                                    .size_full()
+                                    .object_fit(ObjectFit::Contain),
+                            ),
+                    )
+                    .into_any_element()
+            }
             Slot::Loading => div().p_3().text_color(c("dim")).child(trs("Loading…")).into_any_element(),
             Slot::Failed => div().p_3().text_color(c("bad")).child(trs("Could not load the file")).into_any_element(),
         }
@@ -816,6 +878,30 @@ pub fn script(this: &mut Backplane, spec: &str, cx: &mut Context<Backplane>) -> 
     Ok(())
 }
 
+/// Clamp image/PDF preview zoom factor to [0.25, 6.0].
+pub fn clamp_zoom(z: f32) -> f32 {
+    if !z.is_finite() || z <= 0.0 { 1.0 } else { z.clamp(0.25, 6.0) }
+}
+
+/// Format an image's dimensions and byte size for the GPUI preview header (`420 × 260 px · 2 KB`).
+pub fn image_meta_line(dims: Option<(u32, u32)>, bytes: u64) -> String {
+    let sz = if bytes == 0 {
+        String::new()
+    } else if bytes < 1024 {
+        format!("{bytes} B") // i18n-ok: byte unit
+    } else if bytes < 1024 * 1024 {
+        format!("{} KB", (bytes + 512) / 1024) // i18n-ok: kilobyte unit
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)) // i18n-ok: megabyte unit
+    };
+    match (dims, sz.is_empty()) {
+        (Some((w, h)), false) => format!("{w} × {h} px · {sz}"), // i18n-ok: pixel dimensions and byte unit
+        (Some((w, h)), true) => format!("{w} × {h} px"), // i18n-ok: pixel dimensions
+        (None, false) => sz,
+        (None, true) => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -882,5 +968,13 @@ mod tests {
         let taken = |n: &str| ["a.txt", "a (1).txt", "b"].contains(&n);
         assert_eq!(unique("a.txt", &taken), "a (2).txt"); assert_eq!(unique("c.txt", &taken), "c.txt"); assert_eq!(unique("b", &taken), "b (1)");
         assert_eq!(save_name("../../etc/passwd"), "passwd"); assert_eq!(save_name(".bashrc"), "bashrc"); assert_eq!(save_name(""), "download"); assert_eq!(save_name("dir/"), "download");
+    }
+    #[test] fn image_zoom_clamps_and_meta_formats_dims_and_size() {
+        assert_eq!(clamp_zoom(0.05), 0.25);
+        assert_eq!(clamp_zoom(12.0), 6.0);
+        assert_eq!(clamp_zoom(f32::NAN), 1.0);
+        assert_eq!(image_meta_line(Some((420, 260)), 2048), "420 × 260 px · 2 KB");
+        assert_eq!(image_meta_line(Some((800, 600)), 0), "800 × 600 px");
+        assert_eq!(image_meta_line(None, 512), "512 B");
     }
 }
