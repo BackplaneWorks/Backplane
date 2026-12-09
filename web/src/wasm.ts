@@ -52,6 +52,7 @@ class BackplaneWasmApp {
   private lightTheme = false;
   private activeTab: ViewerTab = "board";
   private activeFile: string | null = null;
+  private lastCadPath: string | null = null;
   private files: WorkspaceFileEntry[] = [];
 
   private plotViewer: Plot2DViewer | null = null;
@@ -294,7 +295,17 @@ class BackplaneWasmApp {
 
     this.aiModeSelectEl.value = this.aiMode;
     this.aiModeSelectEl.addEventListener("change", () => {
-      this.aiMode = this.aiModeSelectEl.value as AiTransportMode;
+      const next = this.aiModeSelectEl.value as AiTransportMode;
+      if (next !== this.aiMode && this.chatHistory.length > 0) {
+        this.chatHistory.push({
+          id: `div_${Date.now()}`,
+          role: "assistant",
+          text: `__DIVIDER__Switched transport → ${MODE_LABELS[next]}`,
+          timestamp: Date.now(),
+        });
+        this.renderChatFeed();
+      }
+      this.aiMode = next;
       this.aiModel = DEFAULT_MODELS[this.aiMode];
       this.aiConfigOpen = this.aiMode !== "local-inspector";
       void this.renderAiConfig();
@@ -569,7 +580,12 @@ class BackplaneWasmApp {
     this.stageEl.innerHTML = "";
 
     const pcbFile = this.files.find((f) => f.kind === "pcb")?.path;
-    const cadFile = this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "glb" || f.kind === "stl")?.path;
+    const isCad = (p: string | null | undefined) => !!p && /\.(sc|step|stp|stl|glb)$/i.test(p);
+    const cadFile = isCad(this.activeFile)
+      ? this.activeFile!
+      : isCad(this.lastCadPath)
+        ? this.lastCadPath!
+        : this.files.find((f) => f.kind === "sc" || f.kind === "step" || f.kind === "glb" || f.kind === "stl")?.path;
     if (!pcbFile || !cadFile) {
       this.renderEmptyStage("Split 2D | 3D requires at least one .kicad_pcb and one .sc/.step/.stl/.glb file in OPFS.");
       return;
@@ -615,7 +631,9 @@ class BackplaneWasmApp {
     this.plotViewer.fit();
     pcbMsEl.textContent = `bp-wasm-core · ${plot.parseMs} ms`;
 
-    const loaded = await loadCadFromOpfs(this.workspace, this.wasmCore, cadFile);
+    const loaded = await loadCadFromOpfs(this.workspace, this.wasmCore, cadFile, (msg) => {
+      cadMsEl.textContent = msg;
+    });
     if (loaded.mesh) {
       this.solidViewer = new Solid3DViewer(cadWrap, {});
       this.solidViewer.setTheme(this.lightTheme);
@@ -627,7 +645,12 @@ class BackplaneWasmApp {
         loaded.mesh.center,
         loaded.mesh.radius
       );
-      cadMsEl.textContent = `${loaded.engine} · ${loaded.mesh.triCount.toLocaleString()} tris · ${loaded.tessellateMs} ms`;
+      this.solidViewer.setView("iso");
+      requestAnimationFrame(() => {
+        this.plotViewer?.fit();
+        this.solidViewer?.fit();
+      });
+      cadMsEl.textContent = `${loaded.engine}${loaded.cached ? " (cached)" : ""} · ${loaded.mesh.triCount.toLocaleString()} tris · ${loaded.tessellateMs} ms`;
     } else {
       cadMsEl.textContent = loaded.engine;
     }
@@ -713,11 +736,27 @@ class BackplaneWasmApp {
 
   private async renderSolidCad(path: string): Promise<void> {
     this.destroyViewers();
+    this.lastCadPath = path;
     this.stageEl.innerHTML = "";
     this.toolbarEl.innerHTML = "";
+
+    // In-stage loading overlay with animated progress bar during SolidCraft / OCCT WASM tessellation
+    const overlay = document.createElement("div");
+    overlay.className = "bpw-loading-overlay";
+    overlay.setAttribute("data-testid", "cad-loading-overlay");
+    overlay.innerHTML = `
+      <div data-ref="cad-loading-msg">Loading ${escapeHtml(path)} in browser WASM…</div>
+      <div class="bpw-progress-track"><div class="bpw-progress-bar"></div></div>
+    `;
+    this.stageEl.appendChild(overlay);
+    const loadingMsgEl = overlay.querySelector('[data-ref="cad-loading-msg"]') as HTMLElement;
     this.setStatus(`Tessellating ${path} in browser WASM…`);
 
-    const loaded = await loadCadFromOpfs(this.workspace, this.wasmCore, path);
+    const loaded = await loadCadFromOpfs(this.workspace, this.wasmCore, path, (msg) => {
+      loadingMsgEl.textContent = msg;
+      this.setStatus(msg);
+    });
+    overlay.remove();
     this.updateDiagnosticsBadge();
 
     const leftGroup = document.createElement("div");
@@ -775,7 +814,9 @@ class BackplaneWasmApp {
         <h3>3D CAD Geometry Unavailable</h3>
         <p>${escapeHtml(loaded.note || "No 3D mesh could be decoded for this file.")}</p>
         <p>Engine status: OpenCASCADE WASM = <code>${escapeHtml(occtSt.state)}</code> · SolidCraft Web WASM = <code>${escapeHtml(scSt.state)}</code></p>
+        <button class="bpw-btn bpw-btn-primary" data-ref="cad-retry">Retry Tessellation</button>
       `;
+      card.querySelector('[data-ref="cad-retry"]')?.addEventListener("click", () => void this.renderSolidCad(path));
       this.stageEl.appendChild(card);
       this.setStatus(loaded.note || "Could not decode 3D model", `${loaded.engine}`);
       return;
@@ -799,6 +840,8 @@ class BackplaneWasmApp {
       loaded.mesh.center,
       loaded.mesh.radius
     );
+    this.solidViewer.setView("iso");
+    requestAnimationFrame(() => this.solidViewer?.fit());
     this.setStatus(
       `${path} · ${loaded.mesh.triCount.toLocaleString()} triangles rendered in WebGL2`,
       `${loaded.engine} · ${loaded.tessellateMs} ms`
@@ -929,13 +972,21 @@ class BackplaneWasmApp {
         <strong style="font-family:var(--bpw-mono);font-size:11px;">Browser WASM Diagnostics</strong>
         <button class="bpw-btn" data-ref="diag-close" style="padding:1px 6px;">✕</button>
       </div>
-      ${row("crossOriginIsolated", iso.crossOriginIsolated ? "true (COOP+COEP)" : "false (pthreads disabled)", iso.crossOriginIsolated ? "ok" : "warn")}
-      ${row("SharedArrayBuffer", iso.sharedArrayBuffer ? "available" : "unavailable", iso.sharedArrayBuffer ? "ok" : "warn")}
+      ${row("crossOriginIsolated", iso.crossOriginIsolated ? "true (COOP+COEP)" : "false · serve via scripts/serve-wasm.ts (COOP+COEP)", iso.crossOriginIsolated ? "ok" : "warn")}
+      ${row("SharedArrayBuffer", iso.sharedArrayBuffer ? "available" : "unavailable (KiCad pthreads disabled)", iso.sharedArrayBuffer ? "ok" : "warn")}
       ${row("OPFS Workspace", `${storage.backend.toUpperCase()} · ${storage.fileCount} files (${formatBytes(storage.usageBytes)})`, storage.supported ? "ok" : "warn")}
       ${row("bp-wasm-core.wasm", this.wasmCore.isLoaded() ? `v${this.wasmCore.getVersion()} (${this.wasmCore.getLoadMs()} ms)` : "not loaded", this.wasmCore.isLoaded() ? "ok" : "err")}
       ${row("SolidCraft Web WASM", scWeb.state + (scWeb.loadMs ? ` (${scWeb.loadMs} ms)` : ""), scWeb.state === "ready" ? "ok" : scWeb.state === "unavailable" ? "warn" : "ok")}
       ${row("OpenCASCADE WASM", occt.state + (occt.loadMs ? ` (${occt.loadMs} ms)` : ""), occt.state === "ready" ? "ok" : occt.state === "unavailable" ? "warn" : "ok")}
-      ${row("PCBJam GPL Bridge", `${pcbjam.state} (separate origin: ${pcbjam.separateOrigin ? "yes" : "no"})`, pcbjam.state === "ready" ? "ok" : "warn")}
+      ${row(
+        "PCBJam GPL Bridge",
+        pcbjam.state === "ready"
+          ? pcbjam.runtimeKind === "kicad-wasm"
+            ? "KiCad runtime running (separate origin)"
+            : "bridge connected (mock fixture · separate origin)"
+          : `${pcbjam.state} (separate origin: ${pcbjam.separateOrigin ? "yes" : "no"})`,
+        pcbjam.state === "ready" ? "ok" : "warn"
+      )}
     `;
     this.diagModalEl.hidden = false;
     this.diagModalEl.querySelector('[data-ref="diag-close"]')?.addEventListener("click", () => {
@@ -1012,22 +1063,23 @@ class BackplaneWasmApp {
     }
 
     for (const m of this.chatHistory) {
+      if (m.text.startsWith("__DIVIDER__")) {
+        const div = document.createElement("div");
+        div.className = "bpw-provider-divider";
+        div.innerHTML = `<span>${escapeHtml(m.text.slice("__DIVIDER__".length))}</span>`;
+        this.chatFeedEl.appendChild(div);
+        continue;
+      }
       const box = document.createElement("div");
       box.className = `bpw-msg ${m.role}`;
       const meta = `<div class="bpw-msg-meta"><span>${m.role === "user" ? "You" : escapeHtml(m.providerLabel || "Assistant")}</span></div>`;
-      const body = `<div>${renderSimpleMarkdown(m.text)}</div>`;
+      const body = `<div class="bpw-msg-body">${renderSimpleMarkdown(m.text)}</div>`;
       let toolsHtml = "";
       if (m.toolCalls?.length) {
         toolsHtml = m.toolCalls
           .map(
-            (tc) => `
-            <details class="bpw-tool-card">
-              <summary>
-                <span><span class="bpw-dot ${tc.ok ? "ok" : "err"}" style="margin-right:5px;"></span>${escapeHtml(tc.name)}(${escapeHtml(JSON.stringify(tc.args))})</span>
-                <span>${tc.durationMs} ms</span>
-              </summary>
-              <pre>${escapeHtml(tc.result)}</pre>
-            </details>`
+            (tc) =>
+              `<details class="bpw-tool-card"><summary><span><span class="bpw-dot ${tc.ok ? "ok" : "err"}" style="margin-right:5px;"></span>${escapeHtml(tc.name)}(${escapeHtml(JSON.stringify(tc.args))})</span><span>${tc.durationMs} ms</span></summary><pre>${escapeHtml(tc.result)}</pre></details>`
           )
           .join("");
       }

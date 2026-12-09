@@ -61,7 +61,7 @@ export interface ToolRuntimeContext {
 }
 
 export const DEFAULT_MODELS: Record<AiTransportMode, string> = {
-  "byok-claude": "claude-sonnet-4-5-20250929",
+  "byok-claude": "claude-sonnet-4-6",
   "byok-openai": "gpt-4.1",
   "byok-gemini": "gemini-2.5-pro",
   "hub-relay": "hub-default (Claude / Codex / Gemini OAuth)",
@@ -774,14 +774,17 @@ export class BrowserAiBridge {
         else resolve(acc || "(Hub turn completed with empty transcript)");
       };
 
-      const sendRpc = (method: string, params: Record<string, unknown>) => {
-        ws.send(JSON.stringify({ id: reqId++, method, params }));
+      const sendRpc = (m: string, p: Record<string, unknown>) => {
+        // Native Backplane Hub `data/1` wire format (`{ id, m, p }` matching `web/src/ws.ts`)
+        ws.send(JSON.stringify({ id: reqId++, m, p }));
       };
 
+      const targetThread = cfg.hubThreadId || "browser-wasm-relay";
+
       ws.addEventListener("open", () => {
-        sendRpc("hello", {
-          protocol: "data/1",
-          client: "backplane-browser-wasm",
+        sendRpc("subscribe", {
+          topic: "thread",
+          thread: targetThread,
           token: cfg.hubToken || undefined,
         });
       });
@@ -794,27 +797,54 @@ export class BrowserAiBridge {
           return;
         }
 
-        // Hello response -> dispatch turn.start
+        // Subscribe ack -> send `message.send` on the thread
         if (frame.id === 1) {
-          if (frame.error) {
-            finish(new Error(`Hub auth/hello failed: ${frame.error.message || JSON.stringify(frame.error)}`));
+          if (frame.error || frame.ok === false) {
+            finish(new Error(`Hub subscribe failed: ${frame.error?.message || frame.err || JSON.stringify(frame)}`));
             return;
           }
-          sendRpc("turn.start", {
-            thread: cfg.hubThreadId || frame.result?.defaultThread || "browser-wasm-relay",
-            prompt: fullPrompt,
+          sendRpc("message.send", {
+            thread: frame.result?.thread || frame.d?.thread || targetThread,
+            text: fullPrompt,
             model: cfg.model || undefined,
           });
           return;
         }
 
-        // turn.start RPC error
-        if (frame.id === 2 && frame.error) {
-          finish(new Error(`Hub turn.start failed: ${frame.error.message || JSON.stringify(frame.error)}`));
+        // message.send RPC error
+        if (frame.id === 2 && (frame.error || frame.ok === false)) {
+          finish(new Error(`Hub message.send failed: ${frame.error?.message || frame.err || JSON.stringify(frame)}`));
           return;
         }
 
-        // Streaming push events from Hub
+        // Native Backplane Hub `data/1` push frames (`{ t: "d", k: "text"|"entry"|"done", d }`) + tool callbacks
+        if (frame.t === "d") {
+          const k = String(frame.k || "");
+          const d = frame.d || {};
+          if (k === "text" || k === "delta") {
+            const chunk = String(d.text ?? d.delta ?? "");
+            if (chunk) {
+              acc += chunk;
+              onStreamDelta?.(acc);
+            }
+          } else if (k === "entry" && d.role === "assistant") {
+            const finalTxt = String(d.text ?? "");
+            if (finalTxt) acc = finalTxt;
+            if (d.done !== false) finish();
+          } else if (k === "tool.call" && d.name) {
+            const rec = await executeBrowserTool(ctx, String(d.name), (d.args as Record<string, unknown>) || {});
+            toolCalls.push(rec);
+            onToolUpdate?.(rec);
+            sendRpc("tool.result", { callId: d.callId, ok: rec.ok, result: rec.result });
+          } else if (k === "done" || k === "turn.done" || k === "settled") {
+            finish();
+          } else if (k === "error") {
+            finish(new Error(String(d.message || d.error || "Hub turn failed")));
+          }
+          return;
+        }
+
+        // Compatibility push events
         const evType = frame.t || frame.event || frame.type || "";
         if (evType === "turn.delta" || evType === "delta" || evType === "text") {
           const chunk = String(frame.text ?? frame.delta ?? frame.data?.text ?? "");
@@ -822,12 +852,6 @@ export class BrowserAiBridge {
             acc += chunk;
             onStreamDelta?.(acc);
           }
-        } else if (evType === "tool.call" && frame.name) {
-          // Optional Hub -> Browser OPFS tool callback!
-          const rec = await executeBrowserTool(ctx, String(frame.name), (frame.args as Record<string, unknown>) || {});
-          toolCalls.push(rec);
-          onToolUpdate?.(rec);
-          sendRpc("tool.result", { callId: frame.callId, ok: rec.ok, result: rec.result });
         } else if (evType === "turn.done" || evType === "turn.end" || evType === "done") {
           const finalTxt = String(frame.text ?? frame.data?.text ?? "");
           if (finalTxt && !acc) acc = finalTxt;

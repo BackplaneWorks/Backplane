@@ -3,7 +3,7 @@
 // for B-rep `.step`/`.stp` tessellation, plus `bp-wasm-core.wasm` for `.sc` containers and `.glb`,
 // plus a built-in zero-dependency `.stl` parser — rendering directly into Backplane's WebGL2 `Solid3DViewer`.
 
-import type { OpfsWorkspace } from "./opfs";
+import { crc32, type OpfsWorkspace } from "./opfs";
 import { base64ToBytes, type BpWasmCore, type RawTriangleMesh, type WasmSolidCraftDoc } from "./wasm-core";
 
 export interface OcctStatus {
@@ -18,7 +18,8 @@ export interface LoadedCadModel {
   mesh: RawTriangleMesh | null;
   scDoc?: WasmSolidCraftDoc;
   tessellateMs: number;
-  engine: "solidcraft-wasm" | "occt-wasm" | "bp-wasm-core" | "stl-native" | "parametric-sc" | "metadata-only";
+  engine: "solidcraft-wasm" | "occt-wasm" | "bp-wasm-core" | "stl-native" | "metadata-only";
+  cached?: boolean;
   note?: string;
 }
 
@@ -29,8 +30,11 @@ export interface SolidCraftRuntimeStatus {
 }
 
 let scWebStatus: SolidCraftRuntimeStatus = { state: "idle", message: "SolidCraft Web WASM not loaded yet" };
-let scWebFrame: HTMLIFrameElement | null = null;
-let scWebApiPromise: Promise<any> | null = null;
+const meshCache = new Map<string, { mesh: RawTriangleMesh; engine: LoadedCadModel["engine"] }>();
+
+function meshCacheKey(path: string, bytes: Uint8Array): string {
+  return `${path}::${bytes.byteLength}::${crc32(bytes)}`;
+}
 
 export function getSolidCraftWebStatus(): SolidCraftRuntimeStatus {
   return { ...scWebStatus };
@@ -117,66 +121,63 @@ async function cleanupSolidCraftBridgeFile(name: string): Promise<void> {
   }
 }
 
-async function ensureSolidCraftWebApi(baseUrl = "/wasm/solidcraft-web"): Promise<any> {
-  if (scWebApiPromise) return scWebApiPromise;
-  scWebStatus = { state: "loading", message: "Booting SolidCraft Web WASM v0.56.0…" };
+/**
+ * Tessellate any real `.sc` file (JSON v15 or ZIP container) using official pinned SolidCraft Web WASM v0.56.0.
+ * Stages the input file into BOTH OPFS root and `localStorage` BEFORE booting a clean engine iframe so
+ * SolidCraft's startup `files::start` VFS scan always discovers the file deterministically on every open.
+ */
+export async function tessellateScWithSolidCraftWeb(
+  bytes: Uint8Array,
+  path: string,
+  onProgress?: (msg: string) => void,
+  baseUrl = "/wasm/solidcraft-web"
+): Promise<RawTriangleMesh> {
   const t0 = performance.now();
+  scWebStatus = { state: "loading", message: "Checking SolidCraft Web WASM v0.56.0…" };
+  onProgress?.("Checking SolidCraft Web WASM v0.56.0…");
 
-  scWebApiPromise = (async () => {
-    try {
-      const probe = await fetch(`${baseUrl}/index.html`, { method: "HEAD" });
-      if (!probe.ok) {
-        throw new Error(`SolidCraft Web WASM not staged at ${baseUrl}/ (run scripts/fetch-wasm-runtimes.sh)`);
-      }
+  const probe = await fetch(`${baseUrl}/index.html`, { method: "HEAD" });
+  if (!probe.ok) {
+    const msg = `SolidCraft Web WASM not staged at ${baseUrl}/ (run scripts/fetch-wasm-runtimes.sh)`;
+    scWebStatus = { state: "unavailable", message: msg };
+    throw new Error(msg);
+  }
 
-      if (!scWebFrame) {
-        const iframe = document.createElement("iframe");
-        iframe.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:640px;height:480px;border:0;opacity:0;pointer-events:none;";
-        iframe.setAttribute("data-testid", "solidcraft-wasm-engine-frame");
-        iframe.src = `${baseUrl}/index.html?webgl=1`;
-        document.body.appendChild(iframe);
-        scWebFrame = iframe;
-      }
-
-      const deadline = performance.now() + 45_000;
-      while (performance.now() < deadline) {
-        const win = scWebFrame.contentWindow as any;
-        if (win?.solidcraft && typeof win.solidcraft.execute === "function") {
-          scWebStatus = {
-            state: "ready",
-            message: "SolidCraft Web WASM v0.56.0 ready",
-            loadMs: Math.round(performance.now() - t0),
-          };
-          return win.solidcraft;
-        }
-        await new Promise((r) => setTimeout(r, 120));
-      }
-      throw new Error("Timed out waiting for SolidCraft Web WASM API");
-    } catch (err) {
-      scWebApiPromise = null;
-      scWebStatus = { state: "unavailable", message: err instanceof Error ? err.message : String(err) };
-      throw err;
-    }
-  })();
-
-  return scWebApiPromise;
-}
-
-/** Tessellate any real `.sc` file (ZIP container or JSON v15) using official pinned SolidCraft Web WASM v0.56.0. */
-export async function tessellateScWithSolidCraftWeb(bytes: Uint8Array, path: string): Promise<RawTriangleMesh> {
-  const api = await ensureSolidCraftWebApi();
   const baseName = path.split("/").pop()?.replace(/[^a-zA-Z0-9._-]/g, "_") || "design.sc";
   const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const inName = `bp-in-${nonce}-${baseName}`;
   const outName = `bp-out-${nonce}.stl`;
 
-  try {
-    await stageSolidCraftBridgeFile(inName, bytes);
+  // Stage file BEFORE creating the iframe so SolidCraft's startup VFS import sees it immediately.
+  onProgress?.(`Staging ${baseName} into OPFS…`);
+  await stageSolidCraftBridgeFile(inName, bytes);
 
-    // Retry doc.open up to 10s so OPFS/localStorage handle settles in stock Chrome
+  const iframe = document.createElement("iframe");
+  iframe.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:640px;height:480px;border:0;opacity:0;pointer-events:none;";
+  iframe.setAttribute("data-testid", "solidcraft-wasm-engine-frame");
+  iframe.src = `${baseUrl}/index.html?webgl=1`;
+  document.body.appendChild(iframe);
+
+  try {
+    onProgress?.(`Booting SolidCraft Web WASM v0.56.0 for ${baseName}…`);
+    let api: any = null;
+    const apiDeadline = performance.now() + 45_000;
+    while (performance.now() < apiDeadline) {
+      const win = iframe.contentWindow as any;
+      if (win?.solidcraft && typeof win.solidcraft.execute === "function") {
+        api = win.solidcraft;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!api) {
+      throw new Error("Timed out waiting for SolidCraft Web WASM API");
+    }
+
+    onProgress?.(`Opening ${baseName} in SolidCraft kernel…`);
     let opened = false;
     let lastErr: unknown = null;
-    const openDeadline = performance.now() + 10_000;
+    const openDeadline = performance.now() + 20_000;
     while (performance.now() < openDeadline) {
       try {
         await api.execute("doc.open", { path: `/opfs/${inName}` });
@@ -191,12 +192,12 @@ export async function tessellateScWithSolidCraftWeb(bytes: Uint8Array, path: str
       throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "SolidCraft doc.open failed"));
     }
 
+    onProgress?.(`Tessellating B-rep geometry for ${baseName}…`);
     await api.execute("file.export", { path: `/opfs/${outName}` });
 
-    // Poll until exported STL bytes stabilize
     let lastLen = 0;
     let stlBytes: Uint8Array | null = null;
-    const expDeadline = performance.now() + 15_000;
+    const expDeadline = performance.now() + 20_000;
     while (performance.now() < expDeadline) {
       const got = await readSolidCraftBridgeFile(outName);
       if (got && got.byteLength > 84) {
@@ -206,13 +207,24 @@ export async function tessellateScWithSolidCraftWeb(bytes: Uint8Array, path: str
         }
         lastLen = got.byteLength;
       }
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 100));
     }
     if (!stlBytes) {
       throw new Error("SolidCraft Web WASM exported empty STL");
     }
+
+    scWebStatus = {
+      state: "ready",
+      message: "SolidCraft Web WASM v0.56.0 ready",
+      loadMs: Math.round(performance.now() - t0),
+    };
     return parseStlMesh(stlBytes);
+  } catch (err) {
+    scWebStatus = { state: "unavailable", message: err instanceof Error ? err.message : String(err) };
+    throw err;
   } finally {
+    iframe.src = "about:blank";
+    iframe.remove();
     await cleanupSolidCraftBridgeFile(inName);
     await cleanupSolidCraftBridgeFile(outName);
   }
@@ -496,24 +508,35 @@ export function parseStlMesh(bytes: Uint8Array): RawTriangleMesh {
 export async function loadCadFromOpfs(
   workspace: OpfsWorkspace,
   wasmCore: BpWasmCore,
-  path: string
+  path: string,
+  onProgress?: (msg: string) => void
 ): Promise<LoadedCadModel> {
   const t0 = performance.now();
   const bytes = await workspace.readFile(path);
   const lower = path.toLowerCase();
+  const cacheKey = meshCacheKey(path, bytes);
 
   if (lower.endsWith(".glb")) {
+    const cached = meshCache.get(cacheKey);
+    if (cached) return { path, kind: "glb", mesh: cached.mesh, tessellateMs: 0, engine: cached.engine, cached: true };
     const mesh = wasmCore.parseGlb(bytes);
+    meshCache.set(cacheKey, { mesh, engine: "bp-wasm-core" });
     return { path, kind: "glb", mesh, tessellateMs: Math.round(performance.now() - t0), engine: "bp-wasm-core" };
   }
 
   if (lower.endsWith(".stl")) {
+    const cached = meshCache.get(cacheKey);
+    if (cached) return { path, kind: "stl", mesh: cached.mesh, tessellateMs: 0, engine: cached.engine, cached: true };
     const mesh = parseStlMesh(bytes);
+    meshCache.set(cacheKey, { mesh, engine: "stl-native" });
     return { path, kind: "stl", mesh, tessellateMs: Math.round(performance.now() - t0), engine: "stl-native" };
   }
 
   if (lower.endsWith(".step") || lower.endsWith(".stp")) {
+    const cached = meshCache.get(cacheKey);
+    if (cached) return { path, kind: "step", mesh: cached.mesh, tessellateMs: 0, engine: cached.engine, cached: true };
     try {
+      onProgress?.(`Tessellating ${path} via OpenCASCADE WASM…`);
       const occt = await loadOcctWasm();
       const res = occt.ReadStepFile(bytes, {
         linearUnit: "millimeter",
@@ -522,6 +545,7 @@ export async function loadCadFromOpfs(
         angularDeflection: 0.35,
       });
       const mesh = occtResultToMesh(res);
+      meshCache.set(cacheKey, { mesh, engine: "occt-wasm" });
       return { path, kind: "step", mesh, tessellateMs: Math.round(performance.now() - t0), engine: "occt-wasm" };
     } catch (err) {
       return {
@@ -535,7 +559,7 @@ export async function loadCadFromOpfs(
     }
   }
 
-  // SolidCraft `.sc` container
+  // SolidCraft `.sc` container or JSON v15
   const scDoc = wasmCore.parseSolidCraft(bytes);
   if (!scDoc.ok) {
     return {
@@ -545,41 +569,31 @@ export async function loadCadFromOpfs(
       scDoc,
       tessellateMs: Math.round(performance.now() - t0),
       engine: "metadata-only",
-      note: scDoc.error || "Invalid .sc container",
+      note: scDoc.error || "Invalid .sc file",
     };
   }
 
-  // 0. If official pinned SolidCraft Web WASM v0.56.0 is staged, tessellate ANY real `.sc` directly!
-  //    (Handles both `solidcraft/15` JSON like `pi-case.sc` and `solidcraft-container/1` ZIPs like `key_switch.sc`.)
-  if (typeof window !== "undefined") {
-    try {
-      const mesh = await tessellateScWithSolidCraftWeb(bytes, path);
-      return {
-        path,
-        kind: "sc",
-        mesh,
-        scDoc,
-        tessellateMs: Math.round(performance.now() - t0),
-        engine: "solidcraft-wasm",
-      };
-    } catch {
-      // Fall through to embedded/linked OCCT WASM or parametric fallback
-    }
+  const cached = meshCache.get(cacheKey);
+  if (cached) {
+    return { path, kind: "sc", mesh: cached.mesh, scDoc, tessellateMs: 0, engine: cached.engine, cached: true };
   }
 
-  // 1. Prefer embedded geometry inside the `.sc` container (`blobs/*.glb`, `blobs/*.step`, `blobs/*.stl`)
+  // 1. Prefer embedded geometry inside `.sc` containers (`.glb`, `.stl`, `.step`) for instant OCCT/WASM rendering
   for (const asset of scDoc.embeddedAssets || []) {
     const assetBytes = base64ToBytes(asset.dataBase64);
     if (asset.kind === "glb") {
       const mesh = wasmCore.parseGlb(assetBytes);
+      meshCache.set(cacheKey, { mesh, engine: "bp-wasm-core" });
       return { path, kind: "sc", mesh, scDoc, tessellateMs: Math.round(performance.now() - t0), engine: "bp-wasm-core" };
     }
     if (asset.kind === "stl") {
       const mesh = parseStlMesh(assetBytes);
+      meshCache.set(cacheKey, { mesh, engine: "stl-native" });
       return { path, kind: "sc", mesh, scDoc, tessellateMs: Math.round(performance.now() - t0), engine: "stl-native" };
     }
     if (asset.kind === "step") {
       try {
+        onProgress?.(`Tessellating embedded ${asset.name} via OpenCASCADE WASM…`);
         const occt = await loadOcctWasm();
         const res = occt.ReadStepFile(assetBytes, {
           linearUnit: "millimeter",
@@ -588,30 +602,43 @@ export async function loadCadFromOpfs(
           angularDeflection: 0.35,
         });
         const mesh = occtResultToMesh(res);
+        meshCache.set(cacheKey, { mesh, engine: "occt-wasm" });
         return { path, kind: "sc", mesh, scDoc, tessellateMs: Math.round(performance.now() - t0), engine: "occt-wasm" };
-      } catch (err) {
-        return {
-          path,
-          kind: "sc",
-          mesh: null,
-          scDoc,
-          tessellateMs: Math.round(performance.now() - t0),
-          engine: "metadata-only",
-          note: err instanceof Error ? err.message : String(err),
-        };
+      } catch {
+        // fall through to SolidCraft Web WASM
       }
     }
   }
 
-  // 2. Otherwise resolve linked geometry files from the OPFS workspace (e.g. `links: { bracket: { path: "bracket.step" } }`)
+  // 2. Real SolidCraft Web WASM v0.56.0 kernel (handles any real `.sc`: JSON v15 `pi-case.sc` & ZIP `key_switch.sc`)
+  let scError = "";
+  if (typeof window !== "undefined") {
+    try {
+      const mesh = await tessellateScWithSolidCraftWeb(bytes, path, onProgress);
+      meshCache.set(cacheKey, { mesh, engine: "solidcraft-wasm" });
+      return {
+        path,
+        kind: "sc",
+        mesh,
+        scDoc,
+        tessellateMs: Math.round(performance.now() - t0),
+        engine: "solidcraft-wasm",
+      };
+    } catch (err) {
+      scError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  // 3. Resolve linked geometry files from the OPFS workspace (e.g. `links: { bracket: { path: "bracket.step" } }`)
   const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
   for (const link of scDoc.links || []) {
     if (!link.path) continue;
     const candidates = [dir + link.path, link.path];
     for (const cand of candidates) {
       if (await workspace.exists(cand)) {
-        const linked = await loadCadFromOpfs(workspace, wasmCore, cand);
+        const linked = await loadCadFromOpfs(workspace, wasmCore, cand, onProgress);
         if (linked.mesh) {
+          meshCache.set(cacheKey, { mesh: linked.mesh, engine: linked.engine });
           return {
             path,
             kind: "sc",
@@ -626,20 +653,7 @@ export async function loadCadFromOpfs(
     }
   }
 
-  // 3. Pure parametric `.sc` fallback: synthesize 3D solid from document.json parameters/features
-  const parametric = synthesizeParametricScMesh(scDoc);
-  if (parametric) {
-    return {
-      path,
-      kind: "sc",
-      mesh: parametric,
-      scDoc,
-      tessellateMs: Math.round(performance.now() - t0),
-      engine: "parametric-sc",
-      note: "Synthesized parametric 3D preview from SolidCraft document.json parameters/features",
-    };
-  }
-
+  // Never fabricate fake geometry: report honest error + engine state so user can Retry or stage SolidCraft Web WASM.
   return {
     path,
     kind: "sc",
@@ -647,73 +661,6 @@ export async function loadCadFromOpfs(
     scDoc,
     tessellateMs: Math.round(performance.now() - t0),
     engine: "metadata-only",
-    note: "SolidCraft container parsed; no embedded or linked 3D geometry found yet.",
-  };
-}
-
-/**
- * Synthesize a 3D solid triangle mesh from a parametric SolidCraft `.sc` `document.json`
- * (when no pre-exported `.glb`/`.step`/`.stl` blob is embedded or linked yet).
- */
-export function synthesizeParametricScMesh(scDoc: WasmSolidCraftDoc): RawTriangleMesh | null {
-  if (!scDoc.ok) return null;
-  const params = (scDoc.parameters || {}) as Record<string, unknown>;
-  const num = (keys: string[], fallback: number): number => {
-    for (const k of keys) {
-      const v = params[k];
-      if (typeof v === "number" && Number.isFinite(v) && v > 0) return v;
-    }
-    return fallback;
-  };
-  const w = num(["width", "width_mm", "length", "length_mm", "x"], 64);
-  const d = num(["depth", "depth_mm", "y"], 48);
-  const h = num(["height", "height_mm", "thickness", "wall_thickness_mm", "z"], 18);
-
-  // Build an extruded box (12 triangles) centered at origin with crisp outward normals
-  const hx = w / 2, hy = h / 2, hz = d / 2;
-  const faces: { n: [number, number, number]; v: [number, number, number][]; c: [number, number, number] }[] = [
-    { n: [0, 1, 0], v: [[-hx, hy, -hz], [-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz]], c: [0.46, 0.52, 0.60] },
-    { n: [0, -1, 0], v: [[-hx, -hy, hz], [-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz]], c: [0.38, 0.43, 0.50] },
-    { n: [0, 0, 1], v: [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]], c: [0.42, 0.48, 0.56] },
-    { n: [0, 0, -1], v: [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]], c: [0.42, 0.48, 0.56] },
-    { n: [1, 0, 0], v: [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]], c: [0.40, 0.45, 0.52] },
-    { n: [-1, 0, 0], v: [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]], c: [0.40, 0.45, 0.52] },
-  ];
-
-  const triCount = faces.length * 2;
-  const positions = new Float32Array(triCount * 9);
-  const normals = new Float32Array(triCount * 9);
-  const colors = new Float32Array(triCount * 12);
-
-  let vi = 0;
-  for (const f of faces) {
-    const quadTris = [
-      [f.v[0], f.v[1], f.v[2]],
-      [f.v[0], f.v[2], f.v[3]],
-    ];
-    for (const tri of quadTris) {
-      for (const p of tri) {
-        positions[vi * 3] = p[0];
-        positions[vi * 3 + 1] = p[1];
-        positions[vi * 3 + 2] = p[2];
-        normals[vi * 3] = f.n[0];
-        normals[vi * 3 + 1] = f.n[1];
-        normals[vi * 3 + 2] = f.n[2];
-        colors[vi * 4] = f.c[0];
-        colors[vi * 4 + 1] = f.c[1];
-        colors[vi * 4 + 2] = f.c[2];
-        colors[vi * 4 + 3] = 1.0;
-        vi++;
-      }
-    }
-  }
-
-  return {
-    triCount,
-    positions,
-    normals,
-    colors,
-    center: [0, 0, 0],
-    radius: Math.hypot(hx, hy, hz),
+    note: scError || "SolidCraft Web WASM could not tessellate this .sc file.",
   };
 }

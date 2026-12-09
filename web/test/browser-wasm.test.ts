@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildZipArchive, classifyFileKind, crc32, normalizeRelPath, OpfsWorkspace } from "../src/browser-mode/opfs";
 import { BpWasmCore } from "../src/browser-mode/wasm-core";
-import { parseStlMesh, synthesizeParametricScMesh } from "../src/browser-mode/solidcraft-wasm";
+import { parseStlMesh } from "../src/browser-mode/solidcraft-wasm";
 import { validateSeparateOrigin } from "../src/browser-mode/pcbjam-bridge";
 import { BrowserAiBridge, executeBrowserTool, resolveHubWsUrl, type ToolRuntimeContext } from "../src/browser-mode/ai-bridge";
 
@@ -47,7 +47,7 @@ describe("Browser WASM OPFS workspace & ZIP export", () => {
 });
 
 describe("CAD parsers & PCBJam separate-origin security boundary", () => {
-  test("parses ASCII STL and synthesizes parametric .sc solid mesh", () => {
+  test("parses ASCII STL into valid WebGL triangle buffers", () => {
     const ascii = `solid tri
       facet normal 0 0 1
         outer loop
@@ -61,17 +61,6 @@ describe("CAD parsers & PCBJam separate-origin security boundary", () => {
     expect(mesh.triCount).toBe(1);
     expect(mesh.positions.length).toBe(9);
     expect(mesh.radius).toBeGreaterThan(0);
-
-    const paramMesh = synthesizeParametricScMesh({
-      ok: true,
-      role: "part",
-      title: "Pi Case",
-      units: "mm",
-      parameters: { width_mm: 92, depth_mm: 64, height_mm: 28 },
-    });
-    expect(paramMesh).not.toBeNull();
-    expect(paramMesh!.triCount).toBe(12);
-    expect(paramMesh!.radius).toBeGreaterThan(50);
   });
 
   test("PCBJam separate-origin guard blocks same-origin and non-http protocols", () => {
@@ -279,7 +268,7 @@ describe("Browser AI Provider Bridge (BYOK Claude/OpenAI/Gemini + Hub WS Relay +
     }
   });
 
-  test("Mode B: Backplane Hub WebSocket Relay streams turn.delta, executes Hub->Browser tool.call, and finishes on turn.done", async () => {
+  test("Mode B: Backplane Hub WebSocket Relay speaks native data/1 (subscribe -> message.send -> d:text / d:tool.call / d:entry)", async () => {
     const ctx = await makeCtx();
     expect(resolveHubWsUrl("https://box.tailnet.ts.net:3799", "tok")).toBe("wss://box.tailnet.ts.net:3799/ws?token=tok");
 
@@ -294,17 +283,17 @@ describe("Browser AI Provider Bridge (BYOK Claude/OpenAI/Gemini + Hub WS Relay +
       websocket: {
         message(ws, raw) {
           const msg = JSON.parse(String(raw));
-          if (msg.method === "hello") {
-            ws.send(JSON.stringify({ id: msg.id, result: { defaultThread: "t-wasm-1" } }));
-          } else if (msg.method === "turn.start") {
-            seenPrompt = msg.params.prompt;
-            ws.send(JSON.stringify({ id: msg.id, result: { ok: true } }));
-            ws.send(JSON.stringify({ t: "turn.delta", text: "Streaming from Hub OAuth " }));
-            ws.send(JSON.stringify({ t: "tool.call", callId: "hc1", name: "read_file", args: { path: "README.md" } }));
-          } else if (msg.method === "tool.result") {
-            seenToolResult = msg.params.result;
-            ws.send(JSON.stringify({ t: "turn.delta", text: "session (README verified)." }));
-            ws.send(JSON.stringify({ t: "turn.done" }));
+          if (msg.m === "subscribe") {
+            ws.send(JSON.stringify({ id: msg.id, ok: true, d: { thread: "t-wasm-1" } }));
+          } else if (msg.m === "message.send") {
+            seenPrompt = msg.p.text;
+            ws.send(JSON.stringify({ id: msg.id, ok: true }));
+            ws.send(JSON.stringify({ t: "d", k: "text", d: { text: "Streaming from Hub OAuth " } }));
+            ws.send(JSON.stringify({ t: "d", k: "tool.call", d: { callId: "hc1", name: "read_file", args: { path: "README.md" } } }));
+          } else if (msg.m === "tool.result") {
+            seenToolResult = msg.p.result;
+            ws.send(JSON.stringify({ t: "d", k: "text", d: { text: "session (README verified)." } }));
+            ws.send(JSON.stringify({ t: "d", k: "done", d: {} }));
           }
         },
       },

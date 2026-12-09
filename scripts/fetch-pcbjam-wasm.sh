@@ -44,13 +44,21 @@ if [ "$BUILD_FROM_SRC" = "1" ]; then
   git -C "$SRC_DIR" fetch origin
   git -C "$SRC_DIR" checkout "$PCBJAM_COMMIT"
   git -C "$SRC_DIR" submodule update --init --recursive
-  if ! command -v emcc >/dev/null 2>&1; then
-    echo "fetch-pcbjam-wasm: emcc (Emscripten SDK) is required to compile PCBJam from source." >&2
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "fetch-pcbjam-wasm: docker is required to run upstream PCBJam's ./docker/build.sh." >&2
     exit 1
   fi
   echo "Building pinned PCBJam ($PCBJAM_COMMIT) in isolated directory $SRC_DIR ..."
-  (cd "$SRC_DIR" && npm ci && npm run build)
-  cp -a "$SRC_DIR/dist/." "$DEST/"
+  (
+    cd "$SRC_DIR"
+    ./docker/build.sh
+    if [ -x ./tests/scripts/setup-kicad-wasm.sh ]; then
+      ./tests/scripts/setup-kicad-wasm.sh
+    fi
+  )
+  if [ -d "$SRC_DIR/dist" ]; then
+    cp -a "$SRC_DIR/dist/." "$DEST/"
+  fi
   echo "Built and staged isolated GPL-3.0 PCBJam WASM bundle at $DEST"
   exit 0
 fi
