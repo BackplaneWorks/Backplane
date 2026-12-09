@@ -121,6 +121,9 @@ impl Echo {
 pub fn pending_action_label(action: &str, value: &str) -> Option<&'static str> {
     match action {
         "machine-home" | "machine-home-replace" | "alwayson-move" | "alwayson-move-replace" => Some("Moving…"),
+        "machine-home-reclaim" => Some("Reclaiming…"),
+        "machine-home-preflight" => Some("Checking…"),
+        "machine-enterprise-sync" => Some("Syncing…"),
         "secret-save" if value.starts_with("@signin") => Some("Sending…"),
         "machine-signin" | "machine-signin-sync" => Some("Starting…"),
         "machine-signin-install" => Some("Installing…"),
@@ -1258,7 +1261,7 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     }
     let note_text = r.note.lines().filter(|line| !(readiness.is_object() && (line.starts_with("Moves to ") || line.starts_with("Stays on "))) && !r.raw["deviceCode"].as_str().is_some_and(|code| !code.is_empty() && line.contains(code))).collect::<Vec<_>>().join("\n");
     if !note_text.is_empty() {
-        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", _ => "dim" })).when(r.raw["step"].is_string(), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&note_text));
+        let note = words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(match r.tone.as_str() { "warn" => "warn", "bad" => "bad", "ok" => "ok", _ => "dim" })).when(r.raw["step"].is_string(), |d| d.pl(crate::scale::tpx(22.))), tr_lines(&note_text));
         // a value to copy (the hub's `copy`: a path, an id, a link): its copy button shows while the pointer is on the row
         left = match r.raw["copy"].as_str().filter(|v| !v.is_empty()) { Some(v) => left.child(super::copyable::value(light, format!("set-note-{i}"), note, v.to_string(), false, cx)), None => left.child(note) };
     }

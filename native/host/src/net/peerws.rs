@@ -1001,9 +1001,11 @@ where
     hub.mirrors().publish(&hub).await;
 
     // Immediately announce our version, commit, wire protocol range, log.read/log.write levels,
-    // and supported peer features on the handshake.
+    // supported peer features, and current Uberbot ownership generation on the handshake.
     let log_write = crate::update::log_level::load(&hub.cfg.home)
         .map_or(crate::update::log_level::LOG_WRITE_DEFAULT, |l| l.write_level);
+    let reclaim_epoch = super::homemove::current_reclaim_epoch(&hub).await;
+    let holds_uber = !super::homemove::uber(&hub).await.is_empty();
     let _ = tx.try_send(encode_json(&json!({
         "k": "hello",
         "version": hub.cfg.version,
@@ -1011,6 +1013,8 @@ where
         "features": super::peerver::PEER_FEATURES,
         "proto": {"min": super::peerver::PROTO_MIN, "max": super::peerver::PROTO_MAX},
         "log": {"read": crate::update::log_level::LOG_READ_MAX, "write": log_write},
+        "reclaim_epoch": reclaim_epoch,
+        "holds_uber": holds_uber,
     })));
 
     let writer = tokio::spawn(async move {
@@ -1073,6 +1077,7 @@ where
                             super::farfiles::invalidate_link(&link);
                             super::farwatch::on_peer_connected(&hub.cfg.home, &link);
                             super::farview::on_peer_connected(&hub, &link);
+                            super::homemove::on_peer_connected(&hub, &link, &v);
                             hub.far_peer_connected(&link);
                             if super::farprefetch::supports_delta(&hub.cfg.home, &link) {
                                 let _ = super::farprefetch::request_sync_now(&hub.cfg.home, &sync.store, &link);

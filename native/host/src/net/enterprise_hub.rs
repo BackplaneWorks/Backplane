@@ -980,16 +980,69 @@ async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String>
 /// (e.g. an Enterprise Cloud Hub that a user cannot open Settings -> Accounts on directly) over
 /// the authenticated owner-only `/far/rpc` channel (`enterprise.sync`). Best-effort; never logs tokens.
 pub async fn push_to_link(hub: &Arc<Hub>, link: &str) {
-    if link.is_empty() || crate::copy::on() { return }
-    if !matches!(crate::enterprise::policy::state_for(&hub.cfg.home), crate::enterprise::policy::PolicyState::Active(_)) {
-        return;
+    let _ = push_to_link_checked(hub, link).await;
+}
+
+/// Checked version of `push_to_link` used by `home.move.preflight` and manual retry:
+/// returns `Ok(true)` when the peer accepted the session and confirmed an active Enterprise policy,
+/// `Ok(false)` when this hub is not enrolled in Enterprise, or `Err(reason)` when sync or policy
+/// verification failed. Never logs or returns raw tokens.
+pub async fn push_to_link_checked(hub: &Arc<Hub>, link: &str) -> Result<bool, String> {
+    if link.is_empty() || crate::copy::on() {
+        return Ok(false);
     }
-    let Ok(Some((url, token))) = read_credentials(&hub.cfg.home) else { return };
-    let (code, text) = hub.far_raw_paired(link, "enterprise.sync", &json!({"url": url, "token": token})).await;
-    if code == 200 {
-        if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            if v["ok"] == true && v["changed"] == true {
-                eprintln!("enterprise: synced session to paired hub {link}");
+    if !matches!(
+        crate::enterprise::policy::state_for(&hub.cfg.home),
+        crate::enterprise::policy::PolicyState::Active(_)
+    ) {
+        return Ok(false);
+    }
+    let Ok(Some((url, token))) = read_credentials(&hub.cfg.home) else {
+        return Err("this computer has no saved Enterprise credentials to sync".into());
+    };
+    let (code, text) = hub
+        .far_raw_paired(link, "enterprise.sync", &json!({"url": url, "token": token}))
+        .await;
+    if code == 0 {
+        return Err("target did not answer Enterprise session sync (link is down)".into());
+    }
+    if code != 200 {
+        return Err(format!(
+            "Enterprise session sync refused ({code}): {}",
+            text.chars().take(160).collect::<String>()
+        ));
+    }
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|_| "Enterprise session sync returned invalid JSON".to_string())?;
+    if v["ok"] != true {
+        let err = v["error"].as_str().unwrap_or("Enterprise session sync failed");
+        return Err(err.to_string());
+    }
+    if v["changed"] == true {
+        eprintln!("enterprise: synced session to paired hub {link}");
+    }
+    // Verify the target's resulting policy state when reported (newer hubs always report `policy`).
+    if let Some(pol) = v.get("policy") {
+        let st = pol["state"].as_str().unwrap_or("");
+        if !st.is_empty() && st != "active" {
+            let reason = pol["reason"].as_str().unwrap_or("session is not active");
+            return Err(format!("Enterprise session on target is {st}: {reason}"));
+        }
+    }
+    Ok(true)
+}
+
+/// Summary of this hub's Enterprise policy state for `home.move.preflight`:
+/// `"active"`, `"revoked"`, `"unconfigured"`, or `"none"`.
+pub fn enterprise_policy_status(home: &Path) -> (&'static str, String) {
+    match crate::enterprise::policy::state_for(home) {
+        crate::enterprise::policy::PolicyState::Active(_) => ("active", String::new()),
+        crate::enterprise::policy::PolicyState::Revoked { reason, .. } => ("revoked", reason),
+        _ => {
+            if read_credentials(home).ok().flatten().is_some() {
+                ("unconfigured", "Enterprise credentials present but policy not yet synced".into())
+            } else {
+                ("none", String::new())
             }
         }
     }

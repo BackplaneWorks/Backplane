@@ -5,7 +5,7 @@ export interface SetupButton { label: string; action: string; value: string; des
 interface Field { name: string; hint?: string; value?: string; secret?: boolean; vault?: boolean }
 export interface SetupRow { label: string; machine?: string; vmId?: string; provider?: string; scope?: string; deviceCode?: string;
   readiness?: {checks?: {label:string;done:boolean|null;buttons?:SetupButton[]}[];moves?:string[];stays?:string[]};
-  note?: string; fields?: Field[]; buttons?: SetupButton[]; step?: string; phase?: string; tone?: string; sub?: boolean; intro?: boolean; head?: boolean }
+  note?: string; fields?: Field[]; buttons?: SetupButton[]; step?: string; phase?: string; tone?: string; progress?: number; sub?: boolean; intro?: boolean; head?: boolean }
 export interface SetupPage { rows: SetupRow[]; busy?: boolean }
 export interface SetupRequest {action: string; value: string; destination: string; fields: Record<string,string>}
 export interface MachineSetupApi {
@@ -22,6 +22,14 @@ export function pendingActionLabel(action: string, value = ""): string | null {
     case "alwayson-move":
     case "alwayson-move-replace":
       return trs("Moving…");
+    case "machine-home-reclaim":
+      return trs("Reclaiming…");
+    case "machine-home-preflight":
+      return trs("Checking…");
+    case "machine-enterprise-sync":
+      return trs("Syncing…");
+    case "fleet-update-start":
+      return trs("Updating…");
     case "secret-save":
       return value.startsWith("@signin") ? trs("Sending…") : null;
     case "machine-signin":
@@ -46,7 +54,7 @@ export function setupRequest(button: SetupButton, fields: Record<string,string>)
   if (!destination) throw Error("Choose a destination machine.");
   if (button.action === "machine-pair" && button.value && destination !== button.value)
     throw Error("Pairing destination mismatch.");
-  if (["enterprise-vm-connect","enterprise-vm-disconnect","machine-signin-open","machine-steps-hide","alwayson-move","alwayson-move-replace","machine-home-replace"].includes(button.action)
+  if (["enterprise-vm-connect","enterprise-vm-disconnect","machine-signin-open","machine-steps-hide","alwayson-move","alwayson-move-replace","machine-home-replace","machine-home-preflight","machine-enterprise-sync"].includes(button.action)
       && button.value !== destination) throw Error("Machine destination mismatch.");
   return {action:button.action,value:button.value,destination,fields};
 }
@@ -63,7 +71,8 @@ export function setupStatus(row: SetupRow): string {
   const cloud: Record<string,string> = {available:"Available",connecting:"Connecting",failed:"Failed",paired:"Paired"};
   const agent: Record<string,string> = {absent:"Not installed",installing:"Installing",installed:"Installed","signing-in":"Signing in",
     "device-code":"Waiting for browser",oauth:"Waiting for browser",verifying:"Verifying","signed-in":"Signed in",failed:"Failed"};
-  return (row.vmId ? cloud[phase] : row.provider ? agent[phase] : "") ?? "";
+  const transfer: Record<string,string> = {moving:"Moving",retrying:"Reconnecting",blocked:"Update required"};
+  return (row.vmId ? cloud[phase] : row.provider ? agent[phase] : transfer[phase]) ?? "";
 }
 
 /** Keep one emphasized action while the provider panel is open. An in-flight browser approval takes precedence. */
@@ -167,7 +176,20 @@ export class MachineSetup {
     const code = row.phase === "device-code" ? row.deviceCode : undefined;
     const note = (row.note ?? "").split("\n").filter(line =>
       !(code && line.includes(code)) && !(row.readiness && /^(Moves to |Stays on )/.test(line))).map(trs).join("\n");
-    if (note) content.append(element("div","bp-settings-row-detail" + (row.tone === "bad" ? " bp-bad" : row.tone === "warn" ? " bp-warn" : ""),note));
+    if (note) content.append(element("div","bp-settings-row-detail" + (row.tone === "bad" ? " bp-bad" : row.tone === "warn" ? " bp-warn" : row.tone === "ok" ? " bp-ok" : ""),note));
+    if (typeof row.progress === "number" && Number.isFinite(row.progress)) {
+      const pct = Math.max(0, Math.min(1, row.progress)) * 100;
+      const track = element("div","bp-move-progress");
+      track.setAttribute("role","progressbar");
+      track.setAttribute("aria-valuemin","0");
+      track.setAttribute("aria-valuemax","100");
+      track.setAttribute("aria-valuenow",String(Math.round(pct)));
+      track.style.cssText = "margin-top:6px;height:4px;width:100%;max-width:360px;background:var(--raise,#2a2d35);border-radius:2px;overflow:hidden;";
+      const fill = element("div","bp-move-progress-fill");
+      fill.style.cssText = `height:100%;width:${pct.toFixed(1)}%;background:var(--accent,#3b82f6);transition:width 180ms ease;`;
+      track.append(fill);
+      content.append(track);
+    }
     if (row.scope === "synced" && row.provider === "claude" && !row.note)
       content.append(element("div","bp-settings-row-detail",t("machines.setup.ui.sync")));
     const controls = element("div","bp-setup-controls");

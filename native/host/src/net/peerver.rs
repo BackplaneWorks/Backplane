@@ -23,7 +23,54 @@ pub const PEER_FEATURES: &[&str] = &[
     "sharedSettings",
     "binBlob",
     "farDelta",
+    "async_home_pull",
+    "far_bot_turn",
+    "enterprise_sync",
+    "reclaim_epoch",
 ];
+
+/// Capabilities a target hub MUST advertise before `home.move` commits any transfer,
+/// guaranteeing Uberbot can never be stranded on an older Cloud Hub.
+pub const REQUIRED_MOVE_CAPABILITIES: &[&str] = &[
+    "async_home_pull",
+    "far_bot_turn",
+    "enterprise_sync",
+    "reclaim_epoch",
+];
+
+/// Return which required move capabilities are absent from a peer's advertised list.
+pub fn missing_move_capabilities(advertised: &[String]) -> Vec<&'static str> {
+    REQUIRED_MOVE_CAPABILITIES
+        .iter()
+        .copied()
+        .filter(|req| !advertised.iter().any(|f| f == req))
+        .collect()
+}
+
+/// Human-readable description of a move capability for Settings → Machines (never raw wire IDs alone).
+pub fn move_capability_label(cap: &str) -> &'static str {
+    match cap {
+        "async_home_pull" => "reliable move-back",
+        "far_bot_turn" => "remote bot messaging",
+        "enterprise_sync" => "Enterprise session sync",
+        "reclaim_epoch" => "split-brain protection",
+        _ => "bot transfer support",
+    }
+}
+
+/// Format missing capabilities as a plain-English comma list.
+pub fn format_missing_capabilities(missing: &[&str]) -> String {
+    let labels: Vec<&str> = missing.iter().map(|c| move_capability_label(c)).collect();
+    match labels.as_slice() {
+        [] => String::new(),
+        [a] => (*a).to_string(),
+        [a, b] => format!("{a} and {b}"),
+        _ => {
+            let (last, rest) = labels.split_last().unwrap();
+            format!("{}, and {last}", rest.join(", "))
+        }
+    }
+}
 
 /// Supported `/far/ws` wire protocol version range.
 pub const PROTO_MIN: u16 = 1;

@@ -22,6 +22,12 @@ fn destination<'a>(
         | "machine-home"
         | "machine-home-replace"
         | "machine-home-reclaim"
+        | "machine-home-reclaim-ask"
+        | "machine-home-reclaim-cancel"
+        | "machine-home-reclaim-dismiss"
+        | "machine-home-dismiss"
+        | "machine-home-preflight"
+        | "machine-enterprise-sync"
         | "enterprise-vm-connect"
         | "enterprise-vm-disconnect"
         | "alwayson-move"
@@ -33,6 +39,7 @@ fn destination<'a>(
         | "machine-steps-hide"
         | "machine-steps-check"
         | "machine-terminal-open" => Some(v),
+        "fleet-update-start" => Some("@fleet"),
         "machine-code" => Some("@here"),
         "machine-signin"
         | "machine-signin-install"
@@ -81,6 +88,8 @@ fn project(rows: Vec<Value>, panel: &str, home: &str) -> Vec<Value> {
             if buttons.is_empty()
                 && !sub
                 && !row["step"].is_string()
+                && !row["phase"].is_string()
+                && !row["progress"].is_number()
                 && row["intro"] != true
                 && !row["machine"].is_string()
             {
@@ -146,7 +155,7 @@ pub async fn request(
         let busy = crate::present::signin_there::busy(&info)
             || rows
                 .iter()
-                .any(|r| matches!(s(r, "phase"), "connecting" | "waiting" | "moving"));
+                .any(|r| matches!(s(r, "phase"), "connecting" | "waiting" | "moving" | "retrying"));
         return Ok(json!({"rows":rows,"busy":busy}));
     }
     validate(&rows, p)?;

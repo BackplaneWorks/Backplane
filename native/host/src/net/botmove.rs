@@ -37,6 +37,12 @@ pub enum PreflightReasonCode {
     NotPaired,
     /// too little memory free there for the bot's agents (a check older than the verdict makes, net/homemove.rs `reasons`)
     LowMemory,
+    /// target hub is missing required bot-transfer capabilities (`async_home_pull`, `far_bot_turn`, `enterprise_sync`, `reclaim_epoch`)
+    CapabilitiesMissing,
+    /// Enterprise session sync to the target hub failed or target session remained revoked/inactive
+    EnterpriseSyncFailed,
+    /// target hub cannot call back to this computer over `/far/ws` or `/far/rpc`
+    CallbackUnreachable,
 }
 
 impl PreflightReasonCode {
@@ -54,6 +60,9 @@ impl PreflightReasonCode {
             PreflightReasonCode::TransferFailed => "presence.move.failed.transfer_failed",
             PreflightReasonCode::NotPaired => "presence.move.failed.not_paired",
             PreflightReasonCode::LowMemory => "presence.move.failed.low_memory",
+            PreflightReasonCode::CapabilitiesMissing => "presence.move.failed.capabilities_missing",
+            PreflightReasonCode::EnterpriseSyncFailed => "presence.move.failed.enterprise_sync_failed",
+            PreflightReasonCode::CallbackUnreachable => "presence.move.failed.callback_unreachable",
         }
     }
 
@@ -71,6 +80,9 @@ impl PreflightReasonCode {
             PreflightReasonCode::TransferFailed => "presence.move.fix.retry_move",
             PreflightReasonCode::NotPaired => "presence.move.fix.pair_again",
             PreflightReasonCode::LowMemory => "presence.move.fix.free_memory",
+            PreflightReasonCode::CapabilitiesMissing => "presence.move.fix.update_target",
+            PreflightReasonCode::EnterpriseSyncFailed => "presence.move.fix.sync_enterprise",
+            PreflightReasonCode::CallbackUnreachable => "presence.move.fix.check_callback",
         }
     }
 }
@@ -89,6 +101,9 @@ pub const ALL_PREFLIGHT_REASON_CODES: &[&str] = &[
     "presence.move.failed.transfer_failed",
     "presence.move.failed.not_paired",
     "presence.move.failed.low_memory",
+    "presence.move.failed.capabilities_missing",
+    "presence.move.failed.enterprise_sync_failed",
+    "presence.move.failed.callback_unreachable",
 ];
 
 /// Typed preflight argument matching `presence.args` (`{name, value, as?: "bytes"|"version"|"time"}`)
