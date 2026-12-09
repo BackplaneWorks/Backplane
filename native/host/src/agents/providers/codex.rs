@@ -42,6 +42,7 @@ impl Driver for CodexDriver {
         if self.windows { vec![if a.text.is_empty() { " ".into() } else { a.text.clone() }] } else { vec![] }
     }
     fn on_line(&mut self, line: &Value) -> Reaction { if line.is_object() { Reaction { send: vec![], shapes: vec![line.clone()] } } else { Reaction::default() } }
+    fn exit_why(&self, _code: i32) -> Option<String> { Some("codex exited before the turn ended".into()) }
     fn closes_stdin(&self) -> bool { true }
     fn take_files(&mut self) -> Vec<proc::RunFile> { self.profile_file.take().into_iter().collect() }
 }
@@ -53,5 +54,15 @@ mod tests {
     #[test] fn codex_passes_its_own_shapes_through_and_ignores_noise() {
         let mut d = CodexDriver::new(); assert_eq!(d.on_line(&serde_json::json!({"type":"item.delta","text":"x"})).shapes.len(), 1); assert!(d.on_line(&Value::String("warning".into())).shapes.is_empty());
         assert!(super::super::driver("codex").is_some());
+    }
+    #[test] fn codex_exit_why_surfaces_scrubbed_stderr_and_windows_hints() {
+        let d = CodexDriver::new();
+        let why = d.exit_why(1).expect("codex surfaces stderr on non-zero exit");
+        let msg = crate::agents::rules::exit_say(&why, 1, "Error: config profile `bp-9-0` not found token=SECRET123");
+        assert!(msg.starts_with("codex exited before the turn ended (exit 1): ") && msg.contains("bp-9-0") && !msg.contains("SECRET123"), "{msg}");
+        let enriched = c::enrich_error(msg, "auto", true);
+        assert!(enriched.contains("v0.167+"), "{enriched}");
+        let e206 = c::enrich_error(crate::agents::rules::exit_say(&why, 1, "The filename or extension is too long. (os error 206)"), "auto", true);
+        assert!(e206.contains("os error 206") && e206.contains("Full access"), "{e206}");
     }
 }

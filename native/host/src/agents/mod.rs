@@ -992,8 +992,8 @@ struct Actor {
     pending_stop: Option<StopWait>,
     live: String, live_gen: u64, ahead: String, last_user: String, recent: VecDeque<String>, pacing: Option<Instant>, rid: u64,
     cwd: String, cmds: cmds::Cmds, sent: VecDeque<(String, String, String)>, wait: String, prog: bg::Prog, heard: Instant,
-    /// Codex-shaped threads: one process per turn; the thread's provider and model; a ride waiting when the turn ended
-    codex: bool, prov: String, model: String, next_ride: bool, driver: Option<Box<dyn providers::Driver>>, asked: HashMap<String, Value>,
+    /// Codex-shaped threads: one process per turn; the thread's provider, model and runtime; a ride waiting when the turn ended
+    codex: bool, prov: String, model: String, runtime: String, next_ride: bool, driver: Option<Box<dyn providers::Driver>>, asked: HashMap<String, Value>,
     /// Claude: the session id the process was started with (`--resume`, "" for a new one; cleared once it says init), the message that started it (msg, text, what the agent gets), and a count of starts
     steer_now: bool, resumed: String, spawn_in: Option<(String, String, String)>, spawn_n: u64,
     /// The tries a start that could not get an account has had (`account_retry`); 0 once a process starts
@@ -1212,7 +1212,7 @@ fn thinking_warning_needs_continuous_output_and_rearms_after_progress() {
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default() } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default() } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1684,6 +1684,7 @@ impl Actor {
         if let Err(e) = remake_folder(cwd, &root).await { let (why, kind) = start_failed("codex", &e); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(why, kind, &format!("spawn-{now}")).await; return }
         let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         self.model = model.clone();
+        self.runtime = t.runtime.clone();
         let ent_pol = crate::enterprise::policy::wait_for_initial_sync(
             &self.ag.hub.cfg.home,
             crate::enterprise::policy::INITIAL_SYNC_WAIT,
@@ -1798,11 +1799,9 @@ impl Actor {
             (text.clone(), inputs::att_paths(&text).into_iter().filter(|p| !inputs::mime(p).is_empty()).collect::<Vec<_>>())
         };
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return }
-        let codex_home = if !cfg!(windows) { String::new() }
-            else if let Some((_, dir)) = acct_env.iter().find(|(k, _)| k == "CODEX_HOME") { dir.clone() }
-            else if self.ag.cli.test_mode() { String::new() }
-            else if self.person { self.person_child().map(|pc| pc.home.join(".codex").to_string_lossy().into_owned()).unwrap_or_default() }
-            else { std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()).map(|v| v.to_string_lossy().into_owned()).unwrap_or_else(|| std::path::Path::new(&self.ag.host.user_home).join(".codex").to_string_lossy().into_owned()) };
+        let person_home = if self.person { self.person_child().ok().map(|pc| pc.home) } else { None };
+        let acct_codex_home = acct_env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.as_str());
+        let codex_home = codex::resolve_codex_home(cfg!(windows), acct_codex_home, self.ag.cli.test_mode(), self.person, person_home.as_deref(), &self.ag.host.user_home);
         let settings = { let w = self.ag.world().await; providers::SETTINGS.iter().map(|k| (k.to_string(), w.setting(k).to_string())).collect() };
         let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home };
         let a = providers::TurnIn { pcbparts_url: if a.mcp.pcbparts { crate::mcpx::gen::PCBPARTS.into() } else { String::new() }, ..a };
@@ -1830,7 +1829,12 @@ impl Actor {
                 let live_key = if driver.persistent() { reuse_key } else { String::new() };
                 if driver.closes_stdin() { p.input = mpsc::channel(1).0 } /* the writer ends once what was queued is written, and the process reads EOF */ self.driver = Some(driver); self.live_proc = Some(Live { input: p.input, pid: p.pid, key: live_key, person: self.person, _busy: busy }); self.lines = Some(p.lines); self.exit = Some(p.exit);
                 if turn_timing_on() { eprintln!("turn-timing: {th} {} cold_spawn total={:.2}ms ctx+mcp={ctx_ms:.2}ms prepare={prep_ms:.2}ms skip_prompt={skip_prompt}", t.provider, t_start.elapsed().as_secs_f64() * 1000.0); } }
-            Err(e) => { self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(format!("could not start {}: {e}", made.cli), "spawn", &format!("spawn-{now}")).await; }
+            Err(e) => {
+                self.ag.stats.spawn_failures.fetch_add(1, Relaxed);
+                let msg = format!("could not start {}: {e}", made.cli);
+                let msg = if t.provider == "codex" { codex::enrich_error(msg, &t.runtime, cfg!(windows)) } else { msg };
+                self.fail(msg, "spawn", &format!("spawn-{now}")).await;
+            }
         }
     }
 
@@ -1944,6 +1948,12 @@ impl Actor {
             }
             for mut e in fx.events {
                 if drop_end && failure_row(&e) { continue }
+                if self.prov == "codex" && e["$"] == "ActivityLogged" && e["tone"] == "error" && e["kind"] == "codex" {
+                    if let Some(summary) = e["summary"].as_str() {
+                        let enriched = codex::enrich_error(summary.to_string(), &self.runtime, cfg!(windows));
+                        if enriched != summary { e["summary"] = json!(enriched); }
+                    }
+                }
                 if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) }
                 if e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } }
                 if e["$"] == "TurnChanged" && e["state"] != "running" {
@@ -2505,7 +2515,9 @@ impl Actor {
                 Some(w) => rules::exit_say(&w, code, &e.stderr),
                 None => rules::exit_why_stderr(code, &e.stderr),
             };
-            self.fail_k(rules::sign_in_lock_say(why), "exit", &hub_id("x", now_s(), self.ag.seq()), true).await; // #1109: a stale refresh lock says so
+            let why = rules::sign_in_lock_say(why); // #1109: a stale refresh lock says so
+            let why = if self.prov == "codex" { codex::enrich_error(why, &self.runtime, cfg!(windows)) } else { why };
+            self.fail_k(why, "exit", &hub_id("x", now_s(), self.ag.seq()), true).await;
         }
         self.driver = None;
         self.writer_lock_tries = 0;
