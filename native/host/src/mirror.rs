@@ -23,8 +23,10 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
 impl Mirrors {
     pub fn set_names(&self, n: Names) { let _ = self.names.set(n); }
     /// This machine's name as the linked machines know it (`botnet::name`), for the sidebar's machine switcher.
-    pub fn set_here(&self, name: &str) { *self.here.write().unwrap() = name.to_string(); }
+    pub fn set_here(&self, name: &str) { *self.here.write().unwrap() = name.to_string(); self.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     pub fn here(&self) -> String { self.here.read().unwrap().clone() }
+    /// Monotonic generation bumped when origins, rels, away status, or `here` changes.
+    pub fn generation(&self) -> u64 { self.gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Fold renamed events of one link.
     pub fn fold(&self, link: &str, events: &[Value]) {
         let mut g = self.st.write().unwrap();
@@ -113,10 +115,12 @@ fn repo_of(root: &std::path::Path) -> Option<(std::path::PathBuf, std::path::Pat
 }
 /// A project folder's place inside its git checkout, `/`-separated ("" at the top, or outside any checkout): `boards/a` for
 /// `<repo>/boards/a`. With the origin it names the same project on every machine (present/merged.rs `key_of`), kept for a minute.
+static REPO_REL_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
+static ORIGIN_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
+
 pub fn repo_rel_of_root(root: &str) -> String {
-    static CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
     if root.is_empty() { return String::new() }
-    let c = CACHE.get_or_init(Default::default);
+    let c = REPO_REL_CACHE.get_or_init(Default::default);
     if let Some((at, r)) = c.read().unwrap().get(root) { if at.elapsed() < std::time::Duration::from_secs(60) { return r.clone() } }
     let p = std::path::Path::new(root);
     let r = repo_of(p).and_then(|(top, _)| p.strip_prefix(&top).ok().map(|rel| rel.components().filter_map(|c| match c { std::path::Component::Normal(n) => Some(n.to_string_lossy().to_string()), _ => None }).collect::<Vec<_>>().join("/"))).unwrap_or_default();
@@ -140,11 +144,38 @@ pub fn warm_project_roots(roots: &[String]) {
         }
     }
 }
+/// Batch lookup of `(origin, repo_rel)` for a slice of roots: acquires each cache `RwLock::read` once instead of 2*N times,
+/// falling back to `origin_of_root` / `repo_rel_of_root` only for expired or missing entries.
+pub fn origins_and_rels_of_roots(roots: &[&str]) -> HashMap<String, (String, String)> {
+    let mut origins: Vec<Option<String>> = vec![None; roots.len()];
+    let mut rels: Vec<Option<String>> = vec![None; roots.len()];
+    let ttl = std::time::Duration::from_secs(60);
+    {
+        let oc = ORIGIN_CACHE.get_or_init(Default::default).read().unwrap();
+        for (i, r) in roots.iter().enumerate() {
+            if r.is_empty() { origins[i] = Some(String::new()); continue }
+            if let Some((at, o)) = oc.get(*r) { if at.elapsed() < ttl { origins[i] = Some(o.clone()); } }
+        }
+    }
+    {
+        let rc = REPO_REL_CACHE.get_or_init(Default::default).read().unwrap();
+        for (i, r) in roots.iter().enumerate() {
+            if r.is_empty() { rels[i] = Some(String::new()); continue }
+            if let Some((at, rel)) = rc.get(*r) { if at.elapsed() < ttl { rels[i] = Some(rel.clone()); } }
+        }
+    }
+    let mut out = HashMap::with_capacity(roots.len());
+    for (i, r) in roots.iter().enumerate() {
+        let o = origins[i].take().unwrap_or_else(|| origin_of_root(r));
+        let rel = rels[i].take().unwrap_or_else(|| repo_rel_of_root(r));
+        out.insert((*r).to_string(), (o, rel));
+    }
+    out
+}
 /// A project folder's normalized origin ("" for none), read from its git config (no process), kept for a minute.
 pub fn origin_of_root(root: &str) -> String {
-    static CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
     if root.is_empty() { return String::new() }
-    let c = CACHE.get_or_init(Default::default);
+    let c = ORIGIN_CACHE.get_or_init(Default::default);
     if let Some((at, o)) = c.read().unwrap().get(root) { if at.elapsed() < std::time::Duration::from_secs(60) { return o.clone() } }
     let o = config_of(std::path::Path::new(root)).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| normalize_origin(&origin_in_config(&t))).unwrap_or_default();
     c.write().unwrap().insert(root.to_string(), (std::time::Instant::now(), o.clone()));

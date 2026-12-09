@@ -333,7 +333,10 @@ pub trait Facts { fn bot_thread(&self, thread: &str) -> bool; /// the bot whose 
 /// The composer's actions as the presenter's action table calls them: `params` is the object the hub builds for a view request (`session`, `action`, `value`, `cid`, `hub`,
 /// `now` in milliseconds). `draft`, `send` and `send-alt` (the other follow-up mode: Follow.mode answers "steer" for both); everything else, and every case not ported, is None.
 pub fn act(params: &Value, facts: &dyn Facts) -> Option<ActOut> {
-    let (session, hub) = (&params["session"], s(params, "hub"));
+    act_with_session(params, &params["session"], facts)
+}
+pub fn act_with_session(params: &Value, session: &Value, facts: &dyn Facts) -> Option<ActOut> {
+    let hub = s(params, "hub");
     match s(params, "action") {
         "draft" => draft(hub, session, s(params, "value")),
         // a queued row's buttons (queue_json): each a queue request about the open thread; Edit also puts the message back in the draft, after what is there

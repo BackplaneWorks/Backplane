@@ -14,11 +14,16 @@ use crate::state::{State, Turn};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock, RwLock}};
 
-fn slot() -> &'static RwLock<Vec<RegProject>> { static S: OnceLock<RwLock<Vec<RegProject>>> = OnceLock::new(); S.get_or_init(Default::default) }
+fn slot() -> &'static RwLock<Arc<Vec<RegProject>>> { static S: OnceLock<RwLock<Arc<Vec<RegProject>>>> = OnceLock::new(); S.get_or_init(Default::default) }
+static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Monotonic generation bumped whenever the cached registry changes.
+pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Relaxed) }
 /// The merged registry as the home last sent it (empty before the first sync).
-pub fn cached() -> Vec<RegProject> { slot().read().unwrap().clone() }
+pub fn cached() -> Vec<RegProject> { (**slot().read().unwrap()).clone() }
+/// Shared `Arc` to the cached registry (avoids cloning the `Vec<RegProject>` on every view update).
+pub fn cached_arc() -> Arc<Vec<RegProject>> { slot().read().unwrap().clone() }
 /// Replace the cached copy (after a sync with the home).
-pub fn set_cached(v: Vec<RegProject>) { *slot().write().unwrap() = v; }
+pub fn set_cached(v: Vec<RegProject>) { *slot().write().unwrap() = Arc::new(v); GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 
 /// At most this many threads a machine sends (the newest, and every one that needs the person): a row of the sidebar, not an archive.
 const MAX_THREADS: usize = 300;

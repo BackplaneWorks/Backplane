@@ -153,8 +153,9 @@ pub fn merged_projects<'a>(st: &'a State, far: &[(String, &'a State)], away: &dy
 pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: &dyn Fn(&str) -> bool, origin: &dyn Fn(&str) -> String, rel: &dyn Fn(&str) -> String, here: &str, reg: &[RegProject],
     local_origin: &dyn Fn(&str) -> String, local_rel: &dyn Fn(&str) -> String) -> Vec<MergedProject<'a>> {
     struct Copy<'a> { machine: String, id: String, st: Option<&'a State>, name: String, folder: String, origin: String, activity: u64, was: String }
-    let mut by: Vec<(String, Vec<Copy<'a>>)> = vec![];
-    let mut slot: HashMap<String, usize> = HashMap::new();
+    let est_projs = st.projects.len() + far.iter().map(|(_, f)| f.projects.len()).sum::<usize>() + reg.len();
+    let mut by: Vec<(String, Vec<Copy<'a>>)> = Vec::with_capacity(est_projs);
+    let mut slot: HashMap<String, usize> = HashMap::with_capacity(est_projs);
     let mut put = |key: String, c: Copy<'a>| { let i = *slot.entry(key.clone()).or_insert_with(|| { by.push((key, vec![])); by.len() - 1 }); by[i].1.push(c) };
     // Group live threads by project in a single O(T) pass per State instead of scanning all threads twice per project (O(P * T)).
     let index_threads = |s: &'a State| -> HashMap<&'a str, (u64, Vec<(&'a String, &'a crate::state::Thread)>)> {
@@ -172,12 +173,16 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
     state_threads.insert(st as *const State as usize, index_threads(st));
     for (_, f) in far { state_threads.entry(*f as *const State as usize).or_insert_with(|| index_threads(f)); }
     let live_act = |s: &State, id: &str, created: u64| state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(id)).map_or(created, |(a, _)| *a);
-    let set = |s: &'a State, k: String| s.settings.get(&k).map(String::as_str).unwrap_or("");
+    let mut kbuf = String::with_capacity(64);
+    let mut set_prefixed = |s: &'a State, pre: &str, id: &str| -> &'a str {
+        kbuf.clear(); kbuf.push_str(pre); kbuf.push_str(id);
+        s.settings.get(&kbuf).map(String::as_str).unwrap_or("")
+    };
     // this machine's, oldest first (so of two local projects of one repository the older names the row)
     let mut lp: Vec<_> = st.projects.iter().filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id)).collect();
     lp.sort_by(|a, b| a.1.created.cmp(&b.1.created).then(a.0.cmp(b.0)));
     let lp_meta: Vec<(String, u64, String, String, String)> = lp.iter()
-        .map(|(id, p)| ((*id).clone(), p.created, local_origin(&p.root), local_rel(&p.root), set(st, format!("project.link.{id}")).to_string()))
+        .map(|(id, p)| ((*id).clone(), p.created, local_origin(&p.root), local_rel(&p.root), set_prefixed(st, "project.link.", id).to_string()))
         .collect();
     let keys = keys_of(&lp_meta, "", here);
     for ((id, p), (_, _, o, _, link)) in lp.into_iter().zip(lp_meta) {
@@ -204,7 +209,7 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
                     None => continue,
                 }
             }
-            let link = set(f, format!("project.link.{local}"));
+            let link = set_prefixed(f, "project.link.", local);
             let was = key_of(&o, link, m, here, id);
             let mut key = key.unwrap_or_else(|| key_of(&ident(&o, &rel(id)), link, m, here, id));
             if taken.contains(&key) { key = key_of("", link, m, here, id); if taken.contains(&key) { key = key_of("", "", m, here, id); } }
@@ -231,15 +236,15 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
         let origin = cs.iter().map(|c| c.origin.clone()).find(|o| !o.is_empty()).unwrap_or_default();
         let settings_of = cs.iter().find(|c| c.st.is_some()).map(|c| (c.st.unwrap(), c.id.clone()));
         let (icon, color, css) = match &settings_of {
-            Some((s, id)) => { let pick = set(s, format!("project.pick.{id}")); let c = crate::present::badge::color_eff(set(s, format!("project.color.{id}")), pick, id).to_string();
-                (crate::present::badge::icon_eff(set(s, format!("project.icon.{id}")), pick, &name), c.clone(), crate::present::badge::css_of(&c)) }
+            Some((s, id)) => { let pick = set_prefixed(s, "project.pick.", id); let c = crate::present::badge::color_eff(set_prefixed(s, "project.color.", id), pick, id).to_string();
+                (crate::present::badge::icon_eff(set_prefixed(s, "project.icon.", id), pick, &name), c.clone(), crate::present::badge::css_of(&c)) }
             None => { let c = crate::present::badge::color_eff("", "", &key).to_string(); (crate::present::badge::icon_eff("", "", &name), c.clone(), crate::present::badge::css_of(&c)) }
         };
-        let mut machines = vec![]; let mut seen = std::collections::HashSet::new();
+        let mut machines = Vec::with_capacity(cs.len()); let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(cs.len());
         let cap: usize = cs.iter().filter_map(|c| c.st.and_then(|s| state_threads.get(&(s as *const State as usize)).and_then(|m| m.get(c.id.as_str())).map(|(_, l)| l.len()))).sum();
         let mut threads = Vec::with_capacity(cap);
         for c in &cs {
-            if seen.insert(c.machine.clone()) {
+            if seen.insert(c.machine.as_str()) {
                 let state = if c.machine.is_empty() { "here" } else if c.st.is_none() { "off" } else if away(&c.machine) { "away" } else { "on" };
                 machines.push(chip(&c.machine, here, state));
             }
@@ -280,14 +285,14 @@ pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<M
 /// registry knows: `{machine, id, folder}`, and their threads as `{machine, id, title, status, activity, pinned}`).
 pub struct Join { pub far: HashMap<String, String>, pub rows: HashMap<String, Value> }
 pub fn join_of(list: &[MergedProject], far_order: &[String]) -> Join {
-    let (mut far, mut rows) = (HashMap::new(), HashMap::new());
+    let (mut far, mut rows) = (HashMap::new(), HashMap::with_capacity(list.len()));
     let rank = |m: &str| far_order.iter().position(|n| n == m).unwrap_or(usize::MAX);
     for p in list {
         let live: Vec<&(String, String)> = p.ids.iter().filter(|(m, _)| m.is_empty() || far_order.iter().any(|n| n == m)).collect();
         let Some(owner) = live.iter().min_by(|a, b| (!a.0.is_empty(), rank(&a.0), &a.1).cmp(&(!b.0.is_empty(), rank(&b.0), &b.1))).map(|x| x.1.clone()) else { continue };
         for (_, id) in &live { if *id != owner { far.insert(id.clone(), owner.clone()); } }
-        let off_ids: Vec<Value> = p.ids.iter().filter(|c| !live.contains(c)).map(|(m, i)| json!({"machine":m,"id":i})).collect();
-        let off_threads: Vec<Value> = p.threads.iter().filter(|t| t.src.is_none()).map(|t| json!({"machine":t.machine,"id":t.id,"title":t.title,"status":t.status,"activity":t.activity,"pinned":t.pinned})).collect();
+        let off_ids: Vec<Value> = if live.len() == p.ids.len() { vec![] } else { p.ids.iter().filter(|c| !live.contains(c)).map(|(m, i)| json!({"machine":m,"id":i})).collect() };
+        let off_threads: Vec<Value> = if off_ids.is_empty() { vec![] } else { p.threads.iter().filter(|t| t.src.is_none()).map(|t| json!({"machine":t.machine,"id":t.id,"title":t.title,"status":t.status,"activity":t.activity,"pinned":t.pinned})).collect() };
         // where new work on it runs by default (D6): this machine's copy, else the most recently active live machine's (`ids` is in that order)
         let default = live.first().map(|(m, i)| json!({"machine":m,"id":i})).unwrap_or(Value::Null);
         rows.insert(owner, json!({"key":p.key,"name":p.name,"origin":p.origin,"machineChips":p.machines,"default":default,"ids":live.iter().map(|(m, i)| json!({"machine":m,"id":i})).collect::<Vec<_>>(),"off":{"copies":off_ids,"threads":off_threads}}));

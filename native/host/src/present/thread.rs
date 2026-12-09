@@ -873,6 +873,9 @@ pub fn thread_object_checked(st: &State, hub: &str, thread: &str, params: &Value
     thread_object_checked_with_session(st, hub, thread, params, &params["session"], draft)
 }
 pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, draft: &str) -> Result<Value,&'static str> {
+    thread_object_checked_with_session_and_info(st, hub, thread, params, session, &params["hubInfo"], draft)
+}
+pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, hub_info: &Value, draft: &str) -> Result<Value,&'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -932,7 +935,7 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
     }
     // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
     let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-    let state_keys = super::keys::keys(st, thread, now_ms / 1000, &why, params["hubInfo"]["models"].as_str()).ok_or_else(||state_keys_refusal(st,thread))?;
+    let state_keys = super::keys::keys(st, thread, now_ms / 1000, &why, hub_info["models"].as_str()).ok_or_else(||state_keys_refusal(st,thread))?;
     let t = st.threads.get(thread).ok_or("thread.missing")?;
     static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
@@ -940,13 +943,13 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
     let mut viewer = super::viewer::viewer_json(st, &o["viewer"], session).ok_or("viewer.page-not-ported")?;
     // the rail's live signals that the hub's info carries: the files the thread changed, a loaded browser page, its terminals (present/rail.rs)
     if viewer["rail"].is_array() {
-        let (_, url) = super::identity_context::browser(&params["hubInfo"], thread);
-        super::rail::live(&mut viewer["rail"], super::rail::diff_files(&params["hubInfo"], thread), !url.is_empty() && url != "about:blank", &super::rail::terminal(&params["hubInfo"], thread));
+        let (_, url) = super::identity_context::browser(hub_info, thread);
+        super::rail::live(&mut viewer["rail"], super::rail::diff_files(hub_info, thread), !url.is_empty() && url != "about:blank", &super::rail::terminal(hub_info, thread));
     }
     // Placeholder until embed::runtime_picture(root, board_file) is available.
     viewer["runtime"] = json!({"support":"unknown"});
     if viewer["identity"]["page"] == "browser" {
-        let (title, url) = super::identity_context::browser(&params["hubInfo"], thread);
+        let (title, url) = super::identity_context::browser(hub_info, thread);
         if !url.is_empty() {
             viewer["identity"]["url"] = json!(url);
             if !title.is_empty() { viewer["identity"]["title"] = json!(title); }

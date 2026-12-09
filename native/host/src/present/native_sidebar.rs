@@ -7,13 +7,27 @@ const PREFIX: &str = "local.native.sidebar.";
 pub fn text<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn parse(s: &str) -> Value { serde_json::from_str(s).unwrap_or(Value::Null) }
 fn hash(s: &str) -> String { hex::encode(Sha256::digest(s.as_bytes())) }
+struct HashWriter(Sha256);
+impl std::io::Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.update(buf); Ok(buf.len()) }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+fn hash_json<T: serde::Serialize + ?Sized>(v: &T) -> String {
+    let mut hw = HashWriter(Sha256::new());
+    let _ = serde_json::to_writer(&mut hw, v);
+    hex::encode(hw.0.finalize())
+}
 fn show(v: &Value) -> String { serde_json::to_string(v).unwrap() }
 fn same(a: &Value, b: &Value) -> bool {
     ["hub", "generation", "epoch", "viewId"].iter().all(|k| text(a, k) == text(b, k))
         && a["target"]["kind"] == b["target"]["kind"] && a["target"]["id"] == b["target"]["id"]
 }
 fn key_valid(k: &str) -> bool { hex::decode(k).map_or(false, |b| b.len() == 16) }
-fn scope(kind: &str, owner: &str) -> String { hash(&show(&json!({"kind":kind,"owner":owner}))) }
+fn scope(kind: &str, owner: &str) -> String {
+    #[derive(serde::Serialize)]
+    struct Scope<'a> { kind: &'a str, owner: &'a str }
+    hash_json(&Scope { kind, owner })
+}
 fn owner_digest(owner: &str) -> String { hash(&format!("backplane.native-sidebar.owner.v1\n{owner}")) }
 fn choices(mode: &str, query: &str, open: &Value) -> String {
     // Map.to_list is in key order; only Bool flags belong to Session.flags.
@@ -21,12 +35,18 @@ fn choices(mode: &str, query: &str, open: &Value) -> String {
         .filter_map(|(k,v)| v.as_bool().map(|v| (k,v))).collect();
     hash(&show(&json!({"mode":mode,"query":query,"open":sorted})))
 }
-fn mac(key: &str, payload: &Value) -> String {
-    let Ok(k) = hex::decode(key) else { return String::new() };
+fn mac_bytes(k: &[u8], payload: &Value) -> String {
     let mut inner = [0x36; 64]; let mut outer = [0x5c; 64];
     for (i,b) in k.iter().enumerate().take(64) { inner[i] ^= b; outer[i] ^= b; }
-    let mut h = Sha256::new(); h.update(inner); h.update(b"backplane.native-sidebar.v1\n"); h.update(show(payload).as_bytes());
-    let mut out = Sha256::new(); out.update(outer); out.update(h.finalize()); hex::encode(out.finalize())
+    let mut hw = HashWriter(Sha256::new());
+    hw.0.update(inner); hw.0.update(b"backplane.native-sidebar.v1\n");
+    let _ = serde_json::to_writer(&mut hw, payload);
+    let mut out = Sha256::new(); out.update(outer); out.update(hw.0.finalize()); hex::encode(out.finalize())
+}
+#[cfg(test)]
+fn mac(key: &str, payload: &Value) -> String {
+    let Ok(k) = hex::decode(key) else { return String::new() };
+    mac_bytes(&k, payload)
 }
 fn ct_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() { return false }
@@ -38,7 +58,7 @@ fn stored(p: &Value) -> Value {
 }
 
 pub struct NativeSidebar {
-    ctx: Value, key: String, pages: Value, budget: Value, owners: Vec<String>,
+    ctx: Value, key: String, key_bytes: Vec<u8>, ctx_digest: String, pages: Value, budget: Value, owners: Vec<String>,
     /// Reconciled from the actual lists rendered, never from unrendered cached positions.
     next_pages: Map<String, Value>,
 }
@@ -48,7 +68,10 @@ impl NativeSidebar {
     /// that carried the revision changed in every project on every line, and a remote view's unchanged update was those cursors, resent).
     pub fn prepare(p: &Value, mode: &str, query: &str, open: &Value, owners: Vec<String>) -> Option<Self> {
         prof!("present.sidebar.prepare");
-        if p["nativeSidebar"] != json!(1) || !key_valid(text(p,"nativeKey")) { return None }
+        if p["nativeSidebar"] != json!(1) { return None }
+        let key_str = text(p, "nativeKey");
+        let Ok(key_bytes) = hex::decode(key_str) else { return None };
+        if key_bytes.len() != 16 { return None }
         let old_ctx = parse(text(&p["local"], &format!("{PREFIX}context")));
         let mut ctx = json!({"hub":text(p,"hub"),"generation":text(p,"generation"),"epoch":text(p,"epoch"),
             "viewId":text(p,"viewId"),"target":p["target"]});
@@ -57,22 +80,21 @@ impl NativeSidebar {
         let mut with_choices = json!({"choicesDigest":digest});
         with_choices.as_object_mut().unwrap().extend(ctx.as_object().unwrap().clone());
         ctx = with_choices;
+        let ctx_digest = hash(&format!("backplane.native-sidebar.context.v2\n{}", show(&json!({"hub":ctx["hub"],"generation":ctx["generation"],
+            "epoch":ctx["epoch"],"target":ctx["target"]}))));
         let identity = same(&old_ctx, &ctx);
         let pages = if identity && old_ctx["choicesDigest"] == ctx["choicesDigest"] {
             parse(text(&p["local"], &format!("{PREFIX}pages")))
         } else { json!({}) };
         let budget = if identity { parse(text(&p["local"], &format!("{PREFIX}budget"))) } else { Value::Null };
-        Some(Self { ctx, key:text(p,"nativeKey").into(), pages, budget, owners, next_pages:Map::new() })
+        Some(Self { ctx, key: key_str.into(), key_bytes, ctx_digest, pages, budget, owners, next_pages:Map::new() })
     }
     pub fn project_limit(&self) -> usize { self.budget["projects"].as_u64().unwrap_or(8).clamp(1,8) as usize }
     pub fn row_budget(&self) -> usize { self.budget["rows"].as_u64().unwrap_or(48).clamp(1,48) as usize }
     /// What a cursor is bound to: this hub's run (hub, generation, epoch) and the target it was drawn for. Not the view: each view.open is a new view, and a cursor
     /// bound to it made every project's pager new on a return to a thread the client still holds (all its bytes resent); a cursor of an earlier view of the same
     /// target can only page the same list, which its `membershipDigest` checks.
-    fn context_digest(&self) -> String {
-        hash(&format!("backplane.native-sidebar.context.v2\n{}", show(&json!({"hub":self.ctx["hub"],"generation":self.ctx["generation"],
-            "epoch":self.ctx["epoch"],"target":self.ctx["target"]}))))
-    }
+    fn context_digest(&self) -> &str { &self.ctx_digest }
     fn payload(&self, kind: &str, owner: &str, member: &str, offset: usize, limit: usize) -> Value {
         json!({"version":1,"hub":self.ctx["hub"],"generation":self.ctx["generation"],"epoch":self.ctx["epoch"],
             "target":self.ctx["target"],
@@ -81,7 +103,7 @@ impl NativeSidebar {
     fn token(&self, payload: &Value) -> String {
         show(&json!({"payload":{"version":payload["version"],"contextDigest":self.context_digest(),
             "listKind":payload["listKind"],"ownerDigest":owner_digest(text(payload,"projectOwner")),"choicesDigest":payload["choicesDigest"],
-            "membershipDigest":payload["membershipDigest"],"offset":payload["offset"],"limit":payload["limit"]},"signature":mac(&self.key,payload)}))
+            "membershipDigest":payload["membershipDigest"],"offset":payload["offset"],"limit":payload["limit"]},"signature":mac_bytes(&self.key_bytes,payload)}))
     }
     fn expand(&self, c: &Value) -> Option<Value> {
         let d = text(c,"ownerDigest");
@@ -100,7 +122,7 @@ impl NativeSidebar {
             || c["offset"].as_u64().filter(|n| *n <= 281_474_976_710_655).is_none()
             || c["limit"].as_u64().filter(|n| (1..=48).contains(n)).is_none() { return None }
         let p = self.expand(c)?;
-        ct_eq(text(&token,"signature"),&mac(&self.key,&p)).then_some(p)
+        ct_eq(text(&token,"signature"),&mac_bytes(&self.key_bytes,&p)).then_some(p)
     }
     /// Ns.accept: stale signed choices clear positions; forged or foreign cursors change nothing.
     pub fn accept(&mut self, value: &str) -> bool {
@@ -124,8 +146,9 @@ impl NativeSidebar {
     /// Page identities before rendering rows: the real-size state never needs a JSON body per thread.
     pub fn slice_ids(&mut self, ids: &[&str], kind: &str, owner: &str, limit: usize, selected: &str) -> (Vec<usize>,Value) {
         if ids.is_empty() { return (vec![],Value::Null) }
-        let member=hash(&show(&json!(ids))); let total=ids.len(); let limit=limit.clamp(1,48);
-        let saved=&self.pages[scope(kind,owner)];
+        let member = hash_json(ids); let total=ids.len(); let limit=limit.clamp(1,48);
+        let sc = scope(kind, owner);
+        let saved=&self.pages[&sc];
         let offset=saved["offset"].as_u64().filter(|n| *n < total as u64 && saved["limit"]==json!(limit)
             && text(saved,"membershipDigest")==member && saved["choicesDigest"]==self.ctx["choicesDigest"]).unwrap_or(0) as usize;
         let end=(offset+limit).min(total);
@@ -134,7 +157,7 @@ impl NativeSidebar {
             "previous":self.control(offset>0,kind,owner,&member,offset.saturating_sub(limit),limit,"Previous".into()),
             "next":self.control(end<total,kind,owner,&member,end,limit,format!("Next · {total} total"))});
         // Ns.reconcile only retains lists having a control (one-page lists need no saved position).
-        if offset>0 || end<total { self.next_pages.insert(scope(kind,owner),stored(&self.payload(kind,owner,&member,offset,limit))); }
+        if offset>0 || end<total { self.next_pages.insert(sc,stored(&self.payload(kind,owner,&member,offset,limit))); }
         let mut indices: Vec<usize>=(offset..end).collect();
         if extra { indices.push(ids.iter().position(|id|*id==selected).unwrap()); }
         (indices,pager)
