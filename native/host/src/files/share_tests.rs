@@ -327,3 +327,55 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     assert!(!hub.tailnet());
     assert_eq!(tailnet_base(&hub).await.unwrap_err(), "tailscale is disabled on this hub");
 }
+
+#[test] fn fresh_observer_only_triggers_on_root_changing_events() {
+    assert!(!event_affects_roots(&json!({"$": "SettingSet", "key": "autosettle.read.t1", "value": "m1"})));
+    assert!(!event_affects_roots(&json!({"$": "SettingSet", "key": "allowance.claude", "value": "{}"})));
+    assert!(!event_affects_roots(&json!({"$": "ThreadTouched", "thread": "t1"})));
+    assert!(!event_affects_roots(&json!({"$": "ThreadTitled", "thread": "t1", "title": "hi"})));
+    assert!(!event_affects_roots(&json!({"$": "ThreadCreated", "thread": "t1", "project": "p1"})));
+    assert!(!event_affects_roots(&json!({"$": "MessagePosted", "thread": "t1", "text": "hello"})));
+
+    assert!(event_affects_roots(&json!({"$": "SettingSet", "key": "files.share.roots", "value": "/tmp/x"})));
+    assert!(event_affects_roots(&json!({"$": "ProjectCreated", "project": "p1", "root": "/tmp/p1"})));
+    assert!(event_affects_roots(&json!({"$": "ProjectRemoved", "project": "p1"})));
+    assert!(event_affects_roots(&json!({"$": "WorktreeSet", "thread": "t1", "worktree": "/tmp/wt"})));
+    assert!(event_affects_roots(&json!({"$": "ThreadDeleted", "thread": "t1"})));
+    assert!(event_affects_roots(&json!({"$": "ThreadCreated", "thread": "t1", "worktree": "/tmp/wt"})));
+}
+
+#[tokio::test] async fn refresh_builds_all_browser_and_projects_without_holding_model_lock_during_fs() {
+    let d = tmp("refresh-offlock");
+    let home = d.join("home");
+    let proj = d.join("proj");
+    let wt = d.join("wt");
+    let extra = d.join("extra");
+    for x in [&home, &proj, &wt, &extra, &home.join("attachments"), &home.join("far-files")] {
+        std::fs::create_dir_all(x).unwrap();
+    }
+    let hub = Hub::start(
+        crate::hub::Cfg { home: home.clone(), version: "0.16.5".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+        Arc::new(crate::presenter::Canned { reply: json!({}) }),
+    ).await.unwrap();
+    hub.commit_many(&[
+        json!({"$": "ProjectCreated", "id": "p1", "title": "Proj", "root": s(&proj), "at": 1}),
+        json!({"$": "ThreadCreated", "id": "t1", "project": "p1", "title": "T", "worktree": s(&wt), "at": 2}),
+        json!({"$": "SettingSet", "key": "files.share.roots", "value": s(&extra), "at": 3}),
+    ]).await.unwrap();
+    // Run refresh concurrently with rapid commits to ensure `model.write()` is not stalled.
+    let h1 = hub.clone();
+    let ref_task = tokio::spawn(async move { refresh(&h1).await });
+    for i in 0..10 {
+        let t0 = std::time::Instant::now();
+        hub.commit(&json!({"$": "SettingSet", "key": format!("test.ping.{i}"), "value": "1", "at": 10 + i})).await.unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2), "commit stalled during refresh");
+    }
+    ref_task.await.unwrap();
+    let all = roots_at(&home);
+    assert!(all.contains(&proj) && all.contains(&wt) && all.contains(&extra) && all.contains(&home.join("attachments")) && all.contains(&home.join("far-files")), "{all:?}");
+    let br = roots_for(Who::Browser, &home);
+    assert!(br.contains(&proj) && br.contains(&wt) && br.contains(&home.join("attachments")), "{br:?}");
+    assert!(!br.contains(&extra) && !br.contains(&home.join("far-files")), "browser must exclude extra and far-files: {br:?}");
+    let ps = projects_at(&home);
+    assert_eq!(ps, vec![("p1".to_string(), proj)]);
+}

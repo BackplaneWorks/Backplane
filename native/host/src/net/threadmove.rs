@@ -491,37 +491,39 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
         Some(r) => Some(r),
         None => {
             // Fallback for test hubs where statehost::policies() is not installed: match directly against Hub::model().
-            let m = hub.model().await;
             if is_chat {
                 Some((crate::sidebar::CHATS.to_string(), "Chats".to_string()))
             } else {
+                let mut live: Vec<(String, String, String)> = {
+                    let m = hub.model().await;
+                    m.projects
+                        .iter()
+                        .filter(|(id, pr)| {
+                            !pr.removed
+                                && id.as_str() != crate::sidebar::SCRATCH
+                                && !crate::sidebar::is_chats(id)
+                        })
+                        .map(|(id, pr)| (id.clone(), pr.title.clone(), pr.root.clone()))
+                        .collect()
+                };
+                live.sort_by(|a, b| a.0.cmp(&b.0));
                 let norm_origin = crate::mirror::normalize_origin(origin);
                 let want_ident = crate::present::merged::ident(&norm_origin, rel);
-                let mut live: Vec<_> = m
-                    .projects
-                    .iter()
-                    .filter(|(id, pr)| {
-                        !pr.removed
-                            && id.as_str() != crate::sidebar::SCRATCH
-                            && !crate::sidebar::is_chats(id)
-                    })
-                    .collect();
-                live.sort_by(|a, b| a.0.cmp(b.0));
-                live.iter()
-                    .find(|(_, pr)| {
+                live.into_iter()
+                    .find(|(_, title, root)| {
                         (!want_ident.is_empty()
                             && crate::present::merged::ident(
-                                &crate::mirror::origin_of_root(&pr.root),
-                                &crate::mirror::repo_rel_of_root(&pr.root),
+                                &crate::mirror::origin_of_root(root),
+                                &crate::mirror::repo_rel_of_root(root),
                             ) == want_ident)
                             || (!norm_origin.is_empty()
                                 && rel.is_empty()
-                                && crate::mirror::origin_of_root(&pr.root) == norm_origin)
+                                && crate::mirror::origin_of_root(root) == norm_origin)
                             || (norm_origin.is_empty()
                                 && !project_title.is_empty()
-                                && pr.title.eq_ignore_ascii_case(project_title))
+                                && title.eq_ignore_ascii_case(project_title))
                     })
-                    .map(|(id, pr)| ((*id).clone(), pr.title.clone()))
+                    .map(|(id, title, _)| (id, title))
             }
         }
     };

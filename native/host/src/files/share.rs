@@ -42,11 +42,27 @@ fn known(home: &Path) -> bool { ROOTS.read().unwrap().contains_key(home) }
 
 /// Live local projects and their canonical folders, deepest folder first.
 pub fn projects_of(m: &crate::model::Model) -> Vec<(String, PathBuf)> {
+    let raw: Vec<(String, String)> = m.projects.iter()
+        .filter(|(id, p)| !p.removed && !id.contains('~') && !p.root.is_empty())
+        .map(|(id, p)| (id.clone(), p.root.clone()))
+        .collect();
+    let home_real = user_home_real();
+    projects_from_raw(raw, home_real.as_deref())
+}
+
+fn user_home_real() -> Option<PathBuf> {
+    crate::plat::fs::canonicalize(Path::new(&crate::plat::dirs::home_or_empty())).ok()
+}
+
+fn too_wide_with_home(p: &Path, home_real: Option<&Path>) -> bool {
+    p.parent().is_none() || home_real.is_some_and(|h| h == p)
+}
+
+fn projects_from_raw(raw: Vec<(String, String)>, home_real: Option<&Path>) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = vec![];
-    for (id, p) in &m.projects {
-        if p.removed || id.contains('~') || p.root.is_empty() { continue }
-        if let Ok(c) = crate::plat::fs::canonicalize(Path::new(&p.root)) {
-            if c.is_dir() && !too_wide(&c) { out.push((id.clone(), c)) }
+    for (id, root) in raw {
+        if let Ok(c) = crate::plat::fs::canonicalize(Path::new(&root)) {
+            if c.is_dir() && !too_wide_with_home(&c, home_real) { out.push((id, c)) }
         }
     }
     out.sort_by(|a, b| {
@@ -68,15 +84,55 @@ pub fn owner_of(projects: &[(String, PathBuf)], real: &Path) -> Option<(String, 
     Some((pid.clone(), rel_s))
 }
 
+fn resolve_roots(raw: Vec<String>, home_real: Option<&Path>) -> Vec<PathBuf> {
+    let mut seen_raw = std::collections::HashSet::with_capacity(raw.len());
+    let mut seen_real = std::collections::HashSet::new();
+    let mut out: Vec<PathBuf> = vec![];
+    for r in raw {
+        if !seen_raw.insert(r.clone()) { continue }
+        if let Ok(c) = crate::plat::fs::canonicalize(Path::new(&r)) {
+            if c.is_dir() && !too_wide_with_home(&c, home_real) && seen_real.insert(c.clone()) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Build `all`, `browser`, and `projects` snapshots off the model lock in a single pass.
+fn build_snap(raw_projects: Vec<(String, String)>, raw_worktrees: Vec<String>, home: &Path, extra: &str) -> Snap {
+    let home_real = user_home_real();
+    let hr = home_real.as_deref();
+    let mut base_raw: Vec<String> = Vec::with_capacity(raw_projects.len() + raw_worktrees.len() + 3);
+    for (_, root) in &raw_projects { base_raw.push(root.clone()); }
+    base_raw.extend(raw_worktrees);
+    base_raw.extend([home.join("attachments"), home.join("far-files"), home.join("cache").join("viewer-render")].iter().map(|p| p.to_string_lossy().into_owned()));
+
+    let mut all = resolve_roots(base_raw, hr);
+    let far = crate::plat::fs::canonicalize(home.join("far-files")).ok();
+    let mut browser = all.clone();
+    browser.retain(|r| far.as_ref().map_or(true, |f| !r.starts_with(f)));
+
+    if !extra.is_empty() {
+        let extra_raw: Vec<String> = extra.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
+        for c in resolve_roots(extra_raw, hr) {
+            if !all.contains(&c) { all.push(c); }
+        }
+    }
+
+    let local_projects: Vec<(String, String)> = raw_projects.into_iter().filter(|(id, _)| !id.contains('~')).collect();
+    let projects = projects_from_raw(local_projects, hr);
+    Snap { all, browser, projects }
+}
+
 /// The live projects' folders and the live threads' worktrees, then the hub's own allowed folders and the setting's, each its real path.
 pub fn roots_of(m: &crate::model::Model, home: &Path, extra: &str) -> Vec<PathBuf> {
     let mut v: Vec<String> = m.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect();
     v.extend(m.threads.values().filter(|t| !t.deleted && !t.worktree.is_empty()).map(|t| t.worktree.clone()));
     v.extend([home.join("attachments"), home.join("far-files"), home.join("cache").join("viewer-render")].iter().map(|p| p.to_string_lossy().into_owned()));
     v.extend(extra.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string));
-    let mut out: Vec<PathBuf> = vec![];
-    for r in v { if let Ok(c) = crate::plat::fs::canonicalize(Path::new(&r)) { if c.is_dir() && !out.contains(&c) && !too_wide(&c) { out.push(c) } } }
-    out
+    let home_real = user_home_real();
+    resolve_roots(v, home_real.as_deref())
 }
 /// A paired browser's roots: live projects, live worktrees and the hub's attachments; never the far copies or the setting's extra roots.
 pub fn browser_roots_of(m: &crate::model::Model, home: &Path) -> Vec<PathBuf> {
@@ -84,10 +140,6 @@ pub fn browser_roots_of(m: &crate::model::Model, home: &Path) -> Vec<PathBuf> {
     let far = crate::plat::fs::canonicalize(home.join("far-files")).ok();
     v.retain(|r| far.as_ref().map_or(true, |f| !r.starts_with(f)));
     v
-}
-/// A root that would open everything: the filesystem's root or the user's home itself.
-fn too_wide(p: &Path) -> bool {
-    p.parent().is_none() || crate::plat::fs::canonicalize(Path::new(&crate::plat::dirs::home_or_empty())).map_or(false, |h| h == p)
 }
 
 /// A name that is a secret wherever it is.
@@ -320,21 +372,69 @@ pub fn candidates(text: &str) -> Vec<String> {
     out
 }
 
-/// Keeps `ROOTS` fresh: at start, and after any batch that adds, moves or removes a project or a thread's worktree.
+/// Whether a committed event can change the set of allowed file-share roots.
+pub(crate) fn event_affects_roots(e: &Value) -> bool {
+    match e["$"].as_str() {
+        Some(k) if k.starts_with("Project") => true,
+        Some("WorktreeSet" | "ThreadDeleted") => true,
+        Some("ThreadCreated") => e["worktree"].as_str().is_some_and(|w| !w.is_empty()),
+        Some("SettingSet") => e["key"].as_str() == Some("files.share.roots"),
+        _ => false,
+    }
+}
+
+/// Coalesce concurrent `refresh_soon` requests per hub home: `0` idle, `1` running, `2` rerun needed.
+static REFRESH_STATE: LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u8>>> = LazyLock::new(Default::default);
+
+/// Keeps `ROOTS` fresh: at start, and after any batch that adds, moves or removes a project, a thread's worktree, or `files.share.roots`.
 struct Fresh;
 impl crate::api::Observer for Fresh {
     fn committed(&self, hub: &Arc<Hub>, events: &[Value], _first: u32) {
-        if events.iter().any(|e| e["$"].as_str().map_or(false, |k| k.starts_with("Project") || k.starts_with("Thread") || k == "SettingSet" || k == "WorktreeSet")) { refresh_soon(hub) }
+        if events.iter().any(event_affects_roots) { refresh_soon(hub) }
     }
 }
 fn refresh_soon(hub: &Arc<Hub>) {
+    let home = hub.cfg.home.clone();
+    {
+        let mut st = REFRESH_STATE.lock().unwrap();
+        let state = st.entry(home.clone()).or_insert(0);
+        if *state != 0 {
+            *state = 2;
+            return;
+        }
+        *state = 1;
+    }
     let h = hub.clone();
-    tokio::spawn(async move { refresh(&h).await });
+    tokio::spawn(async move {
+        loop {
+            refresh(&h).await;
+            let mut st = REFRESH_STATE.lock().unwrap();
+            match st.get_mut(&home) {
+                Some(s) if *s == 2 => { *s = 1; }
+                _ => { st.remove(&home); break; }
+            }
+        }
+    });
 }
 pub async fn refresh(hub: &Arc<Hub>) {
     let extra = hub.setting("files.share.roots").await.unwrap_or_default();
-    let (all, browser, projects) = { let m = hub.model().await; (roots_of(&m, &hub.cfg.home, &extra), browser_roots_of(&m, &hub.cfg.home), projects_of(&m)) };
-    ROOTS.write().unwrap().insert(hub.cfg.home.clone(), Snap { all, browser, projects });
+    let (raw_projects, raw_worktrees) = {
+        let m = hub.model().await;
+        let projs: Vec<(String, String)> = m.projects.iter()
+            .filter(|(_, p)| !p.removed && !p.root.is_empty())
+            .map(|(id, p)| (id.clone(), p.root.clone()))
+            .collect();
+        let wts: Vec<String> = m.threads.values()
+            .filter(|t| !t.deleted && !t.worktree.is_empty())
+            .map(|t| t.worktree.clone())
+            .collect();
+        (projs, wts)
+    };
+    let home = hub.cfg.home.clone();
+    let snap = tokio::task::spawn_blocking(move || build_snap(raw_projects, raw_worktrees, &home, &extra))
+        .await
+        .unwrap_or_default();
+    ROOTS.write().unwrap().insert(hub.cfg.home.clone(), snap);
 }
 
 // ---- streaming ----
