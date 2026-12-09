@@ -29,7 +29,9 @@ newer nightly with this fix). This is alpha: nightly is for people who choose it
 ## When and where it builds
 
 `nightly.yml` runs at 08:23 UTC (00:23 Pacific) and again at 11:41 UTC in case GitHub dropped the first (it skips scheduled runs under load; the
-second builds nothing when the first built this main), or by hand from the Actions tab (`force` builds even when main has not moved).
+second builds nothing when the first built this main), or by hand from the Actions tab (`force` builds even when main has not moved; `platforms`
+accepts `all` for a full multi-platform nightly, `linux` for `linux-x64` + `linux-arm64`, or `linux-x64` for a fast ~10-15 min Cloud Hub update
+that skips macOS, Windows, and Android without suppressing the next scheduled full nightly).
 
 `release.yml`'s build jobs take a runner per target from repo variables. The `NIGHTLY_*` ones apply to nightlies only. The `RELEASE_*` ones (docs/release-runners.md) apply to every run while set, and come first:
 
