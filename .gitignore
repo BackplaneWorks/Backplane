@@ -1,4 +1,5 @@
 dist/
+!web/dist/
 build/
 *.js.map
 /tmp/
