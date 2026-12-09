@@ -970,7 +970,73 @@ async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String>
         sh.st.lock().unwrap().err = e.clone();
         return Err(e);
     }
+    let h = hub.clone();
+    let s = sh.clone();
+    tokio::spawn(async move { push_to_bridges(&h, &s).await; });
     Ok(())
+}
+
+/// Push this machine's active Enterprise credentials (`secrets/enterprise.json`) to a paired peer
+/// (e.g. an Enterprise Cloud Hub that a user cannot open Settings -> Accounts on directly) over
+/// the authenticated owner-only `/far/rpc` channel (`enterprise.sync`). Best-effort; never logs tokens.
+pub async fn push_to_link(hub: &Arc<Hub>, link: &str) {
+    if link.is_empty() || crate::copy::on() { return }
+    if !matches!(crate::enterprise::policy::state_for(&hub.cfg.home), crate::enterprise::policy::PolicyState::Active(_)) {
+        return;
+    }
+    let Ok(Some((url, token))) = read_credentials(&hub.cfg.home) else { return };
+    let (code, text) = hub.far_raw_paired(link, "enterprise.sync", &json!({"url": url, "token": token})).await;
+    if code == 200 {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if v["ok"] == true && v["changed"] == true {
+                eprintln!("enterprise: synced session to paired hub {link}");
+            }
+        }
+    }
+}
+
+/// Push this machine's active Enterprise session to all currently connected Enterprise Cloud Hub bridges.
+pub async fn push_to_bridges(hub: &Arc<Hub>, sh: &Arc<Shared>) {
+    if crate::copy::on() { return }
+    let vm_ids: Vec<String> = sh.st.lock().unwrap().bridges.keys().cloned().collect();
+    for vm_id in vm_ids {
+        let peer_id = hub.setting(&vm_peer_key(&vm_id)).await.unwrap_or_default();
+        if !peer_id.is_empty() {
+            push_to_link(hub, &peer_id).await;
+        }
+    }
+}
+
+/// Owner-only `/far/rpc` handler for `enterprise.sync`: writes fresh Enterprise credentials from the
+/// owner's signed-in machine and refreshes local policy so a headless Cloud Hub recovers from an
+/// expired/revoked session automatically.
+pub async fn serve_sync(hub: &Arc<Hub>, p: &Value) -> Value {
+    let raw_url = p["url"].as_str().unwrap_or("");
+    let token = p["token"].as_str().unwrap_or("").trim();
+    let norm_url = match crate::enterprise::normalize_url(raw_url) {
+        Ok(u) => u,
+        Err(e) => return json!({"ok": false, "error": e}),
+    };
+    if token.is_empty() || token.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return json!({"ok": false, "error": "Enterprise token is empty or contains invalid characters"});
+    }
+    let same_creds = matches!(read_credentials(&hub.cfg.home), Ok(Some((ref u, ref t))) if u == &norm_url && t == token);
+    let already_active = matches!(crate::enterprise::policy::state_for(&hub.cfg.home), crate::enterprise::policy::PolicyState::Active(_));
+    if same_creds && already_active {
+        return json!({"ok": true, "changed": false});
+    }
+    if let Err(e) = write_credentials(&hub.cfg.home, &norm_url, token) {
+        return json!({"ok": false, "error": e});
+    }
+    crate::enterprise::policy::clear(&hub.cfg.home);
+    let sh = shared();
+    ensure_policy_synced(hub, &norm_url, token, &sh).await;
+    sh.publish(hub).await;
+    json!({
+        "ok": true,
+        "changed": true,
+        "policy": crate::enterprise::policy::state_for(&hub.cfg.home).summary_json(),
+    })
 }
 
 async fn refresh_vm_secrets_with(
@@ -1442,6 +1508,7 @@ async fn auto_pair_bridge(
     {
         set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "paired", Some(String::new()), None);
         sh.publish(&hub).await;
+        push_to_link(&hub, &saved_peer).await;
         return;
     }
 
@@ -1495,13 +1562,14 @@ async fn auto_pair_bridge(
         let st = peering.attempt(&attempt_id);
         match st["state"].as_str() {
             Some("linked") => {
-                if let Some(peer_id) = peering.table.with(|t| {
+                let synced_peer = peering.table.with(|t| {
                     t.live()
                         .iter()
                         .find(|x| super::machines::hostport(&x.url) == target_hp)
                         .map(|x| x.id.clone())
-                }) {
-                    save_vm_setting(&hub, &vm_peer_key(&vm_id), &peer_id).await;
+                });
+                if let Some(peer_id) = &synced_peer {
+                    save_vm_setting(&hub, &vm_peer_key(&vm_id), peer_id).await;
                 }
                 let name = st["name"]
                     .as_str()
@@ -1517,6 +1585,9 @@ async fn auto_pair_bridge(
                     Some(format!("Paired with {name} over reverse link.")),
                 );
                 sh.publish(&hub).await;
+                if let Some(peer_id) = &synced_peer {
+                    push_to_link(&hub, peer_id).await;
+                }
                 return;
             }
             Some("refused") | Some("failed") => {
@@ -3235,5 +3306,39 @@ mod tests {
         refresh_soon_with(&th.hub, &sh);
         assert!(!sh.st.lock().unwrap().refresh_in_flight);
         assert!(th.hub.info_now()["enterprise"].as_str().unwrap_or("").contains("Bot Home"));
+    }
+
+    #[tokio::test]
+    async fn serve_sync_recovers_revoked_cloud_hub_and_is_idempotent() {
+        use crate::enterprise::policy;
+        let th = test_hub("enterprise-sync").await;
+        let bad_url = serve_sync(&th.hub, &json!({"url": "http://evil.example.com", "token": "bpe_tok"})).await;
+        assert_eq!(bad_url["ok"], false);
+        let bad_tok = serve_sync(&th.hub, &json!({"url": "https://enterprise.example.com", "token": "bad\ntok"})).await;
+        assert_eq!(bad_tok["ok"], false);
+
+        // Simulate a headless Cloud Hub with an expired token stuck in Revoked state.
+        write_credentials(&th.cfg.home, "https://enterprise.example.com", "bpe_u_expired_tok").unwrap();
+        policy::set_revoked(&th.cfg.home, "Sign-in expired or token revoked.");
+        assert!(matches!(policy::state_for(&th.cfg.home), policy::PolicyState::Revoked { .. }));
+
+        let routes = Arc::new(Mutex::new(vec![
+            ("GET".into(), "/v1/me".into(), 200, json!({"email": "person@example.com", "tenantName": "Acme", "role": "org_admin"})),
+            ("GET".into(), "/v1/policy".into(), 404, json!({})),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+
+        let r1 = serve_sync(&th.hub, &json!({"url": url, "token": "bpe_u_fresh_tok"})).await;
+        assert_eq!(r1["ok"], true, "{r1}");
+        assert_eq!(r1["changed"], true, "{r1}");
+        assert!(matches!(policy::state_for(&th.cfg.home), policy::PolicyState::Active(_)));
+        assert_eq!(read_credentials(&th.cfg.home).unwrap(), Some((url.clone(), "bpe_u_fresh_tok".into())));
+
+        // Second identical sync is a no-op (no extra control-plane calls).
+        let r2 = serve_sync(&th.hub, &json!({"url": url, "token": "bpe_u_fresh_tok"})).await;
+        assert_eq!(r2["ok"], true, "{r2}");
+        assert_eq!(r2["changed"], false, "{r2}");
+        assert!(routes.lock().unwrap().is_empty());
+        policy::clear(&th.cfg.home);
     }
 }

@@ -1346,6 +1346,8 @@ pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<V
         // the sync accounts arrive whole: their registry entries with their tokens (the vault entries above are only the tokens; a renewal made since is in this one)
         tell(hub, "moving", step("accounts"), "").await;
         crate::settings::accounts_sync::push_to(hub, link).await?;
+        // Best-effort Enterprise session refresh on the target (no-op if unenrolled or target predates `enterprise.sync`).
+        crate::net::enterprise_hub::push_to_link(hub, link).await;
         let bots_dir = crate::bots::relocate::root(&home);
         let mut all_files: Vec<(&'static str, String, PathBuf)> = Vec::new();
         for b in &c.bots {
