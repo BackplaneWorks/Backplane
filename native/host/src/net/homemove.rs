@@ -352,6 +352,127 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
     c.uber = ub;
     Ok((c, ops))
 }
+/// Streaming recovery of the last live bots, rooms, hooks, and Uberbot on this machine right before
+/// they were retired by a home move (`UberSet { bot: "" }`). Used by `reclaim` when the remote holder
+/// is unreachable, broken, or stuck so the person can always get their Uberbot back on this computer.
+pub fn reclaim_events_from_store(store: &crate::store::Store, now: u64) -> Result<(Vec<Value>, Vec<Value>, String), String> {
+    const STEP: usize = 4096;
+    let total = store.len();
+    let (mut bots, mut rooms, mut hooks): (HashMap<String, Value>, HashMap<String, Value>, HashMap<String, Value>) = Default::default();
+    let mut thread_of: HashMap<String, String> = HashMap::new();
+    let mut uber: Option<Value> = None;
+    let (mut bot_order, mut room_order, mut hook_order) = (vec![], vec![], vec![]);
+    // Snapshot taken right before the most recent `UberSet { bot: "" }` retirement while an Uberbot was active.
+    let mut snap: Option<(HashMap<String, Value>, HashMap<String, Value>, HashMap<String, Value>, Value, Vec<String>, Vec<String>, Vec<String>)> = None;
+
+    for a in (0..total).step_by(STEP) {
+        let b = (a + STEP).min(total);
+        let chunk = store.range(a, b).map_err(|e| format!("{e:#}"))?;
+        for l in &chunk {
+            let need_parse = match crate::session::event_type(l) {
+                Some("BotSet" | "BotDeleted" | "RoomSet" | "RoomDeleted" | "HookSet" | "UberSet") => true,
+                Some(_) => false,
+                None => true,
+            };
+            if !need_parse { continue }
+            let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
+            let id = gs(&e, "id").to_string();
+            match gs(&e, "$") {
+                "BotSet" => {
+                    if !gs(&e, "thread").is_empty() { thread_of.insert(id.clone(), gs(&e, "thread").into()); }
+                    if !bots.contains_key(&id) { bot_order.push(id.clone()); }
+                    bots.insert(id, e);
+                }
+                "BotDeleted" => { bots.remove(&id); }
+                "RoomSet" => {
+                    if !rooms.contains_key(&id) { room_order.push(id.clone()); }
+                    rooms.insert(id, e);
+                }
+                "RoomDeleted" => { rooms.remove(&id); }
+                "HookSet" => {
+                    if e["revoked"] == true { hooks.remove(&id); }
+                    else { if !hooks.contains_key(&id) { hook_order.push(id.clone()); } hooks.insert(id, e); }
+                }
+                "UberSet" => {
+                    if gs(&e, "bot").is_empty() {
+                        if let Some(u) = uber.take() {
+                            snap = Some((bots.clone(), rooms.clone(), hooks.clone(), u, bot_order.clone(), room_order.clone(), hook_order.clone()));
+                        }
+                    } else {
+                        uber = Some(e);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let Some((sbots, srooms, shooks, mut suber, sbo, sro, sho)) = snap else {
+        return Err("no previously moved Uberbot found in this machine's log".into());
+    };
+    let uid = gs(&suber, "uid").to_string();
+    let mut revive = Vec::new();
+    let mut retire = Vec::new();
+    for id in sbo.iter().filter(|b| sbots.contains_key(*b)) {
+        let mut b = sbots[id].clone();
+        if gs(&b, "thread").is_empty() { b["thread"] = json!(thread_of.get(id).cloned().unwrap_or_default()); }
+        b["at"] = json!(now);
+        revive.push(b);
+        retire.push(json!({"$":"BotDeleted","id":id,"at":now}));
+    }
+    for id in sro.iter().filter(|r| srooms.contains_key(*r)) {
+        let mut r = srooms[id].clone();
+        r["at"] = json!(now);
+        revive.push(r);
+        retire.push(json!({"$":"RoomDeleted","id":id,"at":now}));
+    }
+    for id in sho.iter().filter(|h| shooks.contains_key(*h)) {
+        let mut h = shooks[id].clone();
+        h["at"] = json!(now);
+        revive.push(h);
+        retire.push(json!({"$":"HookSet","id":id,"bot":"","name":"","revoked":true,"at":now}));
+    }
+    suber["at"] = json!(now);
+    revive.push(suber);
+    retire.insert(0, json!({"$":"UberSet","bot":"","uid":"","at":now}));
+    Ok((revive, retire, uid))
+}
+
+/// Immediately reclaim Uberbot and its bots/rooms/hooks on this computer from the local event log
+/// (without waiting for the remote holder to run `home.pull`). Best-effort notifies the old holder
+/// to retire so there is no split-brain if it is reachable.
+pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
+    if !uber(hub).await.is_empty() {
+        return Ok(already_here());
+    }
+    let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
+    let old_link = gs(&at, "link").to_string();
+    let now = now_s();
+    let store = hub.store.clone();
+    let (mut revive, retire, uid) = tokio::task::spawn_blocking(move || reclaim_events_from_store(&store, now))
+        .await
+        .map_err(|_| "reclaim scan failed".to_string())??;
+    if !old_link.is_empty() {
+        // Best-effort retire on the old holder so it stops owning Uberbot if it is reachable.
+        let h = hub.clone();
+        let l = old_link.clone();
+        tokio::spawn(async move {
+            let _ = h.far_raw_paired(&l, "home.retire", &json!({"retire": retire, "uid": uid, "leaseTerm": 0})).await;
+        });
+    }
+    revive.push(json!({"$":"SettingSet","key":"home.at","value":"","at":now}));
+    revive.push(json!({"$":"SettingSet","key":"home.switching","value":"","at":now}));
+    revive.push(json!({"$":"SettingSet","key":"home.moving","value":"","at":now}));
+    hub.commit_many(&revive).await.map_err(|e| format!("{e:#}"))?;
+    *STATE.lock().unwrap() = None;
+    WARN.lock().unwrap().clear();
+    hub.set_info("home.move", "").await;
+    publish_offer(hub).await;
+    if let Some(b) = crate::bots::api::of(hub) { b.ring_publish().await; }
+    eprintln!("backplane: home move: reclaimed Uberbot locally on this computer");
+    Ok(json!({"reclaimed": true}))
+}
+
 /// Streaming collection of active hook ids without loading the entire log into RAM.
 pub fn hooks_from_store(store: &crate::store::Store) -> Vec<String> {
     const STEP: usize = 4096;
@@ -1616,7 +1737,18 @@ pub fn rows(uber: bool, at: &str, mv: &str, offer: &Value) -> Vec<Value> {
     let moving = gs(&mv, "state") == "moving";
     let targets: Vec<&Value> = offer.as_array().into_iter().flatten().filter(|l| gs(l, "state") == "paired").collect();
     if !gs(&at, "name").is_empty() {
-        r.push(row("Uberbot", &format!("Runs on {}, which stays on when this computer sleeps. Bots, routines, reminders and phone alerts run there too.", gs(&at, "name")), if moving { vec![] } else { vec![btn("Move Uberbot back to this computer", "back")] }));
+        r.push(row(
+            "Uberbot",
+            &format!("Runs on {}, which stays on when this computer sleeps. Bots, routines, reminders and phone alerts run there too.", gs(&at, "name")),
+            if moving {
+                vec![]
+            } else {
+                vec![
+                    btn("Move Uberbot back to this computer", "back"),
+                    json!({"label": "Reclaim here now", "action": "machine-home-reclaim", "value": "reclaim", "on": false}),
+                ]
+            },
+        ));
     } else if uber && !targets.is_empty() {
         r.push(row("Uberbot", "Runs on this computer, so it stops when this computer sleeps. Bots, routines, reminders and phone alerts run here too.", if moving { vec![] } else { targets.iter().map(|l| btn(&format!("Move Uberbot to {}", gs(l, "name")), gs(l, "id"))).collect() }));
     } else { return r }
@@ -2713,5 +2845,35 @@ mod tests {
         assert_eq!(c.lines.len(), 2, "only the latest SettingSet per key is carried: {:?}", c.lines);
         assert!(c.lines[0].contains("\"v3\""));
         assert!(c.lines[1].contains("\"notify.all\""));
+    }
+
+    #[test]
+    fn reclaim_events_from_store_restores_bots_rooms_hooks_and_uberbot_from_before_retire() {
+        let d = crate::plat::tmp::dir("homemove-reclaim");
+        let p = d.join("events.jsonl");
+        let lines = vec![
+            json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t1","at":1}).to_string(),
+            json!({"$":"BotSet","id":"b2","name":"Helper","thread":"t2","at":2}).to_string(),
+            json!({"$":"RoomSet","id":"r1","name":"Ops","at":3}).to_string(),
+            json!({"$":"HookSet","id":"h1","bot":"b1","name":"gh","at":4}).to_string(),
+            json!({"$":"UberSet","bot":"b1","uid":"u1","at":5}).to_string(),
+            // Retired when moved away:
+            json!({"$":"UberSet","bot":"","uid":"","at":10}).to_string(),
+            json!({"$":"BotDeleted","id":"b1","at":10}).to_string(),
+            json!({"$":"BotDeleted","id":"b2","at":10}).to_string(),
+            json!({"$":"RoomDeleted","id":"r1","at":10}).to_string(),
+            json!({"$":"HookSet","id":"h1","bot":"","name":"","revoked":true,"at":10}).to_string(),
+        ];
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+        let store = crate::store::Store::open(&p).unwrap();
+        let (revive, retire, uid) = reclaim_events_from_store(&store, 99).unwrap();
+        assert_eq!(uid, "u1");
+        assert!(revive.iter().any(|e| e["$"] == "BotSet" && e["id"] == "b1" && e["thread"] == "t1" && e["at"] == 99));
+        assert!(revive.iter().any(|e| e["$"] == "BotSet" && e["id"] == "b2" && e["at"] == 99));
+        assert!(revive.iter().any(|e| e["$"] == "RoomSet" && e["id"] == "r1" && e["at"] == 99));
+        assert!(revive.iter().any(|e| e["$"] == "HookSet" && e["id"] == "h1" && e["at"] == 99));
+        assert!(revive.iter().any(|e| e["$"] == "UberSet" && e["bot"] == "b1" && e["uid"] == "u1" && e["at"] == 99));
+        assert!(retire.iter().any(|e| e["$"] == "UberSet" && e["bot"] == ""));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
