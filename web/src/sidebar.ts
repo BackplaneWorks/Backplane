@@ -651,14 +651,28 @@ export function fleetBannerState(f: FleetInfo | null | undefined): { text: strin
 export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
   if (!home) return null;
   if (home.moving?.state === "moving") {
-    const text = home.moving.step
-      ? t("home.moving.step", "Moving Uberbot to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", home.moving.step)
-      : t("home.moving", "Moving Uberbot to {to}…").replace("{to}", home.moving.to);
+    const step = home.moving.step ?? "";
+    const pct = home.moving.total && home.moving.total > 0 && home.moving.done !== undefined
+      ? ` (${Math.round((Math.min(home.moving.done, home.moving.total) * 100) / home.moving.total)}%)`
+      : "";
+    if (step === "retrying") {
+      const text = t("home.moving.retrying", "Reconnecting to {to}…").replace("{to}", home.moving.to) + pct;
+      return { text, isError: false, dismissible: false };
+    }
+    const text = pct
+      ? t("home.moving.pct", "Moving Uberbot to {to}").replace("{to}", home.moving.to) + pct
+      : step
+        ? t("home.moving.step", "Moving Uberbot to {to}: {step}").replace("{to}", home.moving.to).replace("{step}", step)
+        : t("home.moving", "Moving Uberbot to {to}…").replace("{to}", home.moving.to);
     return { text, isError: false, dismissible: false };
   }
   if (home.moving?.state === "failed") {
-    const text = home.moving.note
-      ? t("home.move.failed.note", "Uberbot did not move: {note}").replace("{note}", home.moving.note)
+    let raw = (home.moving.note ?? "").replace(/^home\.[a-z_.]+:\s*/i, "").trim();
+    if (/enospc|no space left on device/i.test(raw)) {
+      raw = `${home.moving.to || "Target machine"} is out of disk space`;
+    }
+    const text = raw
+      ? t("home.move.failed.note", "Uberbot did not move: {note}").replace("{note}", raw)
       : t("home.move.failed", "Uberbot did not move");
     return { text, isError: true, dismissible: true };
   }

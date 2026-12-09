@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 814676,
+  "totalAssetGzipBytes": 815011,
   "styleTokensSha256": "a4fed1b1c7bc676acc328907343eb5dcf87e426383d05617c632e48c0c3f2b80",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -388,6 +388,8 @@
     "home.move.failed",
     "home.move.failed.note",
     "home.moving",
+    "home.moving.pct",
+    "home.moving.retrying",
     "home.moving.step",
     "hub.back.crash",
     "hub.restarting",
@@ -982,7 +984,7 @@
     "web/src/inflate.ts": "bc10ed23159668193d6de6d582e60baf009cae0a619018f0588f836a77dde831",
     "web/src/linkroom.ts": "d18bed06fc07d3d2c0f695c2acc93a78858a7553a210391dd0caeb38387c8806",
     "web/src/logout.ts": "9d29482c4671deee1e868ee477b123e067a4c22f7d8ac30b4c2420cf71b8ebe2",
-    "web/src/machine-setup.ts": "9382edcd566a492add402d5ffe246322a5b8ad985ebf93dff572429a34dc5738",
+    "web/src/machine-setup.ts": "78ee4c5adfb39d3d57009154dbe5cce593671cb3e24d48a53282956bf75b6fa7",
     "web/src/machines-tools.ts": "cdfd0d81be30f04d7ff70f48edfd565b674c583852e9bdd5be6ff396d6f07778",
     "web/src/md.ts": "796f01e54ce2b9b8e0001927c35ff913f238fd55803e1694d023c4527a0e6a36",
     "web/src/memory-conflicts.ts": "b681134277f8db40e7546036c66cae155ec5c12bd121914793d815f1120ca360",
@@ -1011,11 +1013,11 @@
     "web/src/rail.ts": "b0c61ffa445647a93efed62ef02153c01f90b450c2f0f9d17be7972ee30b62b5",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
-    "web/src/settings-model.ts": "4ff57c629da72fe755a112a6a29ffa3c131ffabe4d6b7f570720213660d25894",
+    "web/src/settings-model.ts": "584d7742dd6b45d0cfed5cf8d5e99948c1316d9364c8fddb0517270b04f944d1",
     "web/src/settings.ts": "f3a6e503cf16fffb3a02e928d9c3e88d8c7d29e2b35da47457b1c3c0340c2c39",
     "web/src/shell.css": "1b3fccecf66863e5712c6cf52d0671df60884d3b1e6778d34ecfea4fd8841f65",
     "web/src/sidebar-lifecycle.css": "02495ab2eec14370f5ef827762d8690e9571c1b1ff165b7f7293bb82db4697e1",
-    "web/src/sidebar.ts": "901bc348025159a531e7aef22dfabf9b875355d534e4a60f49239088d575f805",
+    "web/src/sidebar.ts": "546593e0766b55a2721f5689f39eb82d06658340697a1db927e7a609f8fc48c2",
     "web/src/skill-pill-view.ts": "a112d822c1f7df82b4e5d784c8aaf306ec38b66f01d1567275528c42a302f3e6",
     "web/src/skill-pills.ts": "c83b4cb9cc7c003d57ce265854e3e97a8521529da0a65e46f0f11937c0746d12",
     "web/src/streamer.ts": "6a9199ee7bb50d1c12aa87dc7ff76b1842ca2aa4662fc7fe63da33e20870856f",
@@ -1054,7 +1056,7 @@
     "web/src/wasm.html": "c9f4ec2d55dcd3d4f451d07c1e61ee00cafd58c8797f33a4fa85e6bfc9326785",
     "web/src/wasm.ts": "724dc56ed4020254ad681aa14fb61c396c112bb4d1e7eee0ee5ae6bca5904668",
     "web/src/work-strip.ts": "8c6100a1c70dfd4e73b4339450db6a5feae6d74ad412a2985fa600f5bdf9962a",
-    "web/src/ws.ts": "c0fa28a72fe1d867a843f63bdedd8b7aba6f9f08eed2f8f9b5b703ad1fec01cf",
+    "web/src/ws.ts": "7644bc39de4abd85317a0a182d4c41cd18d546540e91816ffca788f7d09b67b1",
     "web/vendor/bp-wasm-core/bp-wasm-core.wasm": "e0874e28986c6d6ff6be8b815431c2f91860b2d525e6708715411362b5ba7007",
     "web/vendor/codemirror/LICENSE": "b32fc7c21b6509ed74ff34ff1cab6cf87c2e4ce9052ac3a79bbda2112ee72d76",
     "web/vendor/codemirror/VERSION": "54fc29bcc1ccf6d90a5a15a2fdfb101f129d9e7a5f920c121963d8af06181e9d",
@@ -1080,9 +1082,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1080492,
-      "gzipBytes": 308034,
-      "sha256": "1f65d8686c696cdeafb210a4c9a9cbd72fab90a770490d4fae6acf1f4a85dd92"
+      "bytes": 1081448,
+      "gzipBytes": 308369,
+      "sha256": "a5b5cc894ec3466851c0891a832aa932bf43449ef0da813727a66a49ddefbe56"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1202724,

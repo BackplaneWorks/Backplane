@@ -186,7 +186,8 @@ export class MachineSetup {
       track.setAttribute("aria-valuenow",String(Math.round(pct)));
       track.style.cssText = "margin-top:6px;height:4px;width:100%;max-width:360px;background:var(--raise,#2a2d35);border-radius:2px;overflow:hidden;";
       const fill = element("div","bp-move-progress-fill");
-      fill.style.cssText = `height:100%;width:${pct.toFixed(1)}%;background:var(--accent,#3b82f6);transition:width 180ms ease;`;
+      const fillBg = row.phase === "retrying" ? "var(--warn,#eab308)" : "var(--accent,#3b82f6)";
+      fill.style.cssText = `height:100%;width:${pct.toFixed(1)}%;background:${fillBg};transition:width 180ms ease;`;
       track.append(fill);
       content.append(track);
     }

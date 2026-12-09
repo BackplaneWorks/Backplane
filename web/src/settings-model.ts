@@ -550,16 +550,26 @@ export function machinesView(home: MachinesHome | null, hub: string, tr: Machine
   let detailTone: MachinesTone = "neutral";
   const mv = home.moving;
   if (mv?.state === "moving") {
-    state = { text: tr("web.machines.state.moving", "Moving"), tone: "accent" };
     const to = mv.to.trim() || name;
-    detail = mv.step
-      ? tr("web.machines.moving.step", "Moving Uberbot to {to}: {step}", { to, step: mv.step })
-      : tr("web.machines.moving", "Moving Uberbot to {to}…", { to });
-    detailTone = "accent";
+    if (mv.step === "retrying") {
+      state = { text: tr("web.machines.state.retrying", "Reconnecting"), tone: "warn" };
+      detail = tr("web.machines.moving.retrying", "Reconnecting to {to} — transfer paused, will resume automatically.", { to });
+      detailTone = "warn";
+    } else {
+      state = { text: tr("web.machines.state.moving", "Moving"), tone: "accent" };
+      detail = mv.step
+        ? tr("web.machines.moving.step", "Moving Uberbot to {to}: {step}", { to, step: mv.step })
+        : tr("web.machines.moving", "Moving Uberbot to {to}…", { to });
+      detailTone = "accent";
+    }
   } else if (mv?.state === "failed") {
     state = { text: tr("web.machines.state.failed", "Move failed"), tone: "bad" };
-    detail = mv.note
-      ? tr("web.machines.failed.note", "Uberbot did not move: {note}", { note: mv.note })
+    let clean = (mv.note ?? "").replace(/^home\.[a-z_.]+:\s*/i, "").trim();
+    if (/enospc|no space left on device/i.test(clean)) {
+      clean = `${mv.to?.trim() || name} is out of disk space. Free up space there and try again.`;
+    }
+    detail = clean
+      ? tr("web.machines.failed.note", "Uberbot did not move: {note}", { note: clean })
       : tr("web.machines.failed", "Uberbot did not move. It still runs where it was.");
     detailTone = "bad";
   } else if (!home.online) {
