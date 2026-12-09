@@ -239,12 +239,11 @@ export class OpfsWorkspace {
 
   async getDiagnostics(): Promise<StorageDiagnostics> {
     const files = await this.listFiles();
-    let usageBytes = files.reduce((acc, f) => acc + f.size, 0);
+    const usageBytes = files.reduce((acc, f) => acc + f.size, 0);
     let quotaBytes = 0;
     try {
       if (typeof navigator !== "undefined" && navigator.storage && typeof navigator.storage.estimate === "function") {
         const est = await navigator.storage.estimate();
-        if (typeof est.usage === "number") usageBytes = Math.max(usageBytes, est.usage);
         if (typeof est.quota === "number") quotaBytes = est.quota;
       }
     } catch {

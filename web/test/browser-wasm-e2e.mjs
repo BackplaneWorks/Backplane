@@ -70,15 +70,15 @@ await fs.writeFile(
   path.join(mockPcbJamDir, "index.html"),
   `<!DOCTYPE html>
 <html><body style="margin:0;background:#11141a;color:#e8ecf2;font-family:monospace;padding:18px;">
-  <h3 style="margin:0 0 8px 0;color:#10b981;">Separate-Origin GPL-3.0 PCBJam WASM Runtime</h3>
+  <h3 style="margin:0 0 8px 0;color:#10b981;">Mock PCBJam Bridge Fixture (Separate-Origin Handshake Test)</h3>
   <div id="log">Waiting for OPFS files via postMessage…</div>
   <script>
-    window.parent.postMessage({ type: "bp:pcbjam:ready" }, "*");
+    window.parent.postMessage({ type: "bp:pcbjam:ready", runtime: "bridge-fixture" }, "*");
     window.addEventListener("message", (ev) => {
       if (ev.data && ev.data.type === "bp:pcbjam:mount-files") {
         const names = (ev.data.files || []).map(f => f.path + " (" + f.buffer.byteLength + " B)");
-        document.getElementById("log").textContent = "Synced from OPFS (origin " + ev.origin + " -> " + window.location.origin + "): " + names.join(", ");
-        const buf = new TextEncoder().encode(JSON.stringify({ syncedFrom: "pcbjam-separate-origin", count: names.length })).buffer;
+        document.getElementById("log").textContent = "Mock bridge synced OPFS (" + ev.origin + " -> " + window.location.origin + "): " + names.join(", ");
+        const buf = new TextEncoder().encode(JSON.stringify({ syncedFrom: "pcbjam-bridge-fixture", count: names.length })).buffer;
         window.parent.postMessage({ type: "bp:pcbjam:saved", path: "pcbjam-synced.kicad_pro", buffer: buf }, ev.origin, [buf]);
       }
     });
@@ -231,6 +231,14 @@ try {
     scTarget = "mech/pi-case.sc";
   }
   await page.click(`[data-file-path="${scTarget}"]`);
+  // Capture mid-load SolidCraft WASM progress overlay
+  try {
+    await page.waitForSelector('[data-testid="cad-loading-overlay"]', { timeout: 3_000 });
+    await page.screenshot({ path: path.join(OUT_DIR, "04a-solidcraft-loading.png") });
+    console.log("Saved: 04a-solidcraft-loading.png");
+  } catch {
+    // fast cache hit
+  }
   await page.waitForSelector('[data-testid="solidcraft-sc-meta"]', { timeout: 30_000 });
   await page.waitForFunction(
     () => (document.querySelector('[data-ref="status-left"]')?.textContent || "").includes("triangles rendered in WebGL2"),
@@ -241,11 +249,26 @@ try {
     left: document.querySelector('[data-ref="status-left"]')?.textContent?.trim(),
     right: document.querySelector('[data-ref="status-right"]')?.textContent?.trim(),
   }));
-  console.log("Real SolidCraft 3D:", cadStatus);
+  console.log("Real SolidCraft 3D (pass 1):", cadStatus);
   await page.screenshot({ path: path.join(OUT_DIR, "04-solidcraft-real-sc.png") });
   console.log("Saved: 04-solidcraft-real-sc.png");
 
-  // 5. Split 2D | 3D View (PCB 2D + 3D CAD side-by-side)
+  // Alternating `.sc` repeat-open regression check: enclosure.sc -> pi-case.sc
+  await page.click('[data-file-path="mech/enclosure.sc"]');
+  await page.waitForFunction(
+    () => (document.querySelector('[data-ref="status-left"]')?.textContent || "").includes("mech/enclosure.sc · 376 triangles"),
+    { timeout: 20_000 }
+  );
+  await page.click(`[data-file-path="${scTarget}"]`);
+  await page.waitForFunction(
+    (target) => (document.querySelector('[data-ref="status-left"]')?.textContent || "").includes(target) &&
+      (document.querySelector('[data-ref="status-left"]')?.textContent || "").includes("triangles rendered in WebGL2"),
+    scTarget,
+    { timeout: 20_000 }
+  );
+  console.log("Alternating .sc repeat-open check PASSED!");
+
+  // 5. Split 2D | 3D View (follows selected pi-case.sc + ecc83-pp.kicad_pcb side-by-side)
   await page.click('[data-testid="tab-split"]');
   await page.waitForSelector('[data-testid="split-2d-3d-stage"]', { timeout: 20_000 });
   await page.waitForTimeout(900);

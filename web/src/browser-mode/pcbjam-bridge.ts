@@ -25,6 +25,7 @@ export type PcbJamBridgeState =
 
 export interface PcbJamDiagnostics {
   state: PcbJamBridgeState;
+  runtimeKind: "none" | "bridge-fixture" | "kicad-wasm";
   bundleUrl: string;
   separateOrigin: boolean;
   crossOriginIsolated: boolean;
@@ -102,7 +103,8 @@ export class PcbJamBridge {
   private bundleUrl: string;
   private allowedOrigin = "";
   private state: PcbJamBridgeState = "idle";
-  private message = "Idle (separate-origin GPL-3.0 boundary active)";
+  private runtimeKind: "none" | "bridge-fixture" | "kicad-wasm" = "none";
+  private message = "Not staged (~60–120 MB GPL-3.0 Emscripten WASM bundle)";
   private syncedFiles: string[] = [];
   private onMessageBound: (ev: MessageEvent) => void;
 
@@ -122,6 +124,7 @@ export class PcbJamBridge {
     const sep = validateSeparateOrigin(this.bundleUrl, hostOrigin);
     return {
       state: this.state,
+      runtimeKind: this.runtimeKind,
       bundleUrl: this.bundleUrl,
       separateOrigin: sep.ok,
       crossOriginIsolated: iso.crossOriginIsolated,
@@ -259,10 +262,18 @@ export class PcbJamBridge {
     if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
 
     switch (msg.type) {
-      case "bp:pcbjam:ready":
-        this.update("ready", "KiCad-WASM runtime ready (separate-origin OPFS <-> EmFS synced)");
+      case "bp:pcbjam:ready": {
+        const isKicad = msg.runtime === "kicad-wasm";
+        this.runtimeKind = isKicad ? "kicad-wasm" : "bridge-fixture";
+        this.update(
+          "ready",
+          isKicad
+            ? "KiCad-WASM runtime running (separate-origin OPFS <-> EmFS synced)"
+            : "Bridge connected (separate-origin mock fixture · OPFS <-> postMessage synced)"
+        );
         await this.syncProjectToRuntime();
         break;
+      }
       case "bp:pcbjam:status":
         this.update("booting", typeof msg.message === "string" ? msg.message : "Loading KiCad-WASM…");
         break;
