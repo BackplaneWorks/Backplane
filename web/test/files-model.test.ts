@@ -95,6 +95,8 @@ describe("files-model: explorer actions", () => {
     expect(remote.find((i) => i.id === "reveal")?.disabled).toBe(true);
     expect(remote.find((i) => i.id === "open-default")?.disabled).toBe(true);
     expect(remote.find((i) => i.id === "download")?.disabled).toBeFalsy();
+    expect(remote.map((i) => i.id)).not.toContain("copy-path"); // that machine's absolute path is of no use here
+    expect(remote.map((i) => i.id)).toContain("copy-rel");
     const root = menuFor("", true, false).map((i) => i.id);
     expect(root).not.toContain("trash");
     expect(root).not.toContain("rename");
