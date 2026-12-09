@@ -1538,20 +1538,42 @@ pub async fn start_with(hub: &Arc<Hub>, to: &str, replace: bool) -> Result<Value
         let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
         // already here: nothing to do and nothing failed (a press that arrives late, or twice)
         let l = gs(&at, "link").to_string(); if l.is_empty() { return Ok(already_here()) }
-        far(hub, &l, "home.pull", &json!({})).await?;
+        let me = crate::net::botnet::name().await;
+        if let Err(e) = far_move(hub, &l, "home.pull", &json!({})).await {
+            let rc = if e.contains("away") || e.contains("link is down") {
+                botmove::PreflightReasonCode::TargetAway.as_str()
+            } else {
+                botmove::PreflightReasonCode::TransferFailed.as_str()
+            };
+            tell(hub, "failed", "back", &e).await;
+            set_moving(hub, json!({"to": me, "state": "failed", "why": e, "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
+            return Err(e);
+        }
         tell(hub, "moving", "back", gs(&at, "name")).await;
         // this hub's own row of the uberbot (a far row until the move is done) says it is coming here, until it is here or the other machine says the move failed
-        let me = crate::net::botnet::name().await; set_moving(hub, json!({"to": me, "state": "moving", "step": "back", "at": now_s()})).await;
+        set_moving(hub, json!({"to": me, "state": "moving", "step": "back", "at": now_s()})).await;
         let (h, l2) = (hub.clone(), l.clone()); tokio::spawn(async move {
             for _ in 0..900 {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 if !uber(&h).await.is_empty() { set_moving(&h, Value::Null).await; tell(&h, "done", "moved", "this machine").await; return }
-                if let Ok(st) = far(&h, &l2, "home.state", &json!({})).await {
-                    if st["move"]["state"] == "failed" {
-                        let rc = st["move"]["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
-                        set_moving(&h, json!({"to": me, "state": "failed", "why": gs(&st["move"], "note"), "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
-                        tell(&h, "failed", "back", gs(&st["move"], "note")).await;
+                if let Ok(st) = far_move(&h, &l2, "home.state", &json!({})).await {
+                    let mv = &st["move"];
+                    if mv["state"] == "failed" {
+                        let rc = mv["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
+                        set_moving(&h, json!({"to": me, "state": "failed", "why": gs(mv, "note"), "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
+                        tell(&h, "failed", "back", gs(mv, "note")).await;
                         return;
+                    }
+                    if mv["state"] == "moving" {
+                        let step = gs(mv, "step");
+                        let note = gs(mv, "note");
+                        let done = mv["done"].as_u64().unwrap_or(0) as usize;
+                        let total = mv["total"].as_u64().unwrap_or(0) as usize;
+                        if total > 0 {
+                            tell_progress(&h, if step.is_empty() { "back" } else { step }, note, done, total, false).await;
+                        } else if !step.is_empty() {
+                            tell(&h, "moving", step, note).await;
+                        }
                     }
                 }
             }
