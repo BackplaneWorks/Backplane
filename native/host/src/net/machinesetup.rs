@@ -21,6 +21,7 @@ fn destination<'a>(
         "machine-pair"
         | "machine-home"
         | "machine-home-replace"
+        | "machine-home-reclaim"
         | "enterprise-vm-connect"
         | "enterprise-vm-disconnect"
         | "alwayson-move"
