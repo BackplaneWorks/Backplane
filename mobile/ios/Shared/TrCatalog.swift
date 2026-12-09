@@ -2157,6 +2157,7 @@ presence.moving.log.progress	Moving {bot} to {to} · history {done}/{total} ({pc
 presence.moving.switching	Moving {bot} to {to} · switching over	{bot} を {to} に移動中 · 切り替えています	Moviendo {bot} a {to} · cambiando
 presence.moving.back	Bringing {bot} back to {to}…	{bot} を {to} に戻しています…	Trayendo {bot} de vuelta a {to}…
 presence.moving.undoing	The move to {to} did not finish · putting {bot} back on {home}	{to} への移動は完了しませんでした · {bot} を {home} に戻しています	El traslado a {to} no terminó · devolviendo {bot} a {home}
+presence.moving.retrying	Moving {bot} to {to} · reconnecting, will resume automatically	{bot} を {to} に移動中 · 再接続中（自動で再開します）	Moviendo {bot} a {to} · reconectando, se reanudará automáticamente
 presence.move.failed	{bot} did not move to {to}. It still lives on {home}.	{bot} は {to} に移動しませんでした。引き続き {home} にいます。	{bot} no se movió a {to}. Sigue viviendo en {home}.
 presence.move.failed.out	{bot} did not move. It still lives on {home}.	{bot} は移動しませんでした。引き続き {home} にいます。	{bot} no se movió. Sigue viviendo en {home}.
 presence.move.failed.target.away	{bot} did not move: {to} does not answer. Check that it is on and connected, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} が応答しません。電源と接続を確認してからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} no responde. Comprueba que está encendida y conectada y vuelve a intentarlo. {bot} sigue viviendo en {home}.
@@ -2171,6 +2172,9 @@ presence.move.failed.restarted.during.move	{bot} did not move: this computer res
 presence.move.failed.transfer.failed	{bot} did not move: the copy to {to} did not finish. Nothing was lost. Try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} へのコピーが完了しませんでした。失われたものはありません。もう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: la copia a {to} no terminó. No se perdió nada. Vuelve a intentarlo. {bot} sigue viviendo en {home}.
 presence.move.failed.not.paired	{bot} did not move: {to} is not securely linked to this computer. Pair them again in Settings, Machines, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} はこのコンピューターと安全にリンクされていません。設定のマシンでもう一度ペアリングしてからお試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} no está vinculada de forma segura con este ordenador. Vuelve a emparejarlas en Ajustes, Máquinas, y vuelve a intentarlo. {bot} sigue viviendo en {home}.
 presence.move.failed.low.memory	{bot} did not move: {to} is short of memory. Close something there, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} のメモリが足りません。何かを閉じてからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: a {to} le falta memoria. Cierra algo allí y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.capabilities.missing	{bot} did not move: {to} runs an older Backplane without required transfer features. Update {to} first, then try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} の Backplane が古く、必要な移動機能がありません。先に {to} を更新してからもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} usa una versión anterior de Backplane sin las funciones de traslado necesarias. Actualiza {to} primero y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.enterprise.sync.failed	{bot} did not move: could not sync your Enterprise session to {to}. Check sign-in and try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} への Enterprise セッション同期に失敗しました。サインインを確認してもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: no se pudo sincronizar tu sesión de Enterprise con {to}. Revisa el inicio de sesión y vuelve a intentarlo. {bot} sigue viviendo en {home}.
+presence.move.failed.callback.unreachable	{bot} did not move: {to} could not reach this computer back. Check the network link and try again. {bot} still lives on {home}.	{bot} は移動しませんでした：{to} からこのコンピューターへ折り返し接続できませんでした。接続を確認してもう一度お試しください。{bot} は引き続き {home} にいます。	{bot} no se movió: {to} no pudo contactar de vuelta con este ordenador. Comprueba la conexión y vuelve a intentarlo. {bot} sigue viviendo en {home}.
 presence.stale	This changed while you were looking. Here is how it stands now.	表示中に状況が変わりました。現在の状態を表示しています。	Esto cambió mientras lo mirabas. Así está ahora.
 presence.act.move.here	Move {bot} to this computer	{bot} をこのコンピューターに移動	Mover {bot} a este ordenador
 presence.act.dismiss	Dismiss	閉じる	Descartar
@@ -5777,6 +5781,7 @@ machines.setup.ui.moves	Moves	移動するもの	Se trasladan
 machines.setup.ui.stays	Stays	ここに残るもの	Se quedan aquí
 machines.setup.ui.available	Available	利用可能	Disponible
 machines.setup.ui.connecting	Connecting	接続中	Conectando
+machines.setup.ui.reconnecting	Reconnecting	再接続中	Reconectando
 machines.setup.ui.failed	Failed	失敗	Falló
 machines.setup.ui.paired	Paired	ペアリング済み	Emparejado
 machines.setup.ui.absent	Not installed	未インストール	Sin instalar
@@ -7236,6 +7241,9 @@ gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cam
     /// presence.moving.undoing = The move to {to} did not finish · putting {bot} back on {home}
     static func presence_moving_undoing(to: String, bot: String, home: String) -> String { f("presence.moving.undoing", ["to": to, "bot": bot, "home": home]) }
 
+    /// presence.moving.retrying = Moving {bot} to {to} · reconnecting, will resume automatically
+    static func presence_moving_retrying(bot: String, to: String) -> String { f("presence.moving.retrying", ["bot": bot, "to": to]) }
+
     /// presence.move.failed = {bot} did not move to {to}. It still lives on {home}.
     static func presence_move_failed(bot: String, to: String, home: String) -> String { f("presence.move.failed", ["bot": bot, "to": to, "home": home]) }
 
@@ -7277,6 +7285,15 @@ gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cam
 
     /// presence.move.failed.low.memory = {bot} did not move: {to} is short of memory. Close something there, then try again. {bot} still lives on {home}.
     static func presence_move_failed_low_memory(bot: String, to: String, home: String) -> String { f("presence.move.failed.low.memory", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.capabilities.missing = {bot} did not move: {to} runs an older Backplane without required transfer features. Update {to} first, then try again. {bot} still lives on {home}.
+    static func presence_move_failed_capabilities_missing(bot: String, to: String, home: String) -> String { f("presence.move.failed.capabilities.missing", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.enterprise.sync.failed = {bot} did not move: could not sync your Enterprise session to {to}. Check sign-in and try again. {bot} still lives on {home}.
+    static func presence_move_failed_enterprise_sync_failed(bot: String, to: String, home: String) -> String { f("presence.move.failed.enterprise.sync.failed", ["bot": bot, "to": to, "home": home]) }
+
+    /// presence.move.failed.callback.unreachable = {bot} did not move: {to} could not reach this computer back. Check the network link and try again. {bot} still lives on {home}.
+    static func presence_move_failed_callback_unreachable(bot: String, to: String, home: String) -> String { f("presence.move.failed.callback.unreachable", ["bot": bot, "to": to, "home": home]) }
 
     /// presence.act.move.here = Move {bot} to this computer
     static func presence_act_move_here(bot: String) -> String { f("presence.act.move.here", ["bot": bot]) }
