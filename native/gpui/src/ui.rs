@@ -1059,7 +1059,28 @@ impl Backplane {
         if let Some(r) = crate::screens::voice::always_row(cx, light, &self.screens.voice, self.screens.voice.always_wanted) { rows.push(r); }
         // the bot's one line (the hub's presence: its key and values, said from this client's catalog); a hub from before it sends the home alone
         let presence = &self.data["presence"];
-        let mut said = if presence.is_object() { presence_line(presence) } else { home_away_line(&self.data["home"]) };
+        let mut said = if self.data["home"]["moving"]["state"] == "failed"
+            && self.data["home"]["moving"]["note"].as_str().is_some_and(|s| !s.is_empty())
+        {
+            let mv = &self.data["home"]["moving"];
+            let to = mv["to"].as_str().unwrap_or("");
+            let raw = mv["note"].as_str().unwrap_or("").trim();
+            let clean = raw
+                .strip_prefix("home.import:").or_else(|| raw.strip_prefix("home.file:"))
+                .or_else(|| raw.strip_prefix("home.finish:")).unwrap_or(raw).trim();
+            let low = clean.to_ascii_lowercase();
+            let msg = if low.contains("enospc") || low.contains("no space left on device") {
+                let who = if to.is_empty() { "The target machine" } else { to };
+                format!("Uberbot did not move: {who} is out of disk space.")
+            } else {
+                format!("Uberbot did not move: {clean}")
+            };
+            Some((msg, true))
+        } else if presence.is_object() {
+            presence_line(presence)
+        } else {
+            home_away_line(&self.data["home"])
+        };
         let held_elsewhere = said.is_none()
             && self.data["home"]["kind"].as_str().is_some_and(|k| !k.is_empty() && k != "local")
             && self.data["home"]["online"].as_bool() == Some(true)
@@ -1076,12 +1097,22 @@ impl Backplane {
                 .text_size(crate::scale::tpx(11.)).text_color(if bad { c("bad") } else if retrying { c("warn") } else { c("dim") })
                 .child(div().flex_1().min_w_0().child(line));
             if bad && dismissible {
+                let retry_to = self.data["home"]["moving"]["link"].as_str()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.data["home"]["moving"]["to"].as_str().filter(|s| !s.is_empty()))
+                    .unwrap_or("")
+                    .to_string();
                 top = top.child(
                     div().id("home-away-retry").flex_shrink_0().px_1().cursor_pointer()
                         .text_color(c("accent")).hover(|s| s.text_color(c("text")).bg(c("raise")))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.screens.settings_ui.left = "machines".into();
-                            this.open_settings(cx);
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !retry_to.is_empty() {
+                                let _ = this.tx.try_send(Command::Rpc("home.move".into(), crate::screens::settings::Secret(serde_json::json!({"to": retry_to})), "home-move-retry"));
+                                cx.notify();
+                            } else {
+                                this.screens.settings_ui.left = "machines".into();
+                                this.open_settings(cx);
+                            }
                         }))
                         .child("Retry"),
                 );

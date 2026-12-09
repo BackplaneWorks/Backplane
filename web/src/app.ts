@@ -855,6 +855,11 @@ function mountApp(): void {
         })
         .catch(() => {});
     },
+    onRetryHomeMove: (to: string) => {
+      void hub.rpc("home.move", { to }).catch(() => {
+        settings.open("machines");
+      });
+    },
   }, crewHost);
 
   const chat = new ChatView(centerEl, {
