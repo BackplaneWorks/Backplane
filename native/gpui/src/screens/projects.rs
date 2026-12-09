@@ -58,7 +58,9 @@ pub struct Projects {
 /// What the hub said of the project on show (asked when its page opens; an answer for another project is dropped).
 #[derive(Default)]
 pub struct Home { pub pid: String, pub snap: Value, pub card: Value, /// the README's blocks, parsed once when the answer came
-    pub readme: Vec<super::md::Block>, seq: u64, asks: Vec<(u64, &'static str, String)> }
+    pub readme: Vec<super::md::Block>, seq: u64, asks: Vec<(u64, &'static str, String)>,
+    /// the page's spend chip has its panel open (`usage_chip`)
+    pub cost_open: bool }
 /// Ask tags of the project page (far above the Improvements page's own).
 const TAG: u64 = 1 << 48;
 /// The page opened (or opened again): its two reads go out; what the last answers said stays until the new ones come.
@@ -873,7 +875,9 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
         div().flex().items_center().justify_between().gap_3()
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(22.)).line_height(crate::scale::tpx(32.)).font_weight(FontWeight::BOLD).child(crate::streamer::project_shown(&string(p, "title"))))
             .children(host_chip).into_any_element(),
-        div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&folder_shown(&root, &std::env::var("HOME").unwrap_or_default()))).into_any_element(),
+        div().flex().items_center().gap_3()
+            .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(12.)).text_color(c("dim")).whitespace_nowrap().overflow_hidden().text_ellipsis().child(crate::streamer::shown(&folder_shown(&root, &std::env::var("HOME").unwrap_or_default()))))
+            .children(usage_chip(cx, light, &data["projectPage"]["project"]["usage"], home.cost_open)).into_any_element(),
     ];
     // the hub's word that this machine's folder of the project is gone (present/sections.rs `folder_gone`)
     let gone = string(&data["projectPage"]["project"], "gone");
@@ -1024,6 +1028,46 @@ pub fn page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool
         }
     }
     out
+}
+
+/// The spend panel's id for `popover` (a press outside shuts it; the chip's own click then leaves it shut).
+const USAGE_POP: &str = "page-usage";
+/// The page's spend chip: the hub's `usage` for the project (host present/tokstats.rs `project`: tokens and estimated cost of every thread,
+/// "+" and the warning colour when some of it has no cost), and, pressed, its panel: the biggest models, what the total leaves out, that it is
+/// an estimate. Nothing before the project's first turn. Every word is the hub's.
+fn usage_chip(cx: &mut Context<Backplane>, light: bool, u: &Value, open: bool) -> Option<AnyElement> {
+    let chip = string(u, "chip");
+    if chip.is_empty() { return None }
+    let c = |n: &str| theme::color(light, n);
+    let tone = if u["complete"].as_bool().unwrap_or(true) { "dim" } else { "warn" };
+    /* i18n-ok: a ctl id */ let btn = crate::ui::with_rect(div().id("page-usage"), || "page-usage".to_string()).flex().items_center().gap_1().px_2().h(crate::scale::tpx(22.))
+        .border_1().border_color(c(if open { "accent" } else { "line" })).text_size(crate::scale::tpx(11.)).text_color(c(tone)).whitespace_nowrap().cursor_pointer().hover(|s| s.bg(c("raise")))
+        .child(crate::ui::ic(light, "gauge", 12., if open { "accent" } else { "dim" })).child(chip)
+        .tooltip(crate::keys::tip("Tokens and estimated cost of every thread of this project", "", light))
+        .on_click(cx.listener(|this, _, _, cx| { if super::popover::just_shut(USAGE_POP) { return } let h = &mut this.screens.projects.home; h.cost_open = !h.cost_open; cx.notify(); }));
+    let mut wrap = div().relative().flex_shrink_0().child(btn);
+    if open {
+        let line = |t: String, tone: &'static str| div().text_size(crate::scale::tpx(11.)).text_color(c(tone)).child(t);
+        let mut card = div().id("page-usage-panel").occlude().w(px(340.)).mt(px(3.)).p_3().flex().flex_col().gap_1().bg(c("panel")).border_1().border_color(c("line")).shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| { let h = &mut this.screens.projects.home; if h.cost_open { h.cost_open = false; super::popover::shut(USAGE_POP); cx.notify(); } }))
+            .child(div().id("page-usage-total").flex().items_baseline().gap_2().pb_1()
+                .child(div().text_size(crate::scale::tpx(18.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(string(u, "tokens")))
+                .child(div().text_size(crate::scale::tpx(13.)).text_color(c("text")).child(string(u, "cost")))
+                .tooltip(crate::keys::tip_raw(&string(u, "tip"), "", light)));
+        for (i, m) in u["models"].as_array().into_iter().flatten().enumerate() {
+            card = card.child(div().id(SharedString::from(format!("page-usage-model-{i}"))).flex().items_center().gap_2().text_size(crate::scale::tpx(11.))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::i18n::trs(&string(m, "model"))))
+                .child(div().flex_shrink_0().text_color(c("dim")).child(string(m, "tokens")))
+                .child(div().flex_shrink_0().w(px(76.)).flex().justify_end().text_color(c(if m["priced"] == true { "text" } else { "faint" })).child(string(m, "cost")))
+                .tooltip(crate::keys::tip_raw(&string(m, "tip"), "", light)));
+        }
+        let more = string(u, "more");
+        if !more.is_empty() { card = card.child(line(more, "faint")); }
+        for n in u["notes"].as_array().into_iter().flatten() { card = card.child(line(crate::i18n::trs(n.as_str().unwrap_or("")), "warn")); }
+        card = card.child(line(crate::i18n::trs(&string(u, "note")), "faint").pt_1());
+        wrap = wrap.child(div().absolute().top(crate::scale::tpx(24.)).right_0().child(deferred(anchored().anchor(Corner::TopRight).snap_to_window_with_margin(px(8.)).child(card)).with_priority(3)));
+    }
+    Some(wrap.into_any_element())
 }
 
 /// The controls these draw, for the harness.

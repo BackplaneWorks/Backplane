@@ -125,3 +125,17 @@ first saw it gets no speed until its next turn. No other provider reports
 call times, and a turn's wall time would count tools as the model's, so
 they get none. The readings are the settings `turn.last.<thread>`,
 `turn.speed.<thread>` and `turn.models.<thread>` (hub only, never mirrored).
+
+## A project's total
+
+A project's page has a chip beside its folder: the tokens and estimated cost
+of every thread of the project (subthreads and delegated tasks are threads of
+it, deleted threads count too), from each thread's lines by agent and model
+(`tok.<epoch>.tm.<thread>`). A turn no agent priced is priced at its model's
+API rate when the page is read, as a thread's panel does, so turns recorded
+before Backplane priced their model count too and no event changes. Pressed,
+it lists the biggest models and what the total leaves out: models with no cost
+data (their tokens count, their cost does not), tokens whose model was not
+recorded, and turns that ended without usage. The chip ends in "+" while any
+of that is so. The hub makes it (`present/tokstats.rs` `project`, the page
+head's `usage`); the desktop and Android draw it.

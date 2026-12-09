@@ -547,6 +547,15 @@ pub fn tok_chip(st: &State, id: &str) -> String {
     let mix = std::iter::once(id).chain(kids.iter().map(String::as_str)).map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
     super::tokstats::chip_with_prices(get(format!("usage.{id}")), &super::tokstats::tv_sum(&tvs), &live(st, id), &mix, Some(&crate::agents::prices::estimate))
 }
+/// A project's spend for its page (present/tokstats.rs `project`): every thread of the project, its subthreads and delegated tasks among them
+/// (they are threads of the same project), deleted ones too (their turns were paid for), at the epoch the thread panels read.
+pub fn project_usage(st: &State, pid: &str) -> Value {
+    if pid.is_empty() { return Value::Null }
+    let get = |k: String| st.settings.get(&k).map(String::as_str).unwrap_or("");
+    let tok = { let ep = format!("{}{}", get("tok.epoch".into()), get("tok.recount".into())); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
+    let mixes: Vec<&str> = st.threads.iter().filter(|(_, t)| t.project == pid).map(|(id, _)| get(format!("{tok}tm.{id}"))).filter(|m| !m.is_empty()).collect();
+    super::tokstats::project(&mixes, Some(&crate::agents::prices::estimate))
+}
 /// The threads a thread delegated tasks to or started as its subthreads (`thread.parent.<id>`), and theirs, every one once (at most 500).
 /// Dec 5: a lead that ran its work in subthreads (no task) showed $293 of a $2,113 job: subthreads count as tasks do.
 pub fn task_tree(st: &State, id: &str) -> Vec<String> {
@@ -685,6 +694,23 @@ mod tests {
         assert_eq!(task_tree(&st, "t1"), ["t2", "t3"]); assert!(task_tree(&st, "t3").is_empty());
         assert_eq!(tok_chip(&st, "t1"), "7k tok · $3.50", "its own 2k tokens and $1.00, and its tasks'");
         assert_eq!(tok_chip(&st, "t2"), "5k tok · $2.50");
+    }
+    /// Dec 9: a project's page counts every thread of it from the log's turns: subthreads, tasks and deleted threads, never another project's
+    #[test] fn a_projects_spend_counts_every_thread_of_it() {
+        let mut st = State::new();
+        let use_of = |t: &str, k: &str, p: &str, m: &str, i: u64, o: u64, c: u64, kn: &str| format!(r#"{{"$":"TurnUsage","thread":"{t}","provider":"{p}","model":"{m}","key":"{k}","input":{i},"cread":0,"cwrite":0,"output":{o},"reasoning":0,"cost":{c},"known":"{kn}","at":10}}"#);
+        let mut ls: Vec<String> = [r#"{"$":"ProjectCreated","id":"p1","title":"P","folder":"/p","at":1}"#, r#"{"$":"ProjectCreated","id":"p2","title":"Q","folder":"/q","at":1}"#,
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"Lead","at":1}"#, r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"Sub","at":2}"#,
+            r#"{"$":"ThreadCreated","id":"t3","project":"p1","title":"Gone","at":3}"#, r#"{"$":"ThreadCreated","id":"t4","project":"p2","title":"Other","at":4}"#,
+            r#"{"$":"ThreadParentSet","id":"t2","parent":"t1","at":2}"#].map(String::from).to_vec();
+        ls.extend([use_of("t1", "a", "claude", "claude-opus-5-5", 1000, 1000, 1_000_000_000, "irwotc"), use_of("t2", "b", "claude", "claude-opus-5-5", 3000, 1000, 2_000_000_000, "irwotc"),
+            use_of("t3", "c", "claude", "claude-opus-5-5", 500, 500, 500_000_000, "irwotc"), use_of("t4", "d", "claude", "claude-opus-5-5", 9000, 9000, 9_000_000_000, "irwotc")]);
+        ls.push(r#"{"$":"ThreadDeleted","id":"t3","at":20}"#.into());
+        for l in &ls { st.apply_line(l); }
+        let v = project_usage(&st, "p1");
+        assert_eq!((v["chip"].as_str(), v["complete"].as_bool()), (Some("7k tok · $3.50"), Some(true)), "{v}");
+        assert_eq!(v["tip"], "7,000 tokens · 3 turns · 3 threads");
+        assert_eq!(project_usage(&st, "p2")["chip"], "18k tok · $9.00"); assert!(project_usage(&st, "").is_null());
     }
     /// Dec 5: subthreads (ThreadParentSet, no TaskDelegated) count in their lead's spend too, theirs included; a detached one (empty parent) does not
     #[test] fn a_threads_spend_counts_its_subthreads() {

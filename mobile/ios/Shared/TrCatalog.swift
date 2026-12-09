@@ -4973,6 +4973,9 @@ gpui.usage.noread	No reading yet: the first turn's result reports it.	まだ値�
 gpui.usage.byagent	This thread by agent	このスレッドのエージェント別	Este hilo por agente
 gpui.usage.nocost	No cost data for {model}	{model} のコストデータはありません	Sin datos de coste para {model}
 gpui.usage.cost.unpriced	{cost} + unpriced	{cost} + コスト不明分	{cost} + sin precio
+gpui.usage.project.tip	Tokens and estimated cost of every thread of this project	このプロジェクトの全スレッドのトークンと推定費用	Tokens y coste estimado de todos los hilos de este proyecto
+gpui.usage.project.note	An estimate at each model's API rates, for every thread of the project.	各モデルのAPI料金での見積もりです（プロジェクトの全スレッド）。	Una estimación según las tarifas API de cada modelo, para todos los hilos del proyecto.
+gpui.usage.model.unrecorded	Model not recorded	モデルの記録なし	Modelo no registrado
 gpui.mgmt.bom.summary	{parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}	部品{parts}点・{lines}行	{parts, plural, one {# pieza} other {# piezas}} en {lines, plural, one {# línea} other {# líneas}}
 gpui.mgmt.bom.more	{n, plural, one {# more line not shown} other {# more lines not shown}}	ほか{n}行は表示していません	{n, plural, one {# línea más no mostrada} other {# líneas más no mostradas}}
 gpui.mgmt.dock.right	Dock at the right	右に置く	Acoplar a la derecha
