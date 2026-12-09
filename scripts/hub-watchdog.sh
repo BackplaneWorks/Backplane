@@ -104,7 +104,13 @@ relaunching() { # the watcher is swapping builds right now: its own status says 
 restart_hub() {
   log "restarting: fresh.sh stop, fresh.sh start"
   FRESH_RESTART=1 "$FRESH" stop >> "$LOG" 2>&1
-  "$FRESH" start >> "$LOG" 2>&1 || log "fresh.sh start failed"
+  if ! "$FRESH" start >> "$LOG" 2>&1; then
+    log "fresh.sh start failed"
+    if [ -n "${FRESH_TAILNET_PORT:-}" ] && ! hello; then
+      log "retrying fresh.sh start without FRESH_TAILNET_PORT (degrading to local HTTP)"
+      env -u FRESH_TAILNET_PORT "$FRESH" start >> "$LOG" 2>&1 || log "degraded fresh.sh start failed"
+    fi
+  fi
   local i=0; while [ "$i" -lt "$WAIT" ]; do if hello && [ "$(health)" != "hung" ]; then log "the hub answers again"; return 0; fi; sleep 1; i=$((i+1)); done
   log "the hub did not answer in $WAIT s"; return 1
 }

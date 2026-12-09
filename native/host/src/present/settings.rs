@@ -565,11 +565,14 @@ fn net(info: &Value) -> Vec<Value> {
         _ => "Looking for Tailscale.".to_string(),
     };
     let link = i("pair");
-    vec![
+    let mut rows = vec![
         row(&format!("Tailscale: {state}"), &note, vec![]),
         // no tailnet link: pairing still works on the local network or this computer, from Devices (where the links are made since 0.15)
         if link.is_empty() { row("Pairing link", PAIR_ELSEWHERE, vec![btn("Devices", "settings-page", "devices", false)]) } else { row("Pairing link", link, vec![]) },
-    ].into_iter().chain(boat_hub_rows(i("boathub.cost"), crate::hub::now_ms() / 1000)).collect()
+    ];
+    rows.extend(tailscale_serve_401_rows(info));
+    rows.extend(boat_hub_rows(i("boathub.cost"), crate::hub::now_ms() / 1000));
+    rows
 }
 
 fn hours(h: f64) -> String { let n = h.round() as i64; if n.abs() >= 1000 { format!("{},{:03}", n / 1000, (n % 1000).abs()) } else if h < 10.0 { format!("{h:.1}") } else { n.to_string() } }
@@ -615,10 +618,44 @@ pub fn loopback_invite(invite: &str) -> bool {
 }
 fn row_tone(label: &str, note: &str, tone: &str) -> Value { let mut r = row(label, note, vec![]); r["tone"] = json!(tone); r }
 
+fn tailscale_serve_401_rows(info: &Value) -> Vec<Value> {
+    let raw = info["tailscale.serve401"].as_str().unwrap_or("");
+    if raw.is_empty() { return vec![] }
+    let Ok(v) = serde_json::from_str::<Value>(raw) else { return vec![] };
+    if v["blocked"] != true { return vec![] }
+    let labels = |key: &str| -> Vec<String> {
+        v[key].as_array().into_iter().flatten()
+            .filter_map(|x| x["label"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let legacy = labels("backplaneLegacy");
+    let third = labels("thirdParty");
+    let cleanup = v["cleanupCommand"].as_str().filter(|s| !s.is_empty()).unwrap_or("sudo tailscale serve --https=<port> off");
+    let mut parts = vec!["Tailscale 1.106+ blocks non-root HTTPS updates while a filesystem path or unix: handler exists.".to_string()];
+    if !legacy.is_empty() { parts.push(format!("Backplane legacy: {}.", legacy.join(", "))); }
+    if !third.is_empty() { parts.push(format!("Other handler(s): {}.", third.join(", "))); }
+    if let Some(err) = v["lastError"].as_str().filter(|s| !s.trim().is_empty()) {
+        parts.push(format!("Last attempt: {}.", err.trim()));
+    }
+    let mut buttons = Vec::new();
+    if !legacy.is_empty() && third.is_empty() {
+        buttons.push(btn("Fix Tailscale HTTPS", "device-tailscale-fix", "legacy", false));
+    } else if !legacy.is_empty() && !third.is_empty() {
+        buttons.push(btn("Fix Backplane legacy", "device-tailscale-fix", "legacy", false));
+        buttons.push(btn("Clear all & fix HTTPS", "device-tailscale-fix", "all", false));
+    } else if !third.is_empty() {
+        buttons.push(btn("Clear all & fix HTTPS", "device-tailscale-fix", "all", false));
+    }
+    buttons.push(btn("Copy command", "copy", cleanup, false));
+    let mut r = row("Tailscale HTTPS blocked (401)", &parts.join(" "), buttons);
+    r["tone"] = json!("warn");
+    vec![r]
+}
+
 fn web_ui(st: &State, info: &Value) -> Vec<Value> {
     let status: Value = info["web.status"].as_str().and_then(|v| serde_json::from_str(v).ok()).unwrap_or(Value::Null);
     let enabled = set(st, "web.enabled", "") == "1";
-    let mut rows = Vec::new();
+    let mut rows = tailscale_serve_401_rows(info);
     let reason = status["reason"].as_str().unwrap_or("Browser access requires a verified Tailscale HTTPS connection.");
     let available = status["available"] == true;
     let buttons = if enabled || available || status["canEnable"] == true {
@@ -674,6 +711,7 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     } else if let Some(e) = inv["error"].as_str() { r.push(row("Add a device", &format!("Could not make an invitation: {e}."), vec![btn("Try again", "device-invite", "", false)])) }
     else { r.push(row("Add a device", "Generate a one-time link, QR code, and short code (valid 10 min).", vec![btn("Add a device", "device-invite", "", false)])) }
     let enabled = set(st, "web.enabled", "") == "1";
+    r.extend(tailscale_serve_401_rows(info));
     r.push(row("Browser access", "Pair a browser over HTTPS on your tailnet. A paired browser can use the terminal.",
         vec![btn(if enabled { "Turn off" } else { "Turn on" }, "device-web-access", if enabled { "0" } else { "1" }, false)]));
     if enabled {
@@ -1596,7 +1634,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "board-done" => { send(session, hub, "board.set", json!({"item": {"id": value, "status": "done"}}), &mut cmds, &mut rid); json!({}) }
         "board-drop" => { send(session, hub, "board.drop", json!({"id": value}), &mut cmds, &mut rid); json!({}) }
         // Devices: an invitation made here (the registry is the hub's own, the same one /auth/invitations uses), a device or a link revoked
-        "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny" => {
+        "device-machine-allow" | "device-machine-deny" | "device-web-setup" | "device-web-access" | "device-web-approve" | "device-web-deny" | "device-tailscale-fix" => {
             send(session, hub, "devices.page.act", json!({"action":action,"value":value}), &mut cmds, &mut rid);
             json!({})
         }
@@ -2120,6 +2158,32 @@ mod tests {
         let win_rows = pg_rows("web", &[("web.enabled", "1")], json!({}), json!({"web.status": win_status.to_string()}));
         assert_eq!(by(&win_rows, "Run once in your terminal")["note"], win_status["operatorCommand"]);
         assert_eq!(by(&win_rows, "Operator permission")["note"], win_status["operatorNote"]);
+    }
+    #[test] fn tailscale_serve_401_banner_offers_one_click_fix_and_separates_third_party() {
+        let legacy_only = crate::net::tailnet::serve_root_required_payload(
+            r#"{"Web":{"box.ts.net:8444":{"Handlers":{"/":{"Proxy":"unix:/home/user/.backplane/web/browser.sock"}}}}}"#,
+            Some(8451),
+            None,
+        );
+        let info = json!({"tailscale.serve401": legacy_only.to_string()});
+        let rows = pg_rows("web", &[("web.enabled", "1")], json!({}), info.clone());
+        let banner = by(&rows, "Tailscale HTTPS blocked (401)");
+        assert_eq!(banner["tone"], "warn");
+        assert!(banner["note"].as_str().unwrap().contains(":8444 -> unix:/home/user/.backplane/web/browser.sock"));
+        let btns: Vec<_> = banner["buttons"].as_array().unwrap().iter().map(|b| (s(b, "label"), s(b, "action"), s(b, "value"))).collect();
+        assert_eq!(btns[0], ("Fix Tailscale HTTPS", "device-tailscale-fix", "legacy"));
+        assert_eq!(btns[1].1, "copy");
+
+        let both = crate::net::tailnet::serve_root_required_payload(
+            r#"{"Web":{"box.ts.net:8444":{"Handlers":{"/":{"Proxy":"unix:/home/user/.backplane/web/browser.sock"}}},"box.ts.net:8445":{"Handlers":{"/":{"Path":"/srv/static"}}}}}"#,
+            Some(8451),
+            None,
+        );
+        let rows2 = pg_rows("network", &[], json!({}), json!({"tailscale.serve401": both.to_string(), "tailscale": "reachable", "tailnet": "on"}));
+        let banner2 = by(&rows2, "Tailscale HTTPS blocked (401)");
+        let btns2: Vec<_> = banner2["buttons"].as_array().unwrap().iter().map(|b| (s(b, "label"), s(b, "action"), s(b, "value"))).collect();
+        assert_eq!(btns2[0], ("Fix Backplane legacy", "device-tailscale-fix", "legacy"));
+        assert_eq!(btns2[1], ("Clear all & fix HTTPS", "device-tailscale-fix", "all"));
     }
     #[test] fn web_ui_shows_only_the_active_address() {
         let address = "https://bp.example.ts.net";

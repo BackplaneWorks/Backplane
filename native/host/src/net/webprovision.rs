@@ -705,23 +705,13 @@ fn is_permission_refusal(stderr: &str) -> bool {
     .any(|m| reason.contains(m))
 }
 
-fn use_unix_backend(directory: &std::path::Path) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = directory;
-        true
-    }
-    #[cfg(target_os = "macos")]
-    {
-        super::super::tailnet::macos_has_brew_socket()
-            && read_saved_port(directory).is_none()
-            && directory.join("browser.sock").to_string_lossy().len() < 100
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = directory;
-        false
-    }
+/// Never provision `unix:` socket serve targets: starting in Tailscale 1.106+, any `unix:` or
+/// filesystem path handler in the node's serve config causes `tailscaled` to reject every non-root
+/// `tailscale serve` modification (even for `OperatorUser`) with
+/// `401 Unauthorized: must be root to serve a path or Unix socket`.
+/// Always use authenticated loopback HTTP (`http://127.0.0.1:<port>`) instead.
+fn use_unix_backend(_directory: &std::path::Path) -> bool {
+    false
 }
 
 async fn enabled_changed(hub: &crate::hub::Hub, changes: &mut tokio::sync::broadcast::Receiver<u64>, enabled: bool) {
@@ -788,14 +778,7 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                         }
                         Ok(canon_dir) => {
                             status_row["reason"] = Value::from("Waiting for a verified private Tailscale HTTPS mapping.");
-                            #[cfg(target_os = "linux")]
-                            let use_unix = true;
-                            #[cfg(target_os = "macos")]
-                            let use_unix = use_unix_backend(&canon_dir)
-                                && protected_directory(&canon_dir).is_ok()
-                                && system_proxy_identity().await.is_ok();
-                            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-                            let use_unix = false;
+                            let use_unix = use_unix_backend(&canon_dir);
                             let target = if use_unix {
                                 reserved_listener = None;
                                 if protected_directory(&canon_dir).is_err() {
@@ -860,7 +843,15 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                                     let reason = String::from_utf8_lossy(&out.stderr);
                                                     if out.status.success() {
                                                         refused_plan = None;
+                                                        hub.set_info("tailscale.serve401", "").await;
                                                         config = serde_json::from_str(&ts.serve_status().await).unwrap_or(Value::Null);
+                                                    } else if super::super::tailnet::is_serve_root_required_error(&reason) {
+                                                        let cfg_str = config.to_string();
+                                                        let diag = super::super::tailnet::format_serve_root_required_diagnostic(&cfg_str);
+                                                        let payload = super::super::tailnet::serve_root_required_payload(&cfg_str, None, None);
+                                                        hub.set_info("tailscale.serve401", &payload.to_string()).await;
+                                                        eprintln!("backplane: {diag}");
+                                                        status_row["reason"] = Value::from(diag);
                                                     } else if is_permission_refusal(&reason) {
                                                         refused_plan = Some(user_plan.clone());
                                                     } else {
@@ -1193,19 +1184,29 @@ async fn remove_private_mapping_cli(
         return false;
     };
     let cli = super::super::tailnet::tailscale_program();
-    matches!(
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            crate::proc::tokio_cmd(crate::proc::Kind::Net, cli)
-                .args(&args)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .status(),
-        )
-        .await,
-        Ok(Ok(s)) if s.success()
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::proc::tokio_cmd(crate::proc::Kind::Net, cli)
+            .args(&args)
+            .env("LC_ALL", "C")
+            .kill_on_drop(true)
+            .output(),
     )
+    .await
+    {
+        Ok(Ok(out)) if out.status.success() => true,
+        Ok(Ok(out)) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if super::super::tailnet::is_serve_root_required_error(&stderr) {
+                eprintln!(
+                    "backplane: {}",
+                    super::super::tailnet::format_serve_root_required_diagnostic(&config.to_string())
+                );
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -1656,5 +1657,14 @@ mod tests {
             Some("box.tail1.ts.net:8444")
         );
         assert_eq!(spare_node_port(&config), Some(8445));
+    }
+
+    #[test]
+    fn provisioning_never_uses_unix_backend_and_builds_loopback_http_args() {
+        let dir = std::path::Path::new("/home/user/.backplane/web");
+        assert!(!use_unix_backend(dir), "unix: targets break Tailscale 1.106+ non-root OperatorUser serve edits");
+        let args = private_serve_args_for(None, 8443, &BackendTarget::Loopback(49231)).unwrap();
+        assert_eq!(args, ["serve", "--bg", "--https=8443", "http://127.0.0.1:49231"]);
+        assert!(args.iter().all(|a| !a.starts_with("unix:")), "serve args must never contain unix: targets: {args:?}");
     }
 }

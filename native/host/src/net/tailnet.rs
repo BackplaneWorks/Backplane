@@ -74,6 +74,282 @@ pub fn serve(status: &str, port: &str) -> String {
     String::new()
 }
 
+/// A filesystem path or `unix:` socket handler found in `tailscale serve status --json`.
+/// Starting in Tailscale 1.106+, the presence of any such handler causes `tailscaled` to reject
+/// every non-root `tailscale serve` modification (even when `OperatorUser` is set) with
+/// `401 Unauthorized: must be root to serve a path or Unix socket`.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone)]
+pub struct ServeRestrictedHandler {
+    pub service: Option<String>,
+    pub port: u16,
+    pub target: String,
+}
+
+impl ServeRestrictedHandler {
+    /// Whether this handler is a `unix:` socket proxy.
+    pub fn is_unix(&self) -> bool {
+        self.target.len() >= 5 && self.target[..5].eq_ignore_ascii_case("unix:")
+    }
+
+    /// Whether this handler is Backplane's own legacy `unix:.../browser.sock` proxy.
+    /// Safe to clear automatically on user consent without touching third-party path/unix handlers.
+    pub fn is_backplane_legacy(&self) -> bool {
+        self.is_unix() && (self.target.ends_with("/browser.sock") || self.target.ends_with("\\browser.sock"))
+    }
+
+    /// Validated `tailscale` arguments to clear this single handler (`serve [--service=...] --https=<port> off`).
+    /// Returns `None` if the service name contains unexpected characters or port is 0.
+    pub fn off_args(&self) -> Option<Vec<String>> {
+        if self.port == 0 {
+            return None;
+        }
+        let mut args = vec!["serve".to_string()];
+        if let Some(svc) = &self.service {
+            if svc.is_empty()
+                || svc.len() > 80
+                || !svc
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b':'))
+            {
+                return None;
+            }
+            args.push(format!("--service={svc}"));
+        }
+        args.push(format!("--https={}", self.port));
+        args.push("off".to_string());
+        Some(args)
+    }
+
+    /// Human-readable `sudo tailscale serve ... off` command for this handler.
+    pub fn sudo_off_cmd(&self) -> Option<String> {
+        Some(format!("sudo tailscale {}", self.off_args()?.join(" ")))
+    }
+
+    pub fn label(&self) -> String {
+        match &self.service {
+            Some(svc) => format!("{svc}:{} -> {}", self.port, self.target),
+            None => format!(":{} -> {}", self.port, self.target),
+        }
+    }
+}
+
+fn quote_posix_single(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Build an OS-elevated command (`pkexec` on Linux, `osascript ... with administrator privileges` on macOS)
+/// to clear the selected path/unix `tailscale serve` handlers. Pure function so it can be unit-tested
+/// without ever running `pkexec` or `osascript`.
+pub fn elevated_serve_off_command(
+    os: &str,
+    cli: &str,
+    handlers: &[ServeRestrictedHandler],
+    has_pkexec: bool,
+    has_display: bool,
+) -> Result<(String, Vec<String>), String> {
+    if cli.is_empty() || cli.chars().any(char::is_control) {
+        return Err("Tailscale CLI path is unavailable.".into());
+    }
+    let mut arg_sets: Vec<Vec<String>> = Vec::new();
+    let mut sudo_cmds: Vec<String> = Vec::new();
+    for h in handlers {
+        if let Some(args) = h.off_args() {
+            if !arg_sets.contains(&args) {
+                if let Some(cmd) = h.sudo_off_cmd() {
+                    sudo_cmds.push(cmd);
+                }
+                arg_sets.push(args);
+            }
+        }
+    }
+    if arg_sets.is_empty() {
+        return Err("No offending path or Unix socket handlers found in tailscale serve status.".into());
+    }
+    let fallback = sudo_cmds.join(" && ");
+    match os {
+        "linux" => {
+            if !has_pkexec || !has_display {
+                return Err(format!(
+                    "No desktop elevation prompt available (pkexec/DISPLAY). Run in a terminal: {fallback}"
+                ));
+            }
+            if arg_sets.len() == 1 {
+                let mut argv = Vec::with_capacity(1 + arg_sets[0].len());
+                argv.push(cli.to_string());
+                argv.extend(arg_sets.into_iter().next().unwrap());
+                Ok(("pkexec".into(), argv))
+            } else {
+                let qcli = quote_posix_single(cli);
+                let script = arg_sets
+                    .iter()
+                    .map(|a| format!("{qcli} {}", a.join(" ")))
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                Ok(("pkexec".into(), vec!["/bin/sh".into(), "-c".into(), script]))
+            }
+        }
+        "macos" => {
+            let qcli = quote_posix_single(cli);
+            let script = arg_sets
+                .iter()
+                .map(|a| format!("{qcli} {}", a.join(" ")))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            let escaped = script.replace('\\', "\\\\").replace('"', "\\\"");
+            Ok((
+                "osascript".into(),
+                vec![
+                    "-e".into(),
+                    format!("do shell script \"{escaped}\" with administrator privileges"),
+                ],
+            ))
+        }
+        "windows" => Err(format!(
+            "Run in an Administrator terminal: {}",
+            arg_sets
+                .iter()
+                .map(|a| format!("\"{cli}\" {}", a.join(" ")))
+                .collect::<Vec<_>>()
+                .join(" && ")
+        )),
+        _ => Err(format!("Run with administrator privileges: {fallback}")),
+    }
+}
+
+/// Structured JSON payload for `hub.set_info("tailscale.serve401", ...)`, distinguishing
+/// Backplane's own legacy `unix:.../browser.sock` handlers from third-party path/unix handlers.
+pub fn serve_root_required_payload(
+    status_json: &str,
+    blocked_https_port: Option<u16>,
+    last_error: Option<&str>,
+) -> Value {
+    let handlers = serve_path_or_unix_handlers(status_json);
+    let mut legacy = Vec::new();
+    let mut third_party = Vec::new();
+    let mut legacy_cmds = Vec::new();
+    let mut all_cmds = Vec::new();
+    for h in &handlers {
+        let item = json!({
+            "service": h.service,
+            "port": h.port,
+            "target": h.target,
+            "label": h.label(),
+        });
+        if let Some(cmd) = h.sudo_off_cmd() {
+            if !all_cmds.contains(&cmd) {
+                all_cmds.push(cmd.clone());
+            }
+            if h.is_backplane_legacy() && !legacy_cmds.contains(&cmd) {
+                legacy_cmds.push(cmd);
+            }
+        }
+        if h.is_backplane_legacy() {
+            legacy.push(item);
+        } else {
+            third_party.push(item);
+        }
+    }
+    let cleanup = if !all_cmds.is_empty() {
+        all_cmds.join(" && ")
+    } else {
+        "sudo tailscale serve --https=<port> off".to_string()
+    };
+    let legacy_cleanup = legacy_cmds.join(" && ");
+    let mut obj = json!({
+        "blocked": true,
+        "backplaneLegacy": legacy,
+        "thirdParty": third_party,
+        "cleanupCommand": cleanup,
+        "legacyCleanupCommand": legacy_cleanup,
+        "summary": format_serve_root_required_diagnostic(status_json),
+    });
+    if let Some(p) = blocked_https_port {
+        obj["httpsPort"] = json!(p);
+    }
+    if let Some(err) = last_error.filter(|e| !e.trim().is_empty()) {
+        obj["lastError"] = json!(err.trim());
+    }
+    obj
+}
+
+/// Whether `tailscale serve` failed because Tailscale 1.106+ requires root while any filesystem
+/// path or `unix:` socket handler is present in the node's serve config.
+pub fn is_serve_root_required_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("must be root to serve a path or unix socket")
+        || (lower.contains("401") && lower.contains("path or unix socket"))
+}
+
+/// All filesystem path or `unix:` socket handlers in `tailscale serve status --json`
+/// across top-level `Web`, `Services`, and `Foreground` scopes.
+pub fn serve_path_or_unix_handlers(status_json: &str) -> Vec<ServeRestrictedHandler> {
+    fn scan(scope: &Value, service: Option<&str>, out: &mut Vec<ServeRestrictedHandler>) {
+        let Some(obj) = scope.as_object() else { return };
+        if let Some(web) = obj.get("Web").and_then(Value::as_object) {
+            for (hp, entry) in web {
+                let Some(port) = hp.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) else { continue };
+                let Some(handlers) = entry.get("Handlers").and_then(Value::as_object) else { continue };
+                for h in handlers.values() {
+                    if let Some(path) = h.get("Path").and_then(Value::as_str).filter(|p| !p.is_empty()) {
+                        out.push(ServeRestrictedHandler { service: service.map(str::to_owned), port, target: path.to_owned() });
+                    }
+                    if let Some(proxy) = h.get("Proxy").and_then(Value::as_str) {
+                        if proxy.len() >= 5 && proxy[..5].eq_ignore_ascii_case("unix:") {
+                            out.push(ServeRestrictedHandler { service: service.map(str::to_owned), port, target: proxy.to_owned() });
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(services) = obj.get("Services").and_then(Value::as_object) {
+            for (name, child) in services {
+                scan(child, Some(name.as_str()), out);
+            }
+        }
+        if let Some(fg) = obj.get("Foreground").and_then(Value::as_object) {
+            for child in fg.values() {
+                scan(child, service, out);
+            }
+        }
+    }
+    let Ok(j) = serde_json::from_str::<Value>(status_json) else { return vec![] };
+    let mut found = vec![];
+    scan(&j, None, &mut found);
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Actionable diagnostic when Tailscale 1.106+ returns `401 Unauthorized: must be root to serve a path or Unix socket`.
+pub fn format_serve_root_required_diagnostic(status_json: &str) -> String {
+    let handlers = serve_path_or_unix_handlers(status_json);
+    if handlers.is_empty() {
+        return "tailscale serve rejected non-root update (401 Unauthorized: must be root to serve a path or Unix socket): Tailscale 1.106+ blocks all non-root serve edits while any filesystem path or unix: handler exists. Check `tailscale serve status` and remove offending entries with `sudo tailscale serve --https=<port> off`.".into();
+    }
+    let items: Vec<String> = handlers
+        .iter()
+        .map(|h| match &h.service {
+            Some(svc) => format!("{svc}:{} -> {}", h.port, h.target),
+            None => format!(":{} -> {}", h.port, h.target),
+        })
+        .collect();
+    let mut cmds: Vec<String> = Vec::new();
+    for h in &handlers {
+        let cmd = match &h.service {
+            Some(svc) => format!("sudo tailscale serve --service={svc} --https={} off", h.port),
+            None => format!("sudo tailscale serve --https={} off", h.port),
+        };
+        if !cmds.contains(&cmd) {
+            cmds.push(cmd);
+        }
+    }
+    format!(
+        "tailscale serve rejected non-root update (401 Unauthorized: must be root to serve a path or Unix socket): offending path/unix handler(s) in tailscale serve config: {}. Remove them with: {}",
+        items.join(", "),
+        cmds.join(" && ")
+    )
+}
+
 /// A hub that may be there: a name and its base URL.
 #[derive(Debug, PartialEq, Clone)]
 pub struct Cand { pub name: String, pub url: String, pub named: bool, pub same_user: bool }
@@ -328,6 +604,84 @@ mod tests {
         let j2 = r#"{"Web":{"laptop.tail1.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3787/"}}}}}"#;
         assert_eq!(serve(j2, "3787"), "https://laptop.tail1.ts.net:8443");
         assert_eq!(serve(j, "1"), "");
+    }
+    #[test] fn tailnet_serve_root_required_detection_and_diagnostic() {
+        assert!(is_serve_root_required_error("401 Unauthorized: must be root to serve a path or Unix socket"));
+        assert!(is_serve_root_required_error("error: 401 unauthorized: Must Be Root To Serve A Path Or Unix Socket\n"));
+        assert!(!is_serve_root_required_error("permission denied: operator not set"));
+        assert!(!is_serve_root_required_error(""));
+
+        let cfg = r#"{
+            "Web": {
+                "box.tail1.ts.net:8451": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3797"}}},
+                "box.tail1.ts.net:8444": {"Handlers": {"/": {"Proxy": "unix:/home/user/.backplane/web/browser.sock"}}},
+                "box.tail1.ts.net:8445": {"Handlers": {"/": {"Path": "/srv/static"}}}
+            },
+            "Services": {
+                "svc:bp": {
+                    "Web": {
+                        "bp.tail1.ts.net:443": {"Handlers": {"/": {"Proxy": "unix:/run/bp/browser.sock"}}}
+                    }
+                }
+            }
+        }"#;
+        let handlers = serve_path_or_unix_handlers(cfg);
+        assert_eq!(handlers.len(), 3, "{handlers:?}");
+        assert!(handlers.iter().any(|h| h.service.is_none() && h.port == 8444 && h.target == "unix:/home/user/.backplane/web/browser.sock"));
+        assert!(handlers.iter().any(|h| h.service.is_none() && h.port == 8445 && h.target == "/srv/static"));
+        assert!(handlers.iter().any(|h| h.service.as_deref() == Some("svc:bp") && h.port == 443 && h.target == "unix:/run/bp/browser.sock"));
+
+        let diag = format_serve_root_required_diagnostic(cfg);
+        assert!(diag.contains(":8444 -> unix:/home/user/.backplane/web/browser.sock"), "{diag}");
+        assert!(diag.contains(":8445 -> /srv/static"), "{diag}");
+        assert!(diag.contains("sudo tailscale serve --https=8444 off"), "{diag}");
+        assert!(diag.contains("sudo tailscale serve --https=8445 off"), "{diag}");
+        assert!(diag.contains("sudo tailscale serve --service=svc:bp --https=443 off"), "{diag}");
+        assert!(!diag.contains("8451"), "normal loopback HTTP proxy is not offending: {diag}");
+
+        let fallback = format_serve_root_required_diagnostic("{}");
+        assert!(fallback.contains("401 Unauthorized: must be root to serve a path or Unix socket"), "{fallback}");
+        assert!(fallback.contains("sudo tailscale serve --https=<port> off"), "{fallback}");
+
+        // Legacy vs third-party classification & structured payload
+        let payload = serve_root_required_payload(cfg, Some(8451), Some("cancelled"));
+        assert_eq!(payload["blocked"], true);
+        assert_eq!(payload["httpsPort"], 8451);
+        assert_eq!(payload["lastError"], "cancelled");
+        assert_eq!(payload["backplaneLegacy"].as_array().unwrap().len(), 2, "both browser.sock handlers are legacy: {payload}");
+        assert_eq!(payload["thirdParty"].as_array().unwrap().len(), 1, "static path handler is third-party: {payload}");
+        assert_eq!(payload["thirdParty"][0]["port"], 8445);
+
+        // OS elevation command builder (pure, never spawns pkexec/osascript)
+        let one = vec![ServeRestrictedHandler { service: None, port: 8444, target: "unix:/home/user/.backplane/web/browser.sock".into() }];
+        assert!(one[0].is_backplane_legacy());
+        let (prog, argv) = elevated_serve_off_command("linux", "/usr/bin/tailscale", &one, true, true).unwrap();
+        assert_eq!(prog, "pkexec");
+        assert_eq!(argv, ["/usr/bin/tailscale", "serve", "--https=8444", "off"]);
+
+        let multi = vec![
+            one[0].clone(),
+            ServeRestrictedHandler { service: Some("svc:bp".into()), port: 443, target: "unix:/run/bp/browser.sock".into() },
+        ];
+        let (prog2, argv2) = elevated_serve_off_command("linux", "/usr/bin/tailscale", &multi, true, true).unwrap();
+        assert_eq!(prog2, "pkexec");
+        assert_eq!(argv2[0], "/bin/sh");
+        assert_eq!(argv2[1], "-c");
+        assert!(argv2[2].contains("'/usr/bin/tailscale' serve --https=8444 off && '/usr/bin/tailscale' serve --service=svc:bp --https=443 off"), "{argv2:?}");
+
+        assert!(elevated_serve_off_command("linux", "/usr/bin/tailscale", &one, false, true).unwrap_err().contains("sudo tailscale serve --https=8444 off"));
+        assert!(elevated_serve_off_command("linux", "/usr/bin/tailscale", &one, true, false).unwrap_err().contains("sudo tailscale serve --https=8444 off"));
+
+        let (mprog, margv) = elevated_serve_off_command("macos", "/Applications/Tailscale.app/Contents/MacOS/Tailscale", &one, false, false).unwrap();
+        assert_eq!(mprog, "osascript");
+        assert_eq!(margv[0], "-e");
+        assert!(margv[1].contains("with administrator privileges") && margv[1].contains("--https=8444 off"), "{margv:?}");
+
+        assert!(elevated_serve_off_command("windows", r"C:\Program Files\Tailscale\tailscale.exe", &one, false, false).unwrap_err().contains("Administrator"));
+
+        // Injection rejection in service name
+        let bad_svc = ServeRestrictedHandler { service: Some("svc:bp;rm -rf /".into()), port: 443, target: "unix:/a/browser.sock".into() };
+        assert!(bad_svc.off_args().is_none());
     }
     #[test] fn tailnet_named_peers_and_machines_json() {
         let n = named(" http://127.0.0.1:4002, ,http://box:3787 ");

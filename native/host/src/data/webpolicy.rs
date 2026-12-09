@@ -230,7 +230,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "notify.page"
         | "notify.page.act" => Denied,
         // Native Devices can approve, revoke and change ingress; its page also renders pending comparison codes.
-        "devices.page.act" => Denied,
+        "devices.page.act" | "tailscale.serve.fix" => Denied,
         // Controls host discovery, migration or ingress.
         "hub.offer.done"
         | "hub.offer.take"
