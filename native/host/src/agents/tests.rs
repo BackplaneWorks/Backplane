@@ -351,6 +351,33 @@ fn renames(ev: &[Value]) -> Vec<String> { ev.iter().filter(|e| is(e, "ThreadRena
     assert!(!proc::alive(pid), "the agent outlived shutdown"); assert!(!proc::alive(kid), "the agent's child outlived shutdown");
 }
 
+#[tokio::test(flavor = "multi_thread")] async fn ephemeral_mailcoord_claude_reaps_idle_process_and_resumes_cleanly() {
+    let sd = dir("idle-mc-bin");
+    let pidf = sd.join("claude.pid");
+    let body = format!(
+        "#!/bin/sh\necho $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'\nwhile IFS= read -r l; do\n  case \"$l\" in *'\"type\":\"user\"'*) printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-mc\"}}' '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}]}},\"session_id\":\"s-mc\"}}' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"session_id\":\"s-mc\",\"modelUsage\":{{\"m\":{{\"contextWindow\":200000}}}}}}' ;; esac\ndone\n",
+        p = pidf.display().to_string().replace('\\', "/")
+    );
+    script(&sd, "claude", &body);
+    let mc = "mailcoord-b1-idle1";
+    let (hub, ag, _h, _w) = start("idle-mc", |w| format!("{}{{\"$\":\"ThreadCreated\",\"id\":\"{mc}\",\"project\":\"p1\",\"title\":\"Triage\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000002}}\n", base_log(w, 1, "")), |_| Cli::standin(&sd)).await;
+    ag.set_idle_timeouts_for_test(Duration::from_secs(60), Duration::from_millis(250));
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":mc,"text":"triage once"})).await["ok"], true);
+    until(&hub, from, 20, |ev| ev.iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == mc && e["state"] == "completed")).await;
+    let pid: u32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+    // Ephemeral idle timeout reaps the parked claude process and retires its actor (#2258)
+    for _ in 0..80 { if !proc::alive(pid) && ag.actors() == 0 { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert!(!proc::alive(pid), "idle ephemeral mailcoord claude process should be reaped");
+    assert_eq!(ag.actors(), 0, "idle ephemeral actor should retire from Agents.actors");
+    // A later message seamlessly spawns a fresh process and completes without error
+    let from2 = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":mc,"text":"triage again"})).await["ok"], true);
+    until(&hub, from2, 20, |ev| ev.iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == mc && e["state"] == "completed")).await;
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2);
+    ag.shutdown();
+}
+
 // ---- restart recovery ----
 fn running_log(work: &Path, extra: &str) -> String { base_log(work, 1, &format!("{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"build it\",\"at\":1700000100}}\n{{\"$\":\"TurnChanged\",\"thread\":\"{T1}\",\"state\":\"running\",\"at\":1700000100}}\n{extra}")) }
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_marks_the_cut_turn_stopped_and_carries_it_on() {
@@ -900,8 +927,10 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"hello"})).await;
     for _ in 0..100 { if argfile.exists() { break } tokio::time::sleep(Duration::from_millis(50)).await }
     let mut got: Vec<String> = { let raw = std::fs::read_to_string(&argfile).unwrap(); let mut v: Vec<String> = raw.split('\0').map(str::to_string).collect(); v.pop(); v };
+    // System prompt goes via `--append-system-prompt-file` on every platform (#2258); verify it stays off argv and matches the fixture.
+    assert!(got.iter().any(|a| a == "--append-system-prompt-file"), "system prompt must use --append-system-prompt-file on every OS: {got:?}");
+    if let Some(i) = got.iter().position(|a| a == "--append-system-prompt-file") { got[i] = "--append-system-prompt".into(); if i + 1 < got.len() { got[i + 1] = std::fs::read_to_string(&got[i + 1]).unwrap() } }
     if cfg!(windows) {
-        if let Some(i) = got.iter().position(|a| a == "--append-system-prompt-file") { got[i] = "--append-system-prompt".into(); if i + 1 < got.len() { got[i + 1] = std::fs::read_to_string(&got[i + 1]).unwrap() } }
         if let Some(i) = got.iter().position(|a| a == "--settings") { if i + 1 < got.len() && !got[i + 1].trim_start().starts_with('{') { got[i + 1] = std::fs::read_to_string(&got[i + 1]).unwrap() } }
     }
     let want: Vec<String> = serde_json::from_str(include_str!("../../../../test/agents/fixtures/argv-default.json")).unwrap();

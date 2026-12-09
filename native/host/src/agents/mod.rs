@@ -103,7 +103,24 @@ pub fn handle() -> Option<Arc<Agents>> { HANDLE.get().cloned() }
 pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub guards: locks::Guards, stopped: std::sync::atomic::AtomicBool, carry_gone: std::sync::atomic::AtomicBool, carrying: std::sync::atomic::AtomicUsize, pub copy_point: StdMutex<(Vec<(String, String, bool)>, Vec<String>)>, pub works: StdMutex<HashMap<String, work::Ctl>>, pub work_lock: tokio::sync::Mutex<()>, pub tool_sets: StdMutex<Vec<Arc<dyn mcp::ToolSet>>>, pub stopped_by: StdMutex<HashMap<String, String>>, pub hub: Arc<Hub>, pub cli: Cli, pub host: host::HostInfo, world: Mutex<World>, actors: StdMutex<HashMap<String, mpsc::Sender<Cmd>>>, pub stats: Stats, n: AtomicU64,
     pub driver_asks: StdMutex<HashMap<String, String>>, pub mcp: std::sync::OnceLock<Arc<mcp::Mcp>>, gens: StdMutex<HashMap<String, String>>, pub parked: StdMutex<HashMap<String, mcp::Parked>>, pub order_asks: StdMutex<HashMap<String, crate::settings::order::Asked>>, pub mailroom: std::sync::OnceLock<Arc<dyn mailroom::Mailroom>>, /** the memory tree (bots/recall): a thread with infinite context starts each turn fresh with its view */ pub recall: std::sync::OnceLock<Arc<dyn recall::Recall>>, /** the account manager (set by the accounts mod): a thread bound to a named account is launched through it */ pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>, cut: StdMutex<Vec<String>>, /** the selected KiCad's env for the turn being started (kicadsel.rs), set with its prompt */ pub kicad_env: StdMutex<Vec<(String, String)>>,
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
-    /** snapguard.rs: each running turn's snapshot, review mode and deletion counts */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>> }
+    /** snapguard.rs: each running turn's snapshot, review mode and deletion counts */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
+    /** idle persistent-process reap timeouts in ms (0 disables): normal threads (default 15m) vs ephemeral mailcoord-/run* threads (default 60s) (#2258) */
+    idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64 }
+
+/// Default idle timeouts for persistent agent processes (`claude`, warm `agy`) between turns (#2258).
+pub const DEFAULT_IDLE_PROC_SECS: u64 = 900;
+pub const DEFAULT_EPHEMERAL_IDLE_SECS: u64 = 60;
+
+/// Resolves the idle-reap duration for `thread`: ephemeral mailroom/triage threads (`mailcoord-*`, `run*`)
+/// use `ephemeral_ms`, normal threads use `normal_ms`; `0` disables reaping for that class.
+pub(crate) fn idle_reap_timeout_ms(thread: &str, normal_ms: u64, ephemeral_ms: u64) -> Option<Duration> {
+    let ms = if crate::state::is_mail_run_id(thread) { ephemeral_ms } else { normal_ms };
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+fn env_secs_ms(var: &str, default_secs: u64) -> u64 {
+    std::env::var(var).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(default_secs).saturating_mul(1000)
+}
 
 pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
@@ -132,7 +149,9 @@ impl Agents {
     pub async fn start_host(hub: Arc<Hub>, cli: Cli, host: host::HostInfo) -> Result<Arc<Agents>> {
         let no_dir = cli.dir().is_none();
         let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: Mutex::new(crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default()), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
-            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()) });
+            mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
+            idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
+            idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)) });
         ag.world.lock().await.home = hub.cfg.home.to_string_lossy().into_owned();
         crate::present::bot_tasks::install_rpcs(&hub);
         // reap BEFORE the owner mark is set: marked children of this process (another test's, in a shared test binary) must not be taken for a dead hub's
@@ -291,6 +310,11 @@ impl Agents {
     pub fn carrying(&self) -> usize { self.carrying.load(std::sync::atomic::Ordering::SeqCst) }
     pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed); self.actors.lock().unwrap().clear(); }
     pub fn actors(&self) -> usize { self.actors.lock().unwrap().len() }
+    #[cfg(test)]
+    pub(crate) fn set_idle_timeouts_for_test(&self, normal: Duration, ephemeral: Duration) {
+        self.idle_normal_ms.store(normal.as_millis() as u64, Relaxed);
+        self.idle_ephemeral_ms.store(ephemeral.as_millis() as u64, Relaxed);
+    }
 
     /// Hub.turn then Hub.post.go: take the person's message, start or feed the thread's agent. Acknowledged after the events are durable.
     pub async fn deliver(self: &Arc<Self>, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> { self.deliver_as("user", thread, msg, text, origin, extra).await }
@@ -936,6 +960,8 @@ struct Actor {
     /// (`proc::terminate` -> Job Object / process group) if Claude does not acknowledge within `INTERRUPT_GRACE_MS`
     /// (for example while blocked inside a long foreground Bash/tool call).
     interrupt_deadline: Option<(u32, Instant)>,
+    /// When this actor's persistent child process became completely idle (for idle reaping, #2258).
+    idle_since: Option<Instant>,
 }
 
 /// Default grace period after a soft Claude `interrupt` before escalating to a full process-tree kill.
@@ -965,13 +991,62 @@ async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>>
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, idle_since: None } }
+
+    /// Whether this actor's live process is completely idle and safe to reap without disrupting any turn,
+    /// queued command, background shell task, pending approval/question, buffered progress, or Stop grace window.
+    fn can_reap_idle(&self) -> bool {
+        self.live_proc.is_some()
+            && !self.cx.running
+            && self.cmds.unread().is_empty()
+            && !self.cmds.open("")
+            && bg::running(&self.cx.bg) == 0
+            && self.asked.is_empty()
+            && self.interrupt_deadline.is_none()
+            && self.prog.pend.is_empty()
+            && self.live.is_empty()
+            && !self.next_ride
+    }
+
+    fn idle_timeout(&self) -> Option<Duration> {
+        idle_reap_timeout_ms(&self.th, self.ag.idle_normal_ms.load(Relaxed), self.ag.idle_ephemeral_ms.load(Relaxed))
+    }
+
+    /// Reaps an idle persistent agent process (`claude`, warm `agy`) after the idle timeout elapses.
+    /// For ephemeral mailroom/triage threads (`mailcoord-*`, `run*`), also retires this actor from `Agents.actors`
+    /// when no other task holds a sender handle and no commands are queued, preventing unbounded actor/process leaks.
+    async fn reap_idle(&mut self, rx: &mpsc::Receiver<Cmd>) -> bool {
+        if !self.can_reap_idle() { self.idle_since = None; return false }
+        self.idle_since = None;
+        self.ag.stats.procs_exited.fetch_add(1, Relaxed);
+        self.stop().await;
+        self.lines = None;
+        self.exit = None;
+        self.driver = None;
+        self.asked.clear();
+        self.cmds = cmds::Cmds::new();
+        self.wait.clear();
+        if crate::state::is_mail_run_id(&self.th) {
+            let mut m = self.ag.actors.lock().unwrap();
+            if m.get(&self.th).is_some_and(|tx| tx.strong_count() == 1) && rx.is_empty() {
+                m.remove(&self.th);
+                return true;
+            }
+        }
+        false
+    }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            if self.can_reap_idle() {
+                if self.idle_since.is_none() { self.idle_since = Some(Instant::now()); }
+            } else {
+                self.idle_since = None;
+            }
             let pace = self.pacing;
             let esc = self.interrupt_deadline.map(|(_, t)| t);
+            let idle = self.idle_since.and_then(|t| self.idle_timeout().map(|d| t + d));
             tokio::select! {
                 c = rx.recv() => match c { None => break, Some(c) => self.cmd(c).await },
                 b = recv_opt(&mut self.lines), if self.lines.is_some() && pace.map_or(true, |t| Instant::now() >= t) => match b {
@@ -981,6 +1056,7 @@ impl Actor {
                 e = exit_opt(&mut self.exit), if self.exit.is_some() => { self.exit = None; let e = e.unwrap_or(Exit { code: None, signal: None, stderr: String::new() }); self.gone(e).await }
                 _ = tokio::time::sleep_until(pace.unwrap_or_else(Instant::now).into()), if pace.is_some() => { self.pacing = None }
                 _ = tokio::time::sleep_until(esc.unwrap_or_else(Instant::now).into()), if esc.is_some() => { self.interrupt_escalate(false).await }
+                _ = tokio::time::sleep_until(idle.unwrap_or_else(Instant::now).into()), if idle.is_some() => { if self.reap_idle(&rx).await { break } }
                 _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() => { self.beat().await }
             }
         }
@@ -1827,14 +1903,16 @@ impl Actor {
         }
         let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed });
         let mut keep = vec![]; // the files Claude reads at its start, removed when it ends
-        // the MCP config holds the thread's key: on every platform it goes in a private file, never on the command line (`/proc/<pid>/cmdline` is world-readable on Linux, F-009)
-        { let name: String = th.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
-          keep.extend(rules::mcp_to_file(&mut args, &proc::run_dir(&self.ag.run_home()), &format!("{name}-{gen}-{}.mcp.json", proc::unique())).map_err(|e| format!("could not write the MCP config for Claude: {e}"))?); }
-        if cfg!(windows) {
+        // the MCP config holds the thread's key, and the system prompt can be ~30 KB: on every platform both go in
+        // private run files (0700 dir, 0600 file, removed when the process exits) instead of argv (F-009, #2258)
+        {
             let name: String = th.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
             let rdir = proc::run_dir(&self.ag.run_home());
+            keep.extend(rules::mcp_to_file(&mut args, &rdir, &format!("{name}-{gen}-{}.mcp.json", proc::unique())).map_err(|e| format!("could not write the MCP config for Claude: {e}"))?);
             keep.extend(rules::prompt_to_run_file(&mut args, &rdir, &format!("{name}-{gen}-{}.prompt.md", proc::unique())).map_err(|e| format!("could not write the system prompt for Claude: {e}"))?);
-            keep.extend(rules::json_to_file(&mut args, "--settings", &rdir, &format!("{name}-{gen}-{}.settings.json", proc::unique())).map_err(|e| format!("could not write the settings for Claude: {e}"))?);
+            if cfg!(windows) {
+                keep.extend(rules::json_to_file(&mut args, "--settings", &rdir, &format!("{name}-{gen}-{}.settings.json", proc::unique())).map_err(|e| format!("could not write the settings for Claude: {e}"))?);
+            }
         }
         if !acct_args.is_empty() { acct_args.extend(args); args = acct_args }
         if self.person { args.extend(person::CLAUDE_STRICT.iter().map(|x| x.to_string())) } // only this hub's MCP config; the person's user-level hooks, MCP servers and rules do not load
@@ -2143,6 +2221,19 @@ mod remake_tests {
         assert!(super::interrupt_acked(&json!({"type": "result", "subtype": "error_during_execution"})));
         assert!(!super::interrupt_acked(&json!({"type": "stream_event"})));
         assert!(!super::interrupt_acked(&json!({"type": "system", "subtype": "task_progress"})));
+    }
+    #[test] fn idle_reap_timeout_distinguishes_ephemeral_and_normal_threads() {
+        use std::time::Duration;
+        // Ephemeral mailroom/triage threads get the shorter ephemeral timeout (#2258)
+        for th in ["mailcoord-b1-turn1", "run-b1-1", "run1794092771", "peer~mailcoord-b1-2"] {
+            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 60_000), Some(Duration::from_secs(60)), "{th}");
+            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 0), None, "0 disables ephemeral reaping: {th}");
+        }
+        // Normal threads (including ones merely starting with "runner") get the normal timeout
+        for th in ["t1", "thread-abc", "runner-1", "improvement-1"] {
+            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 60_000), Some(Duration::from_secs(900)), "{th}");
+            assert_eq!(super::idle_reap_timeout_ms(th, 0, 60_000), None, "0 disables normal reaping: {th}");
+        }
     }
 }
 fn turn_timing_on() -> bool {

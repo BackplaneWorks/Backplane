@@ -683,8 +683,32 @@ mod reaper {
 #[cfg(any(target_os = "linux", windows))]
 mod reaper { pub fn add(_pid: u32) {} pub fn remove(_pid: u32) {} }
 
-pub(crate) fn watch_group(pid: u32) { reaper::add(pid); }
-pub(crate) fn unwatch_group(pid: u32) { reaper::remove(pid); }
+static LIVE_GROUPS: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeSet<u32>>> = std::sync::OnceLock::new();
+fn live_groups() -> &'static std::sync::Mutex<std::collections::BTreeSet<u32>> { LIVE_GROUPS.get_or_init(Default::default) }
+pub(crate) fn watch_group(pid: u32) {
+    if pid > 0 { live_groups().lock().unwrap_or_else(|e| e.into_inner()).insert(pid); }
+    reaper::add(pid);
+}
+pub(crate) fn unwatch_group(pid: u32) {
+    if pid > 0 { live_groups().lock().unwrap_or_else(|e| e.into_inner()).remove(&pid); }
+    reaper::remove(pid);
+}
+/// Ends every live tracked child process group (agents, browser helper, embedded helpers) on hub shutdown (`SIGTERM`/`SIGINT`/Ctrl+C):
+/// sends SIGTERM to all groups at once, waits up to `REAPER_GRACE`, then SIGKILLs any stragglers. Returns how many groups were tracked.
+pub fn shutdown_all() -> usize {
+    let pids: Vec<u32> = {
+        let mut g = live_groups().lock().unwrap_or_else(|e| e.into_inner());
+        let v: Vec<u32> = g.iter().copied().collect();
+        g.clear();
+        v
+    };
+    if pids.is_empty() { return 0 }
+    for &p in &pids { reaper::remove(p); }
+    let i32_pids: Vec<i32> = pids.iter().filter_map(|&p| i32::try_from(p).ok()).collect();
+    let killed = end_groups(&i32_pids, REAPER_GRACE);
+    eprintln!("agents: shutdown ended {} managed process group(s) ({killed} needed SIGKILL)", pids.len());
+    pids.len()
+}
 
 /// How long the reaper lets each agent group end on SIGTERM before SIGKILL (#1109: a Claude CLI killed outright in the middle of its OAuth refresh leaves its refresh lock behind,
 /// and every later start in that account folder refuses to refresh).
@@ -782,7 +806,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     let mut child = crate::memscope::spawn(crate::memscope::wrap("agent"), crate::memscope::Evidence::Stderr, make)?;
     let pid = child.id().unwrap_or(0);
     crate::plat::proc::adopt(pid, true); crate::memscope::cap_job(pid, "agent"); // Windows: its Job Object's memory limit (Linux: its scope)
-    reaper::add(pid);
+    watch_group(pid);
     let mut stdin = child.stdin.take().expect("piped"); let stdout = child.stdout.take().expect("piped"); let mut stderr = child.stderr.take().expect("piped");
     let (in_tx, mut in_rx) = mpsc::channel::<String>(IN_QUEUE);
     let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE);
@@ -796,7 +820,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
         let err = tail.await.unwrap_or_default();
         let e = match st { Ok(s) => Exit { code: s.code(), signal: crate::plat::proc::signal(&s), stderr: err }, Err(e) => Exit { code: None, signal: None, stderr: e.to_string() } };
         if pid > 0 { crate::plat::proc::kill_group(pid, crate::plat::proc::KILL); } // the group: anything the agent left behind
-        reaper::remove(pid);
+        unwatch_group(pid);
         let _ = exit_tx.send(e);
     });
     Ok(Proc { pid, input: in_tx, lines: out_rx, exit: exit_rx })
@@ -1416,5 +1440,16 @@ mod tests {
             assert_eq!(v["m"], mcp.as_str(), "{found:?}"); assert_eq!(v["a"], serde_json::json!(["--mcp-config", path.to_string_lossy(), "--add-dir", "C:\\Program Files\\x\\", "/k"]), "{found:?}");
         }
         drop(f); assert!(!path.exists());
+    }
+    #[test] fn watch_group_tracks_and_removes_live_pids() {
+        // Use a high sentinel PID that never collides with real processes
+        let fake_pid = u32::MAX - 7;
+        watch_group(fake_pid);
+        assert!(live_groups().lock().unwrap().contains(&fake_pid));
+        unwatch_group(fake_pid);
+        assert!(!live_groups().lock().unwrap().contains(&fake_pid));
+        // Zero PID is ignored
+        watch_group(0);
+        assert!(!live_groups().lock().unwrap().contains(&0));
     }
 }
