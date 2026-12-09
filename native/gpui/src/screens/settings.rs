@@ -1130,7 +1130,7 @@ fn setup_status(row: &Value) -> Option<(&'static str, &'static str)> {
     }
     if !row["provider"].is_string() {
         return match phase {
-            "retrying" => Some(("machines.setup.ui.connecting", "warn")),
+            "retrying" => Some(("machines.setup.ui.reconnecting", "warn")),
             _ => None,
         };
     }

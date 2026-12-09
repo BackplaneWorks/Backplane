@@ -698,6 +698,10 @@ export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
     }
     return { text, isError: false, dismissible: false };
   }
+  if (home.kind !== "local" && home.name) {
+    const text = t("home.remote.online", "Uberbot runs on {name}").replace("{name}", home.name);
+    return { text, isError: false, dismissible: false };
+  }
   return null;
 }
 
