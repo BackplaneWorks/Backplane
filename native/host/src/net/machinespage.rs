@@ -333,11 +333,16 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         // the always-on Cloud VM this computer made: how it is, what it costs, Restart, Resize, Delete
         r.extend(super::alwayson::rows::cloud_rows(&aon));
         let offer: Vec<&Value> = linked.iter().filter(|l| s(l, "state") == "paired" && setup_rows(l, f).is_empty()).collect();
-        let mut home_rows = super::homemove::rows(f.uber, f.home_at, f.info["home.move"].as_str().unwrap_or(""), &json!(offer));
-        if home_away { for x in &mut home_rows { if s(x, "label") == "Uberbot" {
-            x["note"] = json!(format!("Runs on {}, which is not answering right now. What you send waits here and goes when it is back. It can be moved once {} answers.", s(&at, "name"), s(&at, "name")));
-            x["buttons"] = json!([]); x["tone"] = json!("warn");
-        } } }
+        let home_rows = super::homemove::rows_with(
+            f.uber,
+            f.home_at,
+            f.info["home.move"].as_str().unwrap_or(""),
+            &json!(offer),
+            f.info["home.preflight"].as_str().unwrap_or(""),
+            f.info["home.reclaim"].as_str().unwrap_or(""),
+            f.info["home.reclaim.confirm"].as_str().unwrap_or("") == "1",
+            home_away,
+        );
         r.extend(home_rows);
     }
     // machines the linked ones are linked to: one press asks for a code through them, the person approves on that machine
@@ -505,6 +510,15 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
         "machine-home" => super::homemove::start(hub, value).await,
         "machine-home-replace" => super::homemove::start_with(hub, value, true).await,
         "machine-home-reclaim" => super::homemove::reclaim(hub).await,
+        "machine-home-reclaim-ask" => super::homemove::set_reclaim_confirm(hub, true).await,
+        "machine-home-reclaim-cancel" => super::homemove::set_reclaim_confirm(hub, false).await,
+        "machine-home-reclaim-dismiss" => super::homemove::dismiss_reclaim_info(hub).await,
+        "machine-home-dismiss" => Ok(super::homemove::dismiss(hub).await),
+        "machine-home-preflight" => super::homemove::preflight(hub, value).await,
+        "machine-enterprise-sync" => {
+            super::enterprise_hub::push_to_link_checked(hub, value).await?;
+            super::homemove::preflight(hub, value).await
+        }
         // the set-up list of a machine put away ("Not now"); the Machines page opened: the linked machines are asked about their agents
         "machine-steps-hide" => { hub.commit(&json!({"$":"SettingSet","key":hide_key(value),"value":"1","at":crate::hub::now_ms() / 1000})).await.map_err(|e| format!("{e:#}"))?; Ok(json!({})) }
         // the bot may, or may no longer, run builds and tools on a linked machine: the two values the second-machine prompt writes
@@ -728,7 +742,7 @@ mod tests {
         assert!(s(&rs[0], "note").contains("assistant runs on cloud-vm."));
         assert_eq!((rs[1]["step"].as_str(), s(&rs[1]["buttons"][0], "action")), (Some("done"), "machine-steps-hide"));
         assert_eq!(s(&rs[3], "note"), "Cloud VM · Connected · Uberbot runs here\nhttp://127.0.0.1:3796");
-        assert_eq!(rs[4]["buttons"], json!([{"label": "Move Uberbot back to this computer", "action": "machine-home", "value": "back", "on": false}, {"label": "Reclaim here now", "action": "machine-home-reclaim", "value": "reclaim", "on": false}]));
+        assert_eq!(rs[4]["buttons"], json!([{"label": "Move Uberbot back to this computer", "action": "machine-home", "value": "back", "on": false}, {"label": "Reclaim here now", "action": "machine-home-reclaim-ask", "value": "reclaim", "on": false}]));
         // put away: the machine's own row has the agents and the button
         let rs = page(&Facts { hidden: vec!["p1".into()], ..facts(&d, &info, &at) }, &|_| String::new());
         assert_eq!(labels(&rs)[..3], ["This computer: desk", "Your machines", "cloud-vm"]);
@@ -751,7 +765,9 @@ mod tests {
         assert!(!all.contains("is set up") && !all.contains("which stays on"), "no affirmative row under a machine that does not answer: {all}");
         assert!(rs[0]["note"].as_str().unwrap().ends_with(&format!("assistant on {name} is currently unreachable.")), "{}", rs[0]);
         let u = rs.iter().find(|r| s(r, "label") == "Uberbot").unwrap();
-        assert!(u["buttons"].as_array().unwrap().is_empty() && u["tone"] == "warn" && s(u, "note").contains("It can be moved once"), "no move while the home is away: {u}");
+        assert_eq!(u["tone"], "warn");
+        assert!(s(u, "note").contains("reclaim Uberbot on this computer now"), "reclaim recovery offered while home is away: {u}");
+        assert_eq!(u["buttons"], json!([{"label": "Reclaim here now", "action": "machine-home-reclaim-ask", "value": "reclaim", "on": false}]));
         assert!(!rs.iter().any(|r| r["buttons"].as_array().into_iter().flatten().any(|b| s(b, "action") == "machine-home")), "no press that moves the home");
         let m = rs.iter().find(|r| s(r, "label") == name).unwrap();
         assert!(m["buttons"].as_array().unwrap().is_empty() && s(m, "note").contains(&format!("cannot be checked or signed in while {name} does not answer")) && !s(m, "note").contains("Signed in:") && !s(m, "note").contains("Checking"), "no sign-in press and no claim about its agents: {m}");

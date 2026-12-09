@@ -41,7 +41,7 @@ pub struct Facts {
 }
 
 /// The move's phases a client has a line for; any other is said without one.
-const PHASES: &[&str] = &["checking", "copying", "files", "log", "switching", "back", "undoing"];
+const PHASES: &[&str] = &["checking", "copying", "files", "log", "switching", "back", "undoing", "retrying"];
 /// Phases that can also carry live `done` / `total` counts (`presence.moving.<phase>.progress`).
 const PROGRESS_PHASES: &[&str] = &["files", "log"];
 
@@ -115,7 +115,8 @@ pub fn presence_of(f: &Facts) -> Value {
                 (false, _, _) if known => format!("presence.moving.{phase}"),
                 (false, _, _) => "presence.moving".into(),
             };
-            ("moving", if known { phase } else { "moving" }, key, "", a)
+            let tone = if phase == "retrying" { "warn" } else { "" };
+            ("moving", if known { phase } else { "moving" }, key, tone, a)
         }
         // it said it is restarting (its link is quiet meanwhile, and is not counted away): nothing is wrong and it is coming back
         _ if !here && f.restarting => ("updating", "home.restarting", "presence.restarting".into(), "", vec![]),

@@ -31,8 +31,9 @@ pub fn lean_keeps(k: &str) -> bool {
     // the to-do panel reads the thread's list and whether it shows (small); the merge base (`todos.base.`) stays out
     if k.starts_with("todos.") && !k.starts_with("todos.base.") { return true }
     // The GPUI recent root and existing sidebar read only bounded navigation settings.
-    // a home move (net/homemove.rs): the uberbot's row says where it is going, and a moved chat is drawn from its new home
-    if ["home.moving", "home.at"].contains(&k) { return true }
+    // a home move (net/homemove.rs): the uberbot's row says where it is going, a moved chat is drawn from its new home,
+    // reclaim epoch/record keep post-reclaim status live, and `machine.steps.hide.*` hides dismissed set-up lists in GPUI Settings → Machines.
+    if ["home.moving", "home.at", "home.reclaim_epoch", "home.reclaim_record"].contains(&k) || k.starts_with("machine.steps.hide.") { return true }
     // Settings, Machines says whether the bot may run builds and tools on each paired machine (net/machinespage.rs `tools_allowed`): the
     // person's answers and the gate. Without them the desktop said "allowed" whatever the answer, and offered no Allow.
     if k.starts_with("bot.tools.") { return true }
