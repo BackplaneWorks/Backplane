@@ -457,9 +457,10 @@ impl Bots {
         }
         let uber_thread = w.triage_thread();
         let (urgent_d, stale_c) = decay_candidates(&w.focus, now);
-        let has_decay = !urgent_d.is_empty() || !stale_c.is_empty();
-        let (rhythm, morning_ev, eod_ev) = with_state(&self.hub, |st| {
+        let (rhythm, tb_decay_n, morning_ev, eod_ev) = with_state(&self.hub, |st| {
             let tz = tz_offset_for_state(st, now);
+            let tb_decay = focus::task_board_decay_ids(st, now, tz);
+            let has_decay = !urgent_d.is_empty() || !stale_c.is_empty() || !tb_decay.is_empty();
             let r = analyze_rhythm(&w.focus, &settings, now, tz, has_decay);
             let m = if r.morning_brief_due {
                 Some(synthesize_brief_event(self.id("fb", now), "morning", &w.focus, st, now, tz))
@@ -471,7 +472,7 @@ impl Bots {
             } else {
                 None
             };
-            (r, m, e)
+            (r, tb_decay.len(), m, e)
         });
 
         if let Some(ev) = morning_ev {
@@ -507,7 +508,12 @@ impl Bots {
                 "id": id,
                 "kind": "decay",
                 "day_key": rhythm.day_key,
-                "summary": format!("{} urgent decision(s), {} stale commitment(s) surfaced calmly.", urgent_d.len(), stale_c.len()),
+                "summary": format!(
+                    "{} urgent decision(s), {} stale commitment(s), {} task board item(s) surfaced calmly.",
+                    urgent_d.len(),
+                    stale_c.len(),
+                    tb_decay_n
+                ),
                 "at": now,
             });
             drop(w);
@@ -686,6 +692,53 @@ impl RpcHandler for FocusRpc {
                             "action": action,
                             "note": gs(p, "note"),
                             "delegated_thread": delegated_thread,
+                            "at": now,
+                        });
+                        if let Err(e) = hub.commit(&ev).await {
+                            return vec![err(id, &format!("{e:#}"))];
+                        }
+                    } else if let Some(tb_id) = rid.strip_prefix("task_board:") {
+                        let existing_item = with_state(hub, |st| {
+                            st.settings
+                                .get(&format!("board.{tb_id}"))
+                                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                                .map(|o| super::ledger::Item::stored(tb_id, &o))
+                        });
+                        let Some(mut item) = existing_item else {
+                            return vec![err(id, "task board item not found")];
+                        };
+                        if action == "delegate" {
+                            if item.project.is_empty() {
+                                return vec![err(id, "cannot delegate task board item without a target project")];
+                            }
+                            let prompt = if item.notes.trim().is_empty() {
+                                format!("Work on task board item '{}'.", item.title)
+                            } else {
+                                format!("Work on task board item '{}': {}", item.title, item.notes.trim())
+                            };
+                            if let Err(e) = self.0.inbox.launch(
+                                &uber_thread,
+                                json!({"project": item.project, "title": format!("Task: {}", item.title), "prompt": prompt}),
+                            ).await {
+                                return vec![err(id, &format!("failed to delegate task board item: {e}"))];
+                            }
+                            item.status = "doing".to_string();
+                        } else {
+                            item.status = match action.as_str() {
+                                "resume" => "doing",
+                                "done" => "done",
+                                "archive" => "dropped",
+                                "park" => "todo",
+                                _ => item.status.as_str(),
+                            }
+                            .to_string();
+                        }
+                        item.updated = now;
+                        item.by = "person".to_string();
+                        let ev = json!({
+                            "$": "SettingSet",
+                            "key": format!("board.{tb_id}"),
+                            "value": item.raw().to_string(),
                             "at": now,
                         });
                         if let Err(e) = hub.commit(&ev).await {

@@ -33,6 +33,8 @@ pub const DEADLINE_SOON_S: u64 = 24 * 3600;
 pub const STALE_IDLE_S: u64 = 48 * 3600;
 pub const EOD_MIN_WORK_SPAN_S: u64 = 2 * 3600;
 pub const EOD_FULL_DAY_SPAN_S: u64 = 7 * 3600;
+/// Earliest local minute-of-day (16:00) at which an adaptive End-of-Day Sweep may fire.
+pub const EOD_EARLIEST_LOCAL_MIN: u64 = 16 * 60;
 
 /// Event types owned by the Focus engine (all append-only).
 pub const FOCUS_EVENTS: [&str; 8] = [
@@ -788,21 +790,37 @@ pub fn analyze_rhythm(
     let decay_due = active && !in_burst && !morning_brief_due && cooldown_ok && has_decay_items;
 
     // 3. End-of-Day Sweep & Overnight Handoff: driven by actual work span & learned wind-down.
+    // Must only fire AFTER today's Morning Brief has been logged (with sufficient elapsed time)
+    // and within the afternoon/evening window (>= EOD_EARLIEST_LOCAL_MIN).
+    let morning_done_today = state.last_morning_day == day_key;
+    let morning_at = state
+        .latest_brief("morning")
+        .filter(|b| b.day_key == day_key)
+        .map(|b| b.at)
+        .unwrap_or(0);
+    let enough_time_since_morning =
+        morning_done_today && (morning_at == 0 || now.saturating_sub(morning_at) >= EOD_MIN_WORK_SPAN_S);
+
     let work_span = if today_start_at > 0 {
         now.saturating_sub(today_start_at)
     } else {
         0
     };
-    let worked_today = today_msgs.len() >= 3 || work_span >= EOD_MIN_WORK_SPAN_S;
+    let worked_today = work_span >= EOD_MIN_WORK_SPAN_S && today_msgs.len() >= 2;
+    let in_eod_window = now_min >= EOD_EARLIEST_LOCAL_MIN;
     let near_learned_wind_down = typical_end_min
+        .filter(|&end_m| end_m >= EOD_EARLIEST_LOCAL_MIN)
         .map(|end_m| now_min + 20 >= end_m && now_min <= end_m.saturating_add(45))
         .unwrap_or(false);
-    let evening_or_full_day = work_span >= EOD_FULL_DAY_SPAN_S || (work_span >= EOD_MIN_WORK_SPAN_S && now_min >= 17 * 60 + 30);
+    let evening_or_full_day = in_eod_window
+        && (work_span >= EOD_FULL_DAY_SPAN_S || (work_span >= EOD_MIN_WORK_SPAN_S && now_min >= 17 * 60 + 30));
     let eod_sweep_due = state.last_eod_day != day_key
         && active
         && !in_burst
         && !morning_brief_due
+        && enough_time_since_morning
         && worked_today
+        && in_eod_window
         && (near_learned_wind_down || evening_or_full_day);
 
     RhythmAnalysis {
@@ -840,6 +858,234 @@ pub fn decay_candidates(state: &FocusState, now: u64) -> (Vec<String>, Vec<Strin
         .map(|c| c.id.clone())
         .collect();
     (urgent_decisions, stale_commitments)
+}
+
+// ---------------------------------------------------------------------------
+// Task Board Bridge & Internal Thread Filtering
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct TaskBoardEntry {
+    item: super::ledger::Item,
+    due_at: u64,
+    idle_h: u64,
+    urgency: &'static str,
+    reason: String,
+    priority_rank: u8,
+    surface_in_radar: bool,
+    is_decay: bool,
+}
+
+fn parse_due_day(due: &str) -> Option<u64> {
+    if !super::ledger::date(due) {
+        return None;
+    }
+    let y = due[..4].parse::<u64>().ok()?;
+    let m = due[5..7].parse::<u64>().ok()?;
+    let d = due[8..10].parse::<u64>().ok()?;
+    Some(super::clock::days(y, m, d))
+}
+
+fn due_end_of_day_ts(due_day: u64, tz_offset_s: i64) -> u64 {
+    let local_end = (due_day + 1).saturating_mul(86400).saturating_sub(1);
+    if tz_offset_s >= 0 {
+        local_end.saturating_sub(tz_offset_s as u64)
+    } else {
+        local_end.saturating_add(tz_offset_s.unsigned_abs())
+    }
+}
+
+fn has_priority_token(s: &str) -> bool {
+    let low = s.to_ascii_lowercase();
+    if low.contains("high priority") || low.contains("high-priority") || low.contains("[!]") {
+        return true;
+    }
+    low.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|tok| matches!(tok, "p0" | "p1" | "urgent" | "critical" | "asap" | "blocker"))
+}
+
+fn is_high_priority_task(item: &super::ledger::Item) -> bool {
+    let first_note = item.notes.lines().next().unwrap_or("");
+    has_priority_token(&item.title) || has_priority_token(&item.group) || has_priority_token(first_note)
+}
+
+fn task_board_context(item: &super::ledger::Item) -> String {
+    let first_note: String = item
+        .notes
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(160)
+        .collect();
+    match (!item.group.is_empty(), !first_note.is_empty()) {
+        (true, true) => format!("{} · {}", item.group, first_note),
+        (false, true) => first_note,
+        (true, false) => format!("Task board · {}", item.group),
+        (false, false) => "Task board".to_string(),
+    }
+}
+
+fn task_board_owner_label(st: &crate::state::State, owner: &str) -> String {
+    if owner.is_empty() {
+        return String::new();
+    }
+    st.bots_nav
+        .get(owner)
+        .map(|b| b.name.clone())
+        .unwrap_or_else(|| owner.to_string())
+}
+
+fn open_task_board_entries(
+    st: &crate::state::State,
+    now: u64,
+    tz_offset_s: i64,
+) -> Vec<TaskBoardEntry> {
+    let (today_day, _) = local_day_and_minute(now, tz_offset_s);
+    let mut entries = Vec::new();
+    for (k, v) in st.settings_prefix("board.") {
+        let Some(id) = k.strip_prefix("board.") else { continue };
+        let Ok(o) = serde_json::from_str::<Value>(v) else { continue };
+        let item = super::ledger::Item::stored(id, &o);
+        if !matches!(item.status.as_str(), "doing" | "blocked" | "todo") {
+            continue;
+        }
+        let due_day = parse_due_day(&item.due);
+        let due_at = due_day.map(|d| due_end_of_day_ts(d, tz_offset_s)).unwrap_or(0);
+        let last_ts = item.updated.max(item.at);
+        let idle_h = if last_ts > 0 { now.saturating_sub(last_ts) / 3600 } else { 0 };
+        let overdue = due_day.is_some_and(|d| d < today_day);
+        let due_today = due_day.is_some_and(|d| d == today_day);
+        let due_soon = due_day.is_some_and(|d| d > today_day && d <= today_day + 2);
+        let stale = idle_h >= STALE_IDLE_S / 3600;
+        let high_prio = is_high_priority_task(&item);
+
+        let (urgency, reason, priority_rank, surface_in_radar, is_decay) = match item.status.as_str() {
+            "blocked" => {
+                let u = if overdue { "overdue" } else { "urgent" };
+                let r = if overdue {
+                    format!("Blocked · overdue ({})", item.due)
+                } else if due_today {
+                    "Blocked · due today".to_string()
+                } else if !item.due.is_empty() {
+                    format!("Blocked · due {}", item.due)
+                } else {
+                    "Blocked".to_string()
+                };
+                (u, r, if overdue { 0 } else { 1 }, true, true)
+            }
+            "doing" => {
+                let u = if overdue {
+                    "overdue"
+                } else if due_today {
+                    "urgent"
+                } else if due_soon || stale {
+                    "soon"
+                } else {
+                    "normal"
+                };
+                let r = if overdue {
+                    format!("Doing · overdue ({})", item.due)
+                } else if due_today {
+                    "Doing · due today".to_string()
+                } else if !item.due.is_empty() {
+                    format!("Doing · due {}", item.due)
+                } else if stale {
+                    format!("Doing · idle {}d", idle_h / 24)
+                } else {
+                    "Doing".to_string()
+                };
+                let pr = if overdue { 0 } else if due_today { 2 } else if stale { 3 } else { 4 };
+                (u, r, pr, true, overdue || due_today || stale)
+            }
+            _ => {
+                // "todo"
+                let surface = overdue || due_today || due_soon || high_prio || stale;
+                let u = if overdue {
+                    "overdue"
+                } else if due_today || high_prio {
+                    "urgent"
+                } else if due_soon || stale {
+                    "soon"
+                } else {
+                    "normal"
+                };
+                let r = if overdue {
+                    format!("Overdue · due {}", item.due)
+                } else if due_today {
+                    "Due today".to_string()
+                } else if high_prio && !item.due.is_empty() {
+                    format!("High priority · due {}", item.due)
+                } else if high_prio {
+                    "High priority".to_string()
+                } else if due_soon {
+                    format!("Due {}", item.due)
+                } else if stale {
+                    format!("Todo · idle {}d", idle_h / 24)
+                } else {
+                    "Todo".to_string()
+                };
+                let pr = if overdue { 0 } else if due_today { 2 } else if high_prio { 3 } else if due_soon { 5 } else { 6 };
+                (u, r, pr, surface, overdue || due_today || stale)
+            }
+        };
+        entries.push(TaskBoardEntry {
+            item,
+            due_at,
+            idle_h,
+            urgency,
+            reason,
+            priority_rank,
+            surface_in_radar,
+            is_decay,
+        });
+    }
+    entries.sort_by(|a, b| {
+        let da = if a.item.due.is_empty() { "9999-99-99" } else { a.item.due.as_str() };
+        let db = if b.item.due.is_empty() { "9999-99-99" } else { b.item.due.as_str() };
+        a.priority_rank
+            .cmp(&b.priority_rank)
+            .then_with(|| da.cmp(db))
+            .then_with(|| a.item.at.cmp(&b.item.at))
+            .then_with(|| a.item.id.cmp(&b.item.id))
+    });
+    entries
+}
+
+/// Task Board item IDs that warrant quiet decay surfacing (blocked, overdue, due today, or stale >= 48h).
+pub fn task_board_decay_ids(st: &crate::state::State, now: u64, tz_offset_s: i64) -> Vec<String> {
+    open_task_board_entries(st, now, tz_offset_s)
+        .into_iter()
+        .filter(|e| e.is_decay)
+        .map(|e| e.item.id)
+        .collect()
+}
+
+/// Returns true for internal coordination/mailroom/bot-pair threads that must not surface as
+/// user-facing shipped work or radar threads.
+pub fn is_internal_thread(st: &crate::state::State, tid: &str, t: &crate::state::Thread) -> bool {
+    if st.run_hidden(tid) || st.bot_threads_has(tid) || t.project.is_empty() {
+        return true;
+    }
+    let title_low = t.title.to_ascii_lowercase();
+    title_low.contains("private coordination") || t.title.contains(" <-> ")
+}
+
+fn is_internal_shipped_entry(st: &crate::state::State, entry: &Value) -> bool {
+    if let Some(tid) = entry["threadId"].as_str().filter(|s| !s.is_empty()) {
+        if crate::state::is_mail_run_id(tid) || st.run_hidden(tid) || st.bot_threads_has(tid) {
+            return true;
+        }
+        if let Some(t) = st.threads.get(tid) {
+            if is_internal_thread(st, tid, t) {
+                return true;
+            }
+        }
+    }
+    let title = entry["title"].as_str().unwrap_or("");
+    let title_low = title.to_ascii_lowercase();
+    title_low.contains("private coordination") || title.contains(" <-> ")
 }
 
 // ---------------------------------------------------------------------------
@@ -903,7 +1149,19 @@ pub fn build_view_payload(
     }
 
     let (urgent_d, stale_c) = decay_candidates(focus, now);
-    let rhythm = analyze_rhythm(focus, &settings, now, tz_offset_s, !urgent_d.is_empty() || !stale_c.is_empty());
+    let tb_entries = open_task_board_entries(st, now, tz_offset_s);
+    let tb_by_id: HashMap<&str, &TaskBoardEntry> = tb_entries
+        .iter()
+        .map(|e| (e.item.id.as_str(), e))
+        .collect();
+    let has_tb_decay = tb_entries.iter().any(|e| e.is_decay);
+    let rhythm = analyze_rhythm(
+        focus,
+        &settings,
+        now,
+        tz_offset_s,
+        !urgent_d.is_empty() || !stale_c.is_empty() || has_tb_decay,
+    );
 
     let pillar_titles: HashMap<&str, &str> = focus
         .pillars
@@ -992,6 +1250,42 @@ pub fn build_view_payload(
         }));
     }
 
+    // Surface active Task Board items (`doing`, `blocked`, and overdue/high-priority/stale `todo`) into Radar.
+    let active_pillars = focus.active_pillars();
+    for e in tb_entries.iter().filter(|e| e.surface_in_radar).take(10) {
+        let proj_title = st
+            .projects
+            .get(&e.item.project)
+            .map(|p| p.title.as_str())
+            .unwrap_or("");
+        let (pillar_id, pillar_title) = if !e.item.project.is_empty() {
+            active_pillars
+                .iter()
+                .find(|p| p.projects.iter().any(|pid| pid == &e.item.project))
+                .map(|p| (p.id.as_str(), p.title.as_str()))
+                .unwrap_or(("", ""))
+        } else {
+            ("", "")
+        };
+        radar.push(json!({
+            "id": format!("task_board:{}", e.item.id),
+            "source": "task_board",
+            "title": e.item.title,
+            "context": task_board_context(&e.item),
+            "owner": task_board_owner_label(st, &e.item.owner),
+            "projectId": e.item.project,
+            "projectTitle": proj_title,
+            "threadId": "",
+            "pillarId": pillar_id,
+            "pillarTitle": pillar_title,
+            "dueAt": e.due_at,
+            "idleHours": e.idle_h,
+            "urgency": e.urgency,
+            "reason": e.reason,
+            "status": e.item.status,
+        }));
+    }
+
     // Add live threads waiting on the person (`pending > 0`) or idle open threads (>= 48h).
     let mut live_threads: Vec<(&String, &crate::state::Thread)> = st
         .threads
@@ -1000,8 +1294,8 @@ pub fn build_view_payload(
             !t.deleted
                 && !t.archived
                 && t.settled_at == 0
+                && !is_internal_thread(st, tid, t)
                 && !seen_threads.contains(tid.as_str())
-                && !t.project.is_empty()
                 && (t.pending > 0 || (t.activity > 0 && now.saturating_sub(t.activity) >= STALE_IDLE_S))
         })
         .collect();
@@ -1173,13 +1467,52 @@ pub fn build_view_payload(
                     if let Some(&pt) = pillar_titles.get(c.pillar_id.as_str()) {
                         obj["pillarTitle"] = Value::String(pt.to_string());
                     }
+                } else if let Some(tb_id) = m["taskBoardId"]
+                    .as_str()
+                    .or_else(|| mid.strip_prefix("task_board:"))
+                    .filter(|s| !s.is_empty())
+                {
+                    let Some(entry) = tb_by_id.get(tb_id) else {
+                        return None;
+                    };
+                    obj["detail"] = Value::String(entry.reason.clone());
                 }
                 Some(obj)
             })
             .collect();
-        // Re-derive the summary lead line dynamically from live open decisions so counts never go stale after acting.
+        // Re-derive the summary lead line dynamically from live open decisions & active task board items so counts never go stale after acting.
+        let surfaced_tb: Vec<&TaskBoardEntry> = tb_entries.iter().filter(|e| e.surface_in_radar).collect();
+        let open_commitments: Vec<&FocusCommitment> = focus.commitments.values().filter(|c| c.is_open()).collect();
         let live_summary = if open_decs.is_empty() {
-            "All decisions cleared — focus on your active pillars.".to_string()
+            if !surfaced_tb.is_empty() {
+                let blocked_or_overdue = surfaced_tb
+                    .iter()
+                    .filter(|e| e.item.status == "blocked" || e.urgency == "overdue")
+                    .count();
+                let first = surfaced_tb[0].item.title.as_str();
+                if blocked_or_overdue > 0 {
+                    format!(
+                        "{} active task(s) on your task board ({} blocked/overdue); {} is first.",
+                        surfaced_tb.len(),
+                        blocked_or_overdue,
+                        first
+                    )
+                } else {
+                    format!(
+                        "{} active task(s) on your task board; {} is first.",
+                        surfaced_tb.len(),
+                        first
+                    )
+                }
+            } else if !open_commitments.is_empty() {
+                format!(
+                    "{} open commitment(s) on your radar; {} is first.",
+                    open_commitments.len(),
+                    open_commitments[0].title
+                )
+            } else {
+                "All decisions cleared — focus on your active pillars.".to_string()
+            }
         } else if b.summary.contains("decision") || b.summary.trim().is_empty() {
             let n = open_decs.len();
             let first = open_decs[0].title.as_str();
@@ -1212,13 +1545,36 @@ pub fn build_view_payload(
         })
     });
     let eod_sweep = focus.latest_brief("eod").map(|b| {
+        // Filter out internal mailcoord-* / run* / bot-pair coordination noise even from previously logged briefs.
+        let shipped: Vec<Value> = b
+            .shipped
+            .iter()
+            .filter(|s| !is_internal_shipped_entry(st, s))
+            .cloned()
+            .collect();
+        // Reconcile looseCommitments against live commitments and open Task Board items.
+        let loose_commitments: Vec<Value> = b
+            .loose_commitments
+            .iter()
+            .filter(|lc| {
+                let id = lc["id"].as_str().unwrap_or("");
+                if let Some(tb_id) = id.strip_prefix("task_board:") {
+                    tb_by_id.contains_key(tb_id)
+                } else if let Some(c) = focus.commitments.get(id) {
+                    c.is_open()
+                } else {
+                    true
+                }
+            })
+            .cloned()
+            .collect();
         json!({
             "id": b.id,
             "kind": b.kind,
             "dayKey": b.day_key,
             "summary": b.summary,
-            "shipped": b.shipped,
-            "looseCommitments": b.loose_commitments,
+            "shipped": shipped,
+            "looseCommitments": loose_commitments,
             "overnightProposals": b.overnight_proposals,
             "at": b.at,
         })
@@ -1267,18 +1623,30 @@ pub fn synthesize_brief_event(
     let day_key = day_key_for(now, tz_offset_s);
     let open_decs = focus.open_decisions(now);
     let pillars = focus.active_pillars();
+    let tb_entries = open_task_board_entries(st, now, tz_offset_s);
+    let surfaced_tb: Vec<&TaskBoardEntry> = tb_entries.iter().filter(|e| e.surface_in_radar).collect();
 
     if kind == "eod" {
         let (today_day, _) = local_day_and_minute(now, tz_offset_s);
-        let mut shipped: Vec<Value> = st
+        let mut shipped_threads: Vec<(&String, &crate::state::Thread)> = st
             .threads
             .iter()
-            .filter(|(_, t)| {
+            .filter(|(tid, t)| {
                 !t.deleted
+                    && !is_internal_thread(st, tid, t)
                     && t.activity > 0
                     && local_day_and_minute(t.activity, tz_offset_s).0 == today_day
                     && (t.settled_at > 0 || t.turn == crate::state::Turn::Completed)
             })
+            .collect();
+        shipped_threads.sort_by(|(aid, a), (bid, b)| {
+            (b.settled_at > 0)
+                .cmp(&(a.settled_at > 0))
+                .then_with(|| b.activity.cmp(&a.activity))
+                .then_with(|| aid.cmp(bid))
+        });
+        let mut shipped: Vec<Value> = shipped_threads
+            .into_iter()
             .take(5)
             .map(|(tid, t)| {
                 let proj = st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("");
@@ -1289,13 +1657,23 @@ pub fn synthesize_brief_event(
             shipped.push(json!({"title": "Active progress captured across workspace threads", "project": ""}));
         }
 
-        let loose_commitments: Vec<Value> = focus
+        let mut loose_commitments: Vec<Value> = focus
             .commitments
             .values()
             .filter(|c| c.is_open())
             .take(4)
-            .map(|c| json!({"id": c.id, "title": c.title, "owner": c.owner}))
+            .map(|c| json!({"id": c.id, "source": "commitment", "title": c.title, "owner": c.owner}))
             .collect();
+        for e in surfaced_tb.iter().take(6usize.saturating_sub(loose_commitments.len())) {
+            loose_commitments.push(json!({
+                "id": format!("task_board:{}", e.item.id),
+                "source": "task_board",
+                "title": e.item.title,
+                "owner": task_board_owner_label(st, &e.item.owner),
+                "status": e.item.status,
+                "reason": e.reason,
+            }));
+        }
 
         let mut overnight: Vec<Value> = vec![];
         for (idx, p) in pillars.iter().take(2).enumerate() {
@@ -1318,12 +1696,22 @@ pub fn synthesize_brief_event(
             }));
         }
 
-        let summary = format!(
-            "{} shipped today · {} pending decision(s) · {} overnight handoff proposal(s) ready.",
-            shipped.len(),
-            open_decs.len(),
-            overnight.len()
-        );
+        let summary = if loose_commitments.is_empty() {
+            format!(
+                "{} shipped today · {} pending decision(s) · {} overnight handoff proposal(s) ready.",
+                shipped.len(),
+                open_decs.len(),
+                overnight.len()
+            )
+        } else {
+            format!(
+                "{} shipped today · {} pending decision(s) · {} open commitment(s)/task(s) · {} overnight handoff proposal(s) ready.",
+                shipped.len(),
+                open_decs.len(),
+                loose_commitments.len(),
+                overnight.len()
+            )
+        };
         json!({
             "$": "FocusBriefLogged",
             "id": id,
@@ -1346,6 +1734,31 @@ pub fn synthesize_brief_event(
             })
             .collect();
         if top_movers.len() < 3 {
+            for e in surfaced_tb.iter().take(3 - top_movers.len()) {
+                top_movers.push(json!({
+                    "taskBoardId": e.item.id,
+                    "title": e.item.title,
+                    "detail": e.reason,
+                    "kind": "Task Board",
+                }));
+            }
+        }
+        if top_movers.len() < 3 {
+            for c in focus.commitments.values().filter(|c| c.is_open()).take(3 - top_movers.len()) {
+                let detail = if c.due_at > 0 {
+                    deadline_badge(c.due_at, now).1
+                } else {
+                    "Open commitment".to_string()
+                };
+                top_movers.push(json!({
+                    "id": c.id,
+                    "title": c.title,
+                    "detail": detail,
+                    "kind": "Commitment",
+                }));
+            }
+        }
+        if top_movers.len() < 3 {
             for p in pillars.iter().take(3 - top_movers.len()) {
                 top_movers.push(json!({"pillarId": p.id, "title": p.title, "detail": p.detail, "kind": "Pillar"}));
             }
@@ -1357,11 +1770,39 @@ pub fn synthesize_brief_event(
             .map(|d| json!({"decisionId": d.id, "title": d.title, "note": guardrail_note_for_kind(&d.kind, &d.staged_action)}))
             .collect();
 
-        let summary = format!(
-            "Top {} needle-movers ready · {} decision(s) waiting on your 1-click sign-off.",
-            top_movers.len(),
-            open_decs.len()
-        );
+        let summary = if open_decs.is_empty() && !surfaced_tb.is_empty() {
+            let blocked_or_overdue = surfaced_tb
+                .iter()
+                .filter(|e| e.item.status == "blocked" || e.urgency == "overdue")
+                .count();
+            if blocked_or_overdue > 0 {
+                format!(
+                    "Top {} needle-movers ready · {} active task(s) on your task board ({} blocked/overdue).",
+                    top_movers.len(),
+                    surfaced_tb.len(),
+                    blocked_or_overdue
+                )
+            } else {
+                format!(
+                    "Top {} needle-movers ready · {} active task(s) on your task board.",
+                    top_movers.len(),
+                    surfaced_tb.len()
+                )
+            }
+        } else if !surfaced_tb.is_empty() {
+            format!(
+                "Top {} needle-movers ready · {} decision(s) waiting on your 1-click sign-off · {} active task(s) on board.",
+                top_movers.len(),
+                open_decs.len(),
+                surfaced_tb.len()
+            )
+        } else {
+            format!(
+                "Top {} needle-movers ready · {} decision(s) waiting on your 1-click sign-off.",
+                top_movers.len(),
+                open_decs.len()
+            )
+        };
         json!({
             "$": "FocusBriefLogged",
             "id": id,
@@ -1634,5 +2075,176 @@ mod tests {
         assert_eq!(movers.len(), 1);
         assert_eq!(movers[0]["title"], "Approve Rev C stackup");
         assert!(after["morningBrief"]["summary"].as_str().unwrap().starts_with("1 decision needs"));
+    }
+
+    #[test]
+    fn task_board_bridges_into_radar_morning_brief_and_eod_sweep() {
+        let mut fs = FocusState::default();
+        let tz = -5 * 3600;
+        // 2026-12-08 14:00 EST
+        let d_today = super::super::clock::days(2026, 12, 8) * 86400 + 5 * 3600;
+        let now = d_today + 14 * 3600;
+
+        let mut st = crate::state::State::default();
+        st.settings.insert(SETTING_ENABLED.to_string(), "on".to_string());
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Hardware Rev C","path":"/tmp/p1","at":now - 7200}));
+
+        let add_board = |st: &mut crate::state::State, id: &str, item: Value| {
+            st.apply(&json!({"$":"SettingSet","key":format!("board.{id}"),"value":item.to_string(),"at":now}));
+        };
+        add_board(&mut st, "tb-blocked", json!({"id":"tb-blocked","title":"Fix SPI clock skew","status":"blocked","owner":"","project":"p1","due":"2026-12-08","group":"Bringup","notes":"Waiting on scope capture","at":now - 3600,"updated":now - 3600,"by":"person"}));
+        add_board(&mut st, "tb-doing", json!({"id":"tb-doing","title":"Route USB-C diff pair","status":"doing","owner":"","project":"p1","due":"","group":"Layout","notes":"","at":now - 3600,"updated":now - 1800,"by":"person"}));
+        add_board(&mut st, "tb-overdue", json!({"id":"tb-overdue","title":"Order Rev C stencil","status":"todo","owner":"","project":"p1","due":"2026-12-05","group":"","notes":"","at":now - 86400 * 4,"updated":now - 86400 * 4,"by":"person"}));
+        add_board(&mut st, "tb-high", json!({"id":"tb-high","title":"P0: Verify thermal shutdown","status":"todo","owner":"","project":"p1","due":"","group":"Safety","notes":"","at":now - 1800,"updated":now - 1800,"by":"person"}));
+        add_board(&mut st, "tb-normal", json!({"id":"tb-normal","title":"Clean up bench cables","status":"todo","owner":"","project":"","due":"","group":"","notes":"","at":now - 1800,"updated":now - 1800,"by":"person"}));
+        add_board(&mut st, "tb-done", json!({"id":"tb-done","title":"Ship Rev B","status":"done","owner":"","project":"p1","due":"","group":"","notes":"","at":now - 7200,"updated":now - 3600,"by":"person"}));
+
+        let snap = build_view_payload(&fs, &st, now, tz);
+        let radar = snap["radar"].as_array().unwrap();
+        let tb_ids: Vec<&str> = radar
+            .iter()
+            .filter(|r| r["source"].as_str() == Some("task_board"))
+            .filter_map(|r| r["id"].as_str())
+            .collect();
+        assert!(tb_ids.contains(&"task_board:tb-blocked"), "blocked task must appear in radar: {tb_ids:?}");
+        assert!(tb_ids.contains(&"task_board:tb-doing"), "doing task must appear in radar: {tb_ids:?}");
+        assert!(tb_ids.contains(&"task_board:tb-overdue"), "overdue todo must appear in radar: {tb_ids:?}");
+        assert!(tb_ids.contains(&"task_board:tb-high"), "high-priority todo must appear in radar: {tb_ids:?}");
+        assert!(!tb_ids.contains(&"task_board:tb-normal"), "low-priority fresh todo should not clutter radar");
+        assert!(!tb_ids.contains(&"task_board:tb-done"), "done task must never appear in radar");
+
+        // Decay candidates include blocked and overdue tasks.
+        let tb_decay = task_board_decay_ids(&st, now, tz);
+        assert!(tb_decay.contains(&"tb-blocked".to_string()));
+        assert!(tb_decay.contains(&"tb-overdue".to_string()));
+
+        // Morning brief surfaces Task Board items even with pillars: [] and decisions: [].
+        let mb_ev = synthesize_brief_event("mb-tb".into(), "morning", &fs, &st, now, tz);
+        fs.apply_event(&mb_ev);
+        let movers = mb_ev["top_movers"].as_array().unwrap();
+        assert_eq!(movers.len(), 3, "morning brief top_movers should fill from task board");
+        assert!(movers.iter().all(|m| m["kind"].as_str() == Some("Task Board")));
+        assert!(mb_ev["summary"].as_str().unwrap().contains("task board"));
+
+        // EOD sweep includes open Task Board items in loose_commitments.
+        let eod_ev = synthesize_brief_event("eod-tb".into(), "eod", &fs, &st, now, tz);
+        fs.apply_event(&eod_ev);
+        let loose = eod_ev["loose_commitments"].as_array().unwrap();
+        assert!(
+            loose.iter().any(|l| l["source"].as_str() == Some("task_board") && l["id"].as_str() == Some("task_board:tb-blocked")),
+            "eodSweep loose_commitments must include blocked task board items: {loose:?}"
+        );
+
+        // Marking tb-overdue done reconciles both radar and morningBrief.topMovers immediately.
+        add_board(&mut st, "tb-overdue", json!({"id":"tb-overdue","title":"Order Rev C stencil","status":"done","owner":"","project":"p1","due":"2026-12-05","group":"","notes":"","at":now - 86400 * 4,"updated":now + 10,"by":"person"}));
+        let snap_after = build_view_payload(&fs, &st, now + 10, tz);
+        let radar_after = snap_after["radar"].as_array().unwrap();
+        assert!(!radar_after.iter().any(|r| r["id"].as_str() == Some("task_board:tb-overdue")));
+        let movers_after = snap_after["morningBrief"]["topMovers"].as_array().unwrap();
+        assert!(!movers_after.iter().any(|m| m["taskBoardId"].as_str() == Some("tb-overdue")));
+    }
+
+    #[test]
+    fn eod_shipped_filters_internal_mailcoord_and_bot_pair_runs() {
+        let mut fs = FocusState::default();
+        let tz = -5 * 3600;
+        let d_today = super::super::clock::days(2026, 12, 8) * 86400 + 5 * 3600;
+        let now = d_today + 18 * 3600;
+
+        let mut st = crate::state::State::default();
+        st.settings.insert(SETTING_ENABLED.to_string(), "on".to_string());
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Backplane","path":"/tmp/bp","at":now - 7200}));
+
+        // Real user-facing shipped thread
+        st.apply(&json!({"$":"ThreadCreated","id":"t-real-1","project":"p1","title":"Fix impedance calculator","at":now - 3600}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-real-1","state":"completed","at":now - 600}));
+        st.apply(&json!({"$":"ThreadSettled","id":"t-real-1","at":now - 600}));
+
+        // Internal mailcoord private coordination lane
+        st.apply(&json!({"$":"ThreadCreated","id":"mailcoord-b1-turn42","project":"","title":"Bub: private coordination","at":now - 1200}));
+        st.apply(&json!({"$":"TurnChanged","thread":"mailcoord-b1-turn42","state":"completed","at":now - 300}));
+
+        // Internal run* bot-pair coordination thread
+        st.apply(&json!({"$":"ThreadCreated","id":"run1796747500-1","project":"p1","title":"Bub: Backplane-Perf <-> Bub","at":now - 900}));
+        st.apply(&json!({"$":"TurnChanged","thread":"run1796747500-1","state":"completed","at":now - 200}));
+
+        // Arbitrary thread registered via RunSet
+        st.apply(&json!({"$":"ThreadCreated","id":"t-botrun","project":"p1","title":"Routine check","at":now - 800}));
+        st.apply(&json!({"$":"RunSet","thread":"t-botrun","bot":"b1","conv":"routine:r1","mail":"","at":now - 800}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-botrun","state":"completed","at":now - 100}));
+
+        // Mirrored remote mailcoord thread
+        st.apply(&json!({"$":"ThreadCreated","id":"L~mailcoord-b1-turn9","project":"L~p1","title":"Bub: private coordination","at":now - 700}));
+        st.apply(&json!({"$":"TurnChanged","thread":"L~mailcoord-b1-turn9","state":"completed","at":now - 50}));
+
+        let eod_ev = synthesize_brief_event("eod-clean".into(), "eod", &fs, &st, now, tz);
+        let shipped = eod_ev["shipped"].as_array().unwrap();
+        assert_eq!(shipped.len(), 1, "only the real user-facing thread should be shipped: {shipped:?}");
+        assert_eq!(shipped[0]["threadId"], "t-real-1");
+        assert_eq!(shipped[0]["title"], "Fix impedance calculator");
+
+        // Even if a previously-logged EOD brief contained internal entries, build_view_payload strips them.
+        fs.apply_event(&json!({
+            "$": "FocusBriefLogged",
+            "id": "eod-legacy",
+            "kind": "eod",
+            "day_key": day_key_for(now, tz),
+            "summary": "Legacy EOD",
+            "shipped": [
+                {"threadId": "mailcoord-b1-turn42", "title": "Bub: private coordination", "project": ""},
+                {"threadId": "run1796747500-1", "title": "Bub: Backplane-Perf <-> Bub", "project": "Backplane"},
+                {"threadId": "t-real-1", "title": "Fix impedance calculator", "project": "Backplane"}
+            ],
+            "at": now
+        }));
+        let snap = build_view_payload(&fs, &st, now, tz);
+        let view_shipped = snap["eodSweep"]["shipped"].as_array().unwrap();
+        assert_eq!(view_shipped.len(), 1);
+        assert_eq!(view_shipped[0]["threadId"], "t-real-1");
+    }
+
+    #[test]
+    fn eod_sweep_never_fires_before_morning_brief_or_during_morning() {
+        let mut fs = FocusState::default();
+        let cfg = settings(true, false, "adaptive");
+        let tz = -5 * 3600;
+        let d1 = super::super::clock::days(2026, 12, 7) * 86400 + 5 * 3600; // 00:00 EST
+        let d2 = super::super::clock::days(2026, 12, 8) * 86400 + 5 * 3600; // 00:00 EST
+
+        // Prior day had morning-only messages (09:00 and 11:40 EST) -> typical_end_min = 11:40!
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d1 + 9 * 3600}));
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d1 + 11 * 3600 + 40 * 60}));
+
+        // Day 2: early activity at 04:00 EST + messages up to 11:33 EST (work_span = 7h33m, near prior 11:40).
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d2 + 4 * 3600}));
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d2 + 9 * 3600}));
+        let t_1133 = d2 + 11 * 3600 + 33 * 60;
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":t_1133}));
+
+        // 1. At 11:33 AM before Morning Brief: EOD MUST NOT fire!
+        let r_midday_before_mb = analyze_rhythm(&fs, &cfg, t_1133 + 60, tz, false);
+        assert!(!r_midday_before_mb.eod_sweep_due, "EOD must never fire at 11:33 AM or before Morning Brief");
+
+        // 2. Log Morning Brief at 11:38 AM -> 5 minutes later at 11:43 AM, EOD STILL MUST NOT fire!
+        let t_1138 = d2 + 11 * 3600 + 38 * 60;
+        fs.apply_event(&json!({
+            "$":"FocusBriefLogged","id":"mb-d2","kind":"morning",
+            "day_key":day_key_for(t_1138, tz),"summary":"Morning","at":t_1138
+        }));
+        let r_after_mb = analyze_rhythm(&fs, &cfg, t_1138 + 300, tz, false);
+        assert!(!r_after_mb.eod_sweep_due, "EOD must not fire in the morning or right after Morning Brief");
+
+        // 3. At 17:50 EST (afternoon/evening window, > 2h after Morning Brief): EOD SHOULD fire!
+        let t_1750 = d2 + 17 * 3600 + 50 * 60;
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":t_1750}));
+        let r_evening = analyze_rhythm(&fs, &cfg, t_1750 + 60, tz, false);
+        assert!(r_evening.eod_sweep_due, "EOD should fire in evening window after Morning Brief");
+
+        // 4. Even at 17:50 EST on a new day WITHOUT a Morning Brief logged yet, EOD must NOT precede Morning Brief.
+        let d3 = super::super::clock::days(2026, 12, 9) * 86400 + 5 * 3600;
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d3 + 9 * 3600}));
+        fs.apply_event(&json!({"$":"MessagePosted","role":"user","at":d3 + 17 * 3600 + 50 * 60}));
+        let r_no_mb = analyze_rhythm(&fs, &cfg, d3 + 17 * 3600 + 51 * 60, tz, false);
+        assert!(!r_no_mb.eod_sweep_due, "EOD must not fire before today's Morning Brief is logged");
     }
 }
