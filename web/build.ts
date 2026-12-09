@@ -459,6 +459,8 @@ async function buildInto(outDir: string): Promise<void> {
   };
 
   const entrypoints = [join(SRC_DIR, "app.ts"), join(SRC_DIR, "pair.ts")];
+  const wasmEntry = join(SRC_DIR, "wasm.ts");
+  if (existsSync(wasmEntry)) entrypoints.push(wasmEntry);
   const workerEntry = join(SRC_DIR, "viewers/mesh-worker.ts");
   if (existsSync(workerEntry)) entrypoints.push(workerEntry);
   const termEntry = join(SRC_DIR, "viewers/terminal.ts");
@@ -493,6 +495,12 @@ async function buildInto(outDir: string): Promise<void> {
   // Copy HTML shells, favicons, and lazy vendor assets (xterm.css loaded only when Terminal opens)
   writeFileSync(join(outDir, "index.html"), readFileSync(join(SRC_DIR, "index.html")));
   writeFileSync(join(outDir, "pair.html"), readFileSync(join(SRC_DIR, "pair.html")));
+  const wasmHtml = join(SRC_DIR, "wasm.html");
+  if (existsSync(wasmHtml)) writeFileSync(join(outDir, "wasm.html"), readFileSync(wasmHtml));
+  const wasmCss = join(SRC_DIR, "browser-mode/wasm.css");
+  if (existsSync(wasmCss)) writeFileSync(join(assetsDir, "wasm.css"), readFileSync(wasmCss));
+  const wasmCoreBin = join(WEB_DIR, "vendor/bp-wasm-core/bp-wasm-core.wasm");
+  if (existsSync(wasmCoreBin)) writeFileSync(join(assetsDir, "bp-wasm-core.wasm"), readFileSync(wasmCoreBin));
   writeFileSync(join(assetsDir, "style.css"), buildCss(), "utf8");
   const xtermCss = join(WEB_DIR, "vendor/xterm/xterm.css");
   if (existsSync(xtermCss)) writeFileSync(join(assetsDir, "xterm.css"), readFileSync(xtermCss));

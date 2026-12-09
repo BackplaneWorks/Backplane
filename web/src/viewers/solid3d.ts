@@ -390,6 +390,39 @@ export class Solid3DViewer {
     }
   }
 
+  /** Directly upload pre-tessellated triangles (e.g. from browser OCCT WASM / GLB / STL) without a hub. */
+  loadRawMesh(
+    key: string,
+    positions: Float32Array,
+    normals: Float32Array,
+    colors: Float32Array,
+    center: [number, number, number],
+    radius: number
+  ): void {
+    if (!this.gl) return;
+    this.activeKey = key;
+    this.clearParts();
+    this.deleteBatch(this.boardBatch);
+    const triCount = Math.floor(positions.length / 9);
+    const triColors = new Uint32Array(triCount);
+    for (let t = 0; t < triCount; t++) {
+      const base = t * 12;
+      const r = Math.max(0, Math.min(255, Math.round((colors[base] ?? 0.7) * 255)));
+      const g = Math.max(0, Math.min(255, Math.round((colors[base + 1] ?? 0.7) * 255)));
+      const b = Math.max(0, Math.min(255, Math.round((colors[base + 2] ?? 0.7) * 255)));
+      const a = colors[base + 3] ?? 1.0;
+      const tr = Math.max(0, Math.min(255, Math.round((1.0 - a) * 255)));
+      triColors[t] = ((tr << 24) | (r << 16) | (g << 8) | b) >>> 0;
+    }
+    this.boardBatch = this.uploadBatch(positions, normals, triColors, 0);
+    this.center = [center[0], center[1], center[2]];
+    this.target = [center[0], center[1], center[2]];
+    this.radius = Math.max(radius, 0.001);
+    this.fit();
+    this.cbs.onStatus?.("");
+    this.scheduleDraw();
+  }
+
   /** Handle a decoded binary CBOR solid/parts/part frame. */
   handleFrame(map: Record<string, CborValue>): void {
     const key = typeof map.key === "string" ? map.key : "";
