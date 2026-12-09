@@ -669,7 +669,13 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     } else if let Some(e) = inv["error"].as_str() { r.push(row("Add a device", &format!("Could not make an invitation: {e}."), vec![btn("Try again", "device-invite", "", false)])) }
     else { r.push(row("Add a device", "Generate a one-time link, QR code, and short code (valid 10 min).", vec![btn("Add a device", "device-invite", "", false)])) }
     let enabled = set(st, "web.enabled", "") == "1";
-    r.push(row("Browser access", "Pair a browser over HTTPS on your tailnet. A paired browser can use the terminal.",
+    let web_status: Value = info["web.status"].as_str().and_then(|v| serde_json::from_str(v).ok()).unwrap_or(Value::Null);
+    let browser_note = if enabled && web_status["available"] != true {
+        web_status["reason"].as_str().unwrap_or("Pair a browser over HTTPS on your tailnet. A paired browser can use the terminal.")
+    } else {
+        "Pair a browser over HTTPS on your tailnet. A paired browser can use the terminal."
+    };
+    r.push(row("Browser access", browser_note,
         vec![btn(if enabled { "Turn off" } else { "Turn on" }, "device-web-access", if enabled { "0" } else { "1" }, false)]));
     if enabled {
         for req in list["browserPending"].as_array().into_iter().flatten() {
@@ -1894,6 +1900,11 @@ mod tests {
                 .any(|button| button["action"] == "device-web-approve");
             assert_eq!(approve, enabled == "1");
         }
+        let info_reason = json!({"web.status": json!({"available": false, "reason": "Private HTTPS forwarding could not be verified. Backplane will retry."}).to_string()});
+        state.apply(&json!({"$":"SettingSet","key":"web.enabled","value":"1","at":2}));
+        let rows = devices(&state, &json!({}), &info_reason);
+        let browser = rows.iter().find(|r| r["label"] == "Browser access").unwrap();
+        assert_eq!(browser["note"], "Private HTTPS forwarding could not be verified. Backplane will retry.");
     }
     #[test] fn voice_choices_are_lit_from_the_lean_state() {
         let mut s = State::new(); s.lean = true;
