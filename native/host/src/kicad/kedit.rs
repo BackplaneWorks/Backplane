@@ -659,9 +659,13 @@ pub fn build(item: &Value) -> Result<Vec<Value>, String> {
         "wire" => { let pts = v.as_array().ok_or("wire is [[x, y], [x, y], ...]")?; if pts.len() < 2 { return Err("a wire has two points or more".into()) }
             pts.windows(2).map(|w| Ok(json!({"@type": format!("{ST}SchematicLine"), "type": "SLT_WIRE", "start": point(&w[0], "a wire point")?, "end": point(&w[1], "a wire point")?}))).collect::<Result<Vec<_>, String>>()? }
         "label" => { let ty = match v["type"].as_str().unwrap_or("local") { "global" => "GlobalLabel", "hier" | "hierarchical" => "HierarchicalLabel", _ => "LocalLabel" }; let at = point(&v["at"], "at")?;
-            vec![json!({"@type": format!("{ST}{ty}"), "position": at, "text": {"position": at, "text": text("text"), "attributes": {"size": {"x_nm": "1270000", "y_nm": "1270000"}}}})] }
+            let mut l = json!({"@type": format!("{ST}{ty}"), "position": at, "text": {"position": at, "text": text("text"), "attributes": {"size": {"x_nm": "1270000", "y_nm": "1270000"}}}});
+            // Which way the text runs from its anchor. KiCad takes none given as left, so a label on a pin
+            // that leaves its part to the right lies over the part unless the way is said.
+            if let Some(d) = v["dir"].as_str() { l["spin_style"] = json!(match d { "left" => "SLSS_LEFT", "right" => "SLSS_RIGHT", "up" | "top" => "SLSS_UP", "down" | "bottom" => "SLSS_BOTTOM", o => return Err(format!("label.dir is left, right, up or down, not `{o}`")) }) }
+            vec![l] }
         "junction" => vec![json!({"@type": format!("{ST}Junction"), "position": point(v, "junction")?})],
-        "no_connect" => vec![json!({"@type": format!("{ST}NoConnect"), "position": point(v, "no_connect")?})],
+        "no_connect" => vec![json!({"@type": format!("{ST}NoConnectMarker"), "position": point(v, "no_connect")?})],
         "symbol" => { let lib = text("lib"); let (nick, entry) = lib.split_once(':').ok_or("symbol.lib is Library:Symbol")?; let id = json!({"library_nickname": nick, "entry_name": entry});
             let mut s = json!({"@type": format!("{ST}SchematicSymbolInstance"), "position": point(&v["at"], "at")?, "definition": {"id": id}, "lib_id": id, "unit": {"unit": v["unit"].as_u64().unwrap_or(1)},
                 "transform": {"orientation": format!("SSO_{}", v["rot"].as_i64().unwrap_or(0))}, "reference_field": {"name": "Reference", "text": {"text": text("ref")}}});
@@ -1413,7 +1417,7 @@ const SHOWN: usize = 24;
 fn kind_of(raw: &Value) -> &'static str {
     match raw["@type"].as_str().unwrap_or("").rsplit('.').next().unwrap_or("") {
         "Track" => "track", "Arc" => "arc", "Via" => "via", "Zone" => "zone", "FootprintInstance" => "footprint", "SchematicSymbolInstance" => "symbol", "SchematicLine" => "wire",
-        "LocalLabel" | "GlobalLabel" | "HierarchicalLabel" => "label", "Junction" => "junction", "NoConnect" => "no_connect", "SheetSymbol" => "sheet", _ => "",
+        "LocalLabel" | "GlobalLabel" | "HierarchicalLabel" => "label", "Junction" => "junction", "NoConnectMarker" | "NoConnect" => "no_connect", "SheetSymbol" => "sheet", _ => "",
     }
 }
 
@@ -1619,7 +1623,8 @@ impl Run<'_> {
         let around = |pts: &[(f64, f64)], pad: f64| pts.iter().fold(None, |m: Option<(f64, f64, f64, f64)>, p| Some(match m { None => (p.0 - pad, p.1 - pad, p.0 + pad, p.1 + pad), Some(b) => (b.0.min(p.0 - pad), b.1.min(p.1 - pad), b.2.max(p.0 + pad), b.3.max(p.1 + pad)) }));
         if it["symbol"].is_object() { let mut pts: Vec<(f64, f64)> = pair(&it["symbol"]["at"]).into_iter().collect(); if let Some(t) = self.templates.get(&it.to_string()) { pts.extend(sym_pins(t).iter().map(|p| p.2)) } return around(&pts, 2.0) }
         if let Some(w) = it["wire"].as_array() { return around(&w.iter().filter_map(pair).collect::<Vec<_>>(), 0.3) }
-        if it["label"].is_object() { let (x, y) = pair(&it["label"]["at"])?; let l = it["label"]["text"].as_str().unwrap_or("").len() as f64 * 1.1; return Some((x - 0.5, y - 1.5, x + l, y + 0.5)) }
+        if it["label"].is_object() { let (x, y) = pair(&it["label"]["at"])?; let l = it["label"]["text"].as_str().unwrap_or("").len() as f64 * 1.1;
+            return Some(match it["label"]["dir"].as_str() { Some("right") => (x - 0.5, y - 1.5, x + l, y + 0.5), Some("up" | "top") => (x - 1.5, y - l, x + 0.5, y + 0.5), Some("down" | "bottom") => (x - 1.5, y - 0.5, x + 0.5, y + l), _ => (x - l, y - 1.5, x + 0.5, y + 0.5) }) }
         for k in ["junction", "no_connect"] { if let Some(p) = pair(&it[k]) { return around(&[p], 0.3) } }
         None
     }
@@ -2533,6 +2538,13 @@ mod tests {
         let s = &build(&json!({"symbol": {"lib": "Connector:TestPoint", "ref": "TP1", "value": "CLK", "at": [250.19, 60.96]}})).unwrap()[0];
         assert_eq!((s["definition"]["id"].clone(), text2(&s["reference_field"]), text2(&s["value_field"]), s["transform"]["orientation"].clone()), (json!({"library_nickname": "Connector", "entry_name": "TestPoint"}), "TP1", "CLK", json!("SSO_0")));
         assert_eq!(build(&json!({"label": {"text": "CLK", "at": [1, 2], "type": "global"}})).unwrap()[0]["@type"], json!("type.googleapis.com/kiapi.schematic.types.GlobalLabel"));
+        let l = &build(&json!({"label": {"text": "CLK", "at": [1.27, 2.54], "dir": "right"}})).unwrap()[0];
+        assert_eq!((l["@type"].clone(), l["spin_style"].clone(), l["position"].clone()), (json!("type.googleapis.com/kiapi.schematic.types.LocalLabel"), json!("SLSS_RIGHT"), json!({"x_nm": "1270000", "y_nm": "2540000"})));
+        assert!(build(&json!({"label": {"text": "CLK", "at": [1, 2]}})).unwrap()[0]["spin_style"].is_null() && build(&json!({"label": {"text": "CLK", "at": [1, 2], "dir": "north"}})).unwrap_err().contains("label.dir"));
+        // KiCad's name for the marker is NoConnectMarker: "NoConnect" is no type of its API and the add was refused whole.
+        let n = &build(&json!({"no_connect": [2.54, 5.08]})).unwrap()[0];
+        assert_eq!(n, &json!({"@type": "type.googleapis.com/kiapi.schematic.types.NoConnectMarker", "position": {"x_nm": "2540000", "y_nm": "5080000"}}));
+        assert_eq!((kind_of(n), kind_of(&json!({"@type": "type.googleapis.com/kiapi.schematic.types.Junction"}))), ("no_connect", "junction"));
         assert_eq!(build(&json!({"@type": "x", "a": 1})).unwrap(), vec![json!({"@type": "x", "a": 1})]);
         assert!(build(&json!({"track": {"from": [1, 2]}})).is_err() && build(&json!({"blob": 1})).unwrap_err().contains("cannot add `blob`"));
     }
