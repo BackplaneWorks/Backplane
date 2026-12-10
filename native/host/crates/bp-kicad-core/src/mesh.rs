@@ -215,13 +215,15 @@ fn block(ts: &[u32], all: &[STri], rx: u32, ry: u32, bg: u32, px: &mut [u32], st
 }
 /// Seq.go, Tile.b16, Tile.b8, Blk.four: the n-px square at (rx, ry) split to quadrants, each with the triangles that reach it, down to
 /// 4x4 blocks. `px` is the region's pixels from this square's corner on; no triangle leaves them as they were (the ground).
-fn square(ts: &[u32], all: &[STri], rx: u32, ry: u32, n: u32, bg: u32, px: &mut [u32], base: usize, stride: usize) {
+/// `scratch` holds one reusable triangle-id buffer per subdivision level (64 -> 32 -> 16 -> 8 -> 4).
+fn square(ts: &[u32], all: &[STri], rx: u32, ry: u32, n: u32, bg: u32, px: &mut [u32], base: usize, stride: usize, scratch: &mut [Vec<u32>]) {
     if ts.is_empty() { return }
     if n == 4 { block(ts, all, rx, ry, bg, &mut px[base..], stride); return }
-    let h = n / 2; let mut q = Vec::with_capacity(ts.len());
+    let h = n / 2;
+    let (q, rest) = scratch.split_first_mut().expect("region subdivision depth fits scratch");
     for (dx, dy) in [(0, 0), (h, 0), (0, h), (h, h)] {
         q.clear(); q.extend(ts.iter().copied().filter(|id| meets(&all[*id as usize], rx + dx, ry + dy, h)));
-        square(&q, all, rx + dx, ry + dy, h, bg, px, base + dy as usize * stride + dx as usize, stride);
+        square(q, all, rx + dx, ry + dy, h, bg, px, base + dy as usize * stride + dx as usize, stride, rest);
     }
 }
 
@@ -258,22 +260,29 @@ pub fn render(w: u32, h: u32, ts: &[Tri3], c: &Cam, bg: u32) -> Vec<u8> {
     });
     made.sort_by_key(|m| std::cmp::Reverse(m.0)); // the last block's triangles come first
     let mut all = Vec::with_capacity(made.iter().map(|m| m.1.0.len()).sum());
-    let mut lists: Vec<Vec<u32>> = vec![vec![]; regions];
+    let mut lists: Vec<Vec<u32>> = (0..regions)
+        .map(|r| Vec::with_capacity(made.iter().map(|m| m.1.1[r].len()).sum()))
+        .collect();
     for (_, (st, bins)) in made {
         let at = all.len() as u32;
         all.extend(st);
         for (l, b) in lists.iter_mut().zip(bins) { l.extend(b.into_iter().map(|i| at + i)) }
     }
-    // the regions on the frame, drawn over the cores; each answers its own 64 x 64 pixels
-    let on: Vec<u32> = (0..regions as u32).filter(|r| (r % cols) * REGION < w && (r / cols) * REGION < h).collect();
+    // only regions with triangles need rasterizing; empty regions keep the background colour directly
+    let bg_rgb = [(bg >> 16) as u8, (bg >> 8) as u8, bg as u8];
+    let mut out = vec![0u8; w as usize * h as usize * 3];
+    for p in out.chunks_exact_mut(3) { p.copy_from_slice(&bg_rgb); }
+    let on: Vec<u32> = (0..regions as u32)
+        .filter(|&r| (r % cols) * REGION < w && (r / cols) * REGION < h && !lists[r as usize].is_empty())
+        .collect();
     let (all, lists) = (&all, &lists);
     let drawn = deal(on.len(), &|i| {
         let r = on[i]; let (x, y) = ((r % cols) * REGION, (r / cols) * REGION);
         let mut px = vec![bg; (REGION * REGION) as usize];
-        square(&lists[r as usize], all, x, y, REGION, bg, &mut px, 0, REGION as usize);
+        let mut scratch: [Vec<u32>; 4] = Default::default();
+        square(&lists[r as usize], all, x, y, REGION, bg, &mut px, 0, REGION as usize, &mut scratch);
         px
     });
-    let mut out = vec![0u8; w as usize * h as usize * 3];
     for (i, px) in drawn {
         let r = on[i]; let (x0, y0) = ((r % cols) * REGION, (r / cols) * REGION);
         for y in y0..(y0 + REGION).min(h) { for x in x0..(x0 + REGION).min(w) {
