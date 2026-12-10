@@ -42,7 +42,55 @@ fn keyed_ref(b: &[Value]) -> bool {
     b.iter().all(|v| ident_ref(v).is_some_and(|id| seen.insert(id)))
 }
 
-fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mut Vec<Op>, fuel: &mut usize, skip_shown: &[&str]) -> bool {
+/// Context for resolving elided `shown.<key>` placeholders directly from shared `SnapFields`
+/// without deep-cloning the 14 sidebar subtrees into every `body`.
+pub struct SnapDiffCtx<'a> {
+    pub old_snap: Option<&'a crate::present::screen::SnapFields>,
+    pub new_snap: Option<&'a crate::present::screen::SnapFields>,
+    pub old_bots_in_body: bool,
+    pub new_bots_in_body: bool,
+    pub skip_inv: bool,
+}
+
+#[inline]
+fn resolve_snap_val<'a>(
+    key: &str,
+    body_val: &'a Value,
+    snap: Option<&'a crate::present::screen::SnapFields>,
+    bots_in_body: bool,
+) -> &'a Value {
+    if let Some(s) = snap {
+        if !(bots_in_body && key == "bots") {
+            if let Some(v) = s.fields.get(key) {
+                return v;
+            }
+        }
+    }
+    body_val
+}
+
+fn hydrate_shown_clone(
+    m: &serde_json::Map<String, Value>,
+    snap: Option<&crate::present::screen::SnapFields>,
+    bots_in_body: bool,
+) -> Value {
+    let mut out = serde_json::Map::with_capacity(m.len());
+    for (k, v) in m {
+        let val = resolve_snap_val(k.as_str(), v, snap, bots_in_body);
+        out.insert(k.clone(), val.clone());
+    }
+    Value::Object(out)
+}
+
+fn diff_node<'a>(
+    o: &'a Value,
+    n: &'a Value,
+    at: &mut Vec<StepRef<'a>>,
+    ops: &mut Vec<Op>,
+    fuel: &mut usize,
+    skip_shown: &[&str],
+    snap_ctx: Option<&SnapDiffCtx<'a>>,
+) -> bool {
     if *fuel == 0 { return false }
     *fuel -= 1;
     match (o, n) {
@@ -60,31 +108,74 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
             true
         }
         (Value::Object(a), Value::Object(b)) => {
+            let in_shown = matches!(at.as_slice(), [StepRef::Key("shown")]);
             if a.len() == b.len() {
                 let ops_mark = ops.len();
                 let fuel_mark = *fuel;
                 let mut matched = true;
-                let in_shown = !skip_shown.is_empty() && matches!(at.as_slice(), [StepRef::Key("shown")]);
                 let child_skip: &[&str] = if at.is_empty() { skip_shown } else { &[] };
+                let child_snap = if at.is_empty() { snap_ctx } else { None };
+                let same_snap_id = in_shown && snap_ctx.is_some_and(|sc| {
+                    matches!((sc.old_snap, sc.new_snap), (Some(os), Some(ns)) if os.id != 0 && os.id == ns.id)
+                });
+                let skip_inv = in_shown && snap_ctx.is_some_and(|sc| sc.skip_inv);
                 for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
                     if ka != kb {
                         matched = false;
                         break;
                     }
-                    if in_shown && skip_shown.contains(&ka.as_str()) {
-                        continue;
+                    if in_shown {
+                        let kstr = ka.as_str();
+                        if !skip_shown.is_empty() && skip_shown.contains(&kstr) {
+                            continue;
+                        }
+                        if let Some(sc) = snap_ctx {
+                            if same_snap_id
+                                && crate::present::screen::SNAP_SHOWN_KEYS.contains(&kstr)
+                                && !(kstr == "bots" && (sc.old_bots_in_body || sc.new_bots_in_body))
+                            {
+                                continue;
+                            }
+                            if skip_inv && crate::present::screen::INV_SHOWN_KEYS.contains(&kstr) {
+                                continue;
+                            }
+                            let rx = resolve_snap_val(kstr, x, sc.old_snap, sc.old_bots_in_body);
+                            let ry = resolve_snap_val(kstr, y, sc.new_snap, sc.new_bots_in_body);
+                            at.push(StepRef::Key(kstr));
+                            if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
+                            at.pop();
+                            continue;
+                        }
                     }
                     at.push(StepRef::Key(ka.as_str()));
-                    if !diff_node(x, y, at, ops, fuel, child_skip) { return false }
+                    if !diff_node(x, y, at, ops, fuel, child_skip, child_snap) { return false }
                     at.pop();
                 }
                 if !matched {
                     ops.truncate(ops_mark);
                     *fuel = fuel_mark;
-                    ops.push(Op::Set(materialize_path(at), n.clone()));
+                    let val = if in_shown {
+                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some()) {
+                            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body)
+                        } else {
+                            n.clone()
+                        }
+                    } else {
+                        n.clone()
+                    };
+                    ops.push(Op::Set(materialize_path(at), val));
                 }
             } else {
-                ops.push(Op::Set(materialize_path(at), n.clone()));
+                let val = if in_shown {
+                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some()) {
+                        hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body)
+                    } else {
+                        n.clone()
+                    }
+                } else {
+                    n.clone()
+                };
+                ops.push(Op::Set(materialize_path(at), val));
             }
             true
         }
@@ -99,7 +190,7 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
                         break;
                     }
                     at.push(StepRef::At(i));
-                    if !diff_node(x, y, at, ops, fuel, &[]) { return false }
+                    if !diff_node(x, y, at, ops, fuel, &[], None) { return false }
                     at.pop();
                 }
                 if same_idents {
@@ -125,7 +216,7 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
                 ops.push(Op::Rebuild(materialize_path(at), specs));
                 for (i, j) in reused {
                     at.push(StepRef::At(j));
-                    if !diff_node(&a[i], &b[j], at, ops, fuel, &[]) { return false }
+                    if !diff_node(&a[i], &b[j], at, ops, fuel, &[], None) { return false }
                     at.pop();
                 }
             } else {
@@ -151,7 +242,17 @@ pub fn diff_skip_shown(old: &Value, new: &Value, skip_shown: &[&str]) -> Option<
     let mut ops: Vec<Op> = Vec::new();
     let mut at: Vec<StepRef<'_>> = Vec::with_capacity(16);
     let mut fuel = FUEL;
-    if !diff_node(old, new, &mut at, &mut ops, &mut fuel, skip_shown) { return None }
+    if !diff_node(old, new, &mut at, &mut ops, &mut fuel, skip_shown, None) { return None }
+    Some(ops)
+}
+
+/// Like `diff_skip_shown`, but resolves elided `shown.<key>` placeholders directly from `SnapDiffCtx`
+/// without cloning the 14 sidebar subtrees into `old` or `new`.
+pub fn diff_with_snaps<'a>(old: &'a Value, new: &'a Value, snap_ctx: &SnapDiffCtx<'a>) -> Option<Vec<Op>> {
+    let mut ops: Vec<Op> = Vec::new();
+    let mut at: Vec<StepRef<'_>> = Vec::with_capacity(16);
+    let mut fuel = FUEL;
+    if !diff_node(old, new, &mut at, &mut ops, &mut fuel, &[], Some(snap_ctx)) { return None }
     Some(ops)
 }
 
@@ -167,11 +268,38 @@ fn unkeyed(a: &[Value], b: &[Value]) -> Vec<Spec> {
 
 fn path_json(p: &[Step]) -> Value { Value::Array(p.iter().map(|s| match s { Step::Key(k) => json!(k), Step::At(i) => json!(i) }).collect()) }
 
+fn path_into_json(p: Vec<Step>) -> Value {
+    Value::Array(p.into_iter().map(|s| match s {
+        Step::Key(k) => Value::String(k),
+        Step::At(i) => json!(i),
+    }).collect())
+}
+
 /// The ops as the wire carries them. A set of the very draft the request carried goes as ["t", path].
 pub fn ops_json(ops: &[Op], draft: &str) -> Value {
     Value::Array(ops.iter().map(|op| match op {
         Op::Set(p, v) => if !draft.is_empty() && v.as_str() == Some(draft) { json!(["t", path_json(p)]) } else { json!(["s", path_json(p), v]) },
         Op::Rebuild(p, ss) => json!(["a", path_json(p), ss.iter().map(|s| match s { Spec::Old(i) => json!([0, i]), Spec::New(v) => json!([1, v]) }).collect::<Vec<_>>()]),
+    }).collect())
+}
+
+/// Move-based variant of `ops_json` that avoids cloning/re-serializing every `Value` inside `Op::Set` and `Spec::New`.
+pub fn ops_into_json(ops: Vec<Op>, draft: &str) -> Value {
+    Value::Array(ops.into_iter().map(|op| match op {
+        Op::Set(p, v) => {
+            if !draft.is_empty() && v.as_str() == Some(draft) {
+                Value::Array(vec![Value::String("t".into()), path_into_json(p)])
+            } else {
+                Value::Array(vec![Value::String("s".into()), path_into_json(p), v])
+            }
+        }
+        Op::Rebuild(p, ss) => {
+            let specs = Value::Array(ss.into_iter().map(|s| match s {
+                Spec::Old(i) => Value::Array(vec![json!(0), json!(i)]),
+                Spec::New(v) => Value::Array(vec![json!(1), v]),
+            }).collect());
+            Value::Array(vec![Value::String("a".into()), path_into_json(p), specs])
+        }
     }).collect())
 }
 

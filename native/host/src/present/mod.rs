@@ -49,6 +49,9 @@ mod native_sidebar;
 pub trait Screen: Send + Sync {
     fn name(&self) -> &'static str;
     fn view(&self, params: &Value) -> Option<Value>;
+    fn view_presented(&self, params: &Value) -> Option<crate::presenter::Presented> {
+        self.view(params).map(|value| crate::presenter::Presented { value, snap: None, snap_bots_in_body: false })
+    }
 }
 
 pub struct Routed { helper: Arc<dyn Presenter>, screens: Vec<Box<dyn Screen>>, dump: Option<Mutex<std::fs::File>> }
@@ -91,6 +94,15 @@ impl Presenter for Routed {
             let out = self.helper.view(params).await?;
             self.dump(params, &out);
             Ok(out)
+        })
+    }
+    fn view_presented<'a>(&'a self, params: &'a Value) -> Fut<'a, crate::presenter::Presented> {
+        Box::pin(async move {
+            let reads = params.get("reads").and_then(Value::as_array).map_or(false, |r| r.iter().any(|x| x["kind"] != "fab.look")) && !self.helper.absent();
+            if !reads { for s in &self.screens { if let Some(p) = s.view_presented(params) { return Ok(p) } } }
+            let out = self.helper.view(params).await?;
+            self.dump(params, &out);
+            Ok(crate::presenter::Presented { value: out, snap: None, snap_bots_in_body: false })
         })
     }
     fn ping(&self) -> Fut<'_, ()> { self.helper.ping() }

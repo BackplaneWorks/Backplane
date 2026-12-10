@@ -148,13 +148,18 @@ fn thread_row(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
 fn thread_row_with(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str) -> Value {
     let t = f.t; let off = t.src.is_none();
     let provider = t.thread.or_else(|| t.src.and_then(|s| s.threads.get(t.id.as_ref()))).map_or("", |x| x.provider.as_str());
-    let mut row = json!({"id":qid(hub,&t.id),"title":if t.title.is_empty() { "New thread" } else { t.title.as_ref() },"provider":provider,"word":f.word,"say":say(f.word),"want":want(t,f.word),
+    let wn = want(t, f.word);
+    let (lbl, tone) = badge(f.word, wn);
+    let hide = hide_of(hub, t);
+    let lead = if hide.is_empty() { json!([]) } else { json!([{"label":"Hide","action":"thread-hide","value":&hide,"tone":"settle","options":[]}]) };
+    let q = qid(hub, &t.id);
+    let mut row = json!({"id":&q,"title":if t.title.is_empty() { "New thread" } else { t.title.as_ref() },"provider":provider,"word":f.word,"say":say(f.word),"want":wn,
         "status":dot_word(f.word),"state":turn_word(f.word),"depth":0,"children":0,"expanded":false,"agents":"",
         "ago":crate::sidebar::ago(now,t.activity),"activity":t.activity,"pinned":t.pinned,"machine":t.machine,"mark":mark_of(p,&t.machine),
-        "project":p.name,"projectKey":p.key,"off":off,"nav":if off { String::new() } else { qid(hub,&t.id) },
+        "project":p.name,"projectKey":p.key,"off":off,"nav":if off { "" } else { q.as_str() },
         // another machine's thread can be hidden here (its menu's first item on the desktop, a long press on the phones)
-        "hide":hide_of(hub,t),"lead":if hide_of(hub,t).is_empty() { json!([]) } else { json!([{"label":"Hide","action":"thread-hide","value":hide_of(hub,t),"tone":"settle","options":[]}]) },
-        "label":badge(f.word,want(t,f.word)).0,"tone":badge(f.word,want(t,f.word)).1,"glyph":glyph(f.word,want(t,f.word)),"snooze":snooze_of(hub,f),
+        "hide":hide,"lead":lead,
+        "label":lbl,"tone":tone,"glyph":glyph(f.word,wn),"snooze":snooze_of(hub,f),
         "settle":settle_of(hub,f),"menu":thread_menu_for(hub,f,p,folders,folder_id)});
     // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
     super::home::enrich(&mut row, t.src, &t.id, f.word, &p.origin);
@@ -164,12 +169,11 @@ fn thread_row_with(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[Ta
 }
 /// Attach a project's badge (`icon`, `color`, `css`) and raw id (`projectId`) to a Focus row so every client draws the project's mark and links to its page.
 fn with_project_mark(mut r: Value, p: &MergedProject) -> Value {
-    let base = super::merged::row_json(p);
     if let Some(o) = r.as_object_mut() {
-        o.insert("icon".into(), base["icon"].clone());
-        o.insert("color".into(), base["color"].clone());
-        o.insert("css".into(), base["css"].clone());
-        o.insert("projectId".into(), json!(pid_of(p)));
+        o.insert("icon".into(), Value::String(p.icon.to_string()));
+        o.insert("color".into(), Value::String(p.color.clone()));
+        o.insert("css".into(), Value::String(p.css.to_string()));
+        o.insert("projectId".into(), Value::String(pid_of(p)));
     }
     r
 }
@@ -719,9 +723,8 @@ pub fn wait_sets(st: &State, p: &MergedProject, what: &str, now: u64) -> Option<
 /// answers in the row (`actions`: Resume, or ask again in three days). A press on the row opens the project's page (`page`).
 fn wait_due_row(c: &Ctx, p: &MergedProject, w: &Wait) -> Value {
     let act = |label: &str, what: &str| json!({"label":label,"action":"project-wait","value":format!("{}\u{1f}{what}", p.key)});
-    let base = super::merged::row_json(p);
     json!({"id":format!("wait:{}", qid(c.hub, &pid_of(p))),"kind":"wait","title":p.name,"project":p.name,"projectKey":p.key,"nav":"","page":qid(c.hub, &pid_of(p)),
-        "icon":base["icon"],"color":base["color"],"css":base["css"],
+        "icon":p.icon,"color":p.color,"css":p.css,
         "waitOn":w.on,"waitTag":w.tag(),"waitSince":span(c.now.saturating_sub(w.since)),"waitWhen":w.when(c.now),"waitOver":true,"until":w.until,
         "label":w.tag(),"tone":"wait","glyph":"clock","word":"needs","want":"check","status":"waiting","state":"idle","detail":w.asks(),"ago":span(c.now.saturating_sub(w.since)),
         "actions":[act("Resume", ""), act("+3d", "+3d")]})
@@ -1169,13 +1172,68 @@ fn nest_on_show(c: &Ctx, p: &MergedProject, ths: &[Th], mut rows: Vec<Value>) ->
 fn visited_at(st: &State, p: &MergedProject) -> u64 { p.here.as_ref().map_or(0, |id| num(st, &format!("sidebar.visit.{id}"))) }
 /// The bench's order: by the person's last visit; a project never visited (every one, at the upgrade) by its last activity.
 fn bench_rank(st: &State, p: &MergedProject) -> u64 { match visited_at(st, p) { 0 => p.last_activity, v => v } }
-/// `kicad::canonical::hardware` of a project's folder, remembered for five minutes: the sidebar asks for every project at every picture.
-fn hardware(folder: &str) -> bool {
+const HW_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+fn hw_cache() -> &'static std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>> {
     static HW: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
+    HW.get_or_init(Default::default)
+}
+fn hw_inflight() -> &'static std::sync::Mutex<HashSet<String>> {
+    static INFLIGHT: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    INFLIGHT.get_or_init(Default::default)
+}
+/// Whether any cached hardware-folder entry is past its 300s TTL and should be refreshed outside `state.read`.
+pub fn hardware_cache_due() -> bool {
+    let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+    m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
+}
+/// Refresh expired (or missing) `hardware(folder)` entries outside `state.read` so `present.sections` never stalls on disk I/O.
+pub fn warm_hardware_cache(roots: &[String]) {
+    let due: Vec<String> = {
+        let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+        roots.iter()
+            .filter(|r| !r.is_empty() && m.get(r.as_str()).map_or(true, |(at, _)| at.elapsed() >= HW_TTL))
+            .cloned()
+            .collect()
+    };
+    if due.is_empty() { return; }
+    let updates: Vec<(String, bool)> = due.into_iter()
+        .map(|folder| { let v = crate::files::kicad::canonical::hardware(&folder); (folder, v) })
+        .collect();
+    let now = std::time::Instant::now();
+    let mut m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+    for (folder, v) in updates {
+        m.insert(folder, (now, v));
+    }
+}
+/// `kicad::canonical::hardware` of a project's folder, remembered for five minutes: the sidebar asks for every project at every picture.
+/// On TTL expiry, serves the stale cached value immediately and refreshes in the background so `present.sections` never blocks `state.read` on disk I/O.
+fn hardware(folder: &str) -> bool {
     if folder.is_empty() { return false }
-    let m = HW.get_or_init(Default::default);
-    if let Some((at, v)) = m.lock().unwrap().get(folder) { if at.elapsed() < std::time::Duration::from_secs(300) { return *v } }
-    let v = crate::files::kicad::canonical::hardware(folder); m.lock().unwrap().insert(folder.to_string(), (std::time::Instant::now(), v)); v
+    let m = hw_cache();
+    if let Some((at, v)) = m.lock().unwrap_or_else(|e| e.into_inner()).get(folder).copied() {
+        if at.elapsed() < HW_TTL {
+            return v;
+        }
+        let mut inflight = hw_inflight().lock().unwrap_or_else(|e| e.into_inner());
+        if inflight.insert(folder.to_string()) {
+            drop(inflight);
+            let f = folder.to_string();
+            let refresh = move || {
+                let fresh = crate::files::kicad::canonical::hardware(&f);
+                hw_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(f.clone(), (std::time::Instant::now(), fresh));
+                hw_inflight().lock().unwrap_or_else(|e| e.into_inner()).remove(&f);
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(refresh);
+            } else {
+                std::thread::spawn(refresh);
+            }
+        }
+        return v;
+    }
+    let v = crate::files::kicad::canonical::hardware(folder);
+    m.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), (std::time::Instant::now(), v));
+    v
 }
 fn fold_section(id: &str, title: &str, rows: Vec<Value>, c: &Ctx, extra: Value) -> Value {
     let sel_id = json!(qid(c.hub, c.selected));
@@ -1187,7 +1245,20 @@ fn fold_section(id: &str, title: &str, rows: Vec<Value>, c: &Ctx, extra: Value) 
     s
 }
 
+fn sorted_move_projects(st: &State) -> Vec<(&str, &str)> {
+    let mut ps: Vec<(&str, &str)> = st.projects.iter()
+        .filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id) && !p.root.is_empty())
+        .map(|(id, p)| (id.as_str(), p.title.as_str())).collect();
+    ps.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(b.0)));
+    ps
+}
+
 fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value {
+    let ps = sorted_move_projects(st);
+    chat_row_with_projects(st, c, id, t, &ps)
+}
+
+fn chat_row_with_projects(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread, move_projects: &[(&str, &str)]) -> Value {
     let w = status_of_thread(st, id, t);
     let mt = MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(st), thread: Some(t), status: Cow::Borrowed("") };
     let wn = want(&mt, w);
@@ -1198,8 +1269,8 @@ fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value {
         if t.pinned { json!({"id":"unpin","label":"Unpin","action":"row-unpin","value":q}) } else { json!({"id":"pin","label":"Pin","action":"row-pin","value":q}) },
         if se { json!({"id":"unsettle","label":"Unsettle","action":"row-unsettle","value":q}) } else { json!({"id":"settle","label":"Settle","action":"row-settle","value":q}) },
     ];
-    let targets = super::keys::move_project_targets(st, &q);
-    if !targets.is_empty() {
+    if !move_projects.is_empty() {
+        let targets: Vec<Value> = move_projects.iter().map(|(pid, title)| json!({"id":"project","label":title,"action":"row-move-project","value":format!("{q}\u{1f}{pid}")})).collect();
         menu.push(json!({"id":"move","label":"Move to project\u{2026}","action":"","value":"","sub":targets}));
     }
     let snooze = if t.archived || w == "needs" { json!([]) } else {
@@ -1512,7 +1583,8 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                 .then_with(|| ia.cmp(ib))
         });
         if !chats.is_empty() {
-            let rows: Vec<Value> = chats.into_iter().map(|(id, t)| chat_row(st, c, id, t)).collect();
+            let move_projs = sorted_move_projects(st);
+            let rows: Vec<Value> = chats.into_iter().map(|(id, t)| chat_row_with_projects(st, c, id, t, &move_projs)).collect();
             out.push(json!({"id":"chats","kind":"threads","title":crate::sidebar::CHATS_TITLE,"count":rows.len(),"rows":rows}));
         }
     }

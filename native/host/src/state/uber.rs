@@ -123,7 +123,7 @@ impl State {
     pub fn memory_conflicts(&self, uid: &str) -> Vec<MemoryConflict> {
         let prefix = format!("uber.r.{uid}.memx:");
         let mut siblings: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-        for (k, v) in &self.settings {
+        for (k, v) in self.settings_prefix(&prefix) {
             let Some(rest) = k.strip_prefix(&prefix) else { continue };
             let Some((origin, base)) = rest.split_once(':') else { continue };
             if !origin.is_empty() && !base.is_empty() && !v.is_empty() {

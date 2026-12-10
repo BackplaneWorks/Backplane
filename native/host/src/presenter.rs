@@ -2,9 +2,18 @@
 //! The Rust screens (`present::Routed`) answer everything; there is no helper process.
 use anyhow::Result;
 use serde_json::Value;
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, sync::Arc};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// Presenter reply carrying an optional shared `SnapFields` handle when the 14 sidebar fields
+/// were elided from `value["shown"]` (replaced with `Value::Null` placeholders in exact key order)
+/// to avoid deep-cloning 400 KB–4 MB of `serde_json::Value` trees on every `view.update`/`view.page`.
+pub struct Presented {
+    pub value: Value,
+    pub snap: Option<Arc<crate::present::screen::SnapFields>>,
+    pub snap_bots_in_body: bool,
+}
 
 pub trait Presenter: Send + Sync {
     fn name(&self) -> &'static str;
@@ -12,6 +21,13 @@ pub trait Presenter: Send + Sync {
     fn fold<'a>(&'a self, frame: &'a Value) -> Fut<'a, ()>;
     /// view.open / view.update / view.action parameters -> {remoteReady, shown|nextTarget, session, cmds}
     fn view<'a>(&'a self, params: &'a Value) -> Fut<'a, Value>;
+    /// Like `view`, but may return elided `shown` snap fields via `Presented::snap`.
+    fn view_presented<'a>(&'a self, params: &'a Value) -> Fut<'a, Presented> {
+        Box::pin(async move {
+            let value = self.view(params).await?;
+            Ok(Presented { value, snap: None, snap_bots_in_body: false })
+        })
+    }
     fn ping(&self) -> Fut<'_, ()>;
     /// Whether the presenter wants the hub's log folded into it at start.
     fn wants_log(&self) -> bool { true }
