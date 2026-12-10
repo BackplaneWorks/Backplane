@@ -23,10 +23,85 @@ const GLIBC: &[&str] = &["libc.so.6", "libm.so.6", "libmvec.so.1", "libresolv.so
 const GRAPHICS: &[&str] = &["libGL.so.1", "libGLX.so.0", "libEGL.so.1", "libGLdispatch.so.0", "libOpenGL.so.0", "libGLESv2.so.2", "libdrm.so.2", "libgbm.so.1"];
 /// The compiler's runtime: the computer's when it is at least as new as the runtime's.
 const GCC: &[&str] = &["libstdc++.so.6", "libgcc_s.so.1", "libatomic.so.1", "libgomp.so.1"];
+/// The image loader library replaced with the host's when the bundled one requires glycin loaders that are absent (#2070).
+const GDK_PIXBUF: &str = "libgdk_pixbuf-2.0.so.0";
 
 /// Whether `name` (a file of the runtime's `lib/`) is left out of the view. `host_gcc`: the computer's compiler runtime is used.
 pub fn left_out(name: &str, host_gcc: bool) -> bool {
-    name.starts_with("ld-linux") || GLIBC.contains(&name) || GRAPHICS.contains(&name) || name.starts_with("libwayland-") || name.starts_with("libnss_") || (host_gcc && GCC.contains(&name))
+    left_out_with(name, host_gcc, false)
+}
+/// Like `left_out`, also omitting `libgdk_pixbuf-2.0.so.0` when `host_pixbuf` is true.
+pub fn left_out_with(name: &str, host_gcc: bool, host_pixbuf: bool) -> bool {
+    name.starts_with("ld-linux")
+        || GLIBC.contains(&name)
+        || GRAPHICS.contains(&name)
+        || name.starts_with("libwayland-")
+        || name.starts_with("libnss_")
+        || (host_gcc && GCC.contains(&name))
+        || (host_pixbuf && name == GDK_PIXBUF)
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+/// Whether a `libgdk_pixbuf-2.0.so.0` binary delegates image loading to glycin (`gdk-pixbuf >= 2.43` built with glycin).
+pub fn uses_glycin(bytes: &[u8]) -> bool {
+    contains_bytes(bytes, b"glycin-loaders") || contains_bytes(bytes, b"libglycin")
+}
+/// Whether any candidate `glycin-loaders` directory contains at least one loader configuration file.
+pub fn has_glycin_loaders(dirs: &[PathBuf]) -> bool {
+    fn dir_has_file(p: &Path, depth: u8) -> bool {
+        let Ok(rd) = std::fs::read_dir(p) else { return false };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path.is_file() { return true }
+            if depth > 0 && path.is_dir() && dir_has_file(&path, depth - 1) { return true }
+        }
+        false
+    }
+    dirs.iter().any(|d| dir_has_file(d, 2))
+}
+fn glycin_loader_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![
+        root.join("share").join("glycin-loaders"),
+        PathBuf::from("/usr/share/glycin-loaders"),
+        PathBuf::from("/usr/local/share/glycin-loaders"),
+    ];
+    if let Ok(xdg) = std::env::var("XDG_DATA_DIRS") {
+        for base in xdg.split(':').filter(|s| !s.is_empty()) {
+            let p = Path::new(base).join("glycin-loaders");
+            if !dirs.contains(&p) { dirs.push(p); }
+        }
+    }
+    dirs
+}
+/// The host's classic (non-glycin) `libgdk_pixbuf-2.0.so.0`, if present.
+fn host_gdk_pixbuf() -> Option<PathBuf> {
+    let arch = if cfg!(target_arch = "aarch64") { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" };
+    [
+        format!("/usr/lib/{arch}/{GDK_PIXBUF}"),
+        format!("/lib/{arch}/{GDK_PIXBUF}"),
+        format!("/usr/lib64/{GDK_PIXBUF}"),
+        format!("/usr/lib/{GDK_PIXBUF}"),
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file() && std::fs::read(p).is_ok_and(|b| !uses_glycin(&b)))
+}
+/// Returns the host's classic `libgdk_pixbuf-2.0.so.0` when the runtime bundles a glycin-backed
+/// `libgdk_pixbuf-2.0.so.0` without any glycin loaders available in the runtime or on the host (#2070).
+fn pixbuf_fallback(root: &Path) -> Option<PathBuf> {
+    let bundled = root.join("lib").join(GDK_PIXBUF);
+    let bytes = std::fs::read(&bundled).ok()?;
+    if !uses_glycin(&bytes) || has_glycin_loaders(&glycin_loader_dirs(root)) {
+        return None;
+    }
+    host_gdk_pixbuf()
+}
+fn bundled_loader(lib: &Path) -> Option<PathBuf> {
+    let name = if cfg!(target_arch = "x86_64") { "ld-linux-x86-64.so.2" } else if cfg!(target_arch = "aarch64") { "ld-linux-aarch64.so.1" } else { return None };
+    let p = lib.join(name);
+    p.is_file().then_some(p)
 }
 
 /// The highest `<prefix><number>` in `bytes` as (major, minor) for "GLIBC_2." -> (2, n), or (0, n) for a prefix that ends in its only dot.
@@ -121,17 +196,23 @@ pub fn gui_program(root: &Path, cache: &Path) -> Option<PathBuf> {
 fn gui_program_uncached(root: &Path, cache: &Path) -> Option<PathBuf> {
     let lib = root.join("lib");
     let bundled = highest_in(&lib.join("libc.so.6"), "GLIBC_2.")?; // a runtime with no glibc of its own already runs on the computer's
-    let loader = host_loader()?;
-    if host_glibc()? < bundled { return None }
-    let host_gcc = match (host_stdcxx().and_then(|p| highest_in(&p, "GLIBCXX_3.4.")), highest_in(&lib.join("libstdc++.so.6"), "GLIBCXX_3.4.")) { (Some(h), Some(b)) => h >= b, (Some(_), None) => true, _ => false };
+    let host_pixbuf = pixbuf_fallback(root);
+    let use_host_loader = host_loader().is_some() && host_glibc().is_some_and(|h| h >= bundled);
+    if !use_host_loader && host_pixbuf.is_none() { return None }
+    let loader: PathBuf = if use_host_loader { PathBuf::from(host_loader()?) } else { bundled_loader(&lib)? };
+    let loader_s = loader.to_string_lossy().into_owned();
+    let host_gcc = use_host_loader && match (host_stdcxx().and_then(|p| highest_in(&p, "GLIBCXX_3.4.")), highest_in(&lib.join("libstdc++.so.6"), "GLIBCXX_3.4.")) { (Some(h), Some(b)) => h >= b, (Some(_), None) => true, _ => false };
     let wrapper = std::fs::read_to_string(root.join("bin").join("kicad")).ok()?;
     let view = cache.join(root.file_name()?);
     let (vlib, prog, mark) = (view.join("lib"), view.join("kicad"), view.join("made"));
-    let text = rewrap(&wrapper, &root.to_string_lossy(), loader, &vlib.to_string_lossy())?;
-    let mut names: Vec<String> = std::fs::read_dir(&lib).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| !left_out(n, host_gcc)).collect();
+    let text = rewrap(&wrapper, &root.to_string_lossy(), &loader_s, &vlib.to_string_lossy())?;
+    let mut names: Vec<String> = std::fs::read_dir(&lib).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| {
+        if use_host_loader { !left_out_with(n, host_gcc, host_pixbuf.is_some()) } else { n != GDK_PIXBUF }
+    }).collect();
     names.sort();
+    let pixbuf_tag = host_pixbuf.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     // what the view was made from: the same again is used as it is (a refused view stays refused until the runtime or the computer changes)
-    let stamp = format!("{}\n{loader}\nglibc {:?}>={bundled} gcc {host_gcc}\n{}\n{text}", root.display(), host_glibc(), names.join(" "));
+    let stamp = format!("{}\n{loader_s}\nhost_loader {use_host_loader} glibc {:?}>={bundled} gcc {host_gcc} pixbuf {pixbuf_tag}\n{}\n{text}", root.display(), host_glibc(), names.join(" "));
     match std::fs::read_to_string(&mark) {
         Ok(m) if m == format!("ok\n{stamp}") && prog.is_file() => return Some(prog),
         Ok(m) if m == format!("refused\n{stamp}") => return None,
@@ -140,19 +221,30 @@ fn gui_program_uncached(root: &Path, cache: &Path) -> Option<PathBuf> {
     let _ = std::fs::remove_dir_all(&view);
     std::fs::create_dir_all(&vlib).ok()?;
     #[cfg(unix)]
-    for n in &names { std::os::unix::fs::symlink(lib.join(n), vlib.join(n)).ok()?; }
+    {
+        for n in &names { std::os::unix::fs::symlink(lib.join(n), vlib.join(n)).ok()?; }
+        if !use_host_loader {
+            if let Some(hp) = &host_pixbuf {
+                std::os::unix::fs::symlink(hp, vlib.join(GDK_PIXBUF)).ok()?;
+            }
+        }
+    }
     std::fs::write(&prog, &text).ok()?;
     #[cfg(unix)]
     { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).ok()?; }
     // every library KiCad and its editors name resolves in the view: else the runtime's own wrapper (software drawing, as before)
     let bin = root.join("bin");
     let ok = ["kicad.real", "_pcbnew.kiface", "_eeschema.kiface"].iter().map(|f| bin.join(f)).filter(|f| f.is_file()).all(|f| {
-        crate::proc::std_cmd(crate::proc::Kind::Local, loader).arg("--library-path").arg(&vlib).arg("--list").arg(&f).stdin(std::process::Stdio::null()).output()
+        crate::proc::std_cmd(crate::proc::Kind::Local, &loader).arg("--library-path").arg(&vlib).arg("--list").arg(&f).stdin(std::process::Stdio::null()).output()
             .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).contains("not found") && !String::from_utf8_lossy(&o.stderr).contains("not found"))
     });
     let _ = std::fs::write(&mark, format!("{}\n{stamp}", if ok { "ok" } else { "refused" }));
     if !ok { eprintln!("kicad embed: {} does not resolve on this computer's libraries: started on its own (software drawing)", root.display()); return None }
-    eprintln!("kicad embed: {} starts on this computer's loader and graphics driver (glibc 2.{} here, 2.{bundled} in the runtime)", root.display(), host_glibc().unwrap_or(0));
+    if use_host_loader {
+        eprintln!("kicad embed: {} starts on this computer's loader and graphics driver (glibc 2.{} here, 2.{bundled} in the runtime{})", root.display(), host_glibc().unwrap_or(0), if host_pixbuf.is_some() { ", host gdk-pixbuf" } else { "" });
+    } else {
+        eprintln!("kicad embed: {} starts with host gdk-pixbuf ({pixbuf_tag}) because bundled glycin loaders are absent", root.display());
+    }
     Some(prog)
 }
 
@@ -162,8 +254,25 @@ mod tests {
     #[test]
     fn the_view_leaves_out_glibc_the_gl_dispatch_and_an_older_compiler_runtime() {
         for n in ["ld-linux-x86-64.so.2", "libc.so.6", "libm.so.6", "libGL.so.1", "libGLX.so.0", "libEGL.so.1", "libGLdispatch.so.0", "libdrm.so.2", "libwayland-client.so.0"] { assert!(left_out(n, false), "{n}"); }
-        for n in ["libwx_gtk3u_gl-3.2.so.0", "libGLU.so.1", "libX11.so.6", "libnng.so.1", "libnss3.so", "kicad"] { assert!(!left_out(n, true), "{n}"); }
+        for n in ["libwx_gtk3u_gl-3.2.so.0", "libGLU.so.1", "libX11.so.6", "libnng.so.1", "libnss3.so", "kicad", "libgdk_pixbuf-2.0.so.0"] { assert!(!left_out(n, true), "{n}"); }
         assert!(left_out("libstdc++.so.6", true) && !left_out("libstdc++.so.6", false), "the compiler runtime only when the computer's is as new");
+        assert!(left_out_with("libgdk_pixbuf-2.0.so.0", false, true));
+        assert!(!left_out_with("libgdk_pixbuf-2.0.so.0", true, false));
+    }
+    #[test]
+    fn glycin_pixbuf_detection_and_loader_dir_check() {
+        assert!(uses_glycin(b"ELF\0No image loaders are configured. You might need to install a package like glycin-loaders.\0"));
+        assert!(uses_glycin(b"\0libglycin-2.so.0\0"));
+        assert!(!uses_glycin(b"ELF\0gdk-pixbuf-2.0/2.10.0/loaders.cache\0libpng16.so.16\0"));
+
+        let dir = crate::plat::tmp::dir("hostlibs-glycin");
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(!has_glycin_loaders(&[empty.clone(), dir.join("missing")]));
+        let populated = dir.join("glycin-loaders").join("2+");
+        std::fs::create_dir_all(&populated).unwrap();
+        std::fs::write(populated.join("glycin-svg.conf"), "[loader]\n").unwrap();
+        assert!(has_glycin_loaders(&[empty, dir.join("glycin-loaders")]));
     }
     #[test]
     fn the_highest_version_named_in_a_library() {
