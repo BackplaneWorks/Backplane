@@ -95,7 +95,7 @@ pub fn find_in(dirs: &[PathBuf], cli: &str, windows: bool) -> Option<PathBuf> {
 
 // ---- where the provider CLIs are: a hub started from a launcher or a service has a PATH without the login shell's additions (nvm, volta, ~/.local/bin...) ----
 /// Each agent's own installer folder under the home (Unix and Windows alike).
-pub const AGENT_DIRS: [&str; 8] = [".claude/local", ".local/bin", ".grok/bin", ".opencode/bin", ".pi/agent/bin", ".gemini/antigravity-cli/bin", ".omp/bin", ".muse/bin"];
+pub const AGENT_DIRS: [&str; 9] = [".claude/local", ".local/bin", ".grok/bin", ".opencode/bin", ".pi/agent/bin", ".gemini/antigravity-cli/bin", ".agy/bin", ".omp/bin", ".muse/bin"];
 /// CliPath.merge: each directory once, the first of each, in order, none empty.
 pub fn merge_dirs(parts: &[Vec<PathBuf>]) -> Vec<PathBuf> { let mut out: Vec<PathBuf> = vec![]; for d in parts.iter().flatten() { if !d.as_os_str().is_empty() && !out.contains(d) { out.push(d.clone()) } } out }
 fn semver_key(s: &str) -> (u64, u64, u64) { let mut p = s.trim_start_matches('v').split('.').map(|x| x.parse::<u64>().unwrap_or(0)); (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0)) }
@@ -371,7 +371,7 @@ pub fn usual_dirs_for(home: &Path, windows: bool, mac: bool, env: &dyn Fn(&str) 
         v.extend(node_versions(&var("NVM_HOME").unwrap_or_else(|| appdata.join("nvm")), ""));
         v.push(appdata.join("npm"));
         v.extend(node_versions(&var("FNM_DIR").unwrap_or_else(|| appdata.join("fnm")).join("node-versions"), "installation"));
-        for d in [local.join("Volta/bin"), h(".bun/bin"), h(".deno/bin"), local.join("pnpm"), local.join("Yarn/bin")] { v.push(d) }
+        for d in [local.join("Volta/bin"), local.join("agy/bin"), h(".bun/bin"), h(".deno/bin"), local.join("pnpm"), local.join("Yarn/bin")] { v.push(d) }
         for d in agents { v.push(h(d)) }
         for d in [h("scoop/shims"), local.join("Microsoft/WinGet/Links"), h(".cargo/bin")] { v.push(d) }
         for k in ["ProgramFiles", "ProgramW6432"] { if let Some(p) = var(k) { v.push(p.join("nodejs")); v.push(p.join("Volta")) } }
@@ -434,7 +434,11 @@ pub fn search_dirs() -> &'static [PathBuf] {
         let home = PathBuf::from(crate::plat::dirs::home_or_empty());
         // what setup installs itself comes last, and is listed whether or not it exists yet: the list is worked out once, before the first install
         // the same for each agent's own installer folder (grok's ~/.grok/bin...): one installed after the hub started is found without a restart
-        let later: Vec<PathBuf> = std::iter::once(crate::settings::tools_install::tools_dir()).chain(AGENT_DIRS.iter().map(|d| home.join(d))).collect();
+        let mut later: Vec<PathBuf> = std::iter::once(crate::settings::tools_install::tools_dir()).chain(AGENT_DIRS.iter().map(|d| home.join(d))).collect();
+        if cfg!(windows) {
+            let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
+            later.push(local.join("agy/bin"));
+        }
         merge_dirs(&[cur, login_dirs(), usual_dirs(&home), later])
     })
 }
@@ -908,13 +912,13 @@ mod tests {
     /// Windows: npm's %APPDATA%\npm (its .cmd shims), nvm-windows' symlink, Program Files' node, scoop, winget, and the per-user agent folders.
     #[test] fn windows_folders_and_cmd_shims_are_found() {
         let h = dir("win"); let (roam, local, pf, nvm) = (h.join("AppData/Roaming"), h.join("AppData/Local"), h.join("PF"), h.join("nvm4w/nodejs"));
-        for d in [roam.join("npm"), local.join("Microsoft/WinGet/Links"), pf.join("nodejs"), nvm.clone(), h.join("scoop/shims"), h.join(".grok/bin"), h.join(".opencode/bin"), h.join(".pi/agent/bin"), h.join(".bun/bin"), h.join(".local/bin")] { mk(&d); }
+        for d in [roam.join("npm"), local.join("agy/bin"), local.join("Microsoft/WinGet/Links"), pf.join("nodejs"), nvm.clone(), h.join("scoop/shims"), h.join(".grok/bin"), h.join(".opencode/bin"), h.join(".pi/agent/bin"), h.join(".bun/bin"), h.join(".local/bin")] { mk(&d); }
         let env = |k: &str| match k { "APPDATA" => Some(roam.as_os_str().to_owned()), "LOCALAPPDATA" => Some(local.as_os_str().to_owned()), "ProgramFiles" => Some(pf.as_os_str().to_owned()), "NVM_SYMLINK" => Some(nvm.as_os_str().to_owned()), _ => None };
         let u = usual_dirs_for(&h, true, false, &env);
-        for d in [roam.join("npm"), local.join("Microsoft/WinGet/Links"), pf.join("nodejs"), nvm.clone(), h.join("scoop/shims"), h.join(".grok/bin"), h.join(".opencode/bin"), h.join(".pi/agent/bin"), h.join(".bun/bin")] { assert!(u.contains(&d), "{d:?} in {u:?}") }
+        for d in [roam.join("npm"), local.join("agy/bin"), local.join("Microsoft/WinGet/Links"), pf.join("nodejs"), nvm.clone(), h.join("scoop/shims"), h.join(".grok/bin"), h.join(".opencode/bin"), h.join(".pi/agent/bin"), h.join(".bun/bin")] { assert!(u.contains(&d), "{d:?} in {u:?}") }
         assert!(!u.iter().any(|d| d.starts_with("/usr") || d.starts_with("/opt")), "no Unix folders: {u:?}");
-        std::fs::write(roam.join("npm/opencode.cmd"), "@echo off").unwrap(); std::fs::write(h.join(".grok/bin/grok.exe"), "MZ").unwrap(); std::fs::write(h.join(".pi/agent/bin/pi.cmd"), "@echo off").unwrap();
-        assert_eq!(find_in(&u, "opencode", true), Some(roam.join("npm/opencode.cmd"))); assert_eq!(find_in(&u, "grok", true), Some(h.join(".grok/bin/grok.exe"))); assert_eq!(find_in(&u, "pi", true), Some(h.join(".pi/agent/bin/pi.cmd")));
+        std::fs::write(roam.join("npm/opencode.cmd"), "@echo off").unwrap(); std::fs::write(local.join("agy/bin/agy.exe"), "MZ").unwrap(); std::fs::write(h.join(".grok/bin/grok.exe"), "MZ").unwrap(); std::fs::write(h.join(".pi/agent/bin/pi.cmd"), "@echo off").unwrap();
+        assert_eq!(find_in(&u, "opencode", true), Some(roam.join("npm/opencode.cmd"))); assert_eq!(find_in(&u, "agy", true), Some(local.join("agy/bin/agy.exe"))); assert_eq!(find_in(&u, "grok", true), Some(h.join(".grok/bin/grok.exe"))); assert_eq!(find_in(&u, "pi", true), Some(h.join(".pi/agent/bin/pi.cmd")));
         assert_eq!(find_in(&u, "opencode", false), None, "a .cmd is a program only on Windows");
     }
     #[test] fn windows_store_codex_resources_dir_points_to_app_resources() {

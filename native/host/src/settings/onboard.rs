@@ -68,25 +68,42 @@ pub fn codex_signed(code: i32, out: &str, err: &str) -> &'static str {
     if t.contains("not logged in") { "no" } else if code == 0 && t.contains("logged in") { "yes" } else if code != 0 { "no" } else { "unknown" }
 }
 pub fn agy_signed(code: i32, out: &str, err: &str) -> &'static str {
-    let t = format!("{out}\n{err}").to_lowercase();
-    if t.contains("please sign in") || t.contains("not signed in") || t.contains("not logged in") { "no" }
-    else if code == 0 && !out.trim().is_empty() { "yes" }
+    if crate::agents::providers::agy_cli::says_signed_out(out, err) { "no" }
+    else if code == 0 && !out.trim().is_empty() && !out.contains("Usage of agy") { "yes" }
     else { "unknown" }
 }
-/// Run `agy usage` with auto-update disabled and the same keyring/file storage env adjustment turns use.
-pub async fn probe_agy_signed(cmd: &Path, path: Option<&std::ffi::OsStr>, limit: Duration) -> &'static str {
-    let home = PathBuf::from(crate::plat::dirs::home_or_empty());
+/// Fallback sign-in check from `agy models` for versions prior to `agy usage` (e.g. 1.5.10–1.5.21)
+/// or accounts where quota is not reported (GCP project / enterprise / API key).
+pub fn agy_models_signed(code: i32, out: &str, err: &str) -> &'static str {
+    if crate::agents::providers::agy_cli::says_signed_out(out, err) { "no" }
+    else if code == 0 && !crate::agents::providers::agy::cli_models(out).is_empty() { "yes" }
+    else { "unknown" }
+}
+fn agy_probe_cmd(cmd: &Path, path: Option<&std::ffi::OsStr>, home: &Path, args: &[&str]) -> tokio::process::Command {
     let mut c = proc::tokio_cmd(Kind::Agent, cmd);
     if let Some(p) = path { c.env("PATH", p); }
     c.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
-    for k in crate::agents::providers::agy_cli::storage_unset_here(&home) {
+    for k in crate::agents::providers::agy_cli::storage_unset_here(home) {
         c.env_remove(k);
     }
-    if crate::agents::providers::agy_cli::storage_need_ssh_here(&home) {
+    if crate::agents::providers::agy_cli::storage_need_ssh_here(home) {
         c.env("SSH_CONNECTION", "backplane");
     }
-    c.args(["usage"]);
-    output_of(c, limit).await.map_or("unknown", |r| agy_signed(r.0, &r.1, &r.2))
+    c.args(args);
+    c
+}
+/// Run read-only `agy usage` (falling back to `agy models` for 1.5.10–1.5.21 or non-quota plans) within a single shared
+/// `limit` budget, with auto-update disabled and the same keyring/file storage env adjustment turns use.
+pub async fn probe_agy_signed(cmd: &Path, path: Option<&std::ffi::OsStr>, limit: Duration) -> &'static str {
+    let home = PathBuf::from(crate::plat::dirs::home_or_empty());
+    let deadline = tokio::time::Instant::now() + limit;
+    let u = output_of(agy_probe_cmd(cmd, path, &home, &["usage"]), limit).await
+        .map_or("unknown", |r| agy_signed(r.0, &r.1, &r.2));
+    if u != "unknown" { return u }
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() { return "unknown" }
+    output_of(agy_probe_cmd(cmd, path, &home, &["models"]), remaining).await
+        .map_or("unknown", |r| agy_models_signed(r.0, &r.1, &r.2))
 }
 
 fn on_path(name: &str) -> Option<PathBuf> { std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file())) }
@@ -600,5 +617,40 @@ echo 10.99.0
         assert_eq!(v["claude"]["who"], "person@example.com");
         assert_eq!(v["codex"]["version"], "0.170.0");
         assert_eq!(v["codex"]["signed"], "yes");
+    }
+    #[test] fn agy_signed_and_models_fallback_cover_1_5_10_to_1_5_28() {
+        assert_eq!(agy_signed(0, "Gemini Models\tWeekly Limit Remaining\t41%\t2026-12-12T23:18:30Z\n", ""), "yes");
+        assert_eq!(agy_signed(0, "Usage of agy:\n  --print\n", ""), "unknown", "help output is not a sign-in");
+        assert_eq!(agy_signed(1, "", "Error: Please sign in to view account usage."), "no");
+        assert_eq!(agy_signed(1, "", "Error: You are not logged into Antigravity"), "no");
+        assert_eq!(agy_signed(1, "", "Error: unauthenticated"), "no");
+        assert_eq!(agy_signed(2, "", "Error: unexpected argument \"usage\"."), "unknown");
+        assert_eq!(agy_signed(1, "", "Error: unknown command \"usage\" for \"agy\""), "unknown");
+        assert_eq!(agy_models_signed(0, "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\n", ""), "yes");
+        assert_eq!(agy_models_signed(1, "Fetching available models...\n", "Error: Please sign in to view available models."), "no");
+        assert_eq!(agy_models_signed(0, "Fetching available models...\n", ""), "unknown");
+    }
+    #[cfg(unix)] #[tokio::test] async fn probe_agy_signed_falls_back_to_models_within_shared_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = crate::plat::tmp::dir("onboard-agy-fallback");
+        let agy_ok = t.path().join("agy-ok");
+        std::fs::write(&agy_ok, "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then echo 'Error: unexpected argument \"usage\".' >&2; exit 2; fi\nif [ \"$1\" = \"models\" ]; then printf 'Fetching available models...\\ngemini-4-neon-high\\tGemini 4 Neon (High)\\n'; exit 0; fi\nexit 1\n").unwrap();
+        std::fs::set_permissions(&agy_ok, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(probe_agy_signed(&agy_ok, None, Duration::from_secs(5)).await, "yes");
+
+        let agy_out = t.path().join("agy-out");
+        std::fs::write(&agy_out, "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then echo 'Error: unexpected argument \"usage\".' >&2; exit 2; fi\nif [ \"$1\" = \"models\" ]; then echo 'Error: Please sign in to view available models.' >&2; exit 1; fi\nexit 1\n").unwrap();
+        std::fs::set_permissions(&agy_out, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(probe_agy_signed(&agy_out, None, Duration::from_secs(5)).await, "no");
+
+        // Shared deadline: if `agy usage` exhausts `limit`, `agy models` is not started for a second full timeout.
+        let agy_hang = t.path().join("agy-hang");
+        let marker = t.path().join("models-ran");
+        std::fs::write(&agy_hang, format!("#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo ran > '{}'; fi\nsleep 10\n", marker.display())).unwrap();
+        std::fs::set_permissions(&agy_hang, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t0 = std::time::Instant::now();
+        assert_eq!(probe_agy_signed(&agy_hang, None, Duration::from_millis(250)).await, "unknown");
+        assert!(t0.elapsed() < Duration::from_secs(2), "shared timeout exceeded: {:?}", t0.elapsed());
+        assert!(!marker.exists(), "models must not run after usage exhausted the shared deadline");
     }
 }
