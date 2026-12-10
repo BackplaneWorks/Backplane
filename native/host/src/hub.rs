@@ -38,6 +38,8 @@ pub struct Hub {
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
     outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     info_gen: AtomicU64, info_cache: std::sync::Mutex<Option<(u64, u64, Arc<Value>)>>,
+    /// Bounded `(key -> (seq, value))` cache for `setting` / `settings_batch`; validated against `Model`'s monotonic `seq` on every lookup.
+    setting_cache: std::sync::Mutex<std::collections::HashMap<String, (u32, String)>>,
 }
 
 #[cfg(test)]
@@ -113,7 +115,7 @@ impl Hub {
         let model = Model::open(&store)?;
         crate::startup::mark("model built");
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
-            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), info_cache: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
+            rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), info_cache: Default::default(), setting_cache: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
         // housekeeping that cannot be written (a full disk) must not stop a hub that can still serve what it has
         if let Err(e) = hub.bootstrap() { crate::guard::degraded("log writes", &format!("{e:#}")); }
@@ -571,8 +573,20 @@ impl Hub {
             Ok(seq) => seq?,
             Err(disk) => disk.setting_seq(key)?,
         };
+        if seq == 0 { return None; }
+        if let Some((cseq, cval)) = self.setting_cache.lock().unwrap().get(key) {
+            if *cseq == seq {
+                return Some(cval.clone());
+            }
+        }
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
-        v["value"].as_str().map(str::to_string)
+        let val = v["value"].as_str().map(str::to_string)?;
+        if val.len() <= 64 * 1024 {
+            let mut cache = self.setting_cache.lock().unwrap();
+            if cache.len() >= 4096 { cache.clear(); }
+            cache.insert(key.to_string(), (seq, val.clone()));
+        }
+        Some(val)
     }
     /// Fast in-memory setting lookup for keys kept by the lean policy state (`lean_keeps`),
     /// falling back to `self.setting(key)` when the policy state is not booted yet or does not keep `key`.
@@ -588,6 +602,7 @@ impl Hub {
     }
     /// Read settings matching any of `prefixes` or `exact` keys in a single brief in-memory `model.read()` guard;
     /// all disk checkpoint `pread`s and batched log reads (`store.get_many`) happen after the lock is released.
+    /// Entries whose `(key, seq)` is already cached in `setting_cache` skip disk reads completely.
     pub async fn settings_batch(&self, prefixes: &[&str], exact: &[&str]) -> std::collections::BTreeMap<String, String> {
         let snap = prof_lock!("model.read", self.model.read().await).settings_snapshot(prefixes, exact);
         let seqs = snap.resolve_seqs();
@@ -595,30 +610,60 @@ impl Hub {
         if seqs.is_empty() {
             return out;
         }
-        let mut keys: Vec<String> = Vec::with_capacity(seqs.len());
-        let mut idxs: Vec<usize> = Vec::with_capacity(seqs.len());
-        for (k, seq) in seqs {
-            if seq == 0 { continue; }
-            keys.push(k);
-            idxs.push(seq as usize - 1);
+        let mut keys: Vec<String> = Vec::new();
+        let mut miss_seqs: Vec<u32> = Vec::new();
+        let mut idxs: Vec<usize> = Vec::new();
+        {
+            let cache = self.setting_cache.lock().unwrap();
+            for (k, seq) in seqs {
+                if seq == 0 { continue; }
+                if let Some((cseq, cval)) = cache.get(&k) {
+                    if *cseq == seq {
+                        out.insert(k, cval.clone());
+                        continue;
+                    }
+                }
+                keys.push(k);
+                miss_seqs.push(seq);
+                idxs.push(seq as usize - 1);
+            }
         }
+        if idxs.is_empty() {
+            return out;
+        }
+        let mut fetched: Vec<(String, u32, String)> = Vec::with_capacity(keys.len());
         if let Ok(lines) = self.store.get_many(&idxs) {
-            for (k, line) in keys.into_iter().zip(lines) {
+            for ((k, seq), line) in keys.into_iter().zip(miss_seqs).zip(lines) {
                 if let Some(val) = serde_json::from_str::<Value>(&line)
                     .ok()
                     .and_then(|v| v["value"].as_str().map(str::to_string))
                 {
-                    out.insert(k, val);
+                    out.insert(k.clone(), val.clone());
+                    fetched.push((k, seq, val));
                 }
             }
-            return out;
+        } else {
+            for ((k, seq), idx) in keys.into_iter().zip(miss_seqs).zip(idxs) {
+                if let Some(val) = self.store.get(idx).ok()
+                    .and_then(|l| serde_json::from_str::<Value>(&l).ok())
+                    .and_then(|v| v["value"].as_str().map(str::to_string))
+                {
+                    out.insert(k.clone(), val.clone());
+                    fetched.push((k, seq, val));
+                }
+            }
         }
-        for (k, idx) in keys.into_iter().zip(idxs) {
-            if let Some(val) = self.store.get(idx).ok()
-                .and_then(|l| serde_json::from_str::<Value>(&l).ok())
-                .and_then(|v| v["value"].as_str().map(str::to_string))
-            {
-                out.insert(k, val);
+        if !fetched.is_empty() {
+            let mut cache = self.setting_cache.lock().unwrap();
+            const MAX_ENTRIES: usize = 4096;
+            const MAX_VAL_BYTES: usize = 64 * 1024;
+            if cache.len() + fetched.len() > MAX_ENTRIES {
+                cache.clear();
+            }
+            for (k, seq, val) in fetched {
+                if val.len() <= MAX_VAL_BYTES && cache.len() < MAX_ENTRIES {
+                    cache.insert(k, (seq, val));
+                }
             }
         }
         out

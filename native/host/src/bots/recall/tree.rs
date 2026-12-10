@@ -142,10 +142,13 @@ Summaries keep little of tool output, so say in your reply what you learned that
 
 /// The block a fresh turn starts with: the doc, then the lines in <chat>. Over `high` (a backlog the compactor has not
 /// merged yet) the oldest lines are left out, said in one line that never changes.
-pub fn block(lines: &[String], high: usize) -> String {
+pub fn block(lines: &[String], high: usize) -> String { block_with_left(lines, high, false) }
+
+/// Like `block`, with `already_left` set when older lines were already dropped before materializing `lines`.
+pub fn block_with_left(lines: &[String], high: usize, already_left: bool) -> String {
     let mut from = 0; let mut total: usize = lines.iter().map(|l| l.len() + 1).sum();
     while total > high && from < lines.len() { total -= lines[from].len() + 1; from += 1 }
-    let left = if from > 0 { "(older lines are left out for size: memory_zoom(0, 0) lists the tree's roots)\n" } else { "" };
+    let left = if already_left || from > 0 { "(older lines are left out for size: memory_zoom(0, 0) lists the tree's roots)\n" } else { "" };
     let mut s = String::with_capacity(DOC.len() + total + 64);
     s.push_str(DOC); s.push_str("\n<chat>\n"); s.push_str(left);
     for l in &lines[from..] { s.push_str(l); s.push('\n') }

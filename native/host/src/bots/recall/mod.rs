@@ -61,9 +61,9 @@ pub fn on_threads(w: &World) -> HashSet<String> {
 /// A bot's switch as its Settings show it (only shown with the flag on).
 pub fn bot_on(w: &World, bot: &str) -> bool { enabled(w) && w.setting(&format!("recall.bot.{bot}"), "on") != "off" }
 
-/// A message of the conversation: its log line, its line's bytes (fits: at most NODE), who wrote it.
+/// A message of the conversation: its log line, its line's bytes (fits: at most NODE), its shown bytes (clipped when > NODE), who wrote it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Leaf { pub seq: u32, pub bytes: u32, pub who: u8 }
+pub struct Leaf { pub seq: u32, pub bytes: u32, pub shown_bytes: u16, pub who: u8 }
 /// A row of the log as a message of the conversation: (who, text, when); None for a row that is not one (an empty message, an activity that is no tool call).
 pub fn leaf_of(line: &str) -> Option<(u8, String, u64)> {
     let v: Value = serde_json::from_str(&crate::store::clean(line)).ok()?;
@@ -99,10 +99,35 @@ impl Writer for AgentsWriter {
 #[derive(Default)]
 struct Msgs { scanned: usize, leaves: Vec<Leaf> }
 
+/// Cached `tree::flat(text).len()` for each node in a `RecallNoted` log line (1-based line -> vec of node flat lengths).
+/// `RecallNoted` log lines are immutable once written, so entries never go stale.
+type NotedLens = Arc<StdMutex<HashMap<usize, Vec<Option<u16>>>>>;
+
+fn parse_noted_lens(raw: &str) -> Vec<Option<u16>> {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v["nodes"].as_array().map(|arr| {
+            arr.iter()
+                .map(|n| n[2].as_str().map(|t| tree::flat(t).len().min(u16::MAX as usize) as u16))
+                .collect()
+        }))
+        .unwrap_or_default()
+}
+
+fn name_len((l, i): Part) -> usize {
+    fn digits(mut n: u64) -> usize {
+        let mut d = 1;
+        while n >= 10 { n /= 10; d += 1; }
+        d
+    }
+    digits(i << l) + 1 + digits(1u64 << l)
+}
+
 /// The engine: reads conversations, gives views and zooms, and runs the compactor.
 pub struct Recall {
     hub: Arc<Hub>, bots: Weak<Bots>, writer: Arc<dyn Writer>,
     msgs: tokio::sync::Mutex<HashMap<String, Msgs>>,
+    noted_lens: NotedLens,
     /// nodes a call is writing, the calls a node went unanswered, a thread held after a call failed (until, wait)
     busy: StdMutex<HashSet<(String, Part)>>, tries: StdMutex<HashMap<(String, Part), u32>>, hold: StdMutex<HashMap<String, (u64, u64)>>,
     kick: tokio::sync::Notify,
@@ -111,14 +136,124 @@ pub struct Recall {
 }
 
 /// Reads a tree's lines and messages from the log for one view, zoom or batch (no lock held, nothing awaited).
-struct Reader<'a> { store: &'a Store, kept: &'a Kept, leaves: &'a [Leaf], events: RefCell<HashMap<usize, Value>>, shown: RefCell<HashMap<Part, String>> }
+struct Reader<'a> {
+    store: &'a Store,
+    kept: &'a Kept,
+    leaves: &'a [Leaf],
+    noted_lens: Option<&'a NotedLens>,
+    events: RefCell<HashMap<usize, Value>>,
+    raw_msgs: RefCell<HashMap<usize, String>>,
+    shown: RefCell<HashMap<Part, String>>,
+    lens: RefCell<HashMap<usize, Vec<Option<u16>>>>,
+}
 impl<'a> Reader<'a> {
-    fn new(store: &'a Store, kept: &'a Kept, leaves: &'a [Leaf]) -> Self { Reader { store, kept, leaves, events: Default::default(), shown: Default::default() } }
+    fn new(store: &'a Store, kept: &'a Kept, leaves: &'a [Leaf]) -> Self {
+        Reader { store, kept, leaves, noted_lens: None, events: Default::default(), raw_msgs: Default::default(), shown: Default::default(), lens: Default::default() }
+    }
+    fn with_lens(store: &'a Store, kept: &'a Kept, leaves: &'a [Leaf], noted_lens: &'a NotedLens) -> Self {
+        Reader { store, kept, leaves, noted_lens: Some(noted_lens), events: Default::default(), raw_msgs: Default::default(), shown: Default::default(), lens: Default::default() }
+    }
+    /// Batch-load flat line lengths for `RecallNoted` log lines not yet in `noted_lens` (256-line `store.get_many` chunks).
+    fn preload_noted_lens(&self, lines: &[usize]) {
+        if lines.is_empty() { return }
+        let mut missing: Vec<usize> = Vec::new();
+        {
+            let mut local = self.lens.borrow_mut();
+            if let Some(shared) = self.noted_lens {
+                let g = shared.lock().unwrap();
+                for &line in lines {
+                    if line == 0 || local.contains_key(&line) { continue }
+                    if let Some(v) = g.get(&line) {
+                        local.insert(line, v.clone());
+                    } else {
+                        missing.push(line);
+                    }
+                }
+            } else {
+                for &line in lines {
+                    if line > 0 && !local.contains_key(&line) { missing.push(line); }
+                }
+            }
+        }
+        if missing.is_empty() { return }
+        missing.sort_unstable();
+        missing.dedup();
+        let mut newly: Vec<(usize, Vec<Option<u16>>)> = Vec::with_capacity(missing.len());
+        for chunk in missing.chunks(256) {
+            let idxs: Vec<usize> = chunk.iter().map(|&l| l - 1).collect();
+            if let Ok(raws) = self.store.get_many(&idxs) {
+                for (&line, raw) in chunk.iter().zip(raws) {
+                    newly.push((line, parse_noted_lens(&raw)));
+                }
+            } else {
+                for &line in chunk {
+                    let v = self.store.get(line - 1).ok().map(|r| parse_noted_lens(&r)).unwrap_or_default();
+                    newly.push((line, v));
+                }
+            }
+        }
+        {
+            let mut local = self.lens.borrow_mut();
+            for (line, v) in &newly { local.insert(*line, v.clone()); }
+        }
+        if let Some(shared) = self.noted_lens {
+            let mut g = shared.lock().unwrap();
+            for (line, v) in newly { g.insert(line, v); }
+        }
+    }
+    /// Batch-prefetch `RecallNoted` events and leaf message lines for `parts` via `store.get_many`.
+    fn preload_parts(&self, parts: &[Part]) {
+        let mut noted_lines: Vec<usize> = Vec::new();
+        let mut msg_lines: Vec<usize> = Vec::new();
+        {
+            let ev = self.events.borrow();
+            let rm = self.raw_msgs.borrow();
+            for &p in parts {
+                if let Some((line, _)) = self.kept.at(p) {
+                    if line > 0 && !ev.contains_key(&line) { noted_lines.push(line); }
+                } else if p.0 == 0 {
+                    if let Some(l) = self.leaves.get(p.1 as usize) {
+                        let line = l.seq as usize;
+                        if line > 0 && !rm.contains_key(&line) { msg_lines.push(line); }
+                    }
+                }
+            }
+        }
+        noted_lines.sort_unstable();
+        noted_lines.dedup();
+        msg_lines.sort_unstable();
+        msg_lines.dedup();
+        for chunk in noted_lines.chunks(256) {
+            let idxs: Vec<usize> = chunk.iter().map(|&l| l - 1).collect();
+            if let Ok(raws) = self.store.get_many(&idxs) {
+                let mut ev = self.events.borrow_mut();
+                for (&line, raw) in chunk.iter().zip(raws) {
+                    ev.insert(line, serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null));
+                }
+            }
+        }
+        for chunk in msg_lines.chunks(256) {
+            let idxs: Vec<usize> = chunk.iter().map(|&l| l - 1).collect();
+            if let Ok(raws) = self.store.get_many(&idxs) {
+                let mut rm = self.raw_msgs.borrow_mut();
+                for (&line, raw) in chunk.iter().zip(raws) {
+                    rm.insert(line, raw);
+                }
+            }
+        }
+    }
     fn fits(&self, i: u64) -> bool { self.leaves.get(i as usize).map_or(false, |l| l.bytes as usize <= NODE) }
     /// a node has its line: written, or a leaf that fits
     fn built(&self, p: Part) -> bool { self.kept.at(p).is_some() || (p.0 == 0 && self.fits(p.1)) }
     /// message i: (who, text, when)
-    fn message(&self, i: u64) -> Option<(u8, String, u64)> { let l = self.leaves.get(i as usize)?; leaf_of(&self.store.get(l.seq as usize - 1).ok()?) }
+    fn message(&self, i: u64) -> Option<(u8, String, u64)> {
+        let l = self.leaves.get(i as usize)?;
+        let line = l.seq as usize;
+        if let Some(raw) = self.raw_msgs.borrow().get(&line) {
+            return leaf_of(raw);
+        }
+        leaf_of(&self.store.get(line - 1).ok()?)
+    }
     fn said(&self, i: u64) -> Option<String> { self.message(i).map(|(w, t, _)| tree::said(WHO[w as usize], &t)) }
     /// a node's line: written, or a leaf's own when it fits
     fn line(&self, p: Part) -> Option<String> {
@@ -136,7 +271,43 @@ impl<'a> Reader<'a> {
         let s = self.line(p).or_else(|| if p.0 == 0 { self.said(p.1).map(|s| tree::clip(&s)) } else { None }).unwrap_or_else(|| tree::WAIT.to_string());
         self.shown.borrow_mut().insert(p, s.clone()); s
     }
-    fn size(&self, p: Part) -> usize { tree::line(p, &self.shown(p)).len() + 1 }
+    fn fallback_shown_len(&self, p: Part) -> usize {
+        if p.0 == 0 {
+            if let Some(l) = self.leaves.get(p.1 as usize) {
+                return l.shown_bytes as usize;
+            }
+        }
+        tree::WAIT.len()
+    }
+    /// Exact byte length of `tree::line(p, &self.shown(p))` + 1 (`\n`) computed from cached `Leaf.shown_bytes`
+    /// and `noted_lens` without reading leaf messages from `Store`.
+    fn size(&self, p: Part) -> usize {
+        let text_len = if let Some((line, k)) = self.kept.at(p) {
+            let cached = {
+                let mut lens = self.lens.borrow_mut();
+                if !lens.contains_key(&line) {
+                    let from_shared = self.noted_lens.and_then(|nl| nl.lock().unwrap().get(&line).cloned());
+                    let entry = match from_shared {
+                        Some(v) => v,
+                        None => {
+                            let v = self.store.get(line - 1).ok().map(|r| parse_noted_lens(&r)).unwrap_or_default();
+                            if let Some(nl) = self.noted_lens { nl.lock().unwrap().insert(line, v.clone()); }
+                            v
+                        }
+                    };
+                    lens.insert(line, entry);
+                }
+                lens.get(&line).and_then(|v| v.get(k)).copied().flatten()
+            };
+            match cached {
+                Some(n) => n as usize,
+                None => self.fallback_shown_len(p),
+            }
+        } else {
+            self.fallback_shown_len(p)
+        };
+        name_len(p) + 2 + text_len
+    }
     /// what the compactor reads for a node: a message (most of it), or the two lines it merges
     fn source(&self, p: Part) -> Option<String> {
         if p.0 == 0 { let (w, t, _) = self.message(p.1)?; return Some(tree::flat(&format!("{}: {}", WHO[w as usize], tree::cut(t.trim(), SOURCE)))) }
@@ -171,7 +342,7 @@ pub fn clean(line: &str) -> String {
 
 impl Recall {
     pub fn new(bots: &Arc<Bots>, writer: Arc<dyn Writer>) -> Arc<Recall> {
-        let r = Arc::new(Recall { hub: bots.hub.clone(), bots: Arc::downgrade(bots), writer, msgs: Default::default(), busy: Default::default(), tries: Default::default(), hold: Default::default(), kick: Default::default(), measured: Default::default() });
+        let r = Arc::new(Recall { hub: bots.hub.clone(), bots: Arc::downgrade(bots), writer, msgs: Default::default(), noted_lens: Default::default(), busy: Default::default(), tries: Default::default(), hold: Default::default(), kick: Default::default(), measured: Default::default() });
         let _ = bots.recall.set(r.clone()); r
     }
     /// Whether the thread runs with infinite context, as last folded.
@@ -191,7 +362,9 @@ impl Recall {
                 let Ok(lines) = store.get_many(&idxs) else { continue };
                 for (seq, line) in seqs.into_iter().zip(lines) {
                     if let Some((w, t, _)) = leaf_of(&line) {
-                        out.push(Leaf { seq, bytes: tree::said(WHO[w as usize], &t).len() as u32, who: w });
+                        let said = tree::said(WHO[w as usize], &t);
+                        let shown_bytes = if said.len() <= NODE { said.len() } else { tree::clip(&said).len() } as u16;
+                        out.push(Leaf { seq, bytes: said.len() as u32, shown_bytes, who: w });
                     }
                 }
             }
@@ -209,14 +382,24 @@ impl Recall {
         let mut to = leaves.len(); while to > 0 && matches!(leaves[to - 1].who, 0 | 3) { to -= 1 }
         if to == 0 { return String::new() }
         let kept = self.kept(th).await;
-        let (parts, changed, lines) = {
-            let r = Reader::new(&self.hub.store, &kept, &leaves);
+        let (store, noted_lens) = (self.hub.store.clone(), self.noted_lens.clone());
+        let (parts, changed, block) = tokio::task::spawn_blocking(move || {
+            let r = Reader::with_lens(&store, &kept, &leaves, &noted_lens);
+            r.preload_noted_lens(&kept.all_lines());
             let (parts, changed) = tree::fit(&kept.parts, to as u64, &|p| r.size(p), &|p| r.built(p), HIGH);
-            let lines: Vec<String> = parts.iter().map(|p| tree::line(*p, &r.shown(*p))).collect();
-            (parts, changed, lines)
-        };
+            let mut from = 0usize;
+            let mut total: usize = parts.iter().map(|p| r.size(*p)).sum();
+            while total > HIGH && from < parts.len() {
+                total -= r.size(parts[from]);
+                from += 1;
+            }
+            r.preload_parts(&parts[from..]);
+            let lines: Vec<String> = parts[from..].iter().map(|p| tree::line(*p, &r.shown(*p))).collect();
+            let block = tree::block_with_left(&lines, HIGH, from > 0);
+            (parts, changed, block)
+        }).await.unwrap_or_else(|_| (vec![], false, String::new()));
         if changed { if let Err(e) = self.hub.commit_many(&[json!({"$":"RecallView","thread":th,"parts":parts,"at":now_s()})]).await { eprintln!("recall: {th}: the view was not kept: {e:#}") } }
-        tree::block(&lines, HIGH)
+        block
     }
 
     /// memory_zoom: message `id` whole when n = 1 (a page from `at`), else the two lines line id+n was made from; a name that is
@@ -249,8 +432,8 @@ impl Recall {
     pub async fn measure(&self, th: &str) -> progress::Progress {
         let leaves = self.leaves(th).await; let kept = self.kept(th).await;
         let retry = self.hold.lock().unwrap().get(th).map(|(u, _)| *u).filter(|u| *u > now_s());
-        let store = self.hub.store.clone();
-        tokio::task::spawn_blocking(move || measure_of(&store, &kept, &leaves, retry)).await.unwrap_or_default()
+        let (store, noted_lens) = (self.hub.store.clone(), self.noted_lens.clone());
+        tokio::task::spawn_blocking(move || measure_of(&store, &kept, &leaves, retry, &noted_lens)).await.unwrap_or_default()
     }
     /// Measures the thread again (unless `force` is false and nothing it is measured from moved) and keeps its words for every client
     /// (progress.rs); when they changed, the phones and the web hear the thread again (data/1 `thread`) and the desktop's views are drawn
@@ -371,13 +554,19 @@ impl Recall {
 
 /// A thread's progress from its messages, its tree as kept and its hold (progress.rs): the lines there and to write, the messages
 /// whose own line is not written, and the view's bytes as the next turn would read it (a batch merge it would make included).
-fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>) -> progress::Progress {
-    let r = Reader::new(store, kept, leaves); let count = leaves.len() as u64;
+fn measure_of(store: &Store, kept: &Kept, leaves: &[Leaf], retry: Option<u64>, noted_lens: &NotedLens) -> progress::Progress {
+    let r = Reader::with_lens(store, kept, leaves, noted_lens); let count = leaves.len() as u64;
     let (mut done, mut behind) = (0u64, 0u64);
     for l in 0..=40u32 { let n = count >> l; if n == 0 { break } for i in 0..n { if r.built((l, i)) { done += 1 } else if l == 0 { behind += 1 } } }
     let left = tree::todo(count, &|p| r.built(p)).len() as u64;
     let mut to = leaves.len(); while to > 0 && matches!(leaves[to - 1].who, 0 | 3) { to -= 1 }
-    let view = if to == 0 { 0 } else { let (parts, _) = tree::fit(&kept.parts, to as u64, &|p| r.size(p), &|p| r.built(p), HIGH); parts.iter().map(|p| r.size(*p) as u64).sum() };
+    let view = if to == 0 {
+        0
+    } else {
+        r.preload_noted_lens(&kept.all_lines());
+        let (parts, _) = tree::fit(&kept.parts, to as u64, &|p| r.size(p), &|p| r.built(p), HIGH);
+        parts.iter().map(|p| r.size(*p) as u64).sum()
+    };
     progress::Progress { messages: count, done, total: progress::lines(count), left, behind, view, retry }
 }
 
