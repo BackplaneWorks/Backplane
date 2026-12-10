@@ -275,10 +275,8 @@ try {
   await page.screenshot({ path: path.join(OUT_DIR, "05-split-pcb-and-3d.png") });
   console.log("Saved: 05-split-pcb-and-3d.png");
 
-  // 6. Separate-origin GPL-3.0 PCBJam Bridge handshake + OPFS write-back + Diagnostics popover
+  // 6. Separate-origin GPL-3.0 PCBJam Bridge auto-mount + handshake + OPFS write-back + Diagnostics popover
   await page.click('[data-testid="tab-pcbjam"]');
-  await page.waitForSelector('[data-testid="pcbjam-mount-btn"]', { timeout: 10_000 });
-  await page.click('[data-testid="pcbjam-mount-btn"]');
   await page.waitForSelector('[data-testid="pcbjam-wasm-frame"]', { timeout: 10_000 });
   await page.waitForSelector('[data-file-path="pcbjam-synced.kicad_pro"]', { timeout: 10_000 });
   await page.click('[data-testid="btn-diagnostics"]');

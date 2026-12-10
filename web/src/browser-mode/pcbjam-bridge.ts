@@ -16,6 +16,7 @@ import type { OpfsWorkspace } from "./opfs";
 export type PcbJamBridgeState =
   | "idle"
   | "checking"
+  | "installing"
   | "not-installed"
   | "no-isolation"
   | "origin-blocked"
@@ -42,11 +43,24 @@ export interface PcbJamCallbacks {
 const STORAGE_URL_KEY = "bp_wasm_pcbjam_url_v2";
 
 export function defaultPcbJamBundleUrl(): string {
-  if (typeof window !== "undefined" && window.location.hostname === "127.0.0.1") {
+  if (typeof window !== "undefined" && (window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost")) {
     const port = Number(window.location.port || 4173);
-    return `${window.location.protocol}//127.0.0.1:${port + 1}/vendor-gpl/pcbjam/index.html`;
+    return `${window.location.protocol}//${window.location.hostname}:${port + 1}/vendor-gpl/pcbjam/index.html`;
   }
   return "http://127.0.0.1:4174/vendor-gpl/pcbjam/index.html";
+}
+
+export function deriveControlUrl(bundleUrl: string, endpoint: "__status" | "__install"): string | null {
+  try {
+    const u = new URL(bundleUrl);
+    if (!u.pathname.includes("/vendor-gpl/pcbjam/")) return null;
+    u.pathname = u.pathname.replace(/\/vendor-gpl\/pcbjam\/.*$/, `/vendor-gpl/pcbjam/${endpoint}`);
+    u.search = "";
+    u.hash = "";
+    return u.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function getSavedPcbJamUrl(): string {
@@ -104,9 +118,12 @@ export class PcbJamBridge {
   private allowedOrigin = "";
   private state: PcbJamBridgeState = "idle";
   private runtimeKind: "none" | "bridge-fixture" | "kicad-wasm" = "none";
-  private message = "Not staged (~60–120 MB GPL-3.0 Emscripten WASM bundle)";
+  private message = "KiCad-WASM runtime managed automatically on separate GPL-3.0 origin";
   private syncedFiles: string[] = [];
   private onMessageBound: (ev: MessageEvent) => void;
+  private installPollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingMountContainer: HTMLElement | null = null;
+  private pendingEntryFile?: string;
 
   constructor(workspace: OpfsWorkspace, cbs: PcbJamCallbacks = {}, bundleUrl = getSavedPcbJamUrl()) {
     this.workspace = workspace;
@@ -145,8 +162,70 @@ export class PcbJamBridge {
     setSavedPcbJamUrl(this.bundleUrl);
   }
 
+  private clearInstallPoll(): void {
+    if (this.installPollTimer !== null) {
+      clearTimeout(this.installPollTimer);
+      this.installPollTimer = null;
+    }
+  }
+
+  private async fetchManagedStatus(): Promise<{ state: string; progress?: string; error?: string; version?: string } | null> {
+    const statusUrl = deriveControlUrl(this.bundleUrl, "__status");
+    if (!statusUrl) return null;
+    try {
+      const resp = await fetch(statusUrl, { method: "GET", mode: "cors" });
+      if (!resp.ok) return null;
+      return (await resp.json()) as { state: string; progress?: string; error?: string; version?: string };
+    } catch {
+      return null;
+    }
+  }
+
+  private async triggerManagedInstall(): Promise<{ state: string; progress?: string; error?: string; version?: string } | null> {
+    const installUrl = deriveControlUrl(this.bundleUrl, "__install");
+    if (!installUrl) return null;
+    try {
+      const resp = await fetch(installUrl, { method: "POST", mode: "cors" });
+      return (await resp.json()) as { state: string; progress?: string; error?: string; version?: string };
+    } catch {
+      return null;
+    }
+  }
+
+  private scheduleInstallPoll(): void {
+    this.clearInstallPoll();
+    this.installPollTimer = setTimeout(async () => {
+      this.installPollTimer = null;
+      const st = await this.fetchManagedStatus();
+      if (!st) {
+        this.update("not-installed", `Lost connection to separate-origin PCBJam server at ${this.bundleUrl}.`);
+        return;
+      }
+      if (st.state === "ready") {
+        this.update("idle", `PCBJam KiCad-WASM (${st.version || "v0.4.4"}) ready`);
+        if (this.pendingMountContainer && this.pendingMountContainer.isConnected) {
+          const container = this.pendingMountContainer;
+          const entry = this.pendingEntryFile;
+          this.pendingMountContainer = null;
+          await this.mount(container, entry);
+        }
+        return;
+      }
+      if (st.state === "installing") {
+        this.update("installing", st.progress || "Installing KiCad-WASM runtime…");
+        this.scheduleInstallPoll();
+        return;
+      }
+      if (st.state === "error") {
+        this.update("error", st.error || st.progress || "PCBJam KiCad-WASM auto-setup failed.");
+        return;
+      }
+      this.update("not-installed", st.progress || "PCBJam KiCad-WASM runtime is not staged.");
+    }, 1000);
+  }
+
   /** Probe whether the isolated separate-origin GPL-3.0 PCBJam WASM bundle is present and COOP/COEP is active. */
-  async probe(): Promise<PcbJamDiagnostics> {
+  async probe(autoInstall = false): Promise<PcbJamDiagnostics> {
     const iso = checkIsolationCapabilities();
     if (!iso.crossOriginIsolated || !iso.sharedArrayBuffer) {
       this.update(
@@ -164,12 +243,46 @@ export class PcbJamBridge {
     }
 
     this.update("checking", `Checking isolated separate-origin KiCad-WASM bundle at ${this.bundleUrl}…`);
+
+    const managed = await this.fetchManagedStatus();
+    if (managed) {
+      if (managed.state === "ready") {
+        this.update("idle", `PCBJam KiCad-WASM (${managed.version || "v0.4.4"}) ready at ${this.bundleUrl}`);
+        return this.getDiagnostics();
+      }
+      if (managed.state === "installing") {
+        this.update("installing", managed.progress || "Installing pinned KiCad-WASM runtime…");
+        this.scheduleInstallPoll();
+        return this.getDiagnostics();
+      }
+      if (managed.state === "missing" && autoInstall) {
+        const started = await this.triggerManagedInstall();
+        if (started?.state === "ready") {
+          this.update("idle", `PCBJam KiCad-WASM (${started.version || "v0.4.4"}) ready at ${this.bundleUrl}`);
+          return this.getDiagnostics();
+        }
+        if (started?.state === "installing") {
+          this.update("installing", started.progress || "Installing pinned KiCad-WASM runtime…");
+          this.scheduleInstallPoll();
+          return this.getDiagnostics();
+        }
+        if (started?.state === "error") {
+          this.update("error", started.error || "PCBJam KiCad-WASM auto-setup failed.");
+          return this.getDiagnostics();
+        }
+      }
+      if (managed.state === "error") {
+        this.update("error", managed.error || managed.progress || "PCBJam KiCad-WASM auto-setup failed.");
+        return this.getDiagnostics();
+      }
+    }
+
     try {
       const resp = await fetch(this.bundleUrl, { method: "HEAD", mode: "cors" });
       if (!resp.ok) {
         this.update(
           "not-installed",
-          `No GPL-3.0 PCBJam WASM bundle staged at ${this.bundleUrl}. Run scripts/fetch-pcbjam-wasm.sh or set a separate-origin PCBJam URL below.`
+          `No GPL-3.0 PCBJam WASM bundle staged at ${this.bundleUrl}. Click Install / Mount or run scripts/fetch-pcbjam-wasm.sh.`
         );
         return this.getDiagnostics();
       }
@@ -178,7 +291,7 @@ export class PcbJamBridge {
     } catch {
       this.update(
         "not-installed",
-        `Could not reach separate-origin PCBJam WASM bundle at ${this.bundleUrl}. Run scripts/fetch-pcbjam-wasm.sh to stage it.`
+        `Could not reach separate-origin PCBJam WASM bundle at ${this.bundleUrl}. Ensure scripts/serve-wasm.ts is running.`
       );
       return this.getDiagnostics();
     }
@@ -186,11 +299,19 @@ export class PcbJamBridge {
 
   /** Mount the separate-origin PCBJam WASM runtime iframe and sync OPFS KiCad project files into EmFS. */
   async mount(container: HTMLElement, entryFile?: string): Promise<boolean> {
-    const diag = await this.probe();
-    if (diag.state === "no-isolation" || diag.state === "not-installed" || diag.state === "origin-blocked") {
+    this.pendingMountContainer = container;
+    this.pendingEntryFile = entryFile;
+    const diag = await this.probe(true);
+    if (diag.state === "installing") {
+      return false;
+    }
+    if (diag.state === "no-isolation" || diag.state === "not-installed" || diag.state === "origin-blocked" || diag.state === "error") {
+      this.pendingMountContainer = null;
       return false;
     }
 
+    this.pendingMountContainer = null;
+    this.clearInstallPoll();
     this.destroyIframe();
     this.update("booting", "Booting separate-origin KiCad-WASM runtime (Emscripten + WebGL + pthreads)…");
 
@@ -275,7 +396,10 @@ export class PcbJamBridge {
         break;
       }
       case "bp:pcbjam:status":
-        this.update("booting", typeof msg.message === "string" ? msg.message : "Loading KiCad-WASM…");
+        this.update(
+          this.state === "ready" ? "ready" : "booting",
+          typeof msg.message === "string" ? msg.message : "Loading KiCad-WASM…"
+        );
         break;
       case "bp:pcbjam:file-changed":
       case "bp:pcbjam:saved": {
@@ -293,7 +417,9 @@ export class PcbJamBridge {
     }
   }
 
-  private destroyIframe(): void {
+  destroyIframe(): void {
+    this.clearInstallPoll();
+    this.pendingMountContainer = null;
     if (this.iframe) {
       this.iframe.src = "about:blank";
       this.iframe.remove();

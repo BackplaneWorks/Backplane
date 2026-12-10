@@ -5,7 +5,10 @@
 // - Separate GPL origin (`http://127.0.0.1:PORT+1`): serves isolated GPL-3.0 `/vendor-gpl/pcbjam/*`
 //   with `Cross-Origin-Resource-Policy: cross-origin` and CORS so the sandboxed PCBJam iframe
 //   runs on a strictly separate origin with zero DOM/OPFS/IndexedDB access to Backplane.
+//   Auto-fetches and SHA-256-verifies the pinned PCBJam KiCad-WASM runtime into Backplane's
+//   persistent managed runtime directory on startup or on demand (`POST /vendor-gpl/pcbjam/__install`).
 
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
@@ -14,9 +17,29 @@ const ROOT = resolve(import.meta.dir, "..");
 const DIST_DIR = join(ROOT, "web/dist");
 const FIXTURES_DIR = join(ROOT, "test/files/fixtures");
 const BP_TMP = process.env.BP_TMP || process.env.TMPDIR || join(homedir(), ".cache/bp-tmp");
-const OCCT_DIR = process.env.BP_OCCT_DIR || join(BP_TMP, "wasm-runtimes/occt-import-js");
-const SC_WEB_DIR = process.env.BP_SOLIDCRAFT_WEB_DIR || join(BP_TMP, "wasm-runtimes/solidcraft-web");
-const PCBJAM_DIR = process.env.BP_PCBJAM_DIR || join(BP_TMP, "wasm-runtimes/vendor-gpl/pcbjam");
+
+function defaultManagedRuntimeBase(): string {
+  if (process.env.BP_WASM_RUNTIME_DIR) return process.env.BP_WASM_RUNTIME_DIR;
+  if (process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, "Backplane/wasm-runtimes");
+  const xdg = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
+  return join(xdg, "backplane/wasm-runtimes");
+}
+
+function resolveRuntimeDir(envVar: string, relSubpath: string): string {
+  const override = process.env[envVar];
+  if (override) return override;
+  const managed = join(defaultManagedRuntimeBase(), relSubpath);
+  if (existsSync(managed)) return managed;
+  const tmpFallback = join(BP_TMP, "wasm-runtimes", relSubpath);
+  if (existsSync(tmpFallback)) return tmpFallback;
+  return managed;
+}
+
+const OCCT_DIR = resolveRuntimeDir("BP_OCCT_DIR", "occt-import-js");
+const SC_WEB_DIR = resolveRuntimeDir("BP_SOLIDCRAFT_WEB_DIR", "solidcraft-web");
+const PCBJAM_DIR =
+  process.env.BP_PCBJAM_DIR || join(defaultManagedRuntimeBase(), "vendor-gpl/pcbjam");
+const PCBJAM_NO_AUTO_FETCH = process.env.BP_PCBJAM_NO_AUTO_FETCH === "1";
 const NO_ISOLATION = process.argv.includes("--no-isolation") || process.env.BP_NO_ISOLATION === "1";
 const PORT_ARG = process.argv.slice(2).find((a) => /^\d+$/.test(a));
 const PORT = Number(process.env.PORT || PORT_ARG || 4173);
@@ -30,6 +53,7 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".json": "application/json; charset=utf-8",
   ".wasm": "application/wasm",
+  ".gz": "application/octet-stream",
   ".kicad_pcb": "text/plain; charset=utf-8",
   ".kicad_sch": "text/plain; charset=utf-8",
   ".step": "text/plain; charset=utf-8",
@@ -47,14 +71,148 @@ const MAIN_HEADERS: Record<string, string> = NO_ISOLATION
       "Cache-Control": "no-store",
     };
 
-const GPL_HEADERS: Record<string, string> = {
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "Cross-Origin-Embedder-Policy": "require-corp",
-  "Cross-Origin-Resource-Policy": "cross-origin",
-  "Access-Control-Allow-Origin": `http://127.0.0.1:${PORT}`,
-  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-  "Cache-Control": "no-store",
-};
+function gplHeaders(req?: Request): Record<string, string> {
+  const defaultOrigin = `http://127.0.0.1:${PORT}`;
+  let allowOrigin = defaultOrigin;
+  const reqOrigin = req?.headers.get("origin");
+  if (reqOrigin) {
+    try {
+      const parsed = new URL(reqOrigin);
+      if (Number(parsed.port || (parsed.protocol === "https:" ? 443 : 80)) === PORT) {
+        allowOrigin = parsed.origin;
+      }
+    } catch {
+      // keep defaultOrigin
+    }
+  }
+  return {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "Cross-Origin-Resource-Policy": "cross-origin",
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Vary": "Origin",
+    "Cache-Control": "no-store",
+  };
+}
+
+function isPcbJamReady(): boolean {
+  return existsSync(join(PCBJAM_DIR, "index.html"));
+}
+
+function readPcbJamVersion(): string {
+  const stamp = join(PCBJAM_DIR, ".stamp");
+  if (existsSync(stamp)) {
+    try {
+      return readFileSync(stamp, "utf8").trim() || "v0.4.4";
+    } catch {
+      return "v0.4.4";
+    }
+  }
+  return existsSync(join(PCBJAM_DIR, "kicad_editor.wasm")) ? "v0.4.4" : "custom";
+}
+
+interface PcbJamInstallState {
+  state: "ready" | "installing" | "missing" | "error";
+  version: string;
+  progress: string;
+  error?: string;
+}
+
+const pcbJamInstall: PcbJamInstallState = isPcbJamReady()
+  ? {
+      state: "ready",
+      version: readPcbJamVersion(),
+      progress: "PCBJam KiCad-WASM runtime ready",
+    }
+  : {
+      state: "missing",
+      version: "v0.4.4",
+      progress: "PCBJam KiCad-WASM runtime not yet staged",
+    };
+
+let activeInstallProc: ReturnType<typeof spawn> | null = null;
+
+function startPcbJamInstall(): PcbJamInstallState {
+  if (isPcbJamReady()) {
+    pcbJamInstall.state = "ready";
+    pcbJamInstall.version = readPcbJamVersion();
+    pcbJamInstall.progress = "PCBJam KiCad-WASM runtime ready";
+    pcbJamInstall.error = undefined;
+    return pcbJamInstall;
+  }
+  if (activeInstallProc) {
+    return pcbJamInstall;
+  }
+
+  const fetchScript = join(ROOT, "scripts/fetch-pcbjam-wasm.sh");
+  if (!existsSync(fetchScript)) {
+    pcbJamInstall.state = "error";
+    pcbJamInstall.error = `Missing ${fetchScript}`;
+    pcbJamInstall.progress = pcbJamInstall.error;
+    return pcbJamInstall;
+  }
+
+  pcbJamInstall.state = "installing";
+  pcbJamInstall.progress = "Downloading pinned KiCad-WASM runtime (v0.4.4, ~16 MB)…";
+  pcbJamInstall.error = undefined;
+
+  const child = spawn("bash", [fetchScript, PCBJAM_DIR], {
+    cwd: ROOT,
+    env: { ...process.env, BP_PCBJAM_DIR: PCBJAM_DIR },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  activeInstallProc = child;
+
+  let errBuf = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    const lines = chunk
+      .toString("utf8")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length > 0) {
+      pcbJamInstall.progress = lines[lines.length - 1].replace(/^\[pcbjam\]\s*/, "");
+      console.log(`  [pcbjam] ${pcbJamInstall.progress}`);
+    }
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    errBuf += chunk.toString("utf8");
+  });
+  child.on("close", (code) => {
+    activeInstallProc = null;
+    if (code === 0 && isPcbJamReady()) {
+      pcbJamInstall.state = "ready";
+      pcbJamInstall.version = readPcbJamVersion();
+      pcbJamInstall.progress = `PCBJam KiCad-WASM (${pcbJamInstall.version}) ready`;
+      pcbJamInstall.error = undefined;
+    } else {
+      pcbJamInstall.state = "error";
+      pcbJamInstall.error = (errBuf.trim().split(/\r?\n/).pop() || `Installer exited with code ${code}`);
+      pcbJamInstall.progress = pcbJamInstall.error;
+      console.error(`  [pcbjam] setup failed: ${pcbJamInstall.error}`);
+    }
+  });
+  child.on("error", (err) => {
+    activeInstallProc = null;
+    pcbJamInstall.state = "error";
+    pcbJamInstall.error = err.message;
+    pcbJamInstall.progress = err.message;
+  });
+
+  return pcbJamInstall;
+}
+
+function getPcbJamStatus(): PcbJamInstallState {
+  if (!activeInstallProc && isPcbJamReady() && pcbJamInstall.state !== "ready") {
+    pcbJamInstall.state = "ready";
+    pcbJamInstall.version = readPcbJamVersion();
+    pcbJamInstall.progress = `PCBJam KiCad-WASM (${pcbJamInstall.version}) ready`;
+    pcbJamInstall.error = undefined;
+  }
+  return { ...pcbJamInstall };
+}
 
 function serveFile(fullPath: string, method: string, baseHeaders: Record<string, string>): Response {
   if (method === "OPTIONS") {
@@ -126,19 +284,39 @@ const gplServer = Bun.serve({
   fetch(req) {
     const url = new URL(req.url);
     const p = url.pathname;
+    const headers = gplHeaders(req);
     if (req.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: GPL_HEADERS });
+      return new Response(null, { status: 204, headers });
+    }
+    if (p === "/vendor-gpl/pcbjam/__status" && (req.method === "GET" || req.method === "HEAD")) {
+      const body = JSON.stringify(getPcbJamStatus());
+      return new Response(req.method === "HEAD" ? null : body, {
+        status: 200,
+        headers: { ...headers, "Content-Type": "application/json; charset=utf-8" },
+      });
+    }
+    if (p === "/vendor-gpl/pcbjam/__install" && req.method === "POST") {
+      const st = startPcbJamInstall();
+      return new Response(JSON.stringify(st), {
+        status: st.state === "error" ? 500 : 200,
+        headers: { ...headers, "Content-Type": "application/json; charset=utf-8" },
+      });
     }
     if (p.startsWith("/vendor-gpl/pcbjam/")) {
-      const target = safeSubpath(PCBJAM_DIR, p.slice("/vendor-gpl/pcbjam/".length));
-      if (!target) return new Response("Forbidden", { status: 403, headers: GPL_HEADERS });
-      return serveFile(target, req.method, GPL_HEADERS);
+      const rel = p.slice("/vendor-gpl/pcbjam/".length) || "index.html";
+      const target = safeSubpath(PCBJAM_DIR, rel);
+      if (!target) return new Response("Forbidden", { status: 403, headers });
+      return serveFile(target, req.method, headers);
     }
-    return new Response("Not Found", { status: 404, headers: GPL_HEADERS });
+    return new Response("Not Found", { status: 404, headers });
   },
 });
 
+if (!isPcbJamReady() && !PCBJAM_NO_AUTO_FETCH && !NO_ISOLATION) {
+  startPcbJamInstall();
+}
+
 console.log(`Backplane Browser WASM server listening at http://127.0.0.1:${mainServer.port}/wasm.html`);
-console.log(`  COOP/COEP: enabled (same-origin + require-corp)`);
+console.log(`  COOP/COEP: ${NO_ISOLATION ? "disabled (--no-isolation)" : "enabled (same-origin + require-corp)"}`);
 console.log(`  OCCT dir:  ${OCCT_DIR} (${existsSync(join(OCCT_DIR, "occt-import-js.wasm")) ? "ready" : "not fetched"})`);
-console.log(`  GPL origin: http://127.0.0.1:${gplServer.port}/vendor-gpl/pcbjam/ (${existsSync(join(PCBJAM_DIR, "index.html")) ? "ready" : "not staged"})`);
+console.log(`  GPL origin: http://127.0.0.1:${gplServer.port}/vendor-gpl/pcbjam/ (${getPcbJamStatus().state} · ${PCBJAM_DIR})`);
