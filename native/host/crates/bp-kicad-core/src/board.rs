@@ -148,13 +148,73 @@ fn via(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32) {
     out.push(Item { key, sig, layer: 23, prim: Prim::Circ { c, r: x.get("size").f(0) / 2.0, w: 0.0, fill: true }, info: info.clone() });
     out.push(Item { key: hole, sig, layer: 24, prim: Prim::Circ { c, r: x.get("drill").f(0) / 2.0, w: 0.0, fill: true }, info });
 }
+fn stadium_ring(fr: &Place, w: f32, h: f32, extra: f32) -> Vec<Pt> {
+    let horiz = w >= h;
+    let (big, small) = if horiz { (w, h) } else { (h, w) };
+    let r = small / 2.0 + extra;
+    let half = (big - small) / 2.0;
+    let segs = 12u32;
+    let mut ps = Vec::with_capacity((segs as usize + 1) * 2);
+    let (a0, a1, c1, c2) = if horiz {
+        (-fl::PI * 0.5, fl::PI * 0.5, Pt { x: half, y: 0.0 }, Pt { x: -half, y: 0.0 })
+    } else {
+        (0.0, fl::PI, Pt { x: 0.0, y: half }, Pt { x: 0.0, y: -half })
+    };
+    for i in 0..=segs {
+        let a = a0 + (a1 - a0) * (i as f32 / segs as f32);
+        ps.push(fr.at(Pt { x: c1.x + r * fl::cos(a), y: c1.y + r * fl::sin(a) }));
+    }
+    for i in 0..=segs {
+        let a = a1 + (a1 - a0) * (i as f32 / segs as f32);
+        ps.push(fr.at(Pt { x: c2.x + r * fl::cos(a), y: c2.y + r * fl::sin(a) }));
+    }
+    ps
+}
 fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str) {
-    let info: Info = Arc::from(format!("pad {}{}{}{}{ctx}", x.arg(0), kv("net", net(x)), kv("type", x.arg(1)), kv("shape", x.arg(2))));
+    let pad_type = x.arg(1);
+    let info: Info = Arc::from(format!("pad {}{}{}{}{ctx}", x.arg(0), kv("net", net(x)), kv("type", pad_type), kv("shape", x.arg(2))));
     let a = x.get("at");
     let c = pl.at(pt(a));
-    let (size, shape, drill) = (x.get("size"), x.arg(2), x.get("drill").f(0));
+    let (size, shape, drill_sx) = (x.get("size"), x.arg(2), x.get("drill"));
     let (w, h, ang) = (size.f(0), size.f(1), rad(-a.f(2)));
     let fr = Place::new(c.x, c.y, ang);
+    let (drill_oval, drill_w, drill_h) = if drill_sx.arg(0) == "oval" {
+        let dw = drill_sx.f(1);
+        let dh = drill_sx.f(2);
+        (dw > 0.0 && dh > 0.0 && (dw - dh).abs() > 1e-4, dw, if dh > 0.0 { dh } else { dw })
+    } else {
+        let dw = drill_sx.f(0);
+        (false, dw, dw)
+    };
+    // Non-plated through-holes (mounting holes) have no copper; without a mechanical ring their dark `hole`
+    // knockout blends invisibly into the dark canvas. Draw a crisp outline ring on Dwgs.User (layer 19) around
+    // the drill perimeter plus the dark hole knockout on layer 24 so NPTH holes stay legible when deselected.
+    if pad_type == "np_thru_hole" {
+        let (dw, dh) = if drill_w > 0.0 { (drill_w, drill_h) } else { (w, h) };
+        if dw > 0.0 {
+            let ring_w = (dw.min(dh) * 0.06).clamp(0.10, 0.20);
+            let ring_prim = if drill_oval || (shape == "oval" && (dw - dh).abs() > 1e-4) {
+                Prim::Poly { ps: stadium_ring(&fr, dw, dh, ring_w * 0.5), w: ring_w, fill: false }
+            } else {
+                Prim::Circ { c, r: dw / 2.0 + ring_w * 0.5, w: ring_w, fill: false }
+            };
+            out.push(Item { key: key.clone(), sig, layer: layer_id("Dwgs.User"), prim: ring_prim, info: info.clone() });
+        }
+        if drill_w > 0.0 {
+            let hp = if drill_oval {
+                let horiz = drill_w >= drill_h;
+                let (big, small) = if horiz { (drill_w, drill_h) } else { (drill_h, drill_w) };
+                let half = (big - small) / 2.0;
+                let (p, q) = if horiz { (Pt { x: -half, y: 0.0 }, Pt { x: half, y: 0.0 }) } else { (Pt { x: 0.0, y: -half }, Pt { x: 0.0, y: half }) };
+                Prim::Seg { a: fr.at(p), b: fr.at(q), w: small }
+            } else {
+                Prim::Circ { c, r: drill_w / 2.0, w: 0.0, fill: true }
+            };
+            out.push(Item { key: format!("{key}/h"), sig, layer: 24, prim: hp, info });
+        }
+        return;
+    }
+    let drill = drill_w;
     // a custom pad: its anchor (a circle or a rectangle, options' anchor) and its primitives, in the pad's frame, on its layer
     let layer = layer_id(x.get("layers").arg(0));
     let shape = if shape == "custom" {
@@ -396,5 +456,24 @@ mod tests {
         normalize_winding(&mut pour);
         let a = signed_area2(&pour);
         assert!((a - 2.0 * (100.0 - 4.0)).abs() < 1e-3, "fractured pour must keep outer minus hole area (96*2=192), got {a}");
+    }
+    #[test] fn npth_mounting_hole_draws_visible_outline_ring_and_hole_knockout() {
+        let fp = b"(footprint \"MH\" (layer \"B.Cu\") (transform (translate 10 20) (rotate 0) (scale 1 1)) \
+            (pad \"\" np_thru_hole circle (at 0 0) (size 2.65 2.65) (drill 2.65) (layers \"*.Cu\" \"*.Mask\") (uuid \"gp2\")))";
+        let mut o = vec![]; form(&mut o, &parse(fp), 0, 0);
+        assert!(o.iter().all(|i| i.layer != layer_id("*.Cu")), "NPTH must not emit fake copper");
+        let ring = o.iter().find(|i| i.layer == layer_id("Dwgs.User")).expect("NPTH outline ring on Dwgs.User");
+        assert!(matches!(ring.prim, Prim::Circ { c, r, w, fill: false } if (c.x - 10.0).abs() < 1e-4 && (c.y - 20.0).abs() < 1e-4 && r > 1.325 && w >= 0.10));
+        let hole = o.iter().find(|i| i.layer == 24).expect("NPTH hole knockout on layer 24");
+        assert!(matches!(hole.prim, Prim::Circ { r, fill: true, .. } if (r - 1.325).abs() < 1e-4));
+
+        // Oval / slotted NPTH mounting hole draws a closed stadium outline ring + slotted drill knockout.
+        let slot = b"(footprint \"Slot\" (layer \"F.Cu\") (at 5 5) \
+            (pad \"\" np_thru_hole oval (at 0 0) (size 4.0 2.0) (drill oval 4.0 2.0) (layers \"*.Cu\" \"*.Mask\") (uuid \"s1\")))";
+        let mut os = vec![]; form(&mut os, &parse(slot), 0, 0);
+        let sring = os.iter().find(|i| i.layer == layer_id("Dwgs.User")).expect("slotted NPTH ring");
+        assert!(matches!(&sring.prim, Prim::Poly { ps, fill: false, .. } if ps.len() >= 24));
+        let shole = os.iter().find(|i| i.layer == 24).expect("slotted NPTH hole");
+        assert!(matches!(shole.prim, Prim::Seg { w, .. } if (w - 2.0).abs() < 1e-4));
     }
 }

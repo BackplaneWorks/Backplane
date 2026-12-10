@@ -521,7 +521,7 @@ fn merged_stroke_paths(cs: &[&Chunk], v: &View, o: Point<Pixels>, w: f32, h: f32
         .with_tolerance(0.25);
     let mut pb = PathBuilder::stroke(px(cap_width)).with_style(PathStyle::Stroke(stroke_opts));
     let mut any = false;
-    let mut dots = PathBuilder::fill();
+    let mut dots = PathBuilder::fill().with_style(PathStyle::Fill(gpui::FillOptions::non_zero()));
     let mut any_dot = false;
     let mut loose_polys: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut tmp_px: Vec<(f32, f32)> = Vec::new();
@@ -670,7 +670,7 @@ fn chunk_paths(c: &Chunk, v: &View, o: Point<Pixels>, w: f32, h: f32, pad: f32, 
             .with_tolerance(0.25);
         let mut pb = PathBuilder::stroke(px(cap_width)).with_style(PathStyle::Stroke(stroke_opts));
         let mut any = false;
-        let mut dots = PathBuilder::fill();
+        let mut dots = PathBuilder::fill().with_style(PathStyle::Fill(gpui::FillOptions::non_zero()));
         let mut any_dot = false;
         let near = |x: f32, y: f32| x >= -margin && x <= w + margin && y >= -margin && y <= h + margin;
         let (cx0, cy0, cx1, cy1) = (-margin, -margin, w + margin, h + margin);
