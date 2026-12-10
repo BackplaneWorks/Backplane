@@ -34,21 +34,41 @@ pub fn bom_series(lines: &[(String, u64)], hist: &HashMap<String, Vec<Value>>, b
     let mut days: Vec<u64> = hist.values().flatten().filter_map(|s| s["at"].as_u64()).map(|a| a / DAY * DAY).collect();
     days.sort(); days.dedup();
     let (mut cost, mut instock) = (vec![], vec![]);
+    let resolved: Vec<(&[Value], u64)> = lines.iter().map(|(k, q)| (hist.get(k).map(Vec::as_slice).unwrap_or(&[]), *q)).collect();
     // a day counts once every line that has a price now had one by then: before that the sum would be some lines' only (the fab's
     // recorded stock changes reach back months for parts that ran low, but carry no price), and the graphs would climb for no reason
-    let priced = lines.iter().filter(|(k, _)| hist.get(k).map_or(false, |v| v.iter().any(|s| s["price"].is_f64()))).count();
+    let mut priced = 0usize;
+    let mut all_priced_after = 0u64;
+    for &(ss, _) in &resolved {
+        let mut has_price = false;
+        let mut first_at = u64::MAX;
+        for s in ss {
+            if s["price"].is_f64() {
+                has_price = true;
+                if let Some(a) = s["at"].as_u64() { first_at = first_at.min(a); }
+            }
+        }
+        if has_price {
+            if first_at == u64::MAX { return (cost, instock) }
+            priced += 1;
+            all_priced_after = all_priced_after.max(first_at);
+        }
+    }
+    if priced == 0 { return (cost, instock) }
+    let boards = boards.max(1);
+    fn before<'a>(ss: &'a [Value], f: &str, end: u64) -> Option<&'a Value> {
+        ss.iter().rev().find(|s| s["at"].as_u64().is_some_and(|a| a < end) && !s[f].is_null())
+    }
     for d in days {
         let end = d + DAY;
-        let known = lines.iter().filter(|(k, _)| hist.get(k).map_or(false, |v| v.iter().any(|s| s["price"].is_f64() && s["at"].as_u64().map_or(false, |a| a < end)))).count();
-        if priced == 0 || known < priced { continue }
+        if end <= all_priced_after { continue }
         let (mut c, mut n, mut any) = (0.0, 0u64, false);
-        for (k, q) in lines {
-            let before = |f: &str| hist.get(k).and_then(|v| v.iter().rev().find(|s| s["at"].as_u64().map_or(false, |a| a < end) && !s[f].is_null()).cloned());
+        for &(ss, q) in &resolved {
             // the stock that day (the fab's recorded changes count too), and the last price known by then (only Backplane's own readings have one)
-            let Some(s) = before("stock").filter(|s| s["stock"].is_i64()) else { continue };
+            let Some(s) = before(ss, "stock", end).filter(|s| s["stock"].is_i64()) else { continue };
             any = true;
-            if let Some(p) = before("price").and_then(|s| s["price"].as_f64()) { c += p * *q as f64 }
-            if s["stock"].as_i64().unwrap_or(-1) >= (*q * boards.max(1)) as i64 { n += 1 }
+            if let Some(p) = before(ss, "price", end).and_then(|s| s["price"].as_f64()) { c += p * q as f64 }
+            if s["stock"].as_i64().unwrap_or(-1) >= (q * boards) as i64 { n += 1 }
         }
         if any { cost.push((d, (c * 10000.0).round() / 10000.0)); instock.push((d, n)); }
     }
@@ -71,7 +91,7 @@ pub fn data(lines: &[Value], hist: &HashMap<String, Vec<Value>>, boards: u64) ->
     let (mut ps, mut total, mut since, mut unchecked) = (vec![], 0usize, u64::MAX, 0usize);
     for l in lines {
         let Some(k) = l["key"].as_str() else { continue };
-        let ss = hist.get(k).cloned().unwrap_or_default();
+        let ss = hist.get(k).map(Vec::as_slice).unwrap_or(&[]);
         let life = last_life(&ss); *counts.get_mut(life).unwrap() += 1;
         if life == "unknown" && !ss.iter().any(|s| s["life_at"].is_u64()) { unchecked += 1 }
         total += ss.len();
@@ -268,6 +288,12 @@ mod tests {
         let (cost, instock) = bom_series(&[("mpn:A".into(), 2), ("mpn:B".into(), 1)], &h, 1);
         assert_eq!(cost, vec![(DAY * 11, 1.24), (DAY * 12, 1.24)], "from the day every priced line had a price; a fab history day keeps the last price");
         assert_eq!(instock, vec![(DAY * 11, 1), (DAY * 12, 2)], "A dropped below the 2 a board needs on day 11, back on 12");
+        // multi-board stock threshold + unpriced / missing-timestamp edge cases
+        let (_, instock_20) = bom_series(&[("mpn:A".into(), 2), ("mpn:B".into(), 1)], &h, 20);
+        assert_eq!(instock_20, vec![(DAY * 11, 1), (DAY * 12, 1)], "20 boards need 40 of A (only 30 in stock on day 12)");
+        let mut no_at = HashMap::new();
+        no_at.insert("mpn:A".to_string(), vec![json!({"price": 0.5, "stock": 10})]);
+        assert_eq!(bom_series(&[("mpn:A".into(), 1)], &no_at, 1), (vec![], vec![]), "a priced line with no timestamp never completes");
     }
     #[test] fn the_panels_data() {
         let mut h = HashMap::new();
