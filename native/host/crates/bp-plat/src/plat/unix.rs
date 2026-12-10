@@ -274,7 +274,7 @@ pub mod hub {
     pub fn exit_on_signals(on_exit: fn()) {
         for (kind, name, n) in [(tokio::signal::unix::SignalKind::terminate(), "SIGTERM", 15), (tokio::signal::unix::SignalKind::interrupt(), "SIGINT", 2), (tokio::signal::unix::SignalKind::hangup(), "SIGHUP", 1)] {
             if n != 15 && signal_ignored(n) { continue }
-            if let Ok(mut sig) = tokio::signal::unix::signal(kind) { tokio::spawn(async move { sig.recv().await; on_exit(); eprintln!("backplane-hub: {name} received, exiting"); std::process::exit(128 + n) }); }
+            if let Ok(mut sig) = tokio::signal::unix::signal(kind) { tokio::spawn(async move { sig.recv().await; let _ = tokio::task::spawn_blocking(on_exit).await; eprintln!("backplane-hub: {name} received, exiting"); std::process::exit(128 + n) }); }
         }
     }
     /// A shell or other program by its Unix name: itself.

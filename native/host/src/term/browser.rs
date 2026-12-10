@@ -9,24 +9,53 @@
 //! queue holds 64 lines, at most MAX_OWNERS page owners are remembered. A hub on a copied log (BACKPLANE_COPY=1) starts no helper (its pages and tasks name real sites).
 use crate::hub::Hub;
 use serde_json::{json, Map, Value};
-use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::{Arc, OnceLock}, time::Duration};
-use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::Command, sync::{mpsc, oneshot, Mutex}};
+use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, Arc, OnceLock}, time::Duration};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::Command, sync::{mpsc, oneshot, watch, Mutex}};
 
 pub const MAX_PENDING: usize = 64;
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(75);
 pub const MAX_LINE: usize = 16 << 20;
 pub const MAX_OWNERS: usize = 1024;
+/// Default idle timeout before `backplane-browser` (and its Chrome tree) is shut down when unused (15 minutes).
+/// Overridable via `BACKPLANE_BROWSER_IDLE_SECS` (`0` disables idle reaping).
+pub const DEFAULT_IDLE_SECS: u64 = 900;
+const ACTIVE_WATCH_GRACE: Duration = Duration::from_secs(10);
 /// Teach.refusal
 pub const REFUSAL: &str = "The person has the browser (teaching or taking over); wait for them to hand it back.";
 const NO_HELPER: &str = "the Backplane browser could not start: no backplane-browser helper next to the hub, in ~/.local/share/backplane or on PATH (set BACKPLANE_BROWSER=/path, or build it with scripts/build-browser.sh)";
 pub const PREVIEW: &[&str] = &["preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status"];
 
 #[derive(Default)]
-struct St { input: Option<mpsc::Sender<String>>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, cast: HashMap<String, std::time::Instant>, far_watchers: HashMap<(String, String), (std::time::Instant, Option<std::time::Instant>)>, downloads: Vec<(String, PathBuf, String)> }
-pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value> }
+struct St { input: Option<mpsc::Sender<String>>, pid: Option<u32>, exited: Option<watch::Receiver<bool>>, last_active: Option<std::time::Instant>, pending: HashMap<u64, oneshot::Sender<String>>, next: u64, gen: u64, drive: HashMap<String, String>, tabs: HashMap<String, String>, cast: HashMap<String, std::time::Instant>, far_watchers: HashMap<(String, String), (std::time::Instant, Option<std::time::Instant>)>, downloads: Vec<(String, PathBuf, String)> }
+pub struct Browser { hub: Arc<Hub>, st: Mutex<St>, exe: Option<PathBuf>, events: tokio::sync::broadcast::Sender<Value>, idle_ms: AtomicU64 }
 
 static BROWSERS: OnceLock<std::sync::Mutex<HashMap<PathBuf, Arc<Browser>>>> = OnceLock::new();
+static STOPPED: AtomicBool = AtomicBool::new(false);
 pub fn get(hub: &Hub) -> Option<Arc<Browser>> { BROWSERS.get()?.lock().unwrap().get(&hub.cfg.home).cloned() }
+
+/// Parses `BACKPLANE_BROWSER_IDLE_SECS` into an optional idle duration (`0` disables idle reaping).
+pub(crate) fn idle_timeout_from(env_secs: Option<&str>) -> Option<Duration> {
+    let secs = env_secs.and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(DEFAULT_IDLE_SECS);
+    (secs > 0).then(|| Duration::from_secs(secs))
+}
+
+fn default_idle_ms() -> u64 {
+    idle_timeout_from(std::env::var("BACKPLANE_BROWSER_IDLE_SECS").ok().as_deref()).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Prevents new browser helpers from spawning during hub shutdown and closes active stdin channels so helpers begin exiting immediately.
+/// Each helper's process group is registered via `agents::proc::watch_group` and terminated in parallel by `agents::proc::shutdown_all()`.
+pub fn begin_shutdown() {
+    STOPPED.store(true, Relaxed);
+    let bs: Vec<Arc<Browser>> = BROWSERS.get().map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect()).unwrap_or_default();
+    for b in bs {
+        if let Ok(mut st) = b.st.try_lock() {
+            st.input = None;
+            st.last_active = None;
+            for (_, tx) in st.pending.drain() { let _ = tx.send(fail("the browser stopped")); }
+        }
+    }
+}
 
 /// BACKPLANE_BROWSER, else `backplane-browser` beside the hub's binary.
 fn helper_path() -> Option<PathBuf> {
@@ -82,7 +111,7 @@ impl crate::api::HttpHandler for Downloads {
 }
 pub fn start(hub: &Arc<Hub>) {
     hub.register_http(Arc::new(Downloads));
-    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0 });
+    let b = Arc::new(Browser { hub: hub.clone(), st: Mutex::new(St::default()), exe: helper_path(), events: tokio::sync::broadcast::channel(256).0, idle_ms: AtomicU64::new(default_idle_ms()) });
     BROWSERS.get_or_init(Default::default).lock().unwrap().insert(hub.cfg.home.clone(), b.clone());
     hub.register_rpc(Arc::new(Close(b.clone())));
     super::driver::start(hub, b);
@@ -107,11 +136,21 @@ impl Browser {
         let args = if op == "open" && args.get("url").and_then(Value::as_str).map_or(true, |u| u.trim().is_empty()) {
             with_home = with_home_url(args, self.home_url().await.as_deref()); &with_home
         } else { args };
+        // If a previous helper is still exiting after an idle reap or stop, wait OUTSIDE `self.st` so the dying helper's
+        // stdout reader can never block on `st` in `me.line()`, and Chrome releases its profile SingletonLock before respawning.
+        let prev_exit = {
+            let st = self.st.lock().await;
+            if st.input.is_none() { st.exited.as_ref().filter(|rx| !*rx.borrow()).cloned() } else { None }
+        };
+        if let Some(mut rx) = prev_exit {
+            let _ = tokio::time::timeout(Duration::from_secs(3), rx.wait_for(|&done| done)).await;
+        }
         let (id, rx) = {
             let mut st = self.st.lock().await;
             if agent && st.drive.get(owner).map_or(false, |m| !m.is_empty()) { return fail(REFUSAL) }
             if st.pending.len() >= MAX_PENDING { return fail("the browser is busy: too many calls are waiting") }
             if st.input.is_none() { match self.spawn(&mut st).await { Some(i) => st.input = Some(i), None => return fail(NO_HELPER) } }
+            st.last_active = Some(std::time::Instant::now());
             st.next += 1; let id = st.next; let (tx, rx) = oneshot::channel(); st.pending.insert(id, tx);
             let mut o = Map::new(); o.insert("id".into(), id.into()); o.insert("op".into(), op.into()); for (k, v) in paged(owner, args, agent) { o.insert(k, v); }
             let line = Value::Object(o).to_string();
@@ -125,17 +164,115 @@ impl Browser {
         }
     }
 
+    /// Whether the browser helper is completely idle (no in-flight calls, no active teach/takeover drive,
+    /// no active screencast/remote watcher, and elapsed >= `idle`) and safe to reap.
+    fn can_reap_idle(st: &St, now: std::time::Instant, idle: Duration) -> bool {
+        st.input.is_some()
+            && st.pending.is_empty()
+            && st.drive.values().all(|m| m.is_empty())
+            && st.cast.values().all(|t| now.saturating_duration_since(*t) >= ACTIVE_WATCH_GRACE)
+            && st.far_watchers.values().all(|(seen, _)| now.saturating_duration_since(*seen) >= ACTIVE_WATCH_GRACE)
+            && st.last_active.is_some_and(|t| now.saturating_duration_since(t) >= idle)
+    }
+
+    async fn clear_tabs_info(&self, cleared: Vec<String>) {
+        for page in cleared {
+            let _ = self.hub.set_info(&format!("browser.tabs.{page}"), "").await;
+            if !page.is_empty() && !crate::net::far::is(&page) {
+                let (hub, ann) = (self.hub.clone(), json!({"bot": page, "tabs": ""}));
+                tokio::spawn(async move { hub.far_announce("browser.tabs", &ann).await });
+            }
+        }
+    }
+
+    /// Gracefully stops the running helper (and its Chrome process group).
+    /// If `expected_gen` is given, only stops that generation. If `only_if_idle` is given, re-checks `can_reap_idle`
+    /// atomically under the same `st` lock so a concurrent `ask_as`/`set_drive`/`watch`/`note_far_watcher` is never killed mid-call.
+    /// Keeps the PID registered with `agents::proc::watch_group` until the waiter task reaps `child.wait()` so a hub stop mid-grace still kills it.
+    async fn stop_helper_inner(&self, expected_gen: Option<u64>, only_if_idle: Option<Duration>) -> bool {
+        let (pid, cleared) = {
+            let mut st = self.st.lock().await;
+            if expected_gen.is_some_and(|g| st.gen != g) { return false }
+            if let Some(idle) = only_if_idle {
+                if !Browser::can_reap_idle(&st, std::time::Instant::now(), idle) { return false }
+            }
+            st.input = None;
+            st.last_active = None;
+            for (_, tx) in st.pending.drain() { let _ = tx.send(fail("the browser stopped")); }
+            let pid = st.pid.take();
+            let cleared: Vec<String> = if pid.is_some() {
+                let _ = self.events.send(json!({"event":"helper-exit"}));
+                st.tabs.drain().map(|(k, _)| k).collect()
+            } else {
+                Vec::new()
+            };
+            (pid, cleared)
+        };
+        if !cleared.is_empty() { self.clear_tabs_info(cleared).await; }
+        if let Some(p) = pid {
+            crate::agents::proc::terminate(p, Duration::from_secs(2));
+            return true;
+        }
+        false
+    }
+
+    /// Gracefully stops the running helper (and its Chrome process group). If `expected_gen` is given, only stops that generation.
+    pub async fn stop_helper(&self, expected_gen: Option<u64>) -> bool {
+        self.stop_helper_inner(expected_gen, None).await
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_idle_timeout_for_test(&self, d: Duration) { self.idle_ms.store(d.as_millis() as u64, Relaxed); }
+
     /// Start the helper and the tasks that read and write it.
     async fn spawn(self: &Arc<Self>, st: &mut St) -> Option<mpsc::Sender<String>> {
+        if STOPPED.load(Relaxed) { return None }
         let exe = self.exe.clone()?; let home = &self.hub.cfg.home;
         let _ = std::fs::create_dir_all(home.join("shots"));
-        let make = |wrap: Option<Vec<String>>| { let mut c = crate::proc::tokio_cmd_in(crate::proc::Kind::Browser, &exe, wrap); c.args(["--profile".into(), home.join("browser-profile").to_string_lossy().into_owned(), "--jpeg-dir".into(), home.join("shots").to_string_lossy().into_owned()])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true); c };
+        let make = |wrap: Option<Vec<String>>| {
+            let mut c = crate::proc::tokio_cmd_in(crate::proc::Kind::Browser, &exe, wrap);
+            c.args(["--profile".into(), home.join("browser-profile").to_string_lossy().into_owned(), "--jpeg-dir".into(), home.join("shots").to_string_lossy().into_owned()])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+            // Own process group + PDEATHSIG (Linux) / Job Object (Windows) / reaper (macOS) so `backplane-browser`
+            // and all Chromium helper children terminate together on idle reap, hub stop, or crash (#2258).
+            crate::plat::proc::agent_group(&mut c);
+            c
+        };
         let mut child = crate::memscope::spawn(crate::memscope::wrap_helper("browser"), crate::memscope::Evidence::Assume, make).ok()?; // unscoped again when its scope fails
         let (mut stdin, stdout) = (child.stdin.take()?, child.stdout.take()?);
+        let pid = child.id().unwrap_or(0);
+        if pid > 0 {
+            crate::plat::proc::adopt(pid, true);
+            crate::agents::proc::watch_group(pid);
+        }
+        let (exited_tx, exited_rx) = watch::channel(false);
         st.gen += 1; let gen = st.gen;
+        st.pid = (pid > 0).then_some(pid);
+        st.exited = Some(exited_rx);
+        st.last_active = Some(std::time::Instant::now());
         let (tx, mut rx) = mpsc::channel::<String>(64);
         tokio::spawn(async move { while let Some(l) = rx.recv().await { if stdin.write_all(l.as_bytes()).await.is_err() || stdin.write_all(b"\n").await.is_err() || stdin.flush().await.is_err() { break } } });
+        // Idle reaper: shuts down the helper + Chrome tree after `idle_ms` with no calls, drive, or watchers.
+        let idle_ms = self.idle_ms.load(Relaxed);
+        if idle_ms > 0 {
+            let me_idle = Arc::downgrade(self);
+            tokio::spawn(async move {
+                let idle = Duration::from_millis(idle_ms);
+                let poll = idle.min(Duration::from_secs(30)).max(Duration::from_millis(50));
+                loop {
+                    tokio::time::sleep(poll).await;
+                    let Some(me) = me_idle.upgrade() else { break };
+                    let keep_watching = {
+                        let st = me.st.lock().await;
+                        st.gen == gen && st.input.is_some()
+                    };
+                    if !keep_watching { break }
+                    if me.stop_helper_inner(Some(gen), Some(idle)).await {
+                        break;
+                    }
+                }
+            });
+        }
         let me = self.clone();
         tokio::spawn(async move {
             let mut rd = BufReader::new(stdout); let mut buf = Vec::new();
@@ -153,24 +290,25 @@ impl Browser {
                 if let Ok(line) = std::str::from_utf8(&buf) { me.line(line.trim_end()).await }
             }
             let _ = child.wait().await;
+            if pid > 0 {
+                crate::plat::proc::kill_group(pid, crate::plat::proc::KILL);
+                crate::agents::proc::unwatch_group(pid);
+            }
+            let _ = exited_tx.send(true);
             let cleared: Vec<String> = {
                 let mut st = me.st.lock().await;
                 if st.gen == gen {
+                    let notify = st.pid.take().is_some();
                     st.input = None;
+                    st.last_active = None;
                     for (_, tx) in st.pending.drain() { let _ = tx.send(fail("the browser stopped")); }
-                    let _ = me.events.send(json!({"event":"helper-exit"}));
+                    if notify { let _ = me.events.send(json!({"event":"helper-exit"})); }
                     st.tabs.drain().map(|(k, _)| k).collect()
                 } else {
                     Vec::new()
                 }
             };
-            for page in cleared {
-                let _ = me.hub.set_info(&format!("browser.tabs.{page}"), "").await;
-                if !page.is_empty() && !crate::net::far::is(&page) {
-                    let (hub, ann) = (me.hub.clone(), json!({"bot": page, "tabs": ""}));
-                    tokio::spawn(async move { hub.far_announce("browser.tabs", &ann).await });
-                }
-            }
+            me.clear_tabs_info(cleared).await;
         });
         Some(tx)
     }
@@ -222,13 +360,26 @@ impl Browser {
                         tokio::spawn(async move { hub.far_announce("browser.tabs", &ann).await });
                     }
                 }
-                "record" | "navigated" | "load" | "shield-click" | "engine" => { let _ = self.events.send(o.clone()); }
-                "download" => self.take_download(page, &o).await,
+                "record" | "navigated" | "load" | "shield-click" | "engine" => {
+                    self.st.lock().await.last_active = Some(std::time::Instant::now());
+                    let _ = self.events.send(o.clone());
+                }
+                "download" => {
+                    self.st.lock().await.last_active = Some(std::time::Instant::now());
+                    self.take_download(page, &o).await;
+                }
                 _ => {}
             }
             return
         }
-        if let Some(id) = o.get("id").and_then(Value::as_u64) { if let Some(tx) = self.st.lock().await.pending.remove(&id) { let _ = tx.send(text.to_string()); } }
+        if let Some(id) = o.get("id").and_then(Value::as_u64) {
+            let tx = {
+                let mut st = self.st.lock().await;
+                st.last_active = Some(std::time::Instant::now());
+                st.pending.remove(&id)
+            };
+            if let Some(tx) = tx { let _ = tx.send(text.to_string()); }
+        }
     }
 
     /// The person's download from the helper (`download`: page, name, path, bytes): the file moves into `<home>/browser-downloads/<id>/`, a window that shows
@@ -287,6 +438,7 @@ impl Browser {
     pub async fn home_url(&self) -> Option<String> { crate::settings::browser_start::home(&self.hub.setting(crate::settings::browser_start::KEY).await.unwrap_or_default()) }
     pub async fn watch(self: &Arc<Self>, owner: &str) {
         { let mut st = self.st.lock().await; let now = std::time::Instant::now();
+          st.last_active = Some(now);
           if st.cast.get(owner).map_or(false, |t| now.duration_since(*t) < Duration::from_secs(1)) { return }
           if st.cast.len() >= MAX_OWNERS { st.cast.clear() } st.cast.insert(owner.to_string(), now); }
         let (me, o) = (self.clone(), owner.to_string());
@@ -298,6 +450,7 @@ impl Browser {
     /// Past MAX_OWNERS owners a new mode is refused (false) and the caller must not hand the page over; an existing owner's can always change.
     pub async fn set_drive(&self, owner: &str, mode: &str) -> bool {
         let mut st = self.st.lock().await;
+        st.last_active = Some(std::time::Instant::now());
         if mode.is_empty() { st.drive.remove(owner); true } else if st.drive.contains_key(owner) || st.drive.len() < MAX_OWNERS { st.drive.insert(owner.into(), mode.into()); true } else { false }
     }
     /// Helper events about pages for the teach driver: record, navigated, load, shield-click, engine, helper-exit (tabs also go to clients).
@@ -311,6 +464,7 @@ impl Browser {
         if owner.is_empty() || link.is_empty() { return }
         let mut st = self.st.lock().await;
         let now = std::time::Instant::now();
+        st.last_active = Some(now);
         st.far_watchers.retain(|_, (seen, _)| now.duration_since(*seen) < Duration::from_secs(5));
         if st.far_watchers.len() < MAX_OWNERS {
             let entry = st.far_watchers.entry((owner.to_string(), link.to_string())).or_insert((now, None));
