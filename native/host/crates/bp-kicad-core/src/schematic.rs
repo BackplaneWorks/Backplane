@@ -148,12 +148,10 @@ fn top(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
 // Library symbols
 struct Part<'s> { u: u32, s: u32, xs: &'s [Sx<'s>] }
 pub struct Lib<'s> { units: u32, off: f32, names: bool, nums: bool, parts: Vec<Part<'s>> }
-/// U32.read: digits, wrapping as does; None for what is not a number
+/// U32.read: ASCII digits only; None for empty, non-digits, or overflow.
 fn u32_read(s: &str) -> Option<u32> {
-    if s.is_empty() { return None }
-    let mut acc = 0u32;
-    for c in s.chars() { let n = acc.wrapping_mul(10).wrapping_add((c as u32).wrapping_sub(48)); if n / 10 != acc { return None } acc = n }
-    Some(acc)
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { return None }
+    s.parse::<u32>().ok()
 }
 fn lib_of<'s>(x: &'s Sx<'s>) -> Lib<'s> {
     let pn = x.get("pin_names");
@@ -489,7 +487,7 @@ fn form(out: &mut Vec<Item>, i: u32, x: &Sx, key: &str, sig: u32, c: &Ctx) {
 enum Cn { W { id: String, pts: Vec<Pt> }, P { id: String, at: Pt, name: String }, K { id: String, name: String } }
 impl Cn { fn id(&self) -> &str { match self { Cn::W { id, .. } | Cn::P { id, .. } | Cn::K { id, .. } => id } } }
 fn um(v: f32) -> u32 { if v < 0.0 { 0u32.wrapping_sub(fl::to_u32(fl::round((-v) * 1000.0))) } else { fl::to_u32(fl::round(v * 1000.0)) } }
-fn conn_key(q: Pt) -> String { format!("{},{}", um(q.x), um(q.y)) }
+fn conn_key(q: Pt) -> (u32, u32) { (um(q.x), um(q.y)) }
 fn conn_sym(out: &mut Vec<Cn>, x: &Sx, key: &str, lib: &HashMap<&str, Lib>) {
     let (rf, val) = (prop(x, "Reference"), prop(x, "Value"));
     let power = rf.starts_with('#') && !rf.starts_with("#FLG");
@@ -526,14 +524,14 @@ fn find(u: &mut [u32], mut a: u32) -> u32 { while u[a as usize] != a { let g = u
 /// Conn.of.k: each connection thing's group tag, by its id. The group's tag is its first thing in list order, hashed; the walk over
 /// neighbours in marks exactly a connected component, so a union of the same edges gives the same answer.
 fn conn_of(cs: &[Cn]) -> HashMap<String, String> {
-    let mut ix: HashMap<&str, u32> = HashMap::new();
-    let mut names: Vec<&str> = vec![];
+    let mut ix: HashMap<&str, u32> = HashMap::with_capacity(cs.len());
+    let mut names: Vec<&str> = Vec::with_capacity(cs.len());
     for c in cs { let id = c.id(); ix.entry(id).or_insert_with(|| { names.push(id); (names.len() - 1) as u32 }); }
     let mut u: Vec<u32> = (0..names.len() as u32).collect();
     fn join(u: &mut [u32], a: u32, b: u32) { let (x, y) = (find(u, a), find(u, b)); if x != y { u[x as usize] = y } }
-    let mut at: HashMap<String, u32> = HashMap::new();
+    let mut at: HashMap<(u32, u32), u32> = HashMap::with_capacity(cs.len());
     let mut named: HashMap<&str, u32> = HashMap::new();
-    let (mut qs, mut segs): (Vec<(u32, f32, f32)>, Vec<(u32, f32, f32, f32, f32, f32, f32, f32, f32)>) = (vec![], vec![]);
+    let (mut qs, mut segs): (Vec<(u32, f32, f32)>, Vec<(u32, f32, f32, f32, f32, f32, f32, f32, f32)>) = (Vec::with_capacity(cs.len()), Vec::with_capacity(cs.len()));
     for c in cs {
         let i = ix[c.id()];
         match c {
@@ -555,9 +553,24 @@ fn conn_of(cs: &[Cn]) -> HashMap<String, String> {
             Cn::K { name, .. } => { if !name.is_empty() { match named.get(name.as_str()) { Some(v) => { let v = *v; join(&mut u, i, v) } None => { named.insert(name, i); } } } }
         }
     }
-    for &(i, px, py) in &qs {
-        for &(s, ax, ay, bx, by, x0, x1, y0, y1) in &segs {
-            if px >= x0 && px <= x1 && py >= y0 && py <= y1 && i != s && along(px, py, ax, ay, bx, by) { join(&mut u, i, s) }
+    if !qs.is_empty() && !segs.is_empty() {
+        qs.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+        segs.sort_unstable_by(|a, b| a.5.total_cmp(&b.5));
+        let mut active: Vec<usize> = Vec::new();
+        let mut next_seg = 0usize;
+        for &(i, px, py) in &qs {
+            while next_seg < segs.len() && segs[next_seg].5 <= px {
+                if segs[next_seg].6 >= px { active.push(next_seg); }
+                next_seg += 1;
+            }
+            let mut k = 0usize;
+            while k < active.len() {
+                let idx = active[k];
+                let (s, ax, ay, bx, by, _x0, x1, y0, y1) = segs[idx];
+                if x1 < px { active.swap_remove(k); continue }
+                if py >= y0 && py <= y1 && i != s && along(px, py, ax, ay, bx, by) { join(&mut u, i, s) }
+                k += 1;
+            }
         }
     }
     let mut first: HashMap<u32, String> = HashMap::new();
@@ -622,5 +635,32 @@ mod tests {
         let t = conn_of(&cs);
         for id in ["w2", "w3", "w4", "l1", "l2"] { assert_eq!(t[id], t["w1"], "{id}") } // ends meet, a T, one name
         assert_ne!(t["w5"], t["w1"]); assert_ne!(t["w5"], t["w6"]); // two wires crossing are not connected
+    }
+    #[test] fn conn_sweepline_handles_vertical_diagonal_negative_and_dense_t_junctions() {
+        let w = |id: &str, a: (f32, f32), b: (f32, f32)| Cn::W { id: id.into(), pts: vec![p(a.0, a.1), p(b.0, b.1)] };
+        let mut cs = vec![
+            w("neg_h", (-20.0, -10.0), (-5.0, -10.0)),
+            Cn::P { id: "neg_p".into(), at: p(-12.5, -10.0), name: String::new() },
+            w("vert", (100.0, 0.0), (100.0, 50.0)),
+            Cn::P { id: "vert_mid".into(), at: p(100.0, 25.0), name: String::new() },
+            w("diag", (0.0, 0.0), (10.0, 10.0)),
+            Cn::P { id: "diag_mid".into(), at: p(5.0, 5.0), name: String::new() },
+            Cn::P { id: "diag_off".into(), at: p(5.0, 5.1), name: String::new() },
+        ];
+        // Dense chain of 200 horizontal wires joined by T-pins
+        for k in 0..200 {
+            let y = 200.0 + k as f32 * 2.54;
+            cs.push(w(&format!("row{k}"), (0.0, y), (50.0, y)));
+            cs.push(Cn::P { id: format!("tap{k}"), at: p(25.0, y), name: String::new() });
+        }
+        let t = conn_of(&cs);
+        assert_eq!(t["neg_h"], t["neg_p"]);
+        assert_eq!(t["vert"], t["vert_mid"]);
+        assert_eq!(t["diag"], t["diag_mid"]);
+        assert_ne!(t["diag"], t["diag_off"]);
+        for k in 0..200 {
+            assert_eq!(t[&format!("row{k}")], t[&format!("tap{k}")], "row {k}");
+            if k > 0 { assert_ne!(t[&format!("row{k}")], t[&format!("row{}", k - 1)]); }
+        }
     }
 }
