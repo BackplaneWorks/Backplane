@@ -259,6 +259,8 @@ impl Cx {
     }
     /// A burst of held progress lines, written once (Prog.flush).
     pub fn progress(&mut self, lines: &[Value], at: u64) -> Vec<Value> { let mut rows = self.bg.clone(); for l in lines { rows = bg::progress_line(&rows, l) } let mut out = vec![]; self.bg_put(rows, at, &mut out); out }
+    /// What a task at work is said to do, set by the hub itself (a stop it did not take: bg::STOP_IGNORED).
+    pub fn bg_doing(&mut self, id: &str, doing: &str, at: u64) -> Vec<Value> { let rows = bg::progress(&self.bg, id, doing); let mut out = vec![]; self.bg_put(rows, at, &mut out); out }
     pub fn bg_clear(&mut self, at: u64) -> Vec<Value> { let mut out = vec![]; self.bg_put(vec![], at, &mut out); out }
     pub fn bg_replace(&mut self, rows: Vec<String>, at: u64) -> Vec<Value> { let mut out = vec![]; self.bg_put(rows, at, &mut out); out }
     /// Claude.result.why of a line

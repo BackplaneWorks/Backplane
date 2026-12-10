@@ -160,9 +160,12 @@ pub fn subs_at(st: &State, thread: &str, log: &Value, now: u64) -> Value {
         let title = { let t = bg::field(l, 3); if t.is_empty() { bg::field(l, 0) } else { t } };
         let kind = { let k = bg::field(l, 4); if k.is_empty() { "subagent".to_string() } else { k } };
         let state = if !ended { "working".to_string() } else { doing.trim_start_matches(bg::ENDED).to_string() };
+        let ignored = !ended && doing == bg::STOP_IGNORED;
         let mut r = json!({"title": title, "kind": kind, "state": state, "doing": if ended || doing == title { String::new() } else { doing }});
         // a task at work can be stopped alone (agents' stop_task), the turn and the other tasks untouched
         if !ended { r["act"] = json!("task-stop"); r["value"] = json!(bg::field(l, 0)); r["label"] = json!("Stop"); }
+        // it ignored its own stop (agents' task_stops_due): the next press ends the agent's whole process tree, and the row says so
+        if ignored { r["label"] = json!("Force stop"); }
         let call = bg::field(l, 2);
         if kind == "subagent" && log.is_object() {
             r["key"] = json!(if call.is_empty() { bg::field(l, 0) } else { call.clone() });
@@ -407,5 +410,13 @@ mod tests {
         let stalled = subs_at(&s, "t1", &json!({"host": "desk", "calls": calls}), 2200);
         assert_eq!(stalled["rows"][0]["took"], "20m");
         assert!(stalled["rows"][0]["doing"].as_str().unwrap().contains("may be hung"), "{stalled}");
+    }
+    #[test] fn a_task_that_ignored_its_stop_offers_force_stop_and_says_why() {
+        let row = |doing: &str| { let t = format!("bow1\t{doing}\tcall1\tExport\tshell"); let s = st(&[("bg.t1", t.as_str())]); subs_at(&s, "t1", &json!({"host": "desk", "calls": {}}), 1180)["rows"][0].clone() };
+        let asked = row("Export"); assert_eq!((asked["act"].as_str(), asked["label"].as_str()), (Some("task-stop"), Some("Stop")));
+        let stuck = row(bg::STOP_IGNORED);
+        assert_eq!((stuck["act"].as_str(), stuck["value"].as_str(), stuck["label"].as_str(), stuck["state"].as_str()), (Some("task-stop"), Some("bow1"), Some("Force stop"), Some("working")), "the same action, the press now forces: {stuck}");
+        assert_eq!(stuck["doing"], bg::STOP_IGNORED, "the row says what the next press does");
+        let ended = row(&format!("{}stopped", bg::ENDED)); assert!(ended["act"].is_null() && ended["label"].is_null(), "an ended row has no Stop");
     }
 }

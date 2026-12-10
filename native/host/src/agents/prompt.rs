@@ -700,6 +700,7 @@ pub(crate) mod tests {
         assert_eq!(api_keys("/p", &[]), ""); assert!(api_keys("/it's", &["A".into()]).contains("'/it'\\''s'"));
         assert_eq!(key_name("my-key"), "MY_KEY"); assert_eq!(key_name("9a"), "_9A");
     }
+    #[test] fn background_work_bounds_external_clis_and_looks_in_the_project_first() { let b = background(); assert!(b.contains("`node_modules/.bin`") && b.contains("`npx --no-install <tool>`") && b.contains("time limit") && b.contains("prints nothing"), "{b}"); assert!(build(&gold_env()).contains(b), "every agent gets it"); }
     #[test] fn secrets_name_what_is_set() { assert!(secrets(&["a".into(), "b".into()]).contains("Set now: `a`, `b`. ")); assert!(secrets(&[]).contains("None is set yet. ")); }
     #[test] fn the_freecad_gui_sits_beside_the_console_program() { assert_eq!(mech_gui("/x/freecadcmd"), "/x/freecad"); assert_eq!(mech_gui("/a/Resources/bin/freecadcmd"), "/a/MacOS/FreeCAD"); assert_eq!(mech_gui("C:\\F\\FreeCADCmd.exe"), "C:\\F\\FreeCAD.exe"); }
 }
