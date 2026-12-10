@@ -148,6 +148,21 @@ fn block_content(b: &Value) -> bool {
 }
 /// Watchdog.blocks: any block that is output (for a user line only tool results count)
 fn blocks(xs: &[Value], user: bool) -> bool { xs.iter().any(|b| (!user || gstr(b, "type", "") == "tool_result") && block_content(b)) }
+/// Whether a provider line carries only extended-thinking output (no assistant text, no tool call, no partial tool JSON).
+/// Used so liveness records distinguish silent thinking monologues from concrete tool or text progress.
+pub fn line_is_thinking_only(o: &Value) -> bool {
+    match gstr(o, "type", "") {
+        "stream_event" => {
+            let d = gobj(gobj(o, "event"), "delta");
+            nonempty(d, "thinking") && !nonempty(d, "text") && !nonempty(d, "partial_json")
+        }
+        "assistant" => {
+            let bs = elems(gobj(gobj(o, "message"), "content"));
+            !bs.is_empty() && bs.iter().all(|b| gstr(b, "type", "") == "thinking" && nonempty(b, "thinking"))
+        }
+        _ => false,
+    }
+}
 /// Watchdog.output: a provider line that is real output (text, thinking, partial tool input, a command or its output), never a ping or a quota line
 pub fn line_is_output(o: &Value) -> bool {
     match gstr(o, "type", "") {
@@ -176,8 +191,9 @@ pub fn line(st: &State, now: u64, th: &str, o: &Value) -> Vec<Value> {
     if !(line_is_output(o) || task) { return vec![] } // most lines are not output: no record is read for them
     let l = live(st, th);
     if !(now >= l.last.saturating_add(5) || l.nudged > 0) { return vec![] }
+    let why = if !task && line_is_thinking_only(o) { "agent thinking" } else { "agent tool or stream output" };
     let mut out = vec![]; let mut moved: std::collections::HashSet<String> = Default::default();
-    progress(st, now, th, "agent tool or stream output", 5, &mut moved, &mut out);
+    progress(st, now, th, why, 5, &mut moved, &mut out);
     out
 }
 
@@ -320,6 +336,24 @@ mod tests {
             assert!(lease > now, "step {k}: the lease {lease} is still running at {now}");
             for e in after(&st, now, &[m("t1", &format!("a{k}"), "assistant", "x")]) { st.apply_line(&e.to_string()); }
         }
+    }
+    #[test] fn thinking_only_lines_are_distinguished_from_tool_and_text_progress() {
+        let think_delta = json!({"type":"stream_event","event":{"delta":{"thinking":"hmm"}}});
+        let think_and_text = json!({"type":"stream_event","event":{"delta":{"thinking":"hmm","text":"hi"}}});
+        let tool_json = json!({"type":"stream_event","event":{"delta":{"partial_json":"{\"a\":1}"}}});
+        let think_msg = json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"}]}});
+        let mixed_msg = json!({"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hmm"},{"type":"tool_use","name":"Bash"}]}});
+        let empty_msg = json!({"type":"assistant","message":{"content":[]}});
+        assert!(line_is_thinking_only(&think_delta));
+        assert!(line_is_thinking_only(&think_msg));
+        assert!(!line_is_thinking_only(&think_and_text));
+        assert!(!line_is_thinking_only(&tool_json));
+        assert!(!line_is_thinking_only(&mixed_msg));
+        assert!(!line_is_thinking_only(&empty_msg));
+        let st = fold(&[BASE[0], BASE[1], BASE[3], r#"{"$":"SettingSet","key":"liveness.t1","value":"{\"last\":100,\"nudged\":0,\"stalled\":false,\"reported\":false,\"reason\":\"r\"}","at":100}"#]);
+        let ev = line(&st, 105, "t1", &think_delta);
+        assert_eq!(ev.len(), 1);
+        assert!(ev[0]["value"].as_str().unwrap().contains(r#""reason":"agent thinking""#), "got: {:?}", ev[0]["value"]);
     }
     #[test] fn a_clients_or_another_threads_party_is_never_renewed() {
         let lock = r#"{"$":"LockChanged","name":"merge","lock":{"holder":{"id":"c","kind":"thread","thread":"t2","note":"","since":3,"lease":7},"waiters":[{"id":"b","kind":"client","thread":"t1","note":"","since":2,"lease":6},{"id":"w","kind":"work","thread":"t2","note":"","since":3,"lease":0}],"ready":true},"at":1}"#;
