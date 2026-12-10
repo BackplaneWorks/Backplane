@@ -9,7 +9,7 @@ Each thing to be ordered has a `<name>.fab.json` beside it (a board's in its fol
 
 ## Options
 
-Omitted options take the first value.
+Omitted options take the first value. Only use the option keys listed below for each kind — unknown keys (such as `via_fill`, `impedance`, `impedance_tolerance_pct`, or `stackup` on rigid `pcb`) are rejected by the review gate and `order_quote`. If a rigid PCB requires via fill, controlled impedance, or a specific stackup that the `pcb` order schema does not carry, note that for the person so they can either adjust the design or take the exported `mfg/` folder directly to a manufacturer (never place spreadsheets such as `.xlsx` inside `mfg/` for `order_quote`).
 
 - pcb: layers 1|2|4|6|8|10|12|14|16 (default 2), thickness_mm 1.6|0.4|0.6|0.8|1.0|1.2|2.0, color green|black|white|blue|red|yellow|purple, finish hasl|hasl_lead_free|enig|osp, copper_oz 1|2, castellated, gold_fingers
 
