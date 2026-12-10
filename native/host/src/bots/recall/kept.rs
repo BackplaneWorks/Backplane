@@ -28,4 +28,11 @@ impl Kept {
         if v == 0 { None } else { Some(((v >> 6) as usize, (v & 63) as usize)) }
     }
     pub fn written(&self) -> usize { self.nodes.iter().map(|l| l.iter().filter(|v| **v != 0).count()).sum() }
+    /// All distinct 1-based `RecallNoted` log line numbers referenced by this tree.
+    pub fn all_lines(&self) -> Vec<usize> {
+        let mut lines: Vec<usize> = self.nodes.iter().flat_map(|l| l.iter().copied()).filter(|&v| v != 0).map(|v| (v >> 6) as usize).collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
 }

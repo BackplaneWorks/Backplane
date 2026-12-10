@@ -254,3 +254,65 @@ fn base_wide(n: usize) -> String {
     r.rc.round().await; assert!(progress::shown(&r.hub.cfg.home, TH).is_none());
     { let g = r.hub.model().await; assert!(crate::data::thread_row_memory(&r.hub, &g, TH).is_null()); }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn measure_and_view_avoid_per_leaf_store_get_and_match_exact_sizes() {
+    let n = 4000usize;
+    let r = rig("scale-measure", n, StandIn::default()).await;
+    // Write a few batches so the tree has both written RecallNoted nodes and thousands of unwritten leaves.
+    for _ in 0..4 {
+        let b = r.rc.batch(TH).await.unwrap();
+        r.rc.write(TH, b).await;
+    }
+    let leaves = r.rc.leaves(TH).await;
+    let kept = r.kept().await;
+    assert_eq!(leaves.len(), n);
+    assert!(kept.written() >= 32);
+
+    // Exactness check: Reader::size(p) must match `tree::line(p, &r.shown(p)).len() + 1` bit-for-bit
+    // across short leaves, long clipped leaves, and written RecallNoted nodes.
+    let rd = Reader::with_lens(&r.hub.store, &kept, &leaves, &r.rc.noted_lens);
+    rd.preload_noted_lens(&kept.all_lines());
+    for i in 0..200u64 {
+        let p = (0, i);
+        assert_eq!(rd.size(p), tree::line(p, &rd.shown(p)).len() + 1, "leaf {i} size mismatch");
+    }
+    for l in 1..=4u32 {
+        for i in 0..8u64 {
+            let p = (l, i);
+            assert_eq!(rd.size(p), tree::line(p, &rd.shown(p)).len() + 1, "node {p:?} size mismatch");
+        }
+    }
+
+    // Simulate old O(N) per-leaf `store.get` scan (as Reader::size previously did on every measure_of).
+    let t_old = std::time::Instant::now();
+    let mut old_bytes = 0usize;
+    for (i, l) in leaves.iter().enumerate() {
+        let raw = r.hub.store.get(l.seq as usize - 1).unwrap();
+        let (w, t, _) = leaf_of(&raw).unwrap();
+        let s = tree::said(WHO[w as usize], &t);
+        let shown = if s.len() <= tree::NODE { s } else { tree::clip(&s) };
+        old_bytes += tree::line((0, i as u64), &shown).len() + 1;
+    }
+    let old_dur = t_old.elapsed();
+
+    // Warm noted_lens once, then benchmark steady-state measure() and view().
+    let p1 = r.rc.measure(TH).await;
+    let t_measure = std::time::Instant::now();
+    let p2 = r.rc.measure(TH).await;
+    let measure_dur = t_measure.elapsed();
+
+    let t_view = std::time::Instant::now();
+    let v = r.rc.view(TH).await;
+    let view_dur = t_view.elapsed();
+
+    assert_eq!(p1, p2);
+    assert_eq!(p2.messages, n as u64);
+    assert!(old_bytes > tree::HIGH && p2.view > tree::HIGH as u64);
+    assert!(v.starts_with(tree::DOC) && v.ends_with("</chat>"));
+    assert!(v.contains("older lines are left out for size"), "unmerged backlog drops oldest lines cleanly");
+    eprintln!(
+        "bench bots::recall ({n} leaves): old_per_leaf_store_get={:?}, new_measure={:?}, new_view={:?}",
+        old_dur, measure_dur, view_dur
+    );
+}

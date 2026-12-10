@@ -664,28 +664,37 @@ pub fn health_holds(profiles: &[&Value], get: &dyn Fn(&str) -> String, now: u64)
         Some(set(&fb::hold_key(provider, id, epoch), &lim.json(now), now))
     }).collect()
 }
+/// Whether any `account.limit.*` hold in `globals` has reached its reset (`0 < hold_end <= now_s`).
+/// `fb::preference_ready` requires `hold_until > 0 && now_s >= hold_until`, which is only possible when
+/// at least one `account.limit.*` record has an expired hold; skipping `account.failover.preference.*`
+/// and `account.thread.*` hydration otherwise avoids scanning thousands of historical preferences every 30 s.
+fn has_expired_account_hold(globals: &HashMap<String, String>, now_s: u64) -> bool {
+    globals.iter().any(|(k, v)| {
+        if !k.starts_with("account.limit.") || v.is_empty() { return false }
+        let Ok(o) = serde_json::from_str::<Value>(v) else { return false };
+        if o["scope"].as_str().unwrap_or("").is_empty() { return false }
+        let e = fb::hold_end(&o);
+        e > 0 && now_s >= e
+    })
+}
 /// The account a thread left has reset: the thread goes back to it, between turns. A thread the order moved to another provider (`fallback.intent`) goes back up the order
 /// first: to the highest provider above the one it is on that has an account free again, and stays marked until it is back where it started.
 pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
-    let batch = hub.settings_batch(&["fallback.intent.", "account.failover.preference."], &[]).await;
-    let mut intents: Vec<(String, String, String)> = Vec::new();
-    let mut prefs: Vec<(String, String, String)> = Vec::new();
-    for (k, v) in batch {
-        if v.is_empty() { continue }
-        if let Some(th) = k.strip_prefix("fallback.intent.") {
-            intents.push((k.clone(), th.to_string(), v));
-        } else if let Some(th) = k.strip_prefix("account.failover.preference.") {
-            prefs.push((k.clone(), th.to_string(), v));
-        }
-    }
-    if intents.is_empty() && prefs.is_empty() { return }
+    // Resolve matching keys from the model index first without hydrating values from `Store`
+    // (`Model` already drops empty tombstoned settings from its index).
+    let seqs = {
+        let snap = hub.model().await.settings_snapshot(&["fallback.intent.", "account.failover.preference."], &[]);
+        snap.resolve_seqs()
+    };
+    if seqs.is_empty() { return }
 
     // Snapshot thread state for all candidate threads in a single brief `model.read()` guard.
     let states: HashMap<String, Option<(String, String, bool)>> = {
         let m = hub.model().await;
-        let mut map = HashMap::with_capacity(intents.len() + prefs.len());
-        for (_, th, _) in intents.iter().chain(prefs.iter()) {
-            map.entry(th.clone()).or_insert_with(|| {
+        let mut map = HashMap::with_capacity(seqs.len());
+        for k in seqs.keys() {
+            let Some(th) = k.strip_prefix("fallback.intent.").or_else(|| k.strip_prefix("account.failover.preference.")) else { continue };
+            map.entry(th.to_string()).or_insert_with(|| {
                 m.threads.get(th)
                     .filter(|t| !t.deleted && !t.archived)
                     .map(|t| (t.provider.clone(), t.model.clone(), t.turn != "running"))
@@ -696,60 +705,81 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
 
     // Clear stale keys for deleted/archived threads in one commit, and collect live idle candidates.
     let mut clear_dead: Vec<Value> = Vec::new();
-    let mut live_intents: Vec<(String, String, String, String, String)> = Vec::new();
-    for (k, th, intent) in intents {
-        match states.get(&th).and_then(|o| o.as_ref()) {
-            Some((provider, model, true)) => live_intents.push((k, th, intent, provider.clone(), model.clone())),
-            Some((_, _, false)) => {}
-            None => clear_dead.push(set(&k, "", now_s)),
-        }
-    }
-    let mut live_prefs: Vec<(String, String, String, String, String)> = Vec::new();
-    for (k, th, raw) in prefs {
-        match states.get(&th).and_then(|o| o.as_ref()) {
-            Some((provider, model, true)) => live_prefs.push((k, th, raw, provider.clone(), model.clone())),
-            Some((_, _, false)) => {}
-            None => clear_dead.push(set(&k, "", now_s)),
+    let mut live_intent_keys: Vec<(String, String, String, String)> = Vec::new();
+    let mut live_pref_keys: Vec<(String, String, String, String)> = Vec::new();
+    for (k, seq) in seqs {
+        if seq == 0 { continue }
+        if let Some(th) = k.strip_prefix("fallback.intent.") {
+            match states.get(th).and_then(|o| o.as_ref()) {
+                Some((provider, model, true)) => live_intent_keys.push((k.clone(), th.to_string(), provider.clone(), model.clone())),
+                Some((_, _, false)) => {}
+                None => clear_dead.push(set(&k, "", now_s)),
+            }
+        } else if let Some(th) = k.strip_prefix("account.failover.preference.") {
+            match states.get(th).and_then(|o| o.as_ref()) {
+                Some((provider, model, true)) => live_pref_keys.push((k.clone(), th.to_string(), provider.clone(), model.clone())),
+                Some((_, _, false)) => {}
+                None => clear_dead.push(set(&k, "", now_s)),
+            }
         }
     }
     if !clear_dead.is_empty() { let _ = hub.commit_many(&clear_dead).await; }
-    if live_intents.is_empty() && live_prefs.is_empty() { return }
+    if live_intent_keys.is_empty() && live_pref_keys.is_empty() { return }
 
-    // Batch-check `provider.resume.*` and load shared global world settings once for the tick.
-    let resume_keys: Vec<String> = live_intents.iter().map(|(_, th, _, _, _)| format!("provider.resume.{th}"))
-        .chain(live_prefs.iter().map(|(_, th, _, _, _)| format!("provider.resume.{th}")))
-        .collect();
-    let resume_refs: Vec<&str> = resume_keys.iter().map(String::as_str).collect();
-    let resumes = hub.settings_batch(&[], &resume_refs).await;
-    let waiting_resume = |th: &str| resumes.get(&format!("provider.resume.{th}")).is_some_and(|v| !v.is_empty());
+    // Load shared global world settings once (small set: ~20 keys, cached in `Hub.setting_cache`).
+    // If there are no fallback intents and no expired account hold, no preference can be ready,
+    // so skip hydrating `account.failover.preference.*` and `account.thread.*` completely.
+    let (mut globals, caps) = global_world_settings(hub).await;
+    if live_intent_keys.is_empty() && !has_expired_account_hold(&globals, now_s) { return }
 
-    live_intents.retain(|(_, th, _, _, _)| !waiting_resume(th));
-    live_prefs.retain(|(_, th, _, _, _)| !waiting_resume(th));
-    if live_intents.is_empty() && live_prefs.is_empty() { return }
-
-    let (mut globals, mut caps) = global_world_settings(hub).await;
     let mut dirty = false;
     let mut switched: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    for (k, th, intent, provider, model) in live_intents {
-        if dirty { let g = global_world_settings(hub).await; globals = g.0; caps = g.1; dirty = false; }
-        let mut w = world_with_globals(hub, &th, provider, model, &globals, &caps).await;
-        w.now = now_s;
-        w.settings.remove(&tried_key(&th)); // between turns: what the last request left is no bar to the way back up
-        if !w.chain_on() { continue }
-        let Some((to, account)) = w.best(true) else { continue };
-        // back on the provider the thread asked for: on the very model it asked for, not the order's entry for that provider
-        let asked = fb::Target::parse(&intent); let model = if asked.provider == to.provider { asked.model.clone() } else { to.model.clone() };
-        let say = format!("Back on {}: it has reset", w.target_name(&fb::Target { provider: to.provider.clone(), model: model.clone() }, &account));
-        if let Err(e) = ask(hub, "fallback.switch", json!({"thread":th,"provider":to.provider,"model":model,"say":say})).await { eprintln!("driver: {th}: could not go back up the order: {e}"); continue }
-        dirty = true;
-        switched.insert(th.clone());
-        if let Some((id, epoch)) = account { if let Err(e) = ask(hub, "accounts.choose", json!({"thread":th,"profile":id,"epoch":epoch,"by":"return"})).await { eprintln!("driver: {th}: could not choose the account it went back to: {e}") } }
-        // back where it started: nothing to return to any more (the switch cleared the mark); somewhere in between: still marked, it goes on up as more resets come
-        if fb::Target::parse(&intent).provider != to.provider { let _ = hub.commit_many(&[set(&k, &intent, now_s)]).await; }
+    if !live_intent_keys.is_empty() {
+        let intent_and_resume: Vec<String> = live_intent_keys.iter().map(|(k, _, _, _)| k.clone())
+            .chain(live_intent_keys.iter().map(|(_, th, _, _)| format!("provider.resume.{th}")))
+            .collect();
+        let refs: Vec<&str> = intent_and_resume.iter().map(String::as_str).collect();
+        let vals = hub.settings_batch(&[], &refs).await;
+        for (k, th, provider, model) in live_intent_keys {
+            if vals.get(&format!("provider.resume.{th}")).is_some_and(|v| !v.is_empty()) { continue }
+            let Some(intent) = vals.get(&k).filter(|v| !v.is_empty()).cloned() else { continue };
+            if dirty { let g = global_world_settings(hub).await; globals = g.0; dirty = false; }
+            let mut w = world_with_globals(hub, &th, provider, model, &globals, &caps).await;
+            w.now = now_s;
+            w.settings.remove(&tried_key(&th)); // between turns: what the last request left is no bar to the way back up
+            if !w.chain_on() { continue }
+            let Some((to, account)) = w.best(true) else { continue };
+            // back on the provider the thread asked for: on the very model it asked for, not the order's entry for that provider
+            let asked = fb::Target::parse(&intent); let model = if asked.provider == to.provider { asked.model.clone() } else { to.model.clone() };
+            let say = format!("Back on {}: it has reset", w.target_name(&fb::Target { provider: to.provider.clone(), model: model.clone() }, &account));
+            if let Err(e) = ask(hub, "fallback.switch", json!({"thread":th,"provider":to.provider,"model":model,"say":say})).await { eprintln!("driver: {th}: could not go back up the order: {e}"); continue }
+            dirty = true;
+            switched.insert(th.clone());
+            if let Some((id, epoch)) = account { if let Err(e) = ask(hub, "accounts.choose", json!({"thread":th,"profile":id,"epoch":epoch,"by":"return"})).await { eprintln!("driver: {th}: could not choose the account it went back to: {e}") } }
+            // back where it started: nothing to return to any more (the switch cleared the mark); somewhere in between: still marked, it goes on up as more resets come
+            if fb::Target::parse(&intent).provider != to.provider { let _ = hub.commit_many(&[set(&k, &intent, now_s)]).await; }
+        }
     }
+
+    if live_pref_keys.is_empty() { return }
+    if dirty { let g = global_world_settings(hub).await; globals = g.0; dirty = false; }
+    if !has_expired_account_hold(&globals, now_s) { return }
+
+    let pref_and_resume: Vec<String> = live_pref_keys.iter().map(|(k, _, _, _)| k.clone())
+        .chain(live_pref_keys.iter().map(|(_, th, _, _)| format!("provider.resume.{th}")))
+        .collect();
+    let pref_refs: Vec<&str> = pref_and_resume.iter().map(String::as_str).collect();
+    let pref_vals = hub.settings_batch(&[], &pref_refs).await;
+    let live_prefs: Vec<(String, String, String, String, String)> = live_pref_keys.into_iter()
+        .filter(|(_, th, _, _)| !pref_vals.get(&format!("provider.resume.{th}")).is_some_and(|v| !v.is_empty()))
+        .filter_map(|(k, th, provider, model)| {
+            let raw = pref_vals.get(&k).filter(|v| !v.is_empty())?.clone();
+            Some((k, th, raw, provider, model))
+        })
+        .collect();
     if live_prefs.is_empty() { return }
-    if dirty { let g = global_world_settings(hub).await; globals = g.0; caps = g.1; dirty = false; }
+
     let binding_keys: Vec<String> = live_prefs.iter().map(|(_, th, _, provider, _)| accounts::binding_key(th, provider)).collect();
     let binding_refs: Vec<&str> = binding_keys.iter().map(String::as_str).collect();
     let bindings = hub.settings_batch(&[], &binding_refs).await;
@@ -760,7 +790,7 @@ pub(crate) async fn returns(hub: &Arc<Hub>, now_s: u64) {
 
     for (k, th, raw, provider, model) in live_prefs {
         if dirty {
-            let g = global_world_settings(hub).await; globals = g.0; caps = g.1; dirty = false;
+            let g = global_world_settings(hub).await; globals = g.0; dirty = false;
             inv_profiles = serde_json::from_str::<Value>(globals.get("accounts.inventory").map(String::as_str).unwrap_or(""))
                 .ok()
                 .and_then(|v| v["profiles"].as_array().cloned())
@@ -1246,6 +1276,89 @@ mod tests {
         eprintln!(
             "bench driver::world_of (2k threads / {old_count} fallback.* keys): old_broad_get={:?}, new_targeted_get_many={:?} (keys: {} -> {})",
             old_dur, new_dur, old_count, w.settings.len()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn returns_and_resumes_skip_tombstoned_and_unexpired_prefs_at_scale() {
+        let dir = crate::plat::tmp::dir("driver_tick_scale");
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: dir.to_path_buf(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        let now = 10_000u64;
+        let mut evs: Vec<Value> = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
+            set(&fb::hold_key("claude", "w", 1), &json!({"scope":"claude","reset":now + 3600,"at":now - 60}).to_string(), 1),
+        ];
+        // 1,500 live idle threads with historical account.failover.preference.* + account.thread.claude.*,
+        // plus 1,000 tombstoned provider.resume.* and fallback.intent.* keys, plus 5 deleted threads.
+        for i in 0..1500usize {
+            let th = format!("th-live-{i}");
+            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"t","env":"local","provider":"claude","model":"opus","at":2}));
+            evs.push(set(&fb::preference_key(&th), &json!({"provider":"claude","activeProvider":"claude","activeBinding":"{\"id\":\"p\",\"epoch\":1}","binding":"{\"id\":\"w\",\"epoch\":1}","model":"opus"}).to_string(), 3));
+            evs.push(set(&accounts::binding_key(&th, "claude"), r#"{"id":"p","epoch":1}"#, 3));
+        }
+        for i in 0..1000usize {
+            let th = format!("th-tomb-{i}");
+            evs.push(set(&format!("provider.resume.{th}"), r#"{"target":"claude/opus","reset":5000,"reason":"limit"}"#, 4));
+            evs.push(set(&format!("provider.resume.{th}"), "", 5));
+            evs.push(set(&format!("fallback.intent.{th}"), "claude/opus", 4));
+            evs.push(set(&format!("fallback.intent.{th}"), "", 5));
+        }
+        for i in 0..5usize {
+            let th = format!("th-dead-{i}");
+            evs.push(json!({"$":"ThreadCreated","id":th,"project":"p1","title":"dead","env":"local","provider":"claude","model":"opus","at":2}));
+            evs.push(set(&fb::preference_key(&th), r#"{"provider":"claude"}"#, 3));
+            evs.push(json!({"$":"ThreadDeleted","id":th,"at":6}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Verify tombstoned keys are absent from settings_snapshot (zero disk reads).
+        let tomb_seqs = hub.model().await.settings_snapshot(&["provider.resume.", "fallback.intent."], &[]).resolve_seqs();
+        assert!(tomb_seqs.is_empty(), "tombstoned keys must not appear in settings_snapshot");
+
+        // Simulate old unoptimized `returns()` path: hydrating all 1,500 preferences + 1,500 bindings via store.get_many.
+        let pref_seqs = hub.model().await.settings_snapshot(&["account.failover.preference."], &[]).resolve_seqs();
+        let bind_seqs = hub.model().await.settings_snapshot(&["account.thread."], &[]).resolve_seqs();
+        let pref_idxs: Vec<usize> = pref_seqs.values().map(|&s| s as usize - 1).collect();
+        let bind_idxs: Vec<usize> = bind_seqs.values().map(|&s| s as usize - 1).collect();
+        let t_old = std::time::Instant::now();
+        let _ = hub.store.get_many(&pref_idxs).unwrap();
+        let _ = hub.store.get_many(&bind_idxs).unwrap();
+        let old_dur = t_old.elapsed();
+
+        // First tick clears the 5 dead threads' preferences and skips hydrating the 1,500 live preferences.
+        returns(&hub, now).await;
+        for i in 0..5usize {
+            assert!(hub.setting(&fb::preference_key(&format!("th-dead-{i}"))).await.is_none(), "dead thread preference cleared");
+        }
+        // Steady-state 30s tick (ready_resumes + sweep_holds + returns) with active (unexpired) hold.
+        let t_new = std::time::Instant::now();
+        let ready = ready_resumes(&hub, now).await;
+        sweep_holds(&hub, now).await;
+        returns(&hub, now).await;
+        let new_dur = t_new.elapsed();
+
+        assert!(ready.is_empty());
+        // Verify `has_expired_account_hold` accurately gates expired vs unexpired holds.
+        let (globals, _) = global_world_settings(&hub).await;
+        assert!(!has_expired_account_hold(&globals, now), "unexpired hold must not trigger preference scan");
+        assert!(has_expired_account_hold(&globals, now + 3600), "expired hold must allow preference evaluation");
+
+        eprintln!(
+            "bench driver 30s tick (1.5k prefs + 1k tombstones): old_get_many={:?}, new_tick={:?}",
+            old_dur, new_dur
         );
     }
 }
