@@ -2,7 +2,7 @@
 //! Parses Edge.Cuts outline (lines/arcs/rects/polys/circles, chained into continuous contours),
 //! component courtyard/fab bounding boxes + refdes labels, copper layer stackup metadata,
 //! and pad-to-pad ratsnest guides per net/corridor, cached by `(path, mtime, len)`.
-use crate::files::kicad::{board, sexpr::{self, Sx}};
+use crate::files::kicad::{board, schematic, sexpr::{self, Sx}};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
@@ -332,7 +332,7 @@ fn parse_copper_layers(fs: &[&[u8]]) -> Vec<CopperLayer> {
         alias: String,
     }
     let mut raw: Vec<RawCu> = Vec::new();
-    for f in fs.iter().filter(|f| f.starts_with(b"(layers")) {
+    for f in fs.iter().filter(|f| schematic::head(f) == b"layers") {
         let sx = sexpr::parse(f);
         for c in sx.args() {
             let name = c.arg(0);
@@ -365,7 +365,7 @@ fn parse_copper_layers(fs: &[&[u8]]) -> Vec<CopperLayer> {
         h_mm: f64,
     }
     let mut plies: Vec<Ply> = Vec::new();
-    for f in fs.iter().filter(|f| f.starts_with(b"(setup")) {
+    for f in fs.iter().filter(|f| schematic::head(f) == b"setup") {
         let sx = sexpr::parse(f);
         let stack = sx.get("stackup");
         for l in stack.args().iter().filter(|x| x.name() == "layer") {
@@ -503,6 +503,12 @@ pub fn parse_board(bytes: &[u8]) -> Option<CachedBoard> {
     let mut pad_nets: HashMap<String, Vec<(String, f64, f64)>> = HashMap::new();
 
     for f in &fs {
+        if !matches!(
+            schematic::head(f),
+            b"footprint" | b"module" | b"gr_line" | b"gr_arc" | b"gr_rect" | b"gr_poly" | b"gr_circle"
+        ) {
+            continue;
+        }
         let sx = sexpr::parse(f);
         match sx.name() {
             "gr_line" | "gr_arc" | "gr_rect" | "gr_poly" | "gr_circle" => {
@@ -512,7 +518,7 @@ pub fn parse_board(bytes: &[u8]) -> Option<CachedBoard> {
                     }
                 }
             }
-            "footprint" => {
+            "footprint" | "module" => {
                 let pl = board::fp_place(&sx);
                 let refdes = footprint_ref(&sx);
                 let side = if sx.attr("layer").starts_with("B.") { "B" } else { "F" };
@@ -1018,5 +1024,25 @@ mod tests {
         let p_colo = json!({"corridors": [{"id": "cc", "from": from_list, "to": ["C_TO"]}]});
         let g_colo = guides_for_plan(&colo_board, &p_colo);
         assert_eq!(g_colo["cc"], vec![[51.0, 51.0, 21.0, 21.0]]);
+    }
+
+    #[test]
+    fn parse_board_handles_legacy_module_and_skips_copper_forms() {
+        let legacy = br#"(kicad_pcb (version 20200101)
+          (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+          (net 1 "VCC")
+          (gr_rect (start 0 0) (end 40 30) (layer "Edge.Cuts") (width 0.1))
+          (segment (start 1 1) (end 39 29) (width 0.25) (layer "F.Cu") (net 1))
+          (via (at 10 10) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+          (zone (net 1) (layer "F.Cu") (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 40 0) (xy 40 30) (xy 0 30))))
+          (module "R_0603" (layer "F.Cu") (at 15 12)
+            (fp_text reference "R1" (at 0 -1) (layer "F.SilkS"))
+            (fp_rect (start -1 -0.5) (end 1 0.5) (layer "F.CrtYd") (width 0.05))
+            (pad "1" smd rect (at -0.8 0) (size 0.8 0.8) (layers "F.Cu") (net 1 "VCC"))))"#;
+        let cached = parse_board(legacy).expect("legacy module board parses");
+        assert_eq!(cached.geom.bbox, [0.0, 0.0, 40.0, 30.0]);
+        assert_eq!(cached.geom.parts.len(), 1);
+        assert_eq!(cached.geom.parts[0].r, "R1");
+        assert!(cached.pad_nets.contains_key("VCC"));
     }
 }

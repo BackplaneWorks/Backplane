@@ -700,7 +700,7 @@ pub fn pcb_refdes_bbox(pcb_bytes: &[u8], refdes: &str) -> Option<Bbox> {
     let mut found_ci = None;
     let mut matched = None;
     for form in forms {
-        if schematic::head(form) != b"footprint" {
+        if !matches!(schematic::head(form), b"footprint" | b"module") {
             continue;
         }
         let x = sexpr::parse(form);
