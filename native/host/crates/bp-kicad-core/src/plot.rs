@@ -72,15 +72,56 @@ pub fn chunk_id(c: &Chunk) -> u64 {
     h
 }
 
+fn chunk_key(c: &Chunk) -> (u32, u32, u32, u32, u32, u32, usize, usize) {
+    (c.sig, c.layer, c.color, c.alpha, c.mode, c.width, c.d.len(), c.info.len())
+}
+
+enum HeldSlot { One(usize), Many(Vec<usize>) }
+
+struct HeldIndex<'a> {
+    held: &'a [Chunk],
+    map: Option<std::collections::HashMap<(u32, u32, u32, u32, u32, u32, usize, usize), HeldSlot>>,
+}
+
+impl<'a> HeldIndex<'a> {
+    fn new(held: &'a [Chunk]) -> Self {
+        if held.len() <= 16 {
+            return Self { held, map: None };
+        }
+        let mut map = std::collections::HashMap::with_capacity(held.len());
+        for (k, c) in held.iter().enumerate() {
+            map.entry(chunk_key(c))
+                .and_modify(|slot| match slot {
+                    HeldSlot::One(first) => *slot = HeldSlot::Many(vec![*first, k]),
+                    HeldSlot::Many(v) => v.push(k),
+                })
+                .or_insert(HeldSlot::One(k));
+        }
+        Self { held, map: Some(map) }
+    }
+
+    fn position(&self, n: &Chunk) -> Option<usize> {
+        let Some(map) = &self.map else {
+            return self.held.iter().position(|o| same(n, o));
+        };
+        match map.get(&chunk_key(n))? {
+            HeldSlot::One(k) => same(n, &self.held[*k]).then_some(*k),
+            HeldSlot::Many(v) => v.iter().copied().find(|&k| same(n, &self.held[k])),
+        }
+    }
+}
+
 /// Plot.delta: each new chunk as the index of the first equal chunk the phone holds, else itself.
 pub fn delta(ns: &[Chunk], held: &[Chunk]) -> Vec<Ref> {
-    ns.iter().enumerate().map(|(i, n)| match held.iter().position(|o| same(n, o)) { Some(k) => Ref::Keep(k), None => Ref::Fresh(i) }).collect()
+    let idx = HeldIndex::new(held);
+    ns.iter().enumerate().map(|(i, n)| match idx.position(n) { Some(k) => Ref::Keep(k), None => Ref::Fresh(i) }).collect()
 }
 /// Content-addressed delta: uses `Keep(idx)` for current-view chunks, `KeepHash(h)` for chunks in the
 /// client's persistent `keptChunks` cache, and `Fresh(i)` only for chunks the client does not hold anywhere.
 pub fn delta_kept(ns: &[Chunk], held: &[Chunk], kept: &std::collections::HashSet<u64>) -> Vec<Ref> {
+    let idx = HeldIndex::new(held);
     ns.iter().enumerate().map(|(i, n)| {
-        if let Some(k) = held.iter().position(|o| same(n, o)) { Ref::Keep(k) }
+        if let Some(k) = idx.position(n) { Ref::Keep(k) }
         else { let id = chunk_id(n); if kept.contains(&id) { Ref::KeepHash(id) } else { Ref::Fresh(i) } }
     }).collect()
 }
@@ -103,11 +144,26 @@ fn int(o: &mut Vec<u8>, v: u32) { if v >= 2147483648 { head(o, 1, !v) } else { h
 fn rect(o: &mut Vec<u8>, r: &Rect) { head(o, 4, 4); int(o, r.x0); int(o, r.y0); int(o, r.x1); int(o, r.y1) }
 fn bytes(o: &mut Vec<u8>, d: &[u8]) { head(o, 2, d.len() as u32); o.extend(d) }
 
+fn hex16(o: &mut Vec<u8>, h: u64) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut buf = [0u8; 16];
+    for (i, slot) in buf.iter_mut().enumerate() {
+        *slot = HEX[((h >> (60 - i * 4)) & 0xf) as usize];
+    }
+    head(o, 3, 16);
+    o.extend_from_slice(&buf);
+}
+
 /// Plot.msg.fam: `{1: "plot", 31: key, fam, base, box, thick, edge, cs}`.
 pub fn frame(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref]) -> Vec<u8> { frame_kept(key, fam, base, p, rs, false) }
 /// `frame` with optional content-addressed chunk hashes (`h` on fresh chunks, 16-hex string entries for `KeepHash`).
 pub fn frame_kept(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref], with_hash: bool) -> Vec<u8> {
-    let mut o = Vec::with_capacity(256 + p.cs.iter().map(|c| c.d.len() + 32).sum::<usize>());
+    let payload: usize = rs.iter().map(|r| match r {
+        Ref::Keep(_) => 5,
+        Ref::KeepHash(_) => 18,
+        Ref::Fresh(i) => p.cs[*i].d.len() + if with_hash { 80 } else { 60 },
+    }).sum();
+    let mut o = Vec::with_capacity(256 + key.len() + fam.len() + base.len() + p.note.len() + payload);
     head(&mut o, 5, 8 + (!p.note.is_empty()) as u32 * 2); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
     if !p.note.is_empty() { text(&mut o, "note"); text(&mut o, &p.note); text(&mut o, "warn"); uint(&mut o, p.warn as u32); }
     text(&mut o, "fam"); text(&mut o, fam); text(&mut o, "base"); text(&mut o, base);
@@ -115,11 +171,11 @@ pub fn frame_kept(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref], with_h
     text(&mut o, "cs"); head(&mut o, 4, rs.len() as u32);
     for r in rs { match r {
         Ref::Keep(k) => uint(&mut o, *k as u32),
-        Ref::KeepHash(h) => text(&mut o, &format!("{h:016x}")),
+        Ref::KeepHash(h) => hex16(&mut o, *h),
         Ref::Fresh(i) => { let c = &p.cs[*i]; head(&mut o, 5, if with_hash { 8 } else { 7 });
             text(&mut o, "s"); uint(&mut o, c.sig); text(&mut o, "l"); uint(&mut o, c.layer); text(&mut o, "c"); uint(&mut o, c.color); text(&mut o, "a"); uint(&mut o, c.alpha);
             text(&mut o, "m"); uint(&mut o, c.mode); text(&mut o, "w"); uint(&mut o, c.width); text(&mut o, "d"); bytes(&mut o, &c.d);
-            if with_hash { text(&mut o, "h"); text(&mut o, &format!("{:016x}", chunk_id(c))); } }
+            if with_hash { text(&mut o, "h"); hex16(&mut o, chunk_id(c)); } }
     } }
     o
 }
@@ -128,7 +184,7 @@ pub fn frame_kept(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref], with_h
 pub fn mesh_id(d: &[u8]) -> u64 { d.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3)) }
 /// Plot.msg.solid: `{1: "plot", 31: key, box3, n, mesh}`.
 pub fn solid_frame(key: &str, so: &Solid) -> Vec<u8> {
-    let mut o = Vec::with_capacity(64 + so.d.len());
+    let mut o = Vec::with_capacity(64 + key.len() + so.d.len() + so.faces.len() + if so.faces.is_empty() { 0 } else { 16 });
     head(&mut o, 5, if so.faces.is_empty() { 5 } else { 6 }); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
     text(&mut o, "box3"); head(&mut o, 4, 6); for v in so.b { int(&mut o, v) }
     text(&mut o, "n"); uint(&mut o, so.n); text(&mut o, "mesh"); bytes(&mut o, &so.d);
@@ -148,11 +204,11 @@ pub fn part_frame(key: &str, id: &str, n: u32, mesh: &[u8], at: &[[f32; 12]], re
 /// `part_frame` with its triangles' B-rep faces (`Solid::faces`), when its mesher said them.
 #[allow(clippy::too_many_arguments)]
 pub fn part_frame_faces(key: &str, id: &str, n: u32, mesh: &[u8], at: &[[f32; 12]], refs: &[String], done: u32, faces: &[u8]) -> Vec<u8> {
-    let mut o = Vec::with_capacity(96 + mesh.len() + faces.len() + at.len() * 48 + refs.iter().map(|r| r.len() + 2).sum::<usize>());
+    let mut o = Vec::with_capacity(96 + key.len() + id.len() + mesh.len() + faces.len() + at.len() * 48 + refs.iter().map(|r| r.len() + 2).sum::<usize>());
     head(&mut o, 5, if faces.is_empty() { 8 } else { 9 }); uint(&mut o, 1); text(&mut o, "plot"); uint(&mut o, 31); text(&mut o, key);
     text(&mut o, "part"); text(&mut o, id); text(&mut o, "n"); uint(&mut o, n); text(&mut o, "mesh"); bytes(&mut o, mesh);
-    let ab: Vec<u8> = at.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
-    text(&mut o, "at"); bytes(&mut o, &ab);
+    text(&mut o, "at"); head(&mut o, 2, (at.len() * 48) as u32);
+    for m in at { for x in m { o.extend_from_slice(&x.to_le_bytes()); } }
     text(&mut o, "refs"); head(&mut o, 4, refs.len() as u32); for r in refs { text(&mut o, r) }
     text(&mut o, "done"); uint(&mut o, done);
     if !faces.is_empty() { text(&mut o, "faces"); bytes(&mut o, faces); }
@@ -222,5 +278,33 @@ mod tests {
         assert_eq!(mesh_id(b"a"), 0xaf63dc4c8601ec8c);
         assert_eq!(mesh_id(&[0, 255, 128]), mesh_id(&[0, 255, 128]));
         assert_ne!(mesh_id(&[1, 2]), mesh_id(&[2, 1]));
+    }
+    #[test] fn indexed_delta_matches_first_equal_and_handles_key_collisions() {
+        let mut held: Vec<Chunk> = (0..40).map(|i| ch(i, &[i as u8; 4], "a")).collect();
+        // Duplicate at index 5 & 25 (must return first index 5), and key-collision (same metadata & lengths, different d/info) at 10 & 30.
+        held[25] = held[5].clone();
+        held[30] = ch(10, &[99, 99, 99, 99], "a");
+        let mut ns = vec![
+            held[5].clone(),
+            held[30].clone(),
+            ch(10, &[10, 10, 10, 10], "b"), // same metadata & lengths, different info -> Fresh
+            ch(99, &[1, 2, 3, 4], "z"),
+        ];
+        let rs = delta(&ns, &held);
+        assert_eq!(rs, vec![Ref::Keep(5), Ref::Keep(30), Ref::Fresh(2), Ref::Fresh(3)]);
+        assert_eq!(apply(&rs, &ns, &held), ns);
+
+        let kept: std::collections::HashSet<u64> = [chunk_id(&ns[3])].into_iter().collect();
+        let rk = delta_kept(&ns, &held, &kept);
+        assert_eq!(rk[0], Ref::Keep(5));
+        assert_eq!(rk[1], Ref::Keep(30));
+        assert_eq!(rk[2], Ref::Fresh(2));
+        assert_eq!(rk[3], Ref::KeepHash(chunk_id(&ns[3])));
+
+        // Verify hex16 matches {:016x} formatting inside CBOR frames.
+        let p = Plot { cs: std::mem::take(&mut ns), b: Rect::default(), thick: 1600, solid: None, edge: Rect::default(), note: String::new(), warn: false };
+        let f = frame_kept("k", "f", "b", &p, &rk, true);
+        let expected_hex = format!("{:016x}", chunk_id(&p.cs[3]));
+        assert!(f.windows(16).any(|w| w == expected_hex.as_bytes()));
     }
 }
