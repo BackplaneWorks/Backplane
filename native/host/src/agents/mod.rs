@@ -936,6 +936,70 @@ struct Actor {
     /// (`proc::terminate` -> Job Object / process group) if Claude does not acknowledge within `INTERRUPT_GRACE_MS`
     /// (for example while blocked inside a long foreground Bash/tool call).
     interrupt_deadline: Option<(u32, Instant)>,
+    /// Thinking-stall watchdog: when continuous thinking-only streaming began without any real tool/text progress,
+    /// how many consecutive thinking-stall nudges fired without intervening progress, whether an output-token limit hit
+    /// occurred with zero tool calls, and whether the current turn executed at least one tool call.
+    thinking_since: Option<Instant>,
+    thinking_stalls: u32,
+    thinking_limit_hit: bool,
+    turn_had_tool: bool,
+}
+
+/// Default thinking-only stall timeout in seconds (5 min; 0 disables via `BACKPLANE_THINK_STALL_SECS`).
+pub(crate) const DEFAULT_THINK_STALL_SECS: u64 = 300;
+const THINK_STALL_NUDGE: &str = "[Backplane] You spent continuous thinking time without making any tool calls. Stop computing coordinates or data mentally — write a short Python script or execute a small concrete tool step right now.";
+
+fn think_stall_secs() -> u64 {
+    std::env::var("BACKPLANE_THINK_STALL_SECS").ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(DEFAULT_THINK_STALL_SECS)
+}
+
+/// Whether a provider line represents real forward progress (assistant text, tool invocation/arguments, tool result, or command output)
+/// as opposed to extended-thinking monologue chunks.
+pub(crate) fn line_is_real_progress(v: &Value) -> bool {
+    match v["type"].as_str().unwrap_or("") {
+        "stream_event" => {
+            let d = &v["event"]["delta"];
+            !d["text"].as_str().unwrap_or("").is_empty() || !d["partial_json"].as_str().unwrap_or("").is_empty()
+        }
+        "assistant" => v["message"]["content"].as_array().is_some_and(|a| {
+            a.iter().any(|b| matches!(b["type"].as_str(), Some("tool_use")) || (b["type"] == "text" && !b["text"].as_str().unwrap_or("").is_empty()))
+        }),
+        "user" => v["message"]["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "tool_result")),
+        "item.delta" => !v["text"].as_str().unwrap_or("").is_empty(),
+        "item.started" => !v["item"]["command"].as_str().unwrap_or("").is_empty(),
+        "item.completed" => !v["item"]["text"].as_str().unwrap_or("").is_empty()
+            || !v["item"]["aggregated_output"].as_str().unwrap_or("").is_empty()
+            || !v["item"]["command"].as_str().unwrap_or("").is_empty(),
+        _ => false,
+    }
+}
+
+pub(crate) fn line_is_tool_progress(v: &Value) -> bool {
+    match v["type"].as_str().unwrap_or("") {
+        "stream_event" => !v["event"]["delta"]["partial_json"].as_str().unwrap_or("").is_empty(),
+        "assistant" => v["message"]["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "tool_use")),
+        "user" => v["message"]["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "tool_result")),
+        "item.started" | "item.completed" => !v["item"]["command"].as_str().unwrap_or("").is_empty(),
+        _ => false,
+    }
+}
+
+/// Detects an output-token-limit hit (`Output token limit hit`, `max_tokens`) in provider lines.
+pub(crate) fn line_is_output_limit(v: &Value) -> bool {
+    let check = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        low.contains("output token limit") || low.contains("reached the output token limit") || low.contains("stop_reason\":\"max_tokens")
+    };
+    if v["stop_reason"].as_str() == Some("max_tokens")
+        || v["message"]["stop_reason"].as_str() == Some("max_tokens")
+        || v["event"]["delta"]["stop_reason"].as_str() == Some("max_tokens")
+    {
+        return true;
+    }
+    for k in ["error", "result", "message", "text"] {
+        if let Some(s) = v[k].as_str() { if check(s) { return true; } }
+    }
+    false
 }
 
 /// Default grace period after a soft Claude `interrupt` before escalating to a full process-tree kill.
@@ -965,7 +1029,66 @@ async fn recv_opt(r: &mut Option<mpsc::Receiver<String>>) -> Option<Vec<String>>
 async fn exit_opt(r: &mut Option<oneshot::Receiver<Exit>>) -> Result<Exit, oneshot::error::RecvError> { match r { Some(rx) => rx.await, None => std::future::pending().await } }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, thinking_since: None, thinking_stalls: 0, thinking_limit_hit: false, turn_had_tool: false } }
+
+    fn note_provider_line(&mut self, v: &Value) {
+        if line_is_tool_progress(v) { self.turn_had_tool = true; }
+        if line_is_real_progress(v) {
+            self.thinking_since = None;
+            self.thinking_stalls = 0;
+            self.thinking_limit_hit = false;
+        } else if self.cx.running && crate::state::fam::watchdog::line_is_thinking_only(v) {
+            self.thinking_since.get_or_insert_with(Instant::now);
+        }
+        if self.cx.running && !self.turn_had_tool && line_is_output_limit(v) {
+            self.thinking_limit_hit = true;
+        }
+    }
+
+    fn reset_thinking_turn(&mut self) {
+        self.thinking_since = None;
+        self.thinking_limit_hit = false;
+        self.turn_had_tool = false;
+    }
+
+    /// Tiered thinking-loop guardrail:
+    /// - Hit 1 (Claude): recycle the wedged thinking process on the same session without failing the thread,
+    ///   and nudge it to execute a small concrete script or tool step.
+    /// - Hit 2+ (or non-Claude): terminate the process and fail the turn cleanly so the user or launcher sees it.
+    async fn handle_thinking_stall(&mut self, at: u64, elapsed_s: u64, limit_hit: bool) {
+        self.thinking_stalls = self.thinking_stalls.saturating_add(1);
+        self.thinking_since = None;
+        self.thinking_limit_hit = false;
+        let mins = (elapsed_s / 60).max(1);
+        let reason = if limit_hit {
+            "hit the output token limit with 0 tool calls".to_string()
+        } else {
+            format!("spent {mins}m in continuous thinking with 0 tool calls")
+        };
+        if self.thinking_stalls == 1 && !self.codex {
+            let summary = format!("Thinking stall detected ({reason}). Restarting Claude on this session and nudging it to execute a short script or tool step.");
+            self.commit(vec![json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("ts", at, self.ag.seq()),"tone":"warn","kind":"thinking-stall","summary":summary,"at":at})]).await;
+            let cwd = self.cwd.clone();
+            let t_opt = { let w = self.ag.world().await; w.threads.get(&self.th).cloned() };
+            if let Some(t) = t_opt {
+                if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); }
+                self.stop().await;
+                self.lines = None; self.exit = None; self.cmds = cmds::Cmds::new(); self.wait.clear();
+                self.live_close().await;
+                let msg = hub_id("tsn", at, self.ag.seq());
+                self.claude_send(&t, &cwd, &msg, THINK_STALL_NUDGE, THINK_STALL_NUDGE, at).await;
+                return;
+            }
+        }
+        // Hit 2+ (or non-Claude provider): terminate and fail the turn cleanly.
+        if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); }
+        self.stop().await;
+        self.lines = None; self.exit = None; self.cmds = cmds::Cmds::new(); self.wait.clear();
+        let summary = format!("Thinking stall escalated (hit #{} — {reason}). Terminated stuck thinking loop.", self.thinking_stalls);
+        self.thinking_stalls = 0;
+        self.turn_had_tool = false;
+        self.fail(summary, "thinking-stall", &hub_id("ts", at, self.ag.seq())).await;
+    }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Cmd>) {
         let mut tick = tokio::time::interval(Duration::from_secs(1)); tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1520,11 +1643,13 @@ impl Actor {
             if l.trim().is_empty() { continue }
             let raw = crate::store::clean(&l);
             let line = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| { self.ag.stats.bad_lines.fetch_add(1, Relaxed); Value::String(raw.to_string()) });
+            self.note_provider_line(&line);
             if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &line)) } // Watchdog.line
             let re = match self.driver.as_mut() { Some(d) => d.on_line(&line), None => continue };
             if let Some(p) = &self.live_proc { for s in re.send { let _ = p.input.try_send(s); } }
             if !self.cx.running { continue } // stopped_turn_quiet: what a stopped turn's process still says is old news
             for v in re.shapes {
+            self.note_provider_line(&v);
             if v["type"] == "bp.ask" { if let Some(e) = self.driver_ask(&v["request"], at).await { events.extend(e) } continue }
             if v["type"] == "thread.started" || v["type"] == "item.delta" || v["type"] == "item.completed" { self.resumed.clear() }
             if v["type"] == "turn.failed" && self.can_retry_lost() && session_gone(codex_fail_msg(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
@@ -1544,6 +1669,7 @@ impl Actor {
                 if MARK_ENDS && e["$"] == "TurnChanged" && e["state"] != "running" { e["_end"] = json!(true) }
                 if e["$"] == "ActivityLogged" && e["tone"] == "tool" { if let Some(a) = e["act"].as_str() { self.jobs_step(a) } }
                 if e["$"] == "TurnChanged" && e["state"] != "running" {
+                    self.reset_thinking_turn();
                     self.cx.running = false; ended = true; clear = true; self.jobs_end();
                     if e["state"] == "failed" && !self.last_user.is_empty() { events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); continue }
                 }
@@ -1935,6 +2061,7 @@ impl Actor {
         for l in ls {
             if l.trim().is_empty() { continue }
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
+            self.note_provider_line(&v);
             if self.interrupt_deadline.is_some() && interrupt_acked(&v) { self.interrupt_deadline = None }
             if v["type"] == "system" && v["subtype"] == "init" { self.resumed.clear() } // the session it resumed (or made) exists
             if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why_of(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
@@ -1982,8 +2109,8 @@ impl Actor {
                     if !self.ahead.is_empty() && text.starts_with(&self.ahead) { let rest = self.live.clone(); if rest.trim().is_empty() { self.ahead.clear(); continue } e["text"] = json!(rest) }
                     self.ahead.clear(); events.push(e); continue;
                 }
-                if e["$"] == "TurnChanged" && e["state"] == "failed" && !self.last_user.is_empty() { events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); clear = true; continue }
-                if e["$"] == "TurnChanged" && e["state"] != "running" { clear = true }
+                if e["$"] == "TurnChanged" && e["state"] == "failed" && !self.last_user.is_empty() { self.reset_thinking_turn(); events.push(e); events.push(set(format!("failed.{}", self.last_user), "1".into(), at)); clear = true; continue }
+                if e["$"] == "TurnChanged" && e["state"] != "running" { self.reset_thinking_turn(); clear = true }
                 events.push(e);
             }
             events.extend(vevents);
@@ -2012,9 +2139,20 @@ impl Actor {
             self.cmds = self.cmds.cleared();
             ev.push(json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("x", at, self.ag.seq()),"tone":"info","kind":"stuck","summary":"Its agent finished its last command but its turn never ended: ended now","at":at}));
             let text = String::new(); ev.extend(self.cx.end(code, &text, at)); if code == 4 && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), at)) }
+            self.reset_thinking_turn();
             self.live_close().await;
         }
         self.commit(ev).await;
+        // Thinking-stall check: continuous extended thinking with 0 tool calls / 0 assistant text.
+        if self.cx.running && bg::running(&self.cx.bg) == 0 && self.asked.is_empty() {
+            let limit_s = think_stall_secs();
+            let elapsed = self.thinking_since.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+            let timed_out = limit_s > 0 && self.thinking_since.is_some() && elapsed >= limit_s;
+            if self.thinking_limit_hit || timed_out {
+                let lim = self.thinking_limit_hit;
+                self.handle_thinking_stall(at, elapsed, lim).await;
+            }
+        }
     }
 
     /// A turn that could not start because its account's sign-in is dead (accounts_io `EXPIRED`): read as the failed login it is, so it fails over, or waits for the sign-in,
@@ -2034,6 +2172,7 @@ impl Actor {
         if self.spawn_n != n0 { return } // what it wrote was its lost session: another process runs the message now (session_lost)
         let gone_pid = self.live_proc.as_ref().map_or(0, |l| l.pid);
         self.interrupt_deadline = None;
+        self.reset_thinking_turn();
         self.live_proc = None; self.ag.stats.procs_exited.fetch_add(1, Relaxed);
         if self.cx.running && session_gone(&e.stderr) && self.can_retry_lost() && self.session_lost().await { return } // it said so on stderr only
         if self.cx.running { // it ended on a limit or a failed login: what the turn's end would have done
@@ -2143,6 +2282,41 @@ mod remake_tests {
         assert!(super::interrupt_acked(&json!({"type": "result", "subtype": "error_during_execution"})));
         assert!(!super::interrupt_acked(&json!({"type": "stream_event"})));
         assert!(!super::interrupt_acked(&json!({"type": "system", "subtype": "task_progress"})));
+    }
+    #[test] fn thinking_stall_classifiers_separate_thinking_from_progress_and_limit() {
+        use serde_json::json;
+        let thinking = json!({"type": "stream_event", "event": {"delta": {"thinking": "computing coordinates"}}});
+        let text_delta = json!({"type": "stream_event", "event": {"delta": {"text": "Running script"}}});
+        let partial_json = json!({"type": "stream_event", "event": {"delta": {"partial_json": "{\"cmd\":\"ls\"}"}}});
+        let tool_use = json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}});
+        let tool_result = json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "ok"}]}});
+        let codex_cmd = json!({"type": "item.started", "item": {"command": "python3 route.py"}});
+        let codex_out = json!({"type": "item.completed", "item": {"aggregated_output": "done"}});
+        let think_only_assistant = json!({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "still pondering"}]}});
+
+        assert!(!super::line_is_real_progress(&thinking));
+        assert!(!super::line_is_real_progress(&think_only_assistant));
+        assert!(super::line_is_real_progress(&text_delta));
+        assert!(super::line_is_real_progress(&partial_json));
+        assert!(super::line_is_real_progress(&tool_use));
+        assert!(super::line_is_real_progress(&tool_result));
+        assert!(super::line_is_real_progress(&codex_cmd));
+        assert!(super::line_is_real_progress(&codex_out));
+
+        assert!(!super::line_is_tool_progress(&thinking));
+        assert!(!super::line_is_tool_progress(&text_delta));
+        assert!(super::line_is_tool_progress(&partial_json));
+        assert!(super::line_is_tool_progress(&tool_use));
+        assert!(super::line_is_tool_progress(&tool_result));
+        assert!(super::line_is_tool_progress(&codex_cmd));
+
+        assert!(super::line_is_output_limit(&json!({"stop_reason": "max_tokens"})));
+        assert!(super::line_is_output_limit(&json!({"message": {"stop_reason": "max_tokens"}})));
+        assert!(super::line_is_output_limit(&json!({"event": {"delta": {"stop_reason": "max_tokens"}}})));
+        assert!(super::line_is_output_limit(&json!({"type": "result", "is_error": true, "result": "Error: Claude's response exceeded the output token limit"})));
+        assert!(!super::line_is_output_limit(&json!({"message": {"stop_reason": "end_turn"}})));
+        assert!(!super::line_is_output_limit(&thinking));
+        assert_eq!(super::DEFAULT_THINK_STALL_SECS, 300);
     }
 }
 fn turn_timing_on() -> bool {
