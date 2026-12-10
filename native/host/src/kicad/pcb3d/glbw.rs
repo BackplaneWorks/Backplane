@@ -25,23 +25,43 @@ pub fn tris(layers: &[Layer]) -> Vec<Tri3> {
 /// One primitive: its vertices (glTF convention) and 16-bit indices.
 struct Prim { pos: Vec<[f32; 3]>, idx: Vec<u16> }
 
-fn split(l: &Layer) -> Vec<Prim> {
-    let mut prims = vec![];
-    let mut cur = Prim { pos: vec![], idx: vec![] };
-    // local[v] is v's index in the current primitive, valid when stamp[v] == the primitive's number
-    let mut local = vec![0u16; l.pos.len()];
-    let mut stamp = vec![u32::MAX; l.pos.len()];
-    let mut n = 0u32;
+fn split_with_scratch(l: &Layer, local: &mut Vec<u16>, stamp: &mut Vec<u32>, gen: &mut u32) -> Vec<Prim> {
+    if local.len() < l.pos.len() {
+        local.resize(l.pos.len(), 0);
+        stamp.resize(l.pos.len(), 0);
+    }
+    let next_gen = |stamp: &mut [u32], gen: &mut u32| {
+        if *gen == u32::MAX {
+            stamp.fill(0);
+            *gen = 1;
+        } else {
+            *gen += 1;
+        }
+        *gen
+    };
+    let mut n = next_gen(stamp, gen);
+    let mut prims = Vec::with_capacity(l.pos.len() / MAX_VERT + 1);
+    let mut cur = Prim {
+        pos: Vec::with_capacity(l.pos.len().min(MAX_VERT)),
+        idx: Vec::with_capacity(if l.pos.len() <= MAX_VERT { l.idx.len() } else { l.idx.len().min(MAX_VERT * 6) }),
+    };
     for t in l.idx.chunks_exact(3) {
-        let fresh = t.iter().filter(|&&v| stamp[v as usize] != n).count();
+        let mut fresh = 0usize;
+        let (v0, v1, v2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+        if stamp[v0] != n { fresh += 1; }
+        if v1 != v0 && stamp[v1] != n { fresh += 1; }
+        if v2 != v0 && v2 != v1 && stamp[v2] != n { fresh += 1; }
         if cur.pos.len() + fresh > MAX_VERT {
-            prims.push(std::mem::replace(&mut cur, Prim { pos: vec![], idx: vec![] }));
-            n += 1;
+            prims.push(std::mem::replace(&mut cur, Prim { pos: Vec::new(), idx: Vec::new() }));
+            n = next_gen(stamp, gen);
         }
         // the corners swap (b and c) for the mirrored axes
-        for &v in &[t[0], t[2], t[1]] {
-            let vi = v as usize;
-            if stamp[vi] != n { stamp[vi] = n; local[vi] = cur.pos.len() as u16; cur.pos.push(gl(l.pos[vi])) }
+        for vi in [v0, v2, v1] {
+            if stamp[vi] != n {
+                stamp[vi] = n;
+                local[vi] = cur.pos.len() as u16;
+                cur.pos.push(gl(l.pos[vi]));
+            }
             cur.idx.push(local[vi]);
         }
     }
@@ -49,13 +69,30 @@ fn split(l: &Layer) -> Vec<Prim> {
     prims
 }
 
-fn pad4(b: &mut Vec<u8>) { while b.len() % 4 != 0 { b.push(0) } }
+fn pad4(b: &mut Vec<u8>) {
+    let rem = b.len() & 3;
+    if rem != 0 { b.resize(b.len() + (4 - rem), 0); }
+}
+
+fn escape_json(name: &str) -> String {
+    let mut esc = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '"' | '\\' => { esc.push('\\'); esc.push(c); }
+            c if (c as u32) < 32 => esc.push(' '),
+            c => esc.push(c),
+        }
+    }
+    esc
+}
 
 /// The GLB of the layers (empty layers are left out). `name` goes in the asset's extras.
 pub fn glb(layers: &[Layer], name: &str) -> Vec<u8> {
-    let mut bin: Vec<u8> = vec![];
-    let (mut views, mut accs, mut meshes, mut mats, mut nodes) = (String::new(), String::new(), String::new(), String::new(), String::new());
+    let est_bin: usize = layers.iter().filter(|l| !l.idx.is_empty()).map(|l| l.pos.len() * 12 + l.idx.len() * 2 + 16).sum();
+    let mut bin: Vec<u8> = Vec::with_capacity(est_bin);
+    let (mut views, mut accs, mut meshes, mut mats, mut nodes, mut scene) = (String::new(), String::new(), String::new(), String::new(), String::new(), String::new());
     let (mut nv, mut na, mut nm) = (0usize, 0usize, 0usize);
+    let (mut local, mut stamp, mut gen) = (Vec::new(), Vec::new(), 0u32);
     for l in layers.iter().filter(|l| !l.idx.is_empty()) {
         let (r, g, b, a) = ((l.color >> 16 & 255) as f32 / 255.0, (l.color >> 8 & 255) as f32 / 255.0, (l.color & 255) as f32 / 255.0, (255 - (l.color >> 24)) as f32 / 255.0);
         let blend = if a < 1.0 { ",\"alphaMode\":\"BLEND\"" } else { "" };
@@ -69,41 +106,87 @@ pub fn glb(layers: &[Layer], name: &str) -> Vec<u8> {
         };
         let _ = write!(mats, "{{\"name\":\"{}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{},{},{},{}],\"metallicFactor\":{},\"roughnessFactor\":{}}}{},\"doubleSided\":false}}", l.name, r, g, b, a, metal, rough, blend);
         let mut prims = String::new();
-        for (k, p) in split(l).iter().enumerate() {
+        for (k, p) in split_with_scratch(l, &mut local, &mut stamp, &mut gen).iter().enumerate() {
             pad4(&mut bin);
             let (po, pl) = (bin.len(), p.pos.len() * 12);
             let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for v in &p.pos { for i in 0..3 { lo[i] = lo[i].min(v[i]); hi[i] = hi[i].max(v[i]); bin.extend(v[i].to_le_bytes()) } }
+            for v in &p.pos { for i in 0..3 { lo[i] = lo[i].min(v[i]); hi[i] = hi[i].max(v[i]); bin.extend_from_slice(&v[i].to_le_bytes()) } }
             pad4(&mut bin);
             let (io, il) = (bin.len(), p.idx.len() * 2);
-            for i in &p.idx { bin.extend(i.to_le_bytes()) }
+            for i in &p.idx { bin.extend_from_slice(&i.to_le_bytes()) }
             let _ = write!(views, "{}{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34962}},{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34963}}", if nv > 0 { "," } else { "" }, po, pl, io, il);
             let _ = write!(accs, "{}{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}},{{\"bufferView\":{},\"componentType\":5123,\"count\":{},\"type\":\"SCALAR\"}}",
                 if na > 0 { "," } else { "" }, nv, p.pos.len(), lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], nv + 1, p.idx.len());
             let _ = write!(prims, "{}{{\"attributes\":{{\"POSITION\":{}}},\"indices\":{},\"material\":{},\"mode\":4}}", if k > 0 { "," } else { "" }, na, na + 1, nm);
             nv += 2; na += 2;
         }
-        if nm > 0 { meshes.push(','); nodes.push(',') }
+        if nm > 0 { meshes.push(','); nodes.push(','); scene.push(','); }
         let _ = write!(meshes, "{{\"name\":\"pcb3d_{}\",\"primitives\":[{}]}}", l.name, prims);
         let _ = write!(nodes, "{{\"name\":\"pcb3d_{}\",\"mesh\":{}}}", l.name, nm);
+        let _ = write!(scene, "{}", nm);
         nm += 1;
     }
     pad4(&mut bin);
-    let scene: Vec<String> = (0..nm).map(|i| i.to_string()).collect();
-    let esc: String = name.chars().flat_map(|c| match c { '"' | '\\' => vec!['\\', c], c if (c as u32) < 32 => vec![' '], c => vec![c] }).collect();
+    let esc = escape_json(name);
     let mut json = format!("{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"Backplane pcb3d\",\"extras\":{{\"name\":\"{}\"}}}},\"scene\":0,\"scenes\":[{{\"nodes\":[{}]}}],\"nodes\":[{}],\"meshes\":[{}],\"materials\":[{}],\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}",
-        esc, scene.join(","), nodes, meshes, mats, accs, views, bin.len());
+        esc, scene, nodes, meshes, mats, accs, views, bin.len());
     while json.len() % 4 != 0 { json.push(' ') }
     let total = 12 + 8 + json.len() + 8 + bin.len();
     let mut out = Vec::with_capacity(total);
-    out.extend(0x46546C67u32.to_le_bytes());
-    out.extend(2u32.to_le_bytes());
-    out.extend((total as u32).to_le_bytes());
-    out.extend((json.len() as u32).to_le_bytes());
-    out.extend(0x4E4F534Au32.to_le_bytes());
-    out.extend(json.as_bytes());
-    out.extend((bin.len() as u32).to_le_bytes());
-    out.extend(0x004E4942u32.to_le_bytes());
-    out.extend(&bin);
+    out.extend_from_slice(&0x46546C67u32.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    out.extend_from_slice(json.as_bytes());
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    out.extend_from_slice(&bin);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glb_roundtrips_through_tris_and_escapes_asset_name() {
+        let layers = vec![
+            Layer { name: "substrate", color: 0x001a5c2a, pos: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]], idx: vec![0, 1, 2] },
+            Layer { name: "empty", color: 0, pos: vec![], idx: vec![] },
+            Layer { name: "copper_top", color: 0x00c8923a, pos: vec![[1.0, 1.0, 1.6], [5.0, 1.0, 1.6], [1.0, 5.0, 1.6]], idx: vec![0, 1, 2] },
+        ];
+        let bytes = glb(&layers, "rev\"f\\line\n1");
+        assert_eq!(bytes.len() % 4, 0);
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 0x46546C67);
+        let jlen = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value = serde_json::from_slice(&bytes[20..20 + jlen]).unwrap();
+        assert_eq!(doc["asset"]["extras"]["name"], "rev\"f\\line 1");
+        assert_eq!(doc["nodes"].as_array().unwrap().len(), 2);
+        let got = super::super::super::glb::tris(&bytes).unwrap();
+        let want = tris(&layers);
+        assert_eq!(got.len(), want.len());
+        assert_eq!(got.len(), 2);
+    }
+
+    #[test]
+    fn split_handles_layers_over_65535_vertices_into_multiple_primitives() {
+        let n_tris = 22_000usize; // 66,000 unique vertices (> MAX_VERT = 65535)
+        let mut pos = Vec::with_capacity(n_tris * 3);
+        let mut idx = Vec::with_capacity(n_tris * 3);
+        for i in 0..n_tris {
+            let b = (i * 3) as u32;
+            let x = i as f32;
+            pos.push([x, 0.0, 0.0]);
+            pos.push([x + 0.5, 0.0, 0.0]);
+            pos.push([x, 0.5, 0.0]);
+            idx.extend_from_slice(&[b, b + 1, b + 2]);
+        }
+        let layer = Layer { name: "copper_top", color: 0x00c8923a, pos, idx };
+        let (mut local, mut stamp, mut gen) = (Vec::new(), Vec::new(), 0u32);
+        let prims = split_with_scratch(&layer, &mut local, &mut stamp, &mut gen);
+        assert_eq!(prims.len(), 2);
+        assert!(prims.iter().all(|p| p.pos.len() <= MAX_VERT));
+        assert_eq!(prims.iter().map(|p| p.idx.len() / 3).sum::<usize>(), n_tris);
+    }
 }
