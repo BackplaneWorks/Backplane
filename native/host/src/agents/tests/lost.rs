@@ -112,6 +112,10 @@ async fn expect_recovered(r: &Rig, from: usize, text: &str) {
         r#"Error: Conversation "1dc9129b-3d61-464e-9673-8010422a9e76" not found"#,
         "conversation 'abc-123' not found",
         "No recorded session found with id 0194-abc",
+        "Error: thread/resume: thread/resume failed: no rollout found for thread id 0194b72e-1111-7000-8000-000000000001 (code -32600)",
+        "no rollout found for thread 0194b72e",
+        "rollout not found for thread",
+        "thread/resume failed: thread not found",
         "session not found: S0",
         "conversation not found",
         r#"session "S0" not found"#,
@@ -123,6 +127,8 @@ async fn expect_recovered(r: &Rig, from: usize, text: &str) {
         r#"file "conversation.txt" not found"#,
         "model not found: x/y",
         "command not found: agy",
+        "thread/resume: permission denied",
+        "rollout config invalid",
         "404 Not Found",
         r#"conversation "" not found"#,
         r#"conversation "two words" not found"#,
@@ -147,10 +153,22 @@ if [ "$FAKE_MODE" = other ]; then
   printf '%s\n' '{"type":"turn.failed","message":"file \"foo.txt\" not found"}'
   exit 1
 fi
+if [ "$FAKE_MODE" = stderr_fail ]; then
+  echo "Error: fatal startup config failure: bad profile" >&2
+  exit 1
+fi
 lost=
 [ -n "$res" ] && case "$res" in fresh-*) ;; *) lost=1 ;; esac
 [ "$FAKE_MODE" = nofresh ] && lost=1
 if [ -n "$lost" ]; then
+  if [ "$FAKE_MODE" = rollout_stderr ]; then
+    echo "Error: thread/resume: thread/resume failed: no rollout found for thread id $res (code -32600)" >&2
+    exit 1
+  fi
+  if [ "$FAKE_MODE" = rollout_error_json ]; then
+    printf '%s\n' '{"type":"error","message":"thread/resume failed: no rollout found for thread id '"$res"' (code -32600)"}'
+    exit 1
+  fi
   [ "$FAKE_MODE" != stderr ] && printf '%s\n' '{"type":"turn.failed","message":"conversation \"'"$res"'\" not found"}'
   echo "conversation \"$res\" not found" >&2
   exit 1
@@ -215,5 +233,25 @@ async fn expect_driver_recovered(r: &Rig, from: usize, text: &str) {
     assert!(lost_say(&ev).is_empty(), "must not trigger session recovery: {ev:?}");
     assert_eq!(r.starts().len(), 1, "no retry: {:?}", r.starts());
     assert_eq!(r.ag.world().await.threads.get(T1).unwrap().session, GONE_UUID, "session kept intact");
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn codex_missing_rollout_on_stderr_recovers_in_a_fresh_session() {
+    let r = driver_rig("ls-codex-rollout-stderr", "rollout_stderr").await; let from = len(&r.hub).await;
+    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort resume rollout"})).await;
+    expect_driver_recovered(&r, from, "zqshort resume rollout").await; r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn codex_missing_rollout_on_error_event_recovers_in_a_fresh_session() {
+    let r = driver_rig("ls-codex-rollout-json", "rollout_error_json").await; let from = len(&r.hub).await;
+    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort resume rollout json"})).await;
+    expect_driver_recovered(&r, from, "zqshort resume rollout json").await; r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread")] async fn codex_exit_failure_includes_stderr_in_the_error_row() {
+    let r = driver_rig("ls-codex-stderr-fail", "stderr_fail").await; let from = len(&r.hub).await;
+    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort fail with stderr"})).await;
+    let ev = until(&r.hub, from, 20, |ev| failed(ev) || ev.iter().any(|e| turn_is(e, "completed"))).await;
+    assert!(failed(&ev), "must fail: {ev:?}");
+    let row = ev.iter().find(|e| is(e, "ActivityLogged") && e["kind"] == "exit" && e["tone"] == "error").expect("exit error row");
+    let sum = row["summary"].as_str().unwrap_or("");
+    assert!(sum.contains("agent exited with code 1") && sum.contains("fatal startup config failure: bad profile"), "stderr must surface in thread error row: {sum}");
     r.ag.shutdown();
 }

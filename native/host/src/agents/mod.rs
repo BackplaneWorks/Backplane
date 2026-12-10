@@ -840,6 +840,9 @@ pub(crate) fn session_gone(err: &str) -> bool {
     let l = err.to_ascii_lowercase();
     if l.contains("no conversation found with session id")
         || l.contains("no recorded session found")
+        || l.contains("no rollout found for thread")
+        || l.contains("rollout not found")
+        || (l.contains("thread/resume") && l.contains("not found"))
         || l.contains("session not found")
         || l.contains("conversation not found")
     {
@@ -1527,7 +1530,7 @@ impl Actor {
             for v in re.shapes {
             if v["type"] == "bp.ask" { if let Some(e) = self.driver_ask(&v["request"], at).await { events.extend(e) } continue }
             if v["type"] == "thread.started" || v["type"] == "item.delta" || v["type"] == "item.completed" { self.resumed.clear() }
-            if v["type"] == "turn.failed" && self.can_retry_lost() && session_gone(codex_fail_msg(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
+            if matches!(v["type"].as_str(), Some("turn.failed" | "error")) && self.can_retry_lost() && session_gone(codex_fail_msg(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
             let fx = self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at);
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
@@ -2057,9 +2060,11 @@ impl Actor {
         }
         if self.cx.running {
             let code = e.code.or(e.signal.map(|s| 128 + s)).unwrap_or(1);
-            let why = match self.driver.as_ref().and_then(|d| d.exit_why(code)) { Some(w) => rules::exit_say(&w, code, &e.stderr), None => rules::exit_why(code) };
-            let why = if rules::sign_in_locked(&e.stderr) && !rules::sign_in_locked(&why) { rules::exit_say(&why, code, &e.stderr) } else { why }; // said on stderr only
-            self.fail_k(rules::sign_in_lock_say(why), "exit", &hub_id("x", now_s(), 0), true).await; // #1109: a stale refresh lock says so
+            let why = match self.driver.as_ref().and_then(|d| d.exit_why(code)) {
+                Some(w) => rules::exit_say(&w, code, &e.stderr),
+                None => rules::exit_why_stderr(code, &e.stderr),
+            };
+            self.fail_k(rules::sign_in_lock_say(why), "exit", &hub_id("x", now_s(), self.ag.seq()), true).await; // #1109: a stale refresh lock says so
         }
         self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear();
