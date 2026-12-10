@@ -1404,4 +1404,84 @@ mod tests {
         assert_eq!(reopened.len(), before.len() + 1);
         assert_eq!(reopened.get(before.len()).unwrap(), extra);
     }
+
+    #[test]
+    fn parallel_archive_get_many_and_range_parity_and_bench() {
+        let d = tmp_dir("arch-par-bench");
+        let p = d.join("events.jsonl");
+        // Build ~12 MiB of synthetic JSONL (~48+ zstd frames at 256 KiB/frame) so parallel
+        // archive decompression and FrameCache behavior are exercised at realistic frame size.
+        let n_lines = 40_000usize;
+        let pad = "abcdefghij0123456789".repeat(12); // ~240 bytes/line -> ~11.5 MiB total
+        let mut raw = Vec::with_capacity(n_lines * 320);
+        for i in 0..n_lines {
+            use std::io::Write;
+            let _ = writeln!(
+                raw,
+                "{{\"$\":\"SettingSet\",\"key\":\"k.{i:06}\",\"value\":\"v{i}-{pad}\",\"at\":{}}}",
+                1_700_000_000 + i
+            );
+        }
+        std::fs::write(&p, &raw).unwrap();
+        let s = Store::open(&p).unwrap();
+        let cfg = CompactConfig {
+            trigger_bytes: 2 * 1024 * 1024,
+            hot_target_bytes: 512 * 1024,
+            segment_bytes: 4 * 1024 * 1024,
+            frame_bytes: 256 * 1024,
+            min_archive_bytes: 1024 * 1024,
+        };
+        let rep = s.compact(&cfg).unwrap();
+        assert!(rep.compacted && rep.lines_archived > 20_000, "rep={rep:?}");
+        let arch_n = rep.lines_archived;
+
+        // Reopen cold so FrameCache is empty.
+        let cold1 = Store::open(&p).unwrap();
+        // Pick 120 lines scattered across distinct frames (stride ~arch_n/120) plus duplicates & hot lines.
+        let stride = (arch_n / 120).max(1);
+        let mut picks: Vec<usize> = (0..120).map(|k| (k * stride) % arch_n).collect();
+        picks.push(picks[10]); // duplicate
+        picks.push(arch_n + 5); // hot line
+        picks.reverse(); // out-of-order
+
+        // Baseline: sequential single-line `get` on a fresh cold store.
+        let t_seq = std::time::Instant::now();
+        let expected: Vec<String> = picks.iter().map(|&i| cold1.get(i).unwrap()).collect();
+        let seq_ms = t_seq.elapsed().as_secs_f64() * 1000.0;
+
+        // Parallel `get_many` on a fresh cold store.
+        let cold2 = Store::open(&p).unwrap();
+        let t_par = std::time::Instant::now();
+        let got = cold2.get_many(&picks).unwrap();
+        let par_ms = t_par.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(got, expected, "parallel get_many must match sequential get byte-for-byte");
+
+        // Second `get_many` on the same store must hit warm 128-frame FrameCache!
+        let t_warm = std::time::Instant::now();
+        let got_warm = cold2.get_many(&picks).unwrap();
+        let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(got_warm, expected);
+
+        // Multi-frame `range(0, 4096)` parity + speed + non-pollution check.
+        let cold3 = Store::open(&p).unwrap();
+        let t_rng = std::time::Instant::now();
+        let rng = cold3.range(0, 4096).unwrap();
+        let rng_ms = t_rng.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(rng.len(), 4096);
+        assert_eq!(rng[0], cold1.get(0).unwrap());
+        assert_eq!(rng[4095], cold1.get(4095).unwrap());
+
+        // Verify quarantine is honored in both get_many and range.
+        cold3.quarantine(100, "test");
+        let r_q = cold3.range(98, 103).unwrap();
+        assert_eq!(r_q[2], QUARANTINED);
+        let gm_q = cold3.get_many(&[99, 100, 101]).unwrap();
+        assert_eq!(gm_q[1], QUARANTINED);
+
+        eprintln!(
+            "bench archive ({arch_n} archived lines, {} picks): seq_get={seq_ms:.2}ms, par_get_many={par_ms:.2}ms ({:.1}x), warm_get_many={warm_ms:.2}ms, par_range_4096={rng_ms:.2}ms",
+            picks.len(),
+            seq_ms / par_ms.max(0.01),
+        );
+    }
 }
