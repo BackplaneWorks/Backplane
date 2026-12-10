@@ -351,6 +351,77 @@ fn renames(ev: &[Value]) -> Vec<String> { ev.iter().filter(|e| is(e, "ThreadRena
     assert!(!proc::alive(pid), "the agent outlived shutdown"); assert!(!proc::alive(kid), "the agent's child outlived shutdown");
 }
 
+#[tokio::test(flavor = "multi_thread")] async fn ephemeral_mailcoord_claude_reaps_idle_process_and_resumes_cleanly() {
+    let sd = dir("idle-mc-bin");
+    let pidf = sd.join("claude.pid");
+    let body = format!(
+        "#!/bin/sh\necho $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'\nwhile IFS= read -r l; do\n  case \"$l\" in *'\"type\":\"user\"'*) printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-mc\"}}' '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"done\"}}]}},\"session_id\":\"s-mc\"}}' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"done\",\"session_id\":\"s-mc\",\"modelUsage\":{{\"m\":{{\"contextWindow\":200000}}}}}}' ;; esac\ndone\n",
+        p = pidf.display().to_string().replace('\\', "/")
+    );
+    script(&sd, "claude", &body);
+    let mc = "mailcoord-b1-idle1";
+    let (hub, ag, home, _w) = start("idle-mc", |w| format!("{}{{\"$\":\"ThreadCreated\",\"id\":\"{mc}\",\"project\":\"p1\",\"title\":\"Triage\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000002}}\n", base_log(w, 1, "")), |_| Cli::standin(&sd)).await;
+    ag.set_idle_timeouts_for_test(Duration::from_secs(60), Duration::from_millis(250));
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":mc,"text":"triage once"})).await["ok"], true);
+    until(&hub, from, 20, |ev| ev.iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == mc && e["state"] == "completed")).await;
+    let pid: u32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+    // Ephemeral idle timeout reaps the parked claude process, cleans up its prompt run file, and retires its actor (#2258)
+    let rdir = proc::run_dir(&home);
+    for _ in 0..80 {
+        let prompt_left = std::fs::read_dir(&rdir).ok().is_some_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".prompt.md")));
+        if !proc::alive(pid) && ag.actors() == 0 && !prompt_left { break }
+        tokio::time::sleep(Duration::from_millis(50)).await
+    }
+    assert!(!proc::alive(pid), "idle ephemeral mailcoord claude process should be reaped");
+    assert_eq!(ag.actors(), 0, "idle ephemeral actor should retire from Agents.actors");
+    assert!(std::fs::read_dir(&rdir).ok().map_or(true, |rd| !rd.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".prompt.md"))), "prompt run file should be removed when reaped process exits");
+    // A later message seamlessly spawns a fresh process and completes without error
+    let from2 = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":mc,"text":"triage again"})).await["ok"], true);
+    until(&hub, from2, 20, |ev| ev.iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == mc && e["state"] == "completed")).await;
+    assert_eq!(ag.stats.procs_spawned.load(Relaxed), 2);
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn ephemeral_actor_retires_after_explicit_stop() {
+    let sd = dir("idle-stop-bin");
+    let body = "#!/bin/sh\nwhile IFS= read -r l; do\n  case \"$l\" in *'\"type\":\"user\"'*) printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-stop\"}' '{\"type\":\"assistant\",\"message\":{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]},\"session_id\":\"s-stop\"}' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"session_id\":\"s-stop\",\"modelUsage\":{\"m\":{\"contextWindow\":200000}}}' ;; esac\ndone\n";
+    script(&sd, "claude", body);
+    let mc = "run-b1-stop1";
+    let (hub, ag, _h, _w) = start("idle-stop", |w| format!("{}{{\"$\":\"ThreadCreated\",\"id\":\"{mc}\",\"project\":\"p1\",\"title\":\"Run\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000002}}\n", base_log(w, 1, "")), |_| Cli::standin(&sd)).await;
+    ag.set_idle_timeouts_for_test(Duration::from_secs(60), Duration::from_millis(200));
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":mc,"text":"run once"})).await["ok"], true);
+    until(&hub, from, 20, |ev| ev.iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == mc && e["state"] == "completed")).await;
+    // Simulate bots/mail/run.rs stopping the process immediately: actor still retires after ephemeral idle timeout
+    ag.stop(mc).await.unwrap();
+    for _ in 0..80 { if ag.actors() == 0 { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert_eq!(ag.actors(), 0, "ephemeral actor stopped via ag.stop() should still retire from Agents.actors");
+    ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn idle_reap_never_kills_claude_with_active_background_task() {
+    let sd = dir("idle-bg-bin");
+    let pidf = sd.join("claude.pid");
+    let body = format!(
+        "#!/bin/sh\necho $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'\nwhile IFS= read -r l; do\n  case \"$l\" in *'\"type\":\"user\"'*) printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-bg\"}}' '{{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"bg1\",\"task_type\":\"local_bash\",\"description\":\"build\",\"is_backgrounded\":true}}' '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"started bg\"}}]}},\"session_id\":\"s-bg\"}}' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"started bg\",\"session_id\":\"s-bg\",\"modelUsage\":{{\"m\":{{\"contextWindow\":200000}}}}}}' ;; esac\ndone\n",
+        p = pidf.display().to_string().replace('\\', "/")
+    );
+    script(&sd, "claude", &body);
+    let (hub, ag, _h, _w) = start("idle-bg", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    ag.set_idle_timeouts_for_test(Duration::from_millis(200), Duration::from_millis(200));
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"start background task"})).await["ok"], true);
+    until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    let pid: u32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+    // Wait well past the 200ms idle timeout: process MUST stay alive because bg1 is still running
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(proc::alive(pid), "idle reaper must NEVER kill a claude process with an active background task");
+    ag.shutdown();
+    for _ in 0..80 { if !proc::alive(pid) { break } tokio::time::sleep(Duration::from_millis(50)).await }
+}
+
 // ---- restart recovery ----
 fn running_log(work: &Path, extra: &str) -> String { base_log(work, 1, &format!("{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"m1\",\"role\":\"user\",\"text\":\"build it\",\"at\":1700000100}}\n{{\"$\":\"TurnChanged\",\"thread\":\"{T1}\",\"state\":\"running\",\"at\":1700000100}}\n{extra}")) }
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_marks_the_cut_turn_stopped_and_carries_it_on() {
@@ -900,8 +971,18 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"hello"})).await;
     for _ in 0..100 { if argfile.exists() { break } tokio::time::sleep(Duration::from_millis(50)).await }
     let mut got: Vec<String> = { let raw = std::fs::read_to_string(&argfile).unwrap(); let mut v: Vec<String> = raw.split('\0').map(str::to_string).collect(); v.pop(); v };
+    // System prompt goes via `--append-system-prompt-file` on every platform (#2258); verify private permissions, off-argv content, and cleanup on exit.
+    let prompt_file_path = got.iter().position(|a| a == "--append-system-prompt-file").and_then(|i| got.get(i + 1).cloned());
+    assert!(prompt_file_path.is_some(), "system prompt must use --append-system-prompt-file on every OS: {got:?}");
+    let prompt_file_path = PathBuf::from(prompt_file_path.unwrap());
+    assert!(prompt_file_path.starts_with(proc::run_dir(&home)), "prompt file lives under secrets/run: {}", prompt_file_path.display());
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(&prompt_file_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "prompt file must be 0600 on Unix");
+    }
+    if let Some(i) = got.iter().position(|a| a == "--append-system-prompt-file") { got[i] = "--append-system-prompt".into(); if i + 1 < got.len() { got[i + 1] = std::fs::read_to_string(&got[i + 1]).unwrap() } }
     if cfg!(windows) {
-        if let Some(i) = got.iter().position(|a| a == "--append-system-prompt-file") { got[i] = "--append-system-prompt".into(); if i + 1 < got.len() { got[i + 1] = std::fs::read_to_string(&got[i + 1]).unwrap() } }
         if let Some(i) = got.iter().position(|a| a == "--settings") { if i + 1 < got.len() && !got[i + 1].trim_start().starts_with('{') { got[i + 1] = std::fs::read_to_string(&got[i + 1]).unwrap() } }
     }
     let want: Vec<String> = serde_json::from_str(include_str!("../../../../test/agents/fixtures/argv-default.json")).unwrap();
@@ -923,6 +1004,8 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
         let a = if mac_note.is_empty() { a.to_string() } else { a.replacen(&format!("\n\n{mac_note}"), "", 1) };
         assert_eq!(a[..], b[..], "argument {i}") }
     assert!(got.last().unwrap().ends_with(".mcp.json") && got.iter().all(|a| !a.contains("?k=") && !a.contains("mcpServers")), "no key and no config in argv: {got:?}"); ag.shutdown();
+    for _ in 0..80 { if !prompt_file_path.exists() { break } tokio::time::sleep(Duration::from_millis(50)).await }
+    assert!(!prompt_file_path.exists(), "prompt run file must be cleaned up when claude exits: {}", prompt_file_path.display());
 }
 
 // ---- replays of recorded stand-in output: the command ledger, background work, subagents, todos ----
@@ -1357,6 +1440,101 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
     let end = Instant::now() + Duration::from_secs(5); while proc::alive(grand) && Instant::now() < end { tokio::time::sleep(Duration::from_millis(50)).await }
     assert!(!proc::alive(grand), "no orphan after the next hub starts");
     }
+}
+
+/// Isolated subprocess helper for `sigterm_on_exit_terminates_claude_and_browser_groups`:
+/// starts a real Hub + Agents + Browser with stand-in processes that each spawn a background grandchild,
+/// installs `exit_on_signals(restarting::on_exit)`, and waits for SIGTERM.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn sigterm_on_exit_helper() {
+    let Ok(d) = std::env::var("BP_SIGTERM_DIR") else { return };
+    let d = PathBuf::from(d);
+    let home = d.join("home");
+    let work = d.join("work");
+    let bin = d.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(home.join("events.jsonl"), base_log(&work, 1, "")).unwrap();
+    // Stand-in claude: spawns a background grandchild sleep, writes both PIDs, completes a turn and stays parked
+    let claude_body = format!(
+        "#!/bin/sh\nsleep 300 &\necho $! > '{d}/claude_kid.tmp' && mv '{d}/claude_kid.tmp' '{d}/claude_kid'\necho $$ > '{d}/claude.tmp' && mv '{d}/claude.tmp' '{d}/claude'\nwhile IFS= read -r l; do\n  case \"$l\" in *'\"type\":\"user\"'*) printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-term\"}}' '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}},\"session_id\":\"s-term\"}}' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"ok\",\"session_id\":\"s-term\",\"modelUsage\":{{\"m\":{{\"contextWindow\":200000}}}}}}' ;; esac\ndone\n",
+        d = d.display()
+    );
+    script(&bin, "claude", &claude_body);
+    // Stand-in browser: spawns a simulated Chrome grandchild, writes both PIDs, answers status
+    let br_body = format!(
+        "#!/bin/sh\nsleep 300 &\necho $! > '{d}/browser_kid.tmp' && mv '{d}/browser_kid.tmp' '{d}/browser_kid'\necho $$ > '{d}/browser.tmp' && mv '{d}/browser.tmp' '{d}/browser'\nwhile IFS= read -r l; do\n  id=$(printf '%s' \"$l\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n  printf '{{\"id\":%s,\"ok\":true,\"result\":{{\"ok\":true}}}}\\n' \"$id\"\ndone\n",
+        d = d.display()
+    );
+    script(&bin, "backplane-browser", &br_body);
+    let br_exe = bin.join("backplane-browser");
+    let hub = Hub::start(Cfg { home: home.clone(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    crate::restarting::start(&hub).await;
+    std::env::set_var("BACKPLANE_BROWSER", &br_exe);
+    crate::term::browser::start(&hub);
+    let ag = Agents::start_with(hub.clone(), Cli::standin(&bin)).await.unwrap();
+    crate::restarting::register_agents(&ag);
+    crate::plat::hub::exit_on_signals(crate::restarting::on_exit);
+    let from = len(&hub).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"hi"})).await["ok"], true);
+    until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    let br = crate::term::browser::get(&hub).unwrap();
+    let r = br.ask(T1, "status", &json!({})).await;
+    assert!(r.contains("\"ok\":true"), "{r}");
+    std::fs::write(d.join("ready"), "1").unwrap();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn sigterm_on_exit_terminates_claude_and_browser_groups() {
+    let d = dir("sigterm-exit");
+    let exe = std::env::current_exe().unwrap();
+    let mut h = std::process::Command::new(exe)
+        .args(["agents::tests::sigterm_on_exit_helper", "--exact", "--nocapture", "--test-threads=1"])
+        .env("BP_SIGTERM_DIR", &d)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pids_files = [d.join("claude"), d.join("claude_kid"), d.join("browser"), d.join("browser_kid")];
+    let end = Instant::now() + Duration::from_secs(30);
+    while (!d.join("ready").exists() || pids_files.iter().any(|p| !p.exists())) && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(d.join("ready").exists(), "sigterm helper never became ready");
+    let read_pid = |p: &Path| -> u32 { std::fs::read_to_string(p).unwrap().trim().parse().unwrap() };
+    let (cp, ck, bp, bk) = (read_pid(&pids_files[0]), read_pid(&pids_files[1]), read_pid(&pids_files[2]), read_pid(&pids_files[3]));
+    assert!(proc::alive(cp) && proc::alive(ck) && proc::alive(bp) && proc::alive(bk));
+    // Simulate `backplane hub stop`: send SIGTERM to the hub process
+    assert!(crate::plat::proc::kill(h.id(), crate::plat::proc::TERM));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let st = loop {
+        if let Some(s) = h.try_wait().unwrap() { break s }
+        if Instant::now() >= deadline {
+            let _ = h.kill();
+            let _ = h.wait();
+            panic!("hub helper did not exit within 15s of SIGTERM");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(st.code(), Some(128 + 15), "hub exits cleanly with 128+SIGTERM: {st:?}");
+    let gone = |pid: u32| -> bool {
+        if !proc::alive(pid) { return true }
+        #[cfg(target_os = "linux")]
+        if let Ok(s) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Some((_, rest)) = s.rsplit_once(')') { if rest.trim_start().starts_with('Z') { return true } }
+        }
+        false
+    };
+    let end = Instant::now() + Duration::from_secs(5);
+    while (!gone(cp) || !gone(ck) || !gone(bp) || !gone(bk)) && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gone(cp), "claude leader must not survive hub stop");
+    assert!(gone(ck), "claude grandchild must not survive hub stop");
+    assert!(gone(bp), "backplane-browser leader must not survive hub stop");
+    assert!(gone(bk), "backplane-browser Chrome grandchild must not survive hub stop");
 }
 
 /// Item 5 measurement, never run in CI: a SYNTHETIC log (no real data) of BP_SYNTH_EVENTS events (default 1.7M, 2000 threads) in a temp dir.

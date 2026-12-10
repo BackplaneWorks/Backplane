@@ -253,6 +253,7 @@ async fn run(a: Args) -> Result<()> {
     let agents = match agents { Some(Ok(a)) => Some(a), Some(Err(e)) => { guard::degraded("agents", &format!("{e:#}")); None } None => None };
     if agents.is_none() { fab::start(&hub, None) }
     if let Some(ag) = &agents {
+        restarting::register_agents(ag);
         settings::order::resume(ag.clone()); // Od.resume: follow every order not yet delivered (a copy follows none)
         files::tools::register(&hub, ag);
         files::share::register(&hub, ag);

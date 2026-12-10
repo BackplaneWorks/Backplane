@@ -19,6 +19,13 @@ const FLUSH: std::time::Duration = std::time::Duration::from_millis(300);
 pub const PEER_DRAIN_DEADLINE_MS: u64 = 30_000;
 
 static HUB: OnceLock<Weak<crate::hub::Hub>> = OnceLock::new();
+static AGENTS: OnceLock<std::sync::Mutex<Option<Weak<crate::agents::Agents>>>> = OnceLock::new();
+static EXIT_LOCK: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+/// Registers the hub's agent manager so `on_exit()` stops new spawns and drops all actor handles on shutdown.
+pub fn register_agents(ag: &Arc<crate::agents::Agents>) {
+    *AGENTS.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(ag));
+}
 
 /// A build id (`20261120-000620-2c25023cc9`) as a person reads it: its commit.
 pub fn short(build: &str) -> &str { let b = build.trim(); b.rsplit('-').next().unwrap_or(b) }
@@ -76,8 +83,24 @@ pub fn announce() {
     std::thread::sleep(FLUSH);
 }
 
-/// What runs on SIGTERM, SIGINT, SIGHUP (and Ctrl+C on Windows): the clients told, the tray icon removed, then the KiCad sessions ended.
-pub fn on_exit() { prof_only! { let _ = bp_prof::flush_now(); } announce(); crate::tray::shutdown(); crate::files::kicad::embed::shutdown_all(); crate::solidcraft::embed::shutdown_all(); }
+/// What runs on SIGTERM, SIGINT, SIGHUP (and Ctrl+C on Windows): stop new agent/browser spawns, notify clients, remove the tray icon,
+/// then terminate every managed KiCad, SolidCraft, browser, and agent process group before exit so `backplane hub stop` leaves no orphans.
+/// Serialized so a second signal arriving during cleanup waits for teardown to complete rather than exiting early.
+pub fn on_exit() {
+    let mut ran = EXIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if *ran { return }
+    *ran = true;
+    prof_only! { let _ = bp_prof::flush_now(); }
+    if let Some(ag) = AGENTS.get().and_then(|m| m.lock().ok()?.as_ref().and_then(Weak::upgrade)) {
+        ag.shutdown();
+    }
+    crate::term::browser::begin_shutdown();
+    announce();
+    crate::tray::shutdown();
+    crate::files::kicad::embed::shutdown_all();
+    crate::solidcraft::embed::shutdown_all();
+    crate::agents::proc::shutdown_all();
+}
 
 /// Whether `/proc/<pid>/cmdline` bytes belong to `fresh-watch.sh`.
 pub fn cmdline_is_watcher(cmdline: &[u8]) -> bool {

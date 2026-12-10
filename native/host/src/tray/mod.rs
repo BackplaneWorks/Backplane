@@ -257,7 +257,7 @@ async fn handle_action(hub: &Arc<Hub>, action: MenuAction) {
                     hub.cfg.home.join(crate::restarting::NEXT),
                     r#"{"reason":"restart"}"#,
                 );
-                crate::restarting::on_exit();
+                let _ = tokio::task::spawn_blocking(crate::restarting::on_exit).await;
                 std::process::exit(0);
             }
         }
@@ -267,7 +267,7 @@ async fn handle_action(hub: &Arc<Hub>, action: MenuAction) {
                 r#"{"reason":"stop"}"#,
             );
             hub.push_all(&json!({"t":"tray.quit"}));
-            crate::restarting::on_exit();
+            let _ = tokio::task::spawn_blocking(crate::restarting::on_exit).await;
             std::process::exit(0);
         }
     }

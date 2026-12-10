@@ -23,6 +23,81 @@ pub fn nusd(rawv: &str) -> u64 {
     if let Some(neg) = e.strip_prefix('-') { let mut v = mant(m); for _ in 0..num(neg) { v /= 10 } v } else { mant(m) }
 }
 
+/// Tracks in-process Claude Code scheduled jobs (`CronCreate`/`CronDelete`) and one-shot wakeups (`ScheduleWakeup`)
+/// so the hub's idle reaper never kills a parked `claude` process that owns an active timer (#2258).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sched {
+    pending: std::collections::HashMap<String, SchedKind>,
+    cron_jobs: u32,
+    wake_at: Option<std::time::Instant>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SchedKind {
+    CronCreate,
+    CronDelete,
+    Wake(u64),
+    WakeStop,
+}
+const WAKE_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+impl Sched {
+    pub fn active(&self) -> bool { self.active_at(std::time::Instant::now()) }
+    pub fn active_at(&self, now: std::time::Instant) -> bool {
+        self.cron_jobs > 0 || self.wake_at.is_some_and(|t| now < t + WAKE_GRACE)
+    }
+    /// When a one-shot `ScheduleWakeup` guard expires (so `Actor::run` wakes up to arm idle reaping if no other event arrives).
+    pub fn next_expiry(&self) -> Option<std::time::Instant> {
+        if self.cron_jobs > 0 { return None }
+        self.wake_at.map(|t| t + WAKE_GRACE)
+    }
+    pub fn clear(&mut self) { self.pending.clear(); self.cron_jobs = 0; self.wake_at = None; }
+    /// Observes a main-agent stream-json line (`parent_tool_use_id` empty) to track scheduled tools and their results.
+    pub fn see(&mut self, o: &Value) { self.see_at(o, std::time::Instant::now()) }
+    pub fn see_at(&mut self, o: &Value, now: std::time::Instant) {
+        if !s(o, "parent_tool_use_id").is_empty() { return }
+        match s(o, "type") {
+            "assistant" => {
+                let Some(bs) = o.get("message").and_then(|m| m.get("content")).and_then(Value::as_array) else { return };
+                for b in bs {
+                    if s(b, "type") != "tool_use" { continue }
+                    let id = s(b, "id"); if id.is_empty() { continue }
+                    let kind = match s(b, "name") {
+                        "CronCreate" => SchedKind::CronCreate,
+                        "CronDelete" => SchedKind::CronDelete,
+                        "ScheduleWakeup" => {
+                            let inp = b.get("input").unwrap_or(&Value::Null);
+                            if inp.get("stop").and_then(Value::as_bool).unwrap_or(false) {
+                                SchedKind::WakeStop
+                            } else {
+                                let delay = inp.get("delaySeconds").and_then(Value::as_u64).unwrap_or(60).clamp(60, 3600);
+                                SchedKind::Wake(delay)
+                            }
+                        }
+                        _ => continue,
+                    };
+                    if self.pending.len() >= 128 { self.pending.clear(); }
+                    self.pending.insert(id.to_string(), kind);
+                }
+            }
+            "user" => {
+                if self.pending.is_empty() { return }
+                let Some(bs) = o.get("message").and_then(|m| m.get("content")).and_then(Value::as_array) else { return };
+                for b in bs {
+                    if s(b, "type") != "tool_result" { continue }
+                    let Some(kind) = self.pending.remove(s(b, "tool_use_id")) else { continue };
+                    if b.get("is_error").and_then(Value::as_bool).unwrap_or(false) { continue }
+                    match kind {
+                        SchedKind::CronCreate => self.cron_jobs = self.cron_jobs.saturating_add(1),
+                        SchedKind::CronDelete => self.cron_jobs = self.cron_jobs.saturating_sub(1),
+                        SchedKind::Wake(delay) => self.wake_at = Some(now + std::time::Duration::from_secs(delay)),
+                        SchedKind::WakeStop => self.wake_at = None,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The thread's state these rules read and write. `tok_*`, `speed`, `models` are the settings of the same names.
 #[derive(Clone, Debug, Default)]
 pub struct Cx {
@@ -632,4 +707,37 @@ mod tests {
         }
     }
     #[test] fn pacing_waits_after_a_read_that_ends_in_a_stream_event() { assert!(streaming(&["{\"type\":\"stream_event\"".into()])); assert!(!streaming(&["{\"type\":\"result\"}".into()])); assert!(!streaming(&[])); }
+    #[test] fn sched_tracks_cron_and_schedule_wakeup_across_results_and_deadlines() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut sc = Sched::default();
+        assert!(!sc.active_at(t0));
+        // Failed CronCreate does not mark scheduled
+        sc.see_at(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c0","name":"CronCreate","input":{"cron":"*/5 * * * *"}}]}}), t0);
+        sc.see_at(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c0","is_error":true,"content":"err"}]}}), t0);
+        assert!(!sc.active_at(t0));
+        // Successful CronCreate marks scheduled until CronDelete removes it
+        sc.see_at(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"c1","name":"CronCreate","input":{"cron":"*/5 * * * *"}}]}}), t0);
+        sc.see_at(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c1","content":"ok"}]}}), t0);
+        assert!(sc.active_at(t0 + Duration::from_secs(7200)));
+        sc.see_at(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"d1","name":"CronDelete","input":{"id":"1"}}]}}), t0);
+        sc.see_at(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"d1","content":"ok"}]}}), t0);
+        assert!(!sc.active_at(t0));
+        // ScheduleWakeup holds until delaySeconds (clamped 60..=3600) + 60s grace, unaffected by unrelated background turns
+        sc.see_at(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"ScheduleWakeup","input":{"delaySeconds":1800}}]}}), t0);
+        sc.see_at(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"ok"}]}}), t0);
+        assert!(sc.active_at(t0 + Duration::from_secs(1800)));
+        assert!(sc.active_at(t0 + Duration::from_secs(1859)));
+        assert!(!sc.active_at(t0 + Duration::from_secs(1860)));
+        assert_eq!(sc.next_expiry(), Some(t0 + Duration::from_secs(1860)));
+        // delaySeconds: 0 clamps to 60s (it schedules, not cancels)
+        sc.see_at(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"w2","name":"ScheduleWakeup","input":{"delaySeconds":0}}]}}), t0);
+        sc.see_at(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w2","content":"ok"}]}}), t0);
+        assert!(sc.active_at(t0 + Duration::from_secs(119)));
+        assert!(!sc.active_at(t0 + Duration::from_secs(120)));
+        // stop: true cancels immediately
+        sc.see_at(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"w3","name":"ScheduleWakeup","input":{"stop":true}}]}}), t0);
+        sc.see_at(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w3","content":"ok"}]}}), t0);
+        assert!(!sc.active_at(t0));
+    }
 }
