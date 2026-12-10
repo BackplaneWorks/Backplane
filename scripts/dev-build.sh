@@ -154,7 +154,8 @@ if [ -n "$BX" ]; then boat_core
 elif [ "$GATE" = 1 ]; then
   mark "compiling tests"; LH=$(mktemp "$DEV/.t.XXXX"); LW=$(mktemp "$DEV/.t.XXXX"); LV=$(mktemp "$DEV/.t.XXXX"); LG=$(mktemp "$DEV/.t.XXXX"); ph=; pw=; pv=; pg=
   # Compile host+voice+guard tests first, then window (gpui) tests: running host and gpui `rustc --test` in parallel doubles peak RSS (~14-20 GiB) and pins bpbuild.slice at MemoryHigh.
-  [ "${SKIP[hub]}" = 1 ] || { CG "$ROOT/native/host" "$HT" test $OFFLINE -j "$J" --no-run > "$LH" 2>&1 & ph=$!; }
+  # Within host, compile `--bin backplane-hub` (unit tests) before `--test '*'` (bin + integration tests) so Cargo does not run two ~7 GiB `src/main.rs` rustc processes in parallel (~14.4 GiB -> ~7.7 GiB).
+  [ "${SKIP[hub]}" = 1 ] || { { CG "$ROOT/native/host" "$HT" test $OFFLINE -j "$J" --no-run --bin backplane-hub && CG "$ROOT/native/host" "$HT" test $OFFLINE -j "$J" --no-run --test '*'; } > "$LH" 2>&1 & ph=$!; }
   # the voice tests take env!("CARGO_BIN_EXE_backplane-voice"), which came out undefined through sccache ("not defined at compile time") and is fine without it; its deps are already built in $VT
   [ "${SKIP[voice]}" = 1 ] || { RUSTC_WRAPPER= CG "$ROOT/native/voice" "$VT" test $OFFLINE -j "$J" --no-run > "$LV" 2>&1 & pv=$!; }
   [ "${SKIP[guard]:-0}" = 1 ] || { CG "$ROOT/native/guard" "$UT" test $OFFLINE -j "$J" --no-run > "$LG" 2>&1 & pg=$!; }
