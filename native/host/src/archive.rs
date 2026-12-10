@@ -397,7 +397,7 @@ impl SegmentReader {
     }
 }
 
-/// Bounded two-generation cache of decompressed ~256 KiB zstd frames (<= 8 MiB RAM).
+/// Bounded two-generation cache of decompressed ~256 KiB zstd frames (<= 32 MiB RAM per gen).
 #[derive(Default)]
 struct FrameCache {
     new: HashMap<(u64, u32), Arc<Vec<u8>>>,
@@ -406,8 +406,8 @@ struct FrameCache {
 }
 
 impl FrameCache {
-    const MAX_FRAMES: usize = 32;
-    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    const MAX_FRAMES: usize = 128;
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
 
     fn get(&mut self, key: (u64, u32)) -> Option<Arc<Vec<u8>>> {
         if let Some(v) = self.new.get(&key) {
@@ -585,7 +585,7 @@ impl Archive {
     }
 
     /// Read arbitrary archived lines, coalescing requests by `(seg_idx, frame_idx)` so each
-    /// compressed frame is decoded at most once.
+    /// compressed frame is decoded at most once, and decompressing multiple uncached frames in parallel.
     pub fn get_many(&self, reqs: &[(usize, usize)], out: &mut [String]) -> Result<()> {
         if reqs.is_empty() {
             return Ok(());
@@ -603,28 +603,78 @@ impl Archive {
             grouped.push((seg_idx, frame_idx, local_line, out_pos));
         }
         grouped.sort_unstable_by_key(|&(s, f, l, _)| (s, f, l));
-        let mut i = 0;
-        while i < grouped.len() {
-            let (seg_idx, frame_idx, _, _) = grouped[i];
+
+        // Collect unique (seg_idx, frame_idx) spans and resolve cached hits in one lock.
+        let mut groups: Vec<(usize, usize, usize, usize)> = Vec::new();
+        {
+            let mut i = 0;
+            while i < grouped.len() {
+                let (s, f, _, _) = grouped[i];
+                let mut j = i + 1;
+                while j < grouped.len() && grouped[j].0 == s && grouped[j].1 == f {
+                    j += 1;
+                }
+                groups.push((s, f, i, j));
+                i = j;
+            }
+        }
+        let mut frames: Vec<Option<Arc<Vec<u8>>>> = vec![None; groups.len()];
+        let mut misses: Vec<(usize, usize, usize)> = Vec::new();
+        {
+            let mut cache = self.cache.lock().unwrap();
+            for (gi, &(seg_idx, frame_idx, _, _)) in groups.iter().enumerate() {
+                let key = (self.segments[seg_idx].meta.id, frame_idx as u32);
+                if let Some(hit) = cache.get(key) {
+                    frames[gi] = Some(hit);
+                } else {
+                    misses.push((gi, seg_idx, frame_idx));
+                }
+            }
+        }
+        if misses.len() == 1 {
+            let (gi, seg_idx, frame_idx) = misses[0];
+            let decoded = self.segments[seg_idx].decode_frame(frame_idx)?;
+            let key = (self.segments[seg_idx].meta.id, frame_idx as u32);
+            self.cache.lock().unwrap().put(key, decoded.clone());
+            frames[gi] = Some(decoded);
+        } else if misses.len() > 1 {
+            let decoded: Vec<Result<(usize, (u64, u32), Arc<Vec<u8>>)>> = misses
+                .par_iter()
+                .map(|&(gi, seg_idx, frame_idx)| {
+                    let seg = &self.segments[seg_idx];
+                    let data = seg.decode_frame(frame_idx)?;
+                    Ok((gi, (seg.meta.id, frame_idx as u32), data))
+                })
+                .collect();
+            let mut to_cache: Vec<((u64, u32), Arc<Vec<u8>>)> = Vec::with_capacity(decoded.len().min(FrameCache::MAX_FRAMES));
+            for res in decoded {
+                let (gi, key, data) = res?;
+                if to_cache.len() < FrameCache::MAX_FRAMES {
+                    to_cache.push((key, data.clone()));
+                }
+                frames[gi] = Some(data);
+            }
+            let mut cache = self.cache.lock().unwrap();
+            for (key, data) in to_cache {
+                cache.put(key, data);
+            }
+        }
+        for (gi, &(seg_idx, _, start, end)) in groups.iter().enumerate() {
             let seg = &self.segments[seg_idx];
-            let raw = self.get_frame(seg_idx, frame_idx)?;
-            let mut j = i;
-            while j < grouped.len() && grouped[j].0 == seg_idx && grouped[j].1 == frame_idx {
-                let (_, _, local_line, out_pos) = grouped[j];
+            let raw = frames[gi].as_ref().unwrap();
+            for &(_, _, local_line, out_pos) in &grouped[start..end] {
                 let (off, len) = seg.line_span(local_line)?;
                 let slice = raw
                     .get(off as usize..(off as usize + len as usize))
                     .ok_or_else(|| anyhow!("line span out of bounds in frame"))?;
                 out[out_pos] = clean(&String::from_utf8_lossy(slice)).into_owned();
-                j += 1;
             }
-            i = j;
         }
         Ok(())
     }
 
     /// Read contiguous archived lines `[a .. b)` (clamped to `archived_lines`), decoding each
-    /// touched frame at most once.
+    /// touched frame at most once (and in parallel when a range crosses multiple uncached frames).
     pub fn range(&self, a: usize, b: usize, is_held: impl Fn(usize) -> bool) -> Result<Vec<String>> {
         let b = b.min(self.manifest.archived_lines);
         if a >= b {
@@ -641,10 +691,63 @@ impl Archive {
             let local_start = cur - seg.meta.first_line;
             let local_end = seg_end - seg.meta.first_line;
             let spans = seg.line_spans_range(local_start, local_end)?;
-            let mut fidx = seg
+            let f_start = seg
                 .frame_for_local_line(local_start)
                 .ok_or_else(|| anyhow!("frame missing for archived line {cur}"))?;
-            let mut frame_data = self.get_frame(seg_idx, fidx)?;
+            let f_end = seg
+                .frame_for_local_line(local_end - 1)
+                .ok_or_else(|| anyhow!("frame missing for archived line {}", seg_end - 1))?;
+            let nf = f_end - f_start + 1;
+            // Collect only non-empty frames in [f_start..=f_end] that actually contain lines in [local_start..local_end).
+            let mut frames: Vec<Option<Arc<Vec<u8>>>> = vec![None; nf];
+            let mut misses: Vec<usize> = Vec::new();
+            {
+                let mut cache = self.cache.lock().unwrap();
+                for rel in 0..nf {
+                    let fidx = f_start + rel;
+                    // Skip empty frames (frames containing only bad lines have same first_line as next frame).
+                    if fidx + 1 < seg.frames.len() && seg.frames[fidx].first_line == seg.frames[fidx + 1].first_line {
+                        continue;
+                    }
+                    let key = (seg.meta.id, fidx as u32);
+                    if let Some(hit) = cache.get(key) {
+                        frames[rel] = Some(hit);
+                    } else {
+                        misses.push(rel);
+                    }
+                }
+            }
+            if misses.len() == 1 {
+                let rel = misses[0];
+                let fidx = f_start + rel;
+                let data = seg.decode_frame(fidx)?;
+                self.cache.lock().unwrap().put((seg.meta.id, fidx as u32), data.clone());
+                frames[rel] = Some(data);
+            } else if misses.len() > 1 {
+                let decoded: Vec<Result<(usize, Arc<Vec<u8>>)>> = misses
+                    .par_iter()
+                    .map(|&rel| Ok((rel, seg.decode_frame(f_start + rel)?)))
+                    .collect();
+                for res in decoded {
+                    let (rel, data) = res?;
+                    frames[rel] = Some(data);
+                }
+                // Avoid FrameCache pollution on sequential multi-frame scans (>= 4 frames):
+                // keep only the last frame warm for boundary continuity with the next chunk.
+                let mut cache = self.cache.lock().unwrap();
+                if nf >= 4 {
+                    if let Some(last_data) = frames[nf - 1].as_ref() {
+                        cache.put((seg.meta.id, f_end as u32), last_data.clone());
+                    }
+                } else {
+                    for &rel in &misses {
+                        if let Some(data) = frames[rel].as_ref() {
+                            cache.put((seg.meta.id, (f_start + rel) as u32), data.clone());
+                        }
+                    }
+                }
+            }
+            let mut fidx = f_start;
             for (k, (off, len)) in spans.into_iter().enumerate() {
                 let global_line = cur + k;
                 if is_held(global_line) {
@@ -652,13 +755,14 @@ impl Archive {
                     continue;
                 }
                 let local_line = local_start + k;
-                // Advance frame_idx when local_line crosses into a later frame.
                 while fidx + 1 < seg.frames.len()
                     && seg.frames[fidx + 1].first_line as usize <= local_line
                 {
                     fidx += 1;
-                    frame_data = self.get_frame(seg_idx, fidx)?;
                 }
+                let frame_data = frames[fidx - f_start]
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("frame {fidx} not decoded for archived line {global_line}"))?;
                 let slice = frame_data
                     .get(off as usize..(off as usize + len as usize))
                     .ok_or_else(|| anyhow!("line span out of bounds in frame"))?;

@@ -394,14 +394,61 @@ impl Bots {
             let w = self.world_read().await;
             rooms(&w).into_iter().map(|r| (r.id.clone(), r.name.clone(), w.room_lines.get(&r.id).cloned().unwrap_or_default())).collect()
         };
-        let mut out = vec![];
-        for (id, name, lines) in items {
-            let seen = self.hub.setting(&format!("room.seen.{id}")).await.and_then(|v| v.parse::<u64>().ok()).unwrap_or(now.saturating_sub(86400));
+        let seen_map = self.hub.settings_with_prefix("room.seen.").await;
+        let default_seen = now.saturating_sub(86400);
+        let mut last_idxs: Vec<usize> = Vec::with_capacity(items.len());
+        let mut last_pos: Vec<Option<usize>> = Vec::with_capacity(items.len());
+        for (_, _, lines) in &items {
+            if let Some(&l) = lines.last().filter(|&&l| l > 0) {
+                last_pos.push(Some(last_idxs.len()));
+                last_idxs.push(l - 1);
+            } else {
+                last_pos.push(None);
+            }
+        }
+        let newest_raw = if last_idxs.is_empty() {
+            Vec::new()
+        } else {
+            self.hub.store.get_many(&last_idxs).unwrap_or_default()
+        };
+        let mut out = Vec::with_capacity(items.len());
+        for ((id, name, lines), pos) in items.into_iter().zip(last_pos) {
+            let seen = seen_map
+                .get(&format!("room.seen.{id}"))
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(default_seen);
             let (mut unread, mut last) = (0, 0);
-            for l in lines.iter().rev() {
-                let Ok(e) = self.hub.store.get(l - 1).map(|x| serde_json::from_str::<Value>(&x).unwrap_or(Value::Null)) else { continue };
-                let at = e["at"].as_u64().unwrap_or(0); if last == 0 { last = at }
-                if at <= seen { break } if e["from"] != "you" { unread += 1 }
+            if let Some(p) = pos {
+                let mut need_older = false;
+                if let Some(raw) = newest_raw.get(p) {
+                    if let Ok(e) = serde_json::from_str::<Value>(raw) {
+                        let at = e["at"].as_u64().unwrap_or(0);
+                        last = at;
+                        if at > seen {
+                            if e["from"] != "you" { unread += 1 }
+                            need_older = true;
+                        }
+                    } else {
+                        need_older = true;
+                    }
+                } else {
+                    need_older = true;
+                }
+                if need_older && lines.len() > 1 {
+                    for chunk in lines[..lines.len() - 1].rchunks(32) {
+                        let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
+                        let Ok(raws) = self.hub.store.get_many(&idxs) else { break };
+                        let mut done = false;
+                        for raw in raws {
+                            let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
+                            let at = e["at"].as_u64().unwrap_or(0);
+                            if last == 0 { last = at }
+                            if at <= seen { done = true; break }
+                            if e["from"] != "you" { unread += 1 }
+                        }
+                        if done { break }
+                    }
+                }
             }
             out.push(super::plane::RoomNews { id, name, unread, at: last });
         }
@@ -409,21 +456,32 @@ impl Bots {
     }
 
     /// What notify_person reads of the thread (NO.Turn.of.state, NO.Policy.person): the message its turn answers (not one still queued) as (text, at), and the person's last
-    /// message's id. The thread's newest entries are read a page at a time, until both are found.
+    /// message's id. Uses `PolicyState`'s O(1) `person_id` when available so threads with no recent direct person message never scan their entire history.
     async fn turn_of(&self, thread: &str) -> ((String, u64), String) {
         let queued = self.inbox.queued(thread).await;
-        let (mut turn, mut person, mut before): (Option<(String, u64)>, Option<String>, u64) = (None, None, 0);
-        while turn.is_none() || person.is_none() {
-            let picks = { let m = self.hub.model().await; m.page_picks(thread, before, 32) };
-            let page = match crate::model::Model::hydrate_page(&self.hub.store, picks) { Ok(p) => p, Err(_) => break };
-            if page.rows.is_empty() { break }
-            let oldest = page.rows.iter().map(|r| r.ord).min().unwrap_or(0);
-            let mut rows: Vec<_> = page.rows.iter().filter(|r| before == 0 || r.ord < before).collect(); rows.sort_by(|a, b| b.seq.cmp(&a.seq));
+        let mut turn: Option<(String, u64)> = None;
+        let mut person: Option<String> = crate::statehost::with_state_of(&self.hub, |st| {
+            st.ext.sum.get(thread).map(|s| s.person_id.clone()).unwrap_or_default()
+        });
+        let first_ents = { let m = self.hub.model().await; m.latest_context_ents(thread, 32) };
+        if let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, &first_ents, true) {
             for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
                 if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
                 if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
+                if turn.is_some() && person.is_some() { break }
             }
-            if oldest <= 1 || page.below == 0 { break } before = oldest;
+        }
+        if (turn.is_none() || person.is_none()) && first_ents.len() == 32 {
+            let all_ents = { let m = self.hub.model().await; m.latest_context_ents(thread, usize::MAX) };
+            for chunk in all_ents.get(32..).unwrap_or(&[]).chunks(64) {
+                let Ok(rows) = crate::model::hydrate_rows(&self.hub.store, chunk, true) else { break };
+                for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
+                    if turn.is_none() && !queued.contains(&r.id) { turn = Some((r.text.clone(), r.at)) }
+                    if person.is_none() && policy_direct(&r.id, &r.text) { person = Some(r.id.clone()) }
+                    if turn.is_some() && person.is_some() { break }
+                }
+                if turn.is_some() && person.is_some() { break }
+            }
         }
         (turn.unwrap_or_default(), person.unwrap_or_default())
     }
@@ -546,4 +604,123 @@ impl crate::agents::mcp::ToolSet for BotToolSet {
     fn list(&self, thread: &str) -> Vec<Value> { let mut v = super::ledger::defs(); if self.0.is_bot_thread(thread) { v.extend(defs()); v.extend(super::swarm::defs()) } else { v.extend(super::swarm::defs()); if self.0.member_of(thread) { v.extend(super::swarm::room_defs()) } } v }
     fn owns(&self, name: &str) -> bool { owns(name) || super::swarm::NAMES.contains(&name) }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> crate::api::Fut<'a, (bool, Value)> { Box::pin(async move { self.0.tool_call(thread, name, a).await }) }
+}
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::hub::{Cfg, Hub};
+    use crate::presenter::Canned;
+
+    struct NoInbox;
+    impl super::super::rpc::Inbox for NoInbox {
+        fn deliver<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<(String, String, String)>) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn stop<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+        fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    }
+
+    #[tokio::test]
+    async fn turn_of_uses_o1_policy_person_id_and_avoids_full_history_scan_bench() {
+        let dir = crate::plat::tmp::dir("bots-turn-of-bench");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+
+        // Seed a routine bot thread with 4,000 entries and ZERO direct person messages (matching the
+        // 15-minute routine bot that previously triggered a 766-page store.get_many + model.read storm).
+        let mut evs = vec![
+            json!({"$":"ThreadCreated","id":"t-routine","project":"","title":"RoutineBot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+        ];
+        for i in 0..2000u64 {
+            evs.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-u-{i}"),"role":"user","text":format!("[Routine] check #{i}"),"at":100 + i * 2}));
+            evs.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-a-{i}"),"role":"assistant","text":format!("ok #{i}"),"at":101 + i * 2}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Simulate old unoptimized `turn_of` loop (page_picks + hydrate_page across all 4,000 entries).
+        let t_old = std::time::Instant::now();
+        let mut old_pages = 0usize;
+        let (mut old_turn, mut old_person, mut before): (Option<(String, u64)>, Option<String>, u64) = (None, None, 0);
+        while old_turn.is_none() || old_person.is_none() {
+            let picks = { let m = hub.model().await; m.page_picks("t-routine", before, 32) };
+            let page = match crate::model::Model::hydrate_page(&hub.store, picks) { Ok(p) => p, Err(_) => break };
+            old_pages += 1;
+            if page.rows.is_empty() { break }
+            let oldest = page.rows.iter().map(|r| r.ord).min().unwrap_or(0);
+            let mut rows: Vec<_> = page.rows.iter().filter(|r| before == 0 || r.ord < before).collect();
+            rows.sort_by(|a, b| b.seq.cmp(&a.seq));
+            for r in rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user") {
+                if old_turn.is_none() { old_turn = Some((r.text.clone(), r.at)) }
+                if old_person.is_none() && policy_direct(&r.id, &r.text) { old_person = Some(r.id.clone()) }
+            }
+            if oldest <= 1 || page.below == 0 { break }
+            before = oldest;
+        }
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+        assert!(old_pages >= 80, "old loop should scan >=80 pages, got {old_pages}");
+
+        // New `turn_of`: O(1) person_id from PolicyState + 1 batch of 32 newest entries.
+        let t_new = std::time::Instant::now();
+        let (new_turn, new_person) = bots.turn_of("t-routine").await;
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(new_turn, old_turn.unwrap_or_default());
+        assert_eq!(new_person, old_person.unwrap_or_default());
+        assert!(new_person.is_empty());
+
+        // Now post a real direct person message followed by 200 routine messages and verify parity.
+        let mut more = vec![
+            json!({"$":"MessagePosted","thread":"t-routine","msg":"m-person-1","role":"user","text":"hey bot","at":10_000}),
+        ];
+        for i in 0..100u64 {
+            more.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-u2-{i}"),"role":"user","text":format!("[Routine] after #{i}"),"at":10_001 + i * 2}));
+            more.push(json!({"$":"MessagePosted","thread":"t-routine","msg":format!("m-a2-{i}"),"role":"assistant","text":"ok","at":10_002 + i * 2}));
+        }
+        hub.commit_many(&more).await.unwrap();
+        let (t2, p2) = bots.turn_of("t-routine").await;
+        assert_eq!(t2.0, "[Routine] after #99");
+        assert_eq!(p2, "m-person-1");
+
+        eprintln!(
+            "bench turn_of (4,000 entries, no direct person msg): old_scan={old_ms:.2}ms ({old_pages} pages), new_turn_of={new_ms:.2}ms ({:.1}x)",
+            old_ms / new_ms.max(0.001),
+        );
+    }
+
+    #[tokio::test]
+    async fn room_news_unlocked_batches_seen_and_newest_posts_accurately() {
+        let dir = crate::plat::tmp::dir("bots-room-news-batch");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        let now = 2_000_000u64;
+        let mut evs = Vec::new();
+        for i in 0..40u64 {
+            let rid = format!("r-{i:02}");
+            evs.push(json!({"$":"RoomSet","id":rid,"name":format!("Room {i}"),"at":now - 1000}));
+            evs.push(json!({"$":"SettingSet","key":format!("room.seen.{rid}"),"value":format!("{}", now - 50),"at":now - 50}));
+            // Idle room post (at <= seen)
+            evs.push(json!({"$":"RoomPosted","room":rid,"id":format!("p-old-{i}"),"from":"bot1","text":"old","at":now - 100}));
+        }
+        // Two rooms with unread posts (including one from "you" that must not count as unread)
+        evs.push(json!({"$":"RoomPosted","room":"r-05","id":"p-new-1","from":"bot1","text":"u1","at":now - 30}));
+        evs.push(json!({"$":"RoomPosted","room":"r-05","id":"p-new-2","from":"you","text":"me","at":now - 20}));
+        evs.push(json!({"$":"RoomPosted","room":"r-05","id":"p-new-3","from":"bot2","text":"u2","at":now - 10}));
+        evs.push(json!({"$":"RoomPosted","room":"r-12","id":"p-new-4","from":"bot1","text":"u3","at":now - 5}));
+        hub.commit_many(&evs).await.unwrap();
+
+        let news = bots.room_news_unlocked(now).await;
+        assert_eq!(news.len(), 40);
+        let r05 = news.iter().find(|n| n.id == "r-05").unwrap();
+        assert_eq!((r05.unread, r05.at), (2, now - 10));
+        let r12 = news.iter().find(|n| n.id == "r-12").unwrap();
+        assert_eq!((r12.unread, r12.at), (1, now - 5));
+        let r00 = news.iter().find(|n| n.id == "r-00").unwrap();
+        assert_eq!((r00.unread, r00.at), (0, now - 100));
+    }
 }

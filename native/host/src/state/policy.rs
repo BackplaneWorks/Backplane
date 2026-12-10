@@ -66,6 +66,60 @@ pub fn lean_keeps(k: &str) -> bool {
     if k == "alwayson.choice" || k == "alwayson.other" { return true }
     k.starts_with("launch.input.") || k.starts_with("fallback.input.") || (!k.starts_with("ride.") && KEEP.iter().any(|p| k.starts_with(p)))
 }
+/// True iff `PolicyState` keeps the exact, untruncated value of `k` (not a `"1"` presence/stamp placeholder).
+pub fn lean_keeps_full(k: &str) -> bool {
+    lean_keeps(k)
+        && !gate_presence(k)
+        && !k.starts_with("launch.input.")
+        && !k.starts_with("fallback.input.")
+        && !k.starts_with("told.")
+        && !k.starts_with("wait.")
+}
+/// True iff every key starting with `prefix` is kept in full by `PolicyState` (exact value, never placeholder).
+pub fn lean_keeps_prefix_full(prefix: &str) -> bool {
+    const FULL_PREFIXES: &[&str] = &[
+        "board.",
+        "rule.",
+        "allowance.",
+        "provider.resume.",
+        "account.thread.",
+        "notify.",
+        "push.webhook.",
+        "tz.rule.",
+        "eda.project.",
+        "bot.tools.",
+        "voice.e.",
+        "voice.l.",
+        "focus.",
+        "secret.ask.",
+        "alert.",
+        "summary.",
+        "bg.",
+        "watch.",
+        "order.wait.",
+        "order.state.",
+        "wake.",
+        "wakes.",
+        "lock.",
+        "locks.",
+        "liveness.",
+        "star.nudge.",
+        "thread.config.hold.",
+        "watchdog.",
+        "project.dormant.",
+        "buy.",
+        "fork.",
+        "usage.",
+        "effort.",
+        "speed.",
+        "halt.",
+        "task.budget.",
+        "quota.stop.",
+        "onboard.",
+        "mouse.",
+    ];
+    FULL_PREFIXES.iter().any(|p| prefix.starts_with(p))
+}
 /// the value the lean copy keeps for a setting: a told record keeps a placeholder (its key carries the time), unless it is not one of ours
 pub fn lean_value(k: &str, v: &str) -> String {
     if v.is_empty() { return String::new() } // an empty value removes the key, as for the full state

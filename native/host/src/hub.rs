@@ -38,8 +38,49 @@ pub struct Hub {
     me: std::sync::OnceLock<std::sync::Weak<Hub>>,
     outboxes: std::sync::Mutex<std::collections::HashMap<u64, Slot>>, outbox_max: std::sync::atomic::AtomicUsize, signal_seq: AtomicU64, id_alloc: AtomicU64, view_bump: AtomicU64, need_resync: std::sync::atomic::AtomicBool, tailnet: std::sync::atomic::AtomicBool, extra_info: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
     info_gen: AtomicU64, info_cache: std::sync::Mutex<Option<(u64, u64, Arc<Value>)>>,
-    /// Bounded `(key -> (seq, value))` cache for `setting` / `settings_batch`; validated against `Model`'s monotonic `seq` on every lookup.
-    setting_cache: std::sync::Mutex<std::collections::HashMap<String, (u32, String)>>,
+    /// Two-generation bounded `(key -> (seq, value))` cache for `setting` / `settings_batch`; validated against `Model`'s monotonic `seq` on every lookup.
+    setting_cache: std::sync::Mutex<SettingCache>,
+}
+
+/// Two-generation bounded cache of setting values keyed by setting name, validated by monotonic `seq`.
+/// Avoids catastrophic full-cache clears when a batch (e.g. `told.*` + `room.seen.*`) crosses a single threshold.
+#[derive(Default)]
+struct SettingCache {
+    new: std::collections::HashMap<String, (u32, String)>,
+    old: std::collections::HashMap<String, (u32, String)>,
+    bytes: usize,
+}
+impl SettingCache {
+    const MAX_ENTRIES: usize = 8192;
+    const MAX_BYTES: usize = 16 << 20;
+    const MAX_VAL_BYTES: usize = 64 * 1024;
+    fn get(&mut self, key: &str, seq: u32) -> Option<String> {
+        if let Some((cseq, cval)) = self.new.get(key) {
+            return (*cseq == seq).then(|| cval.clone());
+        }
+        if let Some((cseq, cval)) = self.old.remove(key) {
+            if cseq == seq {
+                let val = cval.clone();
+                self.put(key.to_string(), cseq, cval);
+                return Some(val);
+            }
+        }
+        None
+    }
+    fn put(&mut self, key: String, seq: u32, val: String) {
+        if val.len() > Self::MAX_VAL_BYTES {
+            return;
+        }
+        let sz = key.len() + val.len() + 64;
+        if self.new.len() >= Self::MAX_ENTRIES || self.bytes + sz > Self::MAX_BYTES {
+            self.old = std::mem::take(&mut self.new);
+            self.bytes = 0;
+        }
+        if let Some((_, prev)) = self.new.insert(key, (seq, val)) {
+            self.bytes = self.bytes.saturating_sub(prev.len() + 64);
+        }
+        self.bytes += sz;
+    }
 }
 
 #[cfg(test)]
@@ -574,18 +615,12 @@ impl Hub {
             Err(disk) => disk.setting_seq(key)?,
         };
         if seq == 0 { return None; }
-        if let Some((cseq, cval)) = self.setting_cache.lock().unwrap().get(key) {
-            if *cseq == seq {
-                return Some(cval.clone());
-            }
+        if let Some(cval) = self.setting_cache.lock().unwrap().get(key, seq) {
+            return Some(cval);
         }
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
         let val = v["value"].as_str().map(str::to_string)?;
-        if val.len() <= 64 * 1024 {
-            let mut cache = self.setting_cache.lock().unwrap();
-            if cache.len() >= 4096 { cache.clear(); }
-            cache.insert(key.to_string(), (seq, val.clone()));
-        }
+        self.setting_cache.lock().unwrap().put(key.to_string(), seq, val.clone());
         Some(val)
     }
     /// Fast in-memory setting lookup for keys kept by the lean policy state (`lean_keeps`),
@@ -604,9 +639,57 @@ impl Hub {
     /// all disk checkpoint `pread`s and batched log reads (`store.get_many`) happen after the lock is released.
     /// Entries whose `(key, seq)` is already cached in `setting_cache` skip disk reads completely.
     pub async fn settings_batch(&self, prefixes: &[&str], exact: &[&str]) -> std::collections::BTreeMap<String, String> {
-        let snap = prof_lock!("model.read", self.model.read().await).settings_snapshot(prefixes, exact);
-        let seqs = snap.resolve_seqs();
         let mut out = std::collections::BTreeMap::new();
+        let mut rem_prefixes: Vec<&str> = Vec::new();
+        let mut rem_exact: Vec<&str> = Vec::new();
+        if let Some(p) = crate::statehost::policy_of(self) {
+            let mut lean_prefixes: Vec<&str> = Vec::new();
+            let mut lean_exact: Vec<&str> = Vec::new();
+            for &pre in prefixes {
+                if crate::state::fam::policy::lean_keeps_prefix_full(pre) {
+                    lean_prefixes.push(pre);
+                } else {
+                    rem_prefixes.push(pre);
+                }
+            }
+            for &k in exact {
+                if crate::state::fam::policy::lean_keeps_full(k) {
+                    lean_exact.push(k);
+                } else {
+                    rem_exact.push(k);
+                }
+            }
+            if !lean_prefixes.is_empty() || !lean_exact.is_empty() {
+                let served = p.with_state(|st| {
+                    for pre in &lean_prefixes {
+                        for (k, v) in st.settings_prefix(pre) {
+                            if !v.is_empty() {
+                                out.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                    for &k in &lean_exact {
+                        if let Some(v) = st.settings.get(k).filter(|v| !v.is_empty()) {
+                            out.insert(k.to_string(), v.clone());
+                        }
+                    }
+                });
+                if served.is_none() {
+                    // Policy state not ready yet: fall back to Model + Store for all keys.
+                    rem_prefixes = prefixes.to_vec();
+                    rem_exact = exact.to_vec();
+                    out.clear();
+                }
+            }
+        } else {
+            rem_prefixes = prefixes.to_vec();
+            rem_exact = exact.to_vec();
+        }
+        if rem_prefixes.is_empty() && rem_exact.is_empty() {
+            return out;
+        }
+        let snap = prof_lock!("model.read", self.model.read().await).settings_snapshot(&rem_prefixes, &rem_exact);
+        let seqs = snap.resolve_seqs();
         if seqs.is_empty() {
             return out;
         }
@@ -614,14 +697,12 @@ impl Hub {
         let mut miss_seqs: Vec<u32> = Vec::new();
         let mut idxs: Vec<usize> = Vec::new();
         {
-            let cache = self.setting_cache.lock().unwrap();
+            let mut cache = self.setting_cache.lock().unwrap();
             for (k, seq) in seqs {
                 if seq == 0 { continue; }
-                if let Some((cseq, cval)) = cache.get(&k) {
-                    if *cseq == seq {
-                        out.insert(k, cval.clone());
-                        continue;
-                    }
+                if let Some(cval) = cache.get(&k, seq) {
+                    out.insert(k, cval);
+                    continue;
                 }
                 keys.push(k);
                 miss_seqs.push(seq);
@@ -655,15 +736,8 @@ impl Hub {
         }
         if !fetched.is_empty() {
             let mut cache = self.setting_cache.lock().unwrap();
-            const MAX_ENTRIES: usize = 4096;
-            const MAX_VAL_BYTES: usize = 64 * 1024;
-            if cache.len() + fetched.len() > MAX_ENTRIES {
-                cache.clear();
-            }
             for (k, seq, val) in fetched {
-                if val.len() <= MAX_VAL_BYTES && cache.len() < MAX_ENTRIES {
-                    cache.insert(k, (seq, val));
-                }
+                cache.put(k, seq, val);
             }
         }
         out
@@ -1328,5 +1402,58 @@ mod write_tests {
             writer.await.unwrap();
             reader.await.unwrap();
         }).await.expect("concurrent commits and lock-free reads must finish without starvation");
+    }
+
+    #[tokio::test]
+    async fn setting_cache_two_gen_and_policy_fast_path_parity() {
+        let dir = crate::plat::tmp::dir("hub-setting-cache");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+
+        let mut evs = vec![
+            json!({"$":"SettingSet","key":"board.b1","value":"{\"title\":\"A\"}","at":1}),
+            json!({"$":"SettingSet","key":"board.b2","value":"{\"title\":\"B\"}","at":2}),
+            json!({"$":"SettingSet","key":"allowance.claude","value":"{\"pct\":50}","at":3}),
+            json!({"$":"SettingSet","key":"accounts.inventory","value":"{\"profiles\":[]}","at":4}),
+            json!({"$":"SettingSet","key":"fallback.outage.claude","value":"{\"until\":99}","at":5}),
+            json!({"$":"SettingSet","key":"told.k1","value":"{\"text\":\"hi\"}","at":6}),
+        ];
+        // Add 4,200 non-lean keys (> old 4096 clear threshold) to verify two-gen cache retains hot entries.
+        for i in 0..4200 {
+            evs.push(json!({"$":"SettingSet","key":format!("room.seen.r{i:04}"),"value":format!("{}", 1000 + i),"at":10 + i as u64}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        let b1 = hub.settings_batch(
+            &["board.", "allowance.", "fallback.outage.", "told."],
+            &["accounts.inventory"],
+        ).await;
+        assert_eq!(b1.get("board.b1").map(String::as_str), Some("{\"title\":\"A\"}"));
+        assert_eq!(b1.get("board.b2").map(String::as_str), Some("{\"title\":\"B\"}"));
+        assert_eq!(b1.get("allowance.claude").map(String::as_str), Some("{\"pct\":50}"));
+        assert_eq!(b1.get("accounts.inventory").map(String::as_str), Some("{\"profiles\":[]}"));
+        assert_eq!(b1.get("fallback.outage.claude").map(String::as_str), Some("{\"until\":99}"));
+        assert_eq!(b1.get("told.k1").map(String::as_str), Some("{\"text\":\"hi\"}"));
+
+        let rooms = hub.settings_with_prefix("room.seen.").await;
+        assert_eq!(rooms.len(), 4200);
+        // Two-generation cache must retain previously cached entries (old 4096 HashMap cleared everything!).
+        {
+            let mut c = hub.setting_cache.lock().unwrap();
+            let seq = hub.model.read().await.setting_seq("fallback.outage.claude").unwrap();
+            assert_eq!(c.get("fallback.outage.claude", seq).as_deref(), Some("{\"until\":99}"));
+        }
+
+        // Update and clear a lean-full key: PolicyState fast-path must reflect both immediately.
+        hub.commit_many(&[
+            json!({"$":"SettingSet","key":"board.b1","value":"{\"title\":\"A2\"}","at":5000}),
+            json!({"$":"SettingSet","key":"board.b2","value":"","at":5001}),
+        ]).await.unwrap();
+        let b2 = hub.settings_with_prefix("board.").await;
+        assert_eq!(b2.len(), 1);
+        assert_eq!(b2.get("board.b1").map(String::as_str), Some("{\"title\":\"A2\"}"));
     }
 }
