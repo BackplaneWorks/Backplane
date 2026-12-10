@@ -174,6 +174,13 @@ pub fn exit_say(dflt: &str, code: i32, tail: &str) -> String {
     let tl = err_scrub(tail); let tl = tl.trim();
     format!("{} ({c}){}", if why.is_empty() { dflt } else { why }, if tail.trim().is_empty() { String::new() } else { format!(": {tl}") })
 }
+/// `exit_why(code)` with the scrubbed stderr tail appended when non-empty (so Codex/Claude start or resume failures surface their error).
+pub fn exit_why_stderr(code: i32, tail: &str) -> String {
+    let base = exit_why(code);
+    let tl = err_scrub(tail);
+    let tl = tl.trim();
+    if tl.is_empty() { base } else { format!("{}: {tl}", base.trim_end_matches('.')) }
+}
 
 
 /// Rules.block: the standing rules ("rule.<id>" settings, oldest first then by id) that apply to a thread: on, for every bot or this thread's bot, for every project or
@@ -263,6 +270,14 @@ mod tests {
         assert_eq!(exit_say("grok exited before the turn ended", 1, ""), "grok exited before the turn ended (exit 1)");
         assert_eq!(exit_say("x", 137, ""), "agent was killed (signal 9, likely out of memory) (signal 9)");
         assert_eq!(exit_say("x", 2, " boom token=abc123 and sk-LIVEKEY99 Bearer zzz \n"), "x (exit 2): boom token=… and sk-… Bearer …");
+        assert_eq!(exit_why_stderr(3, ""), "agent exited with code 3");
+        assert_eq!(exit_why_stderr(3, "   \n\t "), "agent exited with code 3");
+        assert_eq!(exit_why_stderr(1, "  Error: thread/resume failed: no rollout found for thread id abc token=secret\n"),
+            "agent exited with code 1: Error: thread/resume failed: no rollout found for thread id abc token=…");
+        let sig15 = exit_why_stderr(143, "terminated by signal");
+        assert!(sig15.ends_with("Retry goes on from here: terminated by signal") && !sig15.contains(".: "), "{sig15}");
+        let lock_exit = sign_in_lock_say(exit_why_stderr(1, "Failed to refresh OAuth token: another Claude Code process is holding the refresh lock"));
+        assert!(lock_exit.starts_with(SIGN_IN_LOCK), "{lock_exit}");
     }
     use super::*;
     // law steer_head_tail: head ++ tail is the text, head ends at a line break

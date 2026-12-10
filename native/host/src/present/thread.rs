@@ -338,16 +338,21 @@ pub fn quiet_act(role: &str, akind: &str, text: &str) -> bool {
 }
 /// What the timeline shows of the activities: quiet ones (`quiet_act`) left out, and a warning that says word for word what the last warning of its
 /// kind said, with nothing else of that kind between (a snapshot line aside), left out too (a commit that fails the same way every turn warns once).
+/// Error rows are never suppressed so failed turns and retries always show their failure.
 #[derive(Default)]
 pub struct Noise { last: HashMap<String, String> }
 impl Noise {
     /// Whether this row shows (oldest first).
     pub fn shown(&mut self, msg: bool, role: &str, akind: &str, text: &str) -> bool {
         if msg { return true }
-        if role == "warn" || role == "error" {
+        if role == "warn" {
             let same = self.last.get(akind).is_some_and(|t| t == text);
             self.last.insert(akind.to_string(), text.to_string());
             return !same
+        }
+        if role == "error" {
+            self.last.remove(akind);
+            return true
         }
         // (a turn's snapshot comes between every two turns: it says nothing of the warning, so the warning stays said)
         if snap_line(text).is_none() { self.last.remove(akind); }
@@ -1464,6 +1469,19 @@ mod tests {
             m("u2", "user", "again", 3), g("s2", "info", clean), m("a2", "assistant", "done", 4), g("w2", "warn", warn), g("w3", "warn", "Design files not committed to main: disk full")];
         let shown: Vec<String> = fold_shown(&es).into_iter().map(|e| e.id).collect();
         assert_eq!(shown, ["u1", "a1", "w1", "u2", "a2", "w3"], "the snapshots and the commit go quiet; the warning shows once until it changes");
+        // Error rows are never suppressed by Noise: retries (with a user message, a turn snapshot, or even a non-git ride/carry
+        // with neither) always keep their error row even when the error text is identical.
+        let err_es = vec![
+            m("u1", "user", "continue", 1),
+            Ent { id: "e1".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 2 },
+            m("u2", "user", "try again", 3),
+            Ent { id: "e2".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 4 },
+            g("s3", "info", clean),
+            Ent { id: "e3".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 5 },
+            Ent { id: "e4".into(), msg: false, role: "error".into(), akind: "exit".into(), text: "agent exited with code 1".into(), at: 6 },
+        ];
+        let err_shown: Vec<String> = fold_shown(&err_es).into_iter().map(|e| e.id).collect();
+        assert_eq!(err_shown, ["u1", "e1", "u2", "e2", "e3", "e4"], "every error row is preserved across retries and non-git turns");
         let pts = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
         assert_eq!(pts["u1"], json!({"turn": 12, "commit": "0bac077", "info": "Turn 12 · 0bac077 · on its own ref; your branch is untouched"}));
         assert_eq!(pts["u2"]["turn"], 3);
