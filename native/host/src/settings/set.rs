@@ -31,6 +31,7 @@ impl RpcHandler for SettingSet {
             if matches!(key, "update.silent.app" | "update.silent.providers" | "update.silent.peers") && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{key} is on or off")})] }
             if let Err(e) = crate::bots::focus_tools::validate_setting(key, value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":e})] }
             if key == super::browser_start::KEY && !super::browser_start::storable(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":super::browser_start::BAD})] }
+            if key.starts_with("proxy.") { if let Err(why) = super::proxy::validate_setting(key, value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":why})] } }
             if key == super::models::FAVORITES_KEY && !super::models::favorites_value_ok(value) { return vec![json!({"t":"reply","id":id,"ok":false,"error":"invalid models.favorites"})] }
             if key.starts_with("peer.own.") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"that setting is the hub's own"})] }
             // a zone is only right once its rule is known: person.tz goes through zone.set (settings/zone.rs), which looks the rule up and refuses a name that is not a zone
