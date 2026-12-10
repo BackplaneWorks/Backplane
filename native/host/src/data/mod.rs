@@ -147,7 +147,7 @@ fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
 pub fn ask_thread(hub: &Hub, ask: &str) -> Option<String> { open_ask_index(hub).into_iter().find(|(a, ..)| a == ask).map(|(_, t, _)| t) }
 /// Whether `thread` currently has any open ask in the tail.
 pub fn thread_has_open_ask(hub: &Hub, thread: &str) -> bool { open_ask_index(hub).into_iter().any(|(_, t, _)| t == thread) }
-pub(super) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
+pub(crate) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
     let mut m = HashMap::new();
     for (_, th, _) in open_ask_index(hub) { *m.entry(th).or_insert(0) += 1 }
     m
@@ -374,7 +374,7 @@ fn with_ctx(row: &mut Value, usage: &str) {
     let (used, window) = (n(0), n(1));
     if used > 0 && window > 0 { row["ctxPct"] = json!((used * 100 / window).min(100)) }
 }
-pub(super) fn run_hidden(thread: &str) -> bool {
+pub(crate) fn run_hidden(thread: &str) -> bool {
     crate::state::is_mail_run_id(thread)
         || crate::statehost::policies().and_then(|p| p.with_state(|st| st.run_hidden(thread))).unwrap_or(false)
 }
