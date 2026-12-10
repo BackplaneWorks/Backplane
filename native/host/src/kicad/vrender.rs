@@ -1029,12 +1029,28 @@ fn find_on_path(name: &str) -> Option<PathBuf> {
     None
 }
 
-async fn run_local(program: &Path, args: &[String], headless_display: bool) -> Result<std::process::Output, String> {
+async fn run_local_with_dll_dir(
+    program: &Path,
+    args: &[String],
+    headless_display: bool,
+    dll_dir: Option<&Path>,
+) -> Result<std::process::Output, String> {
     let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Local, program);
     cmd.args(args);
     cmd.kill_on_drop(true);
     if headless_display {
         cmd.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+    }
+    if let Some(dir) = dll_dir.filter(|d| d.is_dir()) {
+        cmd.env("BACKPLANE_CAIRO_DLL_DIR", dir);
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let cur = std::env::var_os("PATH").unwrap_or_default();
+        let mut combined = std::ffi::OsString::from(dir.as_os_str());
+        if !cur.is_empty() {
+            combined.push(sep);
+            combined.push(cur);
+        }
+        cmd.env("PATH", combined);
     }
     let out = tokio::time::timeout(CLI_TIMEOUT, crate::proc::output(&mut cmd))
         .await
@@ -1043,7 +1059,24 @@ async fn run_local(program: &Path, args: &[String], headless_display: bool) -> R
     Ok(out)
 }
 
-async fn rasterize_svg_to_png(svg_path: &Path, png_path: &Path, px_w: u32, vb: Bbox) -> Result<(u32, u32), String> {
+async fn run_local(program: &Path, args: &[String], headless_display: bool) -> Result<std::process::Output, String> {
+    run_local_with_dll_dir(program, args, headless_display, None).await
+}
+
+/// Inline Python driver for `cairosvg`. On Windows (Python 3.8+), `ctypes.CDLL` ignores `PATH`
+/// unless `os.add_dll_directory` is called, so we register bundled KiCad's `bin/` directory
+/// (which ships `cairo-2.dll`, `pixman-1-0.dll`, `libpng16.dll`, etc.) before importing `cairosvg`.
+fn cairosvg_python_code() -> &'static str {
+    "import os, sys; d = os.environ.get('BACKPLANE_CAIRO_DLL_DIR'); (os.add_dll_directory(d) if d and hasattr(os, 'add_dll_directory') and os.path.isdir(d) else None); import cairosvg; cairosvg.svg2png(url=sys.argv[1], write_to=sys.argv[2], output_width=int(sys.argv[3]))"
+}
+
+async fn rasterize_svg_to_png(
+    svg_path: &Path,
+    png_path: &Path,
+    px_w: u32,
+    vb: Bbox,
+    dll_dir: Option<&Path>,
+) -> Result<(u32, u32), String> {
     let part_path = unique_part_path(png_path, "part.png");
     let svg_str = svg_path.to_string_lossy().into_owned();
     let part_str = part_path.to_string_lossy().into_owned();
@@ -1104,9 +1137,9 @@ async fn rasterize_svg_to_png(svg_path: &Path, png_path: &Path, px_w: u32, vb: B
     }
     for py_name in ["python3", "python"] {
         if let Some(bin) = find_on_path(py_name) {
-            let code = "import cairosvg, sys; cairosvg.svg2png(url=sys.argv[1], write_to=sys.argv[2], output_width=int(sys.argv[3]))";
+            let code = cairosvg_python_code();
             let args = vec!["-c".into(), code.into(), svg_str.clone(), part_str.clone(), w_str.clone()];
-            if let Some(dims) = attempt(&format!("{py_name}(cairosvg)"), run_local(&bin, &args, false).await) {
+            if let Some(dims) = attempt(&format!("{py_name}(cairosvg)"), run_local_with_dll_dir(&bin, &args, false, dll_dir).await) {
                 return Ok(dims);
             }
         }
@@ -1144,9 +1177,9 @@ async fn rasterize_svg_to_png(svg_path: &Path, png_path: &Path, px_w: u32, vb: B
     }
 
     if tried.is_empty() {
-        Err("no SVG-to-PNG rasterizer found on PATH (tried rsvg-convert, resvg, python3 cairosvg, inkscape, magick)".into())
+        Err("no SVG-to-PNG rasterizer found on PATH (tried rsvg-convert, resvg, python3 cairosvg, inkscape, magick); use board_render for zero-dependency PNG rendering".into())
     } else {
-        Err(format!("SVG-to-PNG rasterization failed (tried {}): {last_err}", tried.join(", ")))
+        Err(format!("SVG-to-PNG rasterization failed (tried {}): {last_err}; use board_render for zero-dependency PNG rendering", tried.join(", ")))
     }
 }
 
@@ -1401,7 +1434,7 @@ async fn render_schematic(
                 .unwrap_or("schematic"),
         );
         let png_path = out_dir.join(format!("{stem}.png"));
-        let dims = rasterize_svg_to_png(&cropped_svg, &png_path, px_w, vb).await?;
+        let dims = rasterize_svg_to_png(&cropped_svg, &png_path, px_w, vb, Path::new(cli).parent()).await?;
         if idx == 0 {
             first_dims = dims;
             final_vb = Some(vb);
@@ -1477,7 +1510,7 @@ async fn render_pcb_2d(
     let (px_w, _) = target_pixel_size(vb, params.width, params.dpi);
     let stem = sanitize_stem(path.file_stem().and_then(|s| s.to_str()).unwrap_or("pcb"));
     let png_path = out_dir.join(format!("{stem}.pcb.png"));
-    let (w, h) = rasterize_svg_to_png(&cropped_svg, &png_path, px_w, vb).await?;
+    let (w, h) = rasterize_svg_to_png(&cropped_svg, &png_path, px_w, vb, Path::new(cli).parent()).await?;
 
     let mut meta = json!({
         "paths": [png_path.to_string_lossy()],
