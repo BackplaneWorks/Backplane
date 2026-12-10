@@ -22,12 +22,21 @@ fn state_of(session: &Value) -> String {
     for k in KEYS { if let Some(x) = session["drafts"][*k].as_str().filter(|x| !x.is_empty()) { d.insert(k.to_string(), json!(x)); } }
     Value::Object(d).to_string()
 }
+fn devices_info(extra_info: Option<&Value>) -> Value {
+    let mut info = json!({"devices": super::start::routes().map_or(Value::Null, |r| r.devices()), "shares": crate::files::share::listed_now()});
+    if let Some(extra) = extra_info {
+        for key in ["tailscale.serve401", "web.status"] {
+            if let Some(v) = extra.get(key) {
+                info[key] = v.clone();
+            }
+        }
+    }
+    info
+}
+
 /// The page for a session: `{rows, state}`.
 pub fn page_with_info(session: &Value, extra_info: Option<&Value>) -> Value {
-    let mut info = json!({"devices": super::start::routes().map_or(Value::Null, |r| r.devices()), "shares": crate::files::share::listed_now()});
-    if let Some(ts401) = extra_info.and_then(|v| v.get("tailscale.serve401")) {
-        info["tailscale.serve401"] = ts401.clone();
-    }
+    let info = devices_info(extra_info);
     let rows = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::settings::devices(st, session, &info))).unwrap_or_default();
     json!({"rows": rows, "state": state_of(session)})
 }
@@ -144,5 +153,14 @@ mod tests {
         let back: Value = serde_json::from_str(&state_of(&s)).unwrap();
         assert_eq!(back, json!({"@invite": "{\"link\":\"x\"}", "@pair.url": "http://192.168.1.9:3787"}));
         assert_eq!(state_of(&json!({})), "{}");
+    }
+    #[test] fn devices_info_forwards_web_status_and_serve401() {
+        let ws = json!({"canEnable": true, "reason": "Private HTTPS forwarding could not be verified. Backplane will retry.", "command": "/usr/bin/tailscale serve"}).to_string();
+        let ts401 = json!({"blocked": true}).to_string();
+        let extra = json!({"web.status": ws, "tailscale.serve401": ts401, "unrelated": "ignored"});
+        let info = devices_info(Some(&extra));
+        assert_eq!(info["web.status"], ws);
+        assert_eq!(info["tailscale.serve401"], ts401);
+        assert!(info.get("unrelated").is_none());
     }
 }

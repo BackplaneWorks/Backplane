@@ -237,7 +237,7 @@ else
     taken() { if [ "$bp_get" = curl ]; then curl -s -m1 -o /dev/null "http://127.0.0.1:$1/"; else wget -q -T1 -t1 -O /dev/null "http://127.0.0.1:$1/"; [ $? != 4 ]; fi; }
     if [ -z "$port" ]; then p=3800; while [ $p -le 3899 ]; do taken $p || { port=$p; break; }; p=$((p+1)); done; fi
     [ -n "$port" ] || fail "no free port between 3800 and 3899 (set BACKPLANE_PORT)"
-    mkdir -p "$home"
+    (umask 022 && mkdir -p "$home")
     nohup "$prefix/backplane" hub run --home "$home" --port "$port" --builds "$prefix" --default --log "$home/hub.log" -- --foreground ${BACKPLANE_HUB_ARGS:-} >> "$home/guard.log" 2>&1 < /dev/null &
     how="The guard runs the hub of $home on port $port (backplane hub status)."
   elif [ -n "$menu" ] && [ "$os" = darwin ]; then how="Open Backplane from Applications or Launchpad (it starts its hub under the guard)."

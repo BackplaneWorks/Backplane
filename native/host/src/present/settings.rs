@@ -690,7 +690,7 @@ fn web_ui(st: &State, info: &Value) -> Vec<Value> {
 /// its QR code and the short code beside the hub address. A local network address the hub does not answer on yet offers to let it answer
 /// there (`device-lan-on`), and one it answers on because the person let it offers to stop (`device-lan-off`). The phones draw the same rows
 /// (`devices.page`, net/devicespage.rs).
-pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
+fn devices_inner(st: &State, session: &Value, info: &Value, with_headings: bool) -> Vec<Value> {
     let inv: Value = serde_json::from_str(draft(session, "@invite")).unwrap_or(Value::Null);
     let list = &info["devices"];
     let now = info["now"].as_u64().unwrap_or_else(|| crate::hub::now_ms());
@@ -711,9 +711,15 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     } else if let Some(e) = inv["error"].as_str() { r.push(row("Add a device", &format!("Could not make an invitation: {e}."), vec![btn("Try again", "device-invite", "", false)])) }
     else { r.push(row("Add a device", "Generate a one-time link, QR code, and short code (valid 10 min).", vec![btn("Add a device", "device-invite", "", false)])) }
     let enabled = set(st, "web.enabled", "") == "1";
-    r.extend(tailscale_serve_401_rows(info));
-    r.push(row("Browser access", "Pair a browser over HTTPS on your tailnet. A paired browser can use the terminal.",
-        vec![btn(if enabled { "Turn off" } else { "Turn on" }, "device-web-access", if enabled { "0" } else { "1" }, false)]));
+    if with_headings { r.push(head("Web UI")); }
+    let mut web = web_ui(st, info);
+    // Keep the Browser access switch visible whatever the hub knows of its web status.
+    if let Some(ba) = web.iter_mut().find(|w| w["label"] == "Browser access") {
+        if ba["buttons"].as_array().map_or(true, Vec::is_empty) {
+            ba["buttons"] = json!([btn(if enabled { "Turn off" } else { "Turn on" }, "device-web-access", if enabled { "0" } else { "1" }, false)]);
+        }
+    }
+    r.extend(web);
     if enabled {
         for req in list["browserPending"].as_array().into_iter().flatten() {
             let code = s(req, "code");
@@ -724,8 +730,9 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
                 vec![btn("Approve", "device-web-approve", s(req, "id"), false), btn("Deny", "device-web-deny", s(req, "id"), false)]));
         }
     }
+    let mut rest = vec![];
     let e = draft(session, "@lan.err");
-    if !e.is_empty() { r.push(row_tone("Local network", e, "bad")) }
+    if !e.is_empty() { rest.push(row_tone("Local network", e, "bad")) }
     // the paired devices (a revoked one is kept in the registry, and would only bury these)
     for d in list["devices"].as_array().into_iter().flatten() {
         let name = if s(d, "name").is_empty() { s(d, "id") } else { s(d, "name") };
@@ -737,11 +744,11 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
             buttons.push(btn(label, action, s(d, "id"), false));
             if allowed { "Paired browser · Can pair machines, sign in agents and move Uberbot" } else { "Paired browser" }
         } else { "Paired" };
-        r.push(row(name, detail, buttons));
+        rest.push(row(name, detail, buttons));
     }
     for x in list["lan"].as_array().into_iter().flatten() {
         let note = if x["listening"] == true { "The hub also answers here: plain HTTP on that network, not encrypted. Every device still has to pair." } else { "Kept, but this computer does not have this address now." };
-        r.push(row(&format!("Local network · {}", s(x, "url")), note, vec![btn("Stop answering here", "device-lan-off", s(x, "ip"), false)]));
+        rest.push(row(&format!("Local network · {}", s(x, "url")), note, vec![btn("Stop answering here", "device-lan-off", s(x, "ip"), false)]));
     }
     // the links that still mean something: open ones, and used ones whose device is still paired (revoking one revokes its device);
     // the registry keeps a hundred closed ones, which would only bury these
@@ -751,17 +758,31 @@ pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
         let live = state == "open" || (state == "used" && i["deviceRevoked"] != true);
         if !live { continue }
         let who = if s(i, "deviceName").is_empty() { String::new() } else { format!(" · {}", s(i, "deviceName")) };
-        r.push(row(&format!("Pairing link · {state}{who}"), "", vec![btn("Revoke", "device-uninvite", s(i, "id"), false)]));
+        rest.push(row(&format!("Pairing link · {state}{who}"), "", vec![btn("Revoke", "device-uninvite", s(i, "id"), false)]));
     }
     // the files agents shared (files/share.rs, `file_share`): each works without pairing until it expires or is revoked here
     let e = draft(session, "@share.err");
-    if !e.is_empty() { r.push(row_tone("Shared files", e, "bad")) }
+    if !e.is_empty() { rest.push(row_tone("Shared files", e, "bad")) }
     for sh in info["shares"].as_array().into_iter().flatten() {
         let until = crate::agents::rules::when(&zone_of(st).0, sh["expires"].as_u64().unwrap_or(0), now / 1000);
         let tail = if s(sh, "url").is_empty() { String::new() } else { format!(" · also on the tailnet: {}", s(sh, "url")) };
-        r.push(row(&format!("Shared file · {}", s(sh, "name")), &format!("{} · until {until}{tail}", s(sh, "path")), vec![btn("Revoke", "device-share-revoke", s(sh, "id"), false)]));
+        rest.push(row(&format!("Shared file · {}", s(sh, "name")), &format!("{} · until {until}{tail}", s(sh, "path")), vec![btn("Revoke", "device-share-revoke", s(sh, "id"), false)]));
+    }
+    if with_headings {
+        let shared = |x: &Value| x["label"].as_str().map_or(false, |l| l.starts_with("Shared file · ") || l == "Shared files");
+        if rest.iter().any(|x| !shared(x)) { r.push(head("Paired devices")); }
+        for x in rest {
+            if shared(&x) && !r.iter().any(|h| h["label"] == "Shared files" && h["note"] == "") { r.push(head("Shared files")); }
+            r.push(x);
+        }
+    } else {
+        r.extend(rest);
     }
     r
+}
+
+pub fn devices(st: &State, session: &Value, info: &Value) -> Vec<Value> {
+    devices_inner(st, session, info, false)
 }
 /// What each kind of address is called on the choice.
 fn kind_word(k: &str) -> &'static str { match k { "tailnet" => "Tailscale", "lan" => "Local network", _ => "This computer" } }
@@ -829,6 +850,9 @@ fn invitation(inv: &Value, default_link: &str, until: &str, want: &str, list: &V
 /// Settings → Devices' presses (the desktop's view actions and the phones' `devices.page.act`): the session patch. The registry is the hub's
 /// own, the one /auth/invitations uses; local network listening is `net::lan`'s. None for another action.
 pub fn device_act(action: &str, value: &str) -> Option<Value> {
+    if !matches!(action, "device-invite" | "device-addr" | "device-lan-on" | "device-lan-off" | "device-revoke" | "device-uninvite" | "device-share-revoke") {
+        return None;
+    }
     let Some(routes) = crate::net::start::routes() else { return Some(json!({"drafts": {"@invite": json!({"error": "no_registry"}).to_string()}})) };
     Some(match action {
         "device-invite" => json!({"drafts": {"@invite": routes.invite().to_string(), "@pair.url": "", "@lan.err": ""}}),
@@ -1320,21 +1344,9 @@ fn skills_patch(p: serde_json::Map<String, Value>) -> Value {
 
 /// A section's name inside a page: a row of only its label, which the clients draw as a heading.
 fn head(label: &str) -> Value { row(label, "", vec![]) }
-/// Settings → Devices as the window shows it: the devices page with the whole of browser access in one section (its switch, the forwarding
-/// setup and the web address, then the browsers waiting for approval) where the page's one Browser access row was. The phones keep `devices`.
+/// Settings → Devices as the window shows it: the devices page with headings for Web UI, Paired devices and Shared files.
 fn devices_and_web(st: &State, session: &Value, info: &Value) -> Vec<Value> {
-    let mut r = devices(st, session, info);
-    let Some(at) = r.iter().position(|x| x["label"] == "Browser access") else { return r };
-    let waiting = r[at + 1..].iter().take_while(|x| x["buttons"].as_array().map_or(false, |b| b.iter().any(|b| b["action"] == "device-web-approve"))).count();
-    // the switch stays whatever the hub reports of its web status (the devices row always had it)
-    let mut web = vec![head("Web UI")]; web.extend(web_ui(st, info));
-    if web.get(1).map_or(false, |w| w["buttons"].as_array().map_or(true, Vec::is_empty)) { web[1]["buttons"] = r[at]["buttons"].clone(); }
-    let rest = r.split_off(at + 1 + waiting); let asks = r.split_off(at + 1); r.truncate(at);
-    r.extend(web); r.extend(asks);
-    let shared = |x: &Value| x["label"].as_str().map_or(false, |l| l.starts_with("Shared file · ") || l == "Shared files");
-    if rest.iter().any(|x| !shared(x)) { r.push(head("Paired devices")); }
-    for x in rest { if shared(&x) && !r.iter().any(|h| h["label"] == "Shared files" && h["note"] == "") { r.push(head("Shared files")); } r.push(x); }
-    r
+    devices_inner(st, session, info, true)
 }
 
 /// Rarely needed: a client folds these under Advanced at the end of the page; a client that does not know the mark draws them where they are, last
@@ -2167,12 +2179,27 @@ mod tests {
         );
         let info = json!({"tailscale.serve401": legacy_only.to_string()});
         let rows = pg_rows("web", &[("web.enabled", "1")], json!({}), info.clone());
+        assert_eq!(rows.iter().filter(|r| r["label"] == "Tailscale HTTPS blocked (401)").count(), 1, "401 banner must not be duplicated: {rows:?}");
         let banner = by(&rows, "Tailscale HTTPS blocked (401)");
         assert_eq!(banner["tone"], "warn");
         assert!(banner["note"].as_str().unwrap().contains(":8444 -> unix:/home/user/.backplane/web/browser.sock"));
         let btns: Vec<_> = banner["buttons"].as_array().unwrap().iter().map(|b| (s(b, "label"), s(b, "action"), s(b, "value"))).collect();
         assert_eq!(btns[0], ("Fix Tailscale HTTPS", "device-tailscale-fix", "legacy"));
         assert_eq!(btns[1].1, "copy");
+        // Even with 401 banner active and web.status empty, Browser access keeps its switch.
+        let rows_off = pg_rows("web", &[], json!({}), info.clone());
+        assert_eq!(by(&rows_off, "Browser access")["buttons"][0]["value"], "1");
+
+        // Phone devices page also receives specific web.status failure reason and setup command.
+        let ws = json!({"canEnable": true, "reason": "Private HTTPS forwarding could not be verified. Backplane will retry.", "command": "/usr/bin/tailscale 'serve' '--bg' '--https=8443' 'http://127.0.0.1:49231'"});
+        let phone_rows = devices(&st(&[("web.enabled", "1")]), &json!({}), &json!({"web.status": ws.to_string()}));
+        assert_eq!(by(&phone_rows, "Browser access")["note"], ws["reason"]);
+        assert_eq!(by(&phone_rows, "Set up private HTTPS forwarding")["note"], ws["command"]);
+
+        // device_act does not swallow web/tailscale actions when routes() is unavailable.
+        assert!(device_act("device-web-access", "1").is_none());
+        assert!(device_act("device-web-setup", "cmd").is_none());
+        assert!(device_act("device-tailscale-fix", "legacy").is_none());
 
         let both = crate::net::tailnet::serve_root_required_payload(
             r#"{"Web":{"box.ts.net:8444":{"Handlers":{"/":{"Proxy":"unix:/home/user/.backplane/web/browser.sock"}}},"box.ts.net:8445":{"Handlers":{"/":{"Path":"/srv/static"}}}}}"#,

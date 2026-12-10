@@ -181,23 +181,27 @@ pub async fn fix_serve_root_required(hub: &Arc<Hub>, ts: &dyn Tailscale, mode: &
     if selected.is_empty() {
         if all_handlers.is_empty() {
             hub.set_info("tailscale.serve401", "").await;
+            hub.bump_views();
             return Ok(serde_json::json!({"cleared": true, "removed": 0}));
         }
         return Err("Only non-Backplane path/unix handlers remain; use 'Clear all & fix HTTPS' to remove them with your consent.".into());
     }
     let cli = tailnet::tailscale_program().to_string_lossy().into_owned();
-    let (prog, args) = tailnet::elevated_serve_off_command(
+    let (prog, args) = match tailnet::elevated_serve_off_command(
         std::env::consts::OS,
         &cli,
         &selected,
         has_pkexec(),
         has_desktop_display(),
-    ).map_err(|e| {
-        let payload = tailnet::serve_root_required_payload(&status_json, None, Some(&e));
-        let h = hub.clone();
-        tokio::spawn(async move { h.set_info("tailscale.serve401", &payload.to_string()).await; });
-        e
-    })?;
+    ) {
+        Ok(cmd) => cmd,
+        Err(e) => {
+            let payload = tailnet::serve_root_required_payload(&status_json, None, Some(&e));
+            hub.set_info("tailscale.serve401", &payload.to_string()).await;
+            hub.bump_views();
+            return Err(e);
+        }
+    };
     let out = tokio::time::timeout(
         Duration::from_secs(60),
         crate::proc::tokio_cmd(crate::proc::Kind::Net, &prog)
@@ -218,6 +222,7 @@ pub async fn fix_serve_root_required(hub: &Arc<Hub>, ts: &dyn Tailscale, mode: &
         };
         let payload = tailnet::serve_root_required_payload(&status_json, None, Some(&msg));
         hub.set_info("tailscale.serve401", &payload.to_string()).await;
+        hub.bump_views();
         return Err(msg);
     }
     let after = ts.serve_status().await;
@@ -225,9 +230,11 @@ pub async fn fix_serve_root_required(hub: &Arc<Hub>, ts: &dyn Tailscale, mode: &
     if !remaining.is_empty() {
         let payload = tailnet::serve_root_required_payload(&after, None, None);
         hub.set_info("tailscale.serve401", &payload.to_string()).await;
+        hub.bump_views();
         return Ok(serde_json::json!({"cleared": false, "removed": selected.len(), "remaining": remaining.len()}));
     }
     hub.set_info("tailscale.serve401", "").await;
+    hub.bump_views();
     let mut https_url = None;
     let cfg = *HTTPS_CFG.get_or_init(Default::default).lock().unwrap();
     if let Some((port, true)) = cfg {

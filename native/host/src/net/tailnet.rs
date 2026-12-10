@@ -277,7 +277,8 @@ pub fn serve_root_required_payload(
 pub fn is_serve_root_required_error(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     lower.contains("must be root to serve a path or unix socket")
-        || (lower.contains("401") && lower.contains("path or unix socket"))
+        || ((lower.contains("401") || lower.contains("must be root"))
+            && lower.contains("path or unix socket"))
 }
 
 /// All filesystem path or `unix:` socket handlers in `tailscale serve status --json`
@@ -608,6 +609,8 @@ mod tests {
     #[test] fn tailnet_serve_root_required_detection_and_diagnostic() {
         assert!(is_serve_root_required_error("401 Unauthorized: must be root to serve a path or Unix socket"));
         assert!(is_serve_root_required_error("error: 401 unauthorized: Must Be Root To Serve A Path Or Unix Socket\n"));
+        assert!(is_serve_root_required_error("sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket"));
+        assert!(is_serve_root_required_error("must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket"));
         assert!(!is_serve_root_required_error("permission denied: operator not set"));
         assert!(!is_serve_root_required_error(""));
 

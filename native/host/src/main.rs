@@ -179,6 +179,28 @@ fn exit_code(e: &anyhow::Error) -> i32 {
     if machine { guard::EXIT_MACHINE } else { 1 }
 }
 
+/// Create the hub home directory with non-group/world-writable permissions on Unix
+/// so Debian/Ubuntu default `umask 002` does not leave `~/.backplane` or `~/.backplane/hub`
+/// group-writable (0775).
+fn ensure_hub_home_dir(home: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(parent) = home.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::DirBuilder::new().recursive(true).mode(0o755).create(parent)?;
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(home) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && home.is_dir() => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(home)
+    }
+}
+
 async fn run(a: Args) -> Result<()> {
     startup::begin();
     let _ = rejected; // reserved for the handshake callback once the query rules grow
@@ -186,7 +208,7 @@ async fn run(a: Args) -> Result<()> {
     if let Err(why) = copy::gate(&a.home, copy::on()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }
     if let Err(why) = copy::side_by_side_gate(copy::on(), copy::side_by_side_requested()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }
     if copy::on() { eprintln!("{}", copy::NOTE); }
-    std::fs::create_dir_all(&a.home)?;
+    ensure_hub_home_dir(&a.home)?;
     guard::begin(&a.home);
     if guard::safe() { eprintln!("backplane-hub: SAFE MODE: agents, routines, bots and the policies do nothing by themselves"); }
     let _lock = take_lock(&a.home, a.port)?;
@@ -668,5 +690,16 @@ mod wire_private_tests {
             assert!(!signal_ignored(sig), "the default is not ignored");
             libc::sigaction(sig, &old, std::ptr::null_mut()); assert_eq!(signal_ignored(sig), was, "restored");
         }
+    }
+    #[cfg(unix)] #[test] fn ensure_hub_home_dir_creates_non_group_writable_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = crate::plat::tmp::dir("hub-home-mode");
+        let bp = scratch.join(".backplane");
+        let home = bp.join("hub");
+        ensure_hub_home_dir(&home).unwrap();
+        assert_eq!(std::fs::metadata(&bp).unwrap().permissions().mode() & 0o022, 0);
+        assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+        // Re-running on an existing directory succeeds idempotently.
+        ensure_hub_home_dir(&home).unwrap();
     }
 }
