@@ -260,17 +260,17 @@ impl Hub {
         let err_action = params["action"].as_str().unwrap_or("").to_string();
         let err_field = field_of(&params);
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
-            match tokio::task::spawn_blocking(prof_carry!(move || { prof!("present.view"); rt.block_on(pr.view(&params)) })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
-        let mut pol = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}"); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
+            match tokio::task::spawn_blocking(prof_carry!(move || { prof!("present.view"); rt.block_on(pr.view_presented(&params)) })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
+        let presented = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}"); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
+        let (mut pol, presented_snap, snap_bots_in_body) = (presented.value, presented.snap, presented.snap_bots_in_body);
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
         if let Some(code) = policy_error(&pol) { return vec![error(&id, code)] }
-        let (snap_id, inv_id) = if let Some(o) = pol.as_object_mut() {
+        let inv_id = if let Some(o) = pol.as_object_mut() {
             o.remove("refused"); o.remove("stale");
-            let s = o.remove("_snapId").and_then(|v| v.as_u64()).unwrap_or(0);
-            let i = o.remove("_invId").and_then(|v| v.as_u64()).unwrap_or(0);
-            (s, i)
-        } else { (0, 0) };
+            o.remove("_snapId");
+            o.remove("_invId").and_then(|v| v.as_u64()).unwrap_or(0)
+        } else { 0 };
         actor::local_out(c.client, &view_id, &p["target"], &mut pol);
         actor::apply_in_place(c.client, &view_id, &p, &mut pol);
         actor::mask_page_reply(&p, &mut pol);
@@ -281,10 +281,10 @@ impl Hub {
         let mut result = { prof!("view.assemble"); self.assemble(&p, &view_id, rev, pol) };
         // the home (docs/PHONE-DATA.md, The home): where the uberbot lives, for the away row under Bub; a field of the picture, so the keyed delta carries it
         if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
-            Box::pin(self.enrich_shown(o)).await;
+            Box::pin(self.enrich_shown(o, presented_snap.as_deref())).await;
         }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
-        let result = Self::delta_reply(c, &p, result, snap_id, inv_id);
+        let result = Self::delta_reply(c, &p, result, presented_snap, snap_bots_in_body, inv_id);
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -323,9 +323,10 @@ impl Hub {
         out
     }
 
-    async fn enrich_shown(&self, o: &mut Map<String, Value>) {
+    async fn enrich_shown(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) {
         let me = self.arc();
         let home_facts = crate::net::home::read(&me).await;
+        let here_name = home_facts.me_name.clone();
         let conflict_uid = self.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
         let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
         let info_arc = self.info_arc();
@@ -338,9 +339,9 @@ impl Hub {
             .and_then(|bs| bs.first())
             .and_then(|b| b["name"].as_str())
             .filter(|s| !s.is_empty())
-            .map(str::to_string);
+            .map(str::to_string)
+            .or_else(|| snap.and_then(|s| s.first_bot_name.clone()));
         if let Some(bot_name) = bot_name {
-            let here_name = crate::net::botnet::name().await;
             if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_now(&me, &bot_name, &here_name).await {
                 o.insert("secondMachinePrompt".into(), json!(sm));
             }
@@ -460,15 +461,22 @@ impl Hub {
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets
     /// the ops from it ({"viewDelta":{version, base, token, ops}}) in place of the body's fields, else the whole body
     /// with a token to name it. The last sixteen bodies of the view are kept.
-    fn delta_reply(c: &mut Conn, p: &Value, mut result: Value, snap_id: u64, inv_id: u64) -> Value {
-        const SNAP_SHOWN_KEYS: &[&str] = &[
-            "projects", "sidebarPages", "rooms", "bots", "machines", "sections", "sideTabs",
-            "jump", "groupsTo", "active", "activeSettled", "legacy", "conversationHistory", "olderProjects",
-        ];
-        const INV_SHOWN_KEYS: &[&str] = &["rooms", "groupsTo", "jump"];
+    fn delta_reply(
+        c: &mut Conn,
+        p: &Value,
+        mut result: Value,
+        snap: Option<std::sync::Arc<crate::present::screen::SnapFields>>,
+        snap_bots_in_body: bool,
+        inv_id: u64,
+    ) -> Value {
         let offered = p["viewDelta"]["version"] == json!(1);
         let rev = p["requestRevision"].as_u64().unwrap_or(0);
-        if !(offered && result["remoteReady"] == json!(true) && result.get("shown").is_some() && result.get("nextTarget").is_none() && rev > 0) { return result }
+        if !(offered && result["remoteReady"] == json!(true) && result.get("shown").is_some() && result.get("nextTarget").is_none() && rev > 0) {
+            if let (Some(sf), Some(sm)) = (snap.as_deref(), result.get_mut("shown").and_then(Value::as_object_mut)) {
+                crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+            }
+            return result;
+        }
         let token = rev.to_string();
         let base = p["viewDelta"]["token"].as_str().unwrap_or("").to_string();
         let mut body = Map::new();
@@ -479,38 +487,58 @@ impl Hub {
         }
         let body = Value::Object(body);
         let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("").to_string();
-        let old = if base.is_empty() { None } else { c.sent.iter().find(|(t, _, _, _)| *t == base) };
+        let old = if base.is_empty() { None } else { c.sent.iter().find(|s| s.token == base) };
         let mut meta = Map::new(); meta.insert("version".into(), json!(1));
-        let out = match old.and_then(|(_, b, old_snap, old_inv)| {
-            let skip: &[&str] = if *old_snap != 0 && *old_snap == snap_id {
-                SNAP_SHOWN_KEYS
-            } else if *old_inv != 0 && *old_inv == inv_id {
-                INV_SHOWN_KEYS
-            } else {
-                &[]
+        let out = match old.and_then(|old_s| {
+            let ctx = crate::delta::SnapDiffCtx {
+                old_snap: old_s.snap.as_deref(),
+                new_snap: snap.as_deref(),
+                old_bots_in_body: old_s.snap_bots_in_body,
+                new_bots_in_body: snap_bots_in_body,
+                skip_inv: old_s.inv_id != 0 && old_s.inv_id == inv_id,
             };
-            crate::delta::diff_skip_shown(b, &body, skip)
+            crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
             Some(ops) => {
-                meta.insert("base".into(), json!(base)); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::ops_json(&ops, &draft));
+                meta.insert("base".into(), json!(base)); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::ops_into_json(ops, &draft));
                 if let Some(o) = result.as_object_mut() { o.insert("viewDelta".into(), Value::Object(meta)); }
                 result
             }
             None if crate::delta::draft_is_long(&draft) => {
-                meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::whole_ops(&body, &draft));
+                let hydrated;
+                let whole_src = if let Some(sf) = snap.as_deref() {
+                    let mut b = body.clone();
+                    if let Some(sm) = b.get_mut("shown").and_then(Value::as_object_mut) {
+                        crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+                    }
+                    hydrated = b;
+                    &hydrated
+                } else {
+                    &body
+                };
+                meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::whole_ops(whole_src, &draft));
                 if let Some(o) = result.as_object_mut() { o.insert("viewDelta".into(), Value::Object(meta)); }
                 result
             }
             None => {
                 if let (Some(o), Some(bo)) = (result.as_object_mut(), body.as_object()) {
                     for (k, v) in bo { o.insert(k.clone(), v.clone()); }
+                    if let (Some(sf), Some(sm)) = (snap.as_deref(), o.get_mut("shown").and_then(Value::as_object_mut)) {
+                        crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+                    }
                     meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));
                     o.insert("viewDelta".into(), Value::Object(meta));
                 }
                 result
             }
         };
-        c.sent.retain(|(t, _, _, _)| *t != token); c.sent.insert(0, (token, body, snap_id, inv_id)); c.sent.truncate(SENT_KEEP);
+        c.sent.retain(|s| s.token != token);
+        c.sent.insert(0, crate::hub::SentBody { token, body, snap, snap_bots_in_body, inv_id });
+        while c.sent.len() > SENT_KEEP {
+            if let Some(evicted) = c.sent.pop() {
+                crate::present::screen::drop_arc_off_thread(evicted.snap);
+            }
+        }
         out
     }
 
