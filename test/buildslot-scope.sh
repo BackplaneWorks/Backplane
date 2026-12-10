@@ -49,4 +49,13 @@ sleep 0.2
 rc=0; BUILD_SLOTS=2 BQ_NO_SCOPE=1 BQ_MAIN=1 BQ_WAIT_MAX=4 bq_run '' sh -c 'echo ok > "$1"' sh "$T/main.ran" || rc=$?
 [ "$rc" = 0 ] && [ -s "$T/main.ran" ] || fail "BQ_MAIN=1 did not run after slot.1 freed (rc=$rc)"
 kill "$S0PID" "$S1PID" 2>/dev/null || true; wait "$S0PID" "$S1PID" 2>/dev/null || true
+# while BQ_MAIN=1 is running with BUILD_SLOTS=2, it holds a real slot.$i lock so even a slot.main-unaware caller cannot exceed BUILD_SLOTS
+( BUILD_SLOTS=2 BQ_NO_SCOPE=1 BQ_MAIN=1 bq_run '' sh -c 'echo up > "$1"; sleep 5' sh "$T/main.up" ) & MPID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/main.up" ] && break; sleep 0.1; done
+[ -s "$T/main.up" ] || fail "BQ_MAIN=1 did not start for slot-lock check"
+busy=0
+for i in 0 1; do bq_slot_busy "$T/locks/slot.$i" && busy=$((busy + 1)); done
+[ "$busy" = 1 ] || fail "BQ_MAIN=1 should hold exactly 1 slot.\$i lock while running, got $busy"
+! bq_slot_busy "$T/locks/slot.main" || fail "BQ_MAIN=1 should release slot.main once it holds slot.\$i"
+kill "$MPID" 2>/dev/null || true; wait "$MPID" 2>/dev/null || true
 echo "ok: a build runs in its own scope in bpbuild.slice, keeps its exit code, holds no slot lock, and caps slots & slice limits"

@@ -80,7 +80,7 @@ bq_start() { [ -r "/proc/$1/stat" ] && sed 's/^.*) //' "/proc/$1/stat" | cut -d'
 bq_line() { local d=$1 pre=${2:-line} f p st r; for f in "$d"/"$pre".*; do [ -e "$f" ] || continue; r=${f##*/"$pre".}; p=$(printf '%s' "$r" | cut -d. -f2); st=$(printf '%s' "$r" | cut -d. -f3)
   { kill -0 "$p" 2>/dev/null && [ "$(bq_start "$p")" = "$st" ]; } || { rm -f "$f"; continue; }; echo "$f"; done | sort; }
 bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
-bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy rc waited=0 tick=0 tk= said=-60 pl qpre=line; shift; mkdir -p "$d"; bq_scope
+bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy mslot rc waited=0 tick=0 tk= said=-60 pl qpre=line; shift; mkdir -p "$d"; bq_scope
   [ -z "${BQ_MAIN:-}" ] && [ "$(bq_slots)" = 0 ] && qpre=boatline
   local run=("$@")
   # BQ_FAIR: a newcomer joins its queue at once when someone already waits in it, rather than taking a slot/box from under them
@@ -96,22 +96,34 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       fi
       run=(env BQ_TICKET_RM="$tk" sh -c 'rm -f "$BQ_TICKET_RM"; exec "$@"' sh "$@")   # its ticket goes as its command starts
     fi
-    # the main builder reserves slot.main so lanes cannot starve it, while still staying inside the n-build bpbuild.slice cap:
-    # once slot.main is held, non-main builds drop to n-1 shared slots, and main waits if all n shared slots are already busy (never n+1 concurrent builds in bpbuild.slice)
+    # the main builder reserves slot.main while waiting so lanes cannot starve it, then takes a real slot.$i lock
+    # and releases slot.main: kernel flock enforces <= n concurrent builds even against older worktrees (no TOCTOU race)
     if [ -n "${BQ_MAIN:-}" ]; then
       exec 8>"$d/slot.main"
       if flock -n 8; then
+        mslot=
         while :; do
-          n=$(bq_slots); busy=0
-          for ((i = 0; i < n; i++)); do bq_slot_busy "$d/slot.$i" && busy=$((busy + 1)); done
-          [ "$n" -le 0 ] || [ "$busy" -lt "$n" ] && break
-          if [ "$waited" = 0 ]; then waited=1; [ -n "$cb" ] && "$cb" "$busy"; fi
-          if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then exec 8>&-; [ -z "$tk" ] || rm -f "$tk"; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($busy shared builds running under main): giving up" >&2; return 75; fi
+          n=$(bq_slots)
+          [ "$n" -le 0 ] && break
+          for ((i = 0; i < n; i++)); do
+            exec 9>"$d/slot.$i"
+            if flock -n 9; then mslot=$i; break; fi
+            exec 9>&-
+          done
+          [ -n "$mslot" ] && break
+          if [ "$waited" = 0 ]; then waited=1; [ -n "$cb" ] && "$cb" "$n"; fi
+          if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then exec 8>&-; [ -z "$tk" ] || rm -f "$tk"; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($n shared builds running under main): giving up" >&2; return 75; fi
           tick=$((tick + 1)); sleep 1
         done
         [ -z "$tk" ] || rm -f "$tk"
-        rc=0; ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}" 8>&- || rc=$?
-        exec 8>&-
+        if [ -n "$mslot" ]; then
+          exec 8>&-
+          rc=0; ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}" 9>&- || rc=$?
+          exec 9>&-
+        else
+          rc=0; ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}" 8>&- || rc=$?
+          exec 8>&-
+        fi
         return "$rc"
       fi
       exec 8>&-
