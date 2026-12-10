@@ -72,7 +72,22 @@ pub fn unwrap_deg(raw: &[f64]) -> Vec<f64> {
     out
 }
 /// A number at `digits` significant digits (what an answer carries).
-pub fn round_sig(v: f64, digits: usize) -> f64 { if v == 0.0 || !v.is_finite() { return v } format!("{:.*e}", digits.max(1) - 1, v).parse().unwrap_or(v) }
+pub fn round_sig(v: f64, digits: usize) -> f64 {
+    if v == 0.0 || !v.is_finite() { return v }
+    let prec = digits.max(1) - 1;
+    if prec <= 30 {
+        use std::io::Write;
+        let mut buf = [0u8; 48];
+        let mut cur = std::io::Cursor::new(&mut buf[..]);
+        if write!(cur, "{:.*e}", prec, v).is_ok() {
+            let len = cur.position() as usize;
+            if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+                return s.parse().unwrap_or(v);
+            }
+        }
+    }
+    format!("{:.*e}", prec, v).parse().unwrap_or(v)
+}
 
 fn trapz(x: &[f64], y: &[f64]) -> f64 { (1..x.len().min(y.len())).map(|i| (x[i] - x[i - 1]) * (y[i] + y[i - 1]) / 2.0).sum() }
 /// The integral of y squared, exact for the straight lines between samples.
@@ -100,11 +115,21 @@ impl Sig {
         let (a, b) = (self.x[0], self.x[self.len() - 1]);
         let (lo, hi) = (from.unwrap_or(a).max(a), to.unwrap_or(b).min(b));
         if !(lo <= hi) { return Err(format!("the window {}..{} is outside the data ({a:e}..{b:e})", from.unwrap_or(a), to.unwrap_or(b))) }
-        let mut w = Sig { x: vec![], y: vec![], im: self.im.as_ref().map(|_| vec![]), log: self.log };
-        let mut push = |w: &mut Sig, x: f64| { w.x.push(x); w.y.push(value_at(&self.x, &self.y, x, self.log).unwrap_or(0.0));
-            if let (Some(wi), Some(si)) = (w.im.as_mut(), self.im.as_ref()) { wi.push(value_at(&self.x, si, x, self.log).unwrap_or(0.0)) } };
+        let start = self.x.partition_point(|&v| v <= lo);
+        let end = start + self.x[start..].partition_point(|&v| v < hi);
+        let cap = (end - start) + 1 + usize::from(hi > lo);
+        let mut w = Sig { x: Vec::with_capacity(cap), y: Vec::with_capacity(cap), im: self.im.as_ref().map(|_| Vec::with_capacity(cap)), log: self.log };
+        let push = |w: &mut Sig, x: f64| {
+            w.x.push(x);
+            w.y.push(value_at(&self.x, &self.y, x, self.log).unwrap_or(0.0));
+            if let (Some(wi), Some(si)) = (w.im.as_mut(), self.im.as_ref()) {
+                wi.push(value_at(&self.x, si, x, self.log).unwrap_or(0.0));
+            }
+        };
         push(&mut w, lo);
-        for i in 0..self.len() { if self.x[i] > lo && self.x[i] < hi { w.x.push(self.x[i]); w.y.push(self.y[i]); if let (Some(wi), Some(si)) = (w.im.as_mut(), self.im.as_ref()) { wi.push(si[i]) } } }
+        w.x.extend_from_slice(&self.x[start..end]);
+        w.y.extend_from_slice(&self.y[start..end]);
+        if let (Some(wi), Some(si)) = (w.im.as_mut(), self.im.as_ref()) { wi.extend_from_slice(&si[start..end]); }
         if hi > lo { push(&mut w, hi) }
         Ok(w)
     }
@@ -121,8 +146,19 @@ impl Sig {
         let s = self.span(); if !(s > 0.0) || !self.rising() { return self.y[self.len() - 1] }
         self.window(Some(self.x[self.len() - 1] - 0.02 * s), None).map(|w| w.mean()).unwrap_or(self.y[self.len() - 1])
     }
+    fn db_sample(&self, i: usize) -> f64 { 20.0 * self.im.as_ref().map_or(self.y[i].abs(), |m| self.y[i].hypot(m[i])).log10() }
+    fn db_at(&self, at: f64, log: bool) -> Option<f64> {
+        let n = self.len(); if n == 0 || at.is_nan() { return None }
+        let slack = (self.x[n - 1] - self.x[0]).abs() * 1e-9;
+        if at < self.x[0] - slack || at > self.x[n - 1] + slack { return None }
+        let i = self.x.partition_point(|v| *v <= at);
+        if i == 0 { return Some(self.db_sample(0)) }
+        if i >= n { return Some(self.db_sample(n - 1)) }
+        let (y0, y1) = (self.db_sample(i - 1), self.db_sample(i));
+        Some(y0 + (y1 - y0) * frac_x(self.x[i - 1], self.x[i], at, log))
+    }
     /// Gain in dB of each point (a real vector is taken as a magnitude).
-    pub fn db(&self) -> Vec<f64> { (0..self.len()).map(|i| 20.0 * self.im.as_ref().map_or(self.y[i].abs(), |m| self.y[i].hypot(m[i])).log10()).collect() }
+    pub fn db(&self) -> Vec<f64> { (0..self.len()).map(|i| self.db_sample(i)).collect() }
     /// Phase in degrees, unwrapped (0 for a real vector).
     pub fn phase(&self) -> Vec<f64> { match &self.im { Some(m) => unwrap_deg(&(0..self.len()).map(|i| m[i].atan2(self.y[i]).to_degrees()).collect::<Vec<_>>()), None => vec![0.0; self.len()] } }
 }
@@ -217,12 +253,12 @@ pub fn measure(name: &str, p: &Value, sig: &Sig) -> Result<Value, String> {
     let at = |what: &str| -> Result<f64, String> { let x = need(p, "x", what)?; if x < s.x[0] || x > s.x[s.len() - 1] { return Err(format!("x = {x:e} is outside the data ({:e}..{:e})", s.x[0], s.x[s.len() - 1])) } Ok(x) };
     match name {
         "at" => { let x = at("where to read the value")?;
-            if ac { Ok(json!({"db": value_at(&s.x, &s.db(), x, true), "deg": value_at(&s.x, &s.phase(), x, true)})) } else { n(value_at(&s.x, &s.y, x, s.log).unwrap_or(f64::NAN)) } }
-        "gain_at" => n(value_at(&s.x, &s.db(), at("the frequency")?, true).unwrap_or(f64::NAN)),
+            if ac { Ok(json!({"db": s.db_at(x, true), "deg": value_at(&s.x, &s.phase(), x, true)})) } else { n(value_at(&s.x, &s.y, x, s.log).unwrap_or(f64::NAN)) } }
+        "gain_at" => n(s.db_at(at("the frequency")?, true).unwrap_or(f64::NAN)),
         "phase_at" => n(value_at(&s.x, &s.phase(), at("the frequency")?, true).unwrap_or(f64::NAN)),
         "cross" => { let level = need(p, "level", "the level it crosses")?;
             let dir = match p["dir"].as_str().unwrap_or("any") { "rise" | "rising" | "up" => Dir::Rise, "fall" | "falling" | "down" => Dir::Fall, _ => Dir::Any };
-            let y = if ac { s.db() } else { s.y.clone() }; let all = crossings(&s.x, &y, level, dir, s.log);
+            let db_buf; let y: &[f64] = if ac { db_buf = s.db(); &db_buf } else { &s.y }; let all = crossings(&s.x, y, level, dir, s.log);
             match p["n"].as_u64() { Some(k) => all.get((k.max(1) - 1) as usize).map(|v| json!(v)).ok_or(format!("it crosses {level:e} {} time{} in the data, not {k}", all.len(), if all.len() == 1 { "" } else { "s" })),
                 None => Ok(json!(all.iter().take(20).collect::<Vec<_>>())) } }
         "min" => n(s.min()), "max" => n(s.max()), "mean" => n(s.mean()), "final" => n(s.settled()), "rms" => n(s.rms()),
@@ -239,8 +275,13 @@ pub fn measure(name: &str, p: &Value, sig: &Sig) -> Result<Value, String> {
                 Some(i) => { let (a, b) = ((s.y[i] - yf).abs() - tol, (s.y[i + 1] - yf).abs() - tol); n(interp_x(s.x[i], s.x[i + 1], a / (a - b), s.log) - t0) } } }
         "frequency" | "period" | "duty" => { let (t, level) = periods(s, p)?; let (first, last, k) = (t[0], t[t.len() - 1], (t.len() - 1) as f64);
             match name { "frequency" => n(k / (last - first)), "period" => n((last - first) / k),
-                _ => { let falls = crossings(&s.x, &s.y, level, Dir::Fall, s.log); let high: f64 = t.windows(2).map(|w| falls.iter().find(|f| **f > w[0] && **f <= w[1]).map_or(w[1] - w[0], |f| f - w[0])).sum(); n(high / (last - first) * 100.0) } } }
-        "dc_gain" => { let g = s.db()[0]; n(if p["linear"] == true { 10f64.powf(g / 20.0) } else { g }) }
+                _ => { let falls = crossings(&s.x, &s.y, level, Dir::Fall, s.log); let mut fi = 0usize; let mut high = 0.0;
+                    for w in t.windows(2) {
+                        while fi < falls.len() && falls[fi] <= w[0] { fi += 1; }
+                        high += if fi < falls.len() && falls[fi] <= w[1] { falls[fi] - w[0] } else { w[1] - w[0] };
+                    }
+                    n(high / (last - first) * 100.0) } } }
+        "dc_gain" => { let g = s.db_sample(0); n(if p["linear"] == true { 10f64.powf(g / 20.0) } else { g }) }
         "corner" | "f3db" => { let b = band(s, p)?; match (b.low, b.high) { (Some(l), Some(h)) => Ok(json!({"low": l, "high": h})), (l, h) => n(l.or(h).unwrap_or(f64::NAN)) } }
         "bandwidth" | "center" | "q" => { let b = band(s, p)?;
             match (b.low, b.high, name) { (None, Some(h), "bandwidth") => n(h), (Some(l), Some(h), "bandwidth") => n(h - l), (Some(l), Some(h), "center") => n((l * h).sqrt()), (Some(l), Some(h), _) => n((l * h).sqrt() / (h - l)),
@@ -286,13 +327,29 @@ pub fn minus(a: &Sig, b: &Sig) -> Sig {
 /// equal parts the axis is cut into (equal in log x for a frequency axis), so no peak or dip is lost to the sampling.
 pub fn pick(x: &[f64], ys: &[&[f64]], n: usize, log: bool) -> Vec<usize> {
     let len = x.len(); if len <= n.max(2) { return (0..len).collect() }
-    let per = 2 * ys.len().max(1); let buckets = (n.saturating_sub(2) / per).max(1);
+    let ny = ys.len();
+    let per = 2 * ny.max(1); let buckets = (n.saturating_sub(2) / per).max(1);
     let rising = x.windows(2).all(|w| w[1] >= w[0]) && x[len - 1] > x[0]; let log = log && rising && x[0] > 0.0;
-    let place = |i: usize| -> usize { let t = if !rising { i as f64 / len as f64 } else if log { (x[i] / x[0]).ln() / (x[len - 1] / x[0]).ln() } else { (x[i] - x[0]) / (x[len - 1] - x[0]) }; ((t * buckets as f64) as usize).min(buckets - 1) };
-    let mut ext: Vec<Option<(usize, usize)>> = vec![None; buckets * ys.len().max(1)];
-    for i in 0..len { let b = place(i);
-        for (k, y) in ys.iter().enumerate() { let e = &mut ext[b * ys.len() + k]; *e = Some(match *e { None => (i, i), Some((lo, hi)) => (if y[i] < y[lo] { i } else { lo }, if y[i] > y[hi] { i } else { hi }) }) } }
-    let mut out: Vec<usize> = ext.into_iter().flatten().flat_map(|(a, b)| [a, b]).chain([0, len - 1]).collect();
+    let x0 = x[0];
+    let buckets_f = buckets as f64;
+    let inv_len = buckets_f / len as f64;
+    let inv_lin = if rising && !log { buckets_f / (x[len - 1] - x0) } else { 0.0 };
+    let (ln_x0, inv_log) = if log { let a = x0.ln(); (a, buckets_f / (x[len - 1].ln() - a)) } else { (0.0, 0.0) };
+    let place = |i: usize| -> usize {
+        let pos = if !rising { i as f64 * inv_len } else if log { (x[i].ln() - ln_x0) * inv_log } else { (x[i] - x0) * inv_lin };
+        (pos as usize).min(buckets - 1)
+    };
+    let mut ext: Vec<Option<(usize, usize)>> = vec![None; buckets * ny.max(1)];
+    for i in 0..len {
+        let base = place(i) * ny;
+        for (k, y) in ys.iter().enumerate() {
+            let e = &mut ext[base + k];
+            *e = Some(match *e { None => (i, i), Some((lo, hi)) => (if y[i] < y[lo] { i } else { lo }, if y[i] > y[hi] { i } else { hi }) });
+        }
+    }
+    let mut out = Vec::with_capacity(buckets * per + 2);
+    for (a, b) in ext.into_iter().flatten() { out.push(a); out.push(b); }
+    out.push(0); out.push(len - 1);
     out.sort_unstable(); out.dedup(); out
 }
 /// A vector as at most `n` points, in columns: `{x, y}`, or `{f, db, deg}` of a complex one; `of` is how many it had.
@@ -546,5 +603,25 @@ mod tests {
         // a nested sweep (the axis starts over) is cut by position, and still within the count
         let x: Vec<f64> = (0..3000).map(|i| (i % 1000) as f64).collect(); let y: Vec<f64> = (0..3000).map(|i| i as f64).collect();
         let idx = pick(&x, &[&y], 30, false); assert!(idx.len() <= 30 && idx[0] == 0 && idx[idx.len() - 1] == 2999);
+    }
+    #[test] fn window_db_at_duty_linear_and_round_sig_edges() {
+        // window with duplicate edge samples and exact endpoints
+        let s = Sig::real(vec![0.0, 1.0, 1.0, 2.0, 3.0, 3.0], vec![0.0, 10.0, 12.0, 20.0, 30.0, 32.0]);
+        let w = s.window(Some(1.0), Some(3.0)).unwrap();
+        assert_eq!(w.x, vec![1.0, 2.0, 3.0]);
+        // db_at matches full db() vector interpolation at edges and interior points
+        let ac = tf(logs(10.0, 1e6, 20), |w| div((1.0, 0.0), (1.0, w / (2.0 * PI * 1e3))));
+        let full_db = ac.db();
+        for f in [10.0, 37.5, 1e3, 42_500.0, 1e6] {
+            assert_eq!(ac.db_at(f, true), value_at(&ac.x, &full_db, f, true));
+        }
+        // long pulse train duty cycle (O(P) scan)
+        let q = of(lin(0.0, 1.0, 20_001), |t| if (t * 1000.0).fract() < 0.25 { 1.0 } else { 0.0 });
+        close!(m("duty", json!({}), &q), 25.0, 1e-2);
+        // round_sig stack buffer and fallback across extreme exponents
+        assert_eq!(round_sig(1.23456e-300, 3), 1.23e-300);
+        assert_eq!(round_sig(-9.87654e200, 4), -9.877e200);
+        assert!(round_sig(f64::NAN, 4).is_nan());
+        assert!(round_sig(f64::INFINITY, 4).is_infinite());
     }
 }
