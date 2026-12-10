@@ -8,7 +8,7 @@ use crate::{
     screens::settings::Secret,
     theme, Backplane,
 };
-use gpui::{div, px, AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement, Styled};
+use gpui::{div, prelude::FluentBuilder, px, AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Styled};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -387,16 +387,19 @@ fn section_head(light: bool, title: String, right: Option<AnyElement>) -> AnyEle
     let c = |n: &str| theme::color(light, n);
     let mut row = div()
         .w_full()
-        .mt(px(14.))
-        .mb(px(6.))
-        .pb(px(4.))
-        .border_b_1()
-        .border_color(c("rule"))
+        .pt(px(16.))
+        .pb(px(6.))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(8.))
-        .child(div().text_size(tpx(11.)).text_color(c("dim")).child(title));
+        .child(
+            div()
+                .text_size(tpx(10.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(c("dim"))
+                .child(title.to_uppercase()),
+        );
     if let Some(el) = right {
         row = row.child(el);
     }
@@ -407,15 +410,34 @@ fn chip(light: bool, id: String, label: String, active: bool) -> gpui::Stateful<
     let c = |n: &str| theme::color(light, n);
     div()
         .id(gpui::SharedString::from(id))
-        .px(px(8.))
-        .py(px(3.))
+        .px(px(10.))
+        .py(px(4.))
         .border_1()
-        .border_color(if active { c("accent") } else { c("rule") })
-        .bg(if active { c("accent") } else { c("panel") })
-        .text_size(tpx(11.5))
-        .text_color(if active { c("on-accent") } else { c("dim") })
+        .border_color(if active { c("accent") } else { c("line") })
+        .bg(if active { c("accent") } else { c("raise") })
+        .text_size(tpx(12.))
+        .text_color(if active { c("on-accent") } else { c("text") })
         .cursor_pointer()
         .child(label)
+}
+
+fn switch_el(light: bool, id: String, is_on: bool) -> gpui::Stateful<gpui::Div> {
+    let c = |n: &str| theme::color(light, n);
+    let knob = div().size(px(12.)).bg(if is_on { gpui::rgb(0xffffff) } else { c("dim") });
+    div()
+        .id(gpui::SharedString::from(id))
+        .w(px(36.))
+        .h(px(20.))
+        .p(px(3.))
+        .flex()
+        .items_center()
+        .when(is_on, |d| d.justify_end())
+        .cursor_pointer()
+        .bg(if is_on { c("accent") } else { c("bg") })
+        .border_1()
+        .border_color(if is_on { c("accent") } else { c("rule") })
+        .hover(|s| s.border_color(if is_on { c("accent") } else { c("dim") }))
+        .child(knob)
 }
 
 /// Renders the 3-section Notifications & Push Diagnostics page in GPUI Settings.
@@ -455,7 +477,17 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
     }
 
     // 1. What to notify me about
-    out.push(section_head(light, t("push.ui.sec.categories"), None));
+    out.push(
+        div()
+            .w_full()
+            .pt(px(2.))
+            .pb(px(6.))
+            .text_size(tpx(10.5))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(c("dim"))
+            .child(t("push.ui.sec.categories").to_uppercase())
+            .into_any_element(),
+    );
 
     let all_off = st.map_or(false, |s| s.all_off);
     if all_off {
@@ -478,67 +510,51 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
 
     let empty_map = HashMap::new();
     let smap = settings.unwrap_or(&empty_map);
-    for cat in CATEGORIES {
+    let mut cat_card = div().w_full().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col();
+    let cat_len = CATEGORIES.len();
+    for (idx, cat) in CATEGORIES.iter().enumerate() {
         let on = is_category_on(smap, cat);
-        let key_on = format!("{}=on", cat.key);
-        let key_off = format!("{}=off", cat.key);
+        let next_val = if on { "off" } else { "on" };
+        let act_val = format!("{}={next_val}", cat.key);
         let k_str = cat.key.to_string();
-        let k_str2 = k_str.clone();
-        out.push(
-            div()
-                .w_full()
-                .py(px(7.))
-                .border_b_1()
-                .border_color(c("rule"))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().text_size(tpx(12.5)).text_color(c("text")).child(t(cat.title_key)))
-                        .child(div().text_size(tpx(11.5)).text_color(c("dim")).child(t(cat.note_key))),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .flex()
-                        .gap(px(4.))
-                        .child(
-                            chip(light, format!("cat-{}-on", cat.key), t("push.ui.on"), on).on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = STATE.lock().unwrap().status.as_mut() {
-                                        s.settings.insert(k_str.clone(), "on".into());
-                                        s.all_off = are_all_off(&s.settings);
-                                    }
-                                    send_act(&this.tx, "setting", &key_on);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            chip(light, format!("cat-{}-off", cat.key), t("push.ui.off"), !on).on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(s) = STATE.lock().unwrap().status.as_mut() {
-                                        s.settings.insert(k_str2.clone(), "off".into());
-                                        s.all_off = are_all_off(&s.settings);
-                                    }
-                                    send_act(&this.tx, "setting", &key_off);
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
-                )
-                .into_any_element(),
-        );
+        let next_owned = next_val.to_string();
+        let mut row = div()
+            .w_full()
+            .px(px(16.))
+            .py(px(12.))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(div().text_size(tpx(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(c("text")).child(t(cat.title_key)))
+                    .child(div().text_size(tpx(12.)).text_color(c("dim")).child(t(cat.note_key))),
+            )
+            .child(
+                switch_el(light, format!("cat-sw-{}", cat.key), on).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(s) = STATE.lock().unwrap().status.as_mut() {
+                            s.settings.insert(k_str.clone(), next_owned.clone());
+                            s.all_off = are_all_off(&s.settings);
+                        }
+                        send_act(&this.tx, "setting", &act_val);
+                        cx.notify();
+                    }),
+                ),
+            );
+        if idx + 1 < cat_len {
+            row = row.border_b_1().border_color(c("line"));
+        }
+        cat_card = cat_card.child(row);
     }
+    out.push(cat_card.into_any_element());
 
     // 2. While I'm active on desktop or web
     out.push(section_head(light, t("push.ui.sec.active"), None));
@@ -549,38 +565,67 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
     } else {
         t("push.ui.timeout.note")
     };
-    let mut presets_row = div().flex().flex_wrap().gap(px(4.));
-    for (val, lbl_key) in TIMEOUT_PRESETS {
+    let mut presets_row = div().flex().items_center().bg(c("bg")).border_1().border_color(c("line"));
+    for (pidx, (val, lbl_key)) in TIMEOUT_PRESETS.iter().enumerate() {
         let active = *val == cur_timeout;
         let act_val = format!("notify.desk.timeout.s={val}");
         let v_num: u64 = val.parse().unwrap_or(0);
         let v_owned = val.to_string();
-        presets_row = presets_row.child(
-            chip(light, format!("notify-timeout-{val}"), t(lbl_key), active).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if let Some(s) = STATE.lock().unwrap().status.as_mut() {
-                        s.timeout_s = v_num;
-                        s.settings.insert("notify.desk.timeout.s".into(), v_owned.clone());
-                    }
-                    send_act(&this.tx, "setting", &act_val);
-                    cx.notify();
-                }),
-            ),
-        );
+        let mut seg = div()
+            .id(gpui::SharedString::from(format!("notify-timeout-{val}")))
+            .px(px(12.))
+            .py(px(5.))
+            .text_size(tpx(12.))
+            .cursor_pointer()
+            .child(t(lbl_key));
+        if pidx > 0 {
+            seg = seg.border_l_1().border_color(c("line"));
+        }
+        seg = if active {
+            seg.bg(c("accent")).text_color(c("on-accent")).font_weight(gpui::FontWeight::SEMIBOLD)
+        } else {
+            seg.text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
+        };
+        presets_row = presets_row.child(seg.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                if let Some(s) = STATE.lock().unwrap().status.as_mut() {
+                    s.timeout_s = v_num;
+                    s.settings.insert("notify.desk.timeout.s".into(), v_owned.clone());
+                }
+                send_act(&this.tx, "setting", &act_val);
+                cx.notify();
+            }),
+        ));
     }
-    out.push(
-        div()
-            .w_full()
-            .py(px(7.))
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .child(div().text_size(tpx(12.5)).text_color(c("text")).child(t("push.ui.timeout.label")))
-            .child(presets_row)
-            .child(div().text_size(tpx(11.5)).text_color(c("dim")).child(timeout_note))
-            .into_any_element(),
-    );
+    let mut active_card = div()
+        .w_full()
+        .bg(c("panel"))
+        .border_1()
+        .border_color(c("line"))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .w_full()
+                .px(px(16.))
+                .py(px(12.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(div().text_size(tpx(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(c("text")).child(t("push.ui.timeout.label")))
+                        .child(div().text_size(tpx(12.)).text_color(c("dim")).child(timeout_note)),
+                )
+                .child(div().flex_shrink_0().child(presets_row)),
+        );
 
     if let Some(s) = st {
         let kind = s
@@ -612,20 +657,22 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                 line.push_str(&tf("push.ui.active.deferred", &[("count", s.deferred_count.into())]));
             }
         }
-        out.push(
+        active_card = active_card.child(
             div()
                 .w_full()
-                .p(px(8.))
-                .mb(px(6.))
-                .border_1()
-                .border_color(c("rule"))
-                .bg(c("panel"))
-                .text_size(tpx(11.5))
-                .text_color(c("dim"))
-                .child(line)
-                .into_any_element(),
+                .px(px(16.))
+                .py(px(9.))
+                .border_t_1()
+                .border_color(c("line"))
+                .bg(c("bg"))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().size(px(6.)).bg(if s.any_active { c("ok") } else { c("faint") }))
+                .child(div().text_size(tpx(11.5)).text_color(c("dim")).child(line)),
         );
     }
+    out.push(active_card.into_any_element());
 
     // 3. Devices & delivery
     let transport_pill = st.map(|s| {

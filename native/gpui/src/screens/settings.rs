@@ -331,9 +331,9 @@ fn slider_el(cx: &mut Context<Backplane>, light: bool, sl: &Slider) -> AnyElemen
     let n = format!("slider:{}", sl.name);
     div().id(SharedString::from(n.clone())).relative().w(px(SLIDER_W)).h(px(24.)).flex_none().cursor_pointer()
         .child(canvas(move |b, w, _| { SLIDER_BOX.with(|x| x.set((f32::from(b.left()), f32::from(b.size.width)))); crate::art::report(&n, b, w.scale_factor()); }, |_, _, _, _| {}).absolute().size_full())
-        // the track, filled up to the thumb
-        .child(div().absolute().left(px(THUMB / 2.)).right(px(THUMB / 2.)).top(px(10.)).h(px(4.)).bg(c("raise")).child(div().h_full().w(relative(f)).bg(c("accent"))))
-        .child(div().absolute().top(px(5.)).left(px(f * (SLIDER_W - THUMB))).size(px(THUMB)).bg(c("accent")).border_2().border_color(c("bg")))
+        // crisp square track with accent fill up to the square thumb
+        .child(div().absolute().left(px(THUMB / 2.)).right(px(THUMB / 2.)).top(px(10.)).h(px(4.)).bg(c("bg")).border_1().border_color(c("line")).child(div().h_full().w(relative(f)).bg(c("accent"))))
+        .child(div().absolute().top(px(5.)).left(px(f * (SLIDER_W - THUMB))).size(px(THUMB)).bg(if light { c("accent") } else { c("text") }).border_1().border_color(c("bg")))
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| { SLIDER_LAST.with(|l| l.set(down.value)); slider_set(this, &down, f32::from(e.position.x), cx) }))
         .on_drag(SliderDrag(sl.clone()), |_, _, _, cx| cx.new(|_| NoGhost))
         .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<SliderDrag>, _, cx| { let sl = e.drag(cx).0.clone(); slider_set(this, &sl, f32::from(e.event.position.x), cx) }))
@@ -1152,12 +1152,17 @@ const CHIPS_PER_LINE: usize = 6;
 /// `changed` has a mark after its label, and Reset when it says how (`reset`).
 /// `avail`: the width the row is laid out in (`Fit::rows`); `row_fit` decides from it whether the controls go beside the words or under them.
 pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, in_flight: Option<&ActionPending>, term: &super::term::Term, r: &Row, i: usize, avail: f32) -> AnyElement {
+    row_el_styled(cx, light, fields, select_ui, in_flight, term, r, i, avail, false, false)
+}
+
+/// Renders a Settings row either standalone (`in_card == false`, e.g. setup/onboard) or cleanly inside a `#13161b` section card (`in_card == true`).
+fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, select_ui: Option<&super::dropdown::SelectUi>, in_flight: Option<&ActionPending>, term: &super::term::Term, r: &Row, i: usize, avail: f32, in_card: bool, is_last: bool) -> AnyElement {
     // a row that is the body of the one above it (the hub's `sub`: a machine's sign-in panel under its step): the row as usual, set in by the
     // step's mark with a rule down its left
-    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - SUB_IN - 13.);
+    if r.raw["sub"] == true { let mut inner = r.clone(); inner.raw["sub"] = Value::Bool(false); let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - SUB_IN - 13., false, false);
         return div().ml(px(6.)).pl(px(SUB_IN)).border_l_1().border_color(theme::color(light, "rule")).child(e).into_any_element() }
     // a row drawn inside the card above it (a server's details): the row as usual, framed as the card's continuation
-    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - 26.); return super::cards::inside(light, e, r.kind == "actions") }
+    if r.raw["in"] == true { let mut inner = r.clone(); inner.raw["in"] = Value::Bool(false); let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &inner, i, avail - 26., false, false); return super::cards::inside(light, e, r.kind == "actions") }
     if !r.kind.is_empty() { if let Some(e) = super::cards::el(cx, light, fields, in_flight, r, i, avail) { return e } }
     let mut display = std::borrow::Cow::Borrowed(r);
     if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty()) {
@@ -1180,17 +1185,18 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     let has_ctrl_box = has_field || select.is_some();
     let controls = !r.buttons.is_empty() || has_ctrl_box || !r.qr.is_empty();
     if !controls && r.note.is_empty() && r.raw["step"].is_null() && setup_status(&r.raw).is_none() && !r.raw["readiness"].is_object() {
-        return words(cx, light, div().pt_4().pb_1().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), trs(&r.label)).into_any_element();
+        return section_micro_head(light, &trs(&r.label), None);
     }
-    // a paragraph that opens a group: the heading, its words under it, no hairline (it is not a setting)
+    // a paragraph that opens a group: uppercase section micro-header with crisp 1-line dim subtitle
     if r.raw["intro"] == true && !controls {
-        return div().pt_4().pb_1().flex().flex_col().gap_1().child(words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), trs(&r.label)))
-            .child(words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs(&r.note))).into_any_element();
+        return section_micro_head(light, &trs(&r.label), Some(trs(&r.note)));
     }
+    // when a row provides a searchable `select` dropdown (e.g. Time zone, Microphone), suppress the fallback chip wall
+    let show_buttons = select.is_none() && !r.buttons.is_empty();
     // a text field takes the room the controls have beside the words (a folder path or an address is longer than 260 px, and wrapped in the field)
-    let field_w = (avail - LABEL_MIN - GAP).clamp(260., CONTROLS_MAX).min(avail);
+    let field_w = (avail - LABEL_MIN - GAP).clamp(240., CONTROLS_MAX).min(avail);
     let slider = slider_of(&r.raw);
-    let btn_ws: Vec<f32> = r.buttons.iter().map(btn_w).collect();
+    let btn_ws: Vec<f32> = if show_buttons { r.buttons.iter().map(btn_w).collect() } else { vec![] };
     // short boxes (the hub's `w`: quiet hours' From and Until, a pairing code) at their own width on one line with the buttons, at the right
     // edge the row's chips share; a longer box before them keeps its own line above (`short_tail`)
     let short = if slider.is_none() { short_tail(&r.raw, r.fields.len()) } else { vec![] };
@@ -1198,25 +1204,25 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     let short = if r.fields[tail_at..].iter().all(|f| fields.contains_key(&f.name)) { short } else { vec![] };
     let line_w = if short.is_empty() { 0. } else { short_line_w(&short, &btn_ws) };
     // the last box and the buttons on one line, the box less the buttons' width (KiCad's path and Set); too narrow, the buttons go under it
-    let beside = if slider.is_none() && short.is_empty() && r.fields.last().map_or(false, |f| fields.contains_key(&f.name)) { field_beside(field_w, &btn_ws) } else { None };
-    let toggle = if slider.is_none() && beside.is_none() && short.is_empty() { on_off_switch(&r.buttons) } else { None };
-    // a slider and its buttons are one line: the slider then the chips; a toggle switch is compact (34px) + any trailing button
-    let widths: Vec<f32> = if slider.is_some() || beside.is_some() || !short.is_empty() { vec![] }
-        else if let Some((_, _, extra)) = &toggle { extra.iter().map(btn_w).chain(std::iter::once(34.0)).collect() }
+    let beside = if slider.is_none() && short.is_empty() && show_buttons && r.fields.last().map_or(false, |f| fields.contains_key(&f.name)) { field_beside(field_w, &btn_ws) } else { None };
+    let toggle = if slider.is_none() && beside.is_none() && short.is_empty() && show_buttons { on_off_switch(&r.buttons) } else { None };
+    // a slider and its buttons are one line: the slider then the chips; a toggle switch is compact (36px) + any trailing button
+    let widths: Vec<f32> = if slider.is_some() || beside.is_some() || !short.is_empty() || !show_buttons { vec![] }
+        else if let Some((_, _, extra)) = &toggle { extra.iter().map(btn_w).chain(std::iter::once(36.0)).collect() }
         else { btn_ws };
     // the room the boxes take: a long box's, or the short line's alone
     let field_room = if short.is_empty() { field_w } else if tail_at == 0 { line_w } else { field_w.max(line_w) };
     let slider_w = slider.as_ref().map_or(0., |_| SLIDER_W + r.buttons.iter().map(|b| 8. + chip_w(&trs(&b.label))).sum::<f32>());
     let RowFit { stack, lines } = row_fit(avail, &widths, if has_ctrl_box { field_room } else { slider_w }, if r.qr.is_empty() { 0. } else { qr_w(r.qr.len()) });
     // the words keep their least width beside the controls (never squeezed to a letter a line), or the whole row's under a stack
-    let mut left = div().flex().flex_col().gap_1().min_w_0();
+    let mut left = div().flex().flex_col().gap(px(3.)).min_w_0();
     // beside the controls, the words get the row's width less the controls' (their widest line, field or QR code), as a fixed width: a flex
     // share alone let a long note be measured wider than its column in setup's page, and run on under the button
     let right_w = { let mut at = 0; let mut w = 0f32; for &n in &lines { w = w.max(widths[at..at + n].iter().sum::<f32>() + 4. * (n.max(1) - 1) as f32); at += n; }
         w.max(if has_ctrl_box { field_room } else { slider_w }).max(if r.qr.is_empty() { 0. } else { qr_w(r.qr.len()) }) };
     left = if stack { left.w_full() } else { left.flex_none().w(px((avail - GAP - right_w).max(LABEL_MIN))) };
     if !r.label.is_empty() {
-        let label = words(cx, light, div().text_size(crate::scale::tpx(13.)), trs(&r.label));
+        let label = words(cx, light, div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")), trs(&r.label));
         // a step of a set-up list (the hub's `step`): a tick in a filled box when done, an empty box when still to do, before its label
         let label = match r.raw["step"].as_str() {
             Some(st) => { let done = st == "done";
@@ -1238,14 +1244,14 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
         };
     }
     if let Some((status,tone)) = setup_status(&r.raw) {
-        let badge = div().flex().items_center().gap_1().px_2().py(px(2.)).border_1().border_color(c("line")).text_color(c(tone)).text_size(crate::scale::tpx(11.)).child(crate::i18n::t(status));
+        let badge = div().flex().items_center().gap_1().px_2().py(px(2.)).bg(c("bg")).border_1().border_color(c(tone)).text_color(c(tone)).text_size(crate::scale::tpx(10.5)).child(crate::i18n::t(status));
         left = left.child(div().flex().child(badge));
     }
     if let Some(code) = r.raw["deviceCode"].as_str().filter(|s| !s.is_empty() && r.raw["phase"] == "device-code") {
         let id = SharedString::from(format!("device-code-{i}"));
         let copy = super::copyable::chip(div().id(id.clone()).px_2().py_1().cursor_pointer(), light, trs("Copy"), id, code.to_owned(), cx);
         left = left.child(div().flex().items_center().gap_2().child(div().flex_none().whitespace_nowrap().px_2().py_1()
-            .border_1().border_color(c("line")).bg(c("raise")).font(crate::art::mono_font()).text_size(crate::scale::tpx(20.)).child(code.to_owned())).child(copy));
+            .border_1().border_color(c("line")).bg(c("bg")).font(crate::art::mono_font()).text_size(crate::scale::tpx(20.)).child(code.to_owned())).child(copy));
     }
     let readiness = &r.raw["readiness"];
     for (n,check) in readiness["checks"].as_array().into_iter().flatten().enumerate() {
@@ -1274,8 +1280,8 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     if let Some(p) = r.raw["progress"].as_f64() {
         let p = p.clamp(0., 1.) as f32;
         let fill = if r.raw["phase"] == "retrying" { c("warn") } else { c("accent") };
-        left = left.child(div().id(SharedString::from(format!("row-progress-{i}"))).mt_1().h(px(4.)).w_full().max_w(px(360.)).rounded(px(2.)).bg(c("raise"))
-            .child(div().h_full().rounded(px(2.)).bg(fill).w(relative(p))));
+        left = left.child(div().id(SharedString::from(format!("row-progress-{i}"))).mt_1().h(px(4.)).w_full().max_w(px(360.)).bg(c("bg")).border_1().border_color(c("line"))
+            .child(div().h_full().bg(fill).w(relative(p))));
     }
     // a quiet way out under the words (not a button: the row's own action, or none, stays the thing to press)
     if let Some(l) = r.raw["sublink"].as_object() {
@@ -1289,20 +1295,20 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     if let (Some(sel), Some(su)) = (&select, select_ui) {
         right = right.child(super::dropdown::control(cx, light, sel, su, field_w));
     }
+    let input_bg = if in_card { c("bg") } else { c("raise") };
     let last = r.fields.len().saturating_sub(1);
     for (k, f) in r.fields.iter().enumerate() {
         if !short.is_empty() && k >= tail_at { break }
         let Some(slot) = fields.get(&f.name) else { continue };
-        // the line is as wide as a box alone, so the box starts where the boxes above it (and on the rows around) start; the buttons take
-        // what they are drawn at and the box the rest (`beside` is the least it gets, from the buttons' estimated widths)
         match beside.filter(|_| k == last) {
-            Some(w) => right = right.child(div().w(px(field_w)).max_w_full().flex().items_center().gap_1().child(div().flex_1().min_w(px(w.min(FIELD_MIN))).px_2().py_1().bg(c("raise")).child(slot.input.clone()))
+            Some(w) => right = right.child(div().w(px(field_w)).max_w_full().flex().items_center().gap_1()
+                .child(div().flex_1().min_w(px(w.min(FIELD_MIN))).px_2().py(px(5.)).bg(input_bg).border_1().border_color(c("line")).child(slot.input.clone()))
                 .children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, in_flight)).collect::<Vec<_>>())),
-            None => right = right.child(div().w(px(field_w)).max_w_full().px_2().py_1().bg(c("raise")).child(slot.input.clone())),
+            None => right = right.child(div().w(px(field_w)).max_w_full().px_2().py(px(5.)).bg(input_bg).border_1().border_color(c("line")).child(slot.input.clone())),
         }
     }
     if !short.is_empty() {
-        let boxes = r.fields[tail_at..].iter().zip(&short).filter_map(|(f, &w)| fields.get(&f.name).map(|slot| div().flex_none().w(px(w)).px_2().py_1().bg(c("raise")).child(slot.input.clone()).into_any_element())).collect::<Vec<_>>();
+        let boxes = r.fields[tail_at..].iter().zip(&short).filter_map(|(f, &w)| fields.get(&f.name).map(|slot| div().flex_none().w(px(w)).px_2().py(px(5.)).bg(input_bg).border_1().border_color(c("line")).child(slot.input.clone()).into_any_element())).collect::<Vec<_>>();
         right = right.child(div().flex().items_center().gap_1().children(boxes).children(r.buttons.iter().enumerate().map(|(j, b)| chip_el(cx, light, i, j, b, in_flight)).collect::<Vec<_>>()));
     }
     // the note under the code (code, address, until when) wraps in the room planned for the controls: one line of it widened the column past the dialog
@@ -1311,25 +1317,35 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
     if let Some(sl) = &slider {
         right = right.child(div().flex().items_center().gap_2().child(slider_el(cx, light, sl)).children(r.buttons.iter().enumerate().map(|(j, b)| {
             let b2 = b.clone();
-            let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer();
-            let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
+            let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(4.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
+            let d = if b.on { d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD) }
+                else { d.bg(if in_card { c("bg") } else { c("raise") }).border_color(c("line")).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text"))) };
             d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
         })));
     } else if let Some((is_on, target, extra)) = toggle {
         right = right.child(div().flex().items_center().when(!stack, |d| d.justify_end()).gap_2()
             .children(extra.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, k + 2, b, in_flight)).collect::<Vec<_>>())
             .child(toggle_switch_el(cx, light, i, is_on, target)));
-    } else if !r.buttons.is_empty() {
-        // (not a wrapping flex row: it does not grow its parent's height in gpui, and the next row would be drawn over it)
-        // chips in lines packed to the room they have (row_fit), at most CHIPS_PER_LINE each (none when they are on the box's line)
-        let mut start = 0;
-        for n in lines {
-            let (first, chunk) = (start, &r.buttons[start..start + n]); start += n;
-            right = right.child(div().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b, in_flight)).collect::<Vec<_>>()));
+    } else if show_buttons {
+        let seg = !has_ctrl_box && lines.len() == 1 && is_segmented_choices(&r.buttons);
+        if seg {
+            right = right.child(segmented_el(cx, light, i, &r.buttons, in_flight));
+        } else {
+            // (not a wrapping flex row: it does not grow its parent's height in gpui, and the next row would be drawn over it)
+            // chips in lines packed to the room they have (row_fit), at most CHIPS_PER_LINE each (none when they are on the box's line)
+            let mut start = 0;
+            for n in lines {
+                let (first, chunk) = (start, &r.buttons[start..start + n]); start += n;
+                right = right.child(div().flex().when(!stack, |d| d.justify_end()).gap_1().children(chunk.iter().enumerate().map(|(k, b)| chip_el(cx, light, i, first + k, b, in_flight)).collect::<Vec<_>>()));
+            }
         }
     }
     let line = if stack { div().flex().flex_col().gap_2() } else { div().flex().items_center().justify_between().gap(px(GAP)) };
     let head = line.child(left).child(right);
+    let pad_border = |d: Div| -> Div {
+        let d = if in_card { d.px_4().py_3() } else { d.py_3() };
+        if is_last { d } else { d.border_b_1().border_color(c("line")) }
+    };
     if let Some(st) = r.raw["signinTerm"].as_object() {
         let (key, title, machine) = (
             st.get("key").and_then(Value::as_str).unwrap_or(""),
@@ -1337,13 +1353,65 @@ pub(crate) fn row_el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<
             st.get("machineName").and_then(Value::as_str).unwrap_or(""),
         );
         if !key.is_empty() {
-            return div().flex().flex_col().py_3().border_b_1().border_color(c("line"))
+            return pad_border(div().flex().flex_col())
                 .child(head)
                 .child(super::term::signin_term_el(cx, term, light, key, title, machine))
                 .into_any_element();
         }
     }
-    head.py_3().border_b_1().border_color(c("line")).into_any_element()
+    pad_border(head).into_any_element()
+}
+
+/// Crisp uppercase tracked section micro-header rendered outside/above a `#13161b` card.
+pub(crate) fn section_micro_head(light: bool, label: &str, note: Option<String>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let mut col = div().pt_4().pb(px(6.)).flex().flex_col().gap(px(3.))
+        .child(div().text_size(crate::scale::tpx(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(label.to_uppercase()));
+    if let Some(n) = note.filter(|s| !s.is_empty()) {
+        col = col.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(n));
+    }
+    col.into_any_element()
+}
+
+/// Whether a single-line list of buttons is a mutually exclusive option group (e.g. Theme, Language, Font, Sidebar, Update channel)
+/// that should render as one joined square segmented control.
+pub fn is_segmented_choices(buttons: &[Btn]) -> bool {
+    if !(2..=6).contains(&buttons.len()) { return false }
+    if buttons.iter().any(|b| b.action == "copy" || b.action.is_empty()) { return false }
+    let same_kind = buttons.iter().all(|b| b.action == buttons[0].action)
+        && (buttons[0].action == "setting" || buttons[0].action.starts_with("local:"));
+    if !same_kind { return false }
+    // Every button sets the same setting key (for `setting k=v`) or same local action
+    if buttons[0].action == "setting" {
+        let Some(k0) = buttons[0].value.split('=').next() else { return false };
+        if !buttons.iter().all(|b| b.value.split('=').next() == Some(k0)) { return false }
+    }
+    let lit = buttons.iter().filter(|b| b.on).count();
+    lit <= 1
+}
+
+/// Joined square segmented control matching Backplane's CAD/industrial visual system.
+fn segmented_el(cx: &mut Context<Backplane>, light: bool, i: usize, buttons: &[Btn], in_flight: Option<&ActionPending>) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    div().flex().items_center().bg(c("bg")).border_1().border_color(c("line"))
+        .children(buttons.iter().enumerate().map(|(j, b)| {
+            let b2 = b.clone();
+            let pending = in_flight.and_then(|p| p.label_for(&b.action, &b.value));
+            let label = pending.map(trs).unwrap_or_else(|| trs(&b.label));
+            let mut seg = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.)).whitespace_nowrap().cursor_pointer();
+            if j > 0 { seg = seg.border_l_1().border_color(c("line")); }
+            seg = if b.on {
+                seg.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
+            } else {
+                seg.text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
+            };
+            if crate::art::rects_on() {
+                let n = format!("btn:{}:{}", b.action, b.value);
+                seg = seg.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full());
+            }
+            seg.child(label).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
+        }).collect::<Vec<_>>())
+        .into_any_element()
 }
 /// A note through the catalog line by line when its lines are messages of their own (the hub puts a sentence on a line under a status: CAD's
 /// "Empty looks for it."; whole, a status template would take the sentence for part of its path), else whole.
@@ -1355,24 +1423,29 @@ pub fn tr_lines(note: &str) -> String {
     let lines = note.split('\n').map(line).collect::<Vec<_>>().join("\n");
     if lines != note { lines } else { trs(note) }
 }
-/// Detects a pure On/Off button pair (optionally followed by an action chip like "Test sound") so it renders as a crisp toggle switch.
+/// Detects a pure On/Off (or Off/On) button pair (optionally followed by an action chip like "Test sound") so it renders as a crisp toggle switch.
 pub fn on_off_switch(buttons: &[Btn]) -> Option<(bool, Btn, &[Btn])> {
     if buttons.len() >= 2 && buttons[0].label.eq_ignore_ascii_case("on") && buttons[1].label.eq_ignore_ascii_case("off") {
         let is_on = buttons[0].on;
         let target = if is_on { buttons[1].clone() } else { buttons[0].clone() };
         return Some((is_on, target, &buttons[2..]));
     }
+    if buttons.len() >= 2 && buttons[0].label.eq_ignore_ascii_case("off") && buttons[1].label.eq_ignore_ascii_case("on") {
+        let is_on = buttons[1].on;
+        let target = if is_on { buttons[0].clone() } else { buttons[1].clone() };
+        return Some((is_on, target, &buttons[2..]));
+    }
     None
 }
-/// Square-corner toggle switch matching cards.rs: accent fill when on, muted surface when off.
+/// Square-corner toggle switch matching Backplane's CAD/industrial aesthetic: accent fill when on, recessed dark track when off.
 fn toggle_switch_el(cx: &mut Context<Backplane>, light: bool, i: usize, is_on: bool, target: Btn) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let knob = div().size(px(12.)).bg(if is_on { gpui::rgb(0xffffff) } else { c("dim") });
-    let track = div().id(SharedString::from(format!("set-sw-{i}"))).w(px(34.)).h(px(20.)).p(px(3.)).flex().items_center()
+    let track = div().id(SharedString::from(format!("set-sw-{i}"))).w(px(36.)).h(px(20.)).p(px(3.)).flex().items_center()
         .when(is_on, |d| d.justify_end()).cursor_pointer()
-        .bg(if is_on { c("accent") } else { c("raise") })
-        .border_1().border_color(if is_on { c("accent") } else { c("line") })
-        .hover(|s| s.border_color(c("dim"))).child(knob);
+        .bg(if is_on { c("accent") } else { c("bg") })
+        .border_1().border_color(if is_on { c("accent") } else { c("rule") })
+        .hover(|s| s.border_color(if is_on { c("accent") } else { c("dim") })).child(knob);
     let track = if crate::art::rects_on() {
         let n = format!("btn:{}:{}", target.action, target.value);
         track.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full())
@@ -1385,20 +1458,24 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
     // Read-only active status badge (e.g. "In use" on Hubs): render as a subtle status pill, not a primary CTA button.
     if b.action.is_empty() && b.on {
         return div().id(SharedString::from(format!("set-{i}-{j}"))).px_2().py(px(3.)).flex().items_center().gap(px(5.))
-            .bg(c("raise")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("ok"))
+            .bg(c("bg")).border_1().border_color(c("ok")).text_size(crate::scale::tpx(11.)).text_color(c("ok"))
             .child(div().size(px(6.)).bg(c("ok"))).child(trs(&b.label)).into_any_element();
     }
     if let Some(pending) = in_flight.and_then(|p| p.label_for(&b.action, &b.value)) {
-        let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py_1().text_size(crate::scale::tpx(12.))
-            .flex().items_center().gap(px(6.)).cursor_default().opacity(0.68);
-        let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("dim")) };
+        let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.))
+            .flex().items_center().gap(px(6.)).cursor_default().opacity(0.68).border_1();
+        let d = if b.on { d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).border_color(c("line")).text_color(c("dim")) };
         let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
         let dot = div().size(px(6.)).bg(if b.on { c("on-accent") } else { c("accent") });
         return d.child(dot).child(trs(pending)).into_any_element();
     }
     let b2 = b.clone();
-    let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer();
-    let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
+    let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
+    let d = if b.on {
+        d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
+    } else {
+        d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line")).border_color(c("rule")))
+    };
     // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only), named by what it does: `btn:<action>:<value>`; kept too as a place a
     // scripted pointer press can aim at (`{"pointer":"btn:<action>:<value>"}`: a real press on the drawn button, not the action sent past it)
     let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
@@ -1503,6 +1580,81 @@ pub fn page_rows(settings: &Value, ui: &SettingsUi, local: &crate::local::Local,
     PageRows { page, on_page, title_now, list, more }
 }
 
+/// Whether a row is a standalone custom card/block (MCP/Skills cards, Fleet Update card, notices, sub-rows) that manages its own framing.
+fn is_standalone_row(r: &Row) -> bool {
+    !r.kind.is_empty() || r.raw["in"] == true || r.raw["sub"] == true
+}
+
+/// Legacy Notifications rows already rendered with richer diagnostics by `notify_diag::render_page`.
+fn is_notify_diag_dup(r: &Row) -> bool {
+    matches!(
+        r.label.as_str(),
+        "This device" | "Notify me for" | "Needs me" | "Settled" | "Reminders" | "Everything" | "Phones" | "iPhones that hear a push" // i18n-ok: hub row label match
+    )
+}
+
+/// Groups consecutive settings rows into crisp `#13161b` square-corner cards (`1px solid --line`), with uppercase tracked micro-headers outside each card.
+fn render_sectioned(
+    cx: &mut Context<Backplane>,
+    light: bool,
+    fields: &HashMap<String, FieldSlot>,
+    select_ui: Option<&super::dropdown::SelectUi>,
+    in_flight: Option<&ActionPending>,
+    term: &super::term::Term,
+    list: &[Row],
+    indices: &[usize],
+    id_base: usize,
+    lit: Option<usize>,
+    row_id: &impl Fn(usize) -> SharedString,
+    avail: f32,
+) -> Vec<AnyElement> {
+    let c = |n: &str| theme::color(light, n);
+    let card_avail = (avail - 34.).max(160.);
+    let mut out: Vec<AnyElement> = Vec::new();
+    let mut buf: Vec<(usize, usize)> = Vec::new();
+    let flush = |buf: &mut Vec<(usize, usize)>, out: &mut Vec<AnyElement>, cx: &mut Context<Backplane>| {
+        if buf.is_empty() { return }
+        let len = buf.len();
+        let children: Vec<AnyElement> = buf.drain(..).enumerate().map(|(pos, (k, idx))| {
+            let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &list[idx], id_base + k, card_avail, true, pos + 1 == len);
+            let d = div().id(row_id(idx));
+            if lit == Some(idx) {
+                d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element()
+            } else {
+                d.child(e).into_any_element()
+            }
+        }).collect();
+        out.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(children).into_any_element());
+    };
+    for (k, &idx) in indices.iter().enumerate() {
+        let r = &list[idx];
+        if is_heading(r) {
+            flush(&mut buf, &mut out, cx);
+            let first = out.is_empty();
+            let note = (r.raw["intro"] == true && !r.note.is_empty()).then(|| trs(&r.note));
+            let mut hdr = div().pt(px(if first { 2. } else { 18. })).pb(px(6.)).flex().flex_col().gap(px(3.))
+                .child(div().text_size(crate::scale::tpx(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs(&r.label).to_uppercase()));
+            if let Some(n) = note {
+                hdr = hdr.child(words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), n));
+            }
+            out.push(div().id(row_id(idx)).child(hdr).into_any_element());
+        } else if is_standalone_row(r) {
+            flush(&mut buf, &mut out, cx);
+            let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, r, id_base + k, avail, false, false);
+            let d = div().id(row_id(idx));
+            out.push(if lit == Some(idx) {
+                d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element()
+            } else {
+                d.child(e).into_any_element()
+            });
+        } else {
+            buf.push((k, idx));
+        }
+    }
+    flush(&mut buf, &mut out, cx);
+    out
+}
+
 pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, term: &super::term::Term, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>) -> Option<AnyElement> {
     prof!("ui.settings");
     let hub_on = settings.is_object();
@@ -1525,89 +1677,108 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         else if nth == 0 { SharedString::from(format!("set-row-{slug}")) }
         else { SharedString::from(format!("set-row-{slug}-{nth}")) }
     };
-    let lit_el = |i: usize, e: AnyElement| {
-        let d = div().id(row_id(i));
-        if lit == Some(i) { d.mx(px(-8.)).pl(px(6.)).pr(px(8.)).border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element() } else { d.child(e).into_any_element() }
-    };
     // the rarely needed rows (`adv`) after a fold line, in their order; ids by index over both, so no two rows share one
     let (main, folded): (Vec<usize>, Vec<usize>) = (0..list.len()).partition(|&i| !is_adv(&list[i]));
     let hubs_rows = super::hubpick::rows_on(hub_list, on_home);
     let on_notify = !on_hubs && !on_acct && !on_perms && !on_keys && page == "notifications";
+    let card_avail = (fit.rows - 34.).max(160.);
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
-        let mut head_items = super::enterprise::section(cx, light, &acct.enterprise);
-        head_items.extend(hubs_rows.iter().enumerate().map(|(i, r)| row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, r, i, fit.rows)));
-        let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], hubs_rows.len() + k, fit.rows); lit_el(i, e) }));
+        let mut out: Vec<AnyElement> = vec![section_micro_head(light, &trs("Backplane Enterprise"), None)];
+        out.extend(super::enterprise::section(cx, light, &acct.enterprise));
+        if !hubs_rows.is_empty() {
+            out.push(section_micro_head(light, &trs("Hubs"), None));
+            let hlen = hubs_rows.len();
+            let hrows: Vec<AnyElement> = hubs_rows.iter().enumerate().map(|(i, r)| {
+                row_el_styled(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, r, i, card_avail, true, i + 1 == hlen)
+            }).collect();
+            out.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hrows).into_any_element());
+        }
+        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, hubs_rows.len(), lit, &row_id, fit.rows));
         out
     } else if on_acct || page == "accounts" {
         let head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
-        out.extend(main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], k, fit.rows); lit_el(i, e) }));
+        out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_id, fit.rows));
         out
     } else if on_perms {
         crate::approval_cards_view::render_permissions_page(cx, light)
     } else if on_notify {
         let mut v = super::notify_diag::render_page(cx, light);
         let local_notify = device_section("notifications", &dev_rows);
-        for (k, r) in local_notify.iter().enumerate() {
-            v.push(row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, r, 100 + k, fit.rows));
+        if !local_notify.is_empty() {
+            v.push(section_micro_head(light, &trs("This device"), None));
+            let llen = local_notify.len();
+            let lrows: Vec<AnyElement> = local_notify.iter().enumerate().map(|(k, r)| {
+                row_el_styled(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, r, 100 + k, card_avail, true, k + 1 == llen)
+            }).collect();
+            v.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(lrows).into_any_element());
+        }
+        // Preserve hub's Sounds, Quiet hours, Time zone, and Urgent asks (deduping only rows already shown by notify_diag above)
+        let extra_main: Vec<usize> = main.iter().copied().filter(|&i| !list[i].local && !is_notify_diag_dup(&list[i])).collect();
+        if !extra_main.is_empty() {
+            v.push(section_micro_head(light, &trs("Quiet hours"), None));
+            v.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &extra_main, 200, lit, &row_id, fit.rows));
         }
         v
     } else {
-        let mut out: Vec<AnyElement> = main.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], k, fit.rows); lit_el(i, e) }).collect();
+        let mut out = render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_id, fit.rows);
         if page == "agents" {
-            out.push(div().pt_4().pb_1().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Permissions").to_uppercase()).into_any_element());
-            out.extend(crate::approval_cards_view::render_permissions_page(cx, light));
+            out.push(section_micro_head(light, &trs("Permissions"), None));
+            let perm_els = crate::approval_cards_view::render_permissions_page(cx, light);
+            out.push(div().bg(c("panel")).border_1().border_color(c("line")).p_3().flex().flex_col().gap_2().children(perm_els).into_any_element());
         }
         out
     };
-    if !on_hubs && !on_acct && !on_perms && !on_notify && !folded.is_empty() {
+    let folded_visible: Vec<usize> = if on_notify {
+        folded.iter().copied().filter(|&i| !is_notify_diag_dup(&list[i])).collect()
+    } else {
+        folded.clone()
+    };
+    if !on_hubs && !on_acct && !on_perms && !folded_visible.is_empty() {
         let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
-        els.push(adv_el(cx, light, &page, folded.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
-        if open { els.extend(folded.iter().enumerate().map(|(k, &i)| { let e = row_el(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list[i], main.len() + k, fit.rows); lit_el(i, e) })); }
+        els.push(adv_el(cx, light, &page, folded_visible.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
+        if open {
+            els.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &folded_visible, main.len() + 300, lit, &row_id, fit.rows));
+        }
     }
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
     if more > 0 { els.push(words(cx, light, div().py_2().text_color(c("dim")), tf("gpui.settings.more", &[("n", more.into())])).into_any_element()); }
-    // the left nav
-    let mut nav = div().id("settings-nav").flex().flex_col().gap(px(2.)).p_3().w(px(fit.nav)).flex_shrink_0().min_h_0().overflow_y_scroll().overflow_x_hidden().border_r_1().border_color(c("line"));
+    // Left navigation rail on elevated `#13161b` panel surface
+    let mut nav = div().id("settings-nav").flex().flex_col().gap(px(2.)).px_3().py_3().w(px(fit.nav)).flex_shrink_0().min_h_0().overflow_y_scroll().overflow_x_hidden().bg(c("panel")).border_r_1().border_color(c("line"));
     if let Some(input) = &ui.search {
-        let bx = div().h(crate::scale::tpx(32.)).flex().items_center().gap_2().px_2().mb_2().bg(c("raise")).border_1()
+        let bx = div().h(crate::scale::tpx(32.)).flex().items_center().gap_2().px_2().mb_2().bg(c("bg")).border_1()
             .border_color(c(if ui.q.is_empty() { "line" } else { "accent" }))
             .hover(|s| s.border_color(c(if ui.q.is_empty() { "dim" } else { "accent" })));
-        // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only): `set-search`, where a pointer press puts the keys. In the control
-        // list too (`art::probe_rect`): a `pointer` step aims only at those, and without it the press went nowhere, the keys were typed
-        // into nothing and the scenario's Escape shut Settings
         let bx = if crate::art::rects_on() { bx.relative().child(crate::art::probe_rect("set-search".into())).child(canvas(|_, _, _| (), |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report("set-search", r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { bx };
+        let kbd_hint = ui.q.is_empty().then(|| div().flex_none().px(px(4.)).py(px(1.)).bg(c("panel")).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(if crate::keys::mac() { "⌘F" } else { "Ctrl+F" })); // i18n-ok: keyboard shortcut
         let clear = (!ui.q.is_empty()).then(|| div().id("set-search-clear").px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text"))).child(crate::art::icon("x", 12., c("dim"))).on_click(cx.listener(|this, _, _, cx| { escape_search(this, cx); focus_search(this, cx); })));
-        nav = nav.child(bx.child(crate::art::icon("search", 14., c("dim"))).child(div().flex_1().min_w_0().child(input.clone())).children(clear));
+        nav = nav.child(bx.child(crate::art::icon("search", 13., c("dim"))).child(div().flex_1().min_w_0().child(input.clone())).children(kbd_hint).children(clear));
     }
     let lines = nav_lines(if hub_on { &ui.nav } else { &[] }, &ui.groups, &ui.finds, &ui.akas, &device_finds(&dev_rows), &ui.q);
-    // while something is typed every page stays where it is: the ones with nothing found dimmed, the others with how many were found
     let searching = !ui.q.trim().is_empty();
     let results_active = results_shown(ui);
     for (n, line) in lines.iter().enumerate() {
         match line {
-            NavLine::Head(h) => nav = nav.child(div().px_3().pt(px(if n == 0 { 2. } else { 8. })).pb(px(2.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(group_name(h).to_uppercase())),
+            NavLine::Head(h) => nav = nav.child(div().px_2().pt(px(if n == 0 { 4. } else { 12. })).pb(px(3.)).text_size(crate::scale::tpx(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c("faint")).child(group_name(h).to_uppercase())),
             NavLine::Item { id, title, hits } => {
                 let on = !results_active && match id.as_str() { "@keys" => on_keys, "@hubs" => on_hubs, "@accounts" => on_acct, "@permissions" => on_perms, p => !on_keys && !on_acct && !on_hubs && !on_perms && p == page };
                 let none = searching && hits.is_empty();
-                // each entry its own element id, this app's pages keeping their `@`: the hub's API keys page is `keys`, and Keyboard as `set-nav-keys` too
-                // took its clicks (two elements of one id: the press went to Keyboard's, so the API keys row never opened)
                 let el_id = nav_el_id(id);
-                let item = div().id(SharedString::from(el_id)).relative().flex().items_start().gap_3().px_3().py(px(3.)).cursor_pointer().text_size(crate::scale::tpx(13.)).border_l_2().border_color(c(if on { "accent" } else { "bg" }));
-                let item = if on { item.bg(c("raise")) } else { item.text_color(c(if none { "faint" } else { "text" })).hover(|s| s.bg(c("panel"))) };
-                // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only), named as its control is: `set-nav:<page>` (a GPUI_RECT line, and the
-                // control list's rect: `art::probe_rect`)
+                let item = div().id(SharedString::from(el_id)).relative().flex().items_start().gap(px(10.)).px_2().py(px(5.)).cursor_pointer().text_size(crate::scale::tpx(13.)).border_l_2().border_color(if on { c("accent") } else { gpui::Rgba { a: 0., ..c("accent") } });
+                let item = if on {
+                    item.bg(c("raise")).text_color(c("text")).font_weight(FontWeight::MEDIUM)
+                } else {
+                    item.text_color(c(if none { "faint" } else { "dim" })).hover(|s| s.bg(c("raise")).text_color(c("text")))
+                };
                 let item = if crate::art::rects_on() { let rn = format!("set-nav:{id}"); item.child(crate::art::probe_rect(rn.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&rn, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { item };
-                // how many were found, on the title's first line in the entry's right margin (over it, so no title wraps or moves while searching)
-                let count = (searching && !hits.is_empty()).then(|| div().absolute().right(px(4.)).top(px(3. + (13. - 11.) * NAV_LINE * crate::scale::s() / 2.)).text_size(crate::scale::tpx(11.)).text_color(c("accent")).child(hits.len().to_string()));
+                let count = (searching && !hits.is_empty()).then(|| div().absolute().right(px(6.)).top(px(6.)).px(px(5.)).py(px(1.)).bg(c("bg")).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("accent")).child(hits.len().to_string()));
                 let to = id.clone();
-                nav = nav.child(item.child(nav_icon_el(crate::art::icon(nav_icon(id), 16., c(if on { "accent" } else if none { "faint" } else { "dim" })))).child(nav_title(title)).children(count)
+                nav = nav.child(item.child(nav_icon_el(crate::art::icon(nav_icon(id), 15., c(if on { "accent" } else if none { "faint" } else { "dim" })))).child(nav_title(title)).children(count)
                     .on_click(cx.listener(move |this, _, _, cx| open_nav(this, &to, cx))));
             }
         }
     }
-    if !hub_on && ui.q.trim().is_empty() { nav = nav.child(div().px_3().pt_2().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("The hub's other settings open here when it serves them."))); }
+    if !hub_on && ui.q.trim().is_empty() { nav = nav.child(div().px_2().pt_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("The hub's other settings open here when it serves them."))); }
     let active_key = if on_hubs { "@hubs" } else if on_acct { "@accounts" } else if on_perms { "@permissions" } else if on_keys { "@keys" } else { page.as_str() };
     let (hdr_title, hdr_sub) = page_header(active_key).map(|(h, s)| (h.to_string(), Some(s))).unwrap_or_else(|| {
         let t = /* i18n-ok: drawn through trs */ if on_keys { "Keyboard".to_string() } else if on_page { title_now.clone() }
@@ -1618,32 +1789,36 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let title = if !shows { trs(&hdr_title) } else if res.is_empty() { tf("gpui.settings.empty.title", &[("q", ui.q.trim().into())]) } else { tf("gpui.settings.found", &[("n", res.len().into())]) };
     if shows {
         if res.is_empty() {
-            els = vec![div().py_6().flex().items_center().gap_3()
+            els = vec![div().py_6().px_4().bg(c("panel")).border_1().border_color(c("line")).flex().items_center().gap_3()
                 .child(crate::art::icon("search", 20., c("faint")))
                 .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::t("gpui.settings.empty.hint")))
                 .into_any_element()];
         } else {
             let mut at: HashMap<&str, usize> = HashMap::new();
-            els = res.iter().enumerate().map(|(k, (p, t, f))| { let n = at.entry(p.as_str()).or_default(); *n += 1; hit_el(cx, light, k, k == ui.hit.min(res.len().saturating_sub(1)), p, *n - 1, t, f, fit.rows) }).collect();
+            let hit_rows: Vec<AnyElement> = res.iter().enumerate().map(|(k, (p, t, f))| { let n = at.entry(p.as_str()).or_default(); *n += 1; hit_el(cx, light, k, k == ui.hit.min(res.len().saturating_sub(1)), p, *n - 1, t, f, card_avail) }).collect();
+            els = vec![div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hit_rows).into_any_element()];
         }
     }
     let sub = if shows { None } else { hdr_sub };
-    let dialog = div().id("settings-dialog").occlude().flex().flex_col().w(px(1040.)).max_w_full().h(px(840.)).max_h_full().border_1().border_color(c("line")).bg(c("bg")).overflow_hidden().on_mouse_down_out(cx.listener(|this, _, _, cx| close(this, cx)))
+    let dialog = div().id("settings-dialog").occlude().flex().flex_col().w(px(1040.)).max_w_full().h(px(840.)).max_h_full().border_1().border_color(c("rule")).bg(c("bg")).overflow_hidden().on_mouse_down_out(cx.listener(|this, _, _, cx| close(this, cx)))
         .capture_any_mouse_down(cx.listener(|this, _, _, cx| if end_recording(&mut this.screens.settings_ui) { cx.notify() }))
-        .child(div().h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().border_b_1().border_color(c("line"))
-            .child(div().flex_1().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(14.)).child(trs("Settings")))
+        .child(div().h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().bg(c("panel")).border_b_1().border_color(c("line"))
+            .child(div().flex_1().flex().items_center().gap_2()
+                .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(14.)).text_color(c("text")).child(trs("Settings")))
+                .child(div().px(px(6.)).py(px(1.)).bg(c("raise")).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child("DESKTOP"))) // i18n-ok: compact platform tag
             .child(div().id("settings-close").p_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise"))).child(crate::art::icon("x", 16., c("dim")))
                 .on_click(cx.listener(|this, _, _, cx| close(this, cx)))))
         .child(div().flex().flex_1().min_h_0().child(nav)
-            .child(div().id("settings-rows").flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&ui.scroll).px(px(fit.gutter)).py_4().flex().flex_col()
-                .child(div().pb_3().mb_1().border_b_1().border_color(c("line")).flex().flex_col().gap_1()
-                    .child(div().flex().items_baseline().gap_3().child(div().flex_shrink_0().text_size(crate::scale::tpx(16.)).font_weight(FontWeight::BOLD).child(title))
+            .child(div().id("settings-rows").flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&ui.scroll).px(px(fit.gutter)).py_5().flex().flex_col()
+                .child(div().pb_3().flex().flex_col().gap(px(4.))
+                    .child(div().flex().items_baseline().gap_3().child(div().flex_shrink_0().text_size(crate::scale::tpx(18.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(title))
                         .children(ui.refused.clone().map(|t| div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(t))))
                     .children(sub.map(|t| words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs(t)))))
-                .children(els)));
+                .children(els)
+                .child(div().h(px(16.)).flex_shrink_0())));
     // (the dim backdrop lets a press through: a thread clicked while Settings is open shuts Settings and shows that thread, as 0.14 did;
     // the dialog itself takes its own presses)
-    Some(div().id("settings").absolute().inset_0().track_focus(focus).bg(gpui::hsla(0., 0., 0., 0.55)).flex().items_center().justify_center().p(px(fit.pad)).child(dialog).into_any_element())
+    Some(div().id("settings").absolute().inset_0().track_focus(focus).bg(gpui::hsla(0., 0., 0., 0.58)).flex().items_center().justify_center().p(px(fit.pad)).child(dialog).into_any_element())
 }
 
 /// A result of the search in the page area: the row's label with the page that holds it at the right (a page found by its name: its title alone),
@@ -1652,16 +1827,15 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
 fn hit_el(cx: &mut Context<Backplane>, light: bool, k: usize, on: bool, page: &str, n: usize, title: &str, f: &Found, avail: f32) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let why_el = (!f.why.is_empty()).then(|| div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.settings.matches", &[("q", f.why.clone().into())])));
-    // (the note's width is set, not left to the flex: gpui cuts a line with "…" only at a width it knows when it first measures it)
-    let words = div().flex().flex_col().gap_1()
+    let words = div().flex().flex_col().gap(px(3.))
         .child(div().flex().items_center().gap_2()
-            .child(div().min_w_0().text_size(crate::scale::tpx(13.)).child(trs(&f.label)))
+            .child(div().min_w_0().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(trs(&f.label)))
             .children(why_el)
             .child(div().flex_1())
-            .children(f.row.then(|| div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs(title)))))
+            .children(f.row.then(|| div().flex_none().px(px(6.)).py(px(1.)).bg(c("bg")).border_1().border_color(c("line")).text_size(crate::scale::tpx(10.5)).text_color(c("dim")).child(trs(title)))))
         .children((!f.note.is_empty()).then(|| div().w(px(avail)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).truncate().child(trs(&f.note).replace('\n', " "))));
-    let d = div().id(SharedString::from(format!("set-hit-{k}"))).mx(px(-8.)).px(px(8.)).cursor_pointer();
-    let d = if on { d.bg(c("raise")) } else { d.hover(|s| s.bg(c("panel"))) };
+    let d = div().id(SharedString::from(format!("set-hit-{k}"))).px_4().cursor_pointer().border_l_2().border_color(if on { c("accent") } else { gpui::Rgba { a: 0., ..c("accent") } });
+    let d = if on { d.bg(c("raise")) } else { d.hover(|s| s.bg(c("raise"))) };
     let d = if crate::art::rects_on() { let rn = format!("set-hit:{page}:{n}"); d.relative().child(crate::art::probe_rect(rn.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&rn, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     let (p, f2) = (page.to_string(), f.clone());
     d.child(div().py_3().border_b_1().border_color(c("line")).child(words))
@@ -1702,9 +1876,10 @@ fn adv_el(cx: &mut Context<Backplane>, light: bool, page: &str, n: usize, open: 
 pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, page: &str, label: &str, n: usize, open: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let to = page.to_string();
-    let d = div().id(SharedString::from(format!("set-adv-{page}"))).mt_3().px_3().py_2().flex().items_center().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
-        .child(div().h(px(24.)).flex().items_center().gap_2().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
-            .child(div().text_size(crate::scale::tpx(13.)).child(label.to_string())).child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(n.to_string())));
+    let d = div().id(SharedString::from(format!("set-adv-{page}"))).mt_4().px_4().py(px(9.)).flex().items_center().justify_between().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")).border_color(c("rule")))
+        .child(div().flex().items_center().gap_2().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
+            .child(div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(label.to_string())))
+        .child(div().px(px(7.)).py(px(1.)).bg(c("bg")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(n.to_string()));
     // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only): `set-adv:<page>`
     let d = if crate::art::rects_on() { let rn = format!("set-adv:{page}"); d.relative().child(crate::art::probe_rect(rn.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&rn, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     d.on_click(cx.listener(move |this, _, _, cx| toggle_adv(this, &to, cx))).into_any_element()
@@ -1753,6 +1928,21 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn segmented_choices_and_off_on_toggles_are_detected() {
+        let mk = |l: &str, a: &str, v: &str, on: bool| Btn { label: l.into(), action: a.into(), value: v.into(), on };
+        let theme = vec![mk("Dark", "setting", "ui.theme=dark", true), mk("Light", "setting", "ui.theme=light", false)];
+        assert!(is_segmented_choices(&theme));
+        let actions = vec![mk("Copy", "copy", "x", false), mk("Remove", "rm", "x", false)];
+        assert!(!is_segmented_choices(&actions));
+        let off_on = vec![mk("Off", "setting", "focus=off", false), mk("On", "setting", "focus=on", true)];
+        let (is_on, target, extra) = on_off_switch(&off_on).expect("off/on recognized");
+        assert!(is_on && target.value == "focus=off" && extra.is_empty());
+        let on_off = vec![mk("On", "setting", "sound=on", false), mk("Off", "setting", "sound=off", true), mk("Test", "notify-sound-test", "", false)];
+        let (is_on2, target2, extra2) = on_off_switch(&on_off).expect("on/off recognized");
+        assert!(!is_on2 && target2.value == "sound=on" && extra2.len() == 1);
+    }
+
     #[test]
     fn machine_rows_keep_their_state_and_only_one_recommended_action() {
         let rows = parse(&serde_json::json!({"rows":[
