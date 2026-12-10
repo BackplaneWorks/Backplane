@@ -23,9 +23,240 @@ fn look_board(i: u32) -> (u32, u32) {
 fn look_gerber(i: u32) -> (u32, u32) {
     bp_kicad_core::ae_theme::gerber_look(false, i)
 }
+/// Cadence Allegro-style Net-Color / PDN plot kind (pitch-black canvas, copper/pads/vias/zones colored by electrical net & bus group).
+pub const NETCOLOR: u32 = 5;
+
+/// 16-slot Cadence Allegro Net-Color / PDN palette: power rails, GND planes, clocks/diff pairs, parallel data/address buses, serial, analog, reset.
+/// Slot 0 is intentionally muted slate-blue so power rails, GND, clocks and signal buses stand out cleanly against `#000000`.
+pub const NET_PALETTE: [(u32, &str); 16] = [
+    (0x4e687a, "Misc"),      // 0: unnamed / generic single-ended nets
+    (0x1e78ff, "GND"),       // 1: ground planes, returns, mounting holes — royal blue
+    (0xffe600, "+5V/PWR"),   // 2: primary power (+5V, +12V, +24V, VBUS, VIN, VBAT, MAIN_POWER) — electric gold
+    (0xff1e90, "+3V3"),      // 3: 3.3V rail — hot neon magenta
+    (0x39ff14, "1.35/1.8V"), // 4: mid-voltage / DRAM rail (+1V8, +1V5, +1V35, VDDQ) — neon lime green
+    (0xff8c32, "CORE"),      // 5: core power (+1V25, +1V2, +1V1, +1V0, VCORE) — warm neon peach/amber
+    (0xb24bff, "VREF/AUX"),  // 6: reference / termination / analog rails (+0V675, VREF, VTT, AVDD) — electric violet
+    (0x00ffa6, "SW/REG"),    // 7: switching nodes / regulators / Power netclass fallback — neon mint
+    (0xff2438, "CLK/DQS"),   // 8: clocks & strobes (CK, CLK, DQS, OSC, XTAL) — vivid crimson red
+    (0xff4d6d, "DIFF"),      // 9: high-speed differential pairs (USB, HDMI, PCIE, ETH, SDI, *_P/*_N) — neon coral-red
+    (0x00f0ff, "DATA"),      // 10: parallel data buses (DQ, DATA, DM, D0..31) — blazing electric cyan
+    (0x00d4b8, "ADDR/CMD"),  // 11: address / command / bank buses (DDR_A*, BA*, CAS, RAS, WE, CS, CKE, ODT) — sky-teal
+    (0xc8ff2e, "SERIAL"),    // 12: serial / debug buses (SPI, QSPI, I2C, SDA, SCL, UART, CAN, SWD, JTAG) — chartreuse
+    (0xff6ec7, "PWR2"),      // 13: secondary power rails (+3V0, +2V5, VDD*, VCC*, VOUT) — neon pink
+    (0xffa64d, "ANALOG"),    // 14: analog / sense nets (ADC, DAC, AIN, SENSE, ISNS, VSNS) — soft neon orange
+    (0xffe066, "CTRL/RST"),  // 15: reset / enable / status (RST, RESET, EN, PG, PGOOD, IRQ, INT) — warm yellow
+];
+
+/// Structural non-copper colors in Net-Color / PDN mode (copper layers 5..=13 and vias 23 take their net bucket in `chunk_look`).
+fn look_netcolor(i: u32) -> (u32, u32) {
+    match i {
+        5..=13 => (0x4e687a, 220),  // copper layers kept visible; actual colour comes from net bucket
+        23 => (0xe8f4ff, 255),      // vias — coloured by net bucket in chunk_look
+        24 => (0x000000, 255),      // hole — pitch-black drill knockout
+        22 => (0xffffff, 255),      // Edge.Cuts — razor-sharp pure white board outline
+        16 => (0xb8dce6, 175),      // F.SilkS — crisp cyan-white silkscreen
+        3 => (0x3d7a8a, 105),       // B.SilkS — subtle teal back silkscreen
+        17 => (0x30e8a0, 95),       // F.CrtYd — subtle neon mint package outlines (Allegro style)
+        1 => (0x1a7a5c, 65),        // B.CrtYd — faint back package outlines
+        19..=21 => (0x66a3c2, 120), // Dwgs.User / Cmts.User / Margin
+        _ => (0, 0),
+    }
+}
+
+/// Optional KiCad `.kicad_pro` net-color & netclass rules loaded alongside a `.kicad_pcb` for Net-Color mode.
+#[derive(Clone, Debug, Default)]
+pub struct NetTheme {
+    pub colors: HashMap<String, u32>,
+    pub patterns: Vec<(String, String)>,
+}
+
+fn parse_kicad_color(s: &str) -> Option<u32> {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix('#') {
+        if hex.len() >= 6 { return u32::from_str_radix(&hex[..6], 16).ok(); }
+    }
+    let inner = t.strip_prefix("rgba(").or_else(|| t.strip_prefix("rgb("))?.strip_suffix(')')?;
+    let mut parts = inner.split(',').map(|p| p.trim().parse::<f32>().ok());
+    let (r, g, b) = (parts.next()??, parts.next()??, parts.next()??);
+    Some(((r.clamp(0.0, 255.0) as u32) << 16) | ((g.clamp(0.0, 255.0) as u32) << 8) | (b.clamp(0.0, 255.0) as u32))
+}
+
+fn glob_match(pat: &str, text: &str) -> bool {
+    let (p, t) = (pat.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti, mut star, mut m) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == b'?' || p[pi].eq_ignore_ascii_case(&t[ti])) {
+            pi += 1; ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star = Some(pi); m = ti; pi += 1;
+        } else if let Some(sp) = star {
+            pi = sp + 1; m += 1; ti = m;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' { pi += 1; }
+    pi == p.len()
+}
+
+impl NetTheme {
+    /// Load explicit `net_settings.net_colors` and `net_settings.netclass_patterns` from the sibling `.kicad_pro` if present.
+    pub fn for_pcb(path: &str) -> NetTheme {
+        if path.is_empty() { return NetTheme::default(); }
+        let low = path.to_ascii_lowercase();
+        let Some(stem) = low.strip_suffix(".kicad_pcb").map(|s| &path[..s.len()]) else { return NetTheme::default(); };
+        let Ok(raw) = std::fs::read_to_string(format!("{stem}.kicad_pro")) else { return NetTheme::default(); };
+        Self::from_pro_str(&raw)
+    }
+
+    pub fn from_pro_str(raw: &str) -> NetTheme {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else { return NetTheme::default(); };
+        let ns = &v["net_settings"];
+        let mut theme = NetTheme::default();
+        if let Some(obj) = ns["net_colors"].as_object() {
+            for (k, val) in obj {
+                if let Some(c) = val.as_str().and_then(parse_kicad_color) {
+                    theme.colors.insert(k.clone(), c);
+                }
+            }
+        }
+        if let Some(arr) = ns["netclass_patterns"].as_array() {
+            for row in arr {
+                if let (Some(pat), Some(cls)) = (row["pattern"].as_str(), row["netclass"].as_str()) {
+                    if !pat.is_empty() && !cls.is_empty() {
+                        theme.patterns.push((pat.to_string(), cls.to_string()));
+                    }
+                }
+            }
+        }
+        theme
+    }
+
+    fn netclass_of(&self, net: &str) -> Option<&str> {
+        self.patterns.iter().find(|(pat, _)| glob_match(pat, net)).map(|(_, cls)| cls.as_str())
+    }
+
+    /// Resolve a net's `(palette_slot, explicit_kicad_pro_rgb)` for Cadence Allegro Net-Color / PDN mode.
+    pub fn classify(&self, net: &str) -> (u32, Option<u32>) {
+        let explicit = self.colors.get(net).copied();
+        let slot = net_slot(net, self.netclass_of(net));
+        (slot, explicit)
+    }
+}
+
+fn has_token(u: &str, tok: &str) -> bool {
+    if u == tok { return true; }
+    for part in u.split(|c: char| !c.is_ascii_alphanumeric()) {
+        if part == tok { return true; }
+    }
+    false
+}
+
+/// Deterministic Cadence Allegro Net-Color / PDN classifier: maps any KiCad/Altium net name (plus optional `.kicad_pro` netclass) to palette slot `0..=15`.
+pub fn net_slot(net: &str, netclass: Option<&str>) -> u32 {
+    let trimmed = net.trim();
+    if trimmed.is_empty() || trimmed == "0" || trimmed.starts_with("unconnected-") || trimmed.starts_with("Net-(") {
+        return 0;
+    }
+    let leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let u = leaf.to_ascii_uppercase();
+
+    // 1: Ground / Return planes
+    if u == "GND" || u == "0V" || u == "GNDA" || u == "GNDD" || u == "GNDP" || u == "AGND" || u == "DGND" || u == "PGND" || u == "SGND" || u == "CGND" || u == "EGND" || u == "SHIELD" || u == "EARTH"
+        || u.starts_with("GND_") || u.ends_with("_GND") || u.starts_with("VSS") || u.ends_with("_VSS") || has_token(&u, "GND") || has_token(&u, "VSS") {
+        return 1;
+    }
+    // 7: Switching / regulator nodes (SW_*, BOOT*, BST*, PHASE*, LX*) — checked before voltage rails so SW_1V35/BOOT_3V3 stay distinct
+    if u.starts_with("SW_") || u.starts_with("SW0") || u.starts_with("SW1") || u.starts_with("SW2") || u.starts_with("SW3") || u == "SW"
+        || u.starts_with("BOOT") || u.starts_with("BST") || u.contains("_BOOT") || u.contains("PHASE") || u.starts_with("REG_") || u.starts_with("LX_") {
+        return 7;
+    }
+    // 2: Primary high-current power (+5V, +12V, +24V, VBUS, VIN, VBAT, MAIN_POWER)
+    if u.starts_with("+5V") || u == "5V" || u == "5V0" || u.starts_with("+5.0") || u.starts_with("5V_")
+        || u.starts_with("+12V") || u == "12V" || u.starts_with("+24V") || u == "24V" || u.starts_with("+48V") || u == "48V"
+        || u.contains("VBUS") || u.contains("MAIN_POWER") || u.contains("MAIN_PWR") || u.starts_with("VIN") || u.starts_with("VBAT") || u.starts_with("VSYS") || u == "DC_IN" || u == "PWR_IN" {
+        return 2;
+    }
+    // 3: +3V3 rail
+    if u.starts_with("+3V3") || u.starts_with("+3.3") || u == "3V3" || u == "3.3V" || u.contains("3V3") || u.contains("3_3V") {
+        return 3;
+    }
+    // 4: Mid-voltage / DRAM rail (+1V8, +1V5, +1V35, VDDQ, VDRAM)
+    if u.starts_with("+1V8") || u.starts_with("+1.8") || u == "1V8" || u.contains("1V8")
+        || u.starts_with("+1V5") || u.starts_with("+1.5") || u == "1V5" || u.contains("1V5")
+        || u.starts_with("+1V35") || u.starts_with("+1.35") || u == "1V35" || u.contains("1V35")
+        || u.contains("VDDQ") || u.contains("VDRAM") || u.contains("VDDR") {
+        return 4;
+    }
+    // 5: Core power (+1V25, +1V2, +1V1, +1V0, +0V9, +0V8, VCORE)
+    if u.starts_with("+1V25") || u.starts_with("+1.25") || u.contains("1V25")
+        || u.starts_with("+1V2") || u.starts_with("+1.2") || u == "1V2" || u.contains("1V2")
+        || u.starts_with("+1V1") || u.starts_with("+1.1") || u == "1V1"
+        || u.starts_with("+1V0") || u.starts_with("+1.0") || u == "1V0" || u == "1V"
+        || u.starts_with("+0V9") || u.starts_with("+0V8") || u.contains("VCORE") || u.contains("VDD_CORE") {
+        return 5;
+    }
+    // 6: Reference / termination / analog supply (+0V675, +0V75, VREF, VTT, AVDD, PVDD)
+    if u.starts_with("+0V6") || u.starts_with("+0V7") || u.contains("0V675") || u.contains("0V75")
+        || u.contains("VREF") || u.contains("VTT") || u.contains("AVDD") || u.contains("PVDD") || u.contains("VCCA") || u.contains("VDDA") {
+        return 6;
+    }
+    // 13: Secondary / generic power rails (+3V0, +2V5, +*, -*, VDD*, VCC*, VOUT*)
+    if u.starts_with('+') || u.starts_with('-') || u.starts_with("VDD") || u.starts_with("VCC") || u.starts_with("VOUT") || u.starts_with("VAUX") || u.starts_with("VPP") || u.starts_with("PWR_") {
+        return 13;
+    }
+    // 8: Clocks & Strobes (CK, CLK, DQS, OSC, XTAL)
+    if u.contains("CLK") || u.contains("DQS") || u.contains("_CK_") || u.ends_with("_CK") || u.ends_with("_CKP") || u.ends_with("_CKN")
+        || has_token(&u, "CK") || u.contains("OSC") || u.contains("XTAL") {
+        return 8;
+    }
+    // 15: Reset / Enable / Power-good / Interrupts (checked BEFORE generic *_N diff pairs so DDR_RESET_N stays here)
+    if has_token(&u, "RST") || u.contains("RESET") || has_token(&u, "NRST") || u.ends_with("_EN") || u.starts_with("EN_") || u == "EN"
+        || has_token(&u, "PG") || u.contains("PGOOD") || has_token(&u, "IRQ") || has_token(&u, "INT") || u.contains("PWRGD") {
+        return 15;
+    }
+    // 10: Parallel Data buses (DQ*, DATA*, DM0..7, DDR_D*)
+    if u.contains("DQ") || u.contains("DATA") || u.contains("_DM") || u.starts_with("DM")
+        || u.starts_with("DDR_D") || u.starts_with("RAM_D") || u.starts_with("BUS_D") {
+        return 10;
+    }
+    // 11: Address / Command / Bank buses (DDR_A*, ADDR*, BA*, CAS, RAS, WE, CS, CKE, ODT — checked BEFORE *_N diff pairs!)
+    if u.contains("ADDR") || u.starts_with("DDR_A") || u.contains("_BA") || u.starts_with("BA")
+        || u.contains("CAS") || u.contains("RAS") || u.contains("CKE") || u.contains("ODT")
+        || u.contains("_WE") || u.contains("_CS") || u.contains("_ACT") || u.contains("_BG") || u.contains("ZQ") {
+        return 11;
+    }
+    // 12: Serial & Debug buses (SPI, QSPI, I2C, SDA, SCL, UART, TXD, RXD, CAN, SWD, JTAG)
+    if u.contains("SPI") || u.contains("I2C") || has_token(&u, "SDA") || has_token(&u, "SCL")
+        || u.contains("MOSI") || u.contains("MISO") || u.contains("UART") || u.contains("TXD") || u.contains("RXD")
+        || has_token(&u, "CAN") || u.contains("SWD") || u.contains("JTAG") || u.contains("MDIO") {
+        return 12;
+    }
+    // 9: High-speed Differential Pairs (USB, HDMI, PCIE, ETH, SDI, LVDS, MIPI, *_P/*_N, *+/-)
+    if u.contains("USB") || u.contains("HDMI") || u.contains("PCIE") || u.contains("ETH") || u.contains("RGMII")
+        || u.contains("SDI") || u.contains("LVDS") || u.contains("MIPI") || u.contains("SFP") || u.contains("TMDS")
+        || u.ends_with("_P") || u.ends_with("_N") || u.ends_with("_DP") || u.ends_with("_DM") || u.ends_with('+') || u.ends_with('-') {
+        return 9;
+    }
+    // 14: Analog / Sense nets
+    if u.contains("ADC") || u.contains("DAC") || u.contains("AIN") || u.contains("SENSE") || u.contains("ISNS") || u.contains("VSNS") || u.contains("NTC") || u.contains("THERM") {
+        return 14;
+    }
+    // Fallback: sibling .kicad_pro netclass patterns
+    if let Some(cls) = netclass {
+        let cu = cls.to_ascii_uppercase();
+        if cu.contains("GND") { return 1; }
+        if cu.contains("PWR") || cu.contains("POWER") { return 7; }
+        if cu.contains("CLK") { return 8; }
+        if cu.contains("DIFF") || cu.contains("HS") || cu.contains("USB") { return 9; }
+        if cu.contains("DDR") || cu.contains("MEM") || cu.contains("BUS") { return 11; }
+    }
+    0
+}
+
 /// The kind of a Gerber set's plot (look_gerber; its outline from Edge.Cuts, as a board's)
 pub const GERBER: u32 = 2;
-fn look_plain(kind: u32, layer: u32) -> (u32, u32) { match kind { 1 => schematic::look(layer), GERBER => look_gerber(layer), _ => look_board(layer) } }
+fn look_plain(kind: u32, layer: u32) -> (u32, u32) { match kind { 1 => schematic::look(layer), GERBER => look_gerber(layer), NETCOLOR => look_netcolor(layer), _ => look_board(layer) } }
 pub const DIFF: u32 = 8;
 /// Look.of: a layer's colour and opacity in a board (0), a schematic (1), or a comparison of either (kind | DIFF)
 pub fn look(kind: u32, layer: u32) -> (u32, u32) {
@@ -60,8 +291,8 @@ fn ring(c: Pt, r: f32) -> Vec<Pt> {
     };
     (0..=segs).map(|i| { let a = (i as f32 / segs as f32) * (2.0 * fl::PI); Pt { x: c.x + r * fl::cos(a), y: c.y + r * fl::sin(a) } }).collect()
 }
-/// Piece.prim: how one primitive is drawn: its mode, width and points
-fn piece(p: Prim, layer: u32, kh: u32, info: Info) -> Piece {
+/// Piece.prim: how one primitive is drawn: its mode, width and points. `bucket` fills the low 4 bits of `rank` (normally `kh & 15`, or net palette slot in `NETCOLOR` mode).
+fn piece_bucket(p: Prim, layer: u32, bucket: u32, kh: u32, info: Info) -> Piece {
     let (mode, width, (n, xs)) = match p {
         Prim::Seg { a, b, w } => (1, um(w), ints(&[a, b], false)),
         Prim::Line { ps, w } => (1, um(w), ints(&ps, false)),
@@ -71,7 +302,7 @@ fn piece(p: Prim, layer: u32, kh: u32, info: Info) -> Piece {
         Prim::Poly { ps, w, fill: false } => (1, um(w), ints(&ps, true)),
         Prim::Tint { ps, color, alpha } => (0, board::tint_code(color, alpha), ints(&ps, false)),
     };
-    Piece { rank: rank_of(layer, mode, width, kh), kh, n, ints: xs, info }
+    Piece { rank: rank_of(layer, mode, width, bucket), kh, n, ints: xs, info }
 }
 
 /// Box: signed extents
@@ -155,10 +386,17 @@ impl<'p> Enc<'p> {
         self.num(i)
     }
 }
-/// Chunk.tint: fills with a width are tints, their colour their own; the rest take their layer's
+/// Chunk.tint: fills with a width are tints, their colour their own; in `NETCOLOR` mode copper & vias take their 4-bit net bucket; the rest take their layer's.
 fn chunk_look(kind: u32, rank: u32) -> (u32, u32) {
-    let (layer, mode, width) = (rank >> 27, (rank >> 25) & 3, (rank >> 4) & 2097151);
-    if mode == 0 && width != 0 { (board::tint_color(width), board::tint_alpha(width)) } else { look(kind, layer) }
+    let (layer, mode, width, bucket) = (rank >> 27, (rank >> 25) & 3, (rank >> 4) & 2097151, rank & 15);
+    if mode == 0 && width != 0 { return (board::tint_color(width), board::tint_alpha(width)); }
+    if (kind & 7) == NETCOLOR && (matches!(layer, 5..=13) || layer == 23) {
+        let color = NET_PALETTE[bucket as usize].0;
+        let base_alpha = if layer == 23 { 255 } else if bucket == 0 { 165 } else { 242 };
+        let alpha = if kind >= DIFF { base_alpha / 3 } else { base_alpha };
+        return (color, alpha);
+    }
+    look(kind, layer)
 }
 /// Chunk.of: one run of equal rank. Its sig is the running hash of the bytes, on through the info table last char first, xor the rank.
 fn chunk(run: &[(u64, u32)], ps: &[Option<Piece>], kind: u32) -> (Chunk, String) {
@@ -191,15 +429,36 @@ fn plot_of(ps: Vec<Option<Piece>>, kind: u32, edge: Bx) -> (Plot, String) {
     (Plot { cs, b: bx.rect(), thick: 1600, solid: None, edge: edge.rect(), note: String::new(), warn: false }, infos)
 }
 /// a piece per item with its layer's opacity; the edge box beside; infos shared within the thread (a board has few distinct ones)
-struct Shown { kind: u32, edge_layer: u32 }
+struct Shown { kind: u32, edge_layer: u32, net_theme: NetTheme }
 thread_local! { static SEEN: std::cell::RefCell<HashSet<Info>> = std::cell::RefCell::new(HashSet::new()); }
 fn shared(i: Info) -> Info { SEEN.with(|m| { let mut m = m.borrow_mut(); match m.get(&*i) { Some(a) => a.clone(), None => { m.insert(i.clone()); i } } }) }
 impl Shown {
-    fn new(kind: u32) -> Shown { Shown { kind, edge_layer: if kind & 7 != 1 { board::EDGE } else { u32::MAX } } }
-    fn take(&self, it: Item, edge: &mut Bx) -> Option<Piece> {
+    #[cfg(test)]
+    fn new(kind: u32) -> Shown { Self::with_theme(kind, NetTheme::default()) }
+    fn with_theme(kind: u32, net_theme: NetTheme) -> Shown { Shown { kind, edge_layer: if kind & 7 != 1 { board::EDGE } else { u32::MAX }, net_theme } }
+    fn take(&self, mut it: Item, edge: &mut Bx) -> Option<Piece> {
         if it.layer == self.edge_layer { edge.edge(&it.prim) }
         if look(self.kind, it.layer).1 == 0 { return None }
-        Some(piece(it.prim, it.layer, fnv(&it.key, board::FNV), shared(it.info)))
+        let kh = fnv(&it.key, board::FNV);
+        if (self.kind & 7) == NETCOLOR && (matches!(it.layer, 5..=13) || it.layer == 23) {
+            let net_name = field(&it.info, "net").unwrap_or("");
+            let (slot, explicit) = self.net_theme.classify(net_name);
+            let dim = self.kind >= DIFF;
+            if it.info.starts_with("zone") {
+                if let Prim::Poly { ps, fill: true, .. } = it.prim {
+                    let color = explicit.unwrap_or(NET_PALETTE[slot as usize].0);
+                    let base_alpha = if slot == 0 { 52 } else { 96 };
+                    let alpha = if dim { base_alpha / 3 } else { base_alpha };
+                    it.prim = Prim::Tint { ps, color, alpha };
+                }
+            } else if let Some(rgb) = explicit {
+                if let Prim::Poly { ps, fill: true, .. } = it.prim {
+                    it.prim = Prim::Tint { ps, color: rgb, alpha: if dim { 242 / 3 } else { 242 } };
+                }
+            }
+            return Some(piece_bucket(it.prim, it.layer, slot, kh, shared(it.info)));
+        }
+        Some(piece_bucket(it.prim, it.layer, kh, kh, shared(it.info)))
     }
 }
 /// a board's items, form by form, in any thread (Pcb2.one)
@@ -209,8 +468,9 @@ fn board_form<'b>(f: &'b [u8], i: usize, sig: bool, nets: &board::Nets) -> Vec<I
     board::form_named(&mut o, &x, i, if sig { board::hash(f, board::FNV) } else { 0 }, nets);
     o
 }
-fn board_plot(fs: &[&[u8]]) -> (Plot, String) {
-    let (sh, nets) = (Shown::new(0), board::nets(fs));
+fn board_plot_kind(fs: &[&[u8]], kind: u32, path: &str) -> (Plot, String) {
+    let theme = if (kind & 7) == NETCOLOR { NetTheme::for_pcb(path) } else { NetTheme::default() };
+    let (sh, nets) = (Shown::with_theme(kind, theme), board::nets(fs));
     let per: Vec<(Vec<Option<Piece>>, Bx)> = par_map(fs.len(), &|i| {
         let mut e = Bx::empty();
         let v: Vec<Option<Piece>> = board_form(fs[i], i, false, &nets).into_iter().map(|it| sh.take(it, &mut e)).collect();
@@ -220,8 +480,10 @@ fn board_plot(fs: &[&[u8]]) -> (Plot, String) {
     let mut slots: Vec<(Vec<Option<Piece>>, Bx)> = per;
     let mut ps = Vec::with_capacity(total);
     for i in form_order(fs.len()) { let (v, e) = &mut slots[i as usize]; edge.with(e); ps.append(v) }
-    plot_of(ps, 0, edge)
+    plot_of(ps, kind, edge)
 }
+#[cfg(test)]
+fn board_plot(fs: &[&[u8]]) -> (Plot, String) { board_plot_kind(fs, 0, "") }
 /// Pcb2.items.text
 pub fn board_items(fs: &[&[u8]]) -> Vec<Item> {
     let nets = board::nets(fs);
@@ -235,8 +497,10 @@ pub fn sch_items(fs: &[&[u8]]) -> Vec<Item> {
     schematic::items(fs, &|n, f| par_map(n, f), &form_order(fs.len()))
 }
 /// Plot.of over items
-pub fn items_plot(its: Vec<Item>, kind: u32) -> (Plot, String) {
-    let (sh, mut edge) = (Shown::new(kind), Bx::empty());
+pub fn items_plot(its: Vec<Item>, kind: u32) -> (Plot, String) { items_plot_at(its, kind, "") }
+pub fn items_plot_at(its: Vec<Item>, kind: u32, path: &str) -> (Plot, String) {
+    let theme = if (kind & 7) == NETCOLOR { NetTheme::for_pcb(path) } else { NetTheme::default() };
+    let (sh, mut edge) = (Shown::with_theme(kind, theme), Bx::empty());
     let ps: Vec<Option<Piece>> = its.into_iter().map(|it| sh.take(it, &mut edge)).collect();
     SEEN.with(|m| m.borrow_mut().clear());
     plot_of(ps, kind, edge)
@@ -263,13 +527,14 @@ pub fn of_bytes_at(kind: u32, b: &[u8], fixed: bool, path: &str) -> Read {
     // an Altium document (an OLE compound file): its own reader, the same items (altium/)
     if super::altium_hook::is_cfb(b) {
         let Some((its, thick)) = super::altium_hook::items(kind, b, path) else { return if fixed { Read::Fail(UNREAD.into()) } else { Read::Half } };
-        let (mut p, t) = items_plot(its, kind);
+        let (mut p, t) = items_plot_at(its, kind, path);
         p.thick = thick;
         return Read::Plot(Box::new(p), t)
     }
     let Some(fs) = sexpr::forms(b) else { return if fixed { Read::Fail(UNREAD.into()) } else { Read::Half } };
-    let (mut p, t) = if kind == 0 { board_plot(&fs) } else { items_plot(sch_items(&fs), kind) };
-    p.thick = if kind == 0 { thick(b) } else { 0 };
+    let is_board = (kind & 7) == 0 || (kind & 7) == NETCOLOR;
+    let (mut p, t) = if is_board { board_plot_kind(&fs, kind, path) } else { items_plot(sch_items(&fs), kind) };
+    p.thick = if is_board { thick(b) } else { 0 };
     Read::Plot(Box::new(p), t)
 }
 /// Pv.write: a file written whole, then put in place (a reader never sees half of it)
@@ -435,6 +700,62 @@ mod tests {
     #[test] fn look_plain_sch() { for l in 0..40 { assert_eq!(look(1, l), look_plain(1, l)) } }
     // law look_marks_distinct
     #[test] fn look_marks_distinct() { let (a, b, c) = (look(8, 26).0, look(8, 27).0, look(8, 28).0); assert!(a != b && b != c && a != c) }
+    #[test] fn net_color_classifier_and_plot_distinct_by_net_on_same_layer() {
+        // Real DDR3/PDN net names map to distinct Cadence Allegro palette slots
+        assert_eq!(net_slot("GND", None), 1);
+        assert_eq!(net_slot("+5V", None), 2);
+        assert_eq!(net_slot("MAIN_POWER", None), 2);
+        assert_eq!(net_slot("+3V3", None), 3);
+        assert_eq!(net_slot("+1V35", None), 4);
+        assert_eq!(net_slot("+1V25", None), 5);
+        assert_eq!(net_slot("/+0V675", None), 6);
+        assert_eq!(net_slot("/SW_1V35", None), 7);
+        assert_eq!(net_slot("/DDR_CK_P", None), 8);
+        assert_eq!(net_slot("/DDR_DQS0_P", None), 8);
+        assert_eq!(net_slot("USB_DP", None), 9);
+        assert_eq!(net_slot("/DDR_DQ0", None), 10);
+        assert_eq!(net_slot("/DDR_A0", None), 11);
+        assert_eq!(net_slot("/DDR_CAS_N", None), 11);
+        assert_eq!(net_slot("I2C_SDA", None), 12);
+        assert_eq!(net_slot("ADC_VSNS", None), 14);
+        assert_eq!(net_slot("/DDR_RESET_N", None), 15);
+        assert_eq!(net_slot("Net-(U1-Pad1)", None), 0);
+
+        // .kicad_pro netclass patterns & explicit net_colors work cleanly
+        let theme = NetTheme::from_pro_str(r##"{"net_settings":{"net_colors":{"CUSTOM_RAIL":"#12ab34"},"netclass_patterns":[{"pattern":"/MEM_*","netclass":"DDR"},{"pattern":"MYPWR_*","netclass":"Power"}]}}"##);
+        assert_eq!(theme.classify("CUSTOM_RAIL").1, Some(0x12ab34));
+        assert_eq!(theme.classify("/MEM_SIG").0, 11);
+        assert_eq!(theme.classify("MYPWR_A").0, 7);
+
+        // Tracks on the SAME layer (F.Cu) with different nets produce chunks with different net colors; zone pours are translucent (~38%)
+        let pcb = br#"(kicad_pcb (version 20240108)
+            (net 0 "") (net 1 "GND") (net 2 "+5V") (net 3 "+3V3") (net 4 "/DDR_DQ0") (net 5 "/DDR_CK_P")
+            (segment (start 0 0) (end 5 0) (width 0.25) (layer "F.Cu") (net 2) (uuid "t1"))
+            (segment (start 0 1) (end 5 1) (width 0.25) (layer "F.Cu") (net 3) (uuid "t2"))
+            (segment (start 0 2) (end 5 2) (width 0.25) (layer "F.Cu") (net 4) (uuid "t3"))
+            (segment (start 0 3) (end 5 3) (width 0.25) (layer "F.Cu") (net 5) (uuid "t4"))
+            (zone (net 1) (net_name "GND") (layer "F.Cu") (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))
+            (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (width 0.1) (uuid "e1"))
+        )"#;
+        let Read::Plot(p, _) = of_bytes(NETCOLOR, pcb, true) else { panic!("expected plot") };
+        let fcu_tracks: std::collections::HashSet<u32> = p.cs.iter().filter(|c| c.layer == 12 && c.mode == 1).map(|c| c.color).collect();
+        assert_eq!(fcu_tracks, std::collections::HashSet::from([NET_PALETTE[2].0, NET_PALETTE[3].0, NET_PALETTE[10].0, NET_PALETTE[8].0]), "same-layer tracks get distinct per-net colors");
+        let zone = p.cs.iter().find(|c| c.layer == 12 && c.mode == 0 && c.width != 0).expect("GND zone tint chunk");
+        assert!(zone.alpha <= 105 && zone.alpha >= 85, "zone pour should be ~38% translucent, got alpha {}", zone.alpha);
+        let edge = p.cs.iter().find(|c| c.layer == 22).expect("Edge.Cuts chunk");
+        assert_eq!((edge.color, edge.alpha), (0xffffff, 255));
+
+        // Diff / Highlight-edits in NETCOLOR mode dims unchanged net-colored copper under bright diff marks (layers 26..=28)
+        let fs = sexpr::forms(pcb).unwrap();
+        let its = board_items(&fs);
+        let (dp, _) = items_plot(its, NETCOLOR | DIFF);
+        let diff_tracks: Vec<&Chunk> = dp.cs.iter().filter(|c| c.layer == 12 && c.mode == 1).collect();
+        assert_eq!(diff_tracks.len(), 4);
+        assert!(diff_tracks.iter().all(|c| c.alpha == 242 / 3), "unchanged net tracks should dim to 1/3 alpha in diff");
+        assert_eq!(diff_tracks.iter().map(|c| c.color).collect::<std::collections::HashSet<_>>(), fcu_tracks, "net colors stay distinct in diff mode");
+        let diff_zone = dp.cs.iter().find(|c| c.layer == 12 && c.mode == 0 && c.width != 0).expect("dimmed GND zone");
+        assert!(diff_zone.alpha <= 36, "zone pour should also dim in diff, got {}", diff_zone.alpha);
+    }
     #[test] fn info_scan_finds_a_field_across_pieces() {
         let (a, b) = ("pad 1;net=GND;ref=R1\0pad 2;net=VCC;ref=R1", "track;net=GND"); let t = &format!("7 {} {a}\n9 {} {b}", a.chars().count(), b.chars().count());
         let mut a = info_scan(t, "net", "GND"); a.sort(); assert_eq!(a, vec![(7, 0), (9, 0)]);

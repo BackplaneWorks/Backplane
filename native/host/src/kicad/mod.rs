@@ -30,10 +30,11 @@ pub mod plotread;
 pub mod altium_hook {
     use crate::files::altium::{pcb, prj, sch};
     pub fn is_cfb(b: &[u8]) -> bool { crate::files::altium::is_cfb(b) }
-    /// a board (kind 0) or sheet's items and its board thickness (um; 0 for a sheet); `path` "" unknown
+    /// a board (kind 0 or NETCOLOR) or sheet's items and its board thickness (um; 0 for a sheet); `path` "" unknown
     pub fn items(kind: u32, b: &[u8], path: &str) -> Option<(Vec<super::board::Item>, u32)> {
-        let its = if kind == 0 { pcb::items(b) } else if path.is_empty() { sch::items(b) } else { sch::items_in(b, sch::Ctx::of_path(path)) }?;
-        Some((its, if kind == 0 { pcb::thickness_um(b) } else { 0 }))
+        let is_board = kind == 0 || kind == super::plotgen::NETCOLOR;
+        let its = if is_board { pcb::items(b) } else if path.is_empty() { sch::items(b) } else { sch::items_in(b, sch::Ctx::of_path(path)) }?;
+        Some((its, if is_board { pcb::thickness_um(b) } else { 0 }))
     }
     pub fn sheets(b: &[u8]) -> Vec<(String, String)> { sch::sheets(b) }
     pub fn sheet_file(p: &str) -> String { crate::files::altium::sheet_file(p) }

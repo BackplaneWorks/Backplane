@@ -92,7 +92,7 @@ fn side(kind: u32, path: &str) -> Option<Vec<Item>> {
     let b = version(path);
     if b.is_empty() { return Some(vec![]) }
     let fs = forms(&b)?;
-    Some(if kind == 0 { plotgen::board_items(&fs) } else { plotgen::sch_items(&fs) })
+    Some(if kind == 0 || kind == plotgen::NETCOLOR { plotgen::board_items(&fs) } else { plotgen::sch_items(&fs) })
 }
 fn u32_read(s: &str) -> u32 { if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) { 0 } else { s.parse().unwrap_or(0) } }
 /// Pv.child.plot: a source path as a plot (kind 0 board, 1 schematic)
@@ -103,7 +103,7 @@ pub fn read_in(kind: u32, path: &str, root: Option<&std::path::Path>) -> Read {
     if kind_of(path) == 2 {
         let (a, b) = (side(kind, at(path, '\n', 1)), side(kind, at(path, '\n', 2)));
         let (Some(a), Some(b)) = (a, b) else { return Read::Half };
-        let (mut p, t) = plotgen::items_plot(mark_on(u32_read(at(path, '\n', 3)), a, b), kind | plotgen::DIFF);
+        let (mut p, t) = plotgen::items_plot_at(mark_on(u32_read(at(path, '\n', 3)), a, b), kind | plotgen::DIFF, &family(at(path, '\n', 2)));
         p.thick = 0;
         return Read::Plot(Box::new(p), t)
     }
