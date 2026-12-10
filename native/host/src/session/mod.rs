@@ -139,9 +139,9 @@ impl Hub {
             let local = crate::net::far::local(&id); let me = self.arc();
             let here = if kind == "bot" { (match crate::bots::api::of(&me) { Some(b) => b.world_read().await.bot(&local).map_or(false, |x| !x.deleted), None => false }) && !self.mirrors().has_bot(&crate::net::far::link(&id), &local) }
                 else { self.model().await.threads.get(&local).map_or(false, |t| !t.deleted && t.project.is_empty()) && !self.far().map_or(false, |f| f.has(&id)) };
-            return (here && self.setting("home.at").await.unwrap_or_default().is_empty()).then(|| json!({"kind": kind, "id": local}))
+            return (here && self.setting_lean("home.at").await.unwrap_or_default().is_empty()).then(|| json!({"kind": kind, "id": local}))
         }
-        let at = self.setting("home.at").await.unwrap_or_default(); if at.is_empty() { return None }
+        let at = self.setting_lean("home.at").await.unwrap_or_default(); if at.is_empty() { return None }
         let link = serde_json::from_str::<Value>(&at).ok().and_then(|v| v["link"].as_str().map(str::to_string)).filter(|l| !l.is_empty())?;
         let moved = if kind == "bot" {
             let me = self.arc();
@@ -155,7 +155,7 @@ impl Hub {
     }
     /// The view branch of `Hub::request`: `m` starts with "view.".
     pub(crate) async fn view_request(&self, c: &mut Conn, id: Value, m: &str, msg: &Value) -> Vec<Value> {
-        let p = msg.get("p").cloned().unwrap_or(Value::Null);
+        let p = msg.get("p").unwrap_or(&Value::Null);
         let rid = id.as_u64().unwrap_or(0);
         let hubname = p.get("hub").and_then(Value::as_str).unwrap_or("");
         let valid = rid > CONTROL_ID_FLOOR && p.get("version") == Some(&json!(1))
@@ -174,9 +174,9 @@ impl Hub {
         if m == "view.open" { if let Some(cid) = p.get("cid").and_then(Value::as_str) { crate::files::kicad::embed::note_client_cid(c.client, cid); } }
         let rev = self.revision().await;
         // the home moved: the window is told where the same bot or chat is now (its identity fields stay the request's), and opens it there
-        if let Some(next) = self.follow_home(&p).await {
+        if let Some(next) = self.follow_home(p).await {
             let pol = json!({"remoteReady": false, "nextTarget": next, "session": p.get("session").cloned().unwrap_or(Value::Null), "cmds": []});
-            return vec![json!({"t":"reply","id":id,"ok":true,"result":self.assemble(&p, &view_id, rev, pol)})]
+            return vec![json!({"t":"reply","id":id,"ok":true,"result":self.assemble(p, &view_id, rev, pol)})]
         }
         let mut params = p.clone();
         strip_hub_owned(&mut params);   // window, page, reads and local are the hub's: whatever the client sent is gone before the hub's own are put in
@@ -193,7 +193,7 @@ impl Hub {
         // Fetch both the chat thread and the bot page in a single `bots.world_read()` acquisition.
         let (bot, bot_page) = match (p["target"]["kind"].as_str(), p["target"]["id"].as_str()) {
             (Some("bot"), Some(id)) => {
-                let tab = if p["action"] == "bot-tab" { p["value"].as_str().unwrap_or("").to_string() } else { actor::route_tab(&p).unwrap_or_default() };
+                let tab = if p["action"] == "bot-tab" { p["value"].as_str().unwrap_or("").to_string() } else { actor::route_tab(p).unwrap_or_default() };
                 let from = if p["action"] == "bot-memory" { p["value"].as_str() } else if p["action"] == "bot-tab" { None } else { p["session"]["memoryFrom"].as_str() }.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
                 let tab = if p["action"] == "bot-memory" { "memory".to_string() } else { tab };
                 let me = self.arc();
@@ -209,14 +209,14 @@ impl Hub {
         if let (("room", id), Some(o)) = ((p["target"]["kind"].as_str().unwrap_or(""), p["target"]["id"].as_str().unwrap_or("")), params.as_object_mut()) {
             let me = self.arc(); if let Some(pg) = Box::pin(crate::bots::room_page(&me, id, now_ms() / 1000)).await { o.insert("roomPage".into(), pg); }
         }
-        let before = actor::page(c.client, &view_id, m, p["action"].as_str().unwrap_or(""), &p["target"], if m == "view.page" { page_before(&p) } else { 0 });
+        let before = actor::page(c.client, &view_id, m, p["action"].as_str().unwrap_or(""), &p["target"], if m == "view.page" { page_before(p) } else { 0 });
         // the conversation the target shows: a thread's own, a bot's chat thread (a bot view without its window stays on "Updating conversation...")
         // and a swarm's page the thread its viewer is drawn for (present::swarmform::viewer_thread): drawn under the page, the viewer beside it
         let shown: Option<String> = match p["target"]["kind"].as_str() { Some("thread") => p["target"]["id"].as_str().map(str::to_string), Some("bot") => bot.as_ref().map(|(_, t)| t.clone()),
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page, bb) = match { prof!("view.window_for"); self.window_for(&p, before, shown.as_deref()).await } { Some((w, pg, bb)) => (Some(w), Some(pg), bb), None => (None, None, false) };
+        let (window, page, bb) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } { Some((w, pg, bb)) => (Some(w), Some(pg), bb), None => (None, None, false) };
         // The Rust presenter only checks `window.is_object()` and `window.remaining`; line 272 inserts the full `window` into `result` after presentation.
         if let (Some(w), Some(o)) = (&window, params.as_object_mut()) {
             o.insert("window".into(), if self.presenter.wants_log() { w.clone() } else { json!({"remaining": w["remaining"]}) });
@@ -235,7 +235,7 @@ impl Hub {
         // the subagent this window has open over the thread (its session's `sub`: the call that started it), its own timeline in place of the thread's
         if let (Some(th), true) = (shown.as_deref(), page.is_some()) { if let Some(k) = p["session"]["sub"].as_str().filter(|k| !k.is_empty() && k.len() <= 256) {
             let v = self.sub_view_for(th, k).await; if let Some(o) = params.as_object_mut() { o.insert("subView".into(), v); } } }
-        if let (Some(o), true) = (params.as_object_mut(), p.get("session").map_or(false, Value::is_object)) { o.insert("session".into(), actor::input(c.client, &view_id, &p)); }
+        if let (Some(o), true) = (params.as_object_mut(), p.get("session").map_or(false, Value::is_object)) { o.insert("session".into(), actor::input(c.client, &view_id, p)); }
         { let reads = actor::take_reads(c.client, &view_id, &p["target"]); if let Some(o) = params.as_object_mut() { o.remove("reads"); if !reads.is_empty() { o.insert("reads".into(), Value::Array(reads)); } } }   // only the hub says what it read
         // Hub.autosettle.read_view: mark the opened thread read before building the view so the reply itself reflects the read state immediately.
         let mut rev = rev;
@@ -262,7 +262,7 @@ impl Hub {
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(prof_carry!(move || { prof!("present.view"); rt.block_on(pr.view_presented(&params)) })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
         let presented = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}"); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
-        let (mut pol, presented_snap, snap_bots_in_body) = (presented.value, presented.snap, presented.snap_bots_in_body);
+        let (mut pol, presented_snap, snap_bots_in_body, presented_picker_agents) = (presented.value, presented.snap, presented.snap_bots_in_body, presented.picker_agents);
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
         if let Some(code) = policy_error(&pol) { return vec![error(&id, code)] }
@@ -272,19 +272,19 @@ impl Hub {
             o.remove("_invId").and_then(|v| v.as_u64()).unwrap_or(0)
         } else { 0 };
         actor::local_out(c.client, &view_id, &p["target"], &mut pol);
-        actor::apply_in_place(c.client, &view_id, &p, &mut pol);
-        actor::mask_page_reply(&p, &mut pol);
+        actor::apply_in_place(c.client, &view_id, p, &mut pol);
+        actor::mask_page_reply(p, &mut pol);
         let target = p["target"].clone();
         if m == "view.open" { c.view_id = view_id.clone(); c.target = target.clone(); }
         c.lastrev = rev;
         // a view.open keeps the bodies held: the next thread's picture is ops from the last one (the sidebar and chrome are the same), not the whole of it again
-        let mut result = { prof!("view.assemble"); self.assemble(&p, &view_id, rev, pol) };
+        let mut result = { prof!("view.assemble"); self.assemble(p, &view_id, rev, pol) };
         // the home (docs/PHONE-DATA.md, The home): where the uberbot lives, for the away row under Bub; a field of the picture, so the keyed delta carries it
         if let Some(o) = result.get_mut("shown").and_then(Value::as_object_mut) {
             Box::pin(self.enrich_shown(o, presented_snap.as_deref())).await;
         }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
-        let result = Self::delta_reply(c, &p, result, presented_snap, snap_bots_in_body, inv_id);
+        let result = Self::delta_reply(c, p, result, presented_snap, snap_bots_in_body, inv_id, presented_picker_agents);
         let mut answer_map = Map::with_capacity(4);
         answer_map.insert("t".into(), Value::String("reply".into()));
         answer_map.insert("id".into(), id.clone());
@@ -293,16 +293,20 @@ impl Hub {
         let answer = Value::Object(answer_map);
         if p.get("viewControl") != Some(&json!(1)) { return vec![answer] } // as the JS hub: sent whole, the client refuses it
         // Measure serialized byte length without allocating a full JSON String unless segmentation is actually needed.
-        struct CountLimit { n: usize, limit: usize }
-        impl std::io::Write for CountLimit {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.n += buf.len();
-                if self.n > self.limit { Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "over")) } else { Ok(buf.len()) }
+        let fits = {
+            prof!("view.count_limit");
+            struct CountLimit { n: usize, limit: usize }
+            impl std::io::Write for CountLimit {
+                fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                    self.n += buf.len();
+                    if self.n > self.limit { Err(std::io::Error::new(std::io::ErrorKind::WriteZero, "over")) } else { Ok(buf.len()) }
+                }
+                fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
             }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
-        let mut cnt = CountLimit { n: 0, limit: REPLY_BYTES };
-        if serde_json::to_writer(&mut cnt, &answer).is_ok() { return vec![answer] }
+            let mut cnt = CountLimit { n: 0, limit: REPLY_BYTES };
+            serde_json::to_writer(&mut cnt, &answer).is_ok()
+        };
+        if fits { return vec![answer] }
         // segment: everything but `shown` travels as view.control parts, then the picture
         let mut rest = Map::new();
         for (k, v) in answer["result"].as_object().unwrap() { if k != "shown" { rest.insert(k.clone(), v.clone()); } }
@@ -324,16 +328,18 @@ impl Hub {
     }
 
     async fn enrich_shown(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) {
+        prof!("view.enrich");
         let me = self.arc();
         let home_facts = crate::net::home::read(&me).await;
         let here_name = home_facts.me_name.clone();
+        let home_link = home_facts.at["link"].as_str().unwrap_or("").to_string();
         let conflict_uid = self.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
         let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
         let info_arc = self.info_arc();
         let page_data = crate::net::start::peering().map(|p| p.page_data());
         o.insert("home".into(), crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref()).await);
         o.insert("presence".into(), crate::net::presence::now_with(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref()).await);
-        o.insert("fleet".into(), crate::present::fleet::fleet_now(&me).await);
+        o.insert("fleet".into(), crate::present::fleet::fleet_now_with(&me, &here_name, &home_link));
         let bot_name = o.get("bots")
             .and_then(Value::as_array)
             .and_then(|bs| bs.first())
@@ -470,12 +476,19 @@ impl Hub {
         snap: Option<std::sync::Arc<crate::present::screen::SnapFields>>,
         snap_bots_in_body: bool,
         inv_id: u64,
+        picker_agents: Option<(u64, std::sync::Arc<Value>)>,
     ) -> Value {
+        prof!("view.delta");
         let offered = p["viewDelta"]["version"] == json!(1);
         let rev = p["requestRevision"].as_u64().unwrap_or(0);
         if !(offered && result["remoteReady"] == json!(true) && result.get("shown").is_some() && result.get("nextTarget").is_none() && rev > 0) {
-            if let (Some(sf), Some(sm)) = (snap.as_deref(), result.get_mut("shown").and_then(Value::as_object_mut)) {
-                crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+            if let Some(sm) = result.get_mut("shown").and_then(Value::as_object_mut) {
+                if let Some(sf) = snap.as_deref() {
+                    crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+                }
+                if let Some((_, pa)) = picker_agents.as_ref() {
+                    crate::present::screen::hydrate_picker_agents_in_place(sm, pa.as_ref());
+                }
             }
             return result;
         }
@@ -498,6 +511,8 @@ impl Hub {
                 old_bots_in_body: old_s.snap_bots_in_body,
                 new_bots_in_body: snap_bots_in_body,
                 skip_inv: old_s.inv_id != 0 && old_s.inv_id == inv_id,
+                old_picker_agents: old_s.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_picker_agents: picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
             };
             crate::delta::diff_with_snaps(&old_s.body, &body, &ctx)
         }) {
@@ -508,10 +523,15 @@ impl Hub {
             }
             None if crate::delta::draft_is_long(&draft) => {
                 let hydrated;
-                let whole_src = if let Some(sf) = snap.as_deref() {
+                let whole_src = if snap.is_some() || picker_agents.is_some() {
                     let mut b = body.clone();
                     if let Some(sm) = b.get_mut("shown").and_then(Value::as_object_mut) {
-                        crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+                        if let Some(sf) = snap.as_deref() {
+                            crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+                        }
+                        if let Some((_, pa)) = picker_agents.as_ref() {
+                            crate::present::screen::hydrate_picker_agents_in_place(sm, pa.as_ref());
+                        }
                     }
                     hydrated = b;
                     &hydrated
@@ -525,8 +545,13 @@ impl Hub {
             None => {
                 if let (Some(o), Some(bo)) = (result.as_object_mut(), body.as_object()) {
                     for (k, v) in bo { o.insert(k.clone(), v.clone()); }
-                    if let (Some(sf), Some(sm)) = (snap.as_deref(), o.get_mut("shown").and_then(Value::as_object_mut)) {
-                        crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+                    if let Some(sm) = o.get_mut("shown").and_then(Value::as_object_mut) {
+                        if let Some(sf) = snap.as_deref() {
+                            crate::present::screen::hydrate_shown_in_place(sm, sf, snap_bots_in_body);
+                        }
+                        if let Some((_, pa)) = picker_agents.as_ref() {
+                            crate::present::screen::hydrate_picker_agents_in_place(sm, pa.as_ref());
+                        }
                     }
                     meta.insert("base".into(), json!("")); meta.insert("token".into(), json!(token));
                     o.insert("viewDelta".into(), Value::Object(meta));
@@ -535,10 +560,10 @@ impl Hub {
             }
         };
         c.sent.retain(|s| s.token != token);
-        c.sent.insert(0, crate::hub::SentBody { token, body, snap, snap_bots_in_body, inv_id });
+        c.sent.insert(0, crate::hub::SentBody { token, body, snap, snap_bots_in_body, inv_id, picker_agents });
         while c.sent.len() > SENT_KEEP {
             if let Some(evicted) = c.sent.pop() {
-                crate::present::screen::drop_arc_off_thread(evicted.snap);
+                crate::present::screen::drop_off_thread(evicted);
             }
         }
         out

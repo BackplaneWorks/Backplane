@@ -2856,7 +2856,7 @@ pub fn clear(home: &Path) {
 /// - Otherwise loads `<home>/enterprise-policy.json` if present (fail-closed `Invalid` if corrupted),
 ///   or returns `Unverified` (fail-closed) when enrolled with no cached policy yet.
 pub fn state_for(home: &Path) -> PolicyState {
-    if super::read_secrets(home).is_none() {
+    if !super::has_secrets_cached(home) {
         return PolicyState::Unenrolled;
     }
     let key = home_key(home);

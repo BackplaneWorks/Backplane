@@ -118,55 +118,120 @@ fn repo_of(root: &std::path::Path) -> Option<(std::path::PathBuf, std::path::Pat
 static REPO_REL_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
 static ORIGIN_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
 static ROOTS_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ROOTS_WARM_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Monotonic generation bumped whenever `ORIGIN_CACHE` or `REPO_REL_CACHE` updates an entry.
+/// Monotonic generation bumped whenever `ORIGIN_CACHE` or `REPO_REL_CACHE` inserts a new root or changes an existing value.
 pub fn roots_cache_gen() -> u64 { ROOTS_CACHE_GEN.load(std::sync::atomic::Ordering::Relaxed) }
+
+fn compute_repo_rel(root: &str) -> String {
+    let p = std::path::Path::new(root);
+    repo_of(p).and_then(|(top, _)| p.strip_prefix(&top).ok().map(|rel| rel.components().filter_map(|c| match c { std::path::Component::Normal(n) => Some(n.to_string_lossy().to_string()), _ => None }).collect::<Vec<_>>().join("/"))).unwrap_or_default()
+}
+
+fn compute_origin(root: &str) -> String {
+    config_of(std::path::Path::new(root)).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| normalize_origin(&origin_in_config(&t))).unwrap_or_default()
+}
 
 pub fn repo_rel_of_root(root: &str) -> String {
     if root.is_empty() { return String::new() }
     let c = REPO_REL_CACHE.get_or_init(Default::default);
-    if let Some((at, r)) = c.read().unwrap().get(root) { if at.elapsed() < std::time::Duration::from_secs(60) { return r.clone() } }
-    let p = std::path::Path::new(root);
-    let r = repo_of(p).and_then(|(top, _)| p.strip_prefix(&top).ok().map(|rel| rel.components().filter_map(|c| match c { std::path::Component::Normal(n) => Some(n.to_string_lossy().to_string()), _ => None }).collect::<Vec<_>>().join("/"))).unwrap_or_default();
-    c.write().unwrap().insert(root.to_string(), (std::time::Instant::now(), r.clone()));
-    ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some((_, r)) = c.read().unwrap().get(root) { return r.clone() }
+    let r = compute_repo_rel(root);
+    let changed = {
+        let mut w = c.write().unwrap();
+        let prev = w.insert(root.to_string(), (std::time::Instant::now(), r.clone()));
+        prev.map_or(true, |(_, old)| old != r)
+    };
+    if changed { ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     r
 }
-/// True when the origin/repo_rel root caches have not been refreshed in the last 55s (so `Recent::view` can warm them outside `state.read`).
+/// True when the origin/repo_rel root caches have not been refreshed in the last 55s (so `Recent::view` can trigger a background refresh).
 pub fn roots_cache_due() -> bool {
     static LAST_WARM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if ROOTS_WARM_INFLIGHT.load(std::sync::atomic::Ordering::Relaxed) { return false }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let prev = LAST_WARM.load(std::sync::atomic::Ordering::Relaxed);
     if now.saturating_sub(prev) < 55 { return false }
     LAST_WARM.compare_exchange(prev, now, std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed).is_ok()
 }
-/// Pre-warm `origin_of_root` and `repo_rel_of_root` for `roots` outside `state.read` so the 60s TTL never causes disk I/O under the policies lock.
-pub fn warm_project_roots(roots: &[String]) {
-    for r in roots {
-        if !r.is_empty() {
-            let _ = origin_of_root(r);
-            let _ = repo_rel_of_root(r);
+/// Refresh expired (older than 50s) or missing `origin_of_root` and `repo_rel_of_root` entries for `roots`.
+/// Returns `true` iff any cached origin or repo_rel was inserted or changed.
+fn warm_project_roots_inner(roots: &[String]) -> bool {
+    const REFRESH_AFTER: std::time::Duration = std::time::Duration::from_secs(50);
+    let oc = ORIGIN_CACHE.get_or_init(Default::default);
+    let rc = REPO_REL_CACHE.get_or_init(Default::default);
+    let due_origins: Vec<String> = {
+        let g = oc.read().unwrap();
+        roots.iter().filter(|r| !r.is_empty() && g.get(r.as_str()).map_or(true, |(at, _)| at.elapsed() >= REFRESH_AFTER)).cloned().collect()
+    };
+    let due_rels: Vec<String> = {
+        let g = rc.read().unwrap();
+        roots.iter().filter(|r| !r.is_empty() && g.get(r.as_str()).map_or(true, |(at, _)| at.elapsed() >= REFRESH_AFTER)).cloned().collect()
+    };
+    let mut changed = false;
+    if !due_origins.is_empty() {
+        let updates: Vec<(String, String)> = due_origins.into_iter().map(|r| { let v = compute_origin(&r); (r, v) }).collect();
+        let now = std::time::Instant::now();
+        let mut w = oc.write().unwrap();
+        for (r, v) in updates {
+            let prev = w.insert(r, (now, v.clone()));
+            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
         }
+    }
+    if !due_rels.is_empty() {
+        let updates: Vec<(String, String)> = due_rels.into_iter().map(|r| { let v = compute_repo_rel(&r); (r, v) }).collect();
+        let now = std::time::Instant::now();
+        let mut w = rc.write().unwrap();
+        for (r, v) in updates {
+            let prev = w.insert(r, (now, v.clone()));
+            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
+        }
+    }
+    if changed {
+        ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    changed
+}
+pub fn warm_project_roots(roots: &[String]) {
+    let _ = warm_project_roots_inner(roots);
+}
+/// Stale-while-revalidate background refresh of `origin_of_root` / `repo_rel_of_root` for `roots`, guarded by `ROOTS_WARM_INFLIGHT`.
+pub fn warm_project_roots_async(roots: Vec<String>) {
+    if roots.is_empty() { return }
+    if ROOTS_WARM_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
+        return;
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { ROOTS_WARM_INFLIGHT.store(false, std::sync::atomic::Ordering::Release); }
+    }
+    let work = move || {
+        let _guard = Reset;
+        warm_project_roots(&roots);
+    };
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        h.spawn_blocking(work);
+    } else {
+        std::thread::spawn(work);
     }
 }
 /// Batch lookup of `(origin, repo_rel)` for a slice of roots: acquires each cache `RwLock::read` once instead of 2*N times,
-/// falling back to `origin_of_root` / `repo_rel_of_root` only for expired or missing entries.
+/// serving cached values (stale-while-revalidate) and falling back to disk only on cold cache misses.
 pub fn origins_and_rels_of_roots(roots: &[&str]) -> HashMap<String, (String, String)> {
     let mut origins: Vec<Option<String>> = vec![None; roots.len()];
     let mut rels: Vec<Option<String>> = vec![None; roots.len()];
-    let ttl = std::time::Duration::from_secs(60);
     {
         let oc = ORIGIN_CACHE.get_or_init(Default::default).read().unwrap();
         for (i, r) in roots.iter().enumerate() {
             if r.is_empty() { origins[i] = Some(String::new()); continue }
-            if let Some((at, o)) = oc.get(*r) { if at.elapsed() < ttl { origins[i] = Some(o.clone()); } }
+            if let Some((_, o)) = oc.get(*r) { origins[i] = Some(o.clone()); }
         }
     }
     {
         let rc = REPO_REL_CACHE.get_or_init(Default::default).read().unwrap();
         for (i, r) in roots.iter().enumerate() {
             if r.is_empty() { rels[i] = Some(String::new()); continue }
-            if let Some((at, rel)) = rc.get(*r) { if at.elapsed() < ttl { rels[i] = Some(rel.clone()); } }
+            if let Some((_, rel)) = rc.get(*r) { rels[i] = Some(rel.clone()); }
         }
     }
     let mut out = HashMap::with_capacity(roots.len());
@@ -177,14 +242,18 @@ pub fn origins_and_rels_of_roots(roots: &[&str]) -> HashMap<String, (String, Str
     }
     out
 }
-/// A project folder's normalized origin ("" for none), read from its git config (no process), kept for a minute.
+/// A project folder's normalized origin ("" for none), read from its git config (no process), kept cached (stale-while-revalidate).
 pub fn origin_of_root(root: &str) -> String {
     if root.is_empty() { return String::new() }
     let c = ORIGIN_CACHE.get_or_init(Default::default);
-    if let Some((at, o)) = c.read().unwrap().get(root) { if at.elapsed() < std::time::Duration::from_secs(60) { return o.clone() } }
-    let o = config_of(std::path::Path::new(root)).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| normalize_origin(&origin_in_config(&t))).unwrap_or_default();
-    c.write().unwrap().insert(root.to_string(), (std::time::Instant::now(), o.clone()));
-    ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some((_, o)) = c.read().unwrap().get(root) { return o.clone() }
+    let o = compute_origin(root);
+    let changed = {
+        let mut w = c.write().unwrap();
+        let prev = w.insert(root.to_string(), (std::time::Instant::now(), o.clone()));
+        prev.map_or(true, |(_, old)| old != o)
+    };
+    if changed { ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     o
 }
 /// Which linked machines' projects are shown as one with a project of this machine: `far` project id -> `local` project id, when
@@ -405,5 +474,14 @@ mod origin_tests {
         assert_eq!(mark_of("", false), Value::Null);
         assert_eq!(mark_of("framework-1.tail9e0cf2.ts.net", true), serde_json::json!({"name":"framework-1.tail9e0cf2.ts.net","short":"framework-1","away":true,"label":"on framework-1","runs":"runs on framework-1"}));
         assert_eq!(short_name("a-very-long-machine-name"), "A"); assert_eq!(short_name("desk"), "desk");
+    }
+    #[test] fn warm_project_roots_keeps_gen_stable_when_unchanged() {
+        let d = crate::plat::tmp::dir("mirror-warm-gen");
+        let root = d.to_string_lossy().to_string();
+        let _ = origin_of_root(&root);
+        let _ = repo_rel_of_root(&root);
+        assert!(!warm_project_roots_inner(&[root.clone()]), "re-warming unchanged roots must not report a change or bump roots_cache_gen");
+        warm_project_roots_async(vec![root]);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

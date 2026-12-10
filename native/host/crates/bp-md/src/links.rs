@@ -204,6 +204,43 @@ pub fn rel_exists_in_roots(roots: &[&str], href: &str) -> bool {
     false
 }
 
+/// Short-TTL (10 s) cached wrapper around `rel_exists_in_roots` for hot presentation paths (`present.timeline`),
+/// avoiding repeated synchronous `stat` / `find_named` directory walks on every `view.update`.
+pub fn rel_exists_in_roots_cached(roots: &[&str], href: &str) -> bool {
+    use std::{
+        collections::HashMap,
+        hash::{Hash, Hasher},
+        sync::{Mutex, OnceLock},
+        time::{Duration, Instant},
+    };
+    const TTL: Duration = Duration::from_secs(10);
+    static CACHE: OnceLock<Mutex<HashMap<u64, (Instant, bool)>>> = OnceLock::new();
+    let key = {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        roots.len().hash(&mut h);
+        for r in roots {
+            r.hash(&mut h);
+            0u8.hash(&mut h);
+        }
+        href.hash(&mut h);
+        h.finish()
+    };
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(&(at, ok)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        if at.elapsed() < TTL {
+            return ok;
+        }
+    }
+    let ok = rel_exists_in_roots(roots, href);
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() > 4096 {
+        g.retain(|_, (at, _)| at.elapsed() < TTL);
+        if g.len() > 4096 { g.clear(); }
+    }
+    g.insert(key, (Instant::now(), ok));
+    ok
+}
+
 /// Remove relative `file: true` links from rendered Markdown nodes when `allow_rel(href)` returns `false`,
 /// unwrapping the `<a>` node to its inner `kids` (so inline code stays `<code>` with copy affordances, and prose stays text).
 pub fn filter_file_links(nodes: &mut Vec<serde_json::Value>, allow_rel: &dyn Fn(&str) -> bool) {

@@ -258,16 +258,37 @@ fn rule(who: Who, roots: &[PathBuf], home: &Path, real: &Path) -> Result<(), &'s
 /// What a client draws for a file an assistant message names: `{path, name, size, open}`; `open` is "view" when Backplane's viewers draw it
 /// (a board, schematic, 3D model, image, PDF or text note) and "download" otherwise. In the message's spelling.
 pub fn linkable(text: &str) -> Vec<Value> {
-    // the presenter draws often: what a text names is looked at again at most every LOOK
-    use std::{collections::HashMap, hash::{Hash, Hasher}, sync::Mutex, time::{Duration, Instant}};
-    const LOOK: Duration = Duration::from_secs(3);
+    // the presenter draws often: what a text names is looked at again at most every LOOK (stale-while-revalidate)
+    use std::{collections::{HashMap, HashSet}, hash::{Hash, Hasher}, sync::Mutex, time::{Duration, Instant}};
+    const LOOK: Duration = Duration::from_secs(10);
     static SEEN: LazyLock<Mutex<HashMap<u64, (Instant, Vec<Value>)>>> = LazyLock::new(Default::default);
+    static INFLIGHT: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Default::default);
     if !text.contains('/') { return vec![] }
     let key = { let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); h.finish() };
-    if let Some((at, v)) = SEEN.lock().unwrap().get(&key) { if at.elapsed() < LOOK { return v.clone() } }
+    if let Some((at, v)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+        if at.elapsed() < LOOK { return v }
+        if INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            let owned = text.to_string();
+            let refresh = move || {
+                let fresh = linkable_now(&owned);
+                {
+                    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LOOK * 3); }
+                    g.insert(key, (Instant::now(), fresh));
+                }
+                INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            };
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn_blocking(refresh);
+            } else {
+                std::thread::spawn(refresh);
+            }
+        }
+        return v;
+    }
     let v = linkable_now(text);
-    let mut g = SEEN.lock().unwrap();
-    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LOOK) }
+    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LOOK * 3) }
     g.insert(key, (Instant::now(), v.clone()));
     v
 }

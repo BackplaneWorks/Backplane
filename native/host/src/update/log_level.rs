@@ -177,6 +177,27 @@ pub fn load(home: &Path) -> Result<LogLevelFile, String> {
     }
 }
 
+fn level_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, LogLevelFile)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, LogLevelFile)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Cached `load(home)` for hot request paths (`present::fleet::fleet_now`): serves the in-memory copy for 5 s
+/// and is immediately updated by `save(home, state)`.
+pub fn load_cached(home: &Path) -> Result<LogLevelFile, String> {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(5);
+    if let Some((at, f)) = level_cache().lock().unwrap_or_else(|e| e.into_inner()).get(home) {
+        if at.elapsed() < TTL {
+            return Ok(f.clone());
+        }
+    }
+    let f = load(home)?;
+    let mut g = level_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() > 64 { g.retain(|_, (at, _)| at.elapsed() < TTL); }
+    g.insert(home.to_path_buf(), (std::time::Instant::now(), f.clone()));
+    Ok(f)
+}
+
 /// Atomically persist `<home>/log.level` with `sync_all()`.
 pub fn save(home: &Path, state: &LogLevelFile) -> Result<(), String> {
     std::fs::create_dir_all(home).map_err(|e| format!("create home dir: {e}"))?;
@@ -199,7 +220,9 @@ pub fn save(home: &Path, state: &LogLevelFile) -> Result<(), String> {
     crate::plat::fs::rename(&tmp, &level_path(home)).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("install log.level: {e}")
-    })
+    })?;
+    level_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(home.to_path_buf(), (std::time::Instant::now(), state.clone()));
+    Ok(())
 }
 
 /// Startup safe-mode check: refuse to start normally if persisted `floor_level` exceeds this binary's `LOG_READ_MAX`.
@@ -373,6 +396,7 @@ mod tests {
         assert_eq!(raised.floor_level, 2);
         assert_eq!(raised.min_version.as_deref(), Some("0.17.0"));
         assert_eq!(load(&home).unwrap(), raised);
+        assert_eq!(load_cached(&home).unwrap(), raised, "save must update load_cached immediately");
         assert!(ALL_UPDATE_REASON_CODES.contains(&"update.refused.log_too_new"));
         assert!(ALL_UPDATE_REASON_CODES.contains(&"update.probation"));
     }

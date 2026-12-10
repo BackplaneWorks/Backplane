@@ -1181,8 +1181,10 @@ fn hw_inflight() -> &'static std::sync::Mutex<HashSet<String>> {
     static INFLIGHT: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
     INFLIGHT.get_or_init(Default::default)
 }
-/// Whether any cached hardware-folder entry is past its 300s TTL and should be refreshed outside `state.read`.
+static HW_WARM_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether any cached hardware-folder entry is past its 300s TTL and should be refreshed in the background.
 pub fn hardware_cache_due() -> bool {
+    if HW_WARM_INFLIGHT.load(std::sync::atomic::Ordering::Relaxed) { return false }
     let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
     m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
 }
@@ -1203,6 +1205,26 @@ pub fn warm_hardware_cache(roots: &[String]) {
     let mut m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
     for (folder, v) in updates {
         m.insert(folder, (now, v));
+    }
+}
+/// Stale-while-revalidate background refresh of `hardware(folder)` for `roots`, guarded by `HW_WARM_INFLIGHT`.
+pub fn warm_hardware_cache_async(roots: Vec<String>) {
+    if roots.is_empty() { return }
+    if HW_WARM_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
+        return;
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { HW_WARM_INFLIGHT.store(false, std::sync::atomic::Ordering::Release); }
+    }
+    let work = move || {
+        let _guard = Reset;
+        warm_hardware_cache(&roots);
+    };
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        h.spawn_blocking(work);
+    } else {
+        std::thread::spawn(work);
     }
 }
 /// `kicad::canonical::hardware` of a project's folder, remembered for five minutes: the sidebar asks for every project at every picture.

@@ -124,14 +124,35 @@ pub fn allowance_text(snapshot: &Value, provider: &str, model: &str, now_s: u64)
     }
     left.map(|l| format!("{l}% left{}", if shared { " · shared" } else { "" })).unwrap_or_default()
 }
+fn accounts_inventory_cached(raw: &str) -> Option<Arc<Value>> {
+    if raw.is_empty() { return None }
+    static LAST: Mutex<Option<(String, Arc<Value>)>> = Mutex::new(None);
+    {
+        let g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((k, v)) = g.as_ref() {
+            if k == raw { return Some(Arc::clone(v)); }
+        }
+    }
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    let arc = Arc::new(parsed);
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((raw.to_string(), Arc::clone(&arc)));
+    Some(arc)
+}
+
 /// The allowance snapshot a thread reads: its bound named profile's, else the default login's `allowance.<provider>` setting.
-fn allowance_of(st: &State, id: &str, provider: &str) -> Value {
+fn allowance_of_with_inv(st: &State, id: &str, provider: &str, inv: Option<&Value>) -> Value {
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
     let bound = serde_json::from_str::<Value>(get(&format!("account.thread.{id}.{provider}"))).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
     if bound.is_empty() { return serde_json::from_str(get(&format!("allowance.{provider}"))).unwrap_or(Value::Null) }
-    let p = serde_json::from_str::<Value>(get("accounts.inventory")).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter().find(|p| p["id"].as_str() == Some(bound.as_str())).unwrap_or(Value::Null);
-    profile_allowance(&p, provider)
+    let owned_inv;
+    let inv_ref = match inv {
+        Some(v) => Some(v),
+        None => { owned_inv = accounts_inventory_cached(get("accounts.inventory")); owned_inv.as_deref() }
+    };
+    let p = inv_ref.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_str()))).unwrap_or(&Value::Null);
+    profile_allowance(p, provider)
 }
+fn allowance_of(st: &State, id: &str, provider: &str) -> Value { allowance_of_with_inv(st, id, provider, None) }
 /// A saved account's allowance as a thread reads it: tagged with its provider while keeping each window's scope (e.g. five_hour vs seven_day).
 fn profile_allowance(p: &Value, provider: &str) -> Value {
     let mut a = p["allowance"].clone();
@@ -140,12 +161,17 @@ fn profile_allowance(p: &Value, provider: &str) -> Value {
 }
 /// The account a thread runs on, as the combined chip names it: (short name, email, saved). A saved account is its label (an email label: its name part); the CLI's
 /// own login is its email's name part when its reading says the email, else "default".
-fn account_of(st: &State, id: &str, provider: &str, snapshot: &Value) -> (String, String, bool) {
+fn account_of_with_inv(st: &State, id: &str, provider: &str, snapshot: &Value, inv: Option<&Value>) -> (String, String, bool) {
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
     let short = |s: &str| s.split('@').next().unwrap_or("").to_string();
     let bound = serde_json::from_str::<Value>(get(&format!("account.thread.{id}.{provider}"))).ok().and_then(|b| b["id"].as_str().map(str::to_string)).unwrap_or_default();
     if bound.is_empty() { let e = snapshot["email"].as_str().unwrap_or(""); return (if e.is_empty() { "default".into() } else { short(e) }, e.to_string(), false) }
-    let p = serde_json::from_str::<Value>(get("accounts.inventory")).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter().find(|p| p["id"].as_str() == Some(bound.as_str())).unwrap_or(Value::Null);
+    let owned_inv;
+    let inv_ref = match inv {
+        Some(v) => Some(v),
+        None => { owned_inv = accounts_inventory_cached(get("accounts.inventory")); owned_inv.as_deref() }
+    };
+    let p = inv_ref.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_str()))).unwrap_or(&Value::Null);
     let (label, email) = (p["label"].as_str().unwrap_or(""), p["identity"]["email"].as_str().unwrap_or(""));
     let name = if label.is_empty() { short(email) } else if label.contains('@') { short(label) } else { label.to_string() };
     (if name.is_empty() { "account".into() } else { name }, email.to_string(), true)
@@ -286,10 +312,10 @@ impl ComboCache {
 /// The combined chip of a thread (`combo`), from the state.
 pub fn combo_of(st: &State, id: &str, now_s: u64) -> Value {
     let info = crate::agents::speed::info_now();
-    combo_of_with_info(st, id, now_s, info.is_object().then_some(&info), None)
+    combo_of_with_info(st, id, now_s, info.is_object().then_some(&info), None, None, None)
 }
-/// `combo_of` reusing an already-parsed models info and allowance snapshot when available.
-fn combo_of_with_info(st: &State, id: &str, now_s: u64, info: Option<&Value>, pre_snap: Option<&Value>) -> Value {
+/// `combo_of` reusing an already-parsed models info, allowance snapshot, inventory, and timezone when available.
+fn combo_of_with_info(st: &State, id: &str, now_s: u64, info: Option<&Value>, pre_snap: Option<&Value>, inv: Option<&Value>, pre_zone: Option<&super::tz::Rule>) -> Value {
     let Some(t) = st.threads.get(id) else { return Value::Null };
     let owned_info;
     let info_ref = match info {
@@ -300,13 +326,18 @@ fn combo_of_with_info(st: &State, id: &str, now_s: u64, info: Option<&Value>, pr
     let owned_snap;
     let snap = match pre_snap {
         Some(s) => s,
-        None => { owned_snap = allowance_of(st, id, &t.provider); &owned_snap }
+        None => { owned_snap = allowance_of_with_inv(st, id, &t.provider, inv); &owned_snap }
     };
-    let acct = account_of(st, id, &t.provider, snap);
+    let acct = account_of_with_inv(st, id, &t.provider, snap, inv);
     let effort = st.settings.get(&format!("effort.{id}")).map(String::as_str).unwrap_or("");
     let want = st.settings.get(&format!("speed.{id}")).map(String::as_str).unwrap_or("");
     let speed = if want.is_empty() { "" } else { match info_ref { Some(i) => crate::agents::speed::effective(i, &t.provider, &model, want), None => "" } };
-    combo(snap, &t.provider, &model, effort, speed, (&acct.0, &acct.1, acct.2), &super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc), now_s)
+    let owned_zone;
+    let zone = match pre_zone {
+        Some(z) => z,
+        None => { owned_zone = super::thread::person_zone(st).unwrap_or_else(super::tz::Rule::utc); &owned_zone }
+    };
+    combo(snap, &t.provider, &model, effort, speed, (&acct.0, &acct.1, acct.2), zone, now_s)
 }
 /// The phones' picker for a thread on an account provider: an Account section (the CLI's own login, then each saved account of the provider, with what it has
 /// left; a press is `thread.pick {action: account, value: "<profile>\u{1f}<epoch>"}`, "" the CLI's own) and a Usage section (the thread's account's windows with
@@ -343,16 +374,33 @@ fn usage_section(c: &Value) -> Option<Value> {
 /// The models info as the thread's own account has it: a Claude or Codex thread bound to a saved account (else the provider's default account) lists that account's catalog
 /// (`accounts.inventory`, read again each hour), each row with the catalog's label and efforts, so a model the account has shows on the desktop and the phones alike even
 /// before the CLI's own list (the picker's detection) names it. No account, or an empty catalog: the info as it is.
-pub fn info_for_thread(st: &State, id: &str, info: &Value) -> Value {
-    let Some(t) = st.threads.get(id) else { return info.clone() };
+/// Zero-copy `Cow` variant of `info_for_thread`: borrows `info` directly when no saved-account catalog override applies.
+fn info_for_thread_cow<'a>(st: &State, id: &str, info: &'a Value, inv: Option<&Value>) -> std::borrow::Cow<'a, Value> {
+    let Some(t) = st.threads.get(id) else { return std::borrow::Cow::Borrowed(info) };
     let provider = t.provider.as_str();
-    if !matches!(provider, "claude" | "codex") { return info.clone() }
+    if !matches!(provider, "claude" | "codex") { return std::borrow::Cow::Borrowed(info) }
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
     let bind = |k: String| serde_json::from_str::<Value>(get(&k)).ok().and_then(|b| b["id"].as_str().map(str::to_string)).filter(|b| !b.is_empty());
-    let Some(bound) = bind(format!("account.thread.{id}.{provider}")).or_else(|| bind(format!("account.default.{provider}"))) else { return info.clone() };
-    let cat = serde_json::from_str::<Value>(get("accounts.inventory")).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter()
-        .find(|p| p["id"].as_str() == Some(bound.as_str()) && p["provider"] == provider).and_then(|p| p["catalog"].as_array().cloned()).unwrap_or_default();
-    with_catalog(info, provider, &cat)
+    let Some(bound) = bind(format!("account.thread.{id}.{provider}")).or_else(|| bind(format!("account.default.{provider}"))) else { return std::borrow::Cow::Borrowed(info) };
+    let owned_inv;
+    let inv_ref = match inv {
+        Some(v) => Some(v),
+        None => { owned_inv = accounts_inventory_cached(get("accounts.inventory")); owned_inv.as_deref() }
+    };
+    let Some(cat) = inv_ref
+        .and_then(|v| v["profiles"].as_array())
+        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_str()) && p["provider"] == provider))
+        .and_then(|p| p["catalog"].as_array())
+    else {
+        return std::borrow::Cow::Borrowed(info);
+    };
+    if !cat.iter().any(|c| c["id"].as_str().map_or(false, |i| !i.is_empty() && i != "default")) {
+        return std::borrow::Cow::Borrowed(info);
+    }
+    std::borrow::Cow::Owned(with_catalog(info, provider, cat))
+}
+pub fn info_for_thread(st: &State, id: &str, info: &Value) -> Value {
+    info_for_thread_cow(st, id, info, None).into_owned()
 }
 /// `info` with `provider`'s models, labels and efforts replaced by an account's catalog rows (`{id, label, efforts}`); "default" stays the picker's own first row.
 pub fn with_catalog(info: &Value, provider: &str, cat: &[Value]) -> Value {
@@ -468,16 +516,32 @@ pub fn as_helper(p: &Value) -> Value {
     let rows = |v: &Value| Value::Array(v.as_array().into_iter().flatten().map(|c| json!({"label":c["label"],"value":c["value"],"on":c["on"]})).collect());
     json!({"label":p["label"],"models":rows(&p["models"]),"efforts":rows(&p["efforts"]),"providers":rows(&p["providers"])})
 }
+/// `picker_agents` for the models info text in force, shared via `Arc` with a monotonic generation ID
+/// so `present.keys` and `delta_reply` avoid deep-cloning and diffing hundreds of models on every `view.update`.
+pub fn picker_agents_of_arc(text: Option<&str>) -> (Option<Arc<Value>>, u64, Arc<Value>) {
+    static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    static EMPTY: std::sync::OnceLock<(u64, Arc<Value>)> = std::sync::OnceLock::new();
+    static LAST: Mutex<Option<(String, Arc<Value>, u64, Arc<Value>)>> = Mutex::new(None);
+    let empty = || {
+        let (id, v) = EMPTY.get_or_init(|| (NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), Arc::new(picker_agents(None))));
+        (None, *id, Arc::clone(v))
+    };
+    let Some(t) = text else { return empty() };
+    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((k, m, id, a)) = g.as_ref() {
+        if k == t { return (Some(Arc::clone(m)), *id, Arc::clone(a)) }
+    }
+    let Ok(m) = serde_json::from_str::<Value>(t) else { return empty() };
+    let a = Arc::new(picker_agents(Some(&m)));
+    let m = Arc::new(m);
+    let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *g = Some((t.to_string(), Arc::clone(&m), id, Arc::clone(&a)));
+    (Some(m), id, a)
+}
 /// `picker_agents` for the models info text in force, made once per text: every thread's picture carries it, and the lists run to hundreds of models.
 pub fn picker_agents_of(text: Option<&str>) -> (Option<Arc<Value>>, Value) {
-    static LAST: Mutex<Option<(String, Arc<Value>, Value)>> = Mutex::new(None);
-    let Some(t) = text else { return (None, picker_agents(None)) };
-    let mut g = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((k, m, a)) = g.as_ref() { if k == t { return (Some(m.clone()), a.clone()) } }
-    let Ok(m) = serde_json::from_str::<Value>(t) else { return (None, picker_agents(None)) };
-    let a = picker_agents(Some(&m)); let m = Arc::new(m);
-    *g = Some((t.to_string(), m.clone(), a.clone()));
-    (Some(m), a)
+    let (m, _, a) = picker_agents_of_arc(text);
+    (m, (*a).clone())
 }
 
 /// The Context panel for a thread (present/tokstats.rs `usage`), read from its settings; a bot's chat with what feeds its turns and its lanes.
@@ -619,6 +683,20 @@ pub fn move_project_targets(st: &State, qid: &str) -> Vec<Value> {
 
 /// `state`, `tools`, `menu`, `working`, `phase` for a thread at clock `now_s`, or None for a case not computed here.
 pub fn keys(st: &State, id: &str, now_s: u64, why: &str, models_text: Option<&str>) -> Option<Map<String, Value>> {
+    keys_with_defer(st, id, now_s, why, models_text, None, false).map(|(m, _)| m)
+}
+
+/// Like `keys`, reusing `zone` when already computed and optionally deferring `pickerAgents` into an `Arc<Value>` handle
+/// (inserting `Value::Null` at `"pickerAgents"` in exact key order for `delta::diff_with_snaps`).
+pub fn keys_with_defer(
+    st: &State,
+    id: &str,
+    now_s: u64,
+    why: &str,
+    models_text: Option<&str>,
+    zone: Option<&super::tz::Rule>,
+    defer_picker_agents: bool,
+) -> Option<(Map<String, Value>, Option<(u64, Arc<Value>)>)> {
     prof!("present.keys");
     let t = st.threads.get(id)?;
     // a lean State may have dropped the fork record: then "forked" cannot be told
@@ -659,22 +737,31 @@ pub fn keys(st: &State, id: &str, now_s: u64, why: &str, models_text: Option<&st
     m.insert("working".into(), json!(working)); m.insert("phase".into(), json!(phase));
     m.insert("permissions".into(), permissions(st.runtime.get(id).map(String::as_str).unwrap_or("")));
     let get = |k: String| st.settings.get(&k).map(String::as_str).unwrap_or("");
-    let (models, agents) = picker_agents_of(models_text);
-    let mine = models.as_deref().map(|i| info_for_thread(st, id, i));
-    let model = crate::settings::models::sanitize_model(&t.provider, &t.model, mine.as_ref());
-    let p = with_speed(picker_with(&t.provider, &model, get(format!("effort.{id}")), get(format!("usage.{id}")), mine.as_ref()), mine.as_ref(), &t.provider, &model, get(format!("speed.{id}")));
+    let inv_arc = accounts_inventory_cached(st.settings.get("accounts.inventory").map(String::as_str).unwrap_or(""));
+    let inv_ref = inv_arc.as_deref();
+    let (models, agents_id, agents_arc) = picker_agents_of_arc(models_text);
+    let mine = models.as_deref().map(|i| info_for_thread_cow(st, id, i, inv_ref));
+    let mine_ref = mine.as_deref();
+    let model = crate::settings::models::sanitize_model(&t.provider, &t.model, mine_ref);
+    let p = with_speed(picker_with(&t.provider, &model, get(format!("effort.{id}")), get(format!("usage.{id}")), mine_ref), mine_ref, &t.provider, &model, get(format!("speed.{id}")));
     let ent_pol = crate::enterprise::policy::from_state(st);
     let p = crate::enterprise::policy::apply_to_picker(p, &ent_pol, &t.provider);
     m.insert("picker".into(), with_favorites(p, get(crate::settings::models::FAVORITES_KEY.into())));
-    m.insert("pickerAgents".into(), agents);
+    let out_agents = if defer_picker_agents {
+        m.insert("pickerAgents".into(), Value::Null);
+        Some((agents_id, agents_arc))
+    } else {
+        m.insert("pickerAgents".into(), (*agents_arc).clone());
+        None
+    };
     m.insert("claude".into(), json!(t.provider == "claude"));
     // "Plan first, this turn only" set (commands/plan.rs thread.planonce): the picker's toggle is on until the turn it was set for ends
     m.insert("planOnce".into(), json!(!get(format!("plan.once.{id}")).is_empty()));
     m.insert("planMode".into(), plan_mode(st, id));
-    let allow_snap = allowance_of(st, id, &t.provider);
+    let allow_snap = allowance_of_with_inv(st, id, &t.provider, inv_ref);
     m.insert("allowance".into(), json!(allowance_text(&allow_snap, &t.provider, &model, now_s)));
-    m.insert("combo".into(), combo_of_with_info(st, id, now_s, models.as_deref(), Some(&allow_snap)));
-    Some(m)
+    m.insert("combo".into(), combo_of_with_info(st, id, now_s, models.as_deref(), Some(&allow_snap), inv_ref, zone));
+    Some((m, out_agents))
 }
 
 /// Thread Plan Mode snapshot (`present::keys::plan_mode`): driven from state, open asks, and settings across five phases.
