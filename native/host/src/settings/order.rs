@@ -240,6 +240,81 @@ fn pay_of(server: &str, qid: &str, token: &str) -> String { format!("{server}/q/
 struct Rec { id: String, token: String, thread: String, server: String, boards: bool }
 /// The board kinds of a fab file / manifest part (usage counts paid orders with at least one).
 pub const BOARD_KINDS: &[&str] = &["pcb", "flex", "hdi", "aluminum", "copper_core", "rogers", "ptfe"];
+
+/// Allowed `options` keys per `fab-spec` kind (matching `deploy/skills/fab-spec/SKILL.md`).
+/// Returns `None` for an unrecognized kind so callers do not false-positive on future kinds.
+pub fn allowed_fab_options(kind: &str) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        "pcb" => &["layers", "thickness_mm", "color", "finish", "copper_oz", "castellated", "gold_fingers"],
+        "flex" => &["layers", "thickness_mm", "coverlay", "stiffener", "emi_shield", "gold_uin", "gold_fingers"],
+        "hdi" => &["layers", "thickness_mm", "steps", "laminate", "color", "finish", "via_fill", "castellated", "gold_fingers", "edge_plating"],
+        "aluminum" => &["thickness_mm", "color", "finish"],
+        "copper_core" => &["thickness_mm", "color"],
+        "rogers" => &["thickness_mm", "color", "finish", "gold_uin", "via_fill"],
+        "ptfe" => &["thickness_mm", "laminate", "finish", "gold_uin", "via_fill"],
+        "3dp" => &["process", "material", "color"],
+        "cnc" => &["material", "finish", "tolerance"],
+        "sheetmetal" => &["material", "thickness_mm", "finish"],
+        _ => return None,
+    })
+}
+
+/// Option keys present in `options` that the order server will reject for `kind` (sorted).
+pub fn unknown_fab_options(kind: &str, options: &Value) -> Vec<String> {
+    let Some(allowed) = allowed_fab_options(kind) else { return vec![] };
+    let Some(obj) = options.as_object() else { return vec![] };
+    let mut bad: Vec<String> = obj.keys().filter(|k| !allowed.contains(&k.as_str())).cloned().collect();
+    bad.sort();
+    bad
+}
+
+/// Whether a manifest file path has an accepted manufacturing file extension (Gerbers, drills,
+/// BOM/positions CSV, CAD models, or archives) rather than spreadsheets/documents like `.xlsx`.
+pub fn is_accepted_order_file(path: &str) -> bool {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if matches!(
+        ext.as_str(),
+        "gbr" | "gtl" | "gbl" | "gto" | "gbo" | "gts" | "gbs" | "gtp" | "gbp" | "gko"
+            | "drl" | "xln" | "exc" | "txt" | "gbrjob" | "csv" | "pos" | "bom" | "cpl"
+            | "xy" | "mnt" | "mnb" | "step" | "stp" | "dxf" | "stl" | "3mf" | "obj"
+            | "iges" | "igs" | "zip" | "json"
+    ) {
+        return true;
+    }
+    // Protel inner copper / mechanical / plane layers: .g1..g30, .gm1..gm16, .gp1..gp16
+    if let Some(n) = ext.strip_prefix("gm").or_else(|| ext.strip_prefix("gp")).or_else(|| ext.strip_prefix('g')) {
+        if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Fail-early client validation of `manifest.json` before asking the person to send files:
+/// rejects unsupported `parts[*].options` keys and unaccepted file extensions (e.g. `.xlsx`).
+pub fn validate_manifest(m: &Value, files: &[String]) -> Vec<String> {
+    let mut problems = vec![];
+    for p in m["parts"].as_array().into_iter().flatten() {
+        let kind = sv(p, "kind");
+        let bad = unknown_fab_options(kind, &p["options"]);
+        if !bad.is_empty() {
+            let allowed = allowed_fab_options(kind).unwrap_or(&[]).join(", ");
+            let list = bad.iter().map(|k| format!("unknown option for {kind}: {k}")).collect::<Vec<_>>().join("; ");
+            let hint = if kind == "pcb" && bad.iter().any(|k| matches!(k.as_str(), "via_fill" | "impedance" | "impedance_tolerance_pct" | "stackup")) {
+                " Rigid pcb orders through Backplane do not carry via_fill, impedance, or stackup yet; remove unsupported keys or order directly with a manufacturer using the mfg/ folder."
+            } else {
+                ""
+            };
+            problems.push(format!("{list} (allowed for {kind}: {allowed}).{hint}"));
+        }
+    }
+    for f in files {
+        if !is_accepted_order_file(f) {
+            problems.push(format!("file type not accepted: {f} (only Gerber/drill, BOM/positions CSV, CAD models, and .zip archives may be sent for a quote)"));
+        }
+    }
+    problems
+}
 /// Whether a manifest's parts hold a board.
 pub fn has_board(m: &Value) -> bool { m["parts"].as_array().into_iter().flatten().any(|p| BOARD_KINDS.contains(&p["kind"].as_str().unwrap_or(""))) }
 /// Usage: an order counts once, the first time it is seen paid or past it (a pilot's test payment is "pilot", never counted), and only with a board.
@@ -314,6 +389,8 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     let (d2, r2) = (dir.clone(), root.clone());
     let got = tokio::task::spawn_blocking(move || sendable(&r2, &d2)).await.ok().flatten();
     let Some((m, files, manifest)) = got else { return fail(&format!("no manifest.json with files to send in {dir} (paths must stay inside the folder, plain characters only, and the folder must hold plain files, no links)")) };
+    let problems = validate_manifest(&m, &files);
+    if !problems.is_empty() { return fail(&problems.join(" | ")) }
     let server = crate::settings::fab::server_of(&ag.hub.setting("order.server").await.unwrap_or_default());
     if server.is_empty() { return fail("the order server setting is not a usable address (https, or http to this machine only): nothing was sent") }
     let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server);
@@ -604,5 +681,27 @@ mod tests {
         let names = |on, buy| defs(on, buy).iter().map(|t| sv(t, "name").to_string()).collect::<Vec<_>>();
         assert!(names(false, true).is_empty(), "Ordering off lists none"); assert_eq!(names(true, false), ["order_review"], "every thread reviews"); for n in ["order_quote", "order_status", "order_ask", "order_review"] { assert!(names(true, true).contains(&n.to_string()), "{n}") }
         for t in defs(true, true) { assert_eq!(t["inputSchema"]["type"], "object"); assert!(!sv(&t, "description").is_empty()); }
+    }
+    #[test] fn validate_manifest_catches_unsupported_pcb_options_and_xlsx_files_early() {
+        assert!(unknown_fab_options("pcb", &json!({"layers": 4, "thickness_mm": 1.6, "finish": "enig", "castellated": true})).is_empty());
+        assert!(unknown_fab_options("hdi", &json!({"layers": 6, "via_fill": "epoxy_filled", "steps": 2})).is_empty());
+        assert_eq!(
+            unknown_fab_options("pcb", &json!({"layers": 4, "via_fill": "epoxy_filled", "impedance": true, "impedance_tolerance_pct": 10, "stackup": "JLC04161H-7628"})),
+            vec!["impedance", "impedance_tolerance_pct", "stackup", "via_fill"]
+        );
+        assert!(is_accepted_order_file("main/gerbers/board-F_Cu.gtl"));
+        assert!(is_accepted_order_file("main/gerbers/board-In1_Cu.g1"));
+        assert!(is_accepted_order_file("main/gerbers/board-Edge_Cuts.gm1"));
+        assert!(is_accepted_order_file("main/gerbers/board-PTH.drl"));
+        assert!(is_accepted_order_file("main/bom.csv"));
+        assert!(is_accepted_order_file("main/gerbers.zip"));
+        assert!(!is_accepted_order_file("main/gerbers/Required_impedance_control.xlsx"));
+        assert!(!is_accepted_order_file("main/notes.pdf"));
+
+        let bad = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "stackup": "JLC04161H-7628"}}]});
+        let probs = validate_manifest(&bad, &["main/gerbers/board-F_Cu.gtl".into(), "main/gerbers/Required_impedance_control.xlsx".into()]);
+        assert_eq!(probs.len(), 2, "{probs:?}");
+        assert!(probs[0].contains("unknown option for pcb: stackup") && probs[0].contains("unknown option for pcb: via_fill"), "{}", probs[0]);
+        assert!(probs[1].contains("file type not accepted") && probs[1].contains("Required_impedance_control.xlsx"), "{}", probs[1]);
     }
 }

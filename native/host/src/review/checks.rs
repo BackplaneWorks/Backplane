@@ -117,6 +117,24 @@ fn against(out: &mut Vec<Finding>, sel: &[Sel], key: &str, what: &str, v: f64, a
 pub fn fab_checks(p: &Profile, c: &Choice, fab_json: &Value, fab_rel: &str, u: &Usage) -> Vec<Finding> {
     let mut v = vec![]; let o: Opts = c.opts(); let sel = model::select(p, &c.kind, &o);
     let fa = || vec![file_anchor(fab_rel)];
+    let bad_opts = crate::settings::order::unknown_fab_options(&c.kind, &fab_json["options"]);
+    if !bad_opts.is_empty() {
+        let allowed = crate::settings::order::allowed_fab_options(&c.kind).unwrap_or(&[]).join(", ");
+        let note = if c.kind == "pcb" && bad_opts.iter().any(|k| matches!(k.as_str(), "via_fill" | "impedance" | "impedance_tolerance_pct" | "stackup")) {
+            " Rigid pcb orders through Backplane do not carry via_fill, impedance, or stackup yet; either remove those keys if the board can be ordered without them, or take the exported mfg/ folder directly to a manufacturer."
+        } else {
+            ""
+        };
+        v.push(finding(
+            "fab",
+            "error",
+            "fab_option_unsupported",
+            format!("Unsupported {} option{} in fab file: {}", c.kind, if bad_opts.len() == 1 { "" } else { "s" }, bad_opts.join(", ")),
+            format!("The order server rejects unknown options for {} (allowed: {allowed}).{note}", c.kind),
+            fa(),
+            "Remove unsupported keys from options in the fab file (only use keys listed in fab-spec), or order directly with a manufacturer if those options are required",
+        ));
+    }
     if let Some(m) = get(&sel, "layers_max").and_then(|s| s.free.as_ref()).and_then(Limit::num) { if o.layers > m { v.push(finding("fab", "error", "fab_option", format!("{} copper layers: the fab makes this board kind with at most {m}", o.layers), String::new(), fa(), "Choose another fab or board kind, or fewer layers")) } }
     if u.copper_layers > 0 && (u.copper_layers as f64 - o.layers).abs() > 0.5 { v.push(finding("fab", "error", "fab_option_board", format!("The fab file says {} layers, the board has {}", o.layers, u.copper_layers), "The fab would make what the fab file says.".into(), fa(), "Set options.layers in the fab file to the board's copper layer count")) }
     if let Some(t) = u.thickness.filter(|_| !fab_json["options"]["thickness_mm"].is_null()) { if (t - o.thickness_mm).abs() > 0.05 { v.push(finding("fab", "warning", "fab_option_board", format!("The fab file says {} thick, the board's stackup {}", mm(o.thickness_mm), mm(t)), String::new(), fa(), "Make the fab file's thickness_mm and the board's stackup thickness agree")) } }
@@ -325,6 +343,10 @@ mod tests {
         let four = fab_checks(&p, &choice(json!({"layers": 4, "finish": "pink"})), &json!({"options": {"finish": "pink"}}), "a.fab.json", &u);
         assert!(four.iter().any(|f| f.rule == "fab_option_board"), "the fab file says 4, the board 2"); assert!(four.iter().any(|f| f.rule == "fab_option" && f.title.starts_with("Finish")));
         assert!(!four.iter().any(|f| f.rule == "fab_limit"), "0.09 mm is the 4-layer free limit");
+        let unsup = fab_checks(&p, &choice(json!({"layers": 2})), &json!({"options": {"layers": 2, "via_fill": "epoxy_filled", "impedance": true, "stackup": "JLC04161H-7628"}}), "a.fab.json", &u);
+        let f_unsup = unsup.iter().find(|f| f.rule == "fab_option_unsupported").expect("unsupported pcb options flagged as must-change error");
+        assert_eq!(f_unsup.severity, "error");
+        assert!(f_unsup.title.contains("via_fill") && f_unsup.title.contains("impedance") && f_unsup.title.contains("stackup"), "{}", f_unsup.title);
     }
     #[test] fn review_check_notes_values_read_too_long_ago() {
         let p = store::baseline("jlcpcb").unwrap(); let sel = model::select(&p, "pcb", &choice(json!({"layers": 2})).opts());
