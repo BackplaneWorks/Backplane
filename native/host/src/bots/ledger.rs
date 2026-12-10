@@ -240,8 +240,7 @@ pub fn parse(md: &str, w: &World, init: &str, fixed: bool) -> (Vec<Imp>, Vec<Str
 impl Bots {
     /// the values of a family of settings, by key: a removed record has no value in the model's index
     async fn family(&self, pre: &str) -> Vec<(String, String)> {
-        let lines: Vec<(String, u32)> = { let m = self.hub.model().await; m.settings_with_prefix(pre).map(|(k, s)| (k.to_string(), s)).collect() };
-        lines.into_iter().filter_map(|(k, s)| { let v: Value = serde_json::from_str(&self.hub.store.get(s as usize - 1).ok()?).ok()?; Some((k, v["value"].as_str()?.to_string())) }).collect()
+        self.hub.settings_with_prefix(pre).await.into_iter().collect()
     }
     /// The Inbox's Reminders & tasks (present/home.rs `agenda`): the reminders still to come, soonest first, then the open items of the task board in
     /// the board's own order (doing, blocked, todo; earliest due first). Kept for the presenter, which reads no log: the ticker calls this.

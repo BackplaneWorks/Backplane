@@ -320,12 +320,11 @@ pub(crate) async fn preflight(hub: &Arc<Hub>, thread: &str) {
 async fn global_world_settings(hub: &Arc<Hub>) -> (HashMap<String, String>, Value) {
     let mut settings: HashMap<String, String> = hub
         .settings_batch(
-            &["fallback.", "allowance.", "account.limit."],
-            &["accounts.inventory", "tz.machine"],
+            &["fallback.outage.", "allowance.", "account.limit."],
+            &["fallback.on", "fallback.chain", "accounts.inventory", "tz.machine"],
         )
         .await
         .into_iter()
-        .filter(|(k, _)| !k.starts_with("fallback.input."))
         .collect();
     // Keep exact compatibility: only non-missing keys are present (settings_batch already omits missing).
     settings.shrink_to_fit();
@@ -334,17 +333,20 @@ async fn global_world_settings(hub: &Arc<Hub>) -> (HashMap<String, String>, Valu
     (settings, caps)
 }
 
-fn thread_world_keys(thread: &str, provider: &str) -> [String; 5] {
+fn thread_world_keys(thread: &str, provider: &str) -> [String; 8] {
     [
         accounts::binding_key(thread, provider),
         format!("account.failover.pending.{thread}"),
         tried_key(thread),
         fb::preference_key(thread),
         format!("effort.{thread}"),
+        format!("fallback.pending.{thread}"),
+        format!("fallback.intent.{thread}"),
+        fb::transient_key(thread),
     ]
 }
 
-/// Build a `World` from pre-loaded global settings + capabilities plus this thread's 5 keys (1 brief `model.read()`).
+/// Build a `World` from pre-loaded global settings + capabilities plus this thread's 8 keys (1 brief `model.read()`).
 async fn world_with_globals(
     hub: &Arc<Hub>,
     thread: &str,
@@ -362,10 +364,12 @@ async fn world_with_globals(
     World { now: now_ms() / 1000, thread: thread.into(), provider, model, settings, caps: caps.clone() }
 }
 
-/// What a decision reads: every global key of the fallback, and of the `account.` keys only this thread's and the holds (a log has one binding per thread, and each read goes to the store).
+/// What a decision reads: only the global fallback/allowance/hold keys and this thread's own per-thread keys (never per-thread `fallback.input.*` or other threads' keys).
 async fn world_of(hub: &Arc<Hub>, thread: &str, provider: String, model: String) -> World {
     let tkeys = thread_world_keys(thread, &provider);
-    let exact: [&str; 7] = [
+    let exact: [&str; 12] = [
+        "fallback.on",
+        "fallback.chain",
         "accounts.inventory",
         "tz.machine",
         &tkeys[0],
@@ -373,12 +377,14 @@ async fn world_of(hub: &Arc<Hub>, thread: &str, provider: String, model: String)
         &tkeys[2],
         &tkeys[3],
         &tkeys[4],
+        &tkeys[5],
+        &tkeys[6],
+        &tkeys[7],
     ];
     let settings: HashMap<String, String> = hub
-        .settings_batch(&["fallback.", "allowance.", "account.limit."], &exact)
+        .settings_batch(&["fallback.outage.", "allowance.", "account.limit."], &exact)
         .await
         .into_iter()
-        .filter(|(k, _)| !k.starts_with("fallback.input."))
         .collect();
     let mut caps = (*models::info_value()).clone();
     if let Some(o) = caps.as_object_mut() { o.retain(|_, v| v.is_array()); }
@@ -1174,5 +1180,72 @@ mod tests {
         let other = resume_events("provider.resume.t2", "t2", 77, 6);
         assert_ne!(ev[1]["act"], other[1]["act"], "two resumes in one tick get different act ids"); assert_ne!(crate::agents::lines::hub_id("resume", 77, 5), crate::agents::lines::hub_id("resume", 77, 6), "and different message ids");
         assert!(RESUME_TEXT.starts_with("[Backplane] The provider's reported limit reset has arrived."));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn world_of_skips_other_threads_fallback_keys_and_preserves_own() {
+        let dir = crate::plat::tmp::dir("driver_world_perf");
+        let hub = Hub::start(
+            crate::hub::Cfg {
+                home: dir.to_path_buf(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        let mut evs = vec![
+            set("fallback.on", "on", 1),
+            set("fallback.chain", "claude/opus,codex/gpt-6", 1),
+            set("fallback.outage.claude", &json!({"scope":"claude","reset":9999}).to_string(), 1),
+            set("allowance.claude", r#"{"windows":[]}"#, 1),
+            set("account.limit.claude.w.1", &json!({"scope":"claude","reset":9999}).to_string(), 1),
+            set("fallback.pending.t0", &json!({"scope":"claude","reset":5000}).to_string(), 1),
+            set("fallback.intent.t0", "claude/opus", 1),
+            set("fallback.transient.t0", &json!({"tries":2}).to_string(), 1),
+            set("fallback.input.t0", "hello world", 1),
+        ];
+        // Populate 2,000 other threads with per-thread fallback.* settings (8,000 keys total).
+        for i in 1..=2000usize {
+            let th = format!("th-{i}");
+            evs.push(set(&format!("fallback.input.{th}"), "some prompt text", 2));
+            evs.push(set(&format!("fallback.pending.{th}"), &json!({"scope":"claude","reset":0}).to_string(), 2));
+            evs.push(set(&format!("fallback.intent.{th}"), "claude/opus", 2));
+            evs.push(set(&format!("fallback.transient.{th}"), &json!({"tries":1}).to_string(), 2));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // Simulate old broad-prefix per-line store.get scan.
+        let t_old = std::time::Instant::now();
+        let old_seqs = hub.model().await.settings_snapshot(&["fallback.", "allowance.", "account.limit."], &["accounts.inventory", "tz.machine"]).resolve_seqs();
+        let old_count = old_seqs.len();
+        for (_k, seq) in old_seqs {
+            let _ = hub.store.get(seq as usize - 1);
+        }
+        let old_dur = t_old.elapsed();
+
+        let t_new = std::time::Instant::now();
+        let w = world_of(&hub, "t0", "claude".into(), "opus".into()).await;
+        let new_dur = t_new.elapsed();
+
+        assert_eq!(w.get("fallback.on"), "on");
+        assert_eq!(w.get("fallback.chain"), "claude/opus,codex/gpt-6");
+        assert!(!w.get("fallback.outage.claude").is_empty());
+        assert!(!w.get("allowance.claude").is_empty());
+        assert!(!w.get("account.limit.claude.w.1").is_empty());
+        assert!(!w.get("fallback.pending.t0").is_empty());
+        assert_eq!(w.get("fallback.intent.t0"), "claude/opus");
+        assert!(!w.get("fallback.transient.t0").is_empty());
+        assert!(w.get("fallback.input.t0").is_empty(), "fallback.input.* must not be loaded into World");
+        assert!(w.get("fallback.pending.th-1").is_empty(), "other threads' fallback.* keys must not be loaded");
+        assert!(w.settings.len() <= 16, "expected <= 16 keys, got {}", w.settings.len());
+        assert!(old_count >= 8000, "old broad prefix matched {old_count} keys");
+        eprintln!(
+            "bench driver::world_of (2k threads / {old_count} fallback.* keys): old_broad_get={:?}, new_targeted_get_many={:?} (keys: {} -> {})",
+            old_dur, new_dur, old_count, w.settings.len()
+        );
     }
 }

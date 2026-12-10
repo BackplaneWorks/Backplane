@@ -370,7 +370,15 @@ impl Bots {
     /// the state as the log has it, for a hub whose state lane has not started or is still folding
     pub(super) fn state_folded(&self) -> crate::state::State {
         let mut st = crate::state::State::default();
-        for l in self.hub.store.range(0, self.hub.store.len()).unwrap_or_default().iter() { st.apply_line(l); }
+        let total = self.hub.store.len();
+        let mut at = 0usize;
+        while at < total {
+            let to = (at + 4096).min(total);
+            let Ok(lines) = self.hub.store.range(at, to) else { break };
+            if lines.is_empty() { break }
+            for l in &lines { st.apply_line(l); }
+            at += lines.len();
+        }
         st
     }
     /// Plane.rooms.go: each room's unread posts (those since the setting room.seen.<room>, or the last day, that the person did not write) and the last one's time

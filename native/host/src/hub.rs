@@ -587,13 +587,34 @@ impl Hub {
         self.setting(key).await
     }
     /// Read settings matching any of `prefixes` or `exact` keys in a single brief in-memory `model.read()` guard;
-    /// all disk checkpoint `pread`s and log reads happen after the lock is released.
+    /// all disk checkpoint `pread`s and batched log reads (`store.get_many`) happen after the lock is released.
     pub async fn settings_batch(&self, prefixes: &[&str], exact: &[&str]) -> std::collections::BTreeMap<String, String> {
         let snap = prof_lock!("model.read", self.model.read().await).settings_snapshot(prefixes, exact);
         let seqs = snap.resolve_seqs();
         let mut out = std::collections::BTreeMap::new();
+        if seqs.is_empty() {
+            return out;
+        }
+        let mut keys: Vec<String> = Vec::with_capacity(seqs.len());
+        let mut idxs: Vec<usize> = Vec::with_capacity(seqs.len());
         for (k, seq) in seqs {
-            if let Some(val) = self.store.get(seq as usize - 1).ok()
+            if seq == 0 { continue; }
+            keys.push(k);
+            idxs.push(seq as usize - 1);
+        }
+        if let Ok(lines) = self.store.get_many(&idxs) {
+            for (k, line) in keys.into_iter().zip(lines) {
+                if let Some(val) = serde_json::from_str::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v["value"].as_str().map(str::to_string))
+                {
+                    out.insert(k, val);
+                }
+            }
+            return out;
+        }
+        for (k, idx) in keys.into_iter().zip(idxs) {
+            if let Some(val) = self.store.get(idx).ok()
                 .and_then(|l| serde_json::from_str::<Value>(&l).ok())
                 .and_then(|v| v["value"].as_str().map(str::to_string))
             {
