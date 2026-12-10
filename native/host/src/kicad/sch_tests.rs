@@ -20,9 +20,8 @@ fn library(symbols: &[String]) -> String { format!("(kicad_symbol_lib\n\t(versio
 fn two(name: &str, refd: &str) -> String { symbol(name, refd, Some((-0.762, 1.778, 0.762, -1.778)), &[(1, vec![pin("passive", "1", "", 0.0, 2.54, 270, 0.762), pin("passive", "2", "", 0.0, -2.54, 90, 0.762)])], false) }
 
 /// A folder holding the libraries T and power, and a fresh folder per plan.
-fn libdir() -> PathBuf {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!("sch-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+fn libdir() -> crate::plat::tmp::TempDir {
+    let d = crate::plat::tmp::dir("sch-test");
     write_libs(&d); d
 }
 /// The test libraries T (R, C, REG, DUAL, HDR) and power (GND, +5V, +3V3, VDD, PWR_FLAG) written into `d`.
@@ -37,7 +36,7 @@ pub(crate) fn write_libs(d: &std::path::Path) {
     let p: Vec<String> = ["GND", "+5V", "+3V3", "VDD", "PWR_FLAG"].iter().map(|n| symbol(n, "#PWR", None, &[(1, vec![pin(if *n != "PWR_FLAG" { "power_in" } else { "power_out" }, "1", n, 0.0, 0.0, if *n != "GND" { 90 } else { 270 }, 0.0)])], true)).collect();
     std::fs::write(d.join("power.kicad_sym"), library(&p)).unwrap();
 }
-fn libs(d: &PathBuf) -> Libs { Libs::installed_only(&[d.clone()]) }
+fn libs(d: &std::path::Path) -> Libs { Libs::installed_only(&[d.to_path_buf()]) }
 
 /// A regulator between two capacitors; its MODE pin goes to the header through a label, or (strap) straight to a rail.
 pub(crate) fn reg_block(flags: bool, strap: Option<&str>) -> Value {
@@ -212,7 +211,7 @@ fn kinds(l: &Libs, data: &Value, expect: Option<&[(String, Vec<String>)]>) -> (V
     assert!(text.contains("(pin input line") && !text.contains("bidirectional"), "{text}");
     assert!(std::fs::read_to_string(proj.join("sym-lib-table")).unwrap().contains("(name \"proj\")"));
     // the copy is read back from the project's own table, with the pin's new type
-    let pl = Libs::new(Some(&proj), &[d.clone()]);
+    let pl = Libs::new(Some(&proj), &[d.to_path_buf()]);
     assert_eq!(pl.load("proj", "REG").unwrap().pins.iter().find(|p| p.number == "4").unwrap().ty, "input");
     // again: replaced, not added twice
     ss::localsym_op(&l, &proj, &json!({"symbol": "T:REG", "pins": ["4=passive"]})).unwrap();
@@ -224,7 +223,7 @@ fn kinds(l: &Libs, data: &Value, expect: Option<&[(String, Vec<String>)]>) -> (V
 }
 
 /// A saved sheet with the library symbols embedded, as KiCad writes it.
-fn saved(d: &PathBuf, body: &str) -> String {
+fn saved(d: &std::path::Path, body: &str) -> String {
     let lib = std::fs::read_to_string(d.join("T.kicad_sym")).unwrap();
     let r = lib.find("(symbol \"R\"").unwrap(); let end = lib[r..].find("(symbol \"C\"").unwrap() + r;
     let lr = lib[r..end].trim().replacen("(symbol \"R\"", "(symbol \"T:R\"", 1);
