@@ -607,7 +607,8 @@ mod tests {
         let md = r["report"]["md"].as_str().unwrap(); assert!(md.starts_with("# v1\n\nCommit `") && md.contains("First release.") && md.contains("- `b-bom.csv`") && md.contains("- `gerbers/gerbers.gbr`"), "{md}");
         // the drawing package: the hub's fabrication and drill drawings and KiCad's two assembly views, on the page by their paths and in the manifest
         let fin = format!("{d}/.backplane/releases/v1");
-        assert!(md.contains(&format!("**Drawings**\n\n- Fabrication drawing: `{fin}/drawings/b-fabrication.pdf`\n- Drill drawing: `{fin}/drawings/b-drill.pdf`\n- Assembly drawing, top: `{fin}/drawings/b-assembly-top.pdf`\n- Assembly drawing, bottom: `{fin}/drawings/b-assembly-bottom.pdf`\n\nOpen fabrication notes, not in the board")), "{md}");
+        let fin_md = crate::plat::tmp::sl(&fin);
+        assert!(md.contains(&format!("**Drawings**\n\n- Fabrication drawing: `{fin_md}/drawings/b-fabrication.pdf`\n- Drill drawing: `{fin_md}/drawings/b-drill.pdf`\n- Assembly drawing, top: `{fin_md}/drawings/b-assembly-top.pdf`\n- Assembly drawing, bottom: `{fin_md}/drawings/b-assembly-bottom.pdf`\n\nOpen fabrication notes, not in the board")), "{md}");
         for k in ["fabrication", "drill"] { let b = std::fs::read(format!("{fin}/drawings/b-{k}.pdf")).unwrap(); assert!(b.starts_with(b"%PDF-1.4") && b.ends_with(b"%%EOF\n"), "{k}") }
         assert!(std::path::Path::new(&format!("{fin}/notes.md")).exists());
         let m: Value = serde_json::from_str(&std::fs::read_to_string(format!("{fin}/manifest.json")).unwrap()).unwrap(); assert_eq!(m["tag"], "v1"); assert_eq!(m["commit"], g(&["rev-parse", "HEAD"]).as_str());

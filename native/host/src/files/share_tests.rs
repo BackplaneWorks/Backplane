@@ -233,12 +233,11 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
         encoded_url, s(&proj), s(&out)
     );
     let links = linkable_with(&roots, &home, &msg);
-    assert_eq!(links, vec![json!({
-        "path": s(&pdf),
-        "name": "My Doc (Final).pdf",
-        "size": 9,
-        "open": "view"
-    })]);
+    assert_eq!(links.len(), 1, "{links:?}");
+    assert_eq!(crate::plat::tmp::sl(links[0]["path"].as_str().unwrap()), crate::plat::tmp::sl(&s(&pdf)));
+    assert_eq!(links[0]["name"], "My Doc (Final).pdf");
+    assert_eq!(links[0]["size"], 9);
+    assert_eq!(links[0]["open"], "view");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn serve_file_serves_project_pdf_by_path_and_file_url() {
@@ -318,7 +317,7 @@ fn s(p: &Path) -> String { p.to_string_lossy().into_owned() }
     assert_eq!(links.len(), 1, "{links:?}");
     assert_eq!(links[0]["project"], "p_inner");
     assert_eq!(links[0]["relPath"], "docs/POWER_TEST.md");
-    assert_eq!(links[0]["absPath"], s(&f_inner));
+    assert_eq!(crate::plat::tmp::sl(links[0]["absPath"].as_str().unwrap()), crate::plat::tmp::sl(&s(&f_inner)));
 }
 
 #[tokio::test] async fn tailnet_base_refuses_when_tailnet_is_disabled() {

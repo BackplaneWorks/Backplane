@@ -426,15 +426,27 @@ mod tests {
         std::fs::create_dir_all(scope.parent().unwrap()).unwrap(); std::fs::write(&scope, "scope").unwrap();
         assert!(agy_signed_in_in(false, Os::Linux, &h_linux, &|_| None));
 
-        // XDG_CONFIG_HOME override on Linux
-        let h_xdg = crate::plat::tmp::dir("pu-agy-xdg");
-        let xdg = crate::plat::tmp::dir("pu-agy-xdg-cfg");
-        let xdg_s = xdg.to_string_lossy().into_owned();
-        let env_xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| xdg_s.clone());
-        assert!(!agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
-        let xscope = xdg.join("antigravity/credential-user-scope");
-        std::fs::create_dir_all(xscope.parent().unwrap()).unwrap(); std::fs::write(&xscope, "scope").unwrap();
-        assert!(agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
+        // XDG_CONFIG_HOME override on Linux (POSIX-rooted paths only: Os::Linux requires leading '/')
+        #[cfg(not(windows))]
+        {
+            let h_xdg = crate::plat::tmp::dir("pu-agy-xdg");
+            let xdg = crate::plat::tmp::dir("pu-agy-xdg-cfg");
+            let xdg_s = xdg.to_string_lossy().into_owned();
+            let env_xdg = |k: &str| (k == "XDG_CONFIG_HOME").then(|| xdg_s.clone());
+            assert!(!agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
+            let xscope = xdg.join("antigravity/credential-user-scope");
+            std::fs::create_dir_all(xscope.parent().unwrap()).unwrap(); std::fs::write(&xscope, "scope").unwrap();
+            assert!(agy_signed_in_in(false, Os::Linux, &h_xdg, &env_xdg));
+        }
+        #[cfg(windows)]
+        {
+            let files = crate::agents::providers::agy_cli::credential_scope_files_in(
+                Os::Linux,
+                Path::new("/home/u"),
+                &|k| (k == "XDG_CONFIG_HOME").then(|| "/xdg/cfg".to_string()),
+            );
+            assert!(files.iter().any(|p| p == Path::new("/xdg/cfg/antigravity/credential-user-scope")), "{files:?}");
+        }
 
         // macOS Library/Application Support
         let h_mac = crate::plat::tmp::dir("pu-agy-mac");
