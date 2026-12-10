@@ -15,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 /// The routes that decide for themselves (above). Anything not listed needs the credential at this door.
 pub fn open_route(route: &str) -> bool {
     const EXACT: &[&str] = &["/healthz", "/", "/pair", "/hello", "/bots/pair/request", "/bots/pair/poll", "/bots/link", "/hub/status", "/hub/control"];
-    const UNDER: &[&str] = &["/hook/", "/ring/audio/", "/auth/", "/far/"];
+    const UNDER: &[&str] = &["/hook/", "/ring/audio/", "/auth/", "/far/", "/api/status/v1/"];
     if route.contains("..") || route.contains("//") { return false }
     EXACT.contains(&route) || UNDER.iter().any(|p| route.starts_with(p) && route.len() > p.len())
 }
@@ -74,7 +74,7 @@ pub async fn accept(hub: Arc<Hub>, l: tokio::net::TcpListener) {
 mod tests {
     use super::*;
     #[test] fn only_the_routes_that_prove_themselves_are_open() {
-        for r in ["/healthz", "/", "/pair", "/hello", "/hook/h1", "/ring/audio/a1.m4a", "/auth/enroll", "/far/rpc", "/far/push", "/bots/pair/request", "/bots/pair/poll", "/bots/link", "/hub/status"] { assert!(open_route(r), "{r}") }
-        for r in ["/ws", "/bots/pair/local", "/bots/pair", "/oauth/google", "/oauth/enterprise", "/client/capabilities", "/voice/in", "/files/x", "/mcp/t1", "/hook/", "/far/", "/hook/../ws", "//ws", "/healthz/x", "/auth"] { assert!(!open_route(r), "{r}") }
+        for r in ["/healthz", "/", "/pair", "/hello", "/hook/h1", "/ring/audio/a1.m4a", "/auth/enroll", "/far/rpc", "/far/push", "/bots/pair/request", "/bots/pair/poll", "/bots/link", "/hub/status", "/api/status/v1/summary", "/api/status/v1/projects"] { assert!(open_route(r), "{r}") }
+        for r in ["/ws", "/bots/pair/local", "/bots/pair", "/oauth/google", "/oauth/enterprise", "/client/capabilities", "/voice/in", "/files/x", "/mcp/t1", "/hook/", "/far/", "/api/status/tokens", "/api/status/v1/", "/api/status/v1/../ws", "/hook/../ws", "//ws", "/healthz/x", "/auth"] { assert!(!open_route(r), "{r}") }
     }
 }
