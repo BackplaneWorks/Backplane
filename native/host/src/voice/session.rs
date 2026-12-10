@@ -6,7 +6,7 @@
 use super::{dictation::{Dictation, Out, Reader}, page::{self, Prefs}, resident, vdict::{self, VDict}, words};
 use crate::{api::{Body, Caller, Fut, HttpHandler, HttpReply, RpcHandler}, auth::Req, hub::{now_ms, Hub}, net::{botnet, pairing}, proc::{self, Kind}};
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashMap}, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{collections::HashMap, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, sync::mpsc};
 
 const COPY_NO: &str = "a hub on a copied log (BACKPLANE_COPY=1) starts no dictation";
@@ -39,10 +39,7 @@ pub fn engine_of(want: &str, ready: bool) -> &'static str { if ready { if want =
 
 /// The `voice.*` settings.
 pub async fn prefs(hub: &Hub) -> Prefs {
-    let seqs: Vec<(String, u32)> = hub.model().await.settings_with_prefix("voice.").map(|(k, q)| (k.to_string(), q)).collect();
-    let mut out = BTreeMap::new();
-    for (k, q) in seqs { if let Some(v) = hub.store.get(q as usize - 1).ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()).and_then(|v| v["value"].as_str().map(str::to_string)) { if !v.is_empty() { out.insert(k, v); } } }
-    out
+    hub.settings_with_prefix("voice.").await.into_iter().filter(|(_, v)| !v.is_empty()).collect()
 }
 /// The dictionary as it stands: the entries, the learned fixes, and dictionary.txt's terms.
 pub fn dict_of(p: &Prefs, home: &Path) -> VDict {

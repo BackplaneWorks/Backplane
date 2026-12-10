@@ -433,9 +433,9 @@ async fn verify_thread(hub: &crate::hub::Hub, id: &str) -> Result<(), String> {
     if t.turn != "completed" {
         return Err(format!("thread is {}, not completed", if t.turn.is_empty() { "idle" } else { t.turn.as_str() }));
     }
-    let secret_asked = secret_seqs.into_iter().any(|seq| {
-        hub.store.get(seq as usize - 1).ok()
-            .and_then(|l| serde_json::from_str::<Value>(&l).ok())
+    let secret_idxs: Vec<usize> = secret_seqs.into_iter().filter(|&s| s > 0).map(|s| s as usize - 1).collect();
+    let secret_asked = hub.store.get_many(&secret_idxs).unwrap_or_default().into_iter().any(|l| {
+        serde_json::from_str::<Value>(&l).ok()
             .and_then(|e| serde_json::from_str::<Value>(e["value"].as_str().unwrap_or("")).ok())
             .is_some_and(|j| j["thread"].as_str() == Some(id))
     });

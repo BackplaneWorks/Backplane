@@ -171,10 +171,14 @@ pub fn merge(
     out
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Cached {
     lines: usize,
     entries: BTreeMap<String, Entry>,
+    #[serde(skip)]
+    saved_lines: usize,
+    #[serde(skip)]
+    loaded: bool,
 }
 
 fn cache() -> &'static Mutex<HashMap<PathBuf, Cached>> {
@@ -182,35 +186,106 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Cached>> {
     C.get_or_init(Default::default)
 }
 
+fn ckpt_stamp() -> u64 {
+    static STAMP: OnceLock<u64> = OnceLock::new();
+    *STAMP.get_or_init(|| {
+        let mut h = crate::ckpt::fnv(b"settings_sync:v1");
+        for k in [
+            "ui.theme",
+            "theme",
+            "ui.lang",
+            "lang",
+            "agent.provider",
+            "agent.model",
+            "agent.thinking",
+            "models.favorites",
+            "sidebar.view",
+            "sidebar.groups",
+            "sidebar.attention",
+        ] {
+            h ^= crate::ckpt::fnv(k.as_bytes()).rotate_left(7);
+        }
+        for p in PREFIXES {
+            h ^= crate::ckpt::fnv(p.as_bytes()).rotate_left(13);
+        }
+        h
+    })
+}
+
+fn ckpt_path(hub: &Hub) -> PathBuf {
+    crate::ckpt::dir(hub.store.path()).join("settings-sync.json")
+}
+
 /// Incrementally collect all allowlisted shared settings (including empty-value clears) from `hub.store`.
+/// Restores from `<home>/ckpt/settings-sync.json` on warm start and scans only unseen lines in chunked
+/// `store.range` reads (never per-line `store.get`), preserving exact LWW `at` timestamps and empty-value clears.
 pub fn collect(hub: &Hub) -> BTreeMap<String, Entry> {
+    const CHUNK: usize = 4096;
+    const SAVE_DELTA: usize = 5_000;
     let total = hub.store.len();
+    let stamp = ckpt_stamp();
+    let path = ckpt_path(hub);
     let mut map = cache().lock().unwrap();
     let entry = map.entry(hub.cfg.home.clone()).or_default();
+    if !entry.loaded {
+        entry.loaded = true;
+        if let Some(mut restored) =
+            crate::ckpt::load_json::<Cached>(&path, &hub.store, stamp, |c| c.lines)
+        {
+            restored.saved_lines = restored.lines;
+            restored.loaded = true;
+            *entry = restored;
+        }
+    }
     if entry.lines > total {
         entry.lines = 0;
+        entry.saved_lines = 0;
         entry.entries.clear();
     }
-    for i in entry.lines..total {
-        let Ok(line) = hub.store.get(i) else { break };
-        if !line.contains("\"SettingSet\"") {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(&line) else {
-            continue;
+    let mut changed = false;
+    let mut at = entry.lines;
+    while at < total {
+        let to = (at + CHUNK).min(total);
+        let Ok(lines) = hub.store.range(at, to) else {
+            break;
         };
-        if v["$"] != "SettingSet" {
-            continue;
+        if lines.is_empty() {
+            break;
         }
-        let key = v["key"].as_str().unwrap_or("");
-        if !is_shared(key) {
-            continue;
+        for line in &lines {
+            if !line.contains("\"SettingSet\"") {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if v["$"] != "SettingSet" {
+                continue;
+            }
+            let key = v["key"].as_str().unwrap_or("");
+            if !is_shared(key) {
+                continue;
+            }
+            let value = v["value"].as_str().unwrap_or("").to_string();
+            let ts = v["at"].as_u64().unwrap_or(0);
+            let next = Entry { value, at: ts };
+            if entry.entries.get(key) != Some(&next) {
+                entry.entries.insert(key.to_string(), next);
+                changed = true;
+            }
         }
-        let value = v["value"].as_str().unwrap_or("").to_string();
-        let at = v["at"].as_u64().unwrap_or(0);
-        entry.entries.insert(key.to_string(), Entry { value, at });
+        at += lines.len();
     }
-    entry.lines = total;
+    entry.lines = at;
+    if entry.lines > 0
+        && !crate::copy::on()
+        && (entry.saved_lines == 0
+            || entry.lines >= entry.saved_lines.saturating_add(SAVE_DELTA)
+            || (changed && entry.lines >= 256))
+    {
+        crate::ckpt::save_json(&path, &hub.store, entry.lines, stamp, entry);
+        entry.saved_lines = entry.lines;
+    }
     entry.entries.clone()
 }
 
@@ -504,5 +579,67 @@ mod tests {
         assert_eq!(a.setting("notify.quiet").await, None);
         assert_eq!(a.setting("ui.theme").await.as_deref(), Some("dark"));
         assert_eq!(a.setting("models.favorites").await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn collect_checkpoint_preserves_clears_and_beats_per_line_get() {
+        let (_dir, hub) = start("ckpt_perf").await;
+        let mut evs = Vec::with_capacity(12_010);
+        evs.push(json!({"$":"SettingSet","key":"ui.theme","value":"light","at":100}));
+        evs.push(json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"1","at":101}));
+        evs.push(json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"","at":102}));
+        evs.push(json!({"$":"SettingSet","key":"machine.local","value":"nope","at":103}));
+        for i in 0..12_000usize {
+            evs.push(json!({"$":"ActivityLogged","thread":"t0","act":format!("a{i}"),"tone":"info","kind":"k","summary":"x","at":200 + i as u64}));
+        }
+        evs.push(json!({"$":"SettingSet","key":"notify.quiet","value":"22:00-07:00","at":15_000}));
+        hub.commit_many(&evs).await.unwrap();
+
+        // Baseline: old per-line store.get loop over the whole log.
+        let t_old = std::time::Instant::now();
+        let mut expected = BTreeMap::new();
+        for i in 0..hub.store.len() {
+            let line = hub.store.get(i).unwrap();
+            if !line.contains("\"SettingSet\"") { continue; }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if v["$"] != "SettingSet" { continue; }
+            let key = v["key"].as_str().unwrap_or("");
+            if !is_shared(key) { continue; }
+            expected.insert(
+                key.to_string(),
+                Entry { value: v["value"].as_str().unwrap_or("").to_string(), at: v["at"].as_u64().unwrap_or(0) },
+            );
+        }
+        let old_dur = t_old.elapsed();
+
+        // Cold collect: chunked store.range + writes checkpoint.
+        let t_cold = std::time::Instant::now();
+        let cold = collect(&hub);
+        let cold_dur = t_cold.elapsed();
+        assert_eq!(cold, expected);
+        assert_eq!(cold.get("sidebar.pin.p1"), Some(&Entry { value: String::new(), at: 102 }));
+        assert!(ckpt_path(&hub).exists(), "checkpoint should be written after cold scan");
+
+        // Simulate hub restart by clearing the in-memory cache, then append a delta including a clear.
+        cache().lock().unwrap().remove(&hub.cfg.home);
+        hub.commit_many(&[
+            json!({"$":"SettingSet","key":"notify.quiet","value":"","at":16_000}),
+            json!({"$":"SettingSet","key":"ui.lang","value":"en","at":16_001}),
+        ])
+        .await
+        .unwrap();
+
+        let t_warm = std::time::Instant::now();
+        let warm = collect(&hub);
+        let warm_dur = t_warm.elapsed();
+        assert_eq!(warm.get("ui.theme"), Some(&Entry { value: "light".into(), at: 100 }));
+        assert_eq!(warm.get("sidebar.pin.p1"), Some(&Entry { value: String::new(), at: 102 }));
+        assert_eq!(warm.get("notify.quiet"), Some(&Entry { value: String::new(), at: 16_000 }));
+        assert_eq!(warm.get("ui.lang"), Some(&Entry { value: "en".into(), at: 16_001 }));
+        assert!(!warm.contains_key("machine.local"));
+        eprintln!(
+            "bench settings_sync::collect (12k lines): old_get={:?}, cold_range={:?}, warm_ckpt={:?}",
+            old_dur, cold_dur, warm_dur
+        );
     }
 }

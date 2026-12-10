@@ -115,8 +115,9 @@ impl Bots {
         for &s in seqs.iter().rev().take(8) { picked.push(s); }
         for &s in seqs.iter().take(8) { if !picked.contains(&s) { picked.push(s); } }
         let mut out = vec![];
-        for s in picked { if out.len() >= 16 { break }
-            let Some(v) = self.hub.store.get(s as usize - 1).ok().and_then(|l| serde_json::from_str::<Value>(&l).ok()) else { continue };
+        let idxs: Vec<usize> = picked.into_iter().take(16).filter(|&s| s > 0).map(|s| s as usize - 1).collect();
+        for l in self.hub.store.get_many(&idxs).unwrap_or_default() {
+            let Some(v) = serde_json::from_str::<Value>(&l).ok() else { continue };
             let Some(t) = v["value"].as_str().filter(|t| !t.is_empty()) else { continue };
             if let Ok(r) = serde_json::from_str::<Value>(t) { out.push(r) }
         }

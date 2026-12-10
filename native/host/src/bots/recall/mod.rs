@@ -183,7 +183,20 @@ impl Recall {
         let m = g.entry(th.to_string()).or_default();
         let ents = { let model = self.hub.model().await; if model.count(th) <= m.scanned { return m.leaves.clone() } model.own_ents(th) };
         let (store, from, upto) = (self.hub.store.clone(), m.scanned, ents.len());
-        let new = tokio::task::spawn_blocking(move || ents[from..].iter().filter_map(|e| { let (w, t, _) = leaf_of(&store.get(e.seq as usize - 1).ok()?)?; Some(Leaf { seq: e.seq, bytes: tree::said(WHO[w as usize], &t).len() as u32, who: w }) }).collect::<Vec<_>>()).await.unwrap_or_default();
+        let new = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            for chunk in ents[from..].chunks(256) {
+                let idxs: Vec<usize> = chunk.iter().filter(|e| e.seq > 0).map(|e| e.seq as usize - 1).collect();
+                let seqs: Vec<u32> = chunk.iter().filter(|e| e.seq > 0).map(|e| e.seq).collect();
+                let Ok(lines) = store.get_many(&idxs) else { continue };
+                for (seq, line) in seqs.into_iter().zip(lines) {
+                    if let Some((w, t, _)) = leaf_of(&line) {
+                        out.push(Leaf { seq, bytes: tree::said(WHO[w as usize], &t).len() as u32, who: w });
+                    }
+                }
+            }
+            out
+        }).await.unwrap_or_default();
         m.scanned = upto; // a row filed meanwhile is read next time
         m.leaves.extend(new); m.leaves.clone()
     }
