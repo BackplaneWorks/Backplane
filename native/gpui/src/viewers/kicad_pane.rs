@@ -363,6 +363,16 @@ pub fn pick_local(want: &str, info: &Value, frames: &[nc::Frame], ever: &[u64]) 
     hub.filter(|x| frames.iter().any(|f| f.window == *x)).or_else(|| frames.iter().find(|f| f.kind == want).map(|f| f.window))
 }
 
+/// Windows: true when KiCad reached `ready` with a shown frame on the hub, yet after 3+ remount attempts GPUI still sees zero child HWNDs
+/// in its container (`holder == 0`, `frames.is_empty()`). This happens when `backplane-hub` runs on a different Windows desktop (e.g. a
+/// Windows Service, Task Scheduler, or sandboxed terminal) or at a different UIPI privilege level than `backplane-gpui`.
+pub fn embed_unattached(info: &Value, have_frame: bool, local_frames_empty: bool, unshown_asks: u32, windows: bool) -> bool {
+    if !windows || have_frame || !local_frames_empty || unshown_asks < 3 { return false }
+    if info["mode"] != "fork" || info["state"] != "ready" { return false }
+    if info["holder"].as_u64().unwrap_or(0) != 0 { return false }
+    info["frames"].as_array().is_some_and(|a| !a.is_empty())
+}
+
 /// Pure OS-aware status text when the editor is not on show, from the hub's state (`None`: the editor is there).
 pub fn waiting_on(info: &Value, have_frame: bool, windows: bool) -> Option<String> {
     if windows && info["mode"] == "stock" {
@@ -2453,9 +2463,14 @@ impl Render for KicadPane {
         let say = if handoff { None } else { waiting(&self.seen_info(), self.want().is_some()) };
         // a notice during the start: said under "Starting KiCad…" (and in the strip, where it stays once the editor is up)
         let notice = say.as_ref().and_then(|_| open_notice(&self.info)).map(|(_, t)| t);
-        let failed = self.failed(); let app = app_instead(&self.seen_info(), cfg!(windows)); let again = open_again(&self.seen_info()); let asked = lock_asked(&self.info);
+        let failed = self.failed();
+        let unattached = embed_unattached(&self.seen_info(), self.want().is_some(), self.frames.is_empty(), self.unshown_asks, cfg!(windows));
+        let app = app_instead(&self.seen_info(), cfg!(windows)) || unattached;
+        let again = open_again(&self.seen_info()); let asked = lock_asked(&self.info);
         // no KiCad: the install row above (the person's Edit) or Edit, never a dead Try again
         let say = if no_kicad(&self.seen_info()) { Some(no_kicad_words(self.why == ShowBy::Deliberate)) } else { say };
+        // Windows desktop / UIPI mismatch: KiCad is ready, but its window could not attach to our container HWND; explain + offer standalone app
+        let say = if unattached { Some(crate::i18n::trs("KiCad started, but its window could not attach into this pane (the hub and Backplane may be running on different Windows desktops or privilege levels). Open KiCad as a separate app, or restart Backplane normally.")) } else { say };
         // macOS: in full screen KiCad's frame cannot be over the pane; it says so and offers the editor in a window of its own
         let say = if self.mac_full && self.info["state"] == "ready" { Some(crate::i18n::trs("KiCad cannot be shown here while Backplane is full screen on macOS. Pop it out into a window of its own, or leave full screen.")) } else { say };
         // macOS: KiCad's frame stays behind our window though we ordered it above (mac_host's bound): said, with Pop out, never a blank pane
@@ -2528,6 +2543,19 @@ impl Render for KicadPane {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn embed_unattached_flags_windows_ready_fork_with_zero_holder_after_remounts() {
+        use serde_json::json;
+        let stuck = json!({"mode": "fork", "state": "ready", "holder": 0, "frames": [{"kind": "PCB", "shown": true, "window": 42}]});
+        assert!(super::embed_unattached(&stuck, false, true, 3, true));
+        assert!(!super::embed_unattached(&stuck, false, true, 2, true), "wait for 3 remount tries");
+        assert!(!super::embed_unattached(&stuck, true, true, 5, true), "already have frame");
+        assert!(!super::embed_unattached(&stuck, false, false, 5, true), "local container already has frames");
+        assert!(!super::embed_unattached(&stuck, false, true, 5, false), "Windows-only guard");
+        let attached = json!({"mode": "fork", "state": "ready", "holder": 999, "frames": [{"kind": "PCB", "shown": true, "window": 42}]});
+        assert!(!super::embed_unattached(&attached, false, true, 5, true), "non-zero holder means attached");
+        let starting = json!({"mode": "fork", "state": "starting", "holder": 0, "frames": []});
+        assert!(!super::embed_unattached(&starting, false, true, 5, true), "still starting");
+    }
     #[test] fn the_focus_proxy_condition_is_a_frame_shown_in_the_page() {
         use super::{pane_shows, screen_rekey};
         let r = super::nc::R { x: 0, y: 0, w: 10, h: 10 };

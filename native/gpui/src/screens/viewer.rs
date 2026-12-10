@@ -496,6 +496,42 @@ pub const CORNER_ROOM: f32 = 182.0;
 pub const BOARDS_ROOM: f32 = 266.0;
 /// The pane's own controls, at the end of the page's toolbar row: where the page comes from (another machine's thread: "desktop: boards/x.kicad_pcb"),
 /// Open in KiCad (while there is a board or schematic) and Close. They were the tab bar's; the rail picks the page now.
+/// Explicit two-segment `[ Viewer | KiCad ]` mode switcher so the user always sees both modes and which one is active
+/// (instead of a single button whose label flipped from "Open in KiCad" to "View"). Preserves `ui:Edit` and `ui:View` probe IDs.
+pub(crate) fn kicad_mode_labels(editing: bool, pending: bool) -> (&'static str, &'static str, &'static str) {
+    let kicad = if !editing && pending { "Opening…" } else { "KiCad" };
+    let log_kind = if editing { "view" } else if pending { "opening" } else { "edit" };
+    ("Viewer", kicad, log_kind)
+}
+
+fn kicad_mode_switcher(cx: &mut Context<Backplane>, light: bool, editing: bool, pending: bool) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let (v_lbl, k_lbl, log_kind) = kicad_mode_labels(editing, pending);
+    crate::viewers::kicad_pane::log_edit_label(log_kind);
+    let active_bg = c("panel");
+    let idle_bg = c("raise");
+    let view_seg = crate::ui::with_rect(div().id("kicad-mode-view"), || "ui:View".to_string());
+    let edit_seg = crate::ui::with_rect(div().id("kicad-edit"), || "ui:Edit".to_string());
+    let view_el = tall(view_seg.px_2().text_size(crate::scale::tpx(12.))
+        .bg(if !editing { active_bg } else { idle_bg })
+        .text_color(if !editing { c("text") } else { c("dim") })
+        .when(editing, |d| d.cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text"))))
+        .tooltip(crate::keys::tip(&if editing { format!("{}\n{}", trs("Back to Backplane's viewer (KiCad stays open)"), t("viewer.tile.embedded")) } else { trs("View") }, "", light))
+        .child(trs(v_lbl))
+        .when(editing, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.kicad_view(cx); }))));
+    let kicad_el = tall(edit_seg.px_2().border_l_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
+        .bg(if editing { active_bg } else { idle_bg })
+        .text_color(if editing { c("accent") } else { c("dim") })
+        .when(!editing, |d| d.cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text"))))
+        .tooltip(crate::keys::tip(&trs("Edit in the real KiCad, here in the pane"), "", light))
+        .child(trs(k_lbl))
+        .when(!editing, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.kicad_edit(cx); }))));
+    div().id("kicad-mode-switch").flex().flex_shrink_0().items_center().border_1().border_color(if editing { c("accent") } else { c("line") }).bg(idle_bg)
+        .child(view_el)
+        .child(kicad_el)
+        .into_any_element()
+}
+
 fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target: Option<&super::attach::Target>, diff_on: bool, editing: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let viewer = &thread["viewer"];
@@ -545,12 +581,8 @@ fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target
     }
     let offer = kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, editing, crate::viewers::kicad_pane::can_embed(target.map(|t| t.addr.as_str()), thread));
     if offer == KicadOffer::Pane {
-        let c2 = c(if editing { "accent" } else { "line" });
-        /* i18n-ok: ctl labels and ui: ids are what drivers press */ let edit_div = crate::ui::with_rect(div().id("kicad-edit"), move || if editing { "ui:View".to_string() } else { "ui:Edit".to_string() });
-        row = row.child(tall(edit_div.px_2().border_1().border_color(c2).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel"))).text_size(crate::scale::tpx(12.))
-            .tooltip(crate::keys::tip(&if editing { format!("{}\n{}", trs("Back to Backplane's viewer (KiCad stays open)"), t("viewer.tile.embedded")) } else { trs("Edit in the real KiCad, here in the pane") }, "", light))
-            .child({ let (l, k) = if editing { (trs("View"), "view") } else if crate::viewers::kicad_pane::edit_pending(crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""))) { (trs("Opening…"), "opening") } else { (trs("Open in KiCad"), "edit") }; crate::viewers::kicad_pane::log_edit_label(k); l })
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { if editing { this.kicad_view(cx); } else { this.kicad_edit(cx); } }))).into_any_element());
+        let pending = crate::viewers::kicad_pane::edit_pending(crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or("")));
+        row = row.child(kicad_mode_switcher(cx, light, editing, pending));
     }
     // a window that cannot hold it (the hub on another machine, another machine's thread): KiCad opens there, and the button says on whose screen
     if offer == KicadOffer::There { row = row.child(btn(cx, light, "kicad-open".into(), kicad_open_label(target.map(|t| t.addr.as_str()), thread["mark"]["name"].as_str()), false, kicad_open(viewer))); }
@@ -633,7 +665,8 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
     match kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, false, crate::viewers::kicad_pane::can_embed(addr, thread)) {
         KicadOffer::Pane => {
             let pending = crate::viewers::kicad_pane::edit_pending(crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or("")));
-            crate::viewers::kicad_pane::log_edit_label(if pending { "opening" } else { "edit" });
+            let (_, _, log_kind) = kicad_mode_labels(false, pending);
+            crate::viewers::kicad_pane::log_edit_label(log_kind);
             tools.push(hint(button(cx, "kicad-edit", if pending { trs("Opening…") } else { trs("Open in KiCad") }, Press::Edit), trs("Edit in the real KiCad, here in the pane"), ""));
         }
         KicadOffer::There => tools.push(command(cx, "kicad-open", kicad_open_label(addr, thread["mark"]["name"].as_str()), false, "kicad-open", shown_key(viewer))),
@@ -2148,5 +2181,12 @@ mod tests {
         }
         assert_eq!(shown("", "/p/x.kicad_sch").map(|x| x.0), Some("schematic".into()));
         assert_eq!(shown("nonsense", "/p/readme.txt"), None);
+    }
+
+    #[test] fn kicad_mode_switcher_labels_show_both_modes_and_keep_log_kind() {
+        assert_eq!(kicad_mode_labels(false, false), ("Viewer", "KiCad", "edit"));
+        assert_eq!(kicad_mode_labels(false, true), ("Viewer", "Opening…", "opening"));
+        assert_eq!(kicad_mode_labels(true, false), ("Viewer", "KiCad", "view"));
+        assert_eq!(kicad_mode_labels(true, true), ("Viewer", "KiCad", "view"));
     }
 }

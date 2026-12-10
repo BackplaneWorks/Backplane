@@ -280,6 +280,25 @@ fn listener_key(entity: WeakEntity<Backplane>, press: Press) -> impl Fn(&KeyDown
 
 fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press, menu: bool) -> AnyElement {
     let c = |name| theme::color(light, name);
+    if matches!(press, Press::Edit) && !menu {
+        let pending = tool.label == trs("Opening…");
+        let (v_lbl, k_lbl, _) = viewer::kicad_mode_labels(false, pending);
+        let view_seg = with_rect(div().id("kicad-mode-view"), || "ui:View".into());
+        let edit_seg = with_rect(div().id(SharedString::from(tool.id.clone())), || "ui:Edit".into());
+        let view_el = viewer::tall(view_seg.px_2().text_size(crate::scale::tpx(12.))
+            .bg(c("panel")).text_color(c("text"))
+            .tooltip(crate::keys::tip(&trs("Back to Backplane's viewer (KiCad stays open)"), "", light))
+            .child(trs(v_lbl)));
+        let kicad_el = viewer::tall(edit_seg.px_2().border_l_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
+            .bg(c("raise")).text_color(c("dim"))
+            .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
+            .child(trs(k_lbl))
+            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text"))).on_click(listener(entity, press))));
+        return div().id("kicad-mode-switch").flex().flex_shrink_0().items_center().border_1().border_color(c("line")).bg(c("raise"))
+            .child(view_el)
+            .child(kicad_el)
+            .into_any_element();
+    }
     let d = viewer::tall(div().id(SharedString::from(tool.id.clone())))
         .px_2().gap_1().text_size(crate::scale::tpx(12.))
         .when(!menu, |d| d.border_1().border_color(c(if tool.active { "accent" } else { "line" })).bg(c("raise")))
