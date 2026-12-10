@@ -176,7 +176,7 @@ fn focus_rows(st: &State) -> Vec<Value> {
     let mut r = vec![row(
         "Executive Focus (Chief of Staff)",
         "Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep.",
-        chips(&["off", "on"], onoff(enabled), crate::bots::focus::SETTING_ENABLED),
+        chips(&["on", "off"], onoff(enabled), crate::bots::focus::SETTING_ENABLED),
     )];
     if enabled {
         let rhythm = match set(st, crate::bots::focus::SETTING_RHYTHM, "adaptive") {
@@ -192,7 +192,7 @@ fn focus_rows(st: &State) -> Vec<Value> {
         r.push(row(
             "Solo personal calendar blocks",
             "Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval.",
-            chips(&["off", "on"], onoff(solo), crate::bots::focus::SETTING_SOLO_CALENDAR),
+            chips(&["on", "off"], onoff(solo), crate::bots::focus::SETTING_SOLO_CALENDAR),
         ));
     }
     r
@@ -479,7 +479,7 @@ fn updates(st: &State, info: &Value) -> Vec<Value> {
         if running {
             vec![btn("Open Machines", "settings-page", "machines", false), btn("Cancel", "fleet-update-cancel", "", false)]
         } else {
-            vec![btn("Update all machines & providers", "fleet-update-start", "", true), btn("Open Machines", "settings-page", "machines", false)]
+            vec![btn("Update all machines & providers", "fleet-update-start", "", false), btn("Open Machines", "settings-page", "machines", false)]
         },
     ));
 
@@ -1106,7 +1106,7 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
         else { "Not found. Install below or set a custom folder.".to_string() };
     let status = if !saved.trim().is_empty() && source != "set" && (!gui.is_empty() || !cli.is_empty()) { format!("{status}. Nothing runs in {}, so this one is used.", saved.trim()) } else { status };
     let path = if session["drafts"]["@f.scpath"].is_string() { draft(session, "@f.scpath") } else { saved };
-    let mut v = vec![row_f("SolidCraft", &status, vec![field("scpath", "SolidCraft's folder", path)], vec![btn("Set", "solidcraft-path", "", true)])];
+    let mut v = vec![row_f("SolidCraft", &status, vec![field("scpath", "SolidCraft's folder", path)], vec![btn("Set", "solidcraft-path", "", false)])];
     let offer = &rt["offer"];
     let ov = g(offer, "version");
     let upgrade = offer["available"] == true && source == "managed" && crate::solidcraft::runtime::version_older(&version, &ov);
@@ -1161,21 +1161,22 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
     let path = if session["drafts"]["@f.kpath"].is_string() { draft(session, "@f.kpath") } else { set(st, "kicad.path", "") };
     let free = if i("freecad").is_empty() { if set(st, "freecad.path", "").is_empty() { "FreeCAD was not found. Mechanical parts are made with it.".to_string() } else { "FreeCAD was not found at that path.".to_string() } } else { i("freecad").to_string() };
     let fpath = if session["drafts"]["@f.fpath"].is_string() { draft(session, "@f.fpath") } else { set(st, "freecad.path", "") };
-    let mut v = vec![row_f("KiCad", &kicad, vec![field("kpath", "Path to kicad-cli", path)], vec![btn("Set", "kicad-path", "", true)])];
+    let mut v = vec![row_f("KiCad", &kicad, vec![field("kpath", "Path to kicad-cli", path)], vec![btn("Set", "kicad-path", "", false)])];
     v.extend(install_row(session, info, pkg));
-    v.push(row_f("FreeCAD", &free, vec![field("fpath", "Path to freecadcmd", fpath)], vec![btn("Set", "freecad-path", "", true)]));
+    v.push(row_f("FreeCAD", &free, vec![field("fpath", "Path to freecadcmd", fpath)], vec![btn("Set", "freecad-path", "", false)]));
     v.extend(freecad_install_row(session, info, fc_here));
     v.extend(solidcraft_rows(st, session, info));
-    let backend = set(st, "eda.backend", "auto");
-    v.push(row("EDA backend", "Use either automatically, or prefer one when a project has both.",
-        [("auto", "Either (auto)"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
-            .map(|(key, name)| btn(name, "setting", &format!("eda.backend={key}"), backend == *key)).collect()));
     let path = session["drafts"]["@f.tsci"].as_str().unwrap_or_else(|| set(st, "tscircuit.path", ""));
     let project = session["sel"].as_str().and_then(|id| st.threads.get(id)).map_or("", |thread| thread.project.as_str());
     let statuses: Value = serde_json::from_str(info["tscircuit.runtime"].as_str().unwrap_or("")).unwrap_or(Value::Null);
     let status = statuses[project].as_str().or_else(|| statuses[""].as_str()).unwrap_or("Checking…");
     v.push(row_f("tscircuit CLI", status,
-        vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", true)]));
+        vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", false)]));
+    v.push(head("Editor preferences"));
+    let backend = set(st, "eda.backend", "auto");
+    v.push(row("EDA backend", "Use either automatically, or prefer one when a project has both.",
+        [("auto", "Either (auto)"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
+            .map(|(key, name)| btn(name, "setting", &format!("eda.backend={key}"), backend == *key)).collect()));
     v.extend([
         row("KiCad over its API", "Edit boards live in a running KiCad instance.", chips(&["on", "off"], set(st, "kicad.ipc", "on"), "kicad.ipc")),
         row("Plan before routing", "Require routing plan approval on complex boards.", chips(&["on", "off"], onoff(crate::plan::is_on(set(st, crate::plan::SETTING, ""))), crate::plan::SETTING)),

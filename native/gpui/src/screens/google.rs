@@ -187,9 +187,10 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, g: &Google) -> Vec<AnyE
     let c = |n: &str| theme::color(light, n);
     let v = &g.view;
     if !v.is_object() { return vec![] }
-    let mut out: Vec<AnyElement> = vec![div().pt_3().pb_2().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD).child("Google" /* i18n-ok: the product name */).into_any_element()];
+    let mut out: Vec<AnyElement> = vec![super::settings::section_micro_head(light, "Google" /* i18n-ok: the product name */, None)];
+    let mut inner: Vec<AnyElement> = vec![];
     let notice = notice_shown(&g.notice, v);
-    if !notice.is_empty() { out.push(div().mb_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::trs(&notice)).into_any_element()); }
+    if !notice.is_empty() { inner.push(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::trs(&notice)).into_any_element()); }
     for (i, a) in account_rows(v).into_iter().enumerate() {
         let (id, armed) = (a.id.clone(), g.armed == a.id);
         let head = div().flex().items_center().gap_3()
@@ -209,7 +210,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, g: &Google) -> Vec<AnyE
             let rid = id.clone();
             /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ row = row.child(button(cx, light, format!("g-delete-{i}"), "Remove", false, true, move |this, _| this.screens.acct.google.armed = rid.clone()));
         }
-        out.push(div().flex().flex_col().p_4().mb_3().border_1().border_color(c("line")).bg(c("view")).child(head).child(row).into_any_element());
+        inner.push(div().flex().flex_col().p_3().border_1().border_color(c("line")).bg(c("bg")).child(head).child(row).into_any_element());
     }
     for (bi, b) in bot_rows(v).into_iter().enumerate() {
         let mut toggles = div().flex().items_center().gap_2().flex_wrap();
@@ -218,26 +219,27 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, g: &Google) -> Vec<AnyE
             let label = format!("{} {}", if on { "✓" } else { "○" }, email);
             toggles = toggles.child(button(cx, light, format!("g-grant-{bi}-{ai}"), &label, on, false, move |this, _| ask(this, json!({"op": "grant", "bot": bot, "account": account, "on": !on}))));
         }
-        out.push(div().flex().flex_col().gap_2().p_3().mb_2().border_1().border_color(c("line")).bg(c("view")).child(div().text_size(crate::scale::tpx(13.)).child(b.name)).child(toggles).into_any_element());
+        inner.push(div().flex().flex_col().gap_2().p_3().border_1().border_color(c("line")).bg(c("bg")).child(div().text_size(crate::scale::tpx(13.)).child(b.name)).child(toggles).into_any_element());
     }
     if let Some(l) = client_line(v) {
         let short = if l.contains("google-client-id") { crate::i18n::trs("Google OAuth not configured.") } else { l };
-        out.push(div().mb_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(short).into_any_element());
+        inner.push(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(short).into_any_element());
     }
     if v["signin"].is_object() && v["signin"]["state"] != "done" {
         let s = &v["signin"];
-        let mut col = div().flex().flex_col().gap_2().mb_3().p_3().bg(c("panel")).border_1().border_color(c("line"));
+        let mut col = div().flex().flex_col().gap_2().p_3().bg(c("bg")).border_1().border_color(c("line"));
         let text = string(s, "text"); if !text.is_empty() { col = col.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(text)); }
         let err = string(s, "error"); if !err.is_empty() { col = col.child(div().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(err)); }
         if let Some(input) = g.paste.as_ref().filter(|_| wants_paste(v)) {
             col = col.child(div().flex().items_center().gap_2()
-                .child(div().flex_1().h(crate::scale::tpx(28.)).px_2().flex().items_center().bg(c("raise")).child(input.clone()))
+                .child(div().flex_1().h(crate::scale::tpx(28.)).px_2().flex().items_center().bg(c("panel")).border_1().border_color(c("line")).child(input.clone()))
                 /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ .child(button(cx, light, "g-paste".into(), "Submit", true, false, |this, cx| paste(this, cx))));
         }
         /* i18n-ok: notices and button labels are drawn through trs; HTTP text */ col = col.child(div().flex().child(button(cx, light, "g-cancel".into(), "Cancel", false, false, |this, _| cancel(this))));
-        out.push(col.into_any_element());
+        inner.push(col.into_any_element());
     }
-    if let Some(label) = add_label(v) { out.push(div().mb_4().flex().child(button(cx, light, "g-add".into(), &label, can_add(v), false, |this, cx| start_signin(this, None, cx))).into_any_element()); }
+    if let Some(label) = add_label(v) { inner.push(div().flex().child(button(cx, light, "g-add".into(), &label, can_add(v), false, |this, cx| start_signin(this, None, cx))).into_any_element()); }
+    out.push(div().p_4().mb_2().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().gap_3().children(inner).into_any_element());
     out
 }
 fn bi_of(v: &Value, name: &str) -> usize { v["bots"].as_array().and_then(|a| a.iter().position(|b| { let n = string(b, "name"); (if n.is_empty() { string(b, "id") } else { n }) == name })).unwrap_or(0) }

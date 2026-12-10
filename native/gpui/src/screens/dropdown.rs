@@ -285,7 +285,7 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
         .items_center()
         .justify_between()
         .gap_2()
-        .bg(c("raise"))
+        .bg(c("bg"))
         .border_1()
         .border_color(c(if open { "accent" } else { "line" }))
         .hover(|s| s.border_color(c(if open { "accent" } else { "dim" })))

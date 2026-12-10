@@ -1355,6 +1355,8 @@ export class SettingsModal {
   }
 
   private renderAppearancePage(frag: DocumentFragment, onlyRows?: Set<string>): void {
+    const card = document.createElement("div");
+    card.className = "bp-settings-card";
     const themePref = this.cb.onGetThemePref?.() ?? "auto";
     const hubTheme = this.cb.onGetHubTheme?.() ?? "dark";
     const resolvedTheme = resolveTheme(themePref, hubTheme);
@@ -1369,7 +1371,7 @@ export class SettingsModal {
         ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
         : `${resolvedTheme === "light" ? lightLabel : darkLabel} in this browser.`;
 
-      frag.appendChild(this.makeSegmentedRow(
+      card.appendChild(this.makeSegmentedRow(
         themeTitle,
         themeDesc,
         [
@@ -1388,7 +1390,7 @@ export class SettingsModal {
     }
 
     if (!onlyRows || onlyRows.has(langTitle)) {
-      frag.appendChild(this.makeSegmentedRow(
+      card.appendChild(this.makeSegmentedRow(
         langTitle,
         "Interface language for this browser.",
         [
@@ -1410,7 +1412,7 @@ export class SettingsModal {
     const streamerTitle = t("settings.streamer", "Streamer mode");
     if (!onlyRows || onlyRows.has(streamerTitle)) {
       const streamerOn = this.getStreamer();
-      frag.appendChild(this.makeSwitchRow(
+      card.appendChild(this.makeSwitchRow(
         streamerTitle,
         "Mask emails, paths, and project names while screen sharing.",
         streamerOn,
@@ -1421,6 +1423,10 @@ export class SettingsModal {
           this.render();
         },
       ));
+    }
+    if (card.childElementCount > 0) {
+      if (!onlyRows) this.appendGroupHeading(frag, "This browser");
+      frag.appendChild(card);
     }
   }
 
@@ -1451,6 +1457,7 @@ export class SettingsModal {
       }),
     );
 
+    this.appendGroupHeading(frag, "Client & privacy");
     const sec = document.createElement("section");
     sec.className = "bp-settings-section";
     sec.setAttribute("data-testid", "settings-about");
@@ -1665,20 +1672,19 @@ export class SettingsModal {
       frag.appendChild(banner);
     }
 
+    const catCard = document.createElement("div");
+    catCard.className = "bp-settings-card";
     for (const cat of PUSH_CATEGORIES) {
       const on = isCategoryOn(settings, cat);
-      frag.appendChild(
-        this.makeSegmentedRow(
+      catCard.appendChild(
+        this.makeSwitchRow(
           t(cat.titleKey, cat.titleFallback),
           t(cat.noteKey, cat.noteFallback),
-          [
-            { value: "on", label: t("push.ui.on", "On") },
-            { value: "off", label: t("push.ui.off", "Off") },
-          ],
-          on ? "on" : "off",
+          on,
           `notify-cat-${cat.key.replace(/\./g, "-")}`,
           `notifications-${cat.key.replace(/\./g, "-")}`,
-          (next) => {
+          (nextOn) => {
+            const next = nextOn ? "on" : "off";
             if (this.pushStatus) {
               this.pushStatus.settings[cat.key] = next;
               this.pushStatus.all_off = areAllCategoriesOff(this.pushStatus.settings);
@@ -1689,6 +1695,7 @@ export class SettingsModal {
         ),
       );
     }
+    frag.appendChild(catCard);
 
     // Section 2: While I'm active on desktop or web
     const sec2 = document.createElement("div");

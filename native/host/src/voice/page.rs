@@ -69,8 +69,27 @@ fn mic_row(p: &Prefs, info: &Value) -> Value {
     let label = |name: &str| list.iter().find(|x| x["name"] == name).and_then(|x| x["label"].as_str().filter(|l| !l.is_empty())).unwrap_or(name).to_string();
     let now = if cur.is_empty() { if def.is_empty() { "default microphone".to_string() } else { format!("default microphone ({})", label(def)) } } else { label(cur) };
     let mut b = vec![btn("Default", "setting", "voice.device=", cur.is_empty())];
-    for x in &list { let n = x["name"].as_str().unwrap_or(""); b.push(btn(&label(n), "setting", &format!("voice.device={n}"), n == cur)) }
-    row("Microphone", &format!("Input device on this machine ({now})."), b)
+    let mut opts = vec![json!({"value": "voice.device=", "label": if def.is_empty() { "Default".to_string() } else { format!("Default ({})", label(def)) }})];
+    for x in &list {
+        let n = x["name"].as_str().unwrap_or("");
+        let lbl = label(n);
+        b.push(btn(&lbl, "setting", &format!("voice.device={n}"), n == cur));
+        opts.push(json!({"value": format!("voice.device={n}"), "label": lbl}));
+    }
+    let mut r = row("Microphone", &format!("Input device on this machine ({now})."), b);
+    r["select"] = json!({
+        "id": "vdevice",
+        "action": "setting",
+        "current": format!("voice.device={cur}"),
+        "currentLabel": if cur.is_empty() {
+            if def.is_empty() { "Default".to_string() } else { format!("Default ({})", label(def)) }
+        } else {
+            label(cur)
+        },
+        "placeholder": "Search microphones…",
+        "options": opts,
+    });
+    r
 }
 /// What `voice.page` answers and a `page` frame carries: the rows, the rarely needed ones marked and last as on the desktop's Voice page
 /// (`present::settings::mark_adv`).

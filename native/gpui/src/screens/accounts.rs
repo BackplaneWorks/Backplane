@@ -358,8 +358,14 @@ fn respond(this: &mut Backplane, attempt: &str, cx: &mut Context<Backplane>) {
 
 pub(super) fn button(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, primary: bool, danger: bool, on: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let d = div().id(SharedString::from(id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().justify_center().text_size(crate::scale::tpx(12.)).cursor_pointer();
-    let d = if primary { d.bg(c("accent")).text_color(c("on-accent")) } else if danger { d.bg(c("raise")).text_color(c("bad")).hover(|s| s.bg(c("line"))) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
+    let d = div().id(SharedString::from(id)).h(crate::scale::tpx(28.)).px_3().flex().items_center().justify_center().text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
+    let d = if primary {
+        d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
+    } else if danger {
+        d.bg(c("raise")).border_color(c("line")).text_color(c("bad")).hover(|s| s.bg(c("line")).border_color(c("bad")))
+    } else {
+        d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line")).border_color(c("rule")))
+    };
     d.child(crate::i18n::trs(label)).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
 }
 
@@ -490,7 +496,7 @@ fn default_card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, provide
     let mut words = div().flex().flex_col().gap(px(2.)).flex_1().min_w(px(160.)).max_w_full().child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), trs("Default account")))
         .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), default_line(&st.snap, provider)));
     if let Some(t) = twin_line(&st.snap, provider) { words = words.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), t)); }
-    let mut row = card_row.gap_3().p_4().mb_3().border_1().border_color(c("line")).bg(c("view")).child(words)
+    let mut row = card_row.gap_3().p_4().mb_3().border_1().border_color(c("line")).bg(c("panel")).child(words)
         .child({ let (word, tok) = match held { Some(t) => (trs(&t), "warn"), None => (if def_default { trs("Used for new threads") } else { trs("Available") }, "ok") };
             div().flex().flex_shrink_0().items_center().gap_2().child(div().size(px(8.)).bg(c(tok))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word)) });
     // the added copy can still be deleted from here (threads on it go on on the CLI login's identity once it is gone)
@@ -513,16 +519,16 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
     let c = |n: &str| theme::color(light, n);
     let mut out: Vec<AnyElement> = vec![];
     // Enterprise SSO & Cloud lives on its own canonical Settings → Enterprise page.
-    out.push(super::settings::words(cx, light, div().pb_3().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs("Sign in Claude, Codex, or Google accounts for this machine.")).into_any_element());
-    // adding an account first, under the page's words: no scrolling past every provider's card to it
+    // Adding an account sits cleanly inside a framed card right under the page header.
     if let Some(input) = &st.label {
         let btns = div().flex().flex_wrap().items_center().gap_2()
             .child(button(cx, light, "acct-add-claude".into(), &trs(add_word("claude")), st.add_provider != "codex", false, |this, cx| add(this, cx, "claude")))
             .child(button(cx, light, "acct-add-codex".into(), &trs(add_word("codex")), st.add_provider == "codex", false, |this, cx| add(this, cx, "codex")))
             .child(button(cx, light, "acct-add-sync".into(), &trs("Add Claude (sync)"), false, false, |this, cx| add_sync(this, cx)))
             .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, _| { this.screens.acct.gw_open = !this.screens.acct.gw_open; this.screens.acct.notice.clear(); }));
-        out.push(div().flex().flex_col().gap_2().mb_4()
-            .child(div().w_full().max_w(px(360.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("raise")).border_1().border_color(c("line")).child(input.clone()))
+        out.push(div().pt(px(2.)).pb(px(6.)).text_size(crate::scale::tpx(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Accounts").to_uppercase()).into_any_element());
+        out.push(div().flex().flex_col().gap_3().p_4().mb_3().bg(c("panel")).border_1().border_color(c("line"))
+            .child(div().w_full().max_w(px(380.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c("line")).child(input.clone()))
             .child(btns).into_any_element());
     }
     // the gateway form: its address (OpenRouter when left empty) and its API key, named by the add box above
@@ -578,7 +584,7 @@ fn usage_bar(cx: &mut Context<Backplane>, light: bool, b: &Value) -> AnyElement 
 /// `quiet`: a card under the "Not set up" fold (its note says so instead of a raw failure).
 fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i: usize, narrow: bool, quiet: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut card = div().flex().flex_col().gap_3().p_4().mb_3().border_1().border_color(c("line")).bg(c("view"))
+    let mut card = div().flex().flex_col().gap_3().p_4().mb_3().border_1().border_color(c("line")).bg(c("panel"))
         .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title")));
     for (j, l) in e["logins"].as_array().into_iter().flatten().enumerate() {
         let (pv, kind, pid) = (string(l, "provider"), string(l, "kind"), string(l, "profile"));
