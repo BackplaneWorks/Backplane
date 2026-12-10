@@ -8,10 +8,24 @@ fn file(path: &str, kids: Vec<Node>) -> Node {
     Node::El { tag: "a", attrs: vec![("class", "link file".into()), ("href", path.into()), ("title", path.into()), ("data-value", path.into())], kids }
 }
 
-/// Dom.ref: an explicit reference navigates in place; a bare id stays text
+fn dref_node(uri: &str, bare: bool, kids: Vec<Node>) -> Node {
+    Node::El {
+        tag: "a",
+        attrs: vec![
+            ("class", "ref".into()),
+            ("href", uri.into()),
+            ("data-ref", uri.into()),
+            ("data-bare", if bare { "1" } else { "0" }.into()),
+            ("data-value", uri.into()),
+        ],
+        kids,
+    }
+}
+
+/// Dom.ref: an explicit reference navigates in place; bare thread/room ids (`t<10+>-<d>`, `r<10+>-<d>`) auto-link too
 fn dref(label: &str, uri: &str, bare: bool) -> Node {
-    if bare { Node::Txt(label.into()) } else {
-        Node::El { tag: "a", attrs: vec![("class", "ref".into()), ("href", uri.into()), ("data-ref", uri.into()), ("data-bare", "0".into()), ("data-value", uri.into())], kids: vec![Node::Txt(label.into())] }
+    if bare && refs::clickable_bare(label).is_none() { Node::Txt(label.into()) } else {
+        dref_node(uri, bare, vec![Node::Txt(label.into())])
     }
 }
 
@@ -36,11 +50,11 @@ fn text(acc: &[char], out: &mut Vec<Node>) {
     }
 }
 
-/// Md.code: inline code; a path in backticks is a file's link
+/// Md.code: inline code; a path or thread/room id in backticks is a link
 fn code(acc: &[char]) -> Node {
     let s = st(acc);
     let c = match super::copy::inline_kind(&s) { Some(k) => Node::El { tag: "code", attrs: vec![("copy", k.into())], kids: vec![Node::Txt(s.clone())] }, None => el("code", vec![Node::Txt(s.clone())]) };
-    if let Some(route) = links::share_route(&s) { file(&route, vec![c]) } else if links::is_path(&s) || links::is_design(&s) || links::file_url(&s) { file(&s, vec![c]) } else { c }
+    if let Some(r) = refs::clickable_bare(&s) { dref_node(&refs::uri(&r), true, vec![c]) } else if let Some(route) = links::share_route(&s) { file(&route, vec![c]) } else if links::is_path(&s) || links::is_design(&s) || links::file_url(&s) { file(&s, vec![c]) } else { c }
 }
 
 /// Md.emphasis: text runs and code spans inside ** or *

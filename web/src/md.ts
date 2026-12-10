@@ -126,6 +126,13 @@ function makeInlineCopyButton(wrap: HTMLElement, rawText: string): HTMLButtonEle
 }
 
 const SHARE_ROUTE_RE = /^\/s\/[0-9a-fA-F]{48}\/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+$/;
+const BACKPLANE_ID_RE = /^(?:[A-Za-z0-9._-]+~)?([tr])(\d{10,})-(\d+)$/;
+
+export function parseBackplaneId(raw: string): string | null {
+  const m = BACKPLANE_ID_RE.exec(raw);
+  if (!m) return null;
+  return `backplane://${m[1] === "t" ? "thread" : "room"}/${raw}`;
+}
 
 export function parseShareRoute(raw: string): string | null {
   const clean = raw.trim().split("#")[0].split("?")[0];
@@ -237,7 +244,7 @@ function matchFileLink(target: string, files?: MarkdownFileLink[]): MarkdownFile
 }
 
 function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMarkdownOptions): void {
-  const pathRe = /(^|[\s(\["'<])((?:file:\/\/\/?[^\s<>)"']+|\/s\/[0-9a-fA-F]{48}\/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+(?:[?#][^\s<>)"']*)?|(?:\.\.?\/|~\/|\/(?=[A-Za-z0-9._-]))[A-Za-z0-9._~+/-]+|[A-Za-z_][A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[A-Za-z][A-Za-z0-9]{0,9}))/g;
+  const pathRe = /(^|[\s(\["'<])((?:file:\/\/\/?[^\s<>)"']+|\/s\/[0-9a-fA-F]{48}\/(?:[A-Za-z0-9._~-]|%[0-9a-fA-F]{2})+(?:[?#][^\s<>)"']*)?|(?:\.\.?\/|~\/|\/(?=[A-Za-z0-9._-]))[A-Za-z0-9._~+/-]+|[A-Za-z_][A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[A-Za-z][A-Za-z0-9]{0,9}|(?:[A-Za-z0-9._-]+~)?[tr]\d{10,}-\d+(?=$|[\s.,;:!?)\]"'>])))/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = pathRe.exec(text)) !== null) {
@@ -250,6 +257,26 @@ function appendPlainWithPaths(parent: HTMLElement, text: string, opts?: RenderMa
     let path = raw;
     while (path.length > 0 && /[.,;:!?)\]]/.test(path[path.length - 1])) {
       path = path.slice(0, -1);
+    }
+    const bpRef = parseBackplaneId(path);
+    if (bpRef) {
+      const a = document.createElement("a");
+      a.className = "bp-md-link bp-md-ref";
+      a.href = "#";
+      a.setAttribute("data-bp-link", bpRef);
+      a.title = bpRef;
+      a.textContent = path;
+      a.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+        opts?.onOpenLink?.(bpRef);
+      });
+      parent.appendChild(a);
+      if (path.length < raw.length) {
+        parent.appendChild(document.createTextNode(raw.slice(path.length)));
+      }
+      last = start + raw.length;
+      continue;
     }
     const share = parseShareRoute(path);
     if (share) {
@@ -439,6 +466,26 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
         const code = document.createElement("code");
         code.className = "bp-code-inline";
         code.textContent = codeText;
+        const bpRef = !inLink ? parseBackplaneId(codeText) : null;
+        if (bpRef) {
+          const a = document.createElement("a");
+          a.className = "bp-md-link bp-md-ref";
+          a.href = "#";
+          a.setAttribute("data-bp-link", bpRef);
+          a.title = bpRef;
+          a.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
+            opts?.onOpenLink?.(bpRef);
+          });
+          a.appendChild(code);
+          const btn = makeInlineCopyButton(wrap, codeText);
+          wrap.append(a, btn);
+          parent.appendChild(wrap);
+          i = e + 1;
+          last = i;
+          continue;
+        }
         // as the hub says (md/copy.rs): only a command, path, address, hash or id gets a copy button; a name or a snippet is just code
         const kind = inlineKind(codeText);
         if (!kind) {

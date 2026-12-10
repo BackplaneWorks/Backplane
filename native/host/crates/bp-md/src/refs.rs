@@ -126,6 +126,16 @@ pub fn bare(w: &str) -> Option<Ref> {
     if w.contains('~') { let (link, tail) = cut(w, '~'); bare_local(if link_ok(link) { tail } else { "" }, w) } else { bare_local(w, w) }
 }
 
+/// A bare Backplane thread (`t<10+ digits>-<digits>`) or room (`r<10+ digits>-<digits>`) id
+/// (optionally prefixed with `<link>~`) that markdown renderers auto-link.
+pub fn clickable_bare(w: &str) -> Option<Ref> {
+    let r = bare(w)?;
+    if !matches!(r.kind.as_str(), "thread" | "room") { return None }
+    let local = w.split_once('~').map_or(w, |(_, tail)| tail);
+    let (ts, _) = local.get(1..)?.split_once('-')?;
+    (ts.len() >= 10).then_some(r)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

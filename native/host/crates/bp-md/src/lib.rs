@@ -107,4 +107,27 @@ mod tests {
         // and what it renders is what it rendered before (taken from the copying pass): open and closed emphasis, code, labels, stars before spaces
         for (t, want) in GOLD_IN.iter().zip(GOLD_OUT) { assert_eq!(j(t), want, "{t:?}"); }
     }
+    #[test] fn bare_and_inline_code_thread_and_room_ids_are_clickable_refs() {
+        let md = "See t1796871676-94 and `t1796871676-94` and `r1796852300-4217245` and (r1796852300-4217245).\n\nExplicit [label](backplane://thread/t1796871676-94) and [`t1796871676-94`](backplane://thread/t1796871676-94).\n\nNot git-123, `git-123`, t123-4, r1-2, p1796871676-94, foo_t1796871676-94.\n\n```\nt1796871676-94\nr1796852300-4217245\n```";
+        let mut nodes = nodes_json(&render(md));
+        links::filter_file_links(&mut nodes, &|_| false);
+        let s = serde_json::to_string(&nodes).unwrap();
+        // Bare thread and room ids become clickable refs
+        assert!(s.contains(r#"{"tag":"a","kids":[{"text":"t1796871676-94"}],"ref":"backplane://thread/t1796871676-94","bare":true}"#), "{s}");
+        assert!(s.contains(r#"{"tag":"a","kids":[{"text":"r1796852300-4217245"}],"ref":"backplane://room/r1796852300-4217245","bare":true}"#), "{s}");
+        // Inline-code thread and room ids wrap <code> in a clickable ref while keeping copy="id"
+        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"t1796871676-94"}],"copy":"id"}],"ref":"backplane://thread/t1796871676-94","bare":true}"#), "{s}");
+        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"r1796852300-4217245"}],"copy":"id"}],"ref":"backplane://room/r1796852300-4217245","bare":true}"#), "{s}");
+        // Explicit markdown links are preserved (and inline-code label does not nest <a>)
+        assert!(s.contains(r#"{"tag":"a","kids":[{"text":"label"}],"ref":"backplane://thread/t1796871676-94","bare":false}"#), "{s}");
+        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"t1796871676-94"}],"copy":"id"}],"ref":"backplane://thread/t1796871676-94","bare":false}"#), "{s}");
+        // Non-matches stay plain text / plain code
+        assert!(!s.contains("git-123\"}") || s.contains(r#"{"tag":"code","kids":[{"text":"git-123"}],"copy":"id"}"#), "{s}");
+        assert!(!s.contains("backplane://thread/t123-4"), "{s}");
+        assert!(!s.contains("backplane://room/r1-2"), "{s}");
+        assert!(!s.contains("backplane://project/p1796871676-94"), "{s}");
+        assert!(!s.contains("foo_t1796871676-94\",\"ref"), "{s}");
+        // Fenced code block stays untouched raw text
+        assert!(s.contains(r#"{"tag":"pre","kids":[{"tag":"code","kids":[{"text":"t1796871676-94\nr1796852300-4217245"}]}]}"#), "{s}");
+    }
 }

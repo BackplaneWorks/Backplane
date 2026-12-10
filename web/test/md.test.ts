@@ -350,4 +350,56 @@ describe("web md in-place copy", () => {
     imgs[0].click();
     expect(opened).toEqual([{ href: share, project: undefined }]);
   });
+
+  test("auto-links bare and inline-code thread/room IDs while leaving fenced code and non-IDs untouched", () => {
+    makeFakeDom();
+    const opened: Array<{ href: string; project?: string }> = [];
+    const md = [
+      "See t1796871676-94 and (r1796852300-4217245), inline `t1796871676-94` and `r1796852300-4217245`,",
+      "explicit [Open](backplane://thread/t1796871676-94) and [`r1796852300-4217245`](backplane://room/r1796852300-4217245),",
+      "not git-123, `git-123`, t123-4, r1-2, or foo-t1796871676-94.",
+      "",
+      "```",
+      "t1796871676-94",
+      "r1796852300-4217245",
+      "```",
+    ].join("\n");
+    const frag = renderMarkdown(md, {
+      allowRelativePaths: false,
+      onOpenLink: (href, project) => opened.push({ href, project }),
+    });
+
+    const links = findAll(frag, (el) => el.tagName === "A");
+    expect(links.map((a) => a.getAttribute("data-bp-link"))).toEqual([
+      "backplane://thread/t1796871676-94",
+      "backplane://room/r1796852300-4217245",
+      "backplane://thread/t1796871676-94",
+      "backplane://room/r1796852300-4217245",
+      "backplane://thread/t1796871676-94",
+      "backplane://room/r1796852300-4217245",
+    ]);
+    // No nested <a> inside explicit links
+    for (const a of links) {
+      expect(findAll(a, (el) => el.tagName === "A").length).toBe(0);
+    }
+    // Inline-code IDs still keep their <code> inside the <a>
+    expect(findAll(links[2], (el) => el.tagName === "CODE").map((c) => c.textContent)).toEqual(["t1796871676-94"]);
+    expect(findAll(links[3], (el) => el.tagName === "CODE").map((c) => c.textContent)).toEqual(["r1796852300-4217245"]);
+
+    // Fenced code block stays untouched
+    const pres = findAll(frag, (el) => el.tagName === "PRE");
+    expect(pres.length).toBe(1);
+    expect(findAll(pres[0], (el) => el.tagName === "A").length).toBe(0);
+
+    links[0].click();
+    links[1].click();
+    links[2].click();
+    links[3].click();
+    expect(opened).toEqual([
+      { href: "backplane://thread/t1796871676-94", project: undefined },
+      { href: "backplane://room/r1796852300-4217245", project: undefined },
+      { href: "backplane://thread/t1796871676-94", project: undefined },
+      { href: "backplane://room/r1796852300-4217245", project: undefined },
+    ]);
+  });
 });
