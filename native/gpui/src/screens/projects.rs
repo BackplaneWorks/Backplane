@@ -133,6 +133,28 @@ pub const SEARCH_HINT: &str = "Search\u{2026}"; // i18n-ok: the hint, drawn thro
 pub const SEARCH_BOX_H: f32 = 26.;
 
 pub fn query(data: &Value) -> String { string(&data["search"], "query") }
+/// Whether the sidebar search box holds text that can be cleared (either typed locally or active in the hub's search query).
+pub fn search_can_clear(typed: &str, hub_query: &str) -> bool { !typed.is_empty() || !hub_query.is_empty() }
+/// Reset the sidebar search tracking queues for an explicit clear and return the hub command to send.
+pub fn clear_search_state(typed: &str, hub_q: &str, sent_q: &mut Vec<String>, echo_q: &mut Option<String>, hub_search: &mut Value) -> Command {
+    *echo_q = None;
+    for old in [typed, hub_q] { if !old.is_empty() && !sent_q.iter().any(|s| s == old) { remember(sent_q, old); } }
+    if sent_q.last().map(String::as_str) != Some("") { remember(sent_q, ""); }
+    if hub_search.is_object() { hub_search["query"] = serde_json::json!(""); }
+    search_cmd("")
+}
+/// Clear the sidebar search box immediately, reset the hub filter, and return focus to the search input.
+pub fn clear_search(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
+    let typed = this.screens.projects.search.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_default();
+    let hub_q = query(&this.data);
+    if !search_can_clear(&typed, &hub_q) { return false; }
+    let cmd = clear_search_state(&typed, &hub_q, &mut this.screens.projects.sent_q, &mut this.screens.projects.echo_q, &mut this.data["search"]);
+    let _ = this.tx.try_send(cmd);
+    if let Some(input) = this.screens.projects.search.clone() { input.update(cx, |i, cx| i.set(String::new(), cx)); }
+    this.screens.projects.focus = Some("search");
+    cx.notify();
+    true
+}
 /* i18n-ok: the hint, drawn through trs by the composer */ pub fn hint(data: &Value) -> String {
     let h = string(&data["search"], "hint");
     if h.is_empty() || h == "Search projects and threads" || h == "Search projects" { SEARCH_HINT.into() } else { h }
@@ -412,6 +434,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
             if p.echo_q.as_deref() == Some(text.as_str()) { p.echo_q = None; return; }
             if p.sent_q.last() == Some(&text) { return; }
             remember(&mut p.sent_q, &text); let _ = this.tx.try_send(search_cmd(&text));
+            cx.notify();
         }).detach();
         // Enter: the hub opens what was found and clears its query; the box forgets what it sent, so that clear is taken (an older "" sent is no echo).
         // When no name matches the words: the box clears and Find across threads opens holding them
@@ -474,10 +497,25 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
 }
 
-/// The sidebar's search box (an empty box before the first picture).
-pub fn search_box(light: bool, p: &Projects) -> AnyElement {
+/// The sidebar's search box (an empty box before the first picture), with a clickable `×` clear button on the right whenever a query is present.
+pub fn search_box(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value, ctl: &mut Vec<crate::script::CtlEntry>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    div().flex_1().min_w_0().h(crate::scale::tpx(SEARCH_BOX_H)).flex().items_center().overflow_hidden().px_2().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(p.search.clone()).into_any_element()
+    let can_clear = search_can_clear(p.search.as_ref().map_or("", |i| &*i.read(cx).content), &query(data));
+    let clear = can_clear.then(|| {
+        /* i18n-ok: registered control id the e2e drivers press */ ctl.push(crate::script::CtlEntry { id: "ui:Clear search".into(), label: "Clear search".into(), ctl: Ctl::ClearSearch });
+        /* i18n-ok: a control id */ crate::ui::with_rect(div().id("side-search-clear"), || "ui:Clear search".to_string())
+            .flex_none().w(px(18.)).h(px(18.)).flex().items_center().justify_center()
+            .cursor_pointer().hover(|s| s.bg(c("raise")))
+            .tooltip(crate::keys::tip_raw(&crate::i18n::t("sidebar.search.clear"), "", light))
+            .child(crate::art::icon("x", 12., c("dim")))
+            .on_click(cx.listener(|this, _, _, cx| { clear_search(this, cx); }))
+    });
+    div().flex_1().min_w_0().h(crate::scale::tpx(SEARCH_BOX_H)).flex().items_center().gap_1().overflow_hidden()
+        .pl_2().pr(px(if can_clear { 4. } else { 8. }))
+        .border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
+        .child(div().flex_1().min_w_0().overflow_hidden().children(p.search.clone()))
+        .children(clear)
+        .into_any_element()
 }
 
 /// The folder picker over the main area, while the hub shows `folders`: a column with the title (Esc and × on its right), the path field, the
@@ -1215,6 +1253,32 @@ mod tests {
         assert_eq!(hint(&j(r#"{"search":{"hint":"Search projects"}}"#)), SEARCH_HINT);
         assert!(SEARCH_BOX_H < crate::screens::siderow::FOLD_ROW && SEARCH_BOX_H <= 28.0);
         assert_eq!(query(&j(r#"{"search":{"query":"x"}}"#)), "x");
+    }
+    #[test] fn the_search_clear_button_shows_when_non_empty_and_resets_state_without_stale_resurrection() {
+        assert!(!search_can_clear("", ""));
+        assert!(search_can_clear("a", ""));
+        assert!(search_can_clear(" ", ""));
+        assert!(search_can_clear("", "hub"));
+        // Normal typed query: clears hub query, emits proj-find-q "", keeps prior query in sent_q so stale hub echo is ignored
+        let mut sent = vec!["a".to_string(), "ab".to_string()];
+        let mut echo = Some("ab".to_string());
+        let mut hub_search = j(r#"{"query":"ab"}"#);
+        let cmd = clear_search_state("ab", "ab", &mut sent, &mut echo, &mut hub_search);
+        assert!(matches!(cmd, Command::Action(a, v) if a == "proj-find-q" && v.is_empty()));
+        assert!(echo.is_none());
+        assert_eq!(hub_search["query"], "");
+        assert_eq!(sent.last().map(String::as_str), Some(""));
+        assert!(!adopt("ab", "", &sent), "stale in-flight hub reply for cleared query must not resurrect text");
+        assert!(!adopt("", "", &sent), "hub reply confirming clear is already in box");
+        // Hub-pushed query when sent_q already ended with "": still emits clear and remembers the hub query against stale echo
+        let mut sent2 = vec!["foo".to_string(), String::new()];
+        let mut echo2 = None;
+        let mut hub_search2 = j(r#"{"query":"bar"}"#);
+        let cmd2 = clear_search_state("bar", "bar", &mut sent2, &mut echo2, &mut hub_search2);
+        assert!(matches!(cmd2, Command::Action(a, v) if a == "proj-find-q" && v.is_empty()));
+        assert_eq!(hub_search2["query"], "");
+        assert_eq!(sent2.last().map(String::as_str), Some(""));
+        assert!(!adopt("bar", "", &sent2), "stale hub reply for hub-pushed query must not resurrect text");
     }
 }
 

@@ -1956,7 +1956,7 @@ impl Render for Backplane {
                         /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ let chat = with_rect(div().id("new-chat"), || "ui:New chat".to_string()).cursor_pointer().tooltip(crate::keys::tip("New chat (no project)", &crate::keys::hint(&self.local, "new-chat"), light)).on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))).child(ic(light, "square-pen", 15., "dim")).into_any_element();
                         /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ let add = with_rect(div().id("add-project"), || "ui:Add project".to_string()).cursor_pointer().tooltip(crate::keys::tip("Add project", "", light)).on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(crate::screens::projects::open_cmd()); cx.notify(); })).child(ic(light, "plus", 16., "dim")).into_any_element();
                         crate::screens::hubpick::picker(self, cx, light, &mut ctl, lead, vec![chat, add]) })
-                    .child(div().flex().items_center().h(crate::scale::tpx(crate::screens::siderow::FOLD_ROW)).px(px(10.)).child(crate::screens::projects::search_box(light, &self.screens.projects)))
+                    .child(div().flex().items_center().h(crate::scale::tpx(crate::screens::siderow::FOLD_ROW)).px(px(10.)).child(crate::screens::projects::search_box(cx, light, &self.screens.projects, &self.data, &mut ctl)))
                     // linked machines: All, this one, each other one (the hub filters the list below)
                     .children(crate::screens::machines::switch(cx, light, &self.data["machines"], &mut ctl))
                     .child(div().flex_1().min_h_0().child(sidebar_el))
