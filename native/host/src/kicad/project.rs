@@ -75,24 +75,114 @@ fn altium(root: &str, pro: &str, pcb: &str, sch: &str) -> Files {
 /// Files.is_altium: the project is an Altium one (its files are read by altium/, edited through Altium)
 pub fn is_altium(f: &Files) -> bool { f.pro.to_lowercase().ends_with(".prjpcb") }
 
+fn tool_search_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()));
+    }
+    if let Some(bun_install) = std::env::var_os("BUN_INSTALL").filter(|v| !v.is_empty()) {
+        dirs.push(std::path::PathBuf::from(bun_install).join("bin"));
+    }
+    let home = crate::plat::dirs::home_or_empty();
+    if !home.is_empty() {
+        let h = std::path::PathBuf::from(&home);
+        for rel in [".bun/bin", ".local/bin", ".volta/bin", ".npm-global/bin"] {
+            dirs.push(h.join(rel));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").filter(|v| !v.is_empty()) {
+            dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            let l = std::path::PathBuf::from(local);
+            dirs.push(l.join("Volta").join("bin"));
+            dirs.push(l.join("bun").join("bin"));
+        }
+    }
+    #[cfg(unix)]
+    {
+        dirs.push(std::path::PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(std::path::PathBuf::from("/usr/local/bin"));
+    }
+    let mut out = Vec::with_capacity(dirs.len());
+    for d in dirs {
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn find_in_dirs(dirs: &[std::path::PathBuf], names: &[&str]) -> Option<std::path::PathBuf> {
+    dirs.iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|p| p.is_file())
+}
+
+fn cli_names() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["tsci.exe", "tsci.cmd", "tscircuit.exe", "tscircuit.cmd"]
+    } else {
+        &["tsci", "tscircuit"]
+    }
+}
+
+pub(crate) fn cli_path_in(root: &Path, configured: &str, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
+    if !configured.is_empty() {
+        return Some(std::path::PathBuf::from(configured)).filter(|p| p.is_file());
+    }
+    let names = cli_names();
+    if root.is_absolute() {
+        let bin = root.join("node_modules/.bin");
+        if let Some(local) = names.iter().map(|n| bin.join(n)).find(|p| p.is_file()) {
+            return Some(local);
+        }
+    }
+    find_in_dirs(dirs, names)
+}
+
 pub fn cli_path(root: &Path, configured: &str) -> Option<std::path::PathBuf> {
-    let binary = if cfg!(windows) { "tsci.cmd" } else { "tsci" };
-    if !configured.is_empty() { return Some(std::path::PathBuf::from(configured)).filter(|p| p.is_file()) }
-    let local = root.join("node_modules/.bin").join(binary);
-    if root.is_absolute() && local.is_file() { return Some(local) }
-    std::env::split_paths(&std::env::var_os("PATH")?).flat_map(|dir| [dir.join(binary), dir.join(if cfg!(windows) { "tscircuit.cmd" } else { "tscircuit" })]).find(|p| p.is_file())
+    cli_path_in(root, configured, &tool_search_dirs())
+}
+
+pub fn bun_path() -> Option<std::path::PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["bun.exe", "bun.cmd"] } else { &["bun"] };
+    find_in_dirs(&tool_search_dirs(), names)
+}
+
+pub fn bunx_path() -> Option<std::path::PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["bunx.exe", "bunx.cmd"] } else { &["bunx"] };
+    find_in_dirs(&tool_search_dirs(), names)
+}
+
+fn read_tsci_pkg_version(pkg: &Path) -> Option<String> {
+    let bytes = std::fs::read(pkg).ok()?;
+    let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    matches!(package["name"].as_str(), Some("tscircuit" | "@tscircuit/cli"))
+        .then(|| package["version"].as_str().map(str::to_owned))
+        .flatten()
 }
 
 pub fn cli_status(root: &Path, configured: &str) -> String {
     let Some(path) = cli_path(root, configured) else {
         return "Not found. Install in your project with npm install tscircuit.".into()
     };
-    let version = path.canonicalize().ok().and_then(|p| {
-        p.ancestors().skip(1).take(4).find_map(|dir| {
-            let bytes = std::fs::read(dir.join("package.json")).ok()?;
-            let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-            matches!(package["name"].as_str(),Some("tscircuit" | "@tscircuit/cli")).then(|| package["version"].as_str().map(str::to_owned)).flatten()
-        })
+    let version = crate::plat::fs::canonicalize(&path).ok().and_then(|p| {
+        p.ancestors().skip(1).take(4).find_map(|dir| read_tsci_pkg_version(&dir.join("package.json")))
+    }).or_else(|| {
+        // Windows .cmd/.exe shims in node_modules/.bin or global npm/bun dirs do not symlink into the package directory.
+        let parent = path.parent()?;
+        let mut cands = vec![
+            parent.join("node_modules/tscircuit/package.json"),
+            parent.join("node_modules/@tscircuit/cli/package.json"),
+        ];
+        if let Some(grand) = parent.parent() {
+            cands.push(grand.join("tscircuit/package.json"));
+            cands.push(grand.join("@tscircuit/cli/package.json"));
+        }
+        cands.iter().find_map(|p| read_tsci_pkg_version(p))
     });
     format!("{}{}", path.display(), version.map(|v| format!(" · {v}")).unwrap_or_default())
 }
@@ -382,5 +472,31 @@ mod tests {
         let p = tmp("tcc-proj");
         touch(p.join("library/sub.kicad_pro"));
         assert_eq!(found(&p), vec!["library/sub.kicad_pro"], "must keep legitimate project library/");
+    }
+    #[test] fn cli_path_discovers_local_and_fallback_dirs_and_windows_exe_first() {
+        let root = tmp("tsci-cli-root");
+        let extra = tmp("tsci-cli-extra");
+        let name = if cfg!(windows) { "tsci.exe" } else { "tsci" };
+        let alt = if cfg!(windows) { "tsci.cmd" } else { "tscircuit" };
+        touch(extra.join(alt));
+        assert_eq!(cli_path_in(&root, "", &[extra.to_path_buf()]), Some(extra.join(alt)));
+        touch(extra.join(name));
+        assert_eq!(cli_path_in(&root, "", &[extra.to_path_buf()]), Some(extra.join(name)));
+        touch(root.join("node_modules/.bin").join(name));
+        assert_eq!(cli_path_in(&root, "", &[extra.to_path_buf()]), Some(root.join("node_modules/.bin").join(name)));
+        let custom = extra.join("custom-tsci");
+        touch(custom.clone());
+        assert_eq!(cli_path_in(&root, custom.to_str().unwrap(), &[extra.to_path_buf()]), Some(custom));
+        assert_eq!(cli_path_in(&root, extra.join("missing").to_str().unwrap(), &[extra.to_path_buf()]), None);
+    }
+    #[test] fn cli_status_reads_package_version_beside_shim() {
+        let root = tmp("tsci-status");
+        let bin = root.join("node_modules/.bin");
+        let shim = bin.join(if cfg!(windows) { "tsci.cmd" } else { "tsci" });
+        touch(shim.clone());
+        touch(root.join("node_modules/tscircuit/package.json"));
+        std::fs::write(root.join("node_modules/tscircuit/package.json"), r#"{"name":"tscircuit","version":"0.1.99"}"#).unwrap();
+        let status = cli_status(&root, shim.to_str().unwrap());
+        assert!(status.contains("0.1.99"), "status should include shim package version: {status}");
     }
 }
