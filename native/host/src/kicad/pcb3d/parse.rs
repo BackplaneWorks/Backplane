@@ -486,7 +486,104 @@ pub fn board(bytes: &[u8]) -> Result<Board, String> {
             pads.push(Pad { shapes: vec![Shape::Circle { c: v.c, r: v.d / 2.0, w: 0.0, fill: true }], layers: l, drill: None, mask_margin: stack.mask_margin, reference: String::new() });
         }
     }
-    Ok(Board { outline: all.acc.outline, stack, copper: all.acc.copper, zones: all.zones, pads, vias, holes: vec![], silk: all.acc.silk, mask: all.acc.mask, footprints: all.fps })
+    Ok(Board { outline: all.acc.outline, stack, copper: all.acc.copper, zones: all.zones, pads, vias, holes: vec![], silk: all.acc.silk, mask: all.acc.mask, footprints: all.fps, flex_regions: vec![] })
+}
+
+/// Extract rigid-flex `FlexRegion` polygons and thicknesses from a companion `<board>.kicad_pcb.backplane.json`
+/// (`extensions.root.board_structure`). Returns an empty vec when the JSON has no flex stacks/regions.
+pub fn parse_board_structure(bytes: &[u8]) -> Vec<super::FlexRegion> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else { return vec![] };
+    let bs = &v["extensions"]["root"]["board_structure"];
+    if !bs.is_object() { return vec![] }
+    let nm_to_mm = |n: f64| n / 1_000_000.0;
+    let pts_of = |arr: Option<&Vec<serde_json::Value>>| -> Vec<P2> {
+        arr.map(|a| {
+            a.iter().filter_map(|p| {
+                let pa = p.as_array()?;
+                if pa.len() >= 2 { Some(P2::new(nm_to_mm(pa[0].as_f64()?), nm_to_mm(pa[1].as_f64()?))) } else { None }
+            }).collect()
+        }).unwrap_or_default()
+    };
+
+    // Map flex stack_id -> (thickness_mm, continuity_id)
+    let mut flex_stacks: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    if let Some(stacks) = bs["stacks"].as_array() {
+        for st in stacks {
+            let kind = st["kind"].as_str().unwrap_or("");
+            if !kind.eq_ignore_ascii_case("flex") { continue }
+            let Some(id) = st["id"].as_str() else { continue };
+            let mut mat_th: std::collections::HashMap<&str, f64> = std::collections::HashMap::new();
+            if let Some(mats) = st["materials"].as_array() {
+                for m in mats {
+                    if let (Some(mid), Some(th)) = (m["id"].as_str(), m["thickness_nm"].as_f64()) {
+                        mat_th.insert(mid, th);
+                    }
+                }
+            }
+            let mut max_z_nm = 0.0_f64;
+            let mut sum_nm = 0.0_f64;
+            if let Some(layers) = st["layers"].as_array() {
+                for l in layers {
+                    let z = l["z_offset_nm"].as_f64().unwrap_or(0.0);
+                    let th = l["material_id"].as_str().and_then(|mid| mat_th.get(mid).copied()).unwrap_or(0.0);
+                    max_z_nm = max_z_nm.max(z + th);
+                    sum_nm += th;
+                }
+            }
+            let th_mm = nm_to_mm(max_z_nm.max(sum_nm));
+            flex_stacks.insert(id.to_string(), if th_mm > 0.01 { th_mm } else { 0.15 });
+        }
+    }
+    if flex_stacks.is_empty() { return vec![] }
+
+    // Accumulate coverlay thickness per region_id
+    let mut coverlay_th_mm: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+    let mut coverlay_polys: std::collections::HashMap<String, Vec<(Vec<P2>, Vec<Vec<P2>>)>> = std::collections::HashMap::new();
+    if let Some(covs) = bs["coverlays"].as_array() {
+        for c in covs {
+            let rid = c["region_id"].as_str().unwrap_or("").to_string();
+            let th = nm_to_mm(c["thickness_nm"].as_f64().unwrap_or(0.0) + c["adhesive_thickness_nm"].as_f64().unwrap_or(0.0));
+            *coverlay_th_mm.entry(rid.clone()).or_insert(0.0) += th;
+            let outline = pts_of(c["coverage"]["outline"].as_array());
+            if outline.len() >= 3 {
+                let holes = c["coverage"]["holes"].as_array().map(|hs| {
+                    hs.iter().map(|h| pts_of(h.as_array())).filter(|r| r.len() >= 3).collect()
+                }).unwrap_or_default();
+                coverlay_polys.entry(rid).or_default().push((outline, holes));
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut flex_region_ids: Vec<(String, f64)> = Vec::new();
+    if let Some(regions) = bs["regions"].as_array() {
+        for r in regions {
+            let Some(sid) = r["stack_id"].as_str() else { continue };
+            let Some(&base_th) = flex_stacks.get(sid) else { continue };
+            let rid = r["id"].as_str().unwrap_or("").to_string();
+            let extra = coverlay_th_mm.get(&rid).copied().unwrap_or(0.0);
+            let total_th = (base_th + extra).clamp(0.05, 1.0);
+            flex_region_ids.push((rid.clone(), total_th));
+            let outline = pts_of(r["shape"]["outline"].as_array());
+            if outline.len() >= 3 {
+                let holes = r["shape"]["holes"].as_array().map(|hs| {
+                    hs.iter().map(|h| pts_of(h.as_array())).filter(|h| h.len() >= 3).collect()
+                }).unwrap_or_default();
+                out.push(super::FlexRegion { outline, holes, thickness: total_th, z_center: None });
+            }
+        }
+    }
+    // Fallback: if regions had no computed `shape.outline` yet, use coverlay coverage polygons for flex regions
+    if out.is_empty() {
+        for (rid, total_th) in flex_region_ids {
+            if let Some(polys) = coverlay_polys.remove(&rid) {
+                if let Some((outline, holes)) = polys.into_iter().next() {
+                    out.push(super::FlexRegion { outline, holes, thickness: total_th, z_center: None });
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

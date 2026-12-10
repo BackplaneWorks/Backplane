@@ -29,12 +29,24 @@ pub fn read_board(bytes: &[u8], models: &Path) -> Result<Board, String> {
 /// Where the part models a board carries are written out (the models cache's `embedded`).
 fn models_dir() -> PathBuf { super::models::Cache::standard().embedded_dir() }
 
+/// Read the optional companion `<board>.kicad_pcb.backplane.json` carrying rigid-flex board structure.
+pub fn companion_bytes(board_path: &Path) -> Option<Vec<u8>> {
+    let mut os = board_path.as_os_str().to_os_string();
+    os.push(".backplane.json");
+    std::fs::read(PathBuf::from(os)).ok()
+}
+
 /// The bare board straight from its file: parsed, every layer meshed, as the `solid` the clients draw.
 pub fn board_model(bytes: &[u8]) -> Result<Made, String> { board_model_in(bytes, &models_dir()) }
 /// `board_model`, a board's own models written into `models`.
 pub fn board_model_in(bytes: &[u8], models: &Path) -> Result<Made, String> {
+    board_model_with_meta_in(bytes, None, models)
+}
+/// `board_model_in`, optionally applying companion `<board>.kicad_pcb.backplane.json` rigid-flex regions.
+pub fn board_model_with_meta_in(bytes: &[u8], meta: Option<&[u8]>, models: &Path) -> Result<Made, String> {
     let t = Instant::now();
-    let board = read_board(bytes, models)?;
+    let mut board = read_board(bytes, models)?;
+    if let Some(m) = meta { board.flex_regions = parse::parse_board_structure(m); }
     let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     let layers = mesh::layers_within(&board, board_budget(&board));
@@ -53,20 +65,31 @@ pub fn board_budget(b: &Board) -> usize {
 /// `board_model`, kept by the file's content in `dir` across restarts, worktrees and saved versions: the solid and the seat are read back
 /// (Thunderscope: 1.7 s to mesh, a few ms to read 6 MB), the board parsed again (its parts are planned from it). A model read back has no
 /// `layers` (they make the board's own GLB, kept the first time: `want_layers` says one is needed and nothing is read back then).
-pub fn board_model_kept(bytes: &[u8], dir: &Path, want_layers: bool) -> Result<Made, String> { board_model_kept_in(bytes, dir, want_layers, &models_dir()) }
+pub fn board_model_kept(bytes: &[u8], dir: &Path, want_layers: bool) -> Result<Made, String> { board_model_kept_with_meta_in(bytes, None, dir, want_layers, &models_dir()) }
+/// `board_model_kept`, optionally applying companion `<board>.kicad_pcb.backplane.json` rigid-flex regions.
+pub fn board_model_kept_with_meta(bytes: &[u8], meta: Option<&[u8]>, dir: &Path, want_layers: bool) -> Result<Made, String> { board_model_kept_with_meta_in(bytes, meta, dir, want_layers, &models_dir()) }
 /// `board_model_kept`, a board's own models written into `models`.
 pub fn board_model_kept_in(bytes: &[u8], dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
+    board_model_kept_with_meta_in(bytes, None, dir, want_layers, models)
+}
+/// `board_model_kept_in`, with optional companion rigid-flex metadata included in the cache key.
+pub fn board_model_kept_with_meta_in(bytes: &[u8], meta: Option<&[u8]>, dir: &Path, want_layers: bool, models: &Path) -> Result<Made, String> {
     // an Altium board's model is the Altium reader's: its version is in the name, so a reader that draws more makes it again
     let reader = if crate::files::altium::is_cfb(bytes) { crate::files::altium::board3d::VERSION } else { "" };
-    let file = dir.join(format!("board-solid-v4-{reader}{}-{}-{:016x}-{}.bin", mesh::MOST_TRIS, mesh::MOST_TRIS_WITH_PARTS, super::super::plot::mesh_id(bytes), bytes.len()));
+    let meta_tag = match meta {
+        Some(m) if !m.is_empty() => format!("-m{:016x}-{}", super::super::plot::mesh_id(m), m.len()),
+        _ => String::new(),
+    };
+    let file = dir.join(format!("board-solid-v4-{reader}{}-{}-{:016x}-{}{meta_tag}.bin", mesh::MOST_TRIS, mesh::MOST_TRIS_WITH_PARTS, super::super::plot::mesh_id(bytes), bytes.len()));
     if !want_layers {
         if let Some((so, seat)) = std::fs::read(&file).ok().and_then(|b| read_kept(&b)) {
             let t = Instant::now();
-            let board = read_board(bytes, models)?;
+            let mut board = read_board(bytes, models)?;
+            if let Some(m) = meta { board.flex_regions = parse::parse_board_structure(m); }
             return Ok(Made { plot: solid::plot(Some(so)), board, seat, layers: vec![], ms: (t.elapsed().as_secs_f64() * 1000.0, 0.0) });
         }
     }
-    let made = board_model_in(bytes, models)?;
+    let made = board_model_with_meta_in(bytes, meta, models)?;
     if let Some(so) = &made.plot.solid {
         let _ = std::fs::create_dir_all(dir);
         let tmp = file.with_extension(format!("bin.{}.part", std::process::id()));
