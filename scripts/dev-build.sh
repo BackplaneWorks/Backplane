@@ -153,12 +153,13 @@ fi
 if [ -n "$BX" ]; then boat_core
 elif [ "$GATE" = 1 ]; then
   mark "compiling tests"; LH=$(mktemp "$DEV/.t.XXXX"); LW=$(mktemp "$DEV/.t.XXXX"); LV=$(mktemp "$DEV/.t.XXXX"); LG=$(mktemp "$DEV/.t.XXXX"); ph=; pw=; pv=; pg=
+  # Compile host+voice+guard tests first, then window (gpui) tests: running host and gpui `rustc --test` in parallel doubles peak RSS (~14-20 GiB) and pins bpbuild.slice at MemoryHigh.
   [ "${SKIP[hub]}" = 1 ] || { CG "$ROOT/native/host" "$HT" test $OFFLINE -j "$J" --no-run > "$LH" 2>&1 & ph=$!; }
-  [ "${SKIP[window]}" = 1 ] || { CG "$ROOT/native/gpui" "$GT" test $OFFLINE -j "$J" --no-run > "$LW" 2>&1 & pw=$!; }
   # the voice tests take env!("CARGO_BIN_EXE_backplane-voice"), which came out undefined through sccache ("not defined at compile time") and is fine without it; its deps are already built in $VT
   [ "${SKIP[voice]}" = 1 ] || { RUSTC_WRAPPER= CG "$ROOT/native/voice" "$VT" test $OFFLINE -j "$J" --no-run > "$LV" 2>&1 & pv=$!; }
   [ "${SKIP[guard]:-0}" = 1 ] || { CG "$ROOT/native/guard" "$UT" test $OFFLINE -j "$J" --no-run > "$LG" 2>&1 & pg=$!; }
   [ -z "$ph" ] || wait $ph || { cp "$LH" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "hub tests"; }
+  [ "${SKIP[window]}" = 1 ] || { CG "$ROOT/native/gpui" "$GT" test $OFFLINE -j "$J" --no-run > "$LW" 2>&1 & pw=$!; }
   [ -z "$pw" ] || wait $pw || { cp "$LW" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "window tests"; }
   [ -z "$pv" ] || wait $pv || { cp "$LV" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "voice tests"; }
   [ -z "$pg" ] || wait $pg || { cp "$LG" "$LOG"; rm -f "$LH" "$LW" "$LV" "$LG"; fail "guard tests"; }
