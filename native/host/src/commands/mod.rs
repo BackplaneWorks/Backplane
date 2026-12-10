@@ -103,7 +103,7 @@ pub(crate) fn fresh_moves(f: &fold::Fold, have: &[&str], to: &str) -> Vec<String
 impl RpcHandler for Commands {
     fn methods(&self) -> &'static [&'static str] { &["bots.give", "thread.pin", "thread.unpin", "thread.settle", "thread.unsettle", "thread.archive", "thread.unarchive", "thread.rename", "thread.delete", "thread.snooze",
         "thread.reorder", "thread.detach", "thread.reparent", "thread.create", "thread.move_project", "thread.modes", "thread.planonce", "thread.effort", "thread.speed", "thread.provider", "accounts.select", "accounts.move_all", "accounts.choose", "fallback.switch", "thread.fork", "thread.back", "project.remove", "project.rename",
-        "project.reorder", "project.move", "project.add", "project.new", "project.create", "project.start", "project.home", "todos.edit", "queue.edit", "queue.remove", "queue.move", "queue.steer", "queue.resume", "order.buy", "fs.list", "fs.mkdir", "fs.find", "agents.fresh"] }
+        "project.reorder", "project.move", "project.add", "project.new", "project.create", "project.start", "project.home", "todos.edit", "queue.edit", "queue.remove", "queue.move", "queue.steer", "queue.resume", "order.buy", "order.cancel", "fs.list", "fs.mkdir", "fs.find", "agents.fresh"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if method == "agents.fresh" { if who.client != 0 { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})] } return vec![self.fresh(hub, who, id).await] }
@@ -161,6 +161,11 @@ impl RpcHandler for Commands {
             let cx = if plan::needs_entries(method) { entries_of(hub, &p["thread"].as_str().unwrap_or("").to_string()).await }
                 else if method == "order.buy" { let th = p["thread"].as_str().unwrap_or(""); let get = |k: String| async move { hub.setting(&k).await.unwrap_or_default() };
                     Ctx { buy: plan::Buy { on: get("order.enabled".into()).await != "off", buying: !get(format!("buy.{th}")).await.is_empty(), last: get(format!("buy.last.{th}")).await }, ..Default::default() } }
+                else if method == "order.cancel" { let th = p["thread"].as_str().unwrap_or(""); let get = |k: String| async move { hub.setting(&k).await.unwrap_or_default() };
+                    let src = get(format!("buy.{th}")).await;
+                    let last = if src.is_empty() { String::new() } else { get(format!("buy.last.{src}")).await };
+                    let quote = get(format!("order.quote.{th}")).await;
+                    Ctx { cancel_buy: plan::CancelBuy { src, last, quote }, ..Default::default() } }
                 else { Ctx::default() };
             let mut f = self.fold.lock().await;
             // thread.create with a creation key and a base (an Improvements send): the base must be a local branch of the project's repository, else the request is refused and no thread is made
