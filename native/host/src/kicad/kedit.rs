@@ -175,7 +175,7 @@ pub fn net_match(p: &str, n: &str) -> bool { glob(p, n) || (!p.starts_with('/') 
 /// Whether the ops change anything (a call of finds, library reloads, dry-run netlist imports and raw reads alone does not).
 pub fn writes(ops: &Value) -> bool {
     ops.as_array().into_iter().flatten().any(|o| match verb(o) {
-        "find" | "reload_library" | "" => false,
+        "find" | "query_schematic" | "reload_library" | "" => false,
         "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
         "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))),
         _ => true,
@@ -219,6 +219,44 @@ fn sx_xy(x: &super::sexpr::Sx<'_>) -> (f64, f64) {
 
 fn close_pt(a: (f64, f64), b: (f64, f64), tol: f64) -> bool {
     (a.0 - b.0).hypot(a.1 - b.1) <= tol
+}
+
+/// Structured schematic summary returned by `query_schematic` (avoids raw grep/awk on `.kicad_sch`).
+pub fn sch_summary_from_texts(texts: &[String]) -> Value {
+    use super::sexpr::{forms, parse};
+    let stats = sch_quality_from_texts(texts);
+    let mut junctions = 0usize;
+    let mut no_connects = 0usize;
+    let mut label_names: Vec<String> = Vec::new();
+    for t in texts {
+        let Some(top_forms) = forms(t.as_bytes()) else { continue };
+        for raw in top_forms {
+            let x = parse(raw);
+            match x.name() {
+                "junction" => junctions += 1,
+                "no_connect" => no_connects += 1,
+                "label" | "global_label" | "hierarchical_label" => {
+                    let name = x.arg(0);
+                    if !name.is_empty() && !label_names.iter().any(|n| n == name) {
+                        label_names.push(name.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    label_names.sort();
+    json!({
+        "components": stats.components,
+        "power_symbols": stats.power_symbols,
+        "labels": stats.labels,
+        "connecting_wires": stats.connecting_wires,
+        "stub_wires": stats.stub_wires,
+        "boxes": stats.boxes,
+        "junctions": junctions,
+        "no_connects": no_connects,
+        "label_names": label_names,
+    })
 }
 
 /// Counts components, labels, stub vs. connecting wires, and subcircuit boxes from saved `.kicad_sch` sheet texts.
@@ -594,6 +632,15 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
                 raw["position"] = to_xy(to.0, to.1) }
             ("footprint" | "via" | "label" | "junction" | "no_connect", "at") => raw["position"] = point(v, "at")?,
             ("footprint", "rot") => raw["orientation"] = json!({"value_degrees": n()?}),
+            ("footprint", "layer" | "side") => {
+                let sv = s()?;
+                let lay = match sv.to_ascii_lowercase().as_str() {
+                    "top" | "f.cu" | "bl_f_cu" => "BL_F_Cu".to_string(),
+                    "bottom" | "bot" | "b.cu" | "bl_b_cu" => "BL_B_Cu".to_string(),
+                    _ => layer_enum(&sv),
+                };
+                raw["layer"] = json!(lay);
+            }
             ("footprint", "locked") => raw["locked"] = json!(if v.as_bool().unwrap_or(false) { "LS_LOCKED" } else { "LS_UNLOCKED" }),
             ("footprint", "fields") => { body = true;
                 for (name, t) in v.as_object().ok_or("fields is {name: text}")? {
@@ -670,7 +717,47 @@ pub fn build(item: &Value) -> Result<Vec<Value>, String> {
             if let Some(f) = v["footprint"].as_str() { fs.retain(|x| x["name"] != "Footprint"); fs.push(sch_field("Footprint", f, &s)) }
             if !fs.is_empty() { s["user_fields"] = json!(fs) }
             vec![s] }
-        other => return Err(format!("cannot add `{other}`: track, via, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
+        "zone" => {
+            let pts = v["outline"].as_array().ok_or("zone.outline is [[x, y], ...] in mm (at least 3 points)")?;
+            if pts.len() < 3 { return Err("zone.outline needs at least 3 points".into()) }
+            let nodes: Vec<Value> = pts.iter().map(|p| Ok(json!({"point": point(p, "zone.outline point")?}))).collect::<Result<_, String>>()?;
+            let ls: Vec<String> = v["layers"].as_array()
+                .map(|a| a.iter().map(|l| layer_enum(l.as_str().unwrap_or("F.Cu"))).collect())
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| vec![layer_enum(v["layer"].as_str().unwrap_or("F.Cu"))]);
+            let is_keepout = v["keepout"].as_bool().unwrap_or(false)
+                || v["keepout_tracks"].is_boolean()
+                || v["keepout_vias"].is_boolean()
+                || v["keepout_copper"].is_boolean()
+                || v["keepout_pads"].is_boolean()
+                || v["keepout_footprints"].is_boolean();
+            let mut z = json!({
+                "@type": format!("{BT}Zone"),
+                "name": text("name"),
+                "layers": ls,
+                "priority": v["priority"].as_u64().unwrap_or(0),
+                "outline": {"polygons": [{"outline": {"nodes": nodes, "closed": true}}]},
+            });
+            if is_keepout {
+                z["type"] = json!("ZT_RULE_AREA");
+                z["rule_area_settings"] = json!({
+                    "keepout_copper": v["keepout_copper"].as_bool().unwrap_or(true),
+                    "keepout_tracks": v["keepout_tracks"].as_bool().unwrap_or(true),
+                    "keepout_vias": v["keepout_vias"].as_bool().unwrap_or(true),
+                    "keepout_pads": v["keepout_pads"].as_bool().unwrap_or(false),
+                    "keepout_footprints": v["keepout_footprints"].as_bool().unwrap_or(false),
+                });
+            } else {
+                z["type"] = json!("ZT_COPPER");
+                z["copper_settings"] = json!({
+                    "net": {"name": text("net")},
+                    "clearance": {"value_nm": nm(v["clearance"].as_f64().unwrap_or(0.2))},
+                    "min_thickness": {"value_nm": nm(v["min_width"].as_f64().unwrap_or(0.2))},
+                });
+            }
+            vec![z]
+        }
+        other => return Err(format!("cannot add `{other}`: track, via, zone, wire, label, junction, no_connect, symbol, sheet, or KiCad's own item with @type")),
     })
 }
 /// What a call is told whose `path` is not there and that does not ask for it to be made (`create`).
@@ -1417,8 +1504,8 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-const ALL_OPS: &str = "find, move, set, add, delete, route, place, place_footprint, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+const ALL_OPS: &str = "find, query_schematic, move, set, flip, add, delete, route, place, place_footprint, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
+fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "query_schematic", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -1781,12 +1868,12 @@ impl Run<'_> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
-        match verb(op) { "find" | "route" | "place" | "reload_library" | "revert" | "close" => {}
+        match verb(op) { "find" | "query_schematic" | "route" | "place" | "reload_library" | "revert" | "close" => {}
             "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
             },
-            v @ ("move" | "set") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
+            v @ ("move" | "set" | "flip") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
         match verb(op) {
@@ -1815,6 +1902,28 @@ impl Run<'_> {
                 let shown = kept.len(); let mut out = json!({"rows": kept});
                 if n > shown { out["total"] = json!(n); out["truncated"] = json!(n - shown); out["more"] = json!(format!("{} more: narrow the selector (ref, net, layer, a smaller near){}", n - shown, if shown < limit.min(n) { "" } else { " or give limit" })) }
                 Ok(out)
+            }
+            "query_schematic" => {
+                self.settle(i).await?;
+                let texts = self.c.sheet_texts().unwrap_or_default();
+                Ok(sch_summary_from_texts(&texts))
+            }
+            "flip" => {
+                if !self.board { return Err("flip is only supported on .kicad_pcb boards".into()) }
+                let sel = selector(&op["flip"], true);
+                let picked = self.pick(&sel).await?;
+                if picked.is_empty() { return Err(format!("nothing matches {sel}")) }
+                let mut ups = vec![];
+                for (mut raw, sheet) in picked {
+                    let cur = raw["layer"].as_str().unwrap_or("BL_F_Cu");
+                    let next = if cur == "BL_B_Cu" { "BL_F_Cu" } else { "BL_B_Cu" };
+                    raw["layer"] = json!(next);
+                    ups.push((raw, sheet, false));
+                }
+                self.refill_all = true;
+                let before = self.deferred;
+                let rows = self.update("footprint", ups).await?;
+                Ok(if self.deferred > before { json!({"flipped": rows, "deferred": self.deferred - before}) } else { json!({"flipped": rows}) })
             }
             v @ ("move" | "set") => {
                 let sel = selector(&op[v], self.board); let kind = sel["kind"].as_str().unwrap_or("").to_string();
@@ -2450,7 +2559,17 @@ pub async fn run_with_timeouts(
                             // population than kicad-cli reports: the after loses its library findings too, so one the board or sheet had before
                             // the edit is not read as something the edit added
                             if before["lib"] == false { let src = if r.board { "drc" } else { "erc" }; library_free(&mut now, src); }
-                            out["check"] = check_delta(&before, &now, if r.touch_all || !r.board { &[] } else { &r.touched });
+                            let mut delta = check_delta(&before, &now, if r.touch_all || !r.board { &[] } else { &r.touched });
+                            if r.board && !r.refill_all && r.refill.is_empty() {
+                                let has_zone_clearance = delta["new"].as_array().into_iter().flatten().any(|f| {
+                                    let s = f.as_str().unwrap_or("").to_ascii_lowercase();
+                                    s.contains("clearance") && (s.contains("zone") || s.contains("pour"))
+                                });
+                                if has_zone_clearance {
+                                    delta["stale_zone_fill_hint"] = json!("Clearance findings against copper zones may be stale because zones were not refilled; run a `refill` op or `drc_diff` with `refill_zones: true`.");
+                                }
+                            }
+                            out["check"] = delta;
                         }
                         Ok(_) => {}
                         Err(_) => {
@@ -3654,5 +3773,31 @@ mod tests {
         tight.ipc = std::time::Duration::from_millis(200);
         let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"find": "footprint"}, {"find": "track"}, {"find": "zone"}, {"find": "footprint"}]}), tight, None)).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test]
+    fn footprint_side_zone_builder_and_query_schematic_work() {
+        let mut fp = json!({"layer": "BL_F_Cu"});
+        apply("footprint", &mut fp, &json!({"side": "bottom"})).unwrap();
+        assert_eq!(fp["layer"], "BL_B_Cu");
+        apply("footprint", &mut fp, &json!({"layer": "F.Cu"})).unwrap();
+        assert_eq!(fp["layer"], "BL_F_Cu");
+
+        let copper = build(&json!({"zone": {"outline": [[0, 0], [10, 0], [10, 10], [0, 10]], "layers": ["In1.Cu"], "net": "GND", "clearance": 0.25}})).unwrap();
+        assert_eq!(copper[0]["type"], "ZT_COPPER");
+        assert_eq!(copper[0]["copper_settings"]["net"]["name"], "GND");
+        assert_eq!(copper[0]["layers"][0], "BL_In1_Cu");
+
+        let ko = build(&json!({"zone": {"outline": [[0, 0], [5, 0], [5, 5], [0, 5]], "layers": ["F.Cu", "B.Cu"], "keepout": true, "keepout_copper": true, "keepout_tracks": false}})).unwrap();
+        assert_eq!(ko[0]["type"], "ZT_RULE_AREA");
+        assert_eq!(ko[0]["rule_area_settings"]["keepout_copper"], true);
+        assert_eq!(ko[0]["rule_area_settings"]["keepout_tracks"], false);
+
+        let sch = r#"(kicad_sch (symbol (lib_id "Device:R") (at 10 10 0) (property "Reference" "R1")) (junction (at 15 10)) (no_connect (at 20 10)) (label "SDA" (at 15 10 0)))"#.to_string();
+        let sum = sch_summary_from_texts(&[sch]);
+        assert_eq!(sum["components"], 1);
+        assert_eq!(sum["junctions"], 1);
+        assert_eq!(sum["no_connects"], 1);
+        assert_eq!(sum["label_names"], json!(["SDA"]));
     }
 }

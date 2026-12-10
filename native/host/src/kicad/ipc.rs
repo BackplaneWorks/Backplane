@@ -328,6 +328,31 @@ impl Actor {
     }
     fn close(&mut self, sock: &str) { if !sock.is_empty() { self.sink(json!({"op":"close","sock":sock})) } } // KServe.close
 
+/// Newest mtime (unix seconds) of any `.kicad_mod` inside `<project_dir>/*.pretty/`, or 0 if none.
+/// Used to detect local footprint library edits so the headless KiCad server reloads instead of serving stale cached footprints.
+fn pretty_newest_mtime(project: &str) -> u64 {
+    let Some(dir) = Path::new(project).parent() else { return 0 };
+    let Ok(rd) = std::fs::read_dir(dir) else { return 0 };
+    let mut newest = 0u64;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_dir() { continue }
+        if !p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("pretty")) { continue }
+        if let Ok(mods) = std::fs::read_dir(&p) {
+            for m in mods.flatten() {
+                if let Ok(meta) = m.metadata() {
+                    if let Ok(t) = meta.modified() {
+                        if let Ok(d) = t.duration_since(std::time::UNIX_EPOCH) {
+                            newest = newest.max(d.as_secs());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    newest
+}
+
     fn ask(&mut self, w: Wt) {
         if w.reply.is_closed() { return }
         if std::time::Instant::now() >= w.deadline {
@@ -344,7 +369,19 @@ impl Actor {
         let plan = ks::plan(&self.srvs, &w.project, &self.env.caps);
         let cur_gen = self.launch_gen(&w.project);
         match plan.as_str() {
-            "ready" => self.forward(w),
+            "ready" => {
+                let srv = self.srv(&w.project);
+                if srv.started > 0 && Self::pretty_newest_mtime(&w.project) > srv.started {
+                    let sock = srv.sock.clone();
+                    self.close(&sock);
+                    let s = self.srv(&w.project).set("stopped", "");
+                    self.put(s);
+                    self.launch(&w.project);
+                    self.wait.insert(0, w);
+                } else {
+                    self.forward(w);
+                }
+            }
             "unresponsive" => {
                 if self.srv(&w.project).sock.is_empty() {
                     let _ = w.reply.send(AskOutcome {
