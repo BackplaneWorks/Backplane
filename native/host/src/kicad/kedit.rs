@@ -412,6 +412,82 @@ fn point(v: &Value, what: &str) -> Result<Value, String> { pair(v).map(|(x, y)| 
 /// "BL_F_Cu" <-> "F.Cu".
 pub fn layer_name(l: &str) -> String { l.strip_prefix("BL_").unwrap_or(l).replace('_', ".") }
 pub fn layer_enum(l: &str) -> String { if l.starts_with("BL_") { l.into() } else { format!("BL_{}", l.replace('.', "_")) } }
+/// Flip a KiCad layer enum or name between front and back sides (`BL_F_* <-> BL_B_*`, `F.* <-> B.*`), preserving inner/technical layers.
+pub fn flip_layer_enum(l: &str) -> String {
+    if let Some(rest) = l.strip_prefix("BL_F_") { format!("BL_B_{rest}") }
+    else if let Some(rest) = l.strip_prefix("BL_B_") { format!("BL_F_{rest}") }
+    else if let Some(rest) = l.strip_prefix("F.") { format!("B.{rest}") }
+    else if let Some(rest) = l.strip_prefix("B.") { format!("F.{rest}") }
+    else { l.to_string() }
+}
+fn flip_layers_in_value(v: &mut Value) {
+    match v {
+        Value::String(s) => *s = flip_layer_enum(s),
+        Value::Array(a) => { for item in a { flip_layers_in_value(item); } }
+        _ => {}
+    }
+}
+fn flip_layers_recursive(v: &mut Value) {
+    match v {
+        Value::Array(a) => { for item in a { flip_layers_recursive(item); } }
+        Value::Object(map) => {
+            for (k, val) in map.iter_mut() {
+                if matches!(k.as_str(), "layer" | "layers" | "start_layer" | "end_layer") {
+                    flip_layers_in_value(val);
+                } else {
+                    flip_layers_recursive(val);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+fn flip_local_x(v: &mut Value) {
+    if let Some(o) = v.as_object_mut() {
+        if let Some(x) = o.get("x_nm").and_then(Value::as_i64) {
+            o.insert("x_nm".into(), json!(-x));
+        }
+    }
+}
+/// Flip a footprint instance to the opposite side of the board:
+/// mirrors top-level `layer`, all field layers (`BL_F_* <-> BL_B_*`), all child pad/silk/courtyard/text layers
+/// inside `definition.items`, local X coordinates of child geometry, and text mirror flags.
+pub fn flip_footprint_raw(raw: &mut Value) {
+    if let Some(l) = raw.get("layer").and_then(Value::as_str).map(flip_layer_enum) {
+        raw["layer"] = json!(l);
+    }
+    for fk in ["reference_field", "value_field", "footprint_field", "datasheet_field", "description_field"] {
+        if let Some(f) = raw.get_mut(fk) {
+            flip_layers_recursive(f);
+            if let Some(attrs) = f.pointer_mut("/text/text/attributes") {
+                let mir = attrs.get("mirrored").and_then(Value::as_bool).unwrap_or(false);
+                attrs["mirrored"] = json!(!mir);
+            }
+        }
+    }
+    if let Some(items) = raw.pointer_mut("/definition/items").and_then(Value::as_array_mut) {
+        for item in items.iter_mut() {
+            flip_layers_recursive(item);
+            for pk in ["position", "start", "end", "mid", "center"] {
+                if let Some(p) = item.get_mut(pk) { flip_local_x(p); }
+            }
+            if let Some(g) = item.get_mut("geometry") {
+                for pk in ["start", "end", "mid", "center", "top_left", "bottom_right"] {
+                    if let Some(p) = g.get_mut(pk) { flip_local_x(p); }
+                }
+            }
+            let attrs = if item.pointer("/text/text/attributes").is_some() {
+                item.pointer_mut("/text/text/attributes")
+            } else {
+                item.pointer_mut("/text/attributes")
+            };
+            if let Some(attrs) = attrs {
+                let mir = attrs.get("mirrored").and_then(Value::as_bool).unwrap_or(false);
+                attrs["mirrored"] = json!(!mir);
+            }
+        }
+    }
+}
 fn text3(v: &Value) -> &str { v["text"]["text"]["text"].as_str().unwrap_or("") } // a board Field
 fn text2(v: &Value) -> &str { v["text"]["text"].as_str().unwrap_or("") } // a schematic field, a label
 fn lib_id(v: &Value) -> String { format!("{}:{}", v["library_nickname"].as_str().unwrap_or(""), v["entry_name"].as_str().unwrap_or("")) }
@@ -594,6 +670,20 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
                 raw["position"] = to_xy(to.0, to.1) }
             ("footprint" | "via" | "label" | "junction" | "no_connect", "at") => raw["position"] = point(v, "at")?,
             ("footprint", "rot") => raw["orientation"] = json!({"value_degrees": n()?}),
+            ("footprint", "layer" | "side") => {
+                let raw_val = s()?;
+                let want = match raw_val.trim().to_ascii_lowercase().as_str() {
+                    "top" | "front" | "f" | "f.cu" | "bl_f_cu" => "BL_F_Cu",
+                    "bottom" | "back" | "b" | "b.cu" | "bl_b_cu" => "BL_B_Cu",
+                    _ => return Err(format!("footprint {k} must be top/front/F.Cu or bottom/back/B.Cu (got {raw_val})")),
+                };
+                let cur = raw["layer"].as_str().unwrap_or("BL_F_Cu");
+                if cur != want {
+                    flip_footprint_raw(raw);
+                    raw["layer"] = json!(want);
+                    body = true;
+                }
+            }
             ("footprint", "locked") => raw["locked"] = json!(if v.as_bool().unwrap_or(false) { "LS_LOCKED" } else { "LS_UNLOCKED" }),
             ("footprint", "fields") => { body = true;
                 for (name, t) in v.as_object().ok_or("fields is {name: text}")? {
@@ -1417,8 +1507,8 @@ fn kind_of(raw: &Value) -> &'static str {
     }
 }
 
-const ALL_OPS: &str = "find, move, set, add, delete, route, place, place_footprint, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
-fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
+const ALL_OPS: &str = "find, move, set, flip, add, delete, route, place, place_footprint, netclass, rule, refill, reload_library, import_netlist, page_settings, title_block, revert, close, ipc";
+fn verb(op: &Value) -> &str { const V: &[&str] = &["find", "move", "set", "flip", "add", "delete", "ipc", "netclass", "rule", "refill", "route", "place", "place_footprint", "reload_library", "import_netlist", "page_settings", "title_block", "revert", "close"]; op.as_object().and_then(|o| V.iter().find(|v| o.contains_key(**v))).copied().unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
     if target.is_object() { let mut t = target.clone(); if t["kind"].is_null() { t["kind"] = json!(if board { "footprint" } else { "symbol" }) } t }
@@ -1786,7 +1876,7 @@ impl Run<'_> {
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
                 match it["ref"].as_str().or(it["reference"].as_str()) { Some(r) if !r.is_empty() => self.touched.push(r.to_string()), _ => self.touch_all = true }
             },
-            v @ ("move" | "set") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
+            v @ ("move" | "set" | "flip") => match &op[v] { Value::String(r) => self.touched.push(r.clone()), Value::Array(a) => self.touched.extend(a.iter().filter_map(|x| x.as_str().map(str::to_string))), _ => self.touch_all = true },
             "add" => for it in match &op["add"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } { match it["track"]["net"].as_str().or(it["via"]["net"].as_str()).or(it["symbol"]["ref"].as_str()) { Some(n) if !n.is_empty() => self.touched.push(n.to_string()), _ => self.touch_all = true } },
             _ => self.touch_all = true }
         match verb(op) {
@@ -1815,6 +1905,20 @@ impl Run<'_> {
                 let shown = kept.len(); let mut out = json!({"rows": kept});
                 if n > shown { out["total"] = json!(n); out["truncated"] = json!(n - shown); out["more"] = json!(format!("{} more: narrow the selector (ref, net, layer, a smaller near){}", n - shown, if shown < limit.min(n) { "" } else { " or give limit" })) }
                 Ok(out)
+            }
+            "flip" => {
+                if !self.board { return Err("flip is for PCB footprints on a board".into()) }
+                let sel = selector(&op["flip"], true);
+                let picked = self.pick(&sel).await?;
+                if picked.is_empty() { return Err(format!("nothing matches {sel}")) }
+                let mut ups = vec![];
+                for (mut raw, sheet) in picked {
+                    flip_footprint_raw(&mut raw);
+                    ups.push((raw, sheet, true));
+                }
+                self.refill_all = true;
+                let rows = self.update("footprint", ups).await?;
+                Ok(json!({"flipped": rows}))
             }
             v @ ("move" | "set") => {
                 let sel = selector(&op[v], self.board); let kind = sel["kind"].as_str().unwrap_or("").to_string();
@@ -3654,5 +3758,58 @@ mod tests {
         tight.ipc = std::time::Duration::from_millis(200);
         let err = rt.block_on(run_with_timeouts(&c, "/p/b.kicad_pcb", &json!({"ops": [{"find": "footprint"}, {"find": "track"}, {"find": "zone"}, {"find": "footprint"}]}), tight, None)).unwrap_err();
         assert!(err.contains("timed out"), "{err}");
+    }
+
+    #[test] fn footprint_flip_mirrors_layers_geometry_and_drives_ipc() {
+        assert_eq!(flip_layer_enum("BL_F_Cu"), "BL_B_Cu");
+        assert_eq!(flip_layer_enum("BL_B_SilkS"), "BL_F_SilkS");
+        assert_eq!(flip_layer_enum("F.CrtYd"), "B.CrtYd");
+        assert_eq!(flip_layer_enum("B.Mask"), "F.Mask");
+        assert_eq!(flip_layer_enum("BL_In1_Cu"), "BL_In1_Cu");
+        assert_eq!(flip_layer_enum("BL_Edge_Cuts"), "BL_Edge_Cuts");
+
+        let mut fp = json!({
+            "layer": "BL_F_Cu",
+            "reference_field": {"text": {"layer": "BL_F_SilkS", "text": {"text": "BL_F_NOTE", "attributes": {"mirrored": false}}}},
+            "definition": {"items": [
+                {"@type": "pad", "position": {"x_nm": 1_000_000, "y_nm": 250_000}, "pad_stack": {"layers": ["BL_F_Cu", "BL_F_Mask", "BL_F_Paste"], "copper_layers": [{"layer": "BL_F_Cu"}]}},
+                {"@type": "shape", "layer": "BL_F_CrtYd", "geometry": {"start": {"x_nm": 500_000, "y_nm": 0}, "end": {"x_nm": -500_000, "y_nm": 0}}}
+            ]}
+        });
+        let orig = fp.clone();
+        flip_footprint_raw(&mut fp);
+        assert_eq!(fp["layer"], "BL_B_Cu");
+        assert_eq!(fp["reference_field"]["text"]["layer"], "BL_B_SilkS");
+        assert_eq!(fp["reference_field"]["text"]["text"]["text"], "BL_F_NOTE", "non-layer text strings must not be rewritten");
+        assert_eq!(fp["reference_field"]["text"]["text"]["attributes"]["mirrored"], true);
+        assert_eq!(fp["definition"]["items"][0]["position"]["x_nm"], -1_000_000);
+        assert_eq!(fp["definition"]["items"][0]["position"]["y_nm"], 250_000);
+        assert_eq!(fp["definition"]["items"][0]["pad_stack"]["layers"], json!(["BL_B_Cu", "BL_B_Mask", "BL_B_Paste"]));
+        assert_eq!(fp["definition"]["items"][0]["pad_stack"]["copper_layers"][0]["layer"], "BL_B_Cu");
+        assert_eq!(fp["definition"]["items"][1]["layer"], "BL_B_CrtYd");
+        assert_eq!(fp["definition"]["items"][1]["geometry"]["start"]["x_nm"], -500_000);
+        assert_eq!(fp["definition"]["items"][1]["geometry"]["end"]["x_nm"], 500_000);
+        // Flipping twice restores the exact original footprint.
+        flip_footprint_raw(&mut fp);
+        assert_eq!(fp, orig);
+
+        // apply("footprint", {"side": "bottom"}) flips and sets body = true; repeating is a no-op; invalid side errors.
+        let mut fp2 = orig.clone();
+        assert_eq!(apply("footprint", &mut fp2, &json!({"side": "bottom"})), Ok(true));
+        assert_eq!(fp2["layer"], "BL_B_Cu");
+        assert_eq!(apply("footprint", &mut fp2, &json!({"layer": "B.Cu"})), Ok(false));
+        assert_eq!(apply("footprint", &mut fp2, &json!({"side": "top"})), Ok(true));
+        assert_eq!(fp2, orig);
+        assert!(apply("footprint", &mut fp2, &json!({"side": "In1.Cu"})).is_err());
+
+        // writes() treats flip as a write, and go() drives UpdateItems + RefillZones on a board, while refusing schematics.
+        assert!(writes(&json!([{"flip": "R1"}])));
+        let f = fake(None);
+        let out = go(&f, json!({"ops": [{"flip": "R1"}], "save": false})).unwrap();
+        assert_eq!(out["results"][0]["flipped"].as_array().map(|a| a.len()), Some(1));
+        assert!(names(&f).contains(&"UpdateItems".to_string()));
+        assert!(names(&f).contains(&"RefillZones".to_string()));
+        let err = go_on(&fake(None), "/p/b.kicad_sch", json!({"ops": [{"flip": "R1"}]})).unwrap_err();
+        assert!(err.contains("PCB footprints"), "{err}");
     }
 }
