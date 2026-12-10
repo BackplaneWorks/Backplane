@@ -418,14 +418,20 @@ async fn verify_thread(hub: &crate::hub::Hub, id: &str) -> Result<(), String> {
             return state_thread_completed(&st, id);
         }
     }
-    if hub.setting(&format!("mail.private.owner.{id}")).await.is_some_and(|v| !v.is_empty()) {
+    let priv_k = format!("mail.private.owner.{id}");
+    let auth_k = format!("auth.wait.{id}");
+    let resume_k = format!("provider.resume.{id}");
+    let bg_k = format!("bg.{id}");
+    let watch_k = format!("watch.{id}");
+    let order_k = format!("order.wait.{id}");
+    let settings = hub.settings_batch(&["secret.ask."], &[&priv_k, &auth_k, &resume_k, &bg_k, &watch_k, &order_k]).await;
+    let has = |k: &str| settings.get(k).is_some_and(|v| !v.is_empty());
+    if has(&priv_k) {
         return Err("it is an internal mailroom or coordination thread".into());
     }
-    let (t, secret_seqs) = {
+    let t = {
         let m = hub.model().await;
-        let t = m.threads.get(id).filter(|t| !t.deleted).cloned();
-        let seqs: Vec<u32> = m.settings_with_prefix("secret.ask.").map(|(_, s)| s).collect();
-        (t, seqs)
+        m.threads.get(id).filter(|t| !t.deleted).cloned()
     };
     let Some(t) = t else {
         return Err("no such thread in the hub".into());
@@ -433,23 +439,17 @@ async fn verify_thread(hub: &crate::hub::Hub, id: &str) -> Result<(), String> {
     if t.turn != "completed" {
         return Err(format!("thread is {}, not completed", if t.turn.is_empty() { "idle" } else { t.turn.as_str() }));
     }
-    let secret_idxs: Vec<usize> = secret_seqs.into_iter().filter(|&s| s > 0).map(|s| s as usize - 1).collect();
-    let secret_asked = hub.store.get_many(&secret_idxs).unwrap_or_default().into_iter().any(|l| {
-        serde_json::from_str::<Value>(&l).ok()
-            .and_then(|e| serde_json::from_str::<Value>(e["value"].as_str().unwrap_or("")).ok())
-            .is_some_and(|j| j["thread"].as_str() == Some(id))
+    let secret_asked = settings.iter().filter(|(k, _)| k.starts_with("secret.ask.")).any(|(_, v)| {
+        serde_json::from_str::<Value>(v).ok().is_some_and(|j| j["thread"].as_str() == Some(id))
     });
-    if t.pending > 0 || secret_asked || crate::data::thread_has_open_ask(hub, id) || hub.setting(&format!("auth.wait.{id}")).await.is_some_and(|v| !v.is_empty()) {
+    if t.pending > 0 || secret_asked || crate::data::thread_has_open_ask(hub, id) || has(&auth_k) {
         return Err("thread is waiting for an answer".into());
     }
-    if hub.setting(&format!("provider.resume.{id}")).await.is_some_and(|v| !v.is_empty()) {
+    if has(&resume_k) {
         return Err("thread is held on a provider limit".into());
     }
-    let bg_active = |v: Option<String>| v.map_or(false, |s| crate::agents::bg::lines(&s).iter().any(|l| !crate::agents::bg::ended(l)));
-    if bg_active(hub.setting(&format!("bg.{id}")).await)
-        || bg_active(hub.setting(&format!("watch.{id}")).await)
-        || hub.setting(&format!("order.wait.{id}")).await.is_some_and(|v| !v.is_empty())
-    {
+    let bg_active = |k: &str| settings.get(k).map_or(false, |s| crate::agents::bg::lines(s).iter().any(|l| !crate::agents::bg::ended(l)));
+    if bg_active(&bg_k) || bg_active(&watch_k) || has(&order_k) {
         return Err("thread is still monitoring background work".into());
     }
     Ok(())

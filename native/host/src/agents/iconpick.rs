@@ -101,8 +101,7 @@ impl Agents {
     async fn icon_round(&self) {
         let now = super::now_s();
         let projects: Vec<(String, String, bool)> = { let w = self.world().await; w.projects.iter().map(|(id, (t, r))| (id.clone(), t.clone(), *r)).collect() };
-        let mut st: HashMap<String, String> = HashMap::new();
-        for (id, _, _) in &projects { for k in [format!("project.icon.{id}"), format!("{KEY}{id}")] { let v = self.hub.setting(&k).await.unwrap_or_default(); st.insert(k, v); } }
+        let st = self.hub.settings_batch(&["project.icon.", KEY], &[]).await;
         let list = { let f = failed().lock().unwrap(); due(&projects, |k| st.get(k).cloned().unwrap_or_default(), &f, now) };
         for id in list { self.icon_pick(&id).await; }
     }

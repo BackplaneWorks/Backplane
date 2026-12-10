@@ -184,7 +184,8 @@ pub struct CandidateDoc {
     pub user: bool,
 }
 
-/// Verify pre-collected candidates against the log (`store.get`) completely lock-free (no `Index` or `Policy` lock held during disk I/O).
+/// Verify pre-collected candidates against the log in batched `store.get_many` chunks completely lock-free
+/// (no `Index` or `Policy` lock held during disk I/O).
 pub fn verify_candidates(
     store: &Store,
     candidates: &[CandidateDoc],
@@ -197,23 +198,40 @@ pub fn verify_candidates(
         return (out, false);
     }
     let mut count: HashMap<&str, usize> = HashMap::new();
-    for c in candidates {
-        if per.map_or(false, |cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap) {
-            continue;
+    let mut pos = 0usize;
+    let mut batch: Vec<&CandidateDoc> = Vec::with_capacity(32);
+    let mut idxs: Vec<usize> = Vec::with_capacity(32);
+    while pos < candidates.len() {
+        batch.clear();
+        idxs.clear();
+        while pos < candidates.len() && batch.len() < 32 {
+            let c = &candidates[pos];
+            pos += 1;
+            if per.map_or(false, |cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap) {
+                continue;
+            }
+            batch.push(c);
+            idxs.push(c.line as usize);
         }
-        let Ok(line) = store.get(c.line as usize) else { continue };
-        let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-        let text = v["text"].as_str().unwrap_or("");
-        if !has_all(&text.to_lowercase(), words) { continue }
-        if out.len() >= limit { return (out, true) }
-        *count.entry(c.thread.as_str()).or_default() += 1;
-        out.push(Found {
-            thread: c.thread.clone(),
-            msg: v["msg"].as_str().unwrap_or("").to_string(),
-            role: if c.user { "user" } else { "assistant" }.into(),
-            text: text.to_string(),
-            at: c.at as u64,
-        });
+        if batch.is_empty() { break }
+        let lines = store.get_many(&idxs).unwrap_or_else(|_| idxs.iter().map(|&i| store.get(i).unwrap_or_default()).collect());
+        for (c, line) in batch.iter().zip(lines) {
+            if per.map_or(false, |cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            let text = v["text"].as_str().unwrap_or("");
+            if !has_all(&text.to_lowercase(), words) { continue }
+            if out.len() >= limit { return (out, true) }
+            *count.entry(c.thread.as_str()).or_default() += 1;
+            out.push(Found {
+                thread: c.thread.clone(),
+                msg: v["msg"].as_str().unwrap_or("").to_string(),
+                role: if c.user { "user" } else { "assistant" }.into(),
+                text: text.to_string(),
+                at: c.at as u64,
+            });
+        }
     }
     (out, false)
 }
