@@ -142,10 +142,10 @@ pub async fn grandfather_existing_pairs(hub: &Arc<Hub>) {
 /// - unset -> refused once `BOT_TOOLS_GATE_KEY` is active (new pair after upgrade);
 ///   allowed only before migration has run.
 pub async fn bot_tools_allowed(hub: &Arc<Hub>, link: &str) -> bool {
-    match hub.setting(&format!("bot.tools.{link}")).await.as_deref() {
+    match hub.setting_lean(&format!("bot.tools.{link}")).await.as_deref() {
         Some("allow") => true,
         Some("skip") => false,
-        _ => hub.setting(BOT_TOOLS_GATE_KEY).await.as_deref() != Some("1"),
+        _ => hub.setting_lean(BOT_TOOLS_GATE_KEY).await.as_deref() != Some("1"),
     }
 }
 
@@ -162,7 +162,7 @@ pub async fn second_machine_prompt_now(
             continue;
         }
         let decided = hub
-            .setting(&format!("bot.tools.{link}"))
+            .setting_lean(&format!("bot.tools.{link}"))
             .await
             .is_some_and(|v| !v.is_empty());
         if !decided {

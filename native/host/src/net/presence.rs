@@ -184,13 +184,13 @@ pub fn pressed<'a>(now: &'a Value, id: &str, revision: &str) -> Result<Result<&'
 pub async fn read(hub: &Arc<Hub>) -> Facts {
     let home = super::home::read(hub).await;
     let uber = crate::bots::api::uber_named(hub).await;
-    read_with(hub, home, uber).await
+    let info = hub.info_arc();
+    let pd = super::start::peering().map(|p| p.page_data());
+    read_with(hub, home, uber, info.as_ref(), pd.as_ref()).await
 }
-pub(crate) async fn read_with(hub: &Arc<Hub>, home: super::home::Facts, (bid, bot): (String, String)) -> Facts {
-    let info = hub.info_now();
+pub(crate) async fn read_with(hub: &Arc<Hub>, home: super::home::Facts, (bid, bot): (String, String), info: &Value, page_data: Option<&Value>) -> Facts {
     let mut machines = vec![];
-    if let Some(p) = super::start::peering() {
-        let d = p.page_data();
+    if let Some(d) = page_data {
         let ent: Value = info["enterprise"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
         let listen = ent["bridge"]["peerListen"].as_str().unwrap_or("");
         let held = super::farsend::global().map(|o| o.items()).unwrap_or_default();
@@ -200,21 +200,21 @@ pub(crate) async fn read_with(hub: &Arc<Hub>, home: super::home::Facts, (bid, bo
             let org = !listen.is_empty() && super::machines::hostport(l["url"].as_str().unwrap_or("")) == super::machines::hostport(listen);
             machines.push(Machine {
                 mid: bots.as_ref().and_then(|b| b.mid_known(&link)).unwrap_or_default(), name: l["name"].as_str().unwrap_or("").to_string(),
-                cloud: super::machinespage::is_cloud(l, &info) && !org, org, away_since: hub.mirrors().away_since(&link),
+                cloud: super::machinespage::is_cloud(l, info) && !org, org, away_since: hub.mirrors().away_since(&link),
                 queued: held.iter().filter(|h| h.link == link).count(), link,
             });
         }
     }
-    let picked: Value = serde_json::from_str(&hub.setting(super::alwayson::other::PICKED).await.unwrap_or_default()).unwrap_or(Value::Null);
+    let picked: Value = serde_json::from_str(&hub.setting_lean(super::alwayson::other::PICKED).await.unwrap_or_default()).unwrap_or(Value::Null);
     // the home's own word that it is restarting, over the peer socket (net/peerws.rs `peer_draining`), until its grace runs out
     let restarting = { let l = home.at["link"].as_str().unwrap_or(""); !l.is_empty() && super::peerws::is_draining(&hub.cfg.home, l) };
-    Facts { home, bid, bot, machines, restarting, stays_on: hub.setting(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on"),
+    Facts { home, bid, bot, machines, restarting, stays_on: hub.setting_lean(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on"),
         picked: picked["link"].as_str().unwrap_or("").to_string() }
 }
 /// The presence object now (`hello.presence`, `k:"presence"`, `shown.presence`); null when this hub has no uberbot.
 pub async fn now(hub: &Arc<Hub>) -> Value { presence_of(&read(hub).await) }
-pub(crate) async fn now_with(hub: &Arc<Hub>, home: super::home::Facts, uber: (String, String)) -> Value {
-    presence_of(&read_with(hub, home, uber).await)
+pub(crate) async fn now_with(hub: &Arc<Hub>, home: super::home::Facts, uber: (String, String), info: &Value, page_data: Option<&Value>) -> Value {
+    presence_of(&read_with(hub, home, uber, info, page_data).await)
 }
 
 /// `presence.act {id, revision}`: a press on the presence line or the bot's page. A press on a state that has changed does nothing and

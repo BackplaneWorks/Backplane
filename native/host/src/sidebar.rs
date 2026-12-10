@@ -216,6 +216,7 @@ fn agents_note(st: &State, id: &str) -> String {
 /// Kids.set: delegated child threads live under their parent, not in the sidebar's roots, except a bot's (a bot's delegated work is a
 /// thread of its own); a child with no visible parent stays reachable
 fn kids_hidden<'a>(st: &'a State) -> HashSet<&'a str> {
+    if st.tasks.is_empty() && st.swarm_of.is_empty() { return HashSet::new(); }
     let bot_thread = |p: &str| st.bot_threads_has(p);
     let mut k: HashSet<&str> = st.tasks.values().filter(|(parent, child, _, _)| !bot_thread(parent) && st.threads.contains_key(child.as_str()) && !display_parent(st, child).is_empty()).map(|(_, c, _, _)| c.as_str()).collect();
     // a swarm's members (docs/SWARM.md): the swarm is one row of its project, its threads open from its page

@@ -60,11 +60,23 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
             true
         }
         (Value::Object(a), Value::Object(b)) => {
-            if same_keys(a, b) {
-                for ((k, x), (_, y)) in a.iter().zip(b.iter()) {
-                    at.push(StepRef::Key(k.as_str()));
+            if a.len() == b.len() {
+                let ops_mark = ops.len();
+                let fuel_mark = *fuel;
+                let mut matched = true;
+                for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
+                    if ka != kb {
+                        matched = false;
+                        break;
+                    }
+                    at.push(StepRef::Key(ka.as_str()));
                     if !diff_node(x, y, at, ops, fuel) { return false }
                     at.pop();
+                }
+                if !matched {
+                    ops.truncate(ops_mark);
+                    *fuel = fuel_mark;
+                    ops.push(Op::Set(materialize_path(at), n.clone()));
                 }
             } else {
                 ops.push(Op::Set(materialize_path(at), n.clone()));
@@ -72,14 +84,26 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
             true
         }
         (Value::Array(a), Value::Array(b)) => {
-            let same_idents = a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| ident_ref(x) == ident_ref(y));
-            if same_idents {
+            if a.len() == b.len() {
+                let ops_mark = ops.len();
+                let fuel_mark = *fuel;
+                let mut same_idents = true;
                 for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+                    if ident_ref(x) != ident_ref(y) {
+                        same_idents = false;
+                        break;
+                    }
                     at.push(StepRef::At(i));
                     if !diff_node(x, y, at, ops, fuel) { return false }
                     at.pop();
                 }
-            } else if keyed_ref(b) {
+                if same_idents {
+                    return true;
+                }
+                ops.truncate(ops_mark);
+                *fuel = fuel_mark;
+            }
+            if keyed_ref(b) {
                 let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
                 for (i, v) in a.iter().enumerate() {
                     if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }

@@ -141,6 +141,9 @@ pub struct State {
     /// Incremental hub index for O(1) secondary lookups (asks, tasks, bots, hot settings) and sub-ms sigil/title search.
     #[serde(skip)]
     pub pebble: pebble::PebbleIndex,
+    /// Monotonic in-memory mutation counter bumped on every `apply` / `rebuild_pebble_index` for safe presentation caching.
+    #[serde(skip)]
+    pub rev: u64,
 }
 
 /// every event name decoder knows
@@ -187,12 +190,13 @@ impl State {
     fn uber_is(&self, bot: &str) -> bool { !bot.is_empty() && !bot.contains('~') && self.settings.get("uber.bot").map_or(false, |b| b == bot) }
     /// Private.is: a coordinator's back office is a thread of its own, never the person's chat
     pub fn private_thread(&self, thread: &str) -> bool {
+        if !thread.starts_with("mailcoord-") { return false; }
         let owner = self.settings.get(&format!("mail.private.owner.{thread}")).map(|s| s.as_str()).unwrap_or("");
         !owner.is_empty() && self.uber_is(owner) && thread.starts_with(&format!("mailcoord-{owner}-"))
     }
     /// Run.is: an internal mailroom run or private coordination lane (never shown in user-facing project lists, sidebar, or search).
     pub fn run_hidden(&self, thread: &str) -> bool {
-        self.private_thread(thread) || self.runs.contains_key(thread) || is_mail_run_id(thread)
+        is_mail_run_id(thread) || self.runs.contains_key(thread) || self.private_thread(thread)
     }
     /// BotSet's thread: a task delegated by a bot's thread is not hidden under it (O(1) via PebbleIndex)
     pub fn bot_threads_has(&self, thread: &str) -> bool { self.pebble.is_bot_thread(thread) }
@@ -200,6 +204,7 @@ impl State {
     /// Rebuild the incremental hub index from the current state (called after checkpoint deserialization).
     pub fn rebuild_pebble_index(&mut self) {
         self.pebble = pebble::PebbleIndex::rebuild_from(self);
+        self.rev = self.rev.wrapping_add(1);
     }
     #[inline]
     fn sync_pebble_thread(&mut self, id: &str) {
@@ -239,7 +244,7 @@ impl State {
         let Some(kind) = s(e, "$") else { return false };
         if !KNOWN.contains(&kind) { return false }
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
-        match self.fold(kind, e) { Some(()) => { self.seq += 1; true } None => false }
+        match self.fold(kind, e) { Some(()) => { self.seq += 1; self.rev = self.rev.wrapping_add(1); true } None => false }
     }
 
     fn fold(&mut self, kind: &str, e: &Value) -> Option<()> {
