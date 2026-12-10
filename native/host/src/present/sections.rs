@@ -1232,12 +1232,41 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
         facts_of.push(v);
     }
     let swarm_cache = SwarmCache::new(rows);
-    build_with(st, rows, bub, c, &facts_of, &swarm_cache)
+    let swarms_by_proj: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| swarm_cache.swarms_of(p, c)).collect();
+    build_with(st, rows, bub, c, &facts_of, &swarm_cache, &swarms_by_proj)
 }
 
-/// Combined `build` + `jump` sharing a single `SwarmCache` and a single pass of `facts_here` over all threads.
+/// Earliest `now` timestamp at which `jump` could change without any state/mirror/registry mutation
+/// (only an away linked machine's thread crossing the 900s stale threshold in `far_word`).
+/// Returns `u64::MAX` when no away thread is within 900s of `now`.
+pub fn jump_valid_until(rows: &[MergedProject], now: u64) -> u64 {
+    let mut until = u64::MAX;
+    for p in rows {
+        let has_away = p.machines.iter().any(|m| m["dim"] == true);
+        if !has_away { continue; }
+        for t in &p.threads {
+            if t.machine.is_empty() { continue; }
+            let away = p.machines.iter().any(|m| m["name"].as_str() == Some(t.machine.as_ref()) && m["dim"] == true);
+            if away {
+                let thresh = t.activity.saturating_add(900);
+                if now < thresh {
+                    until = until.min(thresh);
+                }
+            }
+        }
+    }
+    until
+}
+
+/// Combined `build` + `jump` sharing a single `SwarmCache`, `swarms_by_proj`, and a single pass of `facts_here` over all threads.
 pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> (Value, Value) {
-    let (sections, facts_build, facts_jump_overrides, swarm_cache) = {
+    build_and_jump_cached(st, rows, bub, c, None)
+}
+
+/// Like `build_and_jump`, but skips recomputing `jump` when `cached_jump` is supplied (already verified valid for the same state/mirrors/hub/now).
+pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, cached_jump: Option<&Value>) -> (Value, Value) {
+    let need_jump = cached_jump.is_none();
+    let (sections, facts_build, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
         prof!("present.sections");
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
         let mut fj_overrides: HashMap<usize, Vec<Th>> = HashMap::new();
@@ -1256,7 +1285,7 @@ pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) 
                     }
                     let hid = hidden_at(st, &t.id) >= t.activity.max(1);
                     let b_th = if hid && unhid.word != "idle" {
-                        if j_vec.is_none() {
+                        if need_jump && j_vec.is_none() {
                             let mut jv = Vec::with_capacity(p.threads.len());
                             for prev in &b_vec { jv.push(Th { t: prev.t, word: prev.word, show: prev.show, needs: prev.needs, kid: prev.kid, settled: prev.settled }); }
                             j_vec = Some(jv);
@@ -1280,15 +1309,18 @@ pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) 
             if let Some(jv) = j_vec { fj_overrides.insert(pi, jv); }
         }
         let sc = SwarmCache::new(rows);
-        let sections = build_with(st, rows, bub, c, &fb, &sc);
-        (sections, fb, fj_overrides, sc)
+        let sbp: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| sc.swarms_of(p, c)).collect();
+        let sections = build_with(st, rows, bub, c, &fb, &sc, &sbp);
+        (sections, fb, fj_overrides, sc, sbp)
     };
-    let jump_val = jump_with_overrides(st, rows, c, &facts_build, &facts_jump_overrides, &swarm_cache);
+    let jump_val = match cached_jump {
+        Some(j) => j.clone(),
+        None => jump_with_overrides(st, rows, c, &facts_build, &facts_jump_overrides, &swarm_cache, Some(&swarms_by_proj)),
+    };
     (sections, jump_val)
 }
 
-fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], swarm_cache: &SwarmCache) -> Value {
-    let swarms_by_proj: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| swarm_cache.swarms_of(p, c)).collect();
+fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>]) -> Value {
     let waits_by_proj: Vec<Option<Wait>> = rows.iter().map(|p| wait_for(st, p)).collect();
     let mut out = vec![];
     if bub.is_object() { out.push(json!({"id":"bub","kind":"bub","title":"","rows":[bub]})); }
@@ -1301,7 +1333,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         needs.push((rank, f.t.activity, r));
     } }
     // a live swarm that waits on the person (a guard paused it, a member asks) or whose member failed: in Needs you, opening its page
-    for (p, sw) in rows.iter().zip(&swarms_by_proj) { for x in sw { if x.settled || !matches!(x.word, "needs" | "failed") { continue }
+    for (p, sw) in rows.iter().zip(swarms_by_proj) { for x in sw { if x.settled || !matches!(x.word, "needs" | "failed") { continue }
         if !c.query.is_empty() && !hit(text_of(&x.row, "title"), c.query) && !hit(&p.name, c.query) { continue }
         needs.push((if x.word == "needs" { 1 } else { 2 }, x.activity, with_project_mark(x.row.clone(), p))); } }
     // an ask outside every project (a bot's chat, a room's run, a scratch chat; a linked machine's too) is in Needs you like any other (a swarm's member is
@@ -1759,14 +1791,14 @@ pub fn jump(st: &State, rows: &[MergedProject], c: &Ctx) -> Value {
     jump_with(st, rows, c, None, &swarm_cache)
 }
 
-fn jump_with_overrides<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, base_facts: &[Vec<Th<'a>>], overrides: &HashMap<usize, Vec<Th<'a>>>, swarm_cache: &SwarmCache<'a>) -> Value {
-    jump_with_inner(st, rows, c, Some((base_facts, overrides)), swarm_cache)
+fn jump_with_overrides<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, base_facts: &[Vec<Th<'a>>], overrides: &HashMap<usize, Vec<Th<'a>>>, swarm_cache: &SwarmCache<'a>, pre_swarms: Option<&[Vec<SwarmEntry>]>) -> Value {
+    jump_with_inner(st, rows, c, Some((base_facts, overrides)), swarm_cache, pre_swarms)
 }
 fn jump_with<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_facts: Option<&[Vec<Th<'a>>]>, swarm_cache: &SwarmCache<'a>) -> Value {
     let empty = HashMap::new();
-    jump_with_inner(st, rows, c, pre_facts.map(|pf| (pf, &empty)), swarm_cache)
+    jump_with_inner(st, rows, c, pre_facts.map(|pf| (pf, &empty)), swarm_cache, None)
 }
-fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_facts: Option<(&[Vec<Th<'a>>], &HashMap<usize, Vec<Th<'a>>>)>, swarm_cache: &SwarmCache<'a>) -> Value {
+fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pre_facts: Option<(&[Vec<Th<'a>>], &HashMap<usize, Vec<Th<'a>>>)>, swarm_cache: &SwarmCache<'a>, pre_swarms: Option<&[Vec<SwarmEntry>]>) -> Value {
     enum JumpKind<'a> {
         Chat { id: &'a str, word: &'static str, t: &'a crate::state::Thread },
         Project(&'a MergedProject<'a>),
@@ -1799,7 +1831,12 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
     }
     for (pi, p) in rows.iter().enumerate() {
         cands.push(JumpCand { rank: 2, activity: 0, label: p.name.as_str(), label_owned: None, kind: JumpKind::Project(p) });
-        for x in swarm_cache.swarms_of(p, c) {
+        let owned_swarms;
+        let sw_slice: &[SwarmEntry] = match pre_swarms {
+            Some(all) => &all[pi],
+            None => { owned_swarms = swarm_cache.swarms_of(p, c); &owned_swarms }
+        };
+        for x in sw_slice {
             let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
             let title = x.row["title"].as_str().unwrap_or("").to_string();
             let val = json!({"kind":"swarm","label":x.row["title"],"place":p.name,"action":"room","value":qid(c.hub, text_of(&x.row, "nav").trim_start_matches("@room:")),"word":x.word,"status":x.row["status"],"want":x.row["want"]});

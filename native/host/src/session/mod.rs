@@ -305,10 +305,12 @@ impl Hub {
     async fn enrich_shown(&self, o: &mut Map<String, Value>) {
         let me = self.arc();
         let home_facts = crate::net::home::read(&me).await;
-        let conflict_uid = self.setting("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
+        let conflict_uid = self.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
         let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
-        o.insert("home".into(), crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1).await);
-        o.insert("presence".into(), crate::net::presence::now_with(&me, home_facts, meta.uber_named).await);
+        let info_arc = self.info_arc();
+        let page_data = crate::net::start::peering().map(|p| p.page_data());
+        o.insert("home".into(), crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref()).await);
+        o.insert("presence".into(), crate::net::presence::now_with(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref()).await);
         o.insert("fleet".into(), crate::present::fleet::fleet_now(&me).await);
         let bot_name = o.get("bots")
             .and_then(Value::as_array)

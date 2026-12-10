@@ -482,8 +482,13 @@ pub fn picker_agents_of(text: Option<&str>) -> (Option<Arc<Value>>, Value) {
 
 /// The Context panel for a thread (present/tokstats.rs `usage`), read from its settings; a bot's chat with what feeds its turns and its lanes.
 pub fn usage(st: &State, id: &str, now: u64) -> Value {
+    usage_and_chip(st, id, now).0
+}
+/// Combined `usage` + `tok_chip` sharing a single `task_tree(st, id)` traversal, single `tok` prefix,
+/// single `tv_sum` / `mix` assembly, and single `accounts.inventory` JSON parse.
+pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     use super::tokstats as ts;
-    let Some(t) = st.threads.get(id) else { return Value::Null };
+    let Some(t) = st.threads.get(id) else { return (Value::Null, String::new()) };
     let get = |k: String| st.settings.get(&k).map(String::as_str).unwrap_or("");
     let tok = { let ep = format!("{}{}", get("tok.epoch".into()), get("tok.recount".into())); if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") } };
     let bot = st.bot_of_thread(id).map(|b| {
@@ -491,9 +496,13 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
         let pre = format!("{b}\u{1f}");
         let mems = st.ext.mems.iter().filter(|(k, _)| k.starts_with(&pre)).map(|(_, m)| (m.0.clone(), m.1 as u64)).collect();
         let waiting = st.queue.get(id).into_iter().flatten().filter(|(m, _)| m.starts_with("handoff:")).map(|(m, x)| (crate::state::fam::ext::handoff_why(m).to_string(), x.clone())).collect();
+        let inv_parsed: Option<Value> = {
+            let inv = st.settings.get("accounts.inventory").map(String::as_str).unwrap_or("");
+            if inv.is_empty() { None } else { serde_json::from_str::<Value>(inv).ok() }
+        };
         let lanes = ["runs", "routines", "office"].iter().map(|l| { let v = get(format!("{tok}bl.{b}|{l}")).to_string();
             let mut it = v.split('|').skip(2); let (pv, acct) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
-            (l.to_string(), v.clone(), account_name(st, pv, acct)) }).collect();
+            (l.to_string(), v.clone(), account_name_with_inv(st, pv, acct, inv_parsed.as_ref())) }).collect();
         let role_mix = ["runs", "routines", "office"].iter()
             .map(|l| (l.to_string(), get(format!("{tok}bm.{b}|{l}")).to_string()))
             .filter(|(_, m)| !m.is_empty())
@@ -502,31 +511,43 @@ pub fn usage(st: &State, id: &str, now: u64) -> Value {
     });
     let lv = live(st, id); let sess = st.ext.sess.get(id).cloned().unwrap_or_default();
     let last_dur_ms = st.ext.last_dur_ms.get(id).copied().unwrap_or(0);
-    let x = ts::In { provider: &t.provider, model: &t.model, usage: get(format!("usage.{id}")), last: get(format!("turn.last.{id}")), tv: get(format!("{tok}t.{id}")), speed: get(format!("turn.speed.{id}")), tier: get(format!("turn.tier.{id}")),
+    let usage_s = get(format!("usage.{id}"));
+    let self_tv = get(format!("{tok}t.{id}"));
+    let self_mix = get(format!("{tok}tm.{id}"));
+    let kids = task_tree(st, id);
+    let kid_tvs: Vec<&str> = kids.iter().map(|k| get(format!("{tok}t.{k}"))).collect();
+    let kid_mix = kids.iter().map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n");
+    let chip_tvs: Vec<&str> = std::iter::once(self_tv).chain(kid_tvs.iter().copied()).collect();
+    let chip_mix = match (self_mix.is_empty(), kid_mix.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => self_mix.to_string(),
+        (true, false) => kid_mix.clone(),
+        (false, false) => format!("{self_mix}\n{kid_mix}"),
+    };
+    let x = ts::In { provider: &t.provider, model: &t.model, usage: usage_s, last: get(format!("turn.last.{id}")), tv: self_tv, speed: get(format!("turn.speed.{id}")), tier: get(format!("turn.tier.{id}")),
         models: get(format!("turn.models.{id}")), live: &lv, ring: get(format!("{tok}tr.{id}")), today: get(format!("{tok}td.{id}")), day: &crate::state::fam::day_of(now),
         began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
-        tasks: { let kids = task_tree(st, id); let tvs: Vec<&str> = kids.iter().map(|k| get(format!("{tok}t.{k}"))).collect();
-            (ts::tv_sum(&tvs), kids.len(), kids.iter().map(|k| get(format!("{tok}tm.{k}"))).filter(|m| !m.is_empty()).collect::<Vec<_>>().join("\n")) },
-        mix: get(format!("{tok}tm.{id}")),
+        tasks: (ts::tv_sum(&kid_tvs), kids.len(), kid_mix),
+        mix: self_mix,
         last_dur_ms,
         price_fn: Some(&crate::agents::prices::estimate) };
     let mut out = ts::usage(&x);
-    let spent_nano = ts::totals(get(format!("{tok}t.{id}"))).1;
+    let spent_nano = ts::totals(self_tv).1;
     let b = crate::agents::budget::usage_summary(
         get(crate::agents::budget::DEFAULT_KEY.into()),
         get(crate::agents::budget::thread_key(id)),
         spent_nano,
     );
     if !b.is_null() { out["budget"] = b; }
-    out
+    let chip = ts::chip_with_prices(usage_s, &ts::tv_sum(&chip_tvs), &lv, &chip_mix, Some(&crate::agents::prices::estimate));
+    (out, chip)
 }
 /// An account's name for the panel: a saved account's label, else the CLI's own login
-fn account_name(st: &State, provider: &str, id: &str) -> String {
+fn account_name_with_inv(st: &State, provider: &str, id: &str, inv_parsed: Option<&Value>) -> String {
     if provider.is_empty() { return String::new() }
     if id.is_empty() { let a = serde_json::from_str::<Value>(st.settings.get(&format!("allowance.{provider}")).map(String::as_str).unwrap_or("")).unwrap_or(Value::Null); return a["email"].as_str().and_then(|e| e.split('@').next()).filter(|e| !e.is_empty()).unwrap_or("").to_string() }
-    let inv = st.settings.get("accounts.inventory").map(String::as_str).unwrap_or("");
-    let p = serde_json::from_str::<Value>(inv).ok().and_then(|v| v["profiles"].as_array().cloned()).unwrap_or_default().into_iter().find(|p| p["id"].as_str() == Some(id)).unwrap_or(Value::Null);
-    let l = p["label"].as_str().filter(|l| !l.is_empty()).or_else(|| p["identity"]["email"].as_str()).unwrap_or("saved account");
+    let p = inv_parsed.and_then(|v| v["profiles"].as_array()).and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(id)));
+    let l = p.and_then(|p| p["label"].as_str().filter(|l| !l.is_empty()).or_else(|| p["identity"]["email"].as_str())).unwrap_or("saved account");
     l.split('@').next().unwrap_or(l).to_string()
 }
 

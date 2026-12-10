@@ -117,6 +117,10 @@ fn repo_of(root: &std::path::Path) -> Option<(std::path::PathBuf, std::path::Pat
 /// `<repo>/boards/a`. With the origin it names the same project on every machine (present/merged.rs `key_of`), kept for a minute.
 static REPO_REL_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
 static ORIGIN_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
+static ROOTS_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Monotonic generation bumped whenever `ORIGIN_CACHE` or `REPO_REL_CACHE` updates an entry.
+pub fn roots_cache_gen() -> u64 { ROOTS_CACHE_GEN.load(std::sync::atomic::Ordering::Relaxed) }
 
 pub fn repo_rel_of_root(root: &str) -> String {
     if root.is_empty() { return String::new() }
@@ -125,6 +129,7 @@ pub fn repo_rel_of_root(root: &str) -> String {
     let p = std::path::Path::new(root);
     let r = repo_of(p).and_then(|(top, _)| p.strip_prefix(&top).ok().map(|rel| rel.components().filter_map(|c| match c { std::path::Component::Normal(n) => Some(n.to_string_lossy().to_string()), _ => None }).collect::<Vec<_>>().join("/"))).unwrap_or_default();
     c.write().unwrap().insert(root.to_string(), (std::time::Instant::now(), r.clone()));
+    ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     r
 }
 /// True when the origin/repo_rel root caches have not been refreshed in the last 55s (so `Recent::view` can warm them outside `state.read`).
@@ -179,6 +184,7 @@ pub fn origin_of_root(root: &str) -> String {
     if let Some((at, o)) = c.read().unwrap().get(root) { if at.elapsed() < std::time::Duration::from_secs(60) { return o.clone() } }
     let o = config_of(std::path::Path::new(root)).and_then(|p| std::fs::read_to_string(p).ok()).map(|t| normalize_origin(&origin_in_config(&t))).unwrap_or_default();
     c.write().unwrap().insert(root.to_string(), (std::time::Instant::now(), o.clone()));
+    ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     o
 }
 /// Which linked machines' projects are shown as one with a project of this machine: `far` project id -> `local` project id, when

@@ -191,7 +191,7 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
     }
     let live_names: Vec<&str> = far.iter().map(|(n, _)| n.as_str()).collect();
     for (m, f) in far {
-        let mut fp: Vec<_> = f.projects.iter().filter(|(id, p)| !p.removed && !id.ends_with(&format!("~{}", crate::sidebar::SCRATCH)) && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id)).collect();
+        let mut fp: Vec<_> = f.projects.iter().filter(|(id, p)| !p.removed && !id.rsplit_once('~').is_some_and(|(_, r)| r == crate::sidebar::SCRATCH) && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id)).collect();
         fp.sort_by(|a, b| a.1.created.cmp(&b.1.created).then(a.0.cmp(b.0)));
         // (one machine's copies never merge with each other: `keys_of`'s rule, applied to the keys as this hub learns them)
         let mut taken = std::collections::HashSet::new();

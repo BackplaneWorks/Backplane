@@ -33,7 +33,7 @@ pub fn lean_keeps(k: &str) -> bool {
     // The GPUI recent root and existing sidebar read only bounded navigation settings.
     // a home move (net/homemove.rs): the uberbot's row says where it is going, a moved chat is drawn from its new home,
     // reclaim epoch/record keep post-reclaim status live, and `machine.steps.hide.*` hides dismissed set-up lists in GPUI Settings → Machines.
-    if ["home.moving", "home.at", "home.reclaim_epoch", "home.reclaim_record"].contains(&k) || k.starts_with("machine.steps.hide.") { return true }
+    if ["home.moving", "home.at", "home.reclaim_epoch", "home.reclaim_record", "uber.uid", "alwayson.boat", "machine.stays_on"].contains(&k) || k.starts_with("machine.steps.hide.") { return true }
     // Settings, Machines says whether the bot may run builds and tools on each paired machine (net/machinespage.rs `tools_allowed`): the
     // person's answers and the gate. Without them the desktop said "allowed" whatever the answer, and offered no Allow.
     if k.starts_with("bot.tools.") { return true }
@@ -297,7 +297,7 @@ mod tests {
         for k in ["tok.dv.2026-11-19|grok", "tok.1b.dv.2026-11-19|pi"] { assert!(lean_keeps(k), "{k}: Settings › Accounts says what a provider without a usage reading ran today (provider_usage.rs)"); }
         for k in ["tok.t.t1", "tok.1b.t.t1", "tok.1b.tm.t1", "turn.last.t1", "turn.speed.t1", "turn.models.t1", "turn.live.t1", "tok.epoch", "tok.recount"] { assert!(lean_keeps(k), "{k}"); }
         for k in ["onboard.step", "onboard.skipped", "onboard.seen", "onboard.done", "onboard.checks", "onboard.usage", "freecad.path"] { assert!(lean_keeps(k), "{k}: setup reads it, and without it every press forgets the last"); }
-        for k in ["alwayson.choice", "alwayson.other"] { assert!(lean_keeps(k), "{k}: setup's always-on step reads it to know a choice was made"); }
+        for k in ["alwayson.choice", "alwayson.other", "alwayson.boat", "machine.stays_on", "uber.uid"] { assert!(lean_keeps(k), "{k}: setup/presence/home enrichment reads it from lean state"); }
         for k in ["enterprise.policy", "enterprise.seat_tier"] { assert!(lean_keeps(k), "{k}: presenters read enterprise policy and seat tier from lean state"); }
         for k in ["ride.t1", "tok.basis.t1", "uber.op.u.m.1", "todos.base.t1", "session.t1.claude"] { assert!(!lean_keeps(k), "{k}"); }
     }

@@ -213,7 +213,7 @@ static POLICIES: OnceLock<Arc<Policies>> = OnceLock::new();
 /// The 0.14 import (`Hub::import_lines`) writes history no transform sees. `refold_begin` before its first line holds the policies' batches;
 /// `refold_end` after its last folds the whole log again, as a start does. True from begin when this call owns the fold.
 static FOLDS: std::sync::Mutex<Vec<(std::path::PathBuf, std::sync::Weak<Policy>)>> = std::sync::Mutex::new(Vec::new());
-fn policy_of(hub: &Hub) -> Option<Arc<Policy>> { FOLDS.lock().unwrap().iter().find(|(h, _)| h == &hub.cfg.home).and_then(|(_, w)| w.upgrade()) }
+pub(crate) fn policy_of(hub: &Hub) -> Option<Arc<Policy>> { FOLDS.lock().unwrap().iter().find(|(h, _)| h == &hub.cfg.home).and_then(|(_, w)| w.upgrade()) }
 /// Lines the 0.14 import wrote, into the policies' state (the views read it), with nothing derived: `Policy::fold_quiet`.
 pub fn fold_quiet(hub: &Hub, first_seq: u64, events: Vec<serde_json::Value>) -> u64 { policy_of(hub).map_or(0, |p| p.fold_quiet(first_seq, events)) }
 /// Whether the policies' start fold is over (an import that begins by itself waits for it).

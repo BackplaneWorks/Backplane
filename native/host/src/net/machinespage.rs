@@ -430,15 +430,19 @@ pub async fn page_now(hub: &Arc<Hub>, p: &Peering) -> Vec<Value> {
     page_now_with_uber(hub, p, uber, &bot).await
 }
 pub(crate) async fn page_now_with_uber(hub: &Arc<Hub>, p: &Peering, uber: bool, bot: &str) -> Vec<Value> {
-    let d = with_presence(hub, p.page_data());
-    let at = hub.setting("home.at").await.unwrap_or_default();
+    let pd = p.page_data();
+    let info = hub.info_arc();
+    page_now_with_uber_and_data(hub, &pd, info.as_ref(), uber, bot).await
+}
+pub(crate) async fn page_now_with_uber_and_data(hub: &Arc<Hub>, page_data: &Value, info: &Value, uber: bool, bot: &str) -> Vec<Value> {
+    let d = with_presence(hub, page_data.clone());
+    let at = hub.setting_lean("home.at").await.unwrap_or_default();
     let mut hidden = vec![];
-    for l in d["linked"].as_array().into_iter().flatten() { if hub.setting(&hide_key(s(l, "id"))).await.is_some_and(|v| !v.is_empty()) { hidden.push(s(l, "id").to_string()) } }
-    let info = hub.info_now();
-    let stays_on = hub.setting(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on");
+    for l in d["linked"].as_array().into_iter().flatten() { if hub.setting_lean(&hide_key(s(l, "id"))).await.is_some_and(|v| !v.is_empty()) { hidden.push(s(l, "id").to_string()) } }
+    let stays_on = hub.setting_lean(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on");
     let mut tools = vec![];
     for l in d["linked"].as_array().into_iter().flatten() { if crate::present::fleet::prompts::bot_tools_allowed(hub, s(l, "id")).await { tools.push(s(l, "id").to_string()) } }
-    page(&Facts { d: &d, info: &info, uber, home_at: &at, stays_on, hidden, bot, tools }, &|_| String::new())
+    page(&Facts { d: &d, info, uber, home_at: &at, stays_on, hidden, bot, tools }, &|_| String::new())
 }
 /// What a browser may see of the page (it is refused `machines.page`: data/webpolicy.rs): the set-up steps as words alone, and each linked
 /// machine as a name, a kind and a line. No buttons, no fields, no address, no code.

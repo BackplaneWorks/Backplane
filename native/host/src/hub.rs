@@ -574,6 +574,18 @@ impl Hub {
         let v: Value = serde_json::from_str(&self.store.get(seq as usize - 1).ok()?).ok()?;
         v["value"].as_str().map(str::to_string)
     }
+    /// Fast in-memory setting lookup for keys kept by the lean policy state (`lean_keeps`),
+    /// falling back to `self.setting(key)` when the policy state is not booted yet or does not keep `key`.
+    pub async fn setting_lean(&self, key: &str) -> Option<String> {
+        if crate::state::fam::policy::lean_keeps(key) {
+            if let Some(val) = crate::statehost::policy_of(self)
+                .and_then(|p| p.with_state(|st| st.settings.get(key).cloned()))
+            {
+                return val;
+            }
+        }
+        self.setting(key).await
+    }
     /// Read settings matching any of `prefixes` or `exact` keys in a single brief in-memory `model.read()` guard;
     /// all disk checkpoint `pread`s and log reads happen after the lock is released.
     pub async fn settings_batch(&self, prefixes: &[&str], exact: &[&str]) -> std::collections::BTreeMap<String, String> {
