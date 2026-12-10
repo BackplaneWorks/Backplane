@@ -87,15 +87,13 @@ class BackplaneWasmApp {
     this.root = root;
     this.pcbJam = new PcbJamBridge(this.workspace, {
       onStateChange: (diag) => {
-        if (
-          this.activeTab === "pcbjam" &&
-          (diag.state === "not-installed" || diag.state === "no-isolation" || diag.state === "origin-blocked" || diag.state === "error")
-        ) {
-          this.renderPcbJamStage();
-        }
         const badge = this.toolbarEl?.querySelector('[data-ref="pcbjam-badge"]');
         if (badge) {
           badge.textContent = `GPL-3.0 Separate Origin · ${diag.state}`;
+        }
+        const statusMsg = this.stageEl?.querySelector('[data-ref="pcbjam-status-msg"]');
+        if (statusMsg) {
+          statusMsg.textContent = diag.message;
         }
         this.updateDiagnosticsBadge();
       },
@@ -542,6 +540,7 @@ class BackplaneWasmApp {
     this.plotViewer = null;
     this.solidViewer?.destroy();
     this.solidViewer = null;
+    this.pcbJam.destroyIframe();
   }
 
   private renderEmptyStage(msg: string): void {
@@ -877,18 +876,13 @@ class BackplaneWasmApp {
     panel.className = "bpw-pcbjam-panel";
     this.stageEl.appendChild(panel);
 
-    if (diag.state === "ready" || diag.state === "booting") {
-      return;
-    }
-
     const card = document.createElement("div");
     card.className = "bpw-pcbjam-card";
     card.setAttribute("data-testid", "pcbjam-status-card");
     card.innerHTML = `
       <h3>KiCad Full Editor · Separate-Origin PCBJam WASM Bridge (GPL-3.0 Boundary)</h3>
       <p><strong>License &amp; sandbox hygiene:</strong> Backplane keeps PCBJam / KiCad-WASM strictly isolated on a <strong>separate origin</strong> (<code>PORT+1</code> or external host) outside Backplane's source tree. The sandboxed iframe has zero DOM/OPFS/IndexedDB access and syncs <code>.kicad_pcb</code>/<code>.kicad_sch</code> files exclusively over <code>postMessage</code>.</p>
-      <p><strong>Status:</strong> ${escapeHtml(diag.message)}</p>
-      <div class="bpw-code-block">scripts/fetch-pcbjam-wasm.sh --build</div>
+      <p><strong>Status:</strong> <span data-ref="pcbjam-status-msg">${escapeHtml(diag.message)}</span></p>
       <div style="display:flex;gap:6px;margin-top:10px;">
         <input class="bpw-input" data-ref="pcbjam-url" data-testid="pcbjam-url-input" value="${escapeHtml(diag.bundleUrl)}" placeholder="http://127.0.0.1:4174/vendor-gpl/pcbjam/index.html">
         <button class="bpw-btn bpw-btn-primary" data-ref="pcbjam-mount" data-testid="pcbjam-mount-btn">Mount Runtime</button>
@@ -903,6 +897,9 @@ class BackplaneWasmApp {
       this.pcbJam.setBundleUrl(urlInput.value);
       await this.pcbJam.mount(panel, this.activeFile || undefined);
     });
+
+    // Turnkey auto-setup & auto-mount on tab open (matches native Backplane_KiCad UX).
+    void this.pcbJam.mount(panel, this.activeFile || undefined);
   }
 
   private async renderCodeEditor(path: string): Promise<void> {

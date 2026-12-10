@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { buildZipArchive, classifyFileKind, crc32, normalizeRelPath, OpfsWorkspace } from "../src/browser-mode/opfs";
 import { BpWasmCore } from "../src/browser-mode/wasm-core";
 import { parseStlMesh } from "../src/browser-mode/solidcraft-wasm";
-import { validateSeparateOrigin } from "../src/browser-mode/pcbjam-bridge";
+import { deriveControlUrl, validateSeparateOrigin } from "../src/browser-mode/pcbjam-bridge";
 import { BrowserAiBridge, executeBrowserTool, resolveHubWsUrl, type ToolRuntimeContext } from "../src/browser-mode/ai-bridge";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -77,6 +77,14 @@ describe("CAD parsers & PCBJam separate-origin security boundary", () => {
 
     const jsProto = validateSeparateOrigin("javascript:alert(1)", "http://127.0.0.1:4173");
     expect(jsProto.ok).toBe(false);
+
+    expect(deriveControlUrl("http://127.0.0.1:4174/vendor-gpl/pcbjam/index.html", "__status")).toBe(
+      "http://127.0.0.1:4174/vendor-gpl/pcbjam/__status"
+    );
+    expect(deriveControlUrl("http://127.0.0.1:4174/vendor-gpl/pcbjam/index.html?bp_file=a.kicad_pcb", "__install")).toBe(
+      "http://127.0.0.1:4174/vendor-gpl/pcbjam/__install"
+    );
+    expect(deriveControlUrl("https://example.com/other/index.html", "__status")).toBeNull();
   });
 });
 
