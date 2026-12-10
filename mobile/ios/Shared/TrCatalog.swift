@@ -5274,6 +5274,8 @@ mouse.nothingissettorotate44	Nothing is set to rotate	回転に割り当てた�
 mouse.nav.buttons	Back and forward buttons	戻る／進むボタン	Botones de atrás y adelante
 mouse.nav.note	A mouse's two thumb buttons. Over a web page they are the page's own.	マウスの2つのサイドボタン。ウェブページの上ではそのページの戻る／進むになります。	Los dos botones laterales del ratón. Sobre una página web son los de la página.
 mouse.nav.history	history	履歴	historial
+mouse.natural.label	Trackpad natural scroll	トラックパッドのナチュラルスクロール	Desplazamiento natural del trackpad
+mouse.natural.note	Direction of two-finger scroll pan in board, schematic, and 3D viewers.	基板・回路図・3Dビューアでの2本指パン操作の方向。	Dirección del desplazamiento con dos dedos en los visores de placa, esquemático y 3D.
 gpui.review.mark	Read-only	読み取り専用	Solo lectura
 gpui.review.mark.tip	Review mode: the design files are read-only for this thread	レビューモード：このスレッドでは設計ファイルは読み取り専用です	Modo revisión: los archivos de diseño son de solo lectura en este hilo
 gpui.review.why	Read-only: this request looked like a review, so Backplane refuses changes to the design files.	読み取り専用：この依頼はレビューと判断されたため、Backplaneは設計ファイルへの変更を拒否します。	Solo lectura: esta petición parecía una revisión, así que Backplane rechaza cambios en los archivos de diseño.

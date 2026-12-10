@@ -12,7 +12,7 @@ The phone apps are touch-only and have no mouse: they are out of scope.
 ## Settings
 
 `mouse.2d`, `mouse.3d`: a preset name, then what differs from it (`kicad;middle=zoom;wheel=pan`). Empty is the KiCad preset. `mouse.invert`: `on`
-reverses the zoom direction of the wheel and the pinch. `mouse.nav`: the Back and Forward buttons (below). The hub puts all four in its picture as `mouse` (`present/screen.rs`).
+reverses the zoom direction of the wheel and the pinch. `mouse.natural`: `on` (the default) uses natural scroll direction for two-finger trackpad and scroll pan; `off` reverses it for non-natural trackpad setups. `mouse.nav`: the Back and Forward buttons (below). The hub puts all five in its picture as `mouse` (`present/screen.rs`).
 Every input has exactly one action, so two actions never fight for an input; picking an action for an input replaces what it did, and the page
 names an action nothing reaches ("Nothing is set to zoom").
 
