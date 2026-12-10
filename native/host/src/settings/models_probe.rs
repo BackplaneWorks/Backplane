@@ -322,7 +322,7 @@ pub async fn refresh(hub: &Arc<Hub>) -> bool {
         }
         return false;
     }
-    let _ = std::fs::write(hub.cfg.home.join("models.cache.part"), cache_text(&info)).and_then(|_| std::fs::rename(hub.cfg.home.join("models.cache.part"), hub.cfg.home.join("models.cache")));
+    let _ = std::fs::write(hub.cfg.home.join("models.cache.part"), cache_text(&info)).and_then(|_| crate::plat::fs::rename(hub.cfg.home.join("models.cache.part"), hub.cfg.home.join("models.cache")));
     let live_info = super::models::info();
     hub.push_all(&json!({"t":"info","info":{"models":&live_info,"models.all":super::models::all()}}));
     crate::net::peerws::announce_models(&hub.cfg.home, &live_info);

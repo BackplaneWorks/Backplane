@@ -42,7 +42,7 @@ pub fn revision(home: &Path, fab: &str, rev: u64) -> Option<Profile> {
 
 fn write_atomic(p: &Path, text: &str) -> std::io::Result<()> {
     if let Some(d) = p.parent() { std::fs::create_dir_all(d)? }
-    let tmp = p.with_extension("json.tmp"); std::fs::write(&tmp, text)?; std::fs::rename(&tmp, p)
+    let tmp = p.with_extension("json.tmp"); std::fs::write(&tmp, text)?; crate::plat::fs::rename(&tmp, p)
 }
 /// Keep a profile as the current one and in the history.
 pub fn save(home: &Path, p: &Profile) -> Result<(), String> {

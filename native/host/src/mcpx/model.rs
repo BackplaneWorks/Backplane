@@ -144,7 +144,7 @@ impl List {
         let body = serde_json::to_string_pretty(&json!({"v": 1, "servers": self.servers}))?;
         std::fs::write(&tmp, body)?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)); }
-        std::fs::rename(&tmp, &p)
+        crate::plat::fs::rename(&tmp, &p)
     }
     pub fn get(&self, id: &str) -> Option<&Server> { self.servers.iter().find(|s| s.id == id) }
     pub fn ids(&self) -> Vec<String> { self.servers.iter().map(|s| s.id.clone()).collect() }
