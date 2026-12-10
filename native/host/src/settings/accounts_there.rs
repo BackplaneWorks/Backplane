@@ -256,11 +256,25 @@ pub fn agy_login_menu(text: &str) -> bool {
 }
 type TokenStamp = (bool, Option<std::time::SystemTime>);
 static AGY_START: Mutex<Vec<(PathBuf, TokenStamp)>> = Mutex::new(Vec::new());
-fn agy_token_stamp(home: &std::path::Path) -> TokenStamp {
+fn agy_token_stamp_in(os: crate::plat::dirs::Os, home: &std::path::Path, env: crate::plat::dirs::Env) -> TokenStamp {
     let p = crate::agents::providers::agy_cli::token_file(home);
-    let mtime = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
-    let has = std::fs::read_to_string(&p).ok().map_or(false, |t| crate::agents::providers::agy_cli::file_has_token(&t));
+    let mut mtime = std::fs::metadata(&p).ok().and_then(|m| m.modified().ok());
+    let mut has = std::fs::read_to_string(&p).ok().map_or(false, |t| crate::agents::providers::agy_cli::file_has_token(&t));
+    // agy 1.5.22+ stores OAuth tokens in the OS keyring and writes/touches `credential-user-scope`
+    for scope in crate::agents::providers::agy_cli::credential_scope_files_in(os, home, env) {
+        if let Ok(meta) = std::fs::metadata(&scope) {
+            if meta.is_file() {
+                has = true;
+                if let Ok(t) = meta.modified() {
+                    if mtime.map_or(true, |prev| t > prev) { mtime = Some(t); }
+                }
+            }
+        }
+    }
     (has, mtime)
+}
+fn agy_token_stamp(home: &std::path::Path) -> TokenStamp {
+    agy_token_stamp_in(crate::plat::dirs::OS, home, &crate::plat::dirs::process_env)
 }
 pub fn agy_token_updated(before: TokenStamp, now: TokenStamp) -> bool {
     now.0 && (!before.0 || now.1 != before.1)
@@ -879,6 +893,16 @@ mod tests {
         assert!(agy_token_updated((true, Some(t1)), (true, Some(t2))));
         assert!(!agy_token_updated((true, Some(t1)), (true, Some(t1))));
         assert!(!agy_token_updated((false, None), (false, Some(t1))));
+
+        // agy 1.5.22+ keyring sign-in writes credential-user-scope without antigravity-oauth-token
+        let h = crate::plat::tmp::dir("acct-there-agy-scope");
+        let before = agy_token_stamp_in(crate::plat::dirs::Os::Linux, h.path(), &|_| None);
+        assert!(!before.0);
+        let scope = h.path().join(".config/Antigravity/credential-user-scope");
+        std::fs::create_dir_all(scope.parent().unwrap()).unwrap();
+        std::fs::write(&scope, "scope").unwrap();
+        let after = agy_token_stamp_in(crate::plat::dirs::Os::Linux, h.path(), &|_| None);
+        assert!(agy_token_updated(before, after));
     }
     #[test] fn persisted_signin_panel_hydrates_after_hub_restart() {
         assert!(panel_from_info(&json!({})).is_none());

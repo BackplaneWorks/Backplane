@@ -348,6 +348,8 @@ fn agent_row(f: &Facts, a: &Agent) -> Value {
             row(a.name, &if who.is_empty() { format!("{at} Connected.") } else { format!("{at} Connected as {who}.") }, vec![])
         }
         "claude" | "codex" => row(a.name, &format!("{at} Not connected."), vec![btn("Connect", "ob-connect", a.id, true)]),
+        "agy" if f.signed(a.id) => row(a.name, &format!("{at} Connected."), vec![]),
+        "agy" if s(c, "signed") == "no" => row(a.name, &format!("{at} Not signed in. Run {} in a terminal.", a.sign_in), vec![copy(a.sign_in.split(',').next().unwrap_or(a.sign_in))]),
         // the others sign in with their own command, which Backplane cannot check
         _ => row(a.name, &format!("{at} If it is not signed in yet, run {} in a terminal.", a.sign_in), vec![copy(a.sign_in.split(',').next().unwrap_or(a.sign_in))]),
     }
@@ -1035,7 +1037,16 @@ mod tests {
         assert!(row_of(&p, "Grok Build")["note"].as_str().unwrap().contains("grok login")); assert_eq!(row_of(&p, "Grok Build")["buttons"][0]["value"], "grok login");
         assert_eq!(p["state"], "done", "one agent signed in");
         c["agents"]["claude"]["signed"] = json!("yes"); c["agents"]["claude"]["who"] = json!("a@b.c");
-        assert!(row_of(&at(&cst(c, &[]), "agents", &i, &desk()), "Claude Code")["note"].as_str().unwrap().contains("Connected as a@b.c"));
+        assert!(row_of(&at(&cst(c.clone(), &[]), "agents", &i, &desk()), "Claude Code")["note"].as_str().unwrap().contains("Connected as a@b.c"));
+        // Antigravity: signed == "yes" shows Connected (no sign-in nag), "no" shows Not signed in with copy button
+        c["agents"]["agy"] = json!({"path": "/x/agy", "version": "1.5.27", "signed": "yes"});
+        let agy_yes = row_of(&at(&cst(c.clone(), &[]), "agents", &i, &desk()), "Antigravity");
+        assert_eq!(agy_yes["note"], "Version 1.5.27. Connected.");
+        assert_eq!(agy_yes["buttons"], json!([]));
+        c["agents"]["agy"]["signed"] = json!("no");
+        let agy_no = row_of(&at(&cst(c, &[]), "agents", &i, &desk()), "Antigravity");
+        assert!(agy_no["note"].as_str().unwrap().contains("Not signed in"), "{}", agy_no["note"]);
+        assert_eq!(agy_no["buttons"][0]["value"], "agy");
         // Connect opens that provider's accounts panel under the list, and a step change closes it
         let o = act(&s0, "h", &sess(json!({"@ob.step": "agents"})), &i, &desk(), "/h", "ob-connect", "claude").unwrap(); assert_eq!(o.patch["drafts"]["@ob.panel"], "claude");
         assert_eq!(at_with(&s0, json!({"@ob.step": "agents", "@ob.panel": "claude"}), &i)["panel"], "claude");

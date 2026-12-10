@@ -57,30 +57,49 @@ pub const UNSET_VAR: &str = "BACKPLANE_AGY_UNSET";
 pub const SSH_VARS: [&str; 3] = ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"];
 /// agy's legacy / file-based token file under `home`.
 pub fn token_file(home: &Path) -> PathBuf { home.join(".gemini/antigravity-cli/antigravity-oauth-token") }
-/// Where agy 1.5.22+ writes its keyring sign-in scope marker (`credential-user-scope`), under Go's `os.UserConfigDir()/antigravity`:
-/// Linux `$XDG_CONFIG_HOME/antigravity` or `$HOME/.config/antigravity`, macOS `$HOME/Library/Application Support/antigravity`,
-/// Windows `%APPDATA%\antigravity` or `%USERPROFILE%\AppData\Roaming\antigravity`.
+/// Where agy 1.5.22+ writes its keyring sign-in scope marker (`credential-user-scope`), under Go's `os.UserConfigDir()`
+/// (`antigravity` or capitalized `Antigravity` on case-sensitive filesystems) or `~/.gemini/antigravity*`:
+/// Linux `$XDG_CONFIG_HOME/{antigravity,Antigravity}` or `$HOME/.config/{antigravity,Antigravity}`,
+/// macOS `$HOME/Library/Application Support/{antigravity,Antigravity}`,
+/// Windows `%APPDATA%\{antigravity,Antigravity}` or `%USERPROFILE%\AppData\Roaming\{antigravity,Antigravity}`.
 pub fn credential_scope_files_in(os: crate::plat::dirs::Os, home: &Path, env: crate::plat::dirs::Env) -> Vec<PathBuf> {
     use crate::plat::dirs::{join, win_abs, Os};
     let mut out = vec![];
     let mut push = |p: PathBuf| if !out.contains(&p) { out.push(p) };
     let env_abs = |k: &str| env(k).filter(|v| match os { Os::Windows => win_abs(v), _ => v.starts_with('/') });
+    const DIRS: [&str; 2] = ["antigravity", "Antigravity"];
     match os {
         Os::Linux => {
-            if let Some(x) = env_abs("XDG_CONFIG_HOME") { push(PathBuf::from(join(os, &x, &["antigravity", "credential-user-scope"]))) }
-            if !home.as_os_str().is_empty() { push(home.join(".config/antigravity/credential-user-scope")) }
+            if let Some(x) = env_abs("XDG_CONFIG_HOME") {
+                for d in DIRS { push(PathBuf::from(join(os, &x, &[d, "credential-user-scope"]))) }
+            }
+            if !home.as_os_str().is_empty() {
+                for d in DIRS { push(home.join(".config").join(d).join("credential-user-scope")) }
+            }
         }
         Os::Mac => {
             if !home.as_os_str().is_empty() {
-                push(home.join("Library/Application Support/antigravity/credential-user-scope"));
-                push(home.join(".config/antigravity/credential-user-scope"));
+                for d in DIRS {
+                    push(home.join("Library/Application Support").join(d).join("credential-user-scope"));
+                    push(home.join(".config").join(d).join("credential-user-scope"));
+                }
             }
-            if let Some(x) = env_abs("XDG_CONFIG_HOME") { push(PathBuf::from(join(os, &x, &["antigravity", "credential-user-scope"]))) }
+            if let Some(x) = env_abs("XDG_CONFIG_HOME") {
+                for d in DIRS { push(PathBuf::from(join(os, &x, &[d, "credential-user-scope"]))) }
+            }
         }
         Os::Windows => {
-            if let Some(a) = env_abs("APPDATA") { push(PathBuf::from(join(os, &a, &["antigravity", "credential-user-scope"]))) }
-            if !home.as_os_str().is_empty() { push(home.join("AppData").join("Roaming").join("antigravity").join("credential-user-scope")) }
+            if let Some(a) = env_abs("APPDATA") {
+                for d in DIRS { push(PathBuf::from(join(os, &a, &[d, "credential-user-scope"]))) }
+            }
+            if !home.as_os_str().is_empty() {
+                for d in DIRS { push(home.join("AppData").join("Roaming").join(d).join("credential-user-scope")) }
+            }
         }
+    }
+    if !home.as_os_str().is_empty() {
+        push(home.join(".gemini").join("antigravity").join("credential-user-scope"));
+        push(home.join(".gemini").join("antigravity-cli").join("credential-user-scope"));
     }
     out
 }
