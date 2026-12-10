@@ -668,9 +668,10 @@ impl RpcHandler for Rpc {
                 let binding = hub.setting(&crate::settings::accounts::binding_key(th, &provider)).await.unwrap_or_default();
                 let isolated = serde_json::from_str::<Value>(&binding).ok().is_some_and(|b| b["id"].as_str().is_some_and(|s| !s.is_empty()));
                 let prompt = self.0.prompt_context(th, &cwd, &provider, &model, isolated).await;
+                let conflicts = context::intent_conflicts(&cwd, &[]);
                 return vec![json!({"t":"reply","id":id,"ok":true,"result":{
                     "thread":th, "provider":provider, "model":model, "cwd":cwd, "instructions":prompt.instructions,
-                    "skills":prompt.skills, "mcp":mcp, "prompt":prompt.text(), "sections":{
+                    "conflicts":conflicts, "skills":prompt.skills, "mcp":mcp, "prompt":prompt.text(), "sections":{
                         "base":prompt.base, "instructions":prompt.project, "skills":prompt.index
                     }
                 }})]
