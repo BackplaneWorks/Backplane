@@ -63,7 +63,9 @@ bq_scope() { BQ_SCOPE=()
       systemctl --user set-property --runtime bpbuild.slice "MemoryHigh=${sh}" "MemoryMax=${sm}" "MemorySwapMax=${swap_slice}" 2>/dev/null || true
     fi
   fi
-  BQ_SCOPE=(systemd-run --user --scope -q --collect --slice=bpbuild.slice -p "MemoryHigh=${BQ_MEM_HIGH:-35%}" -p "MemoryMax=${BQ_MEM_MAX:-45%}" -p "MemorySwapMax=${swap_scope}" -p ManagedOOMPreference=none)
+  local oom_pref=none
+  [ -n "${BQ_MAIN:-}" ] && oom_pref=avoid
+  BQ_SCOPE=(systemd-run --user --scope -q --collect --slice=bpbuild.slice -p "MemoryHigh=${BQ_MEM_HIGH:-35%}" -p "MemoryMax=${BQ_MEM_MAX:-45%}" -p "MemorySwapMax=${swap_scope}" -p "ManagedOOMPreference=${oom_pref}")
   [ "${sd_ver:-0}" -ge 248 ] && BQ_SCOPE+=(-p ManagedOOMMemoryPressure=kill)
   BQ_SCOPE+=(--); }
 # bq_run CALLBACK CMD...: run CMD holding a slot, waiting for a free one (CALLBACK, if any, is run once when it has to wait, with the number of local builds ahead of it). `flock -o` closes the lock's descriptor in CMD,
@@ -77,7 +79,8 @@ bq_scope() { BQ_SCOPE=()
 bq_start() { [ -r "/proc/$1/stat" ] && sed 's/^.*) //' "/proc/$1/stat" | cut -d' ' -f20 || ps -o lstart= -p "$1" 2>/dev/null | tr -cd '0-9'; }
 bq_line() { local d=$1 pre=${2:-line} f p st r; for f in "$d"/"$pre".*; do [ -e "$f" ] || continue; r=${f##*/"$pre".}; p=$(printf '%s' "$r" | cut -d. -f2); st=$(printf '%s' "$r" | cut -d. -f3)
   { kill -0 "$p" 2>/dev/null && [ "$(bq_start "$p")" = "$st" ]; } || { rm -f "$f"; continue; }; echo "$f"; done | sort; }
-bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n rc waited=0 tick=0 tk= said=-60 pl qpre=line; shift; mkdir -p "$d"; bq_scope
+bq_slot_busy() { [ -e "$1" ] && ! flock -n "$1" true 2>/dev/null; }
+bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i n sn busy rc waited=0 tick=0 tk= said=-60 pl qpre=line; shift; mkdir -p "$d"; bq_scope
   [ -z "${BQ_MAIN:-}" ] && [ "$(bq_slots)" = 0 ] && qpre=boatline
   local run=("$@")
   # BQ_FAIR: a newcomer joins its queue at once when someone already waits in it, rather than taking a slot/box from under them
@@ -93,9 +96,32 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
       fi
       run=(env BQ_TICKET_RM="$tk" sh -c 'rm -f "$BQ_TICKET_RM"; exec "$@"' sh "$@")   # its ticket goes as its command starts
     fi
-    # the main builder has a slot of its own besides the shared ones: lanes starting builds all day cannot starve it (BQ_MAIN=1, set by main-build.sh; one builder, so one slot)
-    if [ -n "${BQ_MAIN:-}" ]; then flock -n -E 200 -o "$d/slot.main" ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?; [ "$rc" -ne 200 ] && { [ -z "$tk" ] || rm -f "$tk"; return "$rc"; }; fi
-    for ((i = 0; i < n; i++)); do flock -n -E 200 -o "$d/slot.$i" ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?; [ "$rc" -ne 200 ] && { [ -z "$tk" ] || rm -f "$tk"; return "$rc"; }; done
+    # the main builder reserves slot.main so lanes cannot starve it, while still staying inside the n-build bpbuild.slice cap:
+    # once slot.main is held, non-main builds drop to n-1 shared slots, and main waits if all n shared slots are already busy (never n+1 concurrent builds in bpbuild.slice)
+    if [ -n "${BQ_MAIN:-}" ]; then
+      exec 8>"$d/slot.main"
+      if flock -n 8; then
+        while :; do
+          n=$(bq_slots); busy=0
+          for ((i = 0; i < n; i++)); do bq_slot_busy "$d/slot.$i" && busy=$((busy + 1)); done
+          [ "$n" -le 0 ] || [ "$busy" -lt "$n" ] && break
+          if [ "$waited" = 0 ]; then waited=1; [ -n "$cb" ] && "$cb" "$busy"; fi
+          if [ -n "${BQ_WAIT_MAX:-}" ] && [ "$tick" -ge "$BQ_WAIT_MAX" ]; then exec 8>&-; [ -z "$tk" ] || rm -f "$tk"; echo "cargo-q: no build slot for ${BQ_WAIT_MAX}s ($busy shared builds running under main): giving up" >&2; return 75; fi
+          tick=$((tick + 1)); sleep 1
+        done
+        [ -z "$tk" ] || rm -f "$tk"
+        rc=0; ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}" 8>&- || rc=$?
+        exec 8>&-
+        return "$rc"
+      fi
+      exec 8>&-
+    fi
+    sn=$n
+    if [ -z "${BQ_MAIN:-}" ] && bq_slot_busy "$d/slot.main"; then
+      busy=0; for ((i = 0; i < n; i++)); do bq_slot_busy "$d/slot.$i" && busy=$((busy + 1)); done
+      [ "$busy" -ge $((n - 1)) ] && sn=0
+    fi
+    for ((i = 0; i < sn; i++)); do flock -n -E 200 -o "$d/slot.$i" ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?; [ "$rc" -ne 200 ] && { [ -z "$tk" ] || rm -f "$tk"; return "$rc"; }; done
     # every slot is taken: with BQ_OFFLOAD=1, and only once the wait is long or memory is low (bq_offload_now), the same command runs on a Boat box (scripts/lib-boat.sh;
     # the command sees BP_BOAT_IDX and does the run there). 98 = no box could be used (it said why): keep waiting locally. 200 = the boxes are busy too: look again every few seconds.
     if [ -n "${BQ_OFFLOAD:-}" ] && [ -z "${BQ_MAIN:-}" ] && [ $((tick % 5)) = 0 ] && bq_offload_now "$tick" && bo_ready; then

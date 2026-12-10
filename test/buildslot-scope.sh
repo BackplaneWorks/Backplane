@@ -29,4 +29,24 @@ read -r HI MX < <(bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_slice_limits_m
 [ "${HI:-0}" -gt 0 ] && [ "${MX:-0}" -ge "${HI:-0}" ] || fail "bq_slice_limits_mb invalid: $HI $MX"
 read -r HI_O MX_O < <(BACKPLANE_BUILD_MEM_HIGH_MB=12345 BACKPLANE_BUILD_MEM_MAX_MB=23456 bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_slice_limits_mb")
 [ "$HI_O" = 12345 ] && [ "$MX_O" = 23456 ] || fail "env overrides failed: $HI_O $MX_O"
+# BQ_MAIN=1: prefers avoid OOM, does not leak slot.main fd, and shares the BUILD_SLOTS budget (never n+1 concurrent builds)
+MAIN_SCOPE=$(BQ_NO_SCOPE= BQ_MAIN=1 bash -c ". '$HERE/scripts/lib-buildslot.sh'; bq_scope; echo \${BQ_SCOPE[*]-}")
+case "$MAIN_SCOPE" in *ManagedOOMPreference=avoid*) ;; *) fail "BQ_MAIN=1 scope missing ManagedOOMPreference=avoid: $MAIN_SCOPE";; esac
+rc=0; BQ_MAIN=1 bq_run '' sh -c 'ls -l /proc/self/fd > "$1.mfd"; exit 9' sh "$T/cg" || rc=$?
+[ "$rc" = 9 ] || fail "BQ_MAIN exit code $rc, not 9"
+! grep -q "$T/locks/slot" "$T/cg.mfd" || fail "BQ_MAIN child holds slot lock: $(cat "$T/cg.mfd")"
+# while slot.main is held with BUILD_SLOTS=2, only 1 shared slot (slot.0) is available to lanes (slot.1 stays blocked)
+( exec 9>"$T/locks/slot.main"; flock 9; sleep 5 ) & MPID=$!
+( exec 9>"$T/locks/slot.0"; flock 9; sleep 5 ) & S0PID=$!
+sleep 0.2
+rc=0; BUILD_SLOTS=2 BQ_NO_SCOPE=1 BQ_WAIT_MAX=1 bq_run '' true 2>/dev/null || rc=$?
+[ "$rc" = 75 ] || fail "second lane was not blocked while slot.main + slot.0 were held (rc=$rc)"
+kill "$MPID" "$S0PID" 2>/dev/null || true; wait "$MPID" "$S0PID" 2>/dev/null || true
+# while slot.0 and slot.1 are both held with BUILD_SLOTS=2, BQ_MAIN=1 waits until one frees rather than running a 3rd build
+( exec 9>"$T/locks/slot.0"; flock 9; sleep 5 ) & S0PID=$!
+( exec 9>"$T/locks/slot.1"; flock 9; sleep 1 ) & S1PID=$!
+sleep 0.2
+rc=0; BUILD_SLOTS=2 BQ_NO_SCOPE=1 BQ_MAIN=1 BQ_WAIT_MAX=4 bq_run '' sh -c 'echo ok > "$1"' sh "$T/main.ran" || rc=$?
+[ "$rc" = 0 ] && [ -s "$T/main.ran" ] || fail "BQ_MAIN=1 did not run after slot.1 freed (rc=$rc)"
+kill "$S0PID" "$S1PID" 2>/dev/null || true; wait "$S0PID" "$S1PID" 2>/dev/null || true
 echo "ok: a build runs in its own scope in bpbuild.slice, keeps its exit code, holds no slot lock, and caps slots & slice limits"
