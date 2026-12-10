@@ -119,7 +119,12 @@ fn info_graphic(name: &str, x: &Sx, ctx: &str) -> Info {
 }
 /// Info.prop: a footprint property ("Reference", "Value")
 pub fn prop<'s>(x: &'s Sx, k: &str) -> &'s str { x.args().iter().find(|c| c.name() == "property" && c.arg(0) == k).map(|c| c.arg(1)).unwrap_or("") }
-fn info_footprint(x: &Sx) -> String { format!("{}{}{}", kv("ref", prop(x, "Reference")), kv("value", prop(x, "Value")), kv("footprint", x.arg(0))) }
+fn fp_text_val<'s>(x: &'s Sx, kind: &str) -> &'s str { x.args().iter().find(|c| c.name() == "fp_text" && c.arg(0) == kind).map(|c| c.arg(1)).unwrap_or("") }
+fn fp_ref_val<'s>(x: &'s Sx) -> (&'s str, &'s str) {
+    let r = prop(x, "Reference"); let v = prop(x, "Value");
+    (if r.is_empty() { fp_text_val(x, "reference") } else { r }, if v.is_empty() { fp_text_val(x, "value") } else { v })
+}
+fn info_footprint(x: &Sx) -> String { let (r, v) = fp_ref_val(x); format!("{}{}{}", kv("ref", r), kv("value", v), kv("footprint", x.arg(0))) }
 
 /// Board.kind: "gr_line" -> 0 line, ... "poly" 4; "segment" 0, "arc" 1; anything else 9
 fn kind(name: &str) -> u8 {
@@ -152,9 +157,11 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
     let info: Info = Arc::from(format!("pad {}{}{}{}{ctx}", x.arg(0), kv("net", net(x)), kv("type", x.arg(1)), kv("shape", x.arg(2))));
     let a = x.get("at");
     let c = pl.at(pt(a));
-    let (size, shape, drill) = (x.get("size"), x.arg(2), x.get("drill").f(0));
-    let (w, h, ang) = (size.f(0), size.f(1), rad(-a.f(2)));
-    let fr = Place::new(c.x, c.y, ang);
+    let (size, shape, d) = (x.get("size"), x.arg(2), x.get("drill"));
+    let (w, h, ang) = (size.f(0), size.f(1), rad(a.f(2)));
+    let pad_off = x.get("offset");
+    let pad_c = if pad_off.name().is_empty() { c } else { let o = rot(pt(pad_off), ang); Pt { x: c.x + o.x, y: c.y + o.y } };
+    let fr = Place::new(pad_c.x, pad_c.y, ang);
     // a custom pad: its anchor (a circle or a rectangle, options' anchor) and its primitives, in the pad's frame, on its layer
     let layer = layer_id(x.get("layers").arg(0));
     let shape = if shape == "custom" {
@@ -166,7 +173,7 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
         }
         if x.get("options").get("anchor").arg(0) == "circle" { "circle" } else { "rect" }
     } else { shape };
-    let prim = if shape == "circle" { Prim::Circ { c, r: w / 2.0, w: 0.0, fill: true } }
+    let prim = if shape == "circle" { Prim::Circ { c: pad_c, r: w / 2.0, w: 0.0, fill: true } }
     else if shape == "oval" {
         let horiz = w >= h;
         let (big, small) = if horiz { (w, h) } else { (h, w) };
@@ -203,9 +210,24 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
         let (hw, hh) = (w / 2.0, h / 2.0);
         Prim::Poly { ps: vec![fr.at(Pt { x: -hw, y: -hh }), fr.at(Pt { x: hw, y: -hh }), fr.at(Pt { x: hw, y: hh }), fr.at(Pt { x: -hw, y: hh })], w: 0.0, fill: true }
     };
-    let hole = if drill > 0.0 { Some(format!("{key}/h")) } else { None };
+    let (dw, dh) = if d.arg(0) == "oval" { (d.f(1), d.f(2)) } else { let r = d.f(0); (r, r) };
+    let hole = if dw > 0.0 && dh > 0.0 {
+        let doff = d.get("offset");
+        let dc = if doff.name().is_empty() { c } else { let o = rot(pt(doff), ang); Pt { x: c.x + o.x, y: c.y + o.y } };
+        let hprim = if (dw - dh).abs() <= 1e-4 {
+            Prim::Circ { c: dc, r: dw / 2.0, w: 0.0, fill: true }
+        } else {
+            let dfr = Place::new(dc.x, dc.y, ang);
+            let horiz = dw >= dh;
+            let (big, small) = if horiz { (dw, dh) } else { (dh, dw) };
+            let half = (big - small) / 2.0;
+            let (p, q) = if horiz { (Pt { x: -half, y: 0.0 }, Pt { x: half, y: 0.0 }) } else { (Pt { x: 0.0, y: -half }, Pt { x: 0.0, y: half }) };
+            Prim::Seg { a: dfr.at(p), b: dfr.at(q), w: small }
+        };
+        Some((format!("{key}/h"), hprim))
+    } else { None };
     out.push(Item { key, sig, layer, prim, info: info.clone() });
-    if let Some(k) = hole { out.push(Item { key: k, sig, layer: 24, prim: Prim::Circ { c, r: drill / 2.0, w: 0.0, fill: true }, info }) }
+    if let Some((k, hprim)) = hole { out.push(Item { key: k, sig, layer: 24, prim: hprim, info }) }
 }
 /// Fp.place: 10.99 writes the footprint origin and angle as a TRS transform; its presence is authoritative.
 pub fn fp_place(x: &Sx) -> Place {
@@ -257,13 +279,15 @@ fn draw(out: &mut Vec<Item>, s: &str, p: Pt, a: f32, x: &Sx, up: bool, key: &str
 fn text_form(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
     match x.name() {
         "gr_text" => { let a = x.get("at"); draw(out, x.arg(0), pt(a), a.f(2), x, false, &format!("{key}/text"), sig, "") }
-        "footprint" => {
-            let (pl, r, v, ctx) = (fp_place(x), prop(x, "Reference"), prop(x, "Value"), info_footprint(x));
+        "footprint" | "module" => {
+            let (pl, (r, v), ctx) = (fp_place(x), fp_ref_val(x), info_footprint(x));
             for (i, c) in x.args().iter().enumerate() {
                 if c.name() == "fp_text" || c.name() == "property" {
                     let k = format!("{key}/text/{}", self::key(c, || i.to_string()));
                     let a = c.get("at");
-                    let s = match c.arg(1) { "${REFERENCE}" => r, "${VALUE}" => v, s => s };
+                    let raw = c.arg(1);
+                    let expanded;
+                    let s = if raw.contains("${") { expanded = raw.replace("${REFERENCE}", r).replace("${VALUE}", v); expanded.as_str() } else { raw };
                     draw(out, s, pl.at(pt(a)), a.f(2), c, true, &k, sig, &ctx);
                 }
             }
@@ -300,7 +324,7 @@ fn form_raw(out: &mut Vec<Item>, x: &Sx, i: usize, sig: u32) {
     let name = x.name();
     match name {
         "via" => via(out, x, k.clone(), sig),
-        "footprint" => footprint(out, x, &k, sig),
+        "footprint" | "module" => footprint(out, x, &k, sig),
         "zone" => zone(out, x, &k, sig),
         "segment" | "arc" | "gr_line" | "gr_arc" | "gr_circle" | "gr_rect" | "gr_poly" => graphic(out, x, k.clone(), sig, &Place::new(0.0, 0.0, 0.0), ""),
         _ => {}
@@ -347,10 +371,37 @@ mod tests {
         assert_eq!(pads.len(), 3, "the anchor and two primitives");
         assert!(pads.iter().all(|i| i.layer == layer_id("F.Cu")));
         assert!(pads.iter().any(|i| matches!(i.prim, Prim::Circ { r, .. } if (r - 0.25).abs() < 1e-6)), "anchor circle");
-        // the polygon, filled, turned with the pad (90° in the file: KiCad's y down) and moved to it at (11, 20)
+        // the polygon, filled, turned with the pad (+90° CCW in KiCad's y-down frame: (2,0) -> (0,-2)) and moved to it at (11, 20)
         let poly = pads.iter().find_map(|i| match &i.prim { Prim::Poly { ps, fill: true, .. } => Some(ps.clone()), _ => None }).expect("the polygon");
         assert!((poly[0].x - 11.0).abs() < 1e-4 && (poly[0].y - 20.0).abs() < 1e-4, "{poly:?}");
-        let far = poly[1]; assert!(((far.x - 11.0).abs() - 0.0).abs() < 1e-4 && ((far.y - 20.0).abs() - 2.0).abs() < 1e-4, "turned a quarter: {far:?}");
+        let far = poly[1]; assert!((far.x - 11.0).abs() < 1e-4 && (far.y - 18.0).abs() < 1e-4, "turned +90° CCW in Y-down: {far:?}");
+    }
+    #[test] fn pad_rotation_offset_and_oval_drill_match_kicad_convention() {
+        // 45° rect pad: KiCad positive angle turns +x toward -y (CCW on screen)
+        let fp = b"(footprint \"X\" (layer \"F.Cu\") (at 0 0) (pad \"1\" smd rect (at 0 0 45) (size 4 1) (layers \"F.Cu\") (uuid \"r45\")))";
+        let mut o = vec![]; form(&mut o, &parse(fp), 0, 0);
+        let Prim::Poly { ps, .. } = &o[0].prim else { panic!("expected rect poly") };
+        // Local corner (+2, -0.5) rotated +45° CCW in Y-down: x = 2*c - 0.5*s > 0, y = -0.5*c - 2*s < -1.5
+        let c45 = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((ps[1].x - (2.0 * c45 - 0.5 * c45)).abs() < 1e-4 && (ps[1].y - (-0.5 * c45 - 2.0 * c45)).abs() < 1e-4, "45° rect corner: {:?}", ps[1]);
+
+        // Through-hole pad with copper offset and oval slotted drill rotated 90°
+        let slot = b"(footprint \"J\" (layer \"F.Cu\") (at 10 20) (pad \"1\" thru_hole oval (at 0 0 90) (size 2 1) (offset 1 0) (drill oval 1.6 0.8 (offset 0.5 0)) (layers \"*.Cu\") (uuid \"sl\")))";
+        let mut o = vec![]; form(&mut o, &parse(slot), 0, 0);
+        assert_eq!(o.len(), 2, "copper pad + oval drill slot");
+        // Copper center shifted by rot((1, 0), +90°) = (0, -1) -> (10, 19); oval long axis along -y/+y
+        let Prim::Seg { a, b, w } = o[0].prim else { panic!("expected oval copper seg") };
+        assert!(((a.x + b.x) * 0.5 - 10.0).abs() < 1e-4 && ((a.y + b.y) * 0.5 - 19.0).abs() < 1e-4 && (w - 1.0).abs() < 1e-4, "copper offset: {a:?} {b:?}");
+        // Oval drill slot shifted by rot((0.5, 0), +90°) = (0, -0.5) -> (10, 19.5), width 0.8, length 1.6 (half-span 0.4 along y)
+        assert_eq!(o[1].layer, 24);
+        let Prim::Seg { a: da, b: db, w: dw } = o[1].prim else { panic!("expected oval drill seg") };
+        assert!((da.x - 10.0).abs() < 1e-4 && (db.x - 10.0).abs() < 1e-4 && ((da.y + db.y) * 0.5 - 19.5).abs() < 1e-4 && (dw - 0.8).abs() < 1e-4, "oval drill: {da:?} {db:?} w={dw}");
+    }
+    #[test] fn legacy_module_and_fp_text_expand_reference_and_value() {
+        let legacy = b"(module \"R_0603\" (layer \"F.Cu\") (at 5 6) (fp_text reference \"R42\" (at 0 -1) (layer \"F.SilkS\") (effects (font (size 1 1)))) (fp_text value \"4k7\" (at 0 1) (layer \"F.Fab\") (effects (font (size 1 1)))) (fp_text user \"${REFERENCE}_${VALUE}\" (at 0 3) (layer \"F.SilkS\") (effects (font (size 1 1)))) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))";
+        let mut o = vec![]; form(&mut o, &parse(legacy), 0, 0);
+        assert!(o.iter().any(|it| it.info.contains("ref=R42") && it.info.contains("value=4k7") && it.info.starts_with("pad 1")), "legacy module pad must carry ref and value metadata");
+        assert!(o.iter().any(|it| it.info.contains("text=R42_4k7")), "fp_text must expand ${{REFERENCE}} and ${{VALUE}} from legacy fp_text");
     }
     #[test] fn arcs_run_from_a_to_c() {
         let ps = arc_points(Pt { x: 1.0, y: 0.0 }, Pt { x: 0.0, y: 1.0 }, Pt { x: -1.0, y: 0.0 }); assert_eq!(ps.len(), 25);
