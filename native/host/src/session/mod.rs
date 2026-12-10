@@ -402,7 +402,9 @@ impl Hub {
             Some(f) => f.page(thread, oldest, 32).map(|p| p.rows),
             None => self.page(thread, oldest, 32).await.ok().map(|p| p.rows),
         };
-        let mut rows = older.unwrap_or_default(); rows.sort_by(|a, b| b.seq.cmp(&a.seq));
+        let mut rows = older.unwrap_or_default();
+        rows.retain(|r| r.thread == thread);
+        rows.sort_by(|a, b| b.seq.cmp(&a.seq));
         crate::present::thread::last_input_backend(&rows)
     }
     async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page, bool)> {

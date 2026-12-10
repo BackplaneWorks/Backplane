@@ -611,7 +611,7 @@ fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool)
     let ids: HashSet<u64> = page.ids.iter().filter_map(|i| i.parse().ok()).collect();
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
     rows.sort_by_key(|r| r.ord);
-    let backend = if bot { let o = oldest_ord(&page.rows); backend_of(&page.rows, if o > 1 { f.page(th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
+    let backend = if bot { let o = oldest_ord(&page.rows); backend_of(th, &page.rows, if o > 1 { f.page(th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
     let mut noise = crate::present::thread::Noise::default();
     let models_cat = std::cell::OnceCell::new();
     let out: Vec<Value> = rows.iter().filter(|r| noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text)).filter_map(|r| row_entry_hid_with(r, bot, &backend, &models_cat)).collect();
@@ -622,9 +622,9 @@ fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool)
     Ok(json!({"thread":thread,"entries":out,"next":next}))
 }
 /// Bot.backend over a page: its rows oldest first, and `older` (the rows before it, any order) for the turn the first one was written in.
-fn backend_of(rows: &[crate::model::Row], older: Vec<crate::model::Row>) -> HashSet<String> {
-    let mut old = older; old.sort_by(|a, b| b.seq.cmp(&a.seq)); let before = crate::present::thread::last_input_backend(&old);
-    let mut rs: Vec<&crate::model::Row> = rows.iter().collect(); rs.sort_by_key(|r| r.seq);
+fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model::Row>) -> HashSet<String> {
+    let mut old = older; old.retain(|r| r.thread == thread); old.sort_by(|a, b| b.seq.cmp(&a.seq)); let before = crate::present::thread::last_input_backend(&old);
+    let mut rs: Vec<&crate::model::Row> = rows.iter().filter(|r| r.thread == thread).collect(); rs.sort_by_key(|r| r.seq);
     crate::present::thread::backend_replies(rs.into_iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.text.as_str())), before)
 }
 /// The backend replies on the newest page of a local thread (what its chat leaves out: `present::thread::backend_replies`)
@@ -637,7 +637,7 @@ pub async fn backend_now(hub: &Hub, th: &str) -> HashSet<String> {
     };
     let Ok(page) = crate::model::Model::hydrate_page(&hub.store, picks) else { return HashSet::new() };
     let older = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
-    backend_of(&page.rows, older)
+    backend_of(th, &page.rows, older)
 }
 fn oldest_ord(rows: &[crate::model::Row]) -> u64 { rows.iter().map(|r| r.ord).min().unwrap_or(0) }
 /// Whether `thread` is a bot's conversation (the uberbot's chat among them), from the hub's state; false before the state is up
@@ -828,7 +828,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     rows.sort_by_key(|r| r.ord);
     let backend = if bot {
         let older_rows = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
-        backend_of(&page.rows, older_rows)
+        backend_of(th, &page.rows, older_rows)
     } else { HashSet::new() };
     // routine bookkeeping and a warning said again are no entries; the person's message carries its turn's snapshot (`present::thread::Noise`, `restore_points`)
     let mut all: Vec<&crate::model::Row> = page.rows.iter().filter(|r| r.thread == th).collect(); all.sort_by_key(|r| r.ord);
@@ -1480,7 +1480,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
         let turn = hub.mirrors().shown(|far| machines::holder(far, &th).map_or(String::new(), |(_, st)| st.threads.get(&th).map_or(String::new(), |t| turn_word(t.turn.word()).to_string())));
         let targets = subs.threads(&th); let bot = far_bot(hub, &th);
         let known = subs.far_rows.entry(th.clone()).or_insert_with(|| (rows.iter().map(|r| r.id.clone()).collect(), turn.clone()));
-        let backend = if bot { let o = oldest_ord(&page.rows); backend_of(&page.rows, if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
+        let backend = if bot { let o = oldest_ord(&page.rows); backend_of(&th, &page.rows, if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
         let mut noise = crate::present::thread::Noise::default();
         for r in rows { let shows = noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text); if known.0.insert(r.id.clone()) && shows { if let Some(en) = row_entry_hid(r, bot, &backend) { for sub in &targets { out.push(d(*sub, "entry", json!({"thread":th,"entry":en}))) } } } }
         if known.1 != turn && !turn.is_empty() { known.1 = turn.clone(); for sub in &targets { out.push(d(*sub, "turn", json!({"thread":th,"state":turn}))) } }

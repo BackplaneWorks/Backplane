@@ -411,6 +411,27 @@ pub fn backend_replies<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a st
     for (id, msg, role, text) in rows { if msg && t.step(id, role, text) && role == "assistant" && !told_row(id) { out.insert(id.to_string()); } }
     out
 }
+/// The backend replies among `es` (the page's 32 visible rows, oldest first, with disambiguated ids),
+/// advancing `Turnk` across the page's lookahead rows (`rows[32..]`, newest first) first so a user or
+/// system message in the 17-row lookahead is never in a blind spot between `backendBefore` and `es`.
+fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bool) -> std::collections::HashSet<String> {
+    let mut t = Turnk { backend: before, fresh: false };
+    for r in rows.iter().skip(32).rev() {
+        if r.get(3).and_then(Value::as_str) != Some(thread) { continue }
+        if r.get(5).and_then(Value::as_str) != Some("msg") { continue }
+        let id = r.get(2).and_then(Value::as_str).unwrap_or("");
+        let role = r.get(6).and_then(Value::as_str).unwrap_or("");
+        let text = r.get(8).and_then(Value::as_str).unwrap_or("");
+        t.step(id, role, text);
+    }
+    let mut out = std::collections::HashSet::new();
+    for e in es {
+        if e.msg && t.step(&e.id, &e.role, &e.text) && e.role == "assistant" && !told_row(&e.id) {
+            out.insert(e.id.clone());
+        }
+    }
+    out
+}
 /// The state of that walk: whether the turn being written is a backend one, and whether a reply came since its last input.
 pub struct Turnk { pub backend: bool, pub fresh: bool }
 impl Turnk {
@@ -894,7 +915,7 @@ pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread
     let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
     // Bot.private: in a bot's conversation the hub's reports and notes to the bot are not rows
     let bot = st.bot_threads_has(thread);
-    let backend = if bot { backend_replies(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.text.as_str())), page["backendBefore"] == true) } else { Default::default() };
+    let backend = if bot { backend_replies_for_page(rows, thread, &es, page["backendBefore"] == true) } else { Default::default() };
     let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
     let zone = person_zone(st);
     let running = st.threads.get(thread).map_or(false, |t| t.turn == Turn::Running);
@@ -1673,5 +1694,83 @@ mod tests {
         // Failed delegated task gets error tone
         let fail = incoming_info("t:t2:td-k2", "system", "[Backplane] Delegated task k2 (codex) failed:\n\nboom").unwrap();
         assert_eq!((fail.category, fail.label.as_str(), fail.tone, fail.body.as_str()), ("task", "Delegated task failed", "error", "boom"));
+    }
+
+    #[test] fn bot_reply_before_push_card_survives_when_user_message_falls_in_page_lookahead() {
+        // Reproduces the bug where a bot thread's page has backendBefore=true (prior restart turn)
+        // and the person's prompt sits in the 17-row lookahead (rows[32..]), followed by 16 tool calls,
+        // the normal assistant reply, a LANDED push card (tell:), and a newer turn in rows[0..32].
+        // Previously ents() took only rows[..32] before running backend_replies(), skipping the person's
+        // prompt in rows[32..] and hiding the normal assistant reply while leaving the fold and LANDED card.
+        let mut st = State::default();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Proj","root":"/home/user/proj","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Coord","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1})));
+        assert!(st.apply(&json!({"$":"BotSet","id":"b1","name":"Coord","thread":"t1","look":0,"persona":"","at":1})));
+        assert!(st.bot_threads_has("t1"));
+
+        // Build 34 rows (newest first): rows[0..32] are the visible page slice, rows[32..34] are lookahead.
+        let push_akind = format!("push{}", json!({
+            "v": 2,
+            "urgent": false,
+            "summary": "Landed PR #42 on main.",
+            "items": [{
+                "kind": "landed",
+                "badge": "LANDED",
+                "tone": "ok",
+                "text": "Landed **PR #42** on `main`.",
+                "at": 2000,
+                "source": "Proj",
+                "ref": "pr:org/repo#42",
+                "refLabel": "PR #42",
+                "thread": "t-work"
+            }]
+        }));
+        let mut rows: Vec<Value> = Vec::new();
+        // Newest turn (14 rows: rows[0..14]) pushing the older user prompt into rows[32..].
+        rows.push(json!(["134", "34", "c-new", "t1", "", "msg", "assistant", "", "Yes, it is running.", "2200"]));
+        for k in (1..=11).rev() {
+            rows.push(json!([(122 + k).to_string(), (22 + k).to_string(), format!("act-new-{k}"), "t1", "", "act", "tool", "shell", "echo ok", (2100 + k).to_string()]));
+        }
+        rows.push(json!(["122", "22", "u-new", "t1", "", "msg", "user", "", "can i try the demo", "2100"]));
+        rows.push(json!(["121", "21", "m-restart-2", "t1", "", "msg", "system", "", "You were restarted.", "2099"]));
+        // LANDED push card (row 14) and normal assistant reply (row 15) after 16 tool calls (rows 16..32).
+        rows.push(json!(["120", "20", "tell:2000-1", "t1", "", "msg", "assistant", push_akind, "Landed **PR #42** on `main`.", "2000"]));
+        rows.push(json!(["119", "19", "c-reply", "t1", "", "msg", "assistant", "", "Summary of the 13 finished runs.", "1900"]));
+        for k in (1..=16).rev() {
+            rows.push(json!([(102 + k).to_string(), (2 + k).to_string(), format!("act-old-{k}"), "t1", "", "act", "tool", "shell", "git log", (1800 + k).to_string()]));
+        }
+        assert_eq!(rows.len(), 32, "rows[0..32] is the visible page slice");
+        // Lookahead rows (rows[32..]): person's prompt sits at index 32, plus a foreign sent row that must be ignored.
+        rows.push(json!(["102", "2", "sent-other", "t-other", "t1", "msg", "user", "", "[Backplane] note to other thread", "1800"]));
+        rows.push(json!(["101", "1", "u-old", "t1", "", "msg", "user", "", "what happened in the last few days", "1799"]));
+
+        let page = json!({
+            "page": {"thread": "t1", "rows": rows, "backendBefore": true},
+            "session": {"sel": "t1"},
+            "now": 2_300_000
+        });
+        let obj = thread_object(&st, "h", "t1", &page, "").unwrap();
+        let entries = obj["entries"].as_array().unwrap();
+        let ids: Vec<&str> = entries.iter().filter_map(|e| e["id"].as_str()).collect();
+        let fold_pos = ids.iter().position(|id| *id == "fold:act-old-1").expect("16-tool fold present");
+        let reply_pos = ids.iter().position(|id| *id == "c-reply").expect("normal assistant reply must NOT be hidden");
+        let push_pos = ids.iter().position(|id| *id == "tell:2000-1").expect("LANDED push card present");
+        assert!(fold_pos < reply_pos && reply_pos < push_pos, "expected fold < c-reply < tell card, got {ids:?}");
+
+        // Counter-check: when the lookahead has a prior turn's assistant reply followed by a backend restart
+        // message (no person prompt after it), the backend turn's reply in rows[0..32] is still hidden while
+        // the tell: card remains visible.
+        let mut backend_rows = page["page"]["rows"].as_array().unwrap().clone();
+        backend_rows[33] = json!(["101", "1", "m-restart-1", "t1", "", "msg", "system", "", "You were restarted.", "1799"]);
+        backend_rows.push(json!(["100", "0", "c-prev", "t1", "", "msg", "assistant", "", "Earlier reply.", "1700"]));
+        let backend_page = json!({
+            "page": {"thread": "t1", "rows": backend_rows, "backendBefore": false},
+            "session": {"sel": "t1"},
+            "now": 2_300_000
+        });
+        let obj2 = thread_object(&st, "h", "t1", &backend_page, "").unwrap();
+        let ids2: Vec<&str> = obj2["entries"].as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).collect();
+        assert!(!ids2.contains(&"c-reply"), "genuine backend reply must still be hidden: {ids2:?}");
+        assert!(ids2.contains(&"tell:2000-1"), "tell: push card must remain visible: {ids2:?}");
     }
 }
