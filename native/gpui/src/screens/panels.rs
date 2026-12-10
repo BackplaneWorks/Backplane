@@ -5,6 +5,148 @@ use crate::{hub::Command, i18n::{tf, trs}, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+fn format_elapsed(secs: u64) -> String {
+    if secs < 60 { format!("{secs}s") }
+    else if secs < 3600 { format!("{}m {:02}s", secs / 60, secs % 60) }
+    else { format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60) }
+}
+
+fn summarize_watch_out(text: &str) -> (usize, String) {
+    let mut lines = 0usize;
+    let mut last = String::new();
+    for raw in text.lines() {
+        let t = raw.trim();
+        if !t.is_empty() {
+            lines += 1;
+            last = t.chars().take(120).collect();
+        }
+    }
+    (lines, last)
+}
+
+fn hub_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA").map(PathBuf::from)?;
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("Backplane").join("hub"))
+}
+
+fn local_work_dir(work_id: &str) -> Option<PathBuf> {
+    if !work_id.starts_with("w-") || work_id.contains(['/', '\\', '.']) { return None; }
+    let dir = hub_data_dir()?.join("work").join(work_id);
+    dir.is_dir().then_some(dir)
+}
+
+/// Cached live external autorouter status (written every 500 ms by `tscircuit.rs` while solving).
+fn live_autorouter_status() -> Option<String> {
+    static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+    let now = Instant::now();
+    {
+        let guard = CACHE.lock().unwrap();
+        if let Some((at, val)) = guard.as_ref() {
+            if now.duration_since(*at) < Duration::from_millis(900) {
+                return val.clone();
+            }
+        }
+    }
+    let computed = hub_data_dir().and_then(|dir| {
+        let p = dir.join("autorouter-live.json");
+        let meta = std::fs::metadata(&p).ok()?;
+        let age = SystemTime::now().duration_since(meta.modified().ok()?).ok()?.as_secs();
+        if age > 30 { return None; }
+        let raw = std::fs::read_to_string(&p).ok()?;
+        let v: Value = serde_json::from_str(&raw).ok()?;
+        if v["active"] != true { return None; }
+        let engine = v["engine"].as_str().unwrap_or("tscircuit");
+        let solver = v["solver"].as_str().unwrap_or("AutoroutingPipelineSolver");
+        let nets = v["nets"].as_u64().unwrap_or(0);
+        let elapsed_ms = v["elapsed_ms"].as_u64().unwrap_or(0);
+        let elapsed_s = elapsed_ms / 1000;
+        let prog = v["progress"].as_f64();
+        let pct = prog.map(|p| format!(" · {:.0}%", (p * 100.0).clamp(0.0, 100.0))).unwrap_or_default();
+        let eta = prog
+            .filter(|&p| p > 0.02 && p < 0.995 && elapsed_ms >= 1000)
+            .map(|p| {
+                let rem = ((elapsed_ms as f64 / 1000.0) * (1.0 - p) / p).round().max(1.0) as u64;
+                format!(" · ~{} left", format_elapsed(rem))
+            })
+            .unwrap_or_default();
+        let iters = v["iterations"].as_u64().filter(|&n| n > 0).map(|n| format!(" · {n} iters")).unwrap_or_default();
+        Some(format!("{engine} · {solver} · {nets} nets{pct} · {}{eta}{iters}", format_elapsed(elapsed_s)))
+    });
+    *CACHE.lock().unwrap() = Some((now, computed.clone()));
+    computed
+}
+
+/// Cached live stdout tail + elapsed time for a local `work_run` (`watch`) job, refreshed at most once per second.
+fn live_watch_info(work_id: &str) -> Option<(String, String)> {
+    static CACHE: Mutex<Option<HashMap<String, (Instant, Option<(String, String)>)>>> = Mutex::new(None);
+    let now = Instant::now();
+    {
+        let guard = CACHE.lock().unwrap();
+        if let Some(map) = guard.as_ref() {
+            if let Some((at, val)) = map.get(work_id) {
+                if now.duration_since(*at) < Duration::from_secs(1) {
+                    return val.clone();
+                }
+            }
+        }
+    }
+    let computed = local_work_dir(work_id).map(|dir| {
+        let now_sys = SystemTime::now();
+        let elapsed = std::fs::metadata(dir.join("cmd"))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now_sys.duration_since(t).ok())
+            .map(|d| format_elapsed(d.as_secs()))
+            .unwrap_or_default();
+        let out_path = dir.join("out");
+        let (lines, last) = std::fs::read(&out_path)
+            .ok()
+            .map(|bytes| {
+                // Read full line count, or tail if very large (> 512 KB).
+                let slice = if bytes.len() > 512 * 1024 { &bytes[bytes.len() - 512 * 1024..] } else { &bytes[..] };
+                summarize_watch_out(&String::from_utf8_lossy(slice))
+            })
+            .unwrap_or((0, String::new()));
+        let ago = std::fs::metadata(&out_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now_sys.duration_since(t).ok())
+            .map(|d| d.as_secs());
+        let tail = if !last.is_empty() {
+            match ago {
+                Some(s) if s > 2 => format!("{lines} lines · {last} · last output {} ago", format_elapsed(s)),
+                _ => format!("{lines} lines · {last}"),
+            }
+        } else {
+            trs("running in background · no stdout yet")
+        };
+        (elapsed, tail)
+    });
+    let mut guard = CACHE.lock().unwrap();
+    let map = guard.get_or_insert_with(HashMap::new);
+    if map.len() > 32 { map.clear(); }
+    map.insert(work_id.to_string(), (now, computed.clone()));
+    computed
+}
+
+fn schedule_watch_tick(cx: &mut Context<Backplane>) {
+    static ARMED: AtomicBool = AtomicBool::new(false);
+    if ARMED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() { return; }
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(Duration::from_millis(1500)).await;
+        ARMED.store(false, Ordering::Release);
+        let _ = this.update(cx, |_, cx| cx.notify());
+    }).detach();
+}
 
 #[derive(Default)]
 pub struct Panels { pub todos_open: HashMap<String, bool>, pub subs_open: HashMap<String, bool>, pub sub_open: std::collections::HashSet<String>,
@@ -62,8 +204,17 @@ pub fn form_fields(data: &Value) -> Vec<super::settings::Field> {
 pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections::HashMap<String, super::settings::FieldSlot>, p: &Panels, thread: &Value) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let (to, su) = (todos_is_open(p, thread), subs_is_open(p, thread));
-    if !to && !su { return None }
+    let ar_live = live_autorouter_status();
+    if ar_live.is_some() { schedule_watch_tick(cx); }
+    if !to && !su && ar_live.is_none() { return None }
     let mut col = div().id("panels-dock").flex_shrink_0().max_h(px(300.)).overflow_y_scroll().flex().flex_col().border_b_1().border_color(c("line")).bg(c("panel")).px_3().py_1().text_size(crate::scale::tpx(12.));
+    if let Some(ar_text) = ar_live {
+        col = col.child(
+            div().id("autorouter-live").flex().gap_2().py(px(2.)).items_center()
+                .child(div().w(px(14.)).flex_shrink_0().text_color(c("accent")).child("▸"))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("accent")).child(ar_text))
+        );
+    }
     if to {
         col = col.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs(&string(&thread["todos"], "head")).to_uppercase()));
         let to_rows: Vec<Value> = thread["todos"]["rows"].as_array().cloned().unwrap_or_default();
@@ -95,14 +246,26 @@ pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections:
         col = col.child(div().mt_1().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(tf("gpui.panels.subagents", &[("word", trs(&string(&thread["subs"], "word")).to_uppercase().into())])));
         for r in thread["subs"]["rows"].as_array().into_iter().flatten() {
             let working = string(r, "state") == "working"; let doing = string(r, "doing"); let key = string(r, "key");
+            let kind = string(r, "kind");
+            let watch_id = string(r, "value");
+            let live_watch = if !r["detail"].is_object() && kind == "watch" && working {
+                schedule_watch_tick(cx);
+                live_watch_info(&watch_id)
+            } else {
+                None
+            };
             let detail = r["detail"].is_object(); let open = detail && sub_is_open(p, thread, &key);
-            let state = { let t = string(r, "took"); if t.is_empty() { trs(&string(r, "state")) } else { format!("{} · {t}", trs(&string(r, "state"))) } };
+            let took = {
+                let t = string(r, "took");
+                if !t.is_empty() { t } else { live_watch.as_ref().map(|(e, _)| e.clone()).unwrap_or_default() }
+            };
+            let state = if took.is_empty() { trs(&string(r, "state")) } else { format!("{} · {took}", trs(&string(r, "state"))) };
             let mark_c = if working { c("accent") } else { c("faint") };
             let mark: AnyElement = if detail { crate::art::icon("chevron-right", 12., mark_c) } else { div().child(if working { "▸" } else { "✓" }).into_any_element() };
             let mut head = crate::ui::with_rect(div().id(SharedString::from(format!("sub-{}", if key.is_empty() { string(r, "title") } else { key.clone() }))), || format!("subs:{key}")).flex().gap_2().py(px(1.)).items_center()
                 .child(div().w(px(14.)).flex_shrink_0().flex().items_center().text_color(mark_c).child(mark))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(string(r, "title")))
-                .child(div().flex_shrink_0().text_color(c("faint")).child(if detail { state.clone() } else if doing.is_empty() { format!("{} · {}", trs(&string(r, "kind")), state) } else { format!("{} · {}{}", trs(&string(r, "kind")), doing, { let t = string(r, "took"); if t.is_empty() { String::new() } else { format!(" · {t}") } }) }));
+                .child(div().flex_shrink_0().text_color(c("faint")).child(if detail { state.clone() } else if doing.is_empty() { format!("{} · {}", trs(&kind), state) } else { format!("{} · {}{}", trs(&kind), doing, if took.is_empty() { String::new() } else { format!(" · {took}") }) }));
             if detail && !key.is_empty() {
                 // its own view: what it was asked, said and did, live while it works (subview.rs)
                 let k = key.clone();
@@ -119,6 +282,8 @@ pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections:
                 // what it is (harness and type, model, steps, tokens) and what it is doing now (Claude's word for it, else its newest step)
                 let meta = string(r, "meta"); if !meta.is_empty() { row = row.child(line(meta, c("faint"))); }
                 let now = if !doing.is_empty() { doing.clone() } else { string(r, "last") }; if !now.is_empty() && !open { row = row.child(line(now, c("dim"))); }
+            } else if let Some((_, tail)) = live_watch {
+                row = row.child(line(tail, c("accent")));
             }
             if open {
                 let d = &r["detail"]; let label = |l: &'static str, t: String| div().w_full().pl(px(22.)).flex().gap_2().text_size(crate::scale::tpx(11.)).child(div().flex_shrink_0().w(crate::scale::tpx(64.)).text_color(c("faint")).child(trs(l))).child(div().flex_1().min_w_0().text_color(c("dim")).child(t));
@@ -153,5 +318,13 @@ mod tests {
         assert!(todos_is_open(&p, &thread) && !subs_is_open(&p, &thread), "the person's choice holds");
         let done = json!({"id": "h|t1", "subs": {"live": 0}}); assert!(!subs_is_open(&Panels::default(), &done), "all done: folded");
         assert!(!todos_is_open(&p, &json!({"id": "h|t1"})) && !subs_is_open(&p, &json!({"id": "h|t1"})), "no list, no panel");
+    }
+    #[test] fn watch_progress_formats_elapsed_and_summarizes_stdout() {
+        assert_eq!(format_elapsed(45), "45s");
+        assert_eq!(format_elapsed(125), "2m 05s");
+        assert_eq!(format_elapsed(3720), "1h 02m");
+        let (n, last) = summarize_watch_out("\n/DDR_CK_P routed\n  \n/DDR_A6 routed vias=3\n");
+        assert_eq!(n, 2);
+        assert_eq!(last, "/DDR_A6 routed vias=3");
     }
 }
