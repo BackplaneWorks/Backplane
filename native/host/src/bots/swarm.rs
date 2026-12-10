@@ -292,8 +292,13 @@ impl Bots {
             (r, hk, heard, joined, lines)
         };
         let mut out: Vec<Value> = vec![];
-        for l in lines.iter().rev().take(200) { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
-            if !heard.is_empty() && gs(&e, "id") == heard { break } out.push(e) }
+        let idxs: Vec<usize> = lines.iter().rev().take(200).filter(|&&l| l > 0).map(|&l| l - 1).collect();
+        let raws = self.hub.store.get_many(&idxs).unwrap_or_else(|_| idxs.iter().map(|&i| self.hub.store.get(i).unwrap_or_default()).collect());
+        for raw in raws {
+            let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
+            if !heard.is_empty() && gs(&e, "id") == heard { break }
+            out.push(e);
+        }
         out.reverse();
         // a member that joined later hears what came after it joined (the board before is its room_read)
         if heard.is_empty() { if let Some(i) = out.iter().position(|e| gs(e, "id") == joined) { out.drain(..=i); } }
@@ -424,7 +429,8 @@ impl Bots {
     /// The posts held while the swarm was paused go to every member with its next batch (none is held for good: #4 of the Nov 20 swarm review).
     fn release_held(&self, w: &World, r: &Room) {
         let lines = w.room_lines.get(&r.id).cloned().unwrap_or_default();
-        let posts: Vec<Value> = lines.iter().rev().take(200).filter_map(|l| self.hub.store.get(l - 1).ok()).filter_map(|raw| serde_json::from_str::<Value>(&raw).ok()).collect::<Vec<_>>().into_iter().rev().collect();
+        let idxs: Vec<usize> = lines.iter().rev().take(200).filter(|&&l| l > 0).map(|&l| l - 1).collect();
+        let posts: Vec<Value> = self.hub.store.get_many(&idxs).unwrap_or_else(|_| idxs.iter().map(|&i| self.hub.store.get(i).unwrap_or_default()).collect()).into_iter().filter_map(|raw| serde_json::from_str::<Value>(&raw).ok()).collect::<Vec<_>>().into_iter().rev().collect();
         let held = held_since_resume(&posts); // (called before the resume is committed: what was held since the last one)
         if held.is_empty() { return }
         let mut m = self.swarm.released.lock().unwrap();
@@ -681,8 +687,17 @@ impl Bots {
     pub(super) async fn board_from(&self, room: &str, snap: BoardSnap, since: &str, limit: usize, for_agent: bool) -> Value {
         let BoardSnap { r, members, lines, cl, need_rec, proj_root, used } = snap;
         let mut posts: Vec<Value> = vec![];
-        for l in lines.iter().rev() { let Ok(raw) = self.hub.store.get(l - 1) else { continue }; let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
-            if !since.is_empty() && gs(&e, "id") == since { break } posts.push(e); if posts.len() >= limit { break } }
+        let rev_idxs: Vec<usize> = lines.iter().rev().filter(|&&l| l > 0).map(|&l| l - 1).collect();
+        let chunk_sz = limit.clamp(1, 64);
+        'chunks: for chunk in rev_idxs.chunks(chunk_sz) {
+            let raws = self.hub.store.get_many(chunk).unwrap_or_else(|_| chunk.iter().map(|&i| self.hub.store.get(i).unwrap_or_default()).collect());
+            for raw in raws {
+                let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
+                if !since.is_empty() && gs(&e, "id") == since { break 'chunks }
+                posts.push(e);
+                if posts.len() >= limit { break 'chunks }
+            }
+        }
         posts.reverse();
         let color: HashMap<String, String> = members.iter().map(|(m, _, meta)| (m.clone(), meta["color"].as_str().unwrap_or("").to_string())).collect();
         let mut ms = vec![];

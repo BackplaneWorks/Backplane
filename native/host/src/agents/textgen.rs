@@ -160,14 +160,10 @@ impl Agents {
     /// A login that answers with a limit is skipped by the next one-shots for an hour. `who` names the job in the hub's log. None when every login failed.
     pub async fn shot_healthy(&self, model: &str, system: &str, input: &str, who: &str) -> Option<String> {
         let now = super::now_s();
-        let (profiles, holds) = {
-            let profiles = self.accounts.get().map(|m| m.snapshot()["profiles"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
-            let keys: Vec<String> = { let m = self.hub.model().await; m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()).collect() };
-            let mut h = std::collections::HashMap::new(); for k in keys { if let Some(v) = self.hub.setting(&k).await { h.insert(k, v); } }
-            (profiles, h)
-        };
+        let profiles = self.accounts.get().map(|m| m.snapshot()["profiles"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
+        let holds = self.hub.settings_batch(&["account.limit."], &["account.default.claude"]).await;
         let out = limited_logins().lock().unwrap().clone();
-        let default = self.hub.setting("account.default.claude").await.and_then(|d| serde_json::from_str::<Value>(&d).ok()).and_then(|d| d["id"].as_str().map(str::to_string)).unwrap_or_default();
+        let default = holds.get("account.default.claude").and_then(|d| serde_json::from_str::<Value>(d).ok()).and_then(|d| d["id"].as_str().map(str::to_string)).unwrap_or_default();
         let order = healthy_order(&profiles, &|k: &str| holds.get(k).cloned().unwrap_or_default(), now, model, &out, &default);
         if order.is_empty() { eprintln!("{who}: every Claude login is out; asked again later"); return None }
         for (id, epoch) in order {
