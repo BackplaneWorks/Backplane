@@ -857,7 +857,7 @@ mod tests {
         let desc = sv(ke, "description");
         assert!(desc.contains("load and follow the matching KiStack skill") && desc.contains("kistack:kicad-schematic"), "{desc}");
         assert!(!desc.contains("do not read or render the sheet to find room or to check the result"), "{desc}");
-        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close"] {
+        for op in ["reload_library", "import_netlist", "page_settings", "title_block", "place_footprint", "revert", "close", "pins", "localsym", "plan_check", "plan_apply", "audit", "nets", "render", "kicad-schematic-capture"] {
             assert!(desc.contains(op), "kicad_edit description should document `{op}`");
         }
     }
