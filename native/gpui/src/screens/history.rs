@@ -75,11 +75,45 @@ pub fn splice(rows: Vec<Value>, page: Vec<Value>) -> Vec<Value> {
     out.extend(tail);
     out
 }
+/// Whether a timeline row is a collapsed tool/activity fold whose trailing boundary can be truncated in an older history page.
+fn is_fold_row(r: &Value) -> bool {
+    let i = id(r);
+    i.starts_with("fold:")
+        || r["kind"].as_str() == Some("fold")
+        || r.get("folded").is_some()
+        || r.get("entries").and_then(Value::as_array).is_some()
+}
+/// Approximate item count inside a folded row so `splice_plan` never overwrites a newer, fuller live fold
+/// with a truncated trailing fold from an older history page.
+fn fold_size(r: &Value) -> usize {
+    if let Some(n) = r["count"].as_u64() { return n as usize; }
+    if let Some(a) = r["entries"].as_array() { return a.len(); }
+    if let Some(a) = r["items"].as_array() { return a.len(); }
+    if let Some(a) = r["rows"].as_array() { return a.len(); }
+    if let Some(s) = r["text"].as_str() { return s.len(); }
+    0
+}
 /// Where a page goes: the rows held kept on top (`..keep_top`), the last held row it replaces (`last`), and its own last row that goes in (`last_in_page`).
 fn splice_plan(rows: &[Value], page: &[Value], first: usize, j: usize) -> (usize, usize, usize) {
     let shared: HashSet<&str> = rows.iter().map(id).collect();
-    let last_in_page = page.iter().rposition(|r| shared.contains(id(r))).unwrap_or(j);
-    let last = rows.iter().rposition(|r| id(r) == id(&page[last_in_page])).unwrap_or(first);
+    let mut last_in_page = page.iter().rposition(|r| shared.contains(id(r))).unwrap_or(j);
+    let mut last = rows.iter().rposition(|r| id(r) == id(&page[last_in_page])).unwrap_or(first);
+    // On tool-dense turns, an older page can end with a truncated copy of a fold that is still growing
+    // (or complete with more items) at the live tail of `rows`. If the page also shares an earlier anchor (`last_in_page > j`),
+    // step back past that truncated trailing fold so `rows`'s newer fold stays intact and `first_shared_tail` never misses.
+    if last_in_page == page.len().saturating_sub(1)
+        && last_in_page > j
+        && is_fold_row(&page[last_in_page])
+        && is_fold_row(&rows[last])
+        && fold_size(&rows[last]) > fold_size(&page[last_in_page])
+    {
+        if let Some(prev_in_page) = page[..last_in_page].iter().rposition(|r| shared.contains(id(r))) {
+            if let Some(prev_in_rows) = rows[..last].iter().rposition(|r| id(r) == id(&page[prev_in_page])) {
+                last_in_page = prev_in_page;
+                last = prev_in_rows;
+            }
+        }
+    }
     (if j > 0 && first <= 1 { 0 } else { first }, last, last_in_page)
 }
 /// `splice` and what it changed (as `changed(&rows, &spliced, 0)` says), without copying the rows held: they are moved, and only the stretch the
@@ -333,5 +367,17 @@ mod tests {
         // no shared anchor -> Err(fresh)
         let disjoint = rows(&["x", "y"]);
         assert_eq!(ids(&merge_changed(held, disjoint).unwrap_err()), ["x", "y"]);
+    }
+    #[test] fn splice_preserves_newer_trailing_fold_on_tool_dense_turns() {
+        let mut live_fold = json!({"id": "fold:run1", "kind": "fold", "count": 52});
+        live_fold["text"] = json!("52 tool calls");
+        let mut truncated_fold = json!({"id": "fold:run1", "kind": "fold", "count": 12});
+        truncated_fold["text"] = json!("12 tool calls");
+        let held = vec![json!({"id": "m1"}), live_fold.clone(), json!({"id": "@working:t"})];
+        let older_page = vec![json!({"id": "m0"}), json!({"id": "m1"}), truncated_fold];
+        let (merged, _, _) = splice_changed(held, older_page);
+        assert_eq!(ids(&merged), ["m0", "m1", "fold:run1", "@working:t"]);
+        assert_eq!(merged[2]["count"], 52, "must preserve newer live fold instead of overwriting with older truncated fold");
+        assert_eq!(merge_point(&merged, &[json!({"id": "m1"}), live_fold, json!({"id": "m2"})]), Some(1));
     }
 }
