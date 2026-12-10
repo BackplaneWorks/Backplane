@@ -1271,7 +1271,7 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
             "rooms": c_rooms, "bots": c_bots,
             "theme": setting(st, "ui.theme"),
             "notifySound": crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str)),
-            "mouse": json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}),
+            "mouse": json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"natural":setting(st,crate::mouse::NATURAL_SCROLL_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}),
             "browserStart": crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY)),
             "renaming": renaming, "deleting": deleting, "bot": null,
             "settings": if super::settings::is_open(&session) { super::settings::view(st, &session, hub_info) } else { Value::Null },
@@ -1401,7 +1401,7 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
             None => (rooms(st, far, un, hub), None, None),
         };
         let pages=json!([{"version":1,"hub":hub,"projects":projects_page,"active":null,"legacy":null}]);
-        let shown=json!({"projects":projects,"sidebarPages":pages,"nativeSidebar":1,"active":[],"legacy":[],"thread":shown_thread,"rooms":rooms_unfiltered,"bots":bots(st,far,un,hub,opts.now),"theme":setting(st,"ui.theme"),"notifySound":crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str)),"mouse":json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}),"browserStart":crate::settings::browser_start::url(setting(st,crate::settings::browser_start::KEY)),
+        let shown=json!({"projects":projects,"sidebarPages":pages,"nativeSidebar":1,"active":[],"legacy":[],"thread":shown_thread,"rooms":rooms_unfiltered,"bots":bots(st,far,un,hub,opts.now),"theme":setting(st,"ui.theme"),"notifySound":crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str)),"mouse":json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"natural":setting(st,crate::mouse::NATURAL_SCROLL_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}),"browserStart":crate::settings::browser_start::url(setting(st,crate::settings::browser_start::KEY)),
             "renaming":renaming,"deleting":deleting,"bot":null,"settings":if super::settings::is_open(&session) { super::settings::view(st,&session,hub_info) }else{Value::Null},"newRoom":super::botforms::new_room(st,hub,&session).unwrap_or(Value::Null),"newBot":super::botforms::new_bot(&session).unwrap_or(Value::Null),"projectHome":null});
         let mut shown=shown;
         shown["settingsPages"]=palette_pages_cached(); // Ctrl+K finds a Settings page by its name or another one while Settings is shut
@@ -1920,9 +1920,9 @@ mod state_tests {
     }
     #[test] fn the_mouse_settings_reach_the_picture_in_the_lean_copy() {
         let mut st=State::new(); st.lean=true;
-        for (k,v) in [("mouse.2d","legacy"),("mouse.3d","kicad;wheel=pan"),("mouse.invert","on"),("mouse.nav","threads")] { event(&mut st,json!({"$":"SettingSet","key":k,"value":v,"at":4})); }
+        for (k,v) in [("mouse.2d","legacy"),("mouse.3d","kicad;wheel=pan"),("mouse.invert","on"),("mouse.natural","off"),("mouse.nav","threads")] { event(&mut st,json!({"$":"SettingSet","key":k,"value":v,"at":4})); }
         let v=recent(&st,&params()).unwrap();
-        assert_eq!(v["shown"]["mouse"],json!({"2d":"legacy","3d":"kicad;wheel=pan","invert":"on","nav":"threads"}));
+        assert_eq!(v["shown"]["mouse"],json!({"2d":"legacy","3d":"kicad;wheel=pan","invert":"on","natural":"off","nav":"threads"}));
     }
     #[test] fn recent_lean_navigation_fields_follow_edits_and_deletions() {
         let mut st=State::new(); st.lean=true;

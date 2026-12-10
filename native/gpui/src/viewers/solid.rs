@@ -1348,7 +1348,7 @@ impl Render for SolidPage {
                 // what a wheel or two-finger scroll means is the table's (mouse.rs)
                 let (lines, x, y) = crate::mousecfg::delta(&e.delta);
                 let [pw, ph, _, ox, oy] = *this.size.lock().unwrap();
-                match crate::mousecfg::solid().scroll(crate::mousecfg::mods(&e.modifiers), lines, x, y, crate::mousecfg::invert()) {
+                match crate::mousecfg::solid().scroll_with(crate::mousecfg::mods(&e.modifiers), lines, x, y, crate::mousecfg::invert(), crate::mousecfg::natural_scroll()) {
                     crate::mouse::Scroll::Zoom { lines, y, ctrl } => {
                         let k = if lines { wheel_zoom(Some(y), 0.0, ctrl) } else { wheel_zoom(None, y, ctrl) };
                         // the pointer in panel coordinates, -1..1 with y up

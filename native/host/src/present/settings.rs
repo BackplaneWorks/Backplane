@@ -952,6 +952,8 @@ fn mouse(st: &State) -> Vec<Value> {
     let mut v = vec![row("Zoom direction", "Applies to the wheel and a trackpad's pinch in every viewer.", vec![btn("Normal", "setting", &format!("{}=off", m::INVERT_KEY), !m::inverted(set(st, m::INVERT_KEY, ""))), btn("Inverted", "setting", &format!("{}=on", m::INVERT_KEY), m::inverted(set(st, m::INVERT_KEY, "")))])];
     let nav = m::Nav::parse(set(st, m::NAV_KEY, ""));
     v.push(row("Back and forward buttons", "A mouse's two thumb buttons. Over a web page they are the page's own.", m::Nav::ALL.iter().map(|n| btn(n.label(), "setting", &format!("{}={}", m::NAV_KEY, n.name()), *n == nav)).collect()));
+    let nat = m::natural_scroll(set(st, m::NATURAL_SCROLL_KEY, ""));
+    v.push(row("Trackpad natural scroll", "Direction of two-finger scroll pan in board, schematic, and 3D viewers.", vec![btn("On", "setting", &format!("{}=on", m::NATURAL_SCROLL_KEY), nat), btn("Off", "setting", &format!("{}=off", m::NATURAL_SCROLL_KEY), !nat)]));
     for (kind, title) in [(Kind::Plot, "Board and schematic"), (Kind::Solid, "3D and STEP")] {
         let text = set(st, kind.key(), "");
         let s = Scheme::parse(kind, text);
@@ -1367,7 +1369,7 @@ fn mouse_page(st: &State) -> Vec<Value> {
     let mut v = vec![]; let mut section: Option<String> = None;
     for mut r in mouse(st) {
         let label = s(&r, "label").to_string();
-        if label == "Zoom direction" || label == "Back and forward buttons" { v.push(r); continue }
+        if label == "Zoom direction" || label == "Back and forward buttons" || label == "Trackpad natural scroll" { v.push(r); continue }
         if label == "Board and schematic" || label == "3D and STEP" {
             let note = s(&r, "note").replace("A preset sets every input below.", "A preset sets every input (each one is under Advanced).");
             r["note"] = json!(note); section = Some(format!("{label}: each input")); v.push(r); continue
@@ -1495,7 +1497,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
     ("KiCad", "path kicad-cli install cad pcb schematic board eda"), ("FreeCAD", "path install mechanical cad 3d step"), ("SolidCraft", "path install step cad 3d mechanical"), ("Mech tab", "mechanical viewer step 3d cad solidcraft freecad"),
     ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
-    ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Ordering", "buy it order boards parts purchase"),
+    ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Trackpad natural scroll", "scroll trackpad pan natural invert reverse direction macos"), ("Ordering", "buy it order boards parts purchase"),
     ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale proxy network remote"),
     ("Pair another computer", "link machine code cloud vm uberbot move agents sign in"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
     ("Share anonymous usage", "telemetry analytics privacy data"), ("Replay first run", "setup onboarding again"), ("Standing rules", "instructions always")];
@@ -2274,6 +2276,15 @@ mod tests {
         // a press is the generic setting action, as every other row of the page
         let o = act("h", &json!({"rid": 5}), "setting", "mouse.nav=off").unwrap();
         assert_eq!(o.cmds[0]["text"], json!(r#"{"id":5,"m":"setting.set","p":{"key":"mouse.nav","value":"off"}}"#));
+    }
+    #[test] fn trackpad_natural_scroll_row_defaults_on_and_toggles_mouse_natural() {
+        let row = |kv: &[(&str, &str)]| pg_rows("mouse", kv, json!({}), json!({})).into_iter().find(|r| r["label"] == "Trackpad natural scroll").expect("Trackpad natural scroll row");
+        let lit = |r: &Value| r["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(lit(&row(&[])), ["mouse.natural=on"]);
+        assert_eq!(lit(&row(&[("mouse.natural", "off")])), ["mouse.natural=off"]);
+        let labels: Vec<String> = pg_rows("mouse", &[], json!({}), json!({})).iter().map(|r| r["label"].as_str().unwrap_or("").to_string()).collect();
+        let at = |l: &str| labels.iter().position(|x| x == l).unwrap_or_else(|| panic!("{l} in {labels:?}"));
+        assert!(at("Trackpad natural scroll") > at("Back and forward buttons") && at("Trackpad natural scroll") < at("Board and schematic"));
     }
     #[test] fn the_mouse_page_round_trips_through_the_setting_and_the_picture() {
         // a press is the generic `setting key=value` carrying the whole text; the stored text comes back as the lit button and in the picture's `mouse`

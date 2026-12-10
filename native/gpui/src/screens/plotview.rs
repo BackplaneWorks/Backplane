@@ -1145,7 +1145,7 @@ pub fn canvas_el(cx: &mut Context<Backplane>, slot: usize, focus: Option<FocusHa
             let (Some(v), Some(b)) = (pv.view, pv.bounds) else { return };
             // what a wheel or two-finger scroll means is the table's (mouse.rs): a mouse's lines and a trackpad's pixels are told apart there
             let (lines, x, y) = crate::mousecfg::delta(&e.delta);
-            match crate::mousecfg::plot().scroll(crate::mousecfg::mods(&e.modifiers), lines, x, y, crate::mousecfg::invert()) {
+            match crate::mousecfg::plot().scroll_with(crate::mousecfg::mods(&e.modifiers), lines, x, y, crate::mousecfg::invert(), crate::mousecfg::natural_scroll()) {
                 Scroll::Pan { dx, dy } => { pv.view = Some(v.pan(dx, dy)); person_moved(this, slot); cx.notify(); }
                 Scroll::Zoom { lines, y, .. } => {
                     let d = if lines { y * 16. } else { y };
