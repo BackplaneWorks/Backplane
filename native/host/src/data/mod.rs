@@ -1376,7 +1376,7 @@ async fn deltas(hub: &Hub, lines: &[String], subs: &mut Subs) -> Vec<Value> {
             "ActivityLogged" => entry = {
                 let (tone, kind, sum) = (s(&e, "tone"), s(&e, "kind"), s(&e, "summary"));
                 if crate::present::thread::snap_line(sum).is_some() { restore_push(hub, &th, s(&e, "act")).await } // the turn's snapshot: no row; its message gains Restore to before this
-                else if (tone == "warn" || tone == "error") && !noise_shows(hub, &th, s(&e, "act")).await { None } // the same warning again
+                else if tone == "warn" && !noise_shows(hub, &th, s(&e, "act")).await { None } // the same warning again
                 else { act_entry(&th, s(&e, "act"), tone, kind, sum, ms(e["at"].as_u64().unwrap_or(0))) }
             },
             "AskOpened" => entry = Some(ask_entry_for(hub, &e, None).await),

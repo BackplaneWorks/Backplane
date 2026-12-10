@@ -835,8 +835,19 @@ pub(crate) fn folder_gone(cwd: &str, root: &str) -> Option<String> {
 fn start_failed(cli: &str, e: &str) -> (String, &'static str) { if e.starts_with(FOLDER_GONE) { (e.to_string(), "git") } else { (format!("could not start {cli}: {e}"), "spawn") } }
 /// A thread that waits for its worktree before it starts: made with a branch, or an improvement thread. One whose job found no repository (`skipped`) runs in the project folder.
 fn wants_worktree(id: &str, branch: &str, env: &str, skipped: bool) -> bool { !skipped && (id.starts_with("improvement-") || (!branch.is_empty() && env != "local")) }
+/// Whether a Codex top-level `error` event reports a missing/unresumable rollout (narrower than `session_gone` so recoverable
+/// startup warnings such as an MCP HTTP 404 "Session not found" cannot discard a valid session before `thread.started`).
+pub(crate) fn codex_error_session_gone(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    l.contains("no rollout found for thread")
+        || l.contains("rollout not found")
+        || (l.contains("thread/resume") && (l.contains("thread not found") || l.contains("no rollout found")))
+}
 /// Whether a provider's error says the session/conversation it was asked to resume no longer exists.
 pub(crate) fn session_gone(err: &str) -> bool {
+    if codex_error_session_gone(err) {
+        return true;
+    }
     let l = err.to_ascii_lowercase();
     if l.contains("no conversation found with session id")
         || l.contains("no recorded session found")
@@ -846,7 +857,7 @@ pub(crate) fn session_gone(err: &str) -> bool {
         return true;
     }
     // e.g. Antigravity (`agy`): `conversation "1dc9129b-3d61-464e-9673-8010422a9e76" not found`
-    for prefix in ["conversation \"", "conversation '", "session \"", "session '"] {
+    for prefix in ["conversation \"", "conversation '", "session \"", "session '", "thread \"", "thread '"] {
         let quote = prefix.as_bytes()[prefix.len() - 1] as char;
         let mut rest = l.as_str();
         while let Some(i) = rest.find(prefix) {
@@ -1653,6 +1664,7 @@ impl Actor {
         let at = now_s(); self.heard = Instant::now();
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut lost = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
         for l in ls {
+            if lost { break }
             if l.trim().is_empty() { continue }
             let raw = crate::store::clean(&l);
             let line = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| { self.ag.stats.bad_lines.fetch_add(1, Relaxed); Value::String(raw.to_string()) });
@@ -1663,7 +1675,12 @@ impl Actor {
             for v in re.shapes {
             if v["type"] == "bp.ask" { if let Some(e) = self.driver_ask(&v["request"], at).await { events.extend(e) } continue }
             if v["type"] == "thread.started" || v["type"] == "item.delta" || v["type"] == "item.completed" { self.resumed.clear() }
-            if v["type"] == "turn.failed" && self.can_retry_lost() && session_gone(codex_fail_msg(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
+            let is_lost = match v["type"].as_str() {
+                Some("turn.failed") => self.can_retry_lost() && session_gone(codex_fail_msg(&v)),
+                Some("error") => self.can_retry_lost() && codex_error_session_gone(codex_fail_msg(&v)),
+                _ => false,
+            };
+            if is_lost { lost = true; break } // the CLI never had the session: not a failed turn yet (session_lost)
             let fx = self.cx.codex_line(&v, &self.prov.clone(), &self.model.clone(), at);
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await;
@@ -2221,9 +2238,11 @@ impl Actor {
         }
         if self.cx.running {
             let code = e.code.or(e.signal.map(|s| 128 + s)).unwrap_or(1);
-            let why = match self.driver.as_ref().and_then(|d| d.exit_why(code)) { Some(w) => rules::exit_say(&w, code, &e.stderr), None => rules::exit_why(code) };
-            let why = if rules::sign_in_locked(&e.stderr) && !rules::sign_in_locked(&why) { rules::exit_say(&why, code, &e.stderr) } else { why }; // said on stderr only
-            self.fail_k(rules::sign_in_lock_say(why), "exit", &hub_id("x", now_s(), 0), true).await; // #1109: a stale refresh lock says so
+            let why = match self.driver.as_ref().and_then(|d| d.exit_why(code)) {
+                Some(w) => rules::exit_say(&w, code, &e.stderr),
+                None => rules::exit_why_stderr(code, &e.stderr),
+            };
+            self.fail_k(rules::sign_in_lock_say(why), "exit", &hub_id("x", now_s(), self.ag.seq()), true).await; // #1109: a stale refresh lock says so
         }
         self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear();
