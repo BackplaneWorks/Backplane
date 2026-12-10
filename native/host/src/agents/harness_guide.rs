@@ -93,7 +93,8 @@ Workflow:\n\
 1. Read the matching KiStack skill before editing schematics, symbols, footprints, or boards:\n{ks_list}\n\
 2. Use `kicad_edit {{path, ops}}` (or `create: true` for a new project in its own folder with matching `.kicad_pro`/`.kicad_pcb`/`.kicad_sch`). Never write `.kicad_pcb`, `.kicad_sch`, `.kicad_pro`, or `.kicad_dru` directly while KiCad is open. Backplane opens unopened documents automatically — never ask the person to open an editor or tab.\n\
 3. Ask before touching items or areas the person selected/edited in the last 2m (`person` field), and check `GetNotices` for `ISC_DEFERRED`/`IDS_DEFERRED` merges. Inspect saves with `viewer_show` / `viewer_render`.\n\
-4. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are already in your tool list for immediate use after creating a project. Board-only tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) appear on the next session after creating a new project; tell the person if a task needs them.\n\n\
+4. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are already in your tool list for immediate use after creating a project. Board-only tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) appear on the next session after creating a new project; tell the person if a task needs them.\n\
+5. To draw a whole schematic from a known circuit, follow the bundled `kicad-schematic-capture` skill: a block-local plan checked offline with `{{plan_check}}` (ERC pin types, PWR_FLAGs, overlaps, the expected netlist), drawn with `{{plan_apply}}`, then `{{audit}}`, `{{nets}}` and `{{render}}`; `{{pins}}` gives any library symbol's pins and `{{localsym}}` a project copy with pin types fixed.\n\n\
 ## Complete `kicad_edit` Op Reference\n{ops_ref}",
                 ag.host.kicad.status, ag.host.kicad.version, ag.host.kicad.cli
             )

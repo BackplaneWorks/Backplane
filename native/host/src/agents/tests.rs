@@ -2115,6 +2115,33 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     assert!(!ok && r["error"].as_str().unwrap().contains(T2) && !Path::new(&other).exists(), "{r}");
     ag.shutdown();
 }
+/// kicad_edit's schematic capture ops (kicad/sch_tool.rs): the offline ones are answered without KiCad and alone; plan_apply is refused,
+/// with nothing created, while its plan has findings.
+#[tokio::test(flavor = "multi_thread")] async fn kicad_edit_answers_schematic_capture_ops_without_kicad() {
+    use crate::files::kicad::sch_tests::{hdr_block, reg_block, write_libs};
+    let (_hub, ag, _h, w) = locks_up("kcapture", |_| String::new()).await;
+    let dir = format!("{}/boards/cap", w.display()); write_libs(Path::new(&dir)); let sch = format!("{dir}/cap.kicad_sch");
+    // a library symbol's pins in plan units, from the project's own library, with no schematic there yet
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "ops": [{"pins": "T:REG"}]})).await;
+    assert!(ok, "{r}"); assert_eq!(r["saved"], json!(false));
+    assert!(r["results"][0]["pins"][0]["units"][0]["pins"].as_array().unwrap().iter().any(|p| p["name"] == "VIN" && p["at"] == json!([-6, -2])), "{r}");
+    // they go alone
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "ops": [{"pins": "T:REG"}, {"find": {"kind": "symbol"}}]})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("call of their own"), "{r}");
+    let good = json!({"path": sch, "paper": "auto", "title": "t", "blocks": [reg_block(true, None), hdr_block()]});
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "ops": [{"plan_check": {"plan": good}}]})).await;
+    assert!(ok && r["results"][0]["clean"] == json!(true), "{r}");
+    // a plan with findings is not drawn, and create makes nothing for it
+    let bad = json!({"path": sch, "blocks": [reg_block(false, None), hdr_block()]});
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "create": true, "ops": [{"plan_apply": {"plan": bad}}]})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("NOT APPLIED") && !Path::new(&sch).exists(), "{r}");
+    assert!(r["findings"].as_array().unwrap().iter().any(|g| g["kind"] == "needs_pwr_flag"), "{r}");
+    // a project copy of a symbol with a pin retyped
+    let (ok, r) = ag.tool_kicad_edit(T1, &json!({"path": sch, "ops": [{"localsym": {"symbol": "T:REG", "pins": {"4": "input"}}}]})).await;
+    assert!(ok && r["results"][0]["localsym"] == json!("cap:REG"), "{r}");
+    assert!(std::fs::read_to_string(format!("{dir}/cap.kicad_sym")).unwrap().contains("(pin input line"));
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_document_lock_held_by_a_crashed_or_idle_thread_is_cleared() {
     let seed = |w: &Path| { let p = w.join("b.kicad_pcb"); std::fs::write(p, "x").unwrap(); String::new() };
     let (hub, ag, _h, w) = locks_up("lkd", seed).await;

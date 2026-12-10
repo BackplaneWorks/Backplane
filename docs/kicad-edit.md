@@ -242,6 +242,26 @@ text style, a zone's outline and every setting the row does not show stay as the
 (KiCad refills it), a footprint without its body unless a field in it changed, a symbol without its library body; a
 symbol is updated on its own sheet, so one `set` reaches every sheet of a hierarchy.
 
+## Schematic capture
+
+Seven ops draw and check a whole schematic from a plan (`src/kicad/sch_tool.rs`, `sch_plan.rs`, `sch_audit.rs`,
+`sch_sym.rs`); the bundled `kicad-schematic-capture` skill is the workflow and `references/plan-format.md` in it the plan's
+fields and worked patterns. Six of them do not open the document in KiCad: they go in a call of their own (mixed with
+other ops, or with `create`, the call is refused) and are answered with `saved: false`, `served_by: null`.
+
+| Op | What it does |
+|---|---|
+| `{pins: "Lib:Sym" or [...] or {symbols, rot?, mirror?: "x"\|"y", unit?, at?, mm?}}` | Each library symbol's pins per unit: number, name, type, the side it leaves the body, its offset from the symbol's `at` in plan units (1.27 mm, y down; `mm: true` for millimetres, `at` for sheet places), hidden; the body box; description, footprint, power. KiCad's own transform (rotation counter-clockwise, then mirror). Libraries: the project's `sym-lib-table` (`${KIPRJMOD}`, `*_SYMBOL_DIR`), a `.kicad_sym` in the project folder, then the runtime's installed libraries; `extends` resolved. A name not found answers the nearest names. |
+| `{localsym: {symbol: "Lib:Sym", pins: {"5": "input"} or ["5=input"], nick?}}` | A project copy of the symbol (and the symbol it `extends`) with those pins retyped, in `<project>/<nick>.kicad_sym` (nick defaults to the project folder's name, and may not be an installed library's), entered in the project's `sym-lib-table`; a symbol of the same name in it is replaced. For an ERC pin conflict the drawing cannot cure (a strap pin typed bidirectional tied to a rail). Answers `next: {reload_library: nick}` for a KiCad that has the project open. |
+| `{plan_check: {plan, expect?, partial?, layout?, nets?, max?}}` | The plan (inline, or the absolute path of its `.json`) laid out and checked without KiCad: blocks sized and arranged on the paper clear of the frame and title block (`rows` answered), cross-block nets promoted to global labels, then every finding: KiCad's ERC pin-type matrix (`pin_conflict`), `needs_pwr_flag` / `flag_not_needed`, `pin_unconnected`, `wire_end_free`, `wire_over_pin`, `stub_joins`, text over text/pins/symbols/wires, `symbol_overlap`, `no_room`, `out_of_bounds`, missing `fp`/`mpn`, and as advice `text_tight`, `wire_cross`, `wire_detour`, `wire_long`; with `expect` (text `NAME: REF.PIN ...`, its file, or `{name: [pins]}`) the netlist diff (`pin_missing`, `net_split`, `net_extra`, `net_name`...; `partial` compares only the parts drawn so far). Places are in plan units, block-local: `[12, -6] in "MCU"`. Answers `clean`, `stats`, `rows`, `counts`, `findings` grouped by kind with the fix, `summary`. |
+| `{plan_apply: {plan, expect?, force?, clear?}}` | The plan drawn in the call's one commit: refused with the findings, nothing changed, while `plan_check` would find any (`force: true` draws it anyway). Expanded in the hub into ordinary ops: on an existing sheet the old drawing deleted first (`clear: false` keeps it) and `page_settings` / `title_block` set; with `create: true` the plan's paper and title block become the new file's. Then symbols (multi-unit parts, fields placed per unit, power symbols `#PWR`, flags `#FLG`), wires, junctions, labels with `dir`, no-connects, block rectangles and titles, notes, the net-colour legend, and the net classes with their colours, every `add` with `fit: false`. It may share a call with other ops. |
+| `{audit: {erc?, max?}}` | The saved sheets (the root and every sub-sheet) read back and checked as `plan_check` checks a plan (pins unconnected, wire ends free, text over text, overlaps, off-grid, power orientation, out of bounds), plus `kicad-cli sch erc` (`erc: false` leaves it out). Answers `AUDIT CLEAN` or the findings grouped by kind. |
+| `{nets: {expect?}}` | KiCad's own netlist of the saved schematic (`kicad-cli sch export netlist`), as `NAME: REF.PIN ...` rows; with `expect` the diff and `NETLIST MATCHES` or what differs. |
+| `{render: {blocks?, boxes?: [[x, y, w, h]], dpi?, inline?}}` | The saved sheet as a PNG, and each block rectangle (`blocks: false` leaves them out) and each `boxes` area (mm) zoomed, through `viewer_render`'s renderer; the pictures come back inline unless `inline: false`. |
+
+`plan_apply` checks the plan again before drawing, so a plan cannot reach the sheet with a finding unless `force` says so. The
+plan, not the sheet, is the source: a redraw after a fix starts from an empty sheet, and a hand edit made since is gone.
+
 ## kicad_ipc, made forgiving
 
 `kicad_ipc` stays the raw way in, for what `kicad_edit` lacks. Three things no longer cost a request each
@@ -262,7 +282,8 @@ symbol is updated on its own sheet, so one `set` reaches every sheet of a hierar
 ## Tests
 
 `cargo test kedit` (the rules and the driver against a stand-in KiCad) and `cargo test kroute` (the shapes, the router
-and the placement, pure). Against a real KiCad: `python3 test/kipc_bench/bench.py e2e WORK` runs each benchmark task as
+and the placement, pure), and `cargo test sch_tests` (schematic capture: pins, the plan's layout, findings, netlist diff, ops, localsym and
+audit against a small library written by the test). Against a real KiCad: `python3 test/kipc_bench/bench.py e2e WORK` runs each benchmark task as
 one `kicad_edit` call and compares the saved files with the reference item for item; with
 `KIPC_BENCH_TASKS=test/kipc_bench/tasks2.json` it runs the design tasks (route, place, a schematic group, a footprint
 exchange, a real 8-layer board) as the fewest calls and holds each to its rules: DRC or ERC with nothing new, every net

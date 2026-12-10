@@ -244,6 +244,29 @@ impl Agents {
         let path = a["path"].as_str().unwrap_or("");
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit") }
         let creating = !a["create"].is_null() && a["create"] != json!(false);
+        // schematic capture (kicad/sch_tool.rs): pins, localsym, plan_check, audit, nets and render are answered without KiCad;
+        // plan_apply becomes the ordinary ops that draw the plan, in this call's one commit
+        use crate::files::kicad::sch_tool;
+        let all_ops: Vec<Value> = a["ops"].as_array().cloned().unwrap_or_default();
+        let offline = all_ops.iter().filter(|o| sch_tool::offline_verb(o).is_some()).count();
+        if offline > 0 {
+            if offline != all_ops.len() || creating { return fail("pins, localsym, plan_check, audit, nets and render are answered without opening the document: send them in a call of their own, with no other ops and no create") }
+            let routed = kc::route(path);
+            if all_ops.iter().any(|o| sch_tool::offline_verb(o) == Some("localsym")) {
+                let lib = std::path::Path::new(&routed).with_file_name("sym-lib-table").to_string_lossy().into_owned();
+                if let Err(e) = self.write_guard(thread, &lib).await { return fail(&e) }
+            }
+            return sch_tool::offline(&self.hub, &routed, &all_ops).await
+        }
+        let expanded;
+        let a = if sch_tool::has_plan_apply(&a["ops"]) {
+            let (routed, root, a2) = (kc::route(path), crate::files::kicad::ipc::runtime(&self.hub).await.root, a.clone());
+            match tokio::task::spawn_blocking(move || { let libs = sch_tool::libs_for(&routed, &root); let existing = std::fs::read(&routed).ok(); sch_tool::expand(&a2, &libs, existing.as_deref()) }).await {
+                Ok(Ok(v)) => { expanded = v; &expanded }
+                Ok(Err(e)) => return (false, e),
+                Err(e) => return fail(&e.to_string()),
+            }
+        } else { a };
         let no_ops = a["ops"].as_array().map_or(a["ops"].is_null(), |o| o.is_empty());
         // a new file is planned before anything else is asked: a path that exists, a second project in a folder or a bad setting is refused here
         if creating { if let Err(e) = self.kicad_create_plan(thread, path, &a["create"]).await { return fail(&e) } }
