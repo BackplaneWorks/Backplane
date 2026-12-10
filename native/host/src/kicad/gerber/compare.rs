@@ -69,16 +69,33 @@ impl Grid {
     }
 }
 
-/// The cells set in `a` and not in `b`, less the slack: a cell counts when every cell within SLACK of it does too.
-fn only(a: &Grid, b: &Grid, keep: Option<&Grid>) -> Vec<bool> {
-    let (w, h) = (a.w, a.h);
-    let raw: Vec<bool> = (0..w * h).map(|k| a.bits[k] && !b.bits[k] && keep.map_or(true, |o| !o.bits[k])).collect();
-    // the square of side 2 SLACK + 1 all set: rows first (a run of that length), then columns
+/// Erode `raw` (`w x h` row-major) by a `(2*SLACK + 1)` square: a cell stays set iff every cell within `SLACK` of it is set.
+/// Streams in a single row-major pass with an `O(w)` column-run vector (no 2D intermediate grid and no column-major cache misses).
+/// Returns `None` when no eroded cells remain.
+fn erode(raw: &[bool], w: usize, h: usize) -> Option<Vec<bool>> {
     let run = 2 * SLACK + 1;
-    let mut rows = vec![false; w * h];
-    for j in 0..h { let mut n = 0usize; for i in 0..w { n = if raw[j * w + i] { n + 1 } else { 0 }; if n >= run { rows[j * w + i - SLACK] = true } } }
-    let mut out = vec![false; w * h];
-    for i in 0..w { let mut n = 0usize; for j in 0..h { n = if rows[j * w + i] { n + 1 } else { 0 }; if n >= run { out[(j - SLACK) * w + i] = true } } }
+    if w < run || h < run { return None }
+    let mut col_run = vec![0usize; w];
+    let mut out: Option<Vec<bool>> = None;
+    for j in 0..h {
+        let row = &raw[j * w..(j + 1) * w];
+        let mut hrun = 0usize;
+        for (i, &v) in row.iter().enumerate() {
+            hrun = if v { hrun + 1 } else { 0 };
+            if i >= SLACK {
+                let c = i - SLACK;
+                if hrun >= run {
+                    col_run[c] += 1;
+                    if col_run[c] >= run {
+                        let dst = out.get_or_insert_with(|| vec![false; w * h]);
+                        dst[(j - SLACK) * w + c] = true;
+                    }
+                } else {
+                    col_run[c] = 0;
+                }
+            }
+        }
+    }
     out
 }
 /// The places (boxes, mm) where cells are set: connected groups (8 ways), each grown back by the slack.
@@ -252,12 +269,12 @@ fn one_layer(gerber: &[Item], board_items: &[Item], pads: &[(Pt, &str)], b: [f32
     }
     // the Gerber's, in order: a clear (a tint) takes away what is under it
     for it in &g_items { gg.draw(&it.prim, !matches!(it.prim, Prim::Tint { .. })) }
-    let mut either = Grid::new(b); for k in 0..either.bits.len() { either.bits[k] = need.bits[k] || may.bits[k] }
-    let removed = places(&need, &only(&need, &gg, None));
-    let added = places(&gg, &only(&gg, &either, None));
-    // the differences as themselves: the cells that differ, within each place, on the layer they are of
-    let raw_removed: Vec<bool> = (0..need.bits.len()).map(|k| need.bits[k] && !gg.bits[k]).collect();
-    let raw_added: Vec<bool> = (0..gg.bits.len()).map(|k| gg.bits[k] && !either.bits[k]).collect();
+    // compute raw differences once (reused for erosion, item attribution, and mark shapes) without allocating a full `either` grid
+    let raw_removed: Vec<bool> = need.bits.iter().zip(&gg.bits).map(|(&n, &g)| n && !g).collect();
+    let raw_added: Vec<bool> = gg.bits.iter().zip(need.bits.iter().zip(&may.bits)).map(|(&g, (&n, &m))| g && !n && !m).collect();
+    drop(may);
+    let removed = erode(&raw_removed, need.w, need.h).map_or_else(Vec::new, |cells| places(&need, &cells));
+    let added = erode(&raw_added, gg.w, gg.h).map_or_else(Vec::new, |cells| places(&gg, &cells));
     let all: Vec<Place> = removed.iter().map(|r| Place { b: *r, board: true, gerbers: false, what: String::new() }).chain(added.iter().map(|r| Place { b: *r, board: false, gerbers: true, what: String::new() })).collect();
     let mut out = merge(all);
     for (i, p) in out.iter_mut().enumerate() {
@@ -365,5 +382,28 @@ mod tests {
         let gerb = vec![it(12, Prim::Circ { c: p(3.0, 1.0), r: 0.3, w: 0.0, fill: true })];
         let (_, l) = compare(&gerb, &board);
         assert_eq!(l[0].places[0].what, "track on SDA near U5");
+    }
+    #[test] fn row_major_erode_matches_naive_box_erosion_bit_for_bit() {
+        let naive = |raw: &[bool], w: usize, h: usize| -> Vec<bool> {
+            let mut out = vec![false; w * h];
+            for j in SLACK..h.saturating_sub(SLACK) {
+                for i in SLACK..w.saturating_sub(SLACK) {
+                    let ok = (j - SLACK..=j + SLACK).all(|y| (i - SLACK..=i + SLACK).all(|x| raw[y * w + x]));
+                    out[j * w + i] = ok;
+                }
+            }
+            out
+        };
+        assert_eq!(erode(&[true; 16], 4, 4), None, "smaller than 2*SLACK+1 erodes to nothing");
+        let (w, h) = (23, 19);
+        assert_eq!(erode(&vec![false; w * h], w, h), None, "empty diff allocates nothing");
+        let mut raw = vec![false; w * h];
+        // exact 5x5 block at top-left, 6x7 block near bottom-right, plus 4x8 thin strip that must vanish
+        for j in 0..5 { for i in 0..5 { raw[j * w + i] = true; } }
+        for j in 12..19 { for i in 16..22 { raw[j * w + i] = true; } }
+        for j in 2..10 { for i in 8..12 { raw[j * w + i] = true; } }
+        raw[15 * w + 18] = false; // single-cell hole inside block
+        let got = erode(&raw, w, h).expect("non-empty erosion");
+        assert_eq!(got, naive(&raw, w, h));
     }
 }
