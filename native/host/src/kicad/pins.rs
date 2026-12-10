@@ -224,7 +224,7 @@ pub async fn refresh(hub: &Arc<Hub>) -> bool {
     read
 }
 fn write_cache(d: &Path, raw: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(d)?; let t = d.join("pins.json.new"); std::fs::write(&t, raw)?; std::fs::rename(&t, d.join("pins.json"))
+    std::fs::create_dir_all(d)?; let t = d.join("pins.json.new"); std::fs::write(&t, raw)?; crate::plat::fs::rename(&t, d.join("pins.json"))
 }
 
 #[cfg(test)]

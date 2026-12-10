@@ -73,7 +73,7 @@ pub fn save(path: &str, bytes: &[u8]) -> Result<(), String> {
     if let Some(d) = p.parent().filter(|d| !d.as_os_str().is_empty()) { std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?; }
     let tmp = p.with_extension(format!("{}.bp-part", p.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()));
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, p).map_err(|e| { let _ = std::fs::remove_file(&tmp); format!("{path}: {e}") })
+    crate::plat::fs::rename(&tmp, p).map_err(|e| { let _ = std::fs::remove_file(&tmp); format!("{path}: {e}") })
 }
 
 /// Marks every `UniqueID=` already in a file as used, so new ids never repeat one.
