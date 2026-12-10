@@ -328,7 +328,7 @@ fn save(hub: &Hub, pro: &str, p: &Proj) {
     let f = cache_file(hub, pro);
     let _ = std::fs::create_dir_all(cache_dir(hub));
     let tmp = f.with_extension("tmp");
-    if std::fs::write(&tmp, v.to_string()).is_ok() { let _ = std::fs::rename(&tmp, &f); }
+    if std::fs::write(&tmp, v.to_string()).is_ok() { let _ = crate::plat::fs::rename(&tmp, &f); }
 }
 fn load(hub: &Hub, pro: &str, p: &mut Proj) {
     let Some(v) = std::fs::read_to_string(cache_file(hub, pro)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return };
