@@ -164,7 +164,15 @@ fn tree_rows<'a>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &Has
 }
 
 // ---- one project ---------------------------------------------------------------------------------------------------------
-fn swipe(label: &str, action: &str, value: String, tone: &str, options: Vec<Value>) -> Value { json!({"label": label, "action": action, "value": value, "tone": tone, "options": options}) }
+fn swipe(label: &str, action: &str, value: String, tone: &str, options: Vec<Value>) -> Value {
+    let mut m = serde_json::Map::with_capacity(5);
+    m.insert("label".into(), Value::String(label.into()));
+    m.insert("action".into(), Value::String(action.into()));
+    m.insert("value".into(), Value::String(value));
+    m.insert("tone".into(), Value::String(tone.into()));
+    m.insert("options".into(), Value::Array(options));
+    Value::Object(m)
+}
 
 fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
     let id = r.id; let t = r.t; let qid = q(o, id);
@@ -182,8 +190,22 @@ fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
     let title = if t.title == "New thread" { "New thread".to_string() } else { t.title.clone() };
     let sig = signal::of_thread(st, id).unwrap_or(0);
     let disp = signal::display_name(st, sig, id);
-    json!({"depth": r.depth, "expanded": r.expanded, "children": r.children, "id": qid, "title": title, "state": state_word(t), "ago": when,
-           "agents": agents_note(st, id), "pinned": t.pinned, "status": disp, "want": want(st, id, disp), "canChild": !t.deleted, "lead": lead, "trail": trail})
+    let mut m = serde_json::Map::with_capacity(14);
+    m.insert("depth".into(), json!(r.depth));
+    m.insert("expanded".into(), Value::Bool(r.expanded));
+    m.insert("children".into(), json!(r.children));
+    m.insert("id".into(), Value::String(qid));
+    m.insert("title".into(), Value::String(title));
+    m.insert("state".into(), Value::String(state_word(t).into()));
+    m.insert("ago".into(), Value::String(when));
+    m.insert("agents".into(), Value::String(agents_note(st, id)));
+    m.insert("pinned".into(), Value::Bool(t.pinned));
+    m.insert("status".into(), Value::String(disp.into()));
+    m.insert("want".into(), Value::String(want(st, id, disp).into()));
+    m.insert("canChild".into(), Value::Bool(!t.deleted));
+    m.insert("lead".into(), Value::Array(lead));
+    m.insert("trail".into(), Value::Array(trail));
+    Value::Object(m)
 }
 
 /// Side.want (0.14): what a red row wants, said where its age goes: "approval" (a permission waits), "question" (an ask is open), "failed"
@@ -586,7 +608,7 @@ impl Plan<'_> {
                 let shelf=match shelf_at(r.t,until,o.now) { Shelf::Settled=>1,Shelf::Snoozed=>2,Shelf::Hidden=>3,_=>0 };
                 thread_json(st,o,r,shelf,until)
             }).collect();
-            project[kind]=json!(values); project[page]=pager;
+            project[kind]=Value::Array(values); project[page]=pager;
         }
         Some(project)
     }
@@ -712,11 +734,12 @@ pub fn merge_rows(a: Vec<Value>, b: Vec<Value>, key: &dyn Fn(&str) -> i128) -> V
 }
 /// A linked machine's project (`far`, its rows labelled) shown in this hub's project of the same repository: its rows merged into each
 /// shelf (`key(kind, row id)`), its counts added. This hub's pagers stay (the linked rows are their own first page).
-pub fn join_project(local: &mut Value, far: Value, key: &dyn Fn(&str, &str) -> i128) {
+pub fn join_project(local: &mut Value, mut far: Value, key: &dyn Fn(&str, &str) -> i128) {
     for (kind, page) in [("threads", "threadsPage"), ("snoozed", "snoozedPage"), ("settled", "settledPage"), ("archived", "archivedPage")] {
-        let a = local[kind].as_array().cloned().unwrap_or_default(); let b = far[kind].as_array().cloned().unwrap_or_default();
-        local[kind] = json!(merge_rows(a, b, &|id| key(kind, id)));
-        if local[page].is_null() && !far[page].is_null() { local[page] = far[page].clone(); }
+        let a = match local[kind].take() { Value::Array(v) => v, _ => vec![] };
+        let b = match far[kind].take() { Value::Array(v) => v, _ => vec![] };
+        local[kind] = Value::Array(merge_rows(a, b, &|id| key(kind, id)));
+        if local[page].is_null() && !far[page].is_null() { local[page] = far[page].take(); }
     }
     for n in ["settledCount", "archivedCount"] { local[n] = json!(local[n].as_u64().unwrap_or(0) + far[n].as_u64().unwrap_or(0)); }
     local["shelf"] = json!(format!("Settled {}", local["settledCount"].as_u64().unwrap_or(0)));
