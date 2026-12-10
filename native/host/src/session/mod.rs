@@ -86,7 +86,13 @@ fn page_json(thread: &str, before: u64, pg: &crate::model::Page) -> Value {
         Value::String(r.text.clone()),
         Value::String(r.at.to_string()),
     ])).collect();
-    json!({"thread":thread,"before":before,"below":pg.below,"above":pg.above,"rows":rows})
+    let mut m = Map::with_capacity(5);
+    m.insert("thread".into(), Value::String(thread.to_string()));
+    m.insert("before".into(), json!(before));
+    m.insert("below".into(), json!(pg.below));
+    m.insert("above".into(), json!(pg.above));
+    m.insert("rows".into(), Value::Array(rows));
+    Value::Object(m)
 }
 
 fn target_valid(t: &Value) -> bool {
@@ -259,7 +265,12 @@ impl Hub {
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
         // (an unknown bot, room or project: STALE_VIEW), answered before anything is stored
         if let Some(code) = policy_error(&pol) { return vec![error(&id, code)] }
-        if let Some(o) = pol.as_object_mut() { o.remove("refused"); o.remove("stale"); }
+        let (snap_id, inv_id) = if let Some(o) = pol.as_object_mut() {
+            o.remove("refused"); o.remove("stale");
+            let s = o.remove("_snapId").and_then(|v| v.as_u64()).unwrap_or(0);
+            let i = o.remove("_invId").and_then(|v| v.as_u64()).unwrap_or(0);
+            (s, i)
+        } else { (0, 0) };
         actor::local_out(c.client, &view_id, &p["target"], &mut pol);
         actor::apply_in_place(c.client, &view_id, &p, &mut pol);
         actor::mask_page_reply(&p, &mut pol);
@@ -273,8 +284,13 @@ impl Hub {
             Box::pin(self.enrich_shown(o)).await;
         }
         if let (Some(w), Some(o)) = (window, result.as_object_mut()) { if o.contains_key("window") { o.insert("window".into(), w); } }
-        let result = Self::delta_reply(c, &p, result);
-        let answer = json!({"t":"reply","id":id,"ok":true,"result":result});
+        let result = Self::delta_reply(c, &p, result, snap_id, inv_id);
+        let mut answer_map = Map::with_capacity(4);
+        answer_map.insert("t".into(), Value::String("reply".into()));
+        answer_map.insert("id".into(), id.clone());
+        answer_map.insert("ok".into(), Value::Bool(true));
+        answer_map.insert("result".into(), result);
+        let answer = Value::Object(answer_map);
         if p.get("viewControl") != Some(&json!(1)) { return vec![answer] } // as the JS hub: sent whole, the client refuses it
         // Measure serialized byte length without allocating a full JSON String unless segmentation is actually needed.
         struct CountLimit { n: usize, limit: usize }
@@ -298,7 +314,12 @@ impl Hub {
         let mut picture = Map::new();
         if let Some(s) = answer["result"].get("shown") { picture.insert("shown".into(), s.clone()); }
         picture.insert("controlId".into(), id.clone());
-        out.push(json!({"t":"reply","id":id,"ok":true,"result":picture}));
+        let mut pic_reply = Map::with_capacity(4);
+        pic_reply.insert("t".into(), Value::String("reply".into()));
+        pic_reply.insert("id".into(), id);
+        pic_reply.insert("ok".into(), Value::Bool(true));
+        pic_reply.insert("result".into(), Value::Object(picture));
+        out.push(Value::Object(pic_reply));
         out
     }
 
@@ -438,8 +459,13 @@ impl Hub {
 
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets
     /// the ops from it ({"viewDelta":{version, base, token, ops}}) in place of the body's fields, else the whole body
-    /// with a token to name it. The last three bodies of the view are kept.
-    fn delta_reply(c: &mut Conn, p: &Value, mut result: Value) -> Value {
+    /// with a token to name it. The last sixteen bodies of the view are kept.
+    fn delta_reply(c: &mut Conn, p: &Value, mut result: Value, snap_id: u64, inv_id: u64) -> Value {
+        const SNAP_SHOWN_KEYS: &[&str] = &[
+            "projects", "sidebarPages", "rooms", "bots", "machines", "sections", "sideTabs",
+            "jump", "groupsTo", "active", "activeSettled", "legacy", "conversationHistory", "olderProjects",
+        ];
+        const INV_SHOWN_KEYS: &[&str] = &["rooms", "groupsTo", "jump"];
         let offered = p["viewDelta"]["version"] == json!(1);
         let rev = p["requestRevision"].as_u64().unwrap_or(0);
         if !(offered && result["remoteReady"] == json!(true) && result.get("shown").is_some() && result.get("nextTarget").is_none() && rev > 0) { return result }
@@ -453,9 +479,18 @@ impl Hub {
         }
         let body = Value::Object(body);
         let draft = p["session"]["drafts"][p["session"]["sel"].as_str().unwrap_or("")].as_str().unwrap_or("").to_string();
-        let old = if base.is_empty() { None } else { c.sent.iter().find(|(t, _)| *t == base).map(|(_, b)| b) };
+        let old = if base.is_empty() { None } else { c.sent.iter().find(|(t, _, _, _)| *t == base) };
         let mut meta = Map::new(); meta.insert("version".into(), json!(1));
-        let out = match old.and_then(|b| crate::delta::diff(b, &body)) {
+        let out = match old.and_then(|(_, b, old_snap, old_inv)| {
+            let skip: &[&str] = if *old_snap != 0 && *old_snap == snap_id {
+                SNAP_SHOWN_KEYS
+            } else if *old_inv != 0 && *old_inv == inv_id {
+                INV_SHOWN_KEYS
+            } else {
+                &[]
+            };
+            crate::delta::diff_skip_shown(b, &body, skip)
+        }) {
             Some(ops) => {
                 meta.insert("base".into(), json!(base)); meta.insert("token".into(), json!(token)); meta.insert("ops".into(), crate::delta::ops_json(&ops, &draft));
                 if let Some(o) = result.as_object_mut() { o.insert("viewDelta".into(), Value::Object(meta)); }
@@ -475,7 +510,7 @@ impl Hub {
                 result
             }
         };
-        c.sent.retain(|(t, _)| *t != token); c.sent.insert(0, (token, body)); c.sent.truncate(SENT_KEEP);
+        c.sent.retain(|(t, _, _, _)| *t != token); c.sent.insert(0, (token, body, snap_id, inv_id)); c.sent.truncate(SENT_KEEP);
         out
     }
 

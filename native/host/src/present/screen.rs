@@ -60,12 +60,19 @@ impl WorldKey {
     }
 }
 
+static NEXT_CACHE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+#[inline]
+fn next_cache_id() -> u64 {
+    NEXT_CACHE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct InvariantKey {
     world: WorldKey,
     hub: String,
 }
 struct InvariantEntry {
+    id: u64,
     key: InvariantKey,
     rooms: Vec<Value>,
     groups_to: Value,
@@ -92,9 +99,12 @@ struct SidebarSnapKey {
     mpick: String,
     side_sel: String,
     open_bools: Vec<(String, bool)>,
-    now_s: u64,
 }
 struct SidebarSnap {
+    id: u64,
+    inv_id: u64,
+    valid_from: u64,
+    valid_until: u64,
     key: SidebarSnapKey,
     projects: Value,
     sidebar_pages: Value,
@@ -117,13 +127,106 @@ struct SidebarSnap {
 #[derive(Default)]
 struct RecentCache {
     join: Option<(WorldKey, Arc<super::merged::Join>, Arc<Vec<super::merged::RegProject>>)>,
-    invariant: Option<InvariantEntry>,
-    sidebar: Option<SidebarSnap>,
+    invariant: Option<Arc<InvariantEntry>>,
+    sidebar: Option<Arc<SidebarSnap>>,
 }
 
 fn palette_pages_cached() -> Value {
     static PAGES: OnceLock<Value> = OnceLock::new();
     PAGES.get_or_init(super::settings::palette_pages).clone()
+}
+
+#[inline]
+fn ago_next_change(now: u64, at: u64) -> u64 {
+    let s = now.saturating_sub(at);
+    if s < 60 {
+        at.saturating_add(60)
+    } else if s < 3600 {
+        at.saturating_add((s / 60 + 1) * 60)
+    } else if s < 86400 {
+        at.saturating_add((s / 3600 + 1) * 3600)
+    } else {
+        at.saturating_add((s / 86400 + 1) * 86400)
+    }
+}
+
+/// Earliest `now_s` strictly greater than `now` at which any time-dependent label or threshold
+/// inside `SidebarSnap` (`ago`, bot talking/resting, snooze, wait, swarm stale, recent/active/quiet cutoffs)
+/// could change without a state mutation. Capped at `now + 60`.
+fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, now: u64) -> u64 {
+    if !setting(st, "home.moving").is_empty()
+        || !setting(st, super::sections::SWEPT).is_empty()
+        || st.settings_prefix(super::sections::WAIT).next().is_some()
+        || st.settings_prefix(super::sections::ORDER_STATE).next().is_some()
+    {
+        return now.saturating_add(1);
+    }
+    let mut until = now.saturating_add(60);
+    let mut cap = |t: u64| {
+        if t > now && t < until {
+            until = t;
+        }
+    };
+    const THRESHOLDS: [u64; 6] = [
+        900,
+        crate::sidebar::SWARM_STALE,
+        super::home::RECENT,
+        259_200,
+        7 * 86400,
+        14 * 86400,
+    ];
+    for s in std::iter::once(st).chain(far.iter().map(|(_, f)| *f)) {
+        for b in s.bots_nav.values() {
+            cap(b.talked.saturating_add(61));
+            if let Some(t) = s.threads.get(&b.thread) {
+                cap(t.activity.saturating_add(901));
+            }
+        }
+        for &su in s.snooze_until.values() {
+            if su > now {
+                cap(su);
+                let rem = su - now;
+                if rem >= 60 {
+                    let step = if rem < 3600 { rem % 60 } else if rem < 86400 { rem % 3600 } else { rem % 86400 };
+                    cap(now.saturating_add(step + 1));
+                }
+            }
+        }
+        for r in s.rooms_nav.values() {
+            if r.swarm() && r.last > 0 {
+                cap(ago_next_change(now, r.last));
+                cap(r.last.saturating_add(crate::sidebar::SWARM_STALE));
+            }
+        }
+        for t in s.threads.values() {
+            if t.deleted { continue; }
+            if t.activity > 0 {
+                cap(ago_next_change(now, t.activity));
+                for thresh in THRESHOLDS {
+                    cap(t.activity.saturating_add(thresh));
+                }
+            }
+            if t.settled_at > 0 {
+                cap(t.settled_at.saturating_add(259_200));
+            }
+        }
+    }
+    for (_, v) in st.settings_prefix("sidebar.visit.") {
+        if let Ok(va) = v.parse::<u64>() {
+            cap(va.saturating_add(259_200));
+            cap(va.saturating_add(14 * 86400));
+        }
+    }
+    for r in un.rows.values() {
+        if let Some(arr) = r["off"]["threads"].as_array() {
+            for t in arr {
+                if let Some(a) = t["activity"].as_u64() {
+                    if a > 0 { cap(ago_next_change(now, a)); }
+                }
+            }
+        }
+    }
+    until
 }
 
 fn has_runon_draft(drafts: &Value) -> bool {
@@ -140,6 +243,7 @@ struct ViewEnv<'a> {
     world_key: Option<&'a WorldKey>,
     reg_keep: Option<&'a Arc<Vec<super::merged::RegProject>>>,
     mirrors: Option<&'a crate::mirror::Mirrors>,
+    emit_cache_tags: bool,
 }
 impl<'a> ViewEnv<'a> {
     #[inline]
@@ -230,9 +334,10 @@ impl super::Screen for Recent {
                 None => {
                     let (j, merged) = join_full_with_merged_reg(st, far, m, &reg);
                     let j_arc = Arc::new(j);
-                    if let Ok(mut c) = self.cache.lock() {
-                        c.join = Some((world_key.clone(), Arc::clone(&j_arc), Arc::clone(&reg)));
-                    }
+                    let _old_join = self.cache.lock().ok().and_then(|mut c| {
+                        c.join.replace((world_key.clone(), Arc::clone(&j_arc), Arc::clone(&reg)))
+                    });
+                    drop(_old_join);
                     (j_arc, Some(merged))
                 }
             };
@@ -247,6 +352,7 @@ impl super::Screen for Recent {
                 world_key: Some(&world_key),
                 reg_keep: Some(&reg),
                 mirrors: Some(m),
+                emit_cache_tags: true,
                 ..env
             };
             recent_unified_with_merged_env(st,far,&Unified{ far:&j_arc.far, marks:&marks, here:&here, rows:&j_arc.rows },pre_merged_opt.as_deref(),params,env)
@@ -1243,58 +1349,56 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
             mpick: mpick.clone(),
             side_sel: side_sel.to_string(),
             open_bools,
-            now_s,
         })
     } else {
         None
     };
 
-    let cached_snap = snap_key.as_ref().and_then(|sk| {
+    let cached_snap: Option<Arc<SidebarSnap>> = snap_key.as_ref().and_then(|sk| {
         env.cache.and_then(|cm| cm.lock().ok().and_then(|c| {
-            let s = c.sidebar.as_ref().filter(|s| s.key == *sk)?;
-            Some((
-                s.projects.clone(), s.sidebar_pages.clone(), s.rooms.clone(), s.bots.clone(),
-                s.machines.clone(), s.sections.clone(), s.side_tabs.clone(), s.jump.clone(),
-                s.groups_to.clone(), s.active.clone(), s.active_settled.clone(), s.legacy.clone(),
-                s.conversation_history.clone(), s.older_projects.clone(), s.local.clone(),
-            ))
+            c.sidebar.as_ref()
+                .filter(|s| s.key == *sk && now_s >= s.valid_from && now_s < s.valid_until)
+                .map(Arc::clone)
         }))
     });
 
-    let (mut shown, ns_local) = if let Some((
-        c_projects, c_pages, c_rooms, c_bots, c_machines, c_sections, c_side_tabs, c_jump,
-        c_groups_to, c_active, c_active_settled, c_legacy, c_conv_hist, c_older, c_local,
-    )) = cached_snap {
-        let mut shown = json!({
-            "projects": c_projects, "sidebarPages": c_pages, "nativeSidebar": 1,
-            "active": c_active, "legacy": c_legacy, "thread": shown_thread,
-            "rooms": c_rooms, "bots": c_bots,
-            "theme": setting(st, "ui.theme"),
-            "notifySound": crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str)),
-            "mouse": json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}),
-            "browserStart": crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY)),
-            "renaming": renaming, "deleting": deleting, "bot": null,
-            "settings": if super::settings::is_open(&session) { super::settings::view(st, &session, hub_info) } else { Value::Null },
-            "newRoom": super::botforms::new_room(st, hub, &session).unwrap_or(Value::Null),
-            "newBot": super::botforms::new_bot(&session).unwrap_or(Value::Null),
-            "projectHome": null,
-            "settingsPages": palette_pages_cached(),
-            "focusEnabled": json!(setting(st, crate::bots::focus::SETTING_ENABLED) == "on"),
-            "sections": c_sections,
-            "sideTabs": c_side_tabs,
-            "jump": c_jump,
-            "groupsTo": c_groups_to,
-        });
+    let (mut shown, ns_local, snap_id, inv_id) = if let Some(s) = cached_snap {
+        let mut sm = serde_json::Map::with_capacity(32);
+        sm.insert("projects".into(), s.projects.clone());
+        sm.insert("sidebarPages".into(), s.sidebar_pages.clone());
+        sm.insert("nativeSidebar".into(), json!(1));
+        sm.insert("active".into(), s.active.clone());
+        sm.insert("legacy".into(), s.legacy.clone());
+        sm.insert("thread".into(), shown_thread);
+        sm.insert("rooms".into(), s.rooms.clone());
+        sm.insert("bots".into(), s.bots.clone());
+        sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
+        sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
+        sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}));
+        sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
+        sm.insert("renaming".into(), renaming);
+        sm.insert("deleting".into(), deleting);
+        sm.insert("bot".into(), Value::Null);
+        sm.insert("settings".into(), if super::settings::is_open(&session) { super::settings::view(st, &session, hub_info) } else { Value::Null });
+        sm.insert("newRoom".into(), super::botforms::new_room(st, hub, &session).unwrap_or(Value::Null));
+        sm.insert("newBot".into(), super::botforms::new_bot(&session).unwrap_or(Value::Null));
+        sm.insert("projectHome".into(), Value::Null);
+        sm.insert("settingsPages".into(), palette_pages_cached());
+        sm.insert("focusEnabled".into(), Value::Bool(setting(st, crate::bots::focus::SETTING_ENABLED) == "on"));
+        sm.insert("sections".into(), s.sections.clone());
+        sm.insert("sideTabs".into(), s.side_tabs.clone());
+        sm.insert("jump".into(), s.jump.clone());
+        sm.insert("groupsTo".into(), s.groups_to.clone());
         let no_provider = match env.models_val {
             Some(mv) => crate::settings::provider_notice::from_screen_value(mv, env.models_probed_here, setting(st, "accounts.inventory")),
             None => crate::settings::provider_notice::from_screen(hub_info["models"].as_str(), hub_info["modelsProbedHere"].as_bool(), setting(st, "accounts.inventory")),
         };
-        if !no_provider.is_null() { shown["noProvider"] = no_provider; }
-        if let Some(m) = c_machines { shown["machines"] = m; }
-        if let Some(a) = c_active_settled { shown["activeSettled"] = a; }
-        if let Some(ch) = c_conv_hist { shown["conversationHistory"] = ch; }
-        if let Some(op) = c_older { shown["olderProjects"] = op; }
-        (shown, c_local)
+        if !no_provider.is_null() { sm.insert("noProvider".into(), no_provider); }
+        if let Some(m) = &s.machines { sm.insert("machines".into(), m.clone()); }
+        if let Some(a) = &s.active_settled { sm.insert("activeSettled".into(), a.clone()); }
+        if let Some(ch) = &s.conversation_history { sm.insert("conversationHistory".into(), ch.clone()); }
+        if let Some(op) = &s.older_projects { sm.insert("olderProjects".into(), op.clone()); }
+        (Value::Object(sm), s.local.clone(), s.id, s.inv_id)
     } else {
         // (a machine picked filters the merged rows: the join stays, so a project is the same row whichever machine is picked)
         let un_far: &HashMap<String,String>=un.far;
@@ -1389,29 +1493,58 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
 
         // Tier 2 (InvariantCache): reuse `rooms`, `groupsTo`, and `jump` when WorldKey + hub match and `now_s < jump_valid_until`.
         let inv_key = env.world_key.map(|wk| InvariantKey { world: wk.clone(), hub: hub.to_string() });
-        let cached_inv = inv_key.as_ref().and_then(|ik| {
+        let cached_inv_arc: Option<Arc<InvariantEntry>> = inv_key.as_ref().and_then(|ik| {
             env.cache.and_then(|cm| cm.lock().ok().and_then(|c| {
-                let e = c.invariant.as_ref().filter(|e| e.key == *ik)?;
-                let jump_ok = now_s < e.jump_valid_until;
-                Some((e.rooms.clone(), e.groups_to.clone(), if jump_ok { Some(e.jump.clone()) } else { None }))
+                c.invariant.as_ref().filter(|e| e.key == *ik).map(Arc::clone)
             }))
         });
-        let (rooms_unfiltered, cached_groups_to, cached_jump) = match cached_inv {
-            Some((r, g, j)) => (r, Some(g), j),
-            None => (rooms(st, far, un, hub), None, None),
+        let (rooms_unfiltered, cached_groups_to, cached_jump, mut inv_id) = match cached_inv_arc {
+            Some(e) => {
+                let jump_ok = now_s < e.jump_valid_until;
+                (e.rooms.clone(), Some(e.groups_to.clone()), if jump_ok { Some(e.jump.clone()) } else { None }, if jump_ok { e.id } else { 0 })
+            }
+            None => (rooms(st, far, un, hub), None, None, 0),
         };
-        let pages=json!([{"version":1,"hub":hub,"projects":projects_page,"active":null,"legacy":null}]);
-        let shown=json!({"projects":projects,"sidebarPages":pages,"nativeSidebar":1,"active":[],"legacy":[],"thread":shown_thread,"rooms":rooms_unfiltered,"bots":bots(st,far,un,hub,opts.now),"theme":setting(st,"ui.theme"),"notifySound":crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str)),"mouse":json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}),"browserStart":crate::settings::browser_start::url(setting(st,crate::settings::browser_start::KEY)),
-            "renaming":renaming,"deleting":deleting,"bot":null,"settings":if super::settings::is_open(&session) { super::settings::view(st,&session,hub_info) }else{Value::Null},"newRoom":super::botforms::new_room(st,hub,&session).unwrap_or(Value::Null),"newBot":super::botforms::new_bot(&session).unwrap_or(Value::Null),"projectHome":null});
-        let mut shown=shown;
-        shown["settingsPages"]=palette_pages_cached(); // Ctrl+K finds a Settings page by its name or another one while Settings is shut
-        shown["focusEnabled"]=json!(setting(st, crate::bots::focus::SETTING_ENABLED) == "on");
-        let no_provider=match env.models_val {
-            Some(mv) => crate::settings::provider_notice::from_screen_value(mv, env.models_probed_here, setting(st, "accounts.inventory")),
-            None => crate::settings::provider_notice::from_screen(hub_info["models"].as_str(), hub_info["modelsProbedHere"].as_bool(), setting(st,"accounts.inventory")),
+        let pages = {
+            let mut pm = serde_json::Map::with_capacity(5);
+            pm.insert("version".into(), json!(1));
+            pm.insert("hub".into(), Value::String(hub.into()));
+            pm.insert("projects".into(), projects_page);
+            pm.insert("active".into(), Value::Null);
+            pm.insert("legacy".into(), Value::Null);
+            Value::Array(vec![Value::Object(pm)])
         };
-        if !no_provider.is_null() { shown["noProvider"]=no_provider; }
-        if !far.is_empty() { shown["machines"]=machine_switch(far,un,&mpick); }
+        let mut shown = {
+            let mut sm = serde_json::Map::with_capacity(32);
+            sm.insert("projects".into(), Value::Array(projects));
+            sm.insert("sidebarPages".into(), pages);
+            sm.insert("nativeSidebar".into(), json!(1));
+            sm.insert("active".into(), Value::Array(vec![]));
+            sm.insert("legacy".into(), Value::Array(vec![]));
+            sm.insert("thread".into(), shown_thread);
+            sm.insert("rooms".into(), Value::Array(rooms_unfiltered));
+            sm.insert("bots".into(), Value::Array(bots(st, far, un, hub, opts.now)));
+            sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
+            sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
+            sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"nav":setting(st,crate::mouse::NAV_KEY)}));
+            sm.insert("browserStart".into(), Value::String(crate::settings::browser_start::url(setting(st, crate::settings::browser_start::KEY))));
+            sm.insert("renaming".into(), renaming);
+            sm.insert("deleting".into(), deleting);
+            sm.insert("bot".into(), Value::Null);
+            sm.insert("settings".into(), if super::settings::is_open(&session) { super::settings::view(st, &session, hub_info) } else { Value::Null });
+            sm.insert("newRoom".into(), super::botforms::new_room(st, hub, &session).unwrap_or(Value::Null));
+            sm.insert("newBot".into(), super::botforms::new_bot(&session).unwrap_or(Value::Null));
+            sm.insert("projectHome".into(), Value::Null);
+            sm.insert("settingsPages".into(), palette_pages_cached()); // Ctrl+K finds a Settings page by its name or another one while Settings is shut
+            sm.insert("focusEnabled".into(), Value::Bool(setting(st, crate::bots::focus::SETTING_ENABLED) == "on"));
+            let no_provider = match env.models_val {
+                Some(mv) => crate::settings::provider_notice::from_screen_value(mv, env.models_probed_here, setting(st, "accounts.inventory")),
+                None => crate::settings::provider_notice::from_screen(hub_info["models"].as_str(), hub_info["modelsProbedHere"].as_bool(), setting(st, "accounts.inventory")),
+            };
+            if !no_provider.is_null() { sm.insert("noProvider".into(), no_provider); }
+            if !far.is_empty() { sm.insert("machines".into(), machine_switch(far, un, &mpick)); }
+            Value::Object(sm)
+        };
         // the sections (docs/ALWAYS-ON.md section 8): Bub, Needs you, Pinned, Active, groups, Quiet; the project page; Ctrl+K's list
         { let owned_rows;
           let rows=match pre_merged {
@@ -1441,7 +1574,7 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
                   arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql));
               }
           }
-          let (sections_val, jump_val) = super::sections::build_and_jump_cached(st, rows, &bub, &c, cached_jump.as_ref());
+          let (sections_val, jump_val) = super::sections::build_and_jump_cached(st, rows, &bub, &c, cached_jump);
           shown["sections"]=sections_val;
           // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
           let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
@@ -1461,16 +1594,19 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
           };
           if let (Some(ik), Some(cm), Some(reg), Some(rooms_raw)) = (inv_key, env.cache, env.reg_keep, rooms_for_cache) {
               let valid_until = super::sections::jump_valid_until(rows, opts.now);
-              if let Ok(mut guard) = cm.lock() {
-                  guard.invariant = Some(InvariantEntry {
-                      key: ik,
-                      rooms: rooms_raw,
-                      groups_to: groups_to_val.clone(),
-                      jump: jump_val.clone(),
-                      jump_valid_until: valid_until,
-                      _reg_keep: Arc::clone(reg),
-                  });
-              }
+              let new_id = next_cache_id();
+              let entry = Arc::new(InvariantEntry {
+                  id: new_id,
+                  key: ik,
+                  rooms: rooms_raw,
+                  groups_to: groups_to_val.clone(),
+                  jump: jump_val.clone(),
+                  jump_valid_until: valid_until,
+                  _reg_keep: Arc::clone(reg),
+              });
+              let _old_inv = cm.lock().ok().and_then(|mut guard| guard.invariant.replace(entry));
+              drop(_old_inv);
+              inv_id = new_id;
           }
           shown["jump"]=jump_val;
           shown["groupsTo"]=groups_to_val;
@@ -1492,44 +1628,66 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
             let live: Vec<Value>=sidebar::merge_ordered(lives,&|x|x.0).into_iter().map(|x|x.1).collect();
             let faded: Vec<Value>=sidebar::merge_ordered(fadeds,&|x|x.0).into_iter().map(|x|x.1).collect();
             let open=flag(&session,"active-settled") || !query.is_empty();
-            shown["active"]=json!(live);
-            shown["activeSettled"]=json!({"count":faded.len(),"open":open,"rows":if open { faded } else { vec![] }});
+            let faded_len = faded.len();
+            shown["active"] = Value::Array(live);
+            let mut as_map = serde_json::Map::with_capacity(3);
+            as_map.insert("count".into(), json!(faded_len));
+            as_map.insert("open".into(), Value::Bool(open));
+            as_map.insert("rows".into(), Value::Array(if open { faded } else { vec![] }));
+            shown["activeSettled"] = Value::Object(as_map);
         }
         // Conversation history: the Scratch chats. 0.14 stopped new ones and kept these; a search opens the group by itself, and the palette jumps to any of them
         { let open=flag(&session,"conversation-history") || !query.is_empty(); let (rows,history)=plan.legacy(open);
-          shown["legacy"]=json!(rows);
           // the group's row stays while any chat is in it, the open one too (it has its row under the group, never under a project)
           let hist_ids: HashSet<&str> = history.iter().filter_map(|h| h["id"].as_str()).collect();
           let live=rows.iter().filter(|r| r["id"].as_str().map_or(true, |id| !hist_ids.contains(id))).count();
-          if !history.is_empty() || live>0 { shown["conversationHistory"]=json!({"count":history.len()+live,"open":open,"toggle":query.is_empty(),"jump":history}); } }
+          let hist_len = history.len();
+          drop(hist_ids);
+          shown["legacy"] = Value::Array(rows);
+          if hist_len > 0 || live > 0 {
+              let mut ch_map = serde_json::Map::with_capacity(4);
+              ch_map.insert("count".into(), json!(hist_len + live));
+              ch_map.insert("open".into(), Value::Bool(open));
+              ch_map.insert("toggle".into(), Value::Bool(query.is_empty()));
+              ch_map.insert("jump".into(), Value::Array(history));
+              shown["conversationHistory"] = Value::Object(ch_map);
+          } }
         // the Older group: a row that opens or shuts it (a search opens it by itself)
         let older=plan.older_count()+fplans.iter().map(|(_,_,fp)|fp.older_count()).sum::<usize>();
         if mode!="active" && query.is_empty() && older>0 { shown["olderProjects"]=json!({"count":older,"open":flag(&session,"old-projects")}); }
         let ns_local = ns.local();
+        let mut snap_id = 0u64;
         if let (Some(sk), Some(cm), Some(reg)) = (snap_key, env.cache, env.reg_keep) {
-            if let Ok(mut guard) = cm.lock() {
-                guard.sidebar = Some(SidebarSnap {
-                    key: sk,
-                    projects: shown["projects"].clone(),
-                    sidebar_pages: shown["sidebarPages"].clone(),
-                    rooms: shown["rooms"].clone(),
-                    bots: shown["bots"].clone(),
-                    machines: shown.get("machines").cloned(),
-                    sections: shown["sections"].clone(),
-                    side_tabs: shown["sideTabs"].clone(),
-                    jump: shown["jump"].clone(),
-                    groups_to: shown["groupsTo"].clone(),
-                    active: shown["active"].clone(),
-                    active_settled: shown.get("activeSettled").cloned(),
-                    legacy: shown["legacy"].clone(),
-                    conversation_history: shown.get("conversationHistory").cloned(),
-                    older_projects: shown.get("olderProjects").cloned(),
-                    local: ns_local.clone(),
-                    _reg_keep: Arc::clone(reg),
-                });
-            }
+            let new_snap_id = next_cache_id();
+            let valid_until = sidebar_valid_until(st, far, un, now_s);
+            let snap = Arc::new(SidebarSnap {
+                id: new_snap_id,
+                inv_id,
+                valid_from: now_s,
+                valid_until,
+                key: sk,
+                projects: shown["projects"].clone(),
+                sidebar_pages: shown["sidebarPages"].clone(),
+                rooms: shown["rooms"].clone(),
+                bots: shown["bots"].clone(),
+                machines: shown.get("machines").cloned(),
+                sections: shown["sections"].clone(),
+                side_tabs: shown["sideTabs"].clone(),
+                jump: shown["jump"].clone(),
+                groups_to: shown["groupsTo"].clone(),
+                active: shown["active"].clone(),
+                active_settled: shown.get("activeSettled").cloned(),
+                legacy: shown["legacy"].clone(),
+                conversation_history: shown.get("conversationHistory").cloned(),
+                older_projects: shown.get("olderProjects").cloned(),
+                local: ns_local.clone(),
+                _reg_keep: Arc::clone(reg),
+            });
+            let _old_snap = cm.lock().ok().and_then(|mut guard| guard.sidebar.replace(snap));
+            drop(_old_snap);
+            snap_id = new_snap_id;
         }
-        (shown, ns_local)
+        (shown, ns_local, snap_id, inv_id)
     };
     // the query in force, said back once the box has been used (the client takes it when it is not what it sent: Enter clears it)
     if session["drafts"].as_object().map_or(false,|d|d.contains_key("@f.pq")) { shown["search"]=json!({"query":query,"hint":"Search\u{2026}"}); }
@@ -1572,12 +1730,27 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
     let mi=env.import_v014(p).map(|v| json!({"import.v014": v.to_string()})).unwrap_or(Value::Null);
     if let Some(m)=super::onboard::import_overlay(st,&session,&mi) { shown["migrate"]=m; }
     let window=if thread.is_empty() { json!({"contextMessages":[],"messageIds":[],"historyUnits":[],"partial":[],"ids":[],"anchor":{"id":"","offset":0},"older":"","olderNext":"","hasMore":false,"remaining":0,"newer":0,"total":0}) } else { p["window"].clone() };
-    if p["noOverlay"] == json!(true) {
-        return Some(json!({"remoteReady":true,"shown":shown,"session":session,"cmds":cmds,"window":window,"local":ns_local}));
+    let mut out = serde_json::Map::with_capacity(9);
+    out.insert("remoteReady".into(), Value::Bool(true));
+    if p["noOverlay"] != json!(true) {
+        let mut overlay = shown.clone();
+        for project in overlay["projects"].as_array_mut().unwrap() { project.as_object_mut().unwrap().remove("machine"); }
+        let mut ov = serde_json::Map::with_capacity(3);
+        ov.insert("j".into(), overlay);
+        ov.insert("key".into(), Value::String(hub.into()));
+        ov.insert("name".into(), Value::String(hub.split(':').next().unwrap_or("").into()));
+        out.insert("overlay".into(), Value::Object(ov));
     }
-    let mut overlay=shown.clone();
-    for project in overlay["projects"].as_array_mut().unwrap() { project.as_object_mut().unwrap().remove("machine"); }
-    Some(json!({"remoteReady":true,"shown":shown,"session":session,"cmds":cmds,"overlay":{"j":overlay,"key":hub,"name":hub.split(':').next().unwrap_or("")},"window":window,"local":ns_local}))
+    out.insert("shown".into(), shown);
+    out.insert("session".into(), session);
+    out.insert("cmds".into(), Value::Array(cmds));
+    out.insert("window".into(), window);
+    out.insert("local".into(), ns_local);
+    if env.emit_cache_tags {
+        if snap_id != 0 && !bot_page.is_object() { out.insert("_snapId".into(), json!(snap_id)); }
+        if inv_id != 0 && query.is_empty() { out.insert("_invId".into(), json!(inv_id)); }
+    }
+    Some(Value::Object(out))
 }
 
 /// The page of what the person just made with New bot or New room (`@go.bot` / `@go.room`: its name, set when the hub accepted it, session/pages.rs):
@@ -2889,6 +3062,7 @@ mod selected_thread_tests {
                 world_key: Some(&wk),
                 reg_keep: Some(&reg),
                 mirrors: Some(m_ref),
+                ..ViewEnv::default()
             };
             recent_unified_with_merged_env(st_ref, far_ref, &un, pre_m.as_deref(), req, env).unwrap()
         };
@@ -2973,6 +3147,280 @@ mod selected_thread_tests {
             t_warm.as_secs_f64() * 1000.0 / iters as f64,
             t_hot.as_secs_f64() * 1000.0 / iters as f64,
             t_delta.as_secs_f64() * 1000.0 / iters as f64,
+        );
+    }
+
+    #[test] fn present_hotspot_breakdown_8022() {
+        let mut st = State::new();
+        st.lean = true;
+        let now_s: u64 = 1_780_000_000;
+        for p in 0..81usize {
+            st.apply(&json!({"$":"ProjectCreated","id":format!("p{p}"),"title":format!("Project {p}"),"root":format!("/home/user/proj-{p}"),"at":now_s - 86400 * 60 + p as u64}));
+        }
+        // Include 8022 threads: 7522 across 81 projects + 500 Scratch chats
+        for i in 0..8_022usize {
+            let proj = if i >= 7_522 { crate::sidebar::SCRATCH.to_string() } else { format!("p{}", i % 81) };
+            let age = if i < 250 { (i as u64) * 300 } else { 86400 * 5 + (i as u64) * 600 };
+            let at = now_s.saturating_sub(age);
+            let tid = format!("t{i}");
+            st.apply(&json!({"$":"ThreadCreated","id":&tid,"project":&proj,"title":format!("Thread {i} realistic work item title"),"provider":"claude","model":"claude-sonnet-4-6","at":at}));
+            if i == 5 {
+                st.apply(&json!({"$":"TurnChanged","thread":&tid,"state":"running","at":now_s - 10}));
+            } else if i == 10 {
+                st.apply(&json!({"$":"AskOpened","id":"ask-1","thread":&tid,"kind":"approval","tool":"Bash","detail":"run","options":"","at":now_s - 5}));
+            } else if i % 2 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":&tid,"state":"completed","at":at + 5}));
+                if i >= 250 {
+                    st.apply(&json!({"$":"ThreadSettled","id":&tid,"manual":true,"at":at + 10}));
+                }
+            }
+        }
+        for c in 6..26usize {
+            st.apply(&json!({"$":"SettingSet","key":format!("thread.parent.t{c}"),"value":"t5","at":now_s - 50}));
+        }
+        for b in 0..11usize {
+            let tid = format!("t{}", 7400 + b);
+            st.apply(&json!({"$":"BotSet","id":format!("b{b}"),"name":format!("Bot{b}"),"thread":&tid,"look":"a","color":"blue","about":"helper","created":now_s - 1000,"at":now_s - 1000}));
+        }
+        st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b0","at":now_s - 1000}));
+        for r in 0..129usize {
+            let rid = format!("r{r}");
+            st.apply(&json!({"$":"RoomSet","id":&rid,"name":format!("Room {r}"),"members":3,"ephemeral":false,"at":now_s - 500}));
+            if r < 15 {
+                let state = if r < 5 { "active" } else { "done" };
+                let p = format!("p{}", r % 10);
+                let mem = format!("t{}", 100 + r);
+                st.apply(&json!({"$":"SwarmSet","room":&rid,"project":&p,"state":state,"threads":[&mem],"at":now_s - 300}));
+            }
+        }
+        for k in 0..95_426usize {
+            let tid = format!("t{}", k % 8022);
+            let key = match k / 8022 {
+                0 => format!("tok.t.{tid}"), 1 => format!("tok.tm.{tid}"), 2 => format!("tok.td.{tid}"),
+                3 => format!("tok.tr.{tid}"), 4 => format!("usage.{tid}"), 5 => format!("turn.last.{tid}"),
+                6 => format!("autosettle.output.{tid}"), 7 => format!("autosettle.read.{tid}"),
+                8 => format!("effort.{tid}"), 9 => format!("summary.{tid}"), 10 => format!("turn.speed.{tid}"),
+                _ => format!("misc.k.{k}"),
+            };
+            st.settings.insert(key, "100/200000".into());
+        }
+        st.rebuild_pebble_index();
+
+        let mut far_st = State::new();
+        far_st.lean = true;
+        for p in 0..15usize {
+            far_st.apply(&json!({"$":"ProjectCreated","id":format!("L1~p{p}"),"title":format!("Project {p}"),"root":format!("/home/user/proj-{p}"),"at":now_s - 86400 * 30 + p as u64}));
+        }
+        for i in 0..800usize {
+            let p = i % 15;
+            let at = now_s - 3600 - (i as u64) * 120;
+            far_st.apply(&json!({"$":"ThreadCreated","id":format!("L1~t{i}"),"project":format!("L1~p{p}"),"title":format!("Far thread {i}"),"provider":"claude","model":"","at":at}));
+        }
+        let far_vec: Vec<(String, &State)> = vec![("desk".into(), &far_st)];
+        let m = crate::mirror::Mirrors::default();
+        m.set_here("laptop");
+        let reg = crate::net::registry::cached_arc();
+        let marks: HashMap<String, Value> = [("desk".into(), m.mark("desk"))].into();
+        let models_raw = crate::settings::models::info();
+        let models_val = crate::settings::models::info_value();
+        let hub_info = json!({"models": models_raw, "modelsProbedHere": true});
+        let page_rows: Vec<Value> = (0..32usize).map(|idx| {
+            let role = if idx % 2 == 0 { "user" } else { "assistant" };
+            let body = format!("Message {idx} with realistic payload text: {}", "alpha beta gamma delta ".repeat(20));
+            json!([idx.to_string(), idx.to_string(), format!("m{idx}"), "t5", "h", "msg", role, "", body, (now_s - 100 + idx as u64).to_string()])
+        }).collect();
+        let mut open_map = serde_json::Map::new();
+        for p in 0..15usize { open_map.insert(format!("p{p}"), json!(true)); }
+        let req = json!({
+            "target": {"kind": "thread", "id": "t5"},
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "noOverlay": true,
+            "hub": "h",
+            "generation": "g",
+            "epoch": "e",
+            "viewId": "v",
+            "revision": st.seq,
+            "now": now_s * 1000,
+            "action": "",
+            "value": "",
+            "session": {"drafts": {"@view.mem:t5": "1", "@view.on": "t5"}, "open": Value::Object(open_map)},
+            "window": {"remaining": 12},
+            "page": {"thread": "t5", "rows": page_rows}
+        });
+
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let wk = WorldKey::of(&st, &far_vec, &m, &reg);
+
+        // 1. Cold: join_full_with_merged_reg
+        let t0 = std::time::Instant::now();
+        let (j, mm) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+        let d_join = t0.elapsed();
+        let j_arc = Arc::new(j);
+        cache.lock().unwrap().join = Some((wk.clone(), Arc::clone(&j_arc), Arc::clone(&reg)));
+        let un = Unified { far: &j_arc.far, marks: &marks, here: "laptop", rows: &j_arc.rows };
+        let env = ViewEnv {
+            hub_info: Some(&hub_info),
+            models_val: Some(models_val.as_ref()),
+            models_probed_here: Some(true),
+            import_v014: None,
+            cache: Some(&cache),
+            world_key: Some(&wk),
+            reg_keep: Some(&reg),
+            mirrors: Some(&m),
+            ..ViewEnv::default()
+        };
+
+        // 2. Cold unified (populates Tier 2 + Tier 3)
+        let t0 = std::time::Instant::now();
+        let out_cold = recent_unified_with_merged_env(&st, &far_vec, &un, Some(&mm), &req, env).unwrap();
+        let d_cold = t0.elapsed();
+
+        // Inspect sizes of shown fields
+        let shown = &out_cold["shown"];
+        let sz = |k: &str| serde_json::to_string(&shown[k]).map(|s| s.len()).unwrap_or(0);
+        eprintln!(
+            "SHOWN_BYTES total={} | projects={} sections={} jump={} rooms={} bots={} convHist={} legacy={} thread={} settingsPages={}",
+            serde_json::to_string(shown).unwrap().len(),
+            sz("projects"), sz("sections"), sz("jump"), sz("rooms"), sz("bots"),
+            sz("conversationHistory"), sz("legacy"), sz("thread"), sz("settingsPages"),
+        );
+
+        // 2b. Verify byte-for-byte parity across SidebarSnap valid_until window and boundary
+        let run_uncached_at = |ts_s: u64| -> Value {
+            let mut r = req.clone();
+            r["now"] = json!(ts_s * 1000);
+            let env_u = ViewEnv {
+                hub_info: Some(&hub_info),
+                models_val: Some(models_val.as_ref()),
+                models_probed_here: Some(true),
+                import_v014: None,
+                ..ViewEnv::default()
+            };
+            recent_unified_with_merged_env(&st, &far_vec, &un, Some(&mm), &r, env_u).unwrap()
+        };
+        let valid_until_seen = cache.lock().unwrap().sidebar.as_ref().unwrap().valid_until;
+        assert!(valid_until_seen > now_s + 1, "SidebarSnap valid_until should span multiple seconds: now={now_s} valid_until={valid_until_seen}");
+        for dt in [1u64, 10, valid_until_seen - now_s - 1, valid_until_seen - now_s, valid_until_seen - now_s + 5] {
+            let mut r = req.clone();
+            r["now"] = json!((now_s + dt) * 1000);
+            let got = recent_unified_with_merged_env(&st, &far_vec, &un, None, &r, env).unwrap();
+            let want = run_uncached_at(now_s + dt);
+            assert_eq!(got, want, "SidebarSnap parity failed at now+{dt}s (valid_until=now+{}s)", valid_until_seen - now_s);
+        }
+        // Restore hot snap at now_s for the timed loop
+        let _ = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req, env).unwrap();
+
+        // 3. Measure individual phases over 20 iters
+        let iters = 20u32;
+        let mut d_hot = std::time::Duration::ZERO;
+        let mut d_warm = std::time::Duration::ZERO;
+        let mut d_timeline = std::time::Duration::ZERO;
+        let mut d_snap_clone = std::time::Duration::ZERO;
+        let mut d_usage = std::time::Duration::ZERO;
+        let mut d_merged = std::time::Duration::ZERO;
+        let mut d_delta_eq = std::time::Duration::ZERO;
+        let mut d_delta_skip = std::time::Duration::ZERO;
+        let mut d_count_limit = std::time::Duration::ZERO;
+        let mut d_prov_notice = std::time::Duration::ZERO;
+        let mut d_onboard = std::time::Duration::ZERO;
+        let mut d_palette = std::time::Duration::ZERO;
+        let mut d_drop_out = std::time::Duration::ZERO;
+        const SNAP_KEYS: &[&str] = &[
+            "projects", "sidebarPages", "rooms", "bots", "machines", "sections", "sideTabs",
+            "jump", "groupsTo", "active", "activeSettled", "legacy", "conversationHistory", "olderProjects",
+        ];
+
+        let mut req_w = req.clone();
+        for i in 0..iters {
+            // Hot Tier 3 hit
+            let t = std::time::Instant::now();
+            let out_h = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req, env).unwrap();
+            d_hot += t.elapsed();
+
+            let t = std::time::Instant::now();
+            let _ = crate::settings::provider_notice::from_screen_value(models_val.as_ref(), Some(true), setting(&st, "accounts.inventory"));
+            d_prov_notice += t.elapsed();
+
+            let t = std::time::Instant::now();
+            let _ = super::super::onboard::view(&st, &req["session"], &hub_info, &super::super::onboard::Client::of(&req), "");
+            let _ = super::super::onboard::resume(&st, &req["session"]);
+            d_onboard += t.elapsed();
+
+            let t = std::time::Instant::now();
+            let _ = palette_pages_cached();
+            d_palette += t.elapsed();
+
+            // Timeline alone
+            let t = std::time::Instant::now();
+            let _ = super::super::thread::thread_object_checked_with_session_and_info(&st, "h", "t5", &req, &req["session"], &hub_info, "").unwrap();
+            d_timeline += t.elapsed();
+
+            // SidebarSnap clone alone
+            let t = std::time::Instant::now();
+            let cloned_snap = {
+                let s = Arc::clone(cache.lock().unwrap().sidebar.as_ref().unwrap());
+                (s.projects.clone(), s.sidebar_pages.clone(), s.rooms.clone(), s.bots.clone(),
+                 s.machines.clone(), s.sections.clone(), s.side_tabs.clone(), s.jump.clone(),
+                 s.groups_to.clone(), s.active.clone(), s.active_settled.clone(), s.legacy.clone(),
+                 s.conversation_history.clone(), s.older_projects.clone(), s.local.clone())
+            };
+            d_snap_clone += t.elapsed();
+            let t = std::time::Instant::now();
+            drop(cloned_snap);
+            d_drop_out += t.elapsed();
+
+            // usage_and_chip alone
+            let t = std::time::Instant::now();
+            let _ = super::super::keys::usage_and_chip(&st, "t5", now_s);
+            d_usage += t.elapsed();
+
+            // merged_list_with_reg alone
+            let t = std::time::Instant::now();
+            let _ = merged_list_with_reg(&st, &far_vec, &m, &reg);
+            d_merged += t.elapsed();
+
+            // delta::diff on identical body
+            let t = std::time::Instant::now();
+            let ops_full = crate::delta::diff(&out_cold, &out_h);
+            d_delta_eq += t.elapsed();
+
+            // delta::diff_skip_shown on identical body with snap_id match
+            let t = std::time::Instant::now();
+            let ops_skip = crate::delta::diff_skip_shown(&out_cold, &out_h, SNAP_KEYS);
+            d_delta_skip += t.elapsed();
+            assert_eq!(ops_full, ops_skip);
+
+            // CountLimit serialization of out_h (as in full reply)
+            let t = std::time::Instant::now();
+            let mut n = 0usize;
+            struct C<'a>(&'a mut usize);
+            impl std::io::Write for C<'_> {
+                fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { *self.0 += b.len(); Ok(b.len()) }
+                fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+            }
+            let _ = serde_json::to_writer(C(&mut n), &out_h);
+            d_count_limit += t.elapsed();
+
+            // Warm Tier 1+2 hit (now + 1s each iter, so SidebarSnap misses)
+            req_w["now"] = json!((now_s + 1 + i as u64) * 1000);
+            let t = std::time::Instant::now();
+            let _ = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req_w, env).unwrap();
+            d_warm += t.elapsed();
+            // Restore hot snap for next iter
+            let _ = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req, env).unwrap();
+        }
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "BREAKDOWN_8022: join={:.2}ms cold_unified={:.2}ms | warm_t12(now+1s)={:.2}ms hot_t3(same_sec)={:.2}ms | \
+             timeline={:.2}ms snap_clone={:.2}ms snap_drop={:.2}ms usage={:.2}ms merged_list={:.2}ms | \
+             prov={:.2}ms onboard={:.2}ms palette={:.2}ms | delta_eq={:.2}ms delta_skip={:.2}ms count_limit={:.2}ms",
+            d_join.as_secs_f64() * 1000.0,
+            d_cold.as_secs_f64() * 1000.0,
+            ms(d_warm), ms(d_hot),
+            ms(d_timeline), ms(d_snap_clone), ms(d_drop_out), ms(d_usage), ms(d_merged),
+            ms(d_prov_notice), ms(d_onboard), ms(d_palette),
+            ms(d_delta_eq), ms(d_delta_skip), ms(d_count_limit),
         );
     }
 }

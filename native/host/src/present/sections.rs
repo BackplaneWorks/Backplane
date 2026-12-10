@@ -1181,7 +1181,8 @@ fn fold_section(id: &str, title: &str, rows: Vec<Value>, c: &Ctx, extra: Value) 
     let sel_id = json!(qid(c.hub, c.selected));
     let has_sel = |r: &Value, k: &str| r[k].as_array().map_or(false, |t| t.iter().any(|x| x["id"] == sel_id));
     let open = c.open.contains(&format!("sec:{id}")) || !c.query.is_empty() || rows.iter().any(|r| has_sel(r, "threads") || has_sel(r, "done"));
-    let mut s = json!({"id":id,"kind":"projects","title":title,"count":rows.len(),"fold":true,"open":open,"toggle":format!("sec:{id}"),"rows":if open { rows } else { vec![] }});
+    let mut s = json!({"id":id,"kind":"projects","title":title,"count":rows.len(),"fold":true,"open":open,"toggle":format!("sec:{id}")});
+    s["rows"] = Value::Array(if open { rows } else { vec![] });
     if let (Some(o), Some(x)) = (s.as_object_mut(), extra.as_object()) { for (k, v) in x { o.insert(k.clone(), v.clone()); } }
     s
 }
@@ -1264,7 +1265,7 @@ pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) 
 }
 
 /// Like `build_and_jump`, but skips recomputing `jump` when `cached_jump` is supplied (already verified valid for the same state/mirrors/hub/now).
-pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, cached_jump: Option<&Value>) -> (Value, Value) {
+pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, cached_jump: Option<Value>) -> (Value, Value) {
     let need_jump = cached_jump.is_none();
     let (sections, facts_build, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
         prof!("present.sections");
@@ -1314,7 +1315,7 @@ pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c:
         (sections, fb, fj_overrides, sc, sbp)
     };
     let jump_val = match cached_jump {
-        Some(j) => j.clone(),
+        Some(j) => j,
         None => jump_with_overrides(st, rows, c, &facts_build, &facts_jump_overrides, &swarm_cache, Some(&swarms_by_proj)),
     };
     (sections, jump_val)
@@ -1585,7 +1586,9 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     active.sort_by(|a, b| b.0.cmp(&a.0));
     if !pinned.is_empty() {
         let pinned_rows: Vec<Value> = pinned.iter().map(|(_, it)| materialize_proj(it)).collect();
-        out.push(json!({"id":"pinned","kind":"projects","title":"Pinned","count":pinned_rows.len(),"rows":pinned_rows}));
+        let mut s = json!({"id":"pinned","kind":"projects","title":"Pinned","count":pinned_rows.len()});
+        s["rows"] = Value::Array(pinned_rows);
+        out.push(s);
     }
     // the bench holds BENCH: the rest fold into All projects, by name (a search lists every hit where it is)
     for (_, item) in active.split_off(active.len().min(BENCH)) { rest.push((item.p.name.to_lowercase(), item)); }
@@ -1602,12 +1605,15 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         let summary = { waiting.iter().find(|(_, r)| !text_of(r, "waitWhen").is_empty()).map(|(_, r)| format!("{} \u{b7} {}", text_of(r, "title"), text_of(r, "waitWhen"))).unwrap_or_default() };
         let n = waiting.len() + snoozed_rows.len();
         let rows: Vec<Value> = if open { waiting.into_iter().map(|x| x.1).chain(snoozed_rows).collect() } else { vec![] };
-        out.push(json!({"id":"waiting","kind":"waiting","title":"Waiting","count":n,"fold":true,"open":open,"toggle":"sec:waiting.shut","summary":summary,"summaryTone":"","rows":rows}));
+        let mut s = json!({"id":"waiting","kind":"waiting","title":"Waiting","count":n,"fold":true,"open":open,"toggle":"sec:waiting.shut","summary":summary,"summaryTone":""});
+        s["rows"] = Value::Array(rows);
+        out.push(s);
     }
     // Recent's head sweeps what is ready to settle on it in one press (each goes to Quiet, and comes back by Back to Active or anything new)
     let ready: Vec<String> = active.iter().filter(|(_, it)| it.settle_ready).map(|(_, it)| it.p.key.clone()).collect();
     let active_rows: Vec<Value> = active.iter().map(|(_, it)| materialize_proj(it)).collect();
-    let mut recent_sec = json!({"id":"active","kind":"projects","title":"Recent","count":active_rows.len(),"rows":active_rows});
+    let mut recent_sec = json!({"id":"active","kind":"projects","title":"Recent","count":active_rows.len()});
+    recent_sec["rows"] = Value::Array(active_rows);
     if !ready.is_empty() && c.query.is_empty() { recent_sec["headAction"] = json!({"label":format!("Settle {}", ready.len()),"action":"projects-settle","value":ready.join("\u{1f}"),"hint":"Nothing for a week: move to Quiet","names":names_of(rows, &ready)}); }
     out.push(recent_sec);
     let fold_closed = |id: &str, title: &str, count: usize, extra: Value| -> Value {
@@ -1661,13 +1667,13 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         let busy: usize = out.iter().filter(|x| matches!(x["id"].as_str(), Some("needs" | "running" | "waiting"))).map(|x| x["rows"].as_array().map_or(0, Vec::len)).sum();
         if busy <= FOCUS_ROOM { if let Some(r) = out.iter_mut().find(|x| x["id"] == "recent") {
             let n = r["count"].as_u64().unwrap_or(0) as usize;
-            r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = json!(recent_peek); } }
+            r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = Value::Array(recent_peek); } }
     }
     // each section says which of the sidebar's tabs it is under (`tab_of`)
     for x in out.iter_mut() { let id = text_of(x, "id").to_string(); let t = tab_of(&id); if !t.is_empty() { x["tab"] = json!(t); }
         if SHUTS.contains(&id.as_str()) { *x = shuttable(x.take(), c); }
         let g = section_glyph(&id); if !g.is_empty() { x["glyph"] = json!(g); } }
-    json!(out)
+    Value::Array(out)
 }
 
 /// The sidebar's tab a section is under: Focus holds whose move it is (the person's, the agents', the world's, what finished, what is idle),

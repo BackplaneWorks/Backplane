@@ -42,7 +42,7 @@ fn keyed_ref(b: &[Value]) -> bool {
     b.iter().all(|v| ident_ref(v).is_some_and(|id| seen.insert(id)))
 }
 
-fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mut Vec<Op>, fuel: &mut usize) -> bool {
+fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mut Vec<Op>, fuel: &mut usize, skip_shown: &[&str]) -> bool {
     if *fuel == 0 { return false }
     *fuel -= 1;
     match (o, n) {
@@ -64,13 +64,18 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
                 let ops_mark = ops.len();
                 let fuel_mark = *fuel;
                 let mut matched = true;
+                let in_shown = !skip_shown.is_empty() && matches!(at.as_slice(), [StepRef::Key("shown")]);
+                let child_skip: &[&str] = if at.is_empty() { skip_shown } else { &[] };
                 for ((ka, x), (kb, y)) in a.iter().zip(b.iter()) {
                     if ka != kb {
                         matched = false;
                         break;
                     }
+                    if in_shown && skip_shown.contains(&ka.as_str()) {
+                        continue;
+                    }
                     at.push(StepRef::Key(ka.as_str()));
-                    if !diff_node(x, y, at, ops, fuel) { return false }
+                    if !diff_node(x, y, at, ops, fuel, child_skip) { return false }
                     at.pop();
                 }
                 if !matched {
@@ -94,7 +99,7 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
                         break;
                     }
                     at.push(StepRef::At(i));
-                    if !diff_node(x, y, at, ops, fuel) { return false }
+                    if !diff_node(x, y, at, ops, fuel, &[]) { return false }
                     at.pop();
                 }
                 if same_idents {
@@ -120,7 +125,7 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
                 ops.push(Op::Rebuild(materialize_path(at), specs));
                 for (i, j) in reused {
                     at.push(StepRef::At(j));
-                    if !diff_node(&a[i], &b[j], at, ops, fuel) { return false }
+                    if !diff_node(&a[i], &b[j], at, ops, fuel, &[]) { return false }
                     at.pop();
                 }
             } else {
@@ -137,10 +142,16 @@ fn diff_node<'a>(o: &'a Value, n: &'a Value, at: &mut Vec<StepRef<'a>>, ops: &mu
 
 /// The ops from `old` to `new`. Some([]) exactly when they are equal; None: send `new` whole (out of fuel).
 pub fn diff(old: &Value, new: &Value) -> Option<Vec<Op>> {
+    diff_skip_shown(old, new, &[])
+}
+
+/// Like `diff`, but skips recursing into top-level `shown.<key>` subtrees listed in `skip_shown`
+/// when the caller has proven (via immutable cache generation IDs) that those subtrees are identical.
+pub fn diff_skip_shown(old: &Value, new: &Value, skip_shown: &[&str]) -> Option<Vec<Op>> {
     let mut ops: Vec<Op> = Vec::new();
     let mut at: Vec<StepRef<'_>> = Vec::with_capacity(16);
     let mut fuel = FUEL;
-    if !diff_node(old, new, &mut at, &mut ops, &mut fuel) { return None }
+    if !diff_node(old, new, &mut at, &mut ops, &mut fuel, skip_shown) { return None }
     Some(ops)
 }
 
@@ -262,5 +273,19 @@ mod tests {
         let draft = "x".repeat(2000); let body = json!({"session":{"drafts":{"t1": draft.clone()}},"shown":{"composer": draft.clone()}});
         assert!(draft_is_long(&draft)); let w = whole_ops(&body, &draft);
         assert_eq!(w.as_array().unwrap().len(), 3); assert!(!serde_json::to_string(&w).unwrap().contains(&draft));
+    }
+    #[test] fn diff_skip_shown_matches_diff_and_handles_key_mismatch() {
+        let old = json!({"shown":{"jump":[{"id":"j1","v":1}],"projects":[{"id":"p1"}],"thread":{"title":"old"}},"session":{"rid":1}});
+        let new = json!({"shown":{"jump":[{"id":"j1","v":1}],"projects":[{"id":"p1"}],"thread":{"title":"new"}},"session":{"rid":2}});
+        let ops_full = diff(&old, &new).unwrap();
+        let ops_skip = diff_skip_shown(&old, &new, &["jump", "projects"]).unwrap();
+        assert_eq!(ops_skip, ops_full);
+        assert_eq!(apply(&ops_skip, &old), new);
+        // Key set change in `shown` must still fall back to Op::Set of whole `shown`
+        let new_extra = json!({"shown":{"jump":[{"id":"j1","v":1}],"projects":[{"id":"p1"}],"thread":{"title":"new"},"extra":true},"session":{"rid":2}});
+        assert_eq!(diff_skip_shown(&old, &new_extra, &["jump", "projects"]), diff(&old, &new_extra));
+        // Key rename in `shown` (same len, different key) must still fall back to Op::Set
+        let new_renamed = json!({"shown":{"jump":[{"id":"j1","v":1}],"projects":[{"id":"p1"}],"other":{"title":"new"}},"session":{"rid":2}});
+        assert_eq!(diff_skip_shown(&old, &new_renamed, &["jump", "projects"]), diff(&old, &new_renamed));
     }
 }
