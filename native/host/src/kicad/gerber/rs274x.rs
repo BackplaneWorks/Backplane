@@ -204,7 +204,23 @@ pub fn parse(text: &str) -> Layer {
         }
     }
     flush(&mut st, &mut l, line);
+    if st.region { close_contour(&mut st, &mut l, line); }
+    close_sr(&mut st, &mut l);
     l
+}
+
+fn close_sr(st: &mut St, l: &mut Layer) {
+    if let Some((nx, ny, dx, dy, from)) = st.sr.take() {
+        let base: Vec<Obj> = l.objs[from..].to_vec();
+        for ix in 0..nx {
+            for iy in 0..ny {
+                if ix == 0 && iy == 0 { continue }
+                for o in &base {
+                    l.objs.push(Obj { shape: moved(&o.shape, (dx * ix as f64, dy * iy as f64)), ..o.clone() });
+                }
+            }
+        }
+    }
 }
 
 fn extended(st: &mut St, l: &mut Layer, block: &str, line: usize) {
@@ -236,10 +252,7 @@ fn extended(st: &mut St, l: &mut Layer, block: &str, line: usize) {
     } else if let Some(r) = f.strip_prefix("SR") {
         flush(st, l, line);
         // close the block open (its objects repeated), then open a new one if this one has counts
-        if let Some((nx, ny, dx, dy, from)) = st.sr.take() {
-            let base: Vec<Obj> = l.objs[from..].to_vec();
-            for ix in 0..nx { for iy in 0..ny { if ix == 0 && iy == 0 { continue } for o in &base { l.objs.push(Obj { shape: moved(&o.shape, (dx * ix as f64, dy * iy as f64)), ..o.clone() }) } } }
-        }
+        close_sr(st, l);
         let num = |k: char| r.find(k).map(|p| r[p + 1..].chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect::<String>());
         if let (Some(x), Some(y)) = (num('X'), num('Y')) {
             let (nx, ny) = (x.parse().unwrap_or(1u32).max(1), y.parse().unwrap_or(1u32).max(1));
@@ -464,5 +477,15 @@ G36*\nX0Y0D02*\nX10000000Y0D01*\nX10000000Y10000000D01*\nX0Y10000000D01*\nX0Y0D0
         assert_eq!(lines, [6, 7, 9], "{:?}", l.errors);
         assert!(l.errors[1].1.contains("D99") && l.errors[2].1.contains("FOO"));
         assert!(!l.ended);
+    }
+    #[test] fn unclosed_step_repeat_and_region_flush_at_eof() {
+        let l = parse("%FSLAX24Y24*%%MOMM*%%ADD10C,1*%%SRX2Y2I5.0J3.0*%D10*X0Y0D03*M02*");
+        assert!(l.errors.is_empty(), "{:?}", l.errors);
+        assert_eq!(l.objs.len(), 4, "open %SR block must expand on M02/EOF");
+        assert!(l.objs.iter().any(|o| o.shape == Shape::Disc { c: (5.0, 3.0), r: 0.5 }));
+
+        let r = parse("%FSLAX24Y24*%%MOMM*%G36*X0Y0D02*X10000Y0D01*X10000Y10000D01*X0Y0D01*M02*");
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(r.objs.len(), 1, "unclosed G36 region must flush at M02/EOF");
     }
 }
