@@ -12,9 +12,35 @@ pub enum Hole { Drill { c: P, d: f64 }, Slot { a: P, b: P, d: f64 } }
 #[derive(Debug, Default)]
 pub struct Drills { pub holes: Vec<(Hole, usize)>, pub plated: Option<bool>, pub errors: Vec<(usize, String)> }
 
+fn parse_format_comment(f: &str) -> Option<(u32, u32)> {
+    let bytes = f.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b':' && i > 0 && i + 1 < bytes.len() {
+            if let (Some(a), Some(c)) = ((bytes[i - 1] as char).to_digit(10), (bytes[i + 1] as char).to_digit(10)) {
+                if (1..=6).contains(&a) && (1..=6).contains(&c) { return Some((a, c)) }
+            }
+        }
+    }
+    for tok in f.split(|c: char| !matches!(c, '0' | '.')) {
+        if let Some((a, b)) = tok.split_once('.') {
+            if !a.is_empty() && !b.is_empty() && a.bytes().all(|c| c == b'0') && b.bytes().all(|c| c == b'0')
+                && a.len() <= 6 && b.len() <= 6
+            {
+                return Some((a.len() as u32, b.len() as u32));
+            }
+        }
+    }
+    let d: Vec<u32> = f.chars().filter_map(|c| c.to_digit(10)).collect();
+    if d.len() >= 2 {
+        let (a, b) = (d[d.len() - 2], d[d.len() - 1]);
+        if (1..=6).contains(&a) && (1..=6).contains(&b) { return Some((a, b)) }
+    }
+    None
+}
+
 pub fn parse(text: &str) -> Drills {
     let mut out = Drills::default();
-    let (mut metric, mut lz, mut fmt) = (true, true, (3u32, 3u32));
+    let (mut metric, mut lz, mut fmt, mut fmt_explicit) = (true, true, (3u32, 3u32), false);
     let mut tools: HashMap<u32, f64> = HashMap::new();
     let (mut tool, mut x, mut y) = (0u32, 0.0f64, 0.0f64);
     let mut route: Option<P> = None;
@@ -27,7 +53,9 @@ pub fn parse(text: &str) -> Drills {
             // KiCad writes X2 attributes as comments: ";#@! TF.FileFunction,Plated,1,4,PTH"
             let c = c.trim().trim_start_matches("#@!").trim();
             if let Some(f) = c.strip_prefix("TF.FileFunction,") { out.plated = Some(!f.contains("NonPlated")) }
-            if let Some(f) = c.strip_prefix("FORMAT") { let d: Vec<u32> = f.chars().filter_map(|c| c.to_digit(10)).collect(); if d.len() >= 3 { fmt = (d[d.len() - 2], d[d.len() - 1]) } }
+            if let Some(f) = c.strip_prefix("FORMAT").or_else(|| c.strip_prefix("FILE_FORMAT")) {
+                if let Some(parsed) = parse_format_comment(f) { fmt = parsed; fmt_explicit = true; }
+            }
             continue
         }
         match l {
@@ -40,8 +68,13 @@ pub fn parse(text: &str) -> Drills {
         if l.starts_with("METRIC") || l.starts_with("INCH") {
             metric = l.starts_with("METRIC");
             lz = !l.contains("TZ");
-            if !l.contains(',') || l.split(',').nth(1).map_or(false, |p| p == "LZ" || p == "TZ") { fmt = if metric { (3, 3) } else { (2, 4) } }
-            if let Some(f) = l.split(',').find(|p| p.contains('.') && p.chars().all(|c| c == '0' || c == '.')) { let (a, b) = f.split_once('.').unwrap(); fmt = (a.len() as u32, b.len() as u32) }
+            if let Some(f) = l.split(',').find(|p| p.contains('.') && p.chars().all(|c| c == '0' || c == '.')) {
+                let (a, b) = f.split_once('.').unwrap();
+                fmt = (a.len() as u32, b.len() as u32);
+                fmt_explicit = true;
+            } else if !fmt_explicit && (!l.contains(',') || l.split(',').nth(1).map_or(false, |p| p == "LZ" || p == "TZ")) {
+                fmt = if metric { (3, 3) } else { (2, 4) };
+            }
             continue
         }
         let k = if metric { 1.0 } else { 25.4 };
@@ -116,5 +149,19 @@ mod tests {
         assert!(matches!(d.holes[1].0, Hole::Slot { a: (x0, _), b: (x1, _), .. } if x0 == 0.0 && (x1 - 50.8).abs() < 1e-9));
         let bad = parse("M48\nMETRIC\nT1C0.3\n%\nT1\nX1.0Y1.0\nXabc\nT9\nX2.0Y2.0\nM30\n");
         assert_eq!(bad.holes.len(), 1); assert_eq!(bad.errors.iter().map(|e| e.0).collect::<Vec<_>>(), [7, 9]);
+    }
+    #[test] fn format_comments_parse_colon_and_zero_masks_without_zeroing() {
+        // KiCad/Altium/Eagle 2-digit colon formats and 000.000 masks
+        let d = parse("M48\n;FILE_FORMAT=3:3\nMETRIC,TZ\nT1C0.3\n%\nT1\nX001500Y002250\nM30\n");
+        assert!(d.errors.is_empty(), "{:?}", d.errors);
+        assert_eq!(d.holes[0].0, Hole::Drill { c: (1.5, 2.25), d: 0.3 });
+
+        let d = parse("M48\n; FORMAT={2:4/ absolute / metric / keep zeros}\nMETRIC,TZ\nT1C0.4\n%\nT1\nX015000Y022500\nM30\n");
+        assert!(d.errors.is_empty(), "{:?}", d.errors);
+        assert_eq!(d.holes[0].0, Hole::Drill { c: (1.5, 2.25), d: 0.4 });
+
+        let d = parse("M48\n; FORMAT=000.000\nMETRIC,TZ\nT1C0.5\n%\nT1\nX001500Y002250\nM30\n");
+        assert!(d.errors.is_empty(), "{:?}", d.errors);
+        assert_eq!(d.holes[0].0, Hole::Drill { c: (1.5, 2.25), d: 0.5 });
     }
 }
