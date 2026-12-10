@@ -80,7 +80,7 @@ impl Rig {
         let m = self.ag.mcp.get().unwrap(); let url = m.url(th, ""); let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap());
         let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}).to_string();
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
-        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         let mut out = String::new(); s.read_to_string(&mut out).await.unwrap();
         let r: Value = serde_json::from_str(out.split("\r\n\r\n").nth(1).unwrap_or("null")).unwrap_or(Value::Null);
         (r["result"]["isError"] != true, serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap_or("null")).unwrap_or(Value::Null))

@@ -55,6 +55,11 @@ pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "r
 const MAX_BODY: usize = 4 << 20;
 const MAX_CONNS: usize = 256;
 const MAX_PARKED_PER_THREAD: usize = 16;
+const MAX_HEADERS: usize = 64;
+const MAX_CHUNKED_RAW: usize = MAX_BODY * 2 + 65536;
+const MAX_CLOSE_DRAIN: usize = 1 << 20;
+const KEEP_ALIVE_IDLE_S: u64 = 65;
+const KEEP_ALIVE_ADVERTISE_S: u64 = 55;
 
 pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let mut k = [0u8; 64];
@@ -161,6 +166,81 @@ fn tracing() -> bool { trace_file().is_some() }
 pub fn trace(port: u16, cid: u64, what: &str) {
     if let Some(f) = trace_file() { use std::io::Write; let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0); let _ = writeln!(f.lock().unwrap(), "{ms} pid={} port={port} c{cid} {what}", std::process::id()); }
 }
+/// Half-close the write side and drain until peer EOF (bounded in time and bytes) so closing the socket never emits a
+/// Windows Winsock TCP `RST` over an unread HTTP response still sitting in the client's receive buffer (#2240).
+async fn finish_close(s: &mut TcpStream) {
+    let _ = s.shutdown().await;
+    let mut sink = [0u8; 4096];
+    let mut drained = 0usize;
+    let _ = tokio::time::timeout(Duration::from_millis(500), async {
+        while drained < MAX_CLOSE_DRAIN {
+            match s.read(&mut sink).await {
+                Ok(n) if n > 0 => drained = drained.saturating_add(n),
+                _ => break,
+            }
+        }
+    }).await;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChunkErr { TooLarge, Bad }
+
+/// Incremental RFC 9112 §7.1 `Transfer-Encoding: chunked` decoder so multi-read bodies decode in O(N).
+#[derive(Default)]
+struct ChunkDecoder {
+    pos: usize,
+    out: Vec<u8>,
+    in_trailers: bool,
+    trailer_start: usize,
+}
+
+impl ChunkDecoder {
+    /// Advance decoding over `data` (which starts at the beginning of the chunked body).
+    /// Returns `Ok(Some(consumed))` when complete (decoded bytes in `self.out`), `Ok(None)` when more bytes are needed,
+    /// or `Err(ChunkErr)` if malformed or larger than `max_body`.
+    fn feed(&mut self, data: &[u8], max_body: usize) -> Result<Option<usize>, ChunkErr> {
+        loop {
+            if self.in_trailers {
+                if self.pos.saturating_sub(self.trailer_start) > 8192 { return Err(ChunkErr::Bad); }
+                if self.pos + 2 > data.len() { return Ok(None); }
+                if &data[self.pos..self.pos + 2] == b"\r\n" { return Ok(Some(self.pos + 2)); }
+                let Some(t_rel) = data[self.pos..].windows(2).position(|w| w == b"\r\n") else {
+                    if data.len().saturating_sub(self.trailer_start) > 8192 { return Err(ChunkErr::Bad); }
+                    return Ok(None);
+                };
+                self.pos += t_rel + 2;
+                continue;
+            }
+            let Some(rel) = data[self.pos..].windows(2).position(|w| w == b"\r\n") else {
+                if data.len().saturating_sub(self.pos) > 1024 { return Err(ChunkErr::Bad); }
+                return Ok(None);
+            };
+            let line = std::str::from_utf8(&data[self.pos..self.pos + rel]).map_err(|_| ChunkErr::Bad)?;
+            let hex_str = line.split(';').next().unwrap_or("").trim();
+            if hex_str.is_empty() || !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(ChunkErr::Bad); }
+            let sz = usize::from_str_radix(hex_str, 16).map_err(|_| ChunkErr::Bad)?;
+            let chunk_start = self.pos + rel + 2;
+            if sz == 0 {
+                self.pos = chunk_start;
+                self.in_trailers = true;
+                self.trailer_start = chunk_start;
+                continue;
+            }
+            if self.out.len().checked_add(sz).map_or(true, |n| n > max_body) { return Err(ChunkErr::TooLarge); }
+            let Some(end) = chunk_start.checked_add(sz).and_then(|n| n.checked_add(2)) else { return Err(ChunkErr::TooLarge); };
+            if data.len() < end { return Ok(None); }
+            if &data[chunk_start + sz..end] != b"\r\n" { return Err(ChunkErr::Bad); }
+            self.out.extend_from_slice(&data[chunk_start..chunk_start + sz]);
+            self.pos = end;
+        }
+    }
+}
+
+#[cfg(test)]
+fn decode_chunked(data: &[u8], max_body: usize) -> Result<Option<(Vec<u8>, usize)>, ChunkErr> {
+    let mut dec = ChunkDecoder::default();
+    Ok(dec.feed(data, max_body)?.map(|consumed| (dec.out, consumed)))
+}
 /// Every connection is taken (MAX_CONNS): the caller is told so (503 and a JSON-RPC error) instead of a connection closed with nothing said (#1287).
 async fn busy(mut s: TcpStream) { let b = error(&Value::Null, -32000, "the hub is busy: too many MCP calls at once; nothing was done, ask again").to_string();
     let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 1\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes())).await; let _ = s.shutdown().await;
@@ -219,29 +299,80 @@ impl Mcp {
         let _ = s.set_nodelay(true);
         let mut buf: Vec<u8> = Vec::new(); let mut tmp = [0u8; 8192];
         let mut req_n: u64 = 0;
+        let reply = |status: &str, body: &str, close: bool, extra: &str| {
+            let conn_hdrs = if close {
+                "Connection: close\r\n".to_string()
+            } else {
+                format!("Connection: keep-alive\r\nKeep-Alive: timeout={KEEP_ALIVE_ADVERTISE_S}\r\n")
+            };
+            format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-cache\r\n{extra}{conn_hdrs}\r\n{body}", body.len())
+        };
         loop {
-            let idle = if req_n == 0 { Duration::from_secs(30) } else { Duration::from_secs(60) };
-            let (head_len, method, target, clen, bearer, close) = loop {
+            let idle = if req_n == 0 { Duration::from_secs(30) } else { Duration::from_secs(KEEP_ALIVE_IDLE_S) };
+            let (head_len, method, target, clen, chunked, expect_100, bearer, close) = loop {
                 if !buf.is_empty() {
-                    let mut hs = [httparse::EMPTY_HEADER; 32]; let mut r = httparse::Request::new(&mut hs);
+                    let mut hs = [httparse::EMPTY_HEADER; MAX_HEADERS]; let mut r = httparse::Request::new(&mut hs);
                     match r.parse(&buf) {
                         Ok(httparse::Status::Complete(l)) => {
-                            let cl = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("content-length")).and_then(|h| std::str::from_utf8(h.value).ok()).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                            let chunked = r.headers.iter().filter(|h| h.name.eq_ignore_ascii_case("transfer-encoding")).filter_map(|h| std::str::from_utf8(h.value).ok()).any(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("chunked")));
+                            let mut has_cl = false;
+                            let mut cl: Option<usize> = None;
+                            let mut bad_cl = false;
+                            for h in r.headers.iter().filter(|h| h.name.eq_ignore_ascii_case("content-length")) {
+                                has_cl = true;
+                                match std::str::from_utf8(h.value).ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+                                    Some(n) if cl.map_or(true, |prev| prev == n) => cl = Some(n),
+                                    _ => { bad_cl = true; break }
+                                }
+                            }
+                            if !chunked && bad_cl {
+                                trace(port, cid, "400 bad content-length");
+                                let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("400 Bad Request", &error(&Value::Null, -32600, "invalid Content-Length header").to_string(), true, "").as_bytes())).await;
+                                finish_close(&mut s).await;
+                                return Ok(())
+                            }
+                            let expect_100 = r.version == Some(1) && r.headers.iter().filter(|h| h.name.eq_ignore_ascii_case("expect")).filter_map(|h| std::str::from_utf8(h.value).ok()).any(|v| v.trim().eq_ignore_ascii_case("100-continue"));
                             let bearer = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("authorization")).and_then(|h| std::str::from_utf8(h.value).ok()).and_then(bearer_of).unwrap_or_default();
-                            let conn_hdr = r.headers.iter().find(|h| h.name.eq_ignore_ascii_case("connection")).and_then(|h| std::str::from_utf8(h.value).ok()).unwrap_or("");
-                            let keep_alive = conn_hdr.split(',').any(|t| t.trim().eq_ignore_ascii_case("keep-alive"));
-                            let close = !keep_alive;
-                            break (l, r.method.unwrap_or("").to_string(), r.path.unwrap_or("").to_string(), cl, bearer, close)
+                            let mut has_close = chunked && has_cl; // RFC 9112 §6.3: close after response when both TE and CL are sent
+                            let mut has_keep = false;
+                            for h in r.headers.iter().filter(|h| h.name.eq_ignore_ascii_case("connection")) {
+                                if let Ok(v) = std::str::from_utf8(h.value) {
+                                    for t in v.split(',') {
+                                        let t = t.trim();
+                                        if t.eq_ignore_ascii_case("close") { has_close = true; }
+                                        else if t.eq_ignore_ascii_case("keep-alive") { has_keep = true; }
+                                    }
+                                }
+                            }
+                            // RFC 9112 §9.3: HTTP/1.1 is persistent by default unless `Connection: close` is sent.
+                            let keep_alive = match r.version { Some(1) => !has_close, _ => has_keep && !has_close };
+                            break (l, r.method.unwrap_or("").to_string(), r.path.unwrap_or("").to_string(), cl.unwrap_or(0), chunked, expect_100, bearer, !keep_alive)
                         }
                         Ok(_) => {}
-                        Err(e) => { trace(port, cid, &format!("BAD HEAD {e}")); return Ok(()) }
+                        Err(httparse::Error::TooManyHeaders) => {
+                            trace(port, cid, "431 too many headers");
+                            let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("431 Request Header Fields Too Large", &error(&Value::Null, -32600, "too many request headers").to_string(), true, "").as_bytes())).await;
+                            finish_close(&mut s).await;
+                            return Ok(())
+                        }
+                        Err(e) => {
+                            trace(port, cid, &format!("BAD HEAD {e}"));
+                            let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("400 Bad Request", &error(&Value::Null, -32600, "malformed HTTP request").to_string(), true, "").as_bytes())).await;
+                            finish_close(&mut s).await;
+                            return Ok(())
+                        }
                     }
-                    if buf.len() > 16384 && !buf.windows(4).any(|w| w == b"\r\n\r\n") { return Ok(()) }
+                    if buf.len() > 16384 && !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        trace(port, cid, "431 headers too large");
+                        let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("431 Request Header Fields Too Large", &error(&Value::Null, -32600, "request headers too large").to_string(), true, "").as_bytes())).await;
+                        finish_close(&mut s).await;
+                        return Ok(())
+                    }
                 }
                 let n = match tokio::time::timeout(idle, s.read(&mut tmp)).await {
                     Ok(Ok(n)) => n,
                     Ok(Err(e)) => return Err(e.into()),
-                    Err(_) if req_n > 0 && buf.is_empty() => return Ok(()),
+                    Err(_) if req_n > 0 && buf.is_empty() => { let _ = s.shutdown().await; return Ok(()) }
                     Err(e) => return Err(e.into()),
                 };
                 if n == 0 {
@@ -251,27 +382,82 @@ impl Mcp {
                 buf.extend_from_slice(&tmp[..n]);
             };
             req_n += 1;
-            let conn_val = if close { "close" } else { "keep-alive" };
-            let reply = |status: &str, body: &str, cv: &str| format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: {cv}\r\n\r\n{body}", body.len());
-            trace(port, cid, &format!("head {method} {} clen={clen} got={}", target.split('?').next().unwrap_or(""), buf.len() - head_len));
-            if clen > MAX_BODY { trace(port, cid, &format!("413 clen={clen}")); s.write_all(reply("413 Payload Too Large", &error(&Value::Null, -32600, "the request is too large").to_string(), "close").as_bytes()).await?; return Ok(()) }
-            while buf.len() < head_len + clen { let n = tokio::time::timeout(Duration::from_secs(30), s.read(&mut tmp)).await??; if n == 0 { trace(port, cid, &format!("EOF in body at {}/{clen}", buf.len() - head_len)); return Ok(()) } buf.extend_from_slice(&tmp[..n]) }
-            let body = String::from_utf8_lossy(&buf[head_len..head_len + clen]).into_owned();
-            buf.drain(..head_len + clen);
+            trace(port, cid, &format!("head {method} {} clen={clen} chunked={chunked} close={close} got={}", target.split('?').next().unwrap_or(""), buf.len() - head_len));
             let (path, query) = target.split_once('?').unwrap_or((&target, ""));
             let seg = path.strip_prefix("/mcp/").unwrap_or("");
             // the key rides in `Authorization: Bearer` (Codex: its argv never carries it, F-009) or, for a client that can only hold a URL, in `?k=`
             let k = if bearer.is_empty() { query.split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("") } else { bearer.as_str() };
-            if method != "POST" || seg.is_empty() || !same(k, &mcp_key(&self.secret, seg)) { trace(port, cid, &format!("401 seg={seg} keylen={}", k.len())); s.write_all(reply("401 Unauthorized", &error(&Value::Null, -32001, "unauthorized: this MCP URL's key is not the thread's").to_string(), "close").as_bytes()).await?; return Ok(()) }
+            if seg.is_empty() || !same(k, &mcp_key(&self.secret, seg)) {
+                trace(port, cid, &format!("401 seg={seg} keylen={}", k.len()));
+                let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("401 Unauthorized", &error(&Value::Null, -32001, "unauthorized: this MCP URL's key is not the thread's").to_string(), true, "").as_bytes())).await;
+                finish_close(&mut s).await;
+                return Ok(())
+            }
+            if !chunked && clen > MAX_BODY {
+                trace(port, cid, &format!("413 clen={clen}"));
+                let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("413 Payload Too Large", &error(&Value::Null, -32600, "the request is too large").to_string(), true, "").as_bytes())).await;
+                finish_close(&mut s).await;
+                return Ok(())
+            }
+            if expect_100 && method == "POST" {
+                let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")).await;
+            }
+            let body = if chunked {
+                let mut dec = ChunkDecoder::default();
+                loop {
+                    match dec.feed(&buf[head_len..], MAX_BODY) {
+                        Ok(Some(consumed)) => {
+                            buf.drain(..head_len + consumed);
+                            break String::from_utf8_lossy(&dec.out).into_owned();
+                        }
+                        Ok(None) => {
+                            if buf.len().saturating_sub(head_len) > MAX_CHUNKED_RAW {
+                                trace(port, cid, "413 chunked raw cap");
+                                let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("413 Payload Too Large", &error(&Value::Null, -32600, "the request is too large").to_string(), true, "").as_bytes())).await;
+                                finish_close(&mut s).await;
+                                return Ok(())
+                            }
+                            let n = tokio::time::timeout(Duration::from_secs(30), s.read(&mut tmp)).await??;
+                            if n == 0 { trace(port, cid, &format!("EOF in chunked body after {} bytes", buf.len() - head_len)); return Ok(()) }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                        Err(ChunkErr::TooLarge) => {
+                            trace(port, cid, "413 chunked");
+                            let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("413 Payload Too Large", &error(&Value::Null, -32600, "the request is too large").to_string(), true, "").as_bytes())).await;
+                            finish_close(&mut s).await;
+                            return Ok(())
+                        }
+                        Err(ChunkErr::Bad) => {
+                            trace(port, cid, "400 bad chunked body");
+                            let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("400 Bad Request", &error(&Value::Null, -32600, "malformed chunked request body").to_string(), true, "").as_bytes())).await;
+                            finish_close(&mut s).await;
+                            return Ok(())
+                        }
+                    }
+                }
+            } else {
+                while buf.len() < head_len + clen { let n = tokio::time::timeout(Duration::from_secs(30), s.read(&mut tmp)).await??; if n == 0 { trace(port, cid, &format!("EOF in body at {}/{clen}", buf.len() - head_len)); return Ok(()) } buf.extend_from_slice(&tmp[..n]) }
+                let b = String::from_utf8_lossy(&buf[head_len..head_len + clen]).into_owned();
+                buf.drain(..head_len + clen);
+                b
+            };
+            if method != "POST" {
+                // MCP Streamable HTTP clients probe GET (SSE stream) or DELETE (session end): answer 405 Method Not Allowed instead of 401 so they do not treat the server as unauthorized/disconnected.
+                trace(port, cid, &format!("405 {method} seg={seg}"));
+                let msg = if method == "HEAD" { String::new() } else { error(&Value::Null, -32600, "method not allowed: use POST").to_string() };
+                if let Err(e) = s.write_all(reply("405 Method Not Allowed", &msg, close, "Allow: POST\r\n").as_bytes()).await { trace(port, cid, &format!("WRITE FAILED {e}")); return Err(e.into()) }
+                if close { finish_close(&mut s).await; return Ok(()) }
+                continue;
+            }
             let (thread, gen) = seg.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((seg.to_string(), String::new()));
             if tracing() { let o: Value = serde_json::from_str(&body).unwrap_or(Value::Null); trace(port, cid, &format!("dispatch {seg} {} {}", sv(&o, "method"), o.pointer("/params/name").and_then(Value::as_str).unwrap_or(""))); }
             let t0 = std::time::Instant::now();
             let out = self.handle(&thread, &gen, &body, &mut s).await;
-            let txt = match &out { Some(v) => reply("200 OK", &v.to_string(), conn_val), None => reply("202 Accepted", "", conn_val) };
+            let txt = match &out { Some(v) => reply("200 OK", &v.to_string(), close, ""), None => reply("202 Accepted", "", close, "") };
             if tracing() { trace(port, cid, &format!("answer after {}ms: {}", t0.elapsed().as_millis(), match &out { Some(v) => format!("200 {}b {}", v.to_string().len(), v.to_string().chars().take(160).collect::<String>()), None => "202 (none)".into() })); }
             if let Err(e) = s.write_all(txt.as_bytes()).await { trace(port, cid, &format!("WRITE FAILED {e}")); return Err(e.into()) }
             trace(port, cid, "written");
-            if close { s.shutdown().await.ok(); return Ok(()) }
+            if close { finish_close(&mut s).await; return Ok(()) }
         }
     }
 
@@ -753,6 +939,155 @@ mod tests {
         assert_eq!(altium_tools_for(true, false, true), AltiumTools::All);
         assert_eq!(altium_tools_for(true, true, false), AltiumTools::All);
         assert_eq!(altium_tools_for(true, true, true), AltiumTools::All);
+    }
+    #[test] fn decode_chunked_handles_chunks_extensions_trailers_partial_and_limits() {
+        let framed = b"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n";
+        let mut with_extra = framed.to_vec();
+        with_extra.extend_from_slice(b"EXTRA");
+        assert_eq!(decode_chunked(&with_extra, 1024), Ok(Some((b"hello world".to_vec(), framed.len()))));
+        let trailed = b"2\r\nok\r\n0\r\nX-Trailer: 1\r\n\r\n";
+        assert_eq!(decode_chunked(trailed, 1024), Ok(Some((b"ok".to_vec(), trailed.len()))));
+        assert_eq!(decode_chunked(b"5\r\nhel", 1024), Ok(None));
+        assert_eq!(decode_chunked(b"5\r\nhello\r\n0\r\n", 1024), Ok(None));
+        assert_eq!(decode_chunked(b"10\r\n0123456789abcdef\r\n0\r\n\r\n", 8), Err(ChunkErr::TooLarge));
+        assert_eq!(decode_chunked(b"zz\r\n", 1024), Err(ChunkErr::Bad));
+        assert_eq!(decode_chunked(b"+5\r\nhello\r\n0\r\n\r\n", 1024), Err(ChunkErr::Bad));
+        assert_eq!(decode_chunked(b"2\r\nabXX", 1024), Err(ChunkErr::Bad));
+        let mut huge_trailers = b"0\r\n".to_vec();
+        for _ in 0..1000 { huge_trailers.extend_from_slice(b"X-T: 1234567890\r\n"); }
+        huge_trailers.extend_from_slice(b"\r\n");
+        assert_eq!(decode_chunked(&huge_trailers, 1024), Err(ChunkErr::Bad));
+    }
+
+    async fn read_http_response(s: &mut TcpStream, buf: &mut Vec<u8>) -> (u16, String, String) {
+        let mut tmp = [0u8; 4096];
+        let head_end = loop {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break pos + 4 }
+            let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut tmp)).await.expect("response head timeout").expect("response head read");
+            assert!(n > 0, "unexpected EOF reading HTTP response head");
+            buf.extend_from_slice(&tmp[..n]);
+        };
+        let head = String::from_utf8_lossy(&buf[..head_end - 4]).into_owned();
+        let status = head.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+        let clen = head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+        }).unwrap_or(0);
+        while buf.len() < head_end + clen {
+            let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut tmp)).await.expect("response body timeout").expect("response body read");
+            assert!(n > 0, "unexpected EOF reading HTTP response body");
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let body = String::from_utf8_lossy(&buf[head_end..head_end + clen]).into_owned();
+        buf.drain(..head_end + clen);
+        (status, head, body)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mcp_http_keep_alive_chunked_method_and_graceful_close() {
+        let tmp = crate::plat::tmp::dir("mcp-http-2240");
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let t1 = "t1700000001-2";
+        let log = format!(
+            "{{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"W\",\"root\":{},\"at\":1700000000}}\n\
+             {{\"$\":\"ThreadCreated\",\"id\":\"{t1}\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1700000001}}\n",
+            serde_json::to_string(&tmp.to_string_lossy()).unwrap()
+        );
+        std::fs::write(home.join("events.jsonl"), log).unwrap();
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg { home: home.clone(), version: "0.1.0-test".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let ag = Agents::start_with(hub, super::super::Cli::standin(&tmp)).await.unwrap();
+        let m = ag.mcp.get().unwrap();
+        let url = m.url(t1, "");
+        let path = format!("/{}", url.splitn(4, '/').nth(3).unwrap());
+
+        // Single HTTP/1.1 connection reused across: default keep-alive (no Connection header), chunked + >32 headers,
+        // authenticated GET (405 Method Not Allowed, not 401), Expect: 100-continue, and final Connection: close.
+        let mut s = TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
+        let mut rbuf = Vec::new();
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ping}", ping.len()).as_bytes()).await.unwrap();
+        let (st1, h1, b1) = read_http_response(&mut s, &mut rbuf).await;
+        assert_eq!(st1, 200);
+        assert!(h1.to_ascii_lowercase().contains("connection: keep-alive"), "HTTP/1.1 defaults to keep-alive: {h1}");
+        assert!(h1.to_ascii_lowercase().contains("keep-alive: timeout=55"), "advertises keep-alive timeout: {h1}");
+        assert!(b1.contains("\"result\":{}"), "{b1}");
+
+        // Request 2 on same socket: Transfer-Encoding: chunked + 40 headers (> old 32 cap)
+        let mut extra_hdrs = String::new();
+        for i in 0..40 { extra_hdrs.push_str(&format!("X-Custom-{i}: val{i}\r\n")); }
+        let p1 = &ping[..15];
+        let p2 = &ping[15..];
+        let chunked = format!("{:x}\r\n{p1}\r\n{:x};ext=1\r\n{p2}\r\n0\r\n\r\n", p1.len(), p2.len());
+        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{extra_hdrs}Transfer-Encoding: chunked\r\n\r\n{chunked}").as_bytes()).await.unwrap();
+        let (st2, _h2, b2) = read_http_response(&mut s, &mut rbuf).await;
+        assert_eq!(st2, 200, "chunked + >32 headers should succeed: {b2}");
+        assert!(b2.contains("\"result\":{}"), "{b2}");
+
+        // Request 3 on same socket: authenticated GET (Streamable HTTP SSE probe) -> 405 Method Not Allowed, stays alive
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n").as_bytes()).await.unwrap();
+        let (st3, h3, _b3) = read_http_response(&mut s, &mut rbuf).await;
+        assert_eq!(st3, 405, "authenticated GET must return 405, not 401: {h3}");
+        assert!(h3.to_ascii_lowercase().contains("allow: post"), "{h3}");
+
+        // Request 4 on same socket: Expect: 100-continue -> receives 100 then 200 OK
+        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n", ping.len()).as_bytes()).await.unwrap();
+        let (st_c, _, _) = read_http_response(&mut s, &mut rbuf).await;
+        assert_eq!(st_c, 100, "Expect: 100-continue should answer 100 Continue");
+        s.write_all(ping.as_bytes()).await.unwrap();
+        let (st_after, _, b_after) = read_http_response(&mut s, &mut rbuf).await;
+        assert_eq!(st_after, 200);
+        assert!(b_after.contains("\"result\":{}"), "{b_after}");
+
+        // Request 5 on same socket: final POST with Connection: close -> 200 OK and clean EOF (no ECONNRESET)
+        s.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping}", ping.len()).as_bytes()).await.unwrap();
+        let (st4, h4, b4) = read_http_response(&mut s, &mut rbuf).await;
+        assert_eq!(st4, 200);
+        assert!(h4.to_ascii_lowercase().contains("connection: close"), "{h4}");
+        assert!(b4.contains("\"result\":{}"), "{b4}");
+        let mut tail = [0u8; 64];
+        assert_eq!(s.read(&mut tail).await.expect("clean EOF without ECONNRESET"), 0);
+
+        // Unauthenticated GET / still returns 401 cleanly (no reset)
+        let mut s_unauth = TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
+        s_unauth.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut out = String::new();
+        s_unauth.read_to_string(&mut out).await.expect("401 should close cleanly without ECONNRESET");
+        assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+
+        // Invalid Content-Length returns 400 cleanly; >64 headers returns 431 cleanly
+        let mut s_badcl = TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
+        s_badcl.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: nope\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut r_badcl = String::new();
+        s_badcl.read_to_string(&mut r_badcl).await.expect("400 should close cleanly");
+        assert!(r_badcl.starts_with("HTTP/1.1 400"), "{r_badcl}");
+
+        let mut too_many = String::new();
+        for i in 0..70 { too_many.push_str(&format!("X-H-{i}: v\r\n")); }
+        let mut s_431 = TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
+        s_431.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{too_many}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut r_431 = String::new();
+        s_431.read_to_string(&mut r_431).await.expect("431 should close cleanly");
+        assert!(r_431.starts_with("HTTP/1.1 431"), "{r_431}");
+
+        // Rapid Connection: close burst + 413 with trailing body bytes never drop with ECONNRESET
+        for _ in 0..25 {
+            let mut sc = TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
+            sc.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping}", ping.len()).as_bytes()).await.unwrap();
+            let mut resp = String::new();
+            sc.read_to_string(&mut resp).await.expect("rapid close must not reset");
+            assert!(resp.starts_with("HTTP/1.1 200") && resp.contains("\"result\":{}"), "{resp}");
+        }
+        let mut s413 = TcpStream::connect(("127.0.0.1", m.port)).await.unwrap();
+        let _ = s413.write_all(format!("POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\n{}", "x".repeat(4096)).as_bytes()).await;
+        let mut r413 = String::new();
+        s413.read_to_string(&mut r413).await.expect("413 with trailing bytes must not reset over answer");
+        assert!(r413.starts_with("HTTP/1.1 413"), "{r413}");
+
+        ag.shutdown();
     }
 }
 
