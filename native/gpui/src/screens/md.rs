@@ -78,7 +78,20 @@ pub fn linkify_scoped(text: &str, allow_relative: bool) -> Vec<Span> {
         let rest = &text[i..];
         let at_word = i == 0 || b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b'(' | b'[' | b'"' | b'\'' | b'`' | b'<');
         let kind = if !at_word { 0 } else if rest.starts_with("http://") || rest.starts_with("https://") || rest.starts_with("backplane://") { 1 } else if (rest.starts_with('/') && rest.len() > 1 && !rest[1..].starts_with(|c: char| c.is_whitespace() || c == '/')) || rest.starts_with("~/") || rest.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("file://")) || (allow_relative && design_word(rest)) { 2 } else { 0 };
-        if kind == 0 { let ch = rest.chars().next().unwrap(); plain.push(ch); i += ch.len_utf8(); continue; }
+        if kind == 0 {
+            if at_word {
+                let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '\'')).unwrap_or(rest.len());
+                let mut word = &rest[..end];
+                while word.ends_with(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')) { word = &word[..word.len() - 1]; }
+                if let Some(href) = backplane_id_href(word) {
+                    flush(&mut plain, &mut out);
+                    out.push(Span { text: word.to_string(), style: Style { link: Some(Link { href, file: false }), ..Style::default() } });
+                    i += word.len();
+                    continue;
+                }
+            }
+            let ch = rest.chars().next().unwrap(); plain.push(ch); i += ch.len_utf8(); continue;
+        }
         let end = rest.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`' | '\'')).unwrap_or(rest.len());
         let mut word = &rest[..end];
         while word.ends_with(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']')) { word = &word[..word.len() - 1]; }
@@ -90,6 +103,21 @@ pub fn linkify_scoped(text: &str, allow_relative: bool) -> Vec<Span> {
     }
     flush(&mut plain, &mut out);
     out
+}
+
+/// A bare Backplane thread (`t<10+ digits>-<digits>`) or room (`r<10+ digits>-<digits>`) id
+/// (optionally `<link>~<id>`) as its `backplane://` URI.
+fn backplane_id_href(word: &str) -> Option<String> {
+    let local = match word.split_once('~') {
+        Some((link, tail)) if !link.is_empty() && link.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) => tail,
+        Some(_) => return None,
+        None => word,
+    };
+    let kind = match local.as_bytes().first()? { b't' => "thread", b'r' => "room", _ => return None };
+    let (ts, seq) = local[1..].split_once('-')?;
+    if ts.len() >= 10 && !seq.is_empty() && ts.bytes().all(|b| b.is_ascii_digit()) && seq.bytes().all(|b| b.is_ascii_digit()) {
+        Some(format!("backplane://{kind}/{word}"))
+    } else { None }
 }
 
 /// A design file named by a word (`main.kicad_sch`, `boards/a.kicad_pcb:3`), the word at the start of `rest`: a link (it opens in the viewer).
@@ -631,6 +659,24 @@ mod link_tests {
         assert!(s.iter().any(|sp| sp.text == "mech/case_top.stl" && sp.style.code && sp.style.link.is_none()));
         assert!(!s.iter().any(|sp| sp.text == "main.kicad_sch" && sp.style.link.is_some()));
         assert!(s.iter().any(|sp| sp.text == "/w/amp/mech/case_top.stl" && sp.style.code && sp.style.link.as_ref().is_some_and(|l| l.file)));
+    }
+    #[test] fn bare_and_inline_code_thread_and_room_ids_are_clickable_in_gpui() {
+        let spans = linkify_scoped("Check t1796871676-94 and (r1796852300-4217245), not git-123, t123-4, or foo-t1796871676-94.", false);
+        let got: Vec<(&str, &str, bool)> = spans.iter().filter_map(|sp| sp.style.link.as_ref().map(|l| (sp.text.as_str(), l.href.as_str(), l.file))).collect();
+        assert_eq!(got, vec![
+            ("t1796871676-94", "backplane://thread/t1796871676-94", false),
+            ("r1796852300-4217245", "backplane://room/r1796852300-4217245", false),
+        ]);
+        assert_eq!(plain(&spans), "Check t1796871676-94 and (r1796852300-4217245), not git-123, t123-4, or foo-t1796871676-94.");
+
+        let bs = plain_fallback_scoped("See t1796871676-94, `t1796871676-94`, `r1796852300-4217245`, `git-123`:\n```\nt1796871676-94\nr1796852300-4217245\n```", false);
+        assert_eq!(bs.len(), 2);
+        let Block::Para(s) = &bs[0] else { panic!("{bs:?}") };
+        assert!(s.iter().any(|sp| sp.text == "t1796871676-94" && !sp.style.code && sp.style.link == Some(Link { href: "backplane://thread/t1796871676-94".into(), file: false })));
+        assert!(s.iter().any(|sp| sp.text == "t1796871676-94" && sp.style.code && sp.style.link == Some(Link { href: "backplane://thread/t1796871676-94".into(), file: false })));
+        assert!(s.iter().any(|sp| sp.text == "r1796852300-4217245" && sp.style.code && sp.style.link == Some(Link { href: "backplane://room/r1796852300-4217245".into(), file: false })));
+        assert!(s.iter().any(|sp| sp.text == "git-123" && sp.style.code && sp.style.link.is_none()));
+        assert!(matches!(&bs[1], Block::Code(c, _, false) if c == "t1796871676-94\nr1796852300-4217245"));
     }
 }
 
