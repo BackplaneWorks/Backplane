@@ -220,9 +220,7 @@ fn layers_now(b: &Board) -> Vec<Layer> {
     let (outline, _) = outline(b);
     let ds = drills(b);
     let drill_rings: Vec<Ring> = ds.iter().map(|d| geom::norm(geom::drill_ring(d, 0.0))).collect();
-    let outline_rings = geom::flat(&outline);
-    let board = geom::difference(&outline_rings, &drill_rings);
-    let board_rings = geom::flat(&board);
+    let board = geom::difference_res(&outline, &drill_rings);
     let fin = finish_color(st.finish);
     let copper_rgba = COPPER;
     let barrel_rgba = fin.unwrap_or(copper_rgba);
@@ -250,12 +248,10 @@ fn layers_now(b: &Board) -> Vec<Layer> {
             }
             K::Outer(side) => {
                 let top = side == Side::Top;
-                // clipped to the board, as KiCad's 3D view and kicad-cli are: a pad off the board's edge is not drawn
-                let cu_s = geom::intersect(&geom::flat(&copper_shapes(b, side, &drill_rings)), &board_rings);
-                let cu_rings = geom::flat(&cu_s);
+                // Clipped to `board` (= outline \ drills), which both removes drill cutouts and clips off-board copper in one overlay pass.
+                let cu_s = geom::intersect_res(&copper_rings(b, side), &board);
                 let op = openings(b, side);
-                let ms = mask_shapes(b, side, &board_rings);
-                let ms_rings = geom::flat(&ms);
+                let ms = geom::difference_res(&board, &op);
                 // Shallow conformal solder mask relief (~20-30 um step over copper) so clearance gaps never read as harsh dark trenches
                 let mask_base = (cu - WIRE).max(WIRE);
                 let (z_lam, z_mask_lo, z_cu, z_fin, z_mask_hi) = if top {
@@ -265,7 +261,7 @@ fn layers_now(b: &Board) -> Vec<Layer> {
                 };
                 let (cu_fin, mask_layers) = rayon::join(
                     || {
-                        let fs = geom::intersect(&cu_rings, &op);
+                        let fs = geom::intersect_res(&cu_s, &op);
                         let mut mc = M::default();
                         mc.face(&cu_s, z_cu, top);
                         if fin.is_none() { mc.walls(&fs, z_lam.min(z_cu), z_lam.max(z_cu)); }
@@ -282,10 +278,7 @@ fn layers_now(b: &Board) -> Vec<Layer> {
                         // Conformal solder mask relief: mask over copper sits higher than mask over bare FR4,
                         // with Beer-Lambert copper-reflection tinting and outward-facing relief step walls along
                         // every covered trace, pour and tented via.
-                        let (mask_cu, mask_fr4) = rayon::join(
-                            || geom::intersect(&ms_rings, &cu_rings),
-                            || geom::difference(&ms_rings, &cu_rings),
-                        );
+                        let (mask_cu, mask_fr4) = geom::intersect_and_difference_res(&ms, &cu_s);
                         let c = if top { st.mask_top } else { st.mask_bottom }.unwrap_or(KICAD_MASK);
                         let c_cu = mask_over_copper_color(c);
                         let mut m_fr4 = M::default();
@@ -308,7 +301,7 @@ fn layers_now(b: &Board) -> Vec<Layer> {
             K::Silk(side) => {
                 let top = side == Side::Top;
                 // the board's shape, not the mask's openings: kicad-cli draws silk over a pad as the file has it (it has no option to subtract the mask)
-                let s = geom::intersect(&silk_rings(b, side), &board_rings);
+                let s = geom::intersect_res(&silk_rings(b, side), &board);
                 let z = if top { t + cu + 3.0 * WIRE } else { -cu - 3.0 * WIRE };
                 let mut m = M::default(); m.face(&s, z, top);
                 let c = if top { st.silk_top } else { st.silk_bottom }.unwrap_or(KICAD_SILK);
