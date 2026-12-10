@@ -9,7 +9,7 @@
 use crate::hub::Hub;
 use crate::net::peerver::semver_tuple;
 use crate::update::log_level::{
-    can_raise_write_level, check_startup_floor, load as load_log_level, DowngradeRefusal,
+    can_raise_write_level, check_startup_floor, load_cached as load_log_level, DowngradeRefusal,
     PeerReadLevel, ProbationBlocked, ProbationState, RaiseBlocked, DEFAULT_PROBATION_MS,
     LOG_READ_MAX,
 };
@@ -385,13 +385,21 @@ pub fn fleet_of(facts: &FleetFacts) -> Option<FleetView> {
 /// Gather live fleet facts from `hub` (`peerver`, `peerws::drain_info`, `mirrors`, `update::log_level`)
 /// and return the serialized `FleetView` (or `Value::Null` when there is nothing to draw).
 pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
+    let local_name = crate::net::botnet::name().await;
+    let home_link = serde_json::from_str::<Value>(&hub.setting_lean("home.at").await.unwrap_or_default())
+        .ok()
+        .and_then(|v| v["link"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    fleet_now_with(hub, &local_name, &home_link)
+}
+
+/// Same as `fleet_now`, reusing the caller's already-read `local_name` and `home_link` without re-acquiring `model.read()` or `policies`.
+pub(crate) fn fleet_now_with(hub: &Arc<Hub>, local_name: &str, home_link: &str) -> Value {
     prof!("present.fleet.now");
     let now_ms = crate::hub::now_ms();
-    // this machine by the name every other line calls it (BACKPLANE_NAME, else its host name: net/botnet.rs), not the bare host name
-    let local_name = crate::net::botnet::name().await;
     let mut machines = vec![FleetMachineFact {
         mid: "local".to_string(),
-        name: local_name,
+        name: local_name.to_string(),
         version: hub.cfg.version.clone(),
         is_local: true,
         away: false,
@@ -471,7 +479,6 @@ pub async fn fleet_now(hub: &Arc<Hub>) -> Value {
         raise_blocked,
     };
 
-    let home_link = serde_json::from_str::<Value>(&hub.setting("home.at").await.unwrap_or_default()).ok().and_then(|v| v["link"].as_str().map(str::to_string)).unwrap_or_default();
     match fleet_of(&facts) {
         // "N of N machines on V" is said only when every machine's version is known: while one has not said its version yet (just paired, just
         // started), a count that leaves it out would read "1 of 1" beside two machines. Nothing is drawn until it is known.

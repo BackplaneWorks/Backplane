@@ -166,6 +166,26 @@ fn secrets_path(home: &Path) -> PathBuf {
     home.join("secrets").join("enterprise.json")
 }
 
+fn secrets_cache() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, bool)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<PathBuf, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Fast cached check of whether `<home>/secrets/enterprise.json` exists and is valid (2 s TTL, invalidated by `write_secrets` / `remove_secrets`).
+pub(crate) fn has_secrets_cached(home: &Path) -> bool {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(2);
+    if let Some((at, has)) = secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).get(home).copied() {
+        if at.elapsed() < TTL {
+            return has;
+        }
+    }
+    let has = read_secrets(home).is_some();
+    let mut g = secrets_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() > 64 { g.retain(|_, (at, _)| at.elapsed() < TTL); }
+    g.insert(home.to_path_buf(), (std::time::Instant::now(), has));
+    has
+}
+
 /// Read `<home>/secrets/enterprise.json` if present and valid.
 pub fn read_secrets(home: &Path) -> Option<Secrets> {
     let text = std::fs::read_to_string(secrets_path(home)).ok()?;
@@ -205,12 +225,14 @@ pub fn write_secrets(home: &Path, s: &Secrets) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("could not save enterprise credentials: {e}"));
     }
+    secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(home);
     Ok(())
 }
 
 /// Remove `<home>/secrets/enterprise.json` if it exists.
 pub fn remove_secrets(home: &Path) -> Result<(), String> {
     let p = secrets_path(home);
+    secrets_cache().lock().unwrap_or_else(|e| e.into_inner()).remove(home);
     match std::fs::remove_file(&p) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

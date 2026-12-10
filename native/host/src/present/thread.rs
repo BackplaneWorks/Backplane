@@ -902,6 +902,18 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
     thread_object_checked_with_session_and_info(st, hub, thread, params, session, &params["hubInfo"], draft)
 }
 pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, hub_info: &Value, draft: &str) -> Result<Value,&'static str> {
+    thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false).map(|(v, _)| v)
+}
+pub fn thread_object_checked_with_session_and_info_defer(
+    st: &State,
+    hub: &str,
+    thread: &str,
+    params: &Value,
+    session: &Value,
+    hub_info: &Value,
+    draft: &str,
+    defer_picker_agents: bool,
+) -> Result<(Value, Option<(u64, std::sync::Arc<Value>)>), &'static str> {
     prof!("present.timeline");
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
@@ -961,7 +973,7 @@ pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread
     }
     // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
     let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-    let state_keys = super::keys::keys(st, thread, now_ms / 1000, &why, hub_info["models"].as_str()).ok_or_else(||state_keys_refusal(st,thread))?;
+    let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, hub_info["models"].as_str(), zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
     let t = st.threads.get(thread).ok_or("thread.missing")?;
     static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
@@ -1018,7 +1030,7 @@ pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread
         if unbound || proj_root.is_empty() {
             md::links::filter_file_links(b, &|_| false);
         } else if !thread.contains('~') {
-            md::links::filter_file_links(b, &|href| md::links::rel_exists_in_roots(&rel_roots, href));
+            md::links::filter_file_links(b, &|href| md::links::rel_exists_in_roots_cached(&rel_roots, href));
         }
     };
     {
@@ -1124,7 +1136,7 @@ pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread
     { let mut refs = if crate::session::composer::mention::has_ref_word(draft) { ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, draft) } else { vec![] };
       if crate::session::composer::mention::has_skill_word(draft) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), draft)); }
       if !refs.is_empty() { o.insert("draftRefs".into(), Value::Array(refs)); } }
-    Ok(Value::Object(o))
+    Ok((Value::Object(o), deferred_picker_agents))
 }
 
 #[cfg(test)]

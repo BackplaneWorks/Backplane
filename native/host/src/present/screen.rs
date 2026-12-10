@@ -140,14 +140,28 @@ pub fn hydrate_shown_in_place(shown: &mut serde_json::Map<String, Value>, snap: 
     }
 }
 
+/// Replace the `Value::Null` placeholder in `shown["thread"]["pickerAgents"]` in-place (preserving exact key order).
+pub fn hydrate_picker_agents_in_place(shown: &mut serde_json::Map<String, Value>, picker_agents: &Value) {
+    if let Some(slot) = shown.get_mut("thread").and_then(Value::as_object_mut).and_then(|t| t.get_mut("pickerAgents")) {
+        *slot = picker_agents.clone();
+    }
+}
+
+/// Drop an owned value off the RPC hot path when a Tokio runtime is active.
+pub(crate) fn drop_off_thread<T: Send + 'static>(v: T) {
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        h.spawn_blocking(move || drop(v));
+        return;
+    }
+    drop(v);
+}
+
 /// Drop the last strong reference to a large `Arc` off the RPC hot path when a Tokio runtime is active.
 pub(crate) fn drop_arc_off_thread<T: Send + Sync + 'static>(v: Option<Arc<T>>) {
     let Some(v) = v else { return };
     if Arc::strong_count(&v) == 1 {
-        if let Ok(h) = tokio::runtime::Handle::try_current() {
-            h.spawn_blocking(move || drop(v));
-            return;
-        }
+        drop_off_thread(v);
+        return;
     }
     drop(v);
 }
@@ -325,7 +339,7 @@ fn settings_view_flags(params: &Value) -> (bool, bool) {
 impl Recent {
     fn view_inner(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
-        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false };
+        let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
         if !mine(params) { return refused("target.or-native-sidebar") }
@@ -371,14 +385,20 @@ impl Recent {
             import_v014: import_v014.as_ref(),
             ..ViewEnv::default()
         };
-        // Pre-warm git origin/repo_rel and hardware-folder caches outside `state.read` when their TTL is due,
-        // so `join_full_with_merged` and `present.sections` never stall `state.read` with disk reads.
+        // Trigger stale-while-revalidate background refresh of git origin/repo_rel and hardware-folder caches
+        // when due, so `present.recent` and `state.read` never stall on synchronous disk scans.
         let roots_due = crate::mirror::roots_cache_due();
         let hw_due = super::sections::hardware_cache_due();
         if roots_due || hw_due {
             if let Some(roots) = policies.with_state(|st| st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()) {
-                if roots_due { crate::mirror::warm_project_roots(&roots); }
-                if hw_due { super::sections::warm_hardware_cache(&roots); }
+                if roots_due && hw_due {
+                    crate::mirror::warm_project_roots_async(roots.clone());
+                    super::sections::warm_hardware_cache_async(roots);
+                } else if roots_due {
+                    crate::mirror::warm_project_roots_async(roots);
+                } else {
+                    super::sections::warm_hardware_cache_async(roots);
+                }
             }
         }
         let m=_hub.mirrors();
@@ -396,7 +416,7 @@ impl Recent {
                     let _old_join = self.cache.lock().ok().and_then(|mut c| {
                         c.join.replace((world_key.clone(), Arc::clone(&j_arc), Arc::clone(&reg)))
                     });
-                    drop(_old_join);
+                    if let Some(old) = _old_join { drop_off_thread(old); }
                     (j_arc, Some(merged))
                 }
             };
@@ -876,7 +896,7 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
 }
 fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,pre_merged: Option<&[super::merged::MergedProject<'a>]>,p: &Value,env: ViewEnv<'_>) -> Option<crate::presenter::Presented> {
     prof!("present.unified");
-    let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false };
+    let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None };
     let hub_info = env.hub_info(p);
     if text(p,"action")=="proj-go" { match find_go(st,p) { Some(c)=>return recent_unified(st,far,un,&c).map(plain), None=>{ let mut c=p.clone(); c["action"]=json!("proj-find-q"); c["value"]=json!(""); return recent_unified(st,far,un,&c).map(plain) } } }
     // a file clicked in a message or a note (present/filelink.rs): its project's thread and the viewer tab that draws it, never the system's app;
@@ -1359,12 +1379,12 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         }
         session["drafts"]["@view.on"]=json!(thread);
     }
-    let shown_thread=if thread.is_empty() { Value::Null }else{
+    let (shown_thread, out_picker_agents)=if thread.is_empty() { (Value::Null, None) }else{
         if !p["window"].is_object() { return refused("window.missing") }
-        match super::thread::thread_object_checked_with_session_and_info(tst,hub,thread,p,&session,hub_info,text(&session["drafts"],thread)) {
-            Ok(value)=>value,
+        match super::thread::thread_object_checked_with_session_and_info_defer(tst,hub,thread,p,&session,hub_info,text(&session["drafts"],thread),env.defer_snap) {
+            Ok((value, pa))=>(value, pa),
             // a swarm's page stands without its viewer's thread: the page is what the person opened
-            Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); Value::Null },
+            Err(reason) if !room_view.is_empty() => { super::refusal::report(reason); (Value::Null, None) },
             Err(reason)=>return refused(reason),
         }
     };
@@ -1821,11 +1841,12 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         if matches!(room_page["kind"].as_str(), Some("room" | "remote")) { let term=super::rail::terminal(hub_info,&format!("room:{}",text(&room_page,"id")));
             if let Some(rail)=shown.pointer_mut("/thread/viewer/rail") { super::rail::room(rail,room_page["swarm"].is_object(),&term); } }
         // a swarm's page: its add-member picker (present/swarmform.rs), from the composer's model lists
-        if room_page["swarm"].is_object() { let agents=super::keys::picker_agents_of(hub_info["models"].as_str()).1;
-            if let Some(a)=super::swarmform::add_block(&session,&room_page["swarm"],&agents) { shown["bot"]["swarm"]["add"]=a; } } }
+        if room_page["swarm"].is_object() { let agents=super::keys::picker_agents_of_arc(hub_info["models"].as_str()).2;
+            if let Some(a)=super::swarmform::add_block(&session,&room_page["swarm"],agents.as_ref()) { shown["bot"]["swarm"]["add"]=a; } } }
     // New swarm, opened from a project's menu
     if !text(&session["drafts"], "@snew").is_empty() {
-        if let Some(f)=super::swarmform::new_swarm(st,&session,&super::keys::picker_agents_of(hub_info["models"].as_str()).1) { shown["newSwarm"]=f; }
+        let agents = super::keys::picker_agents_of_arc(hub_info["models"].as_str()).2;
+        if let Some(f)=super::swarmform::new_swarm(st,&session,agents.as_ref()) { shown["newSwarm"]=f; }
     }
     if let Some(t)=super::onboard::view(st,&session,hub_info,&super::onboard::Client::of(p),&super::onboard::home_dir()) { shown["tour"]=t; }
     { let r=super::onboard::resume(st,&session); if !r.is_null() { shown["setup"]=r; } }
@@ -1857,6 +1878,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         value: Value::Object(out),
         snap: out_snap,
         snap_bots_in_body,
+        picker_agents: out_picker_agents,
     })
 }
 
@@ -3528,6 +3550,193 @@ mod selected_thread_tests {
         );
     }
 
+    #[test] fn view_update_realistic_bench() {
+        let mut st = State::new();
+        st.lean = true;
+        let now_s: u64 = 1_780_000_000;
+        let repo_root = std::env::current_dir().unwrap().to_string_lossy().to_string();
+        for p in 0..82usize {
+            let root = if p == 0 { repo_root.clone() } else { format!("/home/user/proj-{p}") };
+            st.apply(&json!({"$":"ProjectCreated","id":format!("p{p}"),"title":format!("Project {p}"),"root":root,"at":now_s - 86400 * 60 + p as u64}));
+        }
+        for i in 0..8_168usize {
+            let proj = if i >= 7_668 { crate::sidebar::SCRATCH.to_string() } else { format!("p{}", i % 82) };
+            let age = if i < 250 { (i as u64) * 300 } else { 86400 * 5 + (i as u64) * 600 };
+            let at = now_s.saturating_sub(age);
+            let tid = format!("t{i}");
+            st.apply(&json!({"$":"ThreadCreated","id":&tid,"project":&proj,"title":format!("Thread {i} realistic work item title"),"provider":"claude","model":"claude-opus-4-6","at":at}));
+            if i == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":&tid,"state":"running","at":now_s - 10}));
+            } else if i % 2 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":&tid,"state":"completed","at":at + 5}));
+                if i >= 250 {
+                    st.apply(&json!({"$":"ThreadSettled","id":&tid,"manual":true,"at":at + 10}));
+                }
+            }
+        }
+        for b in 0..11usize {
+            let tid = format!("t{}", 7500 + b);
+            st.apply(&json!({"$":"BotSet","id":format!("b{b}"),"name":format!("Bot{b}"),"thread":&tid,"look":"a","color":"blue","about":"helper","created":now_s - 1000,"at":now_s - 1000}));
+        }
+        st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b0","at":now_s - 1000}));
+        // Realistic accounts.inventory with 5 profiles + catalogs
+        let mut profiles = Vec::new();
+        for pi in 0..5usize {
+            let cat: Vec<Value> = (0..25usize).map(|mi| json!({
+                "id": format!("claude-model-{pi}-{mi}"),
+                "label": format!("Claude Model {pi}.{mi}"),
+                "efforts": ["low", "medium", "high", "max"]
+            })).collect();
+            profiles.push(json!({
+                "id": format!("prof-{pi}"),
+                "provider": "claude",
+                "label": format!("acct{pi}@example.com"),
+                "state": "connected",
+                "identity": {"email": format!("acct{pi}@example.com")},
+                "catalog": cat,
+                "allowance": {
+                    "windows": [
+                        {"scope": "five_hour", "used_percent": 22.0, "resets_at": (now_s + 3600) as f64},
+                        {"scope": "seven_day", "used_percent": 41.0, "resets_at": (now_s + 86400 * 4) as f64}
+                    ]
+                }
+            }));
+        }
+        st.settings.insert("accounts.inventory".into(), json!({"profiles": profiles}).to_string());
+        st.settings.insert("account.thread.t0.claude".into(), json!({"id": "prof-0"}).to_string());
+        st.rebuild_pebble_index();
+
+        // Realistic probed models catalog (~320 models across 8 providers)
+        let mut models_obj = serde_json::Map::new();
+        models_obj.insert("probed".into(), json!(true));
+        let mut about_obj = serde_json::Map::new();
+        for &(prov, count) in &[("claude", 24usize), ("codex", 24), ("grok", 18), ("muse", 20), ("antigravity", 24), ("opencode", 80), ("pi", 65), ("omp", 65)] {
+            let mut list = Vec::with_capacity(count);
+            let mut labels = serde_json::Map::new();
+            let mut efforts = serde_json::Map::new();
+            labels.insert("default".into(), json!(format!("{prov} default")));
+            efforts.insert("default".into(), json!(["low", "medium", "high"]));
+            for mi in 0..count {
+                let id = format!("{prov}-model-{mi:03}");
+                list.push(json!(id));
+                labels.insert(id.clone(), json!(format!("{prov} Model {mi} (fast context)")));
+                efforts.insert(id, json!(["low", "medium", "high", "xhigh"]));
+            }
+            models_obj.insert(prov.into(), Value::Array(list));
+            about_obj.insert(prov.into(), json!({"cli": format!("/usr/bin/{prov}"), "labels": labels, "efforts": efforts}));
+        }
+        models_obj.insert("about".into(), Value::Object(about_obj));
+        let models_raw = Value::Object(models_obj).to_string();
+        let hub_info = json!({"models": models_raw, "modelsProbedHere": true});
+
+        // Realistic 32-row page with markdown, code blocks, #123 issue refs, file links, @ref sigils
+        let page_rows: Vec<Value> = (0..32usize).map(|idx| {
+            let role = if idx % 2 == 0 { "user" } else { "assistant" };
+            let body = if role == "user" {
+                format!("Check `Cargo.toml` and `src/main.rs` for issue #{idx} with @Bot0 and >t1: {}", "realistic prompt details ".repeat(10))
+            } else {
+                format!(
+                    "### Findings for step {idx}\n\nUpdated `Cargo.toml`, `src/main.rs`, and `src/session/mod.rs` (see #{idx}).\n\n```rust\nfn step_{idx}() -> usize {{ {idx} * 42 }}\n```\n\n- Verified `src/present/screen.rs` and `src/present/thread.rs`\n- Also checked `nonexistent_file_{idx}.rs` and `board_{idx}.kicad_pcb`\n{}",
+                    "Detailed explanation of the change and verification results. ".repeat(6)
+                )
+            };
+            json!([idx.to_string(), idx.to_string(), format!("m{idx}"), "t0", "h", "msg", role, "", body, (now_s - 100 + idx as u64).to_string()])
+        }).collect();
+
+        let req = json!({
+            "target": {"kind": "thread", "id": "t0"},
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "noOverlay": true,
+            "viewDelta": {"version": 1, "token": "1"},
+            "hub": "h",
+            "generation": "g",
+            "epoch": "e",
+            "viewId": "v",
+            "revision": st.seq,
+            "now": now_s * 1000,
+            "action": "",
+            "value": "",
+            "session": {"drafts": {"@view.mem:t0": "1", "@view.on": "t0"}, "open": {}},
+            "window": {"remaining": 12},
+            "page": {"thread": "t0", "rows": page_rows}
+        });
+
+        let m = crate::mirror::Mirrors::default();
+        m.set_here("laptop");
+        let reg = crate::net::registry::cached_arc();
+        let marks: HashMap<String, Value> = HashMap::new();
+        let far_vec: Vec<(String, &State)> = vec![];
+        let (j, _) = join_full_with_merged_reg(&st, &far_vec, &m, &reg);
+        let j_arc = Arc::new(j);
+        let un = Unified { far: &j_arc.far, marks: &marks, here: "laptop", rows: &j_arc.rows };
+        let cache = std::sync::Mutex::new(RecentCache::default());
+        let wk = WorldKey::of(&st, &far_vec, &m, &reg);
+        cache.lock().unwrap().join = Some((wk.clone(), Arc::clone(&j_arc), Arc::clone(&reg)));
+        let env = ViewEnv {
+            hub_info: Some(&hub_info),
+            models_probed_here: Some(true),
+            cache: Some(&cache),
+            world_key: Some(&wk),
+            reg_keep: Some(&reg),
+            mirrors: Some(&m),
+            emit_cache_tags: true,
+            defer_snap: true,
+            ..ViewEnv::default()
+        };
+
+        // Warm caches once
+        let first = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+        let body1 = json!({"shown": first.value["shown"], "session": first.value["session"], "window": {"remaining": 12}});
+
+        let iters = 20usize;
+        let (mut d_keys, mut d_timeline, mut d_unified, mut d_diff, mut d_drop) = (
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        );
+        for _ in 0..iters {
+            let t = std::time::Instant::now();
+            let _ = super::super::keys::keys(&st, "t0", now_s, "", hub_info["models"].as_str()).unwrap();
+            d_keys += t.elapsed();
+
+            let t = std::time::Instant::now();
+            let _ = super::super::thread::thread_object_checked_with_session_and_info(&st, "h", "t0", &req, &req["session"], &hub_info, "").unwrap();
+            d_timeline += t.elapsed();
+
+            let t = std::time::Instant::now();
+            let pr = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req, env).unwrap();
+            d_unified += t.elapsed();
+
+            let body2 = json!({"shown": pr.value["shown"], "session": pr.value["session"], "window": {"remaining": 12}});
+            let t = std::time::Instant::now();
+            let ctx = crate::delta::SnapDiffCtx {
+                old_snap: first.snap.as_deref(),
+                new_snap: pr.snap.as_deref(),
+                old_bots_in_body: first.snap_bots_in_body,
+                new_bots_in_body: pr.snap_bots_in_body,
+                skip_inv: true,
+                old_picker_agents: first.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_picker_agents: pr.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            };
+            let ops = crate::delta::diff_with_snaps(&body1, &body2, &ctx).unwrap();
+            d_diff += t.elapsed();
+            assert!(ops.is_empty());
+
+            let t = std::time::Instant::now();
+            drop(body2);
+            d_drop += t.elapsed();
+        }
+        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!(
+            "REALISTIC_BENCH: keys={:.2}ms timeline={:.2}ms unified_hot={:.2}ms delta_diff={:.2}ms body_drop={:.2}ms | total_per_update={:.2}ms",
+            ms(d_keys), ms(d_timeline), ms(d_unified), ms(d_diff), ms(d_drop),
+            ms(d_unified) + ms(d_diff) + ms(d_drop),
+        );
+    }
+
     #[test]
     fn opening_settings_or_web_link_includes_hub_info_and_web_status_on_first_frame() {
         // Opening Settings from a closed state or jumping to devices/web/machines must load hub_info.
@@ -3740,8 +3949,13 @@ mod selected_thread_tests {
         };
         let hydrate_presented = |p: &crate::presenter::Presented| -> Value {
             let mut v = p.value.clone();
-            if let (Some(sf), Some(sm)) = (p.snap.as_deref(), v.get_mut("shown").and_then(Value::as_object_mut)) {
-                hydrate_shown_in_place(sm, sf, p.snap_bots_in_body);
+            if let Some(sm) = v.get_mut("shown").and_then(Value::as_object_mut) {
+                if let Some(sf) = p.snap.as_deref() {
+                    hydrate_shown_in_place(sm, sf, p.snap_bots_in_body);
+                }
+                if let Some((_, pa)) = p.picker_agents.as_ref() {
+                    hydrate_picker_agents_in_place(sm, pa.as_ref());
+                }
             }
             v
         };
@@ -3772,6 +3986,8 @@ mod selected_thread_tests {
             old_bots_in_body: def_miss.snap_bots_in_body,
             new_bots_in_body: def_hit.snap_bots_in_body,
             skip_inv: true,
+            old_picker_agents: def_miss.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            new_picker_agents: def_hit.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
         };
         let ops_snap = crate::delta::diff_with_snaps(&def_miss.value, &def_hit.value, &ctx_same).unwrap();
         let ops_full = crate::delta::diff(&full_miss, &full_draft).unwrap();
@@ -3788,6 +4004,8 @@ mod selected_thread_tests {
             old_bots_in_body: def_miss.snap_bots_in_body,
             new_bots_in_body: def_page.snap_bots_in_body,
             skip_inv: true,
+            old_picker_agents: def_miss.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            new_picker_agents: def_page.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
         };
         let ops_page = crate::delta::diff_with_snaps(&def_miss.value, &def_page.value, &ctx_page).unwrap();
         let ops_page_full = crate::delta::diff(&full_miss, &full_page).unwrap();
@@ -3837,6 +4055,8 @@ mod selected_thread_tests {
                 old_bots_in_body: def_miss.snap_bots_in_body,
                 new_bots_in_body: p_def.snap_bots_in_body,
                 skip_inv: true,
+                old_picker_agents: def_miss.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                new_picker_agents: p_def.picker_agents.as_ref().map(|(id, v)| (*id, v.as_ref())),
             };
             let ops_s = crate::delta::diff_with_snaps(&def_miss.value, &p_def.value, &ctx).unwrap();
             let _ = crate::delta::ops_into_json(ops_s, "");

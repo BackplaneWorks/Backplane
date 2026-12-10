@@ -42,14 +42,16 @@ fn keyed_ref(b: &[Value]) -> bool {
     b.iter().all(|v| ident_ref(v).is_some_and(|id| seen.insert(id)))
 }
 
-/// Context for resolving elided `shown.<key>` placeholders directly from shared `SnapFields`
-/// without deep-cloning the 14 sidebar subtrees into every `body`.
+/// Context for resolving elided `shown.<key>` and `shown.thread.pickerAgents` placeholders directly
+/// from shared `Arc` handles without deep-cloning them into every `body`.
 pub struct SnapDiffCtx<'a> {
     pub old_snap: Option<&'a crate::present::screen::SnapFields>,
     pub new_snap: Option<&'a crate::present::screen::SnapFields>,
     pub old_bots_in_body: bool,
     pub new_bots_in_body: bool,
     pub skip_inv: bool,
+    pub old_picker_agents: Option<(u64, &'a Value)>,
+    pub new_picker_agents: Option<(u64, &'a Value)>,
 }
 
 #[inline]
@@ -69,13 +71,37 @@ fn resolve_snap_val<'a>(
     body_val
 }
 
+fn hydrate_thread_clone(
+    m: &serde_json::Map<String, Value>,
+    picker_agents: Option<(u64, &Value)>,
+) -> Value {
+    let mut out = serde_json::Map::with_capacity(m.len());
+    for (k, v) in m {
+        if k == "pickerAgents" {
+            if let Some((_, pa)) = picker_agents {
+                out.insert(k.clone(), pa.clone());
+                continue;
+            }
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    Value::Object(out)
+}
+
 fn hydrate_shown_clone(
     m: &serde_json::Map<String, Value>,
     snap: Option<&crate::present::screen::SnapFields>,
     bots_in_body: bool,
+    picker_agents: Option<(u64, &Value)>,
 ) -> Value {
     let mut out = serde_json::Map::with_capacity(m.len());
     for (k, v) in m {
+        if k == "thread" && picker_agents.is_some() {
+            if let Some(tm) = v.as_object() {
+                out.insert(k.clone(), hydrate_thread_clone(tm, picker_agents));
+                continue;
+            }
+        }
         let val = resolve_snap_val(k.as_str(), v, snap, bots_in_body);
         out.insert(k.clone(), val.clone());
     }
@@ -109,6 +135,7 @@ fn diff_node<'a>(
         }
         (Value::Object(a), Value::Object(b)) => {
             let in_shown = matches!(at.as_slice(), [StepRef::Key("shown")]);
+            let in_thread = matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread")]);
             if a.len() == b.len() {
                 let ops_mark = ops.len();
                 let fuel_mark = *fuel;
@@ -141,7 +168,24 @@ fn diff_node<'a>(
                             }
                             let rx = resolve_snap_val(kstr, x, sc.old_snap, sc.old_bots_in_body);
                             let ry = resolve_snap_val(kstr, y, sc.new_snap, sc.new_bots_in_body);
+                            let next_snap = if kstr == "thread" && (sc.old_picker_agents.is_some() || sc.new_picker_agents.is_some()) {
+                                Some(sc)
+                            } else {
+                                None
+                            };
                             at.push(StepRef::Key(kstr));
+                            if !diff_node(rx, ry, at, ops, fuel, &[], next_snap) { return false }
+                            at.pop();
+                            continue;
+                        }
+                    } else if in_thread && ka == "pickerAgents" {
+                        if let Some(sc) = snap_ctx {
+                            if matches!((sc.old_picker_agents, sc.new_picker_agents), (Some((oi, _)), Some((ni, _))) if oi != 0 && oi == ni) {
+                                continue;
+                            }
+                            let rx = sc.old_picker_agents.map(|(_, v)| v).unwrap_or(x);
+                            let ry = sc.new_picker_agents.map(|(_, v)| v).unwrap_or(y);
+                            at.push(StepRef::Key(ka.as_str()));
                             if !diff_node(rx, ry, at, ops, fuel, &[], None) { return false }
                             at.pop();
                             continue;
@@ -155,8 +199,14 @@ fn diff_node<'a>(
                     ops.truncate(ops_mark);
                     *fuel = fuel_mark;
                     let val = if in_shown {
-                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some()) {
-                            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body)
+                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.new_picker_agents.is_some()) {
+                            hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents)
+                        } else {
+                            n.clone()
+                        }
+                    } else if in_thread {
+                        if let Some(sc) = snap_ctx.filter(|sc| sc.new_picker_agents.is_some()) {
+                            hydrate_thread_clone(b, sc.new_picker_agents)
                         } else {
                             n.clone()
                         }
@@ -167,8 +217,14 @@ fn diff_node<'a>(
                 }
             } else {
                 let val = if in_shown {
-                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some()) {
-                        hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body)
+                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_snap.is_some() || sc.new_picker_agents.is_some()) {
+                        hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents)
+                    } else {
+                        n.clone()
+                    }
+                } else if in_thread {
+                    if let Some(sc) = snap_ctx.filter(|sc| sc.new_picker_agents.is_some()) {
+                        hydrate_thread_clone(b, sc.new_picker_agents)
                     } else {
                         n.clone()
                     }
@@ -225,7 +281,16 @@ fn diff_node<'a>(
             true
         }
         _ => {
-            ops.push(Op::Set(materialize_path(at), n.clone()));
+            let val = if matches!(at.as_slice(), [StepRef::Key("shown"), StepRef::Key("thread")]) {
+                if let (Some(tm), Some(sc)) = (n.as_object(), snap_ctx.filter(|sc| sc.new_picker_agents.is_some())) {
+                    hydrate_thread_clone(tm, sc.new_picker_agents)
+                } else {
+                    n.clone()
+                }
+            } else {
+                n.clone()
+            };
+            ops.push(Op::Set(materialize_path(at), val));
             true
         }
     }
@@ -415,5 +480,49 @@ mod tests {
         // Key rename in `shown` (same len, different key) must still fall back to Op::Set
         let new_renamed = json!({"shown":{"jump":[{"id":"j1","v":1}],"projects":[{"id":"p1"}],"other":{"title":"new"}},"session":{"rid":2}});
         assert_eq!(diff_skip_shown(&old, &new_renamed, &["jump", "projects"]), diff(&old, &new_renamed));
+    }
+    #[test] fn diff_with_snaps_defers_picker_agents_with_exact_parity() {
+        let pa1 = json!({"claude":{"models":["m1","m2"],"ok":true}});
+        let pa2 = json!({"claude":{"models":["m1","m2","m3"],"ok":true}});
+        let old_full = json!({"shown":{"thread":{"title":"T","pickerAgents":pa1.clone()}}});
+        let new_full_same = json!({"shown":{"thread":{"title":"T2","pickerAgents":pa1.clone()}}});
+        let new_full_diff = json!({"shown":{"thread":{"title":"T2","pickerAgents":pa2.clone()}}});
+        let old_def = json!({"shown":{"thread":{"title":"T","pickerAgents":null}}});
+        let new_def = json!({"shown":{"thread":{"title":"T2","pickerAgents":null}}});
+
+        // Same picker_agents ID: O(1) skip matches full diff
+        let ctx_same = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: Some((7, &pa1)), new_picker_agents: Some((7, &pa1)),
+        };
+        let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
+        assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
+        assert_eq!(apply(&ops_same, &old_full), new_full_same);
+
+        // Changed picker_agents ID: resolves and diffs identically to full diff
+        let ctx_diff = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: Some((7, &pa1)), new_picker_agents: Some((8, &pa2)),
+        };
+        let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
+        assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_diff, &old_full), new_full_diff);
+
+        // Null -> Object (switching from recent to thread): hydrates pickerAgents in Set op
+        let recent = json!({"shown":{"thread":null}});
+        let ctx_open = SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: Some((8, &pa2)),
+        };
+        let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
+        assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
+        assert_eq!(apply(&ops_open, &recent), new_full_diff);
+
+        // Thread object key-set change: hydrates pickerAgents in whole-thread Set op
+        let new_extra_def = json!({"shown":{"thread":{"title":"T2","pickerAgents":null,"extra":true}}});
+        let new_extra_full = json!({"shown":{"thread":{"title":"T2","pickerAgents":pa2.clone(),"extra":true}}});
+        let ops_extra = diff_with_snaps(&old_def, &new_extra_def, &ctx_diff).unwrap();
+        assert_eq!(ops_extra, diff(&old_full, &new_extra_full).unwrap());
+        assert_eq!(apply(&ops_extra, &old_full), new_extra_full);
     }
 }
