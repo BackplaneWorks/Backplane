@@ -118,14 +118,92 @@ pub fn protected_directory(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn is_backplane_dir_name(name: &std::ffi::OsStr) -> bool {
+    let lower = name.to_string_lossy().to_ascii_lowercase();
+    lower == "backplane" || lower.starts_with(".backplane")
+}
+
+/// Safely clear group-write (`0o020`) on a Backplane-owned directory created under Debian/Ubuntu
+/// default `umask 002` (`0775` -> `0755`), preserving special bits (`0o7000`). Opens the directory
+/// with `O_DIRECTORY | O_NOFOLLOW` and checks/chmods the open file descriptor (`fstat`/`fchmod`)
+/// so symlink swaps cannot redirect permissions. Refuses world-writable (`0o002`) directories.
+#[cfg(unix)]
+fn tighten_owned_umask_dir(path: &std::path::Path, uid: u32) {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let Ok(dir) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+    else {
+        return;
+    };
+    let Ok(meta) = dir.metadata() else {
+        return;
+    };
+    if !meta.is_dir() || meta.uid() != uid {
+        return;
+    }
+    let mode = meta.mode() & 0o7777;
+    // Never silently tighten a world-writable directory; only clear umask-002 group write.
+    if mode & 0o002 != 0 || mode & 0o020 == 0 {
+        return;
+    }
+    let _ = dir.set_permissions(std::fs::Permissions::from_mode(mode & !0o020));
+}
+
 fn ensure_protected_directory(directory: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        let uid = crate::plat::effective_uid();
+        // Tighten Backplane-owned ancestors top-down (parent before child) so Debian/Ubuntu
+        // default umask 002 (`0775`) on `~/.backplane` and `~/.backplane/hub` does not leave
+        // them group-writable, without ever touching symlinks, `$HOME`, `/`, or unrelated dirs.
+        let user_home = crate::plat::dirs::home()
+            .and_then(|h| crate::plat::fs::canonicalize(std::path::Path::new(&h)).ok());
+        let root = std::path::Path::new("/");
+        if let Some(hub_home_raw) = directory.parent() {
+            if let Ok(hub_home) = crate::plat::fs::canonicalize(hub_home_raw) {
+                let parent_is_backplane = hub_home
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(is_backplane_dir_name);
+                let home_is_backplane = hub_home.file_name().is_some_and(is_backplane_dir_name);
+                if parent_is_backplane {
+                    if let Some(parent) = hub_home.parent() {
+                        if parent != root && user_home.as_deref() != Some(parent) {
+                            tighten_owned_umask_dir(parent, uid);
+                        }
+                    }
+                }
+                if (parent_is_backplane || home_is_backplane)
+                    && hub_home != root
+                    && user_home.as_deref() != Some(hub_home.as_path())
+                {
+                    tighten_owned_umask_dir(&hub_home, uid);
+                }
+            }
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(directory) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "private socket path required",
+                ));
+            }
+        }
         let _ = std::fs::DirBuilder::new().mode(0o700).create(directory);
+        let dir_meta = std::fs::symlink_metadata(directory)?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "private socket path required",
+            ));
+        }
         let canonical = crate::plat::fs::canonicalize(directory)?;
         let meta = std::fs::symlink_metadata(&canonical)?;
-        if !meta.is_dir() || meta.uid() != crate::plat::effective_uid() || meta.mode() & 0o777 != 0o700 {
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o777 != 0o700 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "private socket path required",
@@ -253,10 +331,81 @@ pub async fn bind_private_backend(
     bind_private_socket_with(directory, authority, proxy).await
 }
 
+/// Build a curl `--resolve <host>:<port>:<ip>` entry from `tailscale status --json`
+/// when `authority` targets this node's own MagicDNS name. This allows HTTPS
+/// self-verification to reach the node even when `--accept-dns=false` (MagicDNS off),
+/// while preserving full TLS SNI and certificate verification against `<host>`.
+pub fn self_resolve_arg(status: &Value, node: &str, authority: &str) -> Option<String> {
+    use std::net::IpAddr;
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().ok().filter(|p| *p != 0)?),
+        None => (authority, 443),
+    };
+    if host.is_empty()
+        || !host.eq_ignore_ascii_case(node)
+        || host.contains(':')
+        || host.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let ips = status["Self"]["TailscaleIPs"].as_array()?;
+    let mut v6_fallback = None;
+    for raw in ips.iter().filter_map(Value::as_str) {
+        let Ok(ip) = raw.trim().parse::<IpAddr>() else {
+            continue;
+        };
+        if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+            continue;
+        }
+        match ip {
+            IpAddr::V4(v4) => return Some(format!("{host}:{port}:{v4}")),
+            IpAddr::V6(v6) if v6_fallback.is_none() => v6_fallback = Some(format!("{host}:{port}:[{v6}]")),
+            IpAddr::V6(_) => {}
+        }
+    }
+    v6_fallback
+}
+
+fn probe_curl_args(authority: &str, resolve: Option<&str>) -> Vec<String> {
+    let url = format!("https://{authority}/auth/web/setup");
+    let mut args = vec![
+        "-q".to_owned(),
+        "--silent".to_owned(),
+        "--fail".to_owned(),
+        "--proto".to_owned(),
+        "=https".to_owned(),
+        "--noproxy".to_owned(),
+        "*".to_owned(),
+        "--max-time".to_owned(),
+        "5".to_owned(),
+        "--max-filesize".to_owned(),
+        "1024".to_owned(),
+    ];
+    #[cfg(windows)]
+    args.push("--ssl-revoke-best-effort".to_owned());
+    if let Some(entry) = resolve {
+        args.push("--resolve".to_owned());
+        args.push(entry.to_owned());
+    }
+    args.extend([
+        "--header".to_owned(),
+        "@-".to_owned(),
+        "--write-out".to_owned(),
+        "%{http_code}".to_owned(),
+        "--url".to_owned(),
+        url,
+    ]);
+    args
+}
+
 /// Called with the same authority that was validated when binding the socket.
 /// The public address endpoint carries no credential. Leave proxy settings,
 /// curl config files, redirects and user credentials out of the verification.
-pub async fn https_address_answers(home: &std::path::Path, authority: &str) -> bool {
+pub async fn https_address_answers(
+    home: &std::path::Path,
+    authority: &str,
+    resolve: Option<&str>,
+) -> bool {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
     if crate::copy::on() {
@@ -265,33 +414,11 @@ pub async fn https_address_answers(home: &std::path::Path, authority: &str) -> b
     let Some(curl) = super::super::tailnet::curl_cli() else {
         return false;
     };
-    let url = format!("https://{authority}/auth/web/setup");
     let probe = super::webprobe::Probe::start(home, authority);
+    let args = probe_curl_args(authority, resolve);
     let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Net, &curl);
-    cmd.args([
-        "-q",
-        "--silent",
-        "--fail",
-        "--proto",
-        "=https",
-        "--noproxy",
-        "*",
-        "--max-time",
-        "5",
-        "--max-filesize",
-        "1024",
-    ]);
-    #[cfg(windows)]
-    cmd.arg("--ssl-revoke-best-effort");
     let Ok(mut child) = cmd
-        .args([
-            "--header",
-            "@-",
-            "--write-out",
-            "%{http_code}",
-            "--url",
-            &url,
-        ])
+        .args(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -683,7 +810,7 @@ fn write_saved_port(directory: &std::path::Path, port: u16) -> std::io::Result<(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+        opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = opts.open(path)?;
     writeln!(file, "{port}")
@@ -695,6 +822,7 @@ fn is_permission_refusal(stderr: &str) -> bool {
         "permission denied",
         "access denied",
         "requires root",
+        "must be root",
         "permission is denied",
         "not authorized",
         "must be run as",
@@ -730,8 +858,24 @@ fn retry_interval(since_action: std::time::Duration, verification_failed: bool) 
 async fn publish_status(hub: &crate::hub::Hub, previous: &mut Value, next: Value) {
     if *previous != next {
         hub.set_info("web.status", &next.to_string()).await;
+        hub.bump_views();
         *previous = next;
     }
+}
+
+async fn publish_serve401(hub: &crate::hub::Hub, previous: &mut Option<String>, next: &str) {
+    if previous.as_deref() != Some(next) {
+        hub.set_info("tailscale.serve401", next).await;
+        hub.bump_views();
+        *previous = Some(next.to_owned());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RemoveOutcome {
+    Removed,
+    RootRequired,
+    Failed,
 }
 
 pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tailscale) {
@@ -746,6 +890,7 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
     let mut changes = hub.subscribe();
     let mut requested = None;
     let mut previous = Value::Null;
+    let mut previous_serve401: Option<String> = None;
     let mut last_action = std::time::Instant::now();
     let mut verification_failed = false;
     let mut reserved_listener: Option<std::sync::Arc<tokio::net::TcpListener>> = None;
@@ -843,13 +988,13 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                                     let reason = String::from_utf8_lossy(&out.stderr);
                                                     if out.status.success() {
                                                         refused_plan = None;
-                                                        hub.set_info("tailscale.serve401", "").await;
+                                                        publish_serve401(&hub, &mut previous_serve401, "").await;
                                                         config = serde_json::from_str(&ts.serve_status().await).unwrap_or(Value::Null);
                                                     } else if super::super::tailnet::is_serve_root_required_error(&reason) {
                                                         let cfg_str = config.to_string();
                                                         let diag = super::super::tailnet::format_serve_root_required_diagnostic(&cfg_str);
                                                         let payload = super::super::tailnet::serve_root_required_payload(&cfg_str, None, None);
-                                                        hub.set_info("tailscale.serve401", &payload.to_string()).await;
+                                                        publish_serve401(&hub, &mut previous_serve401, &payload.to_string()).await;
                                                         eprintln!("backplane: {diag}");
                                                         status_row["reason"] = Value::from(diag);
                                                     } else if is_permission_refusal(&reason) {
@@ -871,13 +1016,14 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                     }
                                 }
                                 if let Some(authority) = configured_authority_for(&config, &service, &node, &target) {
+                                    let resolve = self_resolve_arg(&status, &node, &authority);
                                     match target {
                                         #[cfg(unix)]
                                         BackendTarget::Unix(socket) => {
                                             match bind_private_backend(&canon_dir, authority.clone()).await {
                                                 Ok(listener) => {
                                                     let mut task = tokio::spawn(listener.run(hub.clone()));
-                                                    if https_address_answers(&hub.cfg.home, &authority).await {
+                                                    if https_address_answers(&hub.cfg.home, &authority, resolve.as_deref()).await {
                                                         let active = serde_json::json!({"available":true, "address":format!("https://{authority}")});
                                                         publish_status(&hub, &mut previous, active).await;
                                                         tokio::select! {
@@ -926,7 +1072,7 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                                 if let Ok(listener) = super::webtransport::LoopbackBrowserListener::from_listener(std::sync::Arc::clone(tcp), authority.clone()) {
                                                     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
                                                     let mut task = tokio::spawn(listener.run(hub.clone(), stop_rx));
-                                                    let verified = https_address_answers(&hub.cfg.home, &authority).await;
+                                                    let verified = https_address_answers(&hub.cfg.home, &authority, resolve.as_deref()).await;
                                                     if verified {
                                                         let active = serde_json::json!({"available":true, "address":format!("https://{authority}")});
                                                         publish_status(&hub, &mut previous, active).await;
@@ -946,6 +1092,9 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
                                                     }
                                                     verification_failed = true;
                                                     status_row["reason"] = Value::from("Private HTTPS forwarding could not be verified. Backplane will retry.");
+                                                    if previous != status_row {
+                                                        eprintln!("backplane: web ui HTTPS verification failed for https://{authority}");
+                                                    }
                                                     let _ = stop_tx.send(());
                                                     if tokio::time::timeout(std::time::Duration::from_secs(2), &mut task).await.is_err() {
                                                         task.abort();
@@ -978,16 +1127,34 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
             };
             let ts_status_raw = ts.serve_status().await;
             let ts_config: Value = serde_json::from_str(&ts_status_raw).unwrap_or(Value::Null);
+            let root_required = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let root_required_cb = std::sync::Arc::clone(&root_required);
             cleanup_pending = !cleanup_disabled_target(ts, &service, &target, |scope, host, port, tgt| async move {
-                match tgt {
+                let outcome = match tgt {
                     #[cfg(target_os = "linux")]
                     BackendTarget::Unix(path) => remove_private_mapping(scope.as_deref(), &host, port, &path).await,
                     _ => remove_private_mapping_cli(&ts_config, scope.as_deref(), &host, port, &tgt).await,
+                };
+                if outcome == RemoveOutcome::RootRequired {
+                    root_required_cb.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                outcome == RemoveOutcome::Removed
             }).await;
             if cleanup_pending {
-                status_row["reason"] = Value::from("Browser access is off. Tailscale mapping removal could not be confirmed.");
+                if root_required.load(std::sync::atomic::Ordering::Relaxed) {
+                    let diag = super::super::tailnet::format_serve_root_required_diagnostic(&ts_status_raw);
+                    let payload = super::super::tailnet::serve_root_required_payload(&ts_status_raw, None, None);
+                    publish_serve401(&hub, &mut previous_serve401, &payload.to_string()).await;
+                    status_row["reason"] = Value::from(diag);
+                } else {
+                    status_row["reason"] = Value::from("Browser access is off. Tailscale mapping removal could not be confirmed.");
+                }
             } else {
+                if previous_serve401.as_deref().is_some_and(|s| !s.is_empty())
+                    && super::super::tailnet::serve_path_or_unix_handlers(&ts_status_raw).is_empty()
+                {
+                    publish_serve401(&hub, &mut previous_serve401, "").await;
+                }
                 reserved_listener = None;
                 let _ = std::fs::remove_file(directory.join("backend-port"));
                 let _ = std::fs::remove_file(directory.join("browser.sock"));
@@ -1144,30 +1311,39 @@ fn removal_update(mut config: Value, etag: &str, service: Option<&str>, hostname
 }
 
 #[cfg(target_os = "linux")]
-async fn remove_private_mapping(service: Option<&str>, host: &str, port: u16, socket: &std::path::Path) -> bool {
+async fn remove_private_mapping(service: Option<&str>, host: &str, port: u16, socket: &std::path::Path) -> RemoveOutcome {
     use std::process::Stdio;
     use tokio::io::AsyncWriteExt;
-    if system_proxy_identity().await.is_err() { return false; }
+    if system_proxy_identity().await.is_err() { return RemoveOutcome::Failed; }
     let local_api = || {
         let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Net, "/usr/bin/curl");
-        cmd.args(["-q", "--silent", "--fail", "--max-time", "5", "--max-filesize", "1048576",
+        cmd.args(["-q", "--silent", "--max-time", "5", "--max-filesize", "1048576",
             "--noproxy", "*", "--unix-socket", "/run/tailscale/tailscaled.sock",
             "http://local-tailscaled.sock/localapi/v0/serve-config"]);
         cmd
     };
-    let Ok(reply) = local_api().args(["--write-out", "\n%header{etag}"]).output().await else { return false; };
-    if !reply.status.success() { return false; }
-    let Ok(text) = std::str::from_utf8(&reply.stdout) else { return false; };
-    let Some((body, etag)) = text.rsplit_once('\n') else { return false; };
-    if etag.bytes().any(|b| b.is_ascii_control()) { return false; }
-    let Ok(config) = serde_json::from_str(body) else { return false; };
-    let Some(updated) = removal_update(config, etag, service, host, port, socket) else { return false; };
+    let Ok(reply) = local_api().args(["--fail", "--write-out", "\n%header{etag}"]).output().await else { return RemoveOutcome::Failed; };
+    if !reply.status.success() { return RemoveOutcome::Failed; }
+    let Ok(text) = std::str::from_utf8(&reply.stdout) else { return RemoveOutcome::Failed; };
+    let Some((body, etag)) = text.rsplit_once('\n') else { return RemoveOutcome::Failed; };
+    if etag.bytes().any(|b| b.is_ascii_control()) { return RemoveOutcome::Failed; }
+    let Ok(config) = serde_json::from_str(body) else { return RemoveOutcome::Failed; };
+    let Some(updated) = removal_update(config, etag, service, host, port, socket) else { return RemoveOutcome::Failed; };
     let Ok(mut child) = local_api().args(["--data-binary", "@-", "--header", "Content-Type: application/json",
-        "--header", &format!("If-Match: {etag}")]).stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn() else { return false; };
-    let Some(mut input) = child.stdin.take() else { return false; };
-    if input.write_all(updated.to_string().as_bytes()).await.is_err() { return false; };
+        "--header", &format!("If-Match: {etag}"), "--write-out", "\n%{http_code}"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn() else { return RemoveOutcome::Failed; };
+    let Some(mut input) = child.stdin.take() else { return RemoveOutcome::Failed; };
+    if input.write_all(updated.to_string().as_bytes()).await.is_err() { return RemoveOutcome::Failed; };
     drop(input);
-    child.wait().await.is_ok_and(|s| s.success())
+    let Ok(out) = child.wait_with_output().await else { return RemoveOutcome::Failed; };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (resp_body, code) = stdout.rsplit_once('\n').unwrap_or((stdout.as_ref(), ""));
+    if out.status.success() && code.starts_with('2') {
+        RemoveOutcome::Removed
+    } else if code == "401" && super::super::tailnet::is_serve_root_required_error(&format!("401 {resp_body}")) {
+        RemoveOutcome::RootRequired
+    } else {
+        RemoveOutcome::Failed
+    }
 }
 
 async fn remove_private_mapping_cli(
@@ -1176,12 +1352,12 @@ async fn remove_private_mapping_cli(
     host: &str,
     port: u16,
     target: &BackendTarget,
-) -> bool {
+) -> RemoveOutcome {
     if crate::copy::on() || other_authority_on_port(config, service, host, port) {
-        return false;
+        return RemoveOutcome::Failed;
     }
     let Some(args) = private_remove_args_for(config, service, host, port, target) else {
-        return false;
+        return RemoveOutcome::Failed;
     };
     let cli = super::super::tailnet::tailscale_program();
     match tokio::time::timeout(
@@ -1194,7 +1370,7 @@ async fn remove_private_mapping_cli(
     )
     .await
     {
-        Ok(Ok(out)) if out.status.success() => true,
+        Ok(Ok(out)) if out.status.success() => RemoveOutcome::Removed,
         Ok(Ok(out)) => {
             let stderr = String::from_utf8_lossy(&out.stderr);
             if super::super::tailnet::is_serve_root_required_error(&stderr) {
@@ -1202,10 +1378,11 @@ async fn remove_private_mapping_cli(
                     "backplane: {}",
                     super::super::tailnet::format_serve_root_required_diagnostic(&config.to_string())
                 );
+                return RemoveOutcome::RootRequired;
             }
-            false
+            RemoveOutcome::Failed
         }
-        _ => false,
+        _ => RemoveOutcome::Failed,
     }
 }
 
@@ -1666,5 +1843,165 @@ mod tests {
         let args = private_serve_args_for(None, 8443, &BackendTarget::Loopback(49231)).unwrap();
         assert_eq!(args, ["serve", "--bg", "--https=8443", "http://127.0.0.1:49231"]);
         assert!(args.iter().all(|a| !a.starts_with("unix:")), "serve args must never contain unix: targets: {args:?}");
+    }
+
+    #[test]
+    fn permission_refusal_matches_access_denied_and_root_errors() {
+        assert!(is_permission_refusal("Access denied: serve config denied"));
+        assert!(is_permission_refusal("must be root to configure tailscale serve"));
+        assert!(!is_permission_refusal("connection refused"));
+        assert!(!is_permission_refusal("401 Unauthorized: upstream auth failed"));
+    }
+
+    #[test]
+    fn self_resolve_arg_maps_node_authority_to_tailscale_ip_for_magicdns_off() {
+        let status = json!({
+            "Self": {
+                "DNSName": "hub.tail1.ts.net.",
+                "TailscaleIPs": ["100.64.10.2", "fd7a:115c:a1e0::1"]
+            }
+        });
+        assert_eq!(
+            self_resolve_arg(&status, "hub.tail1.ts.net", "hub.tail1.ts.net:8443").as_deref(),
+            Some("hub.tail1.ts.net:8443:100.64.10.2")
+        );
+        assert_eq!(
+            self_resolve_arg(&status, "hub.tail1.ts.net", "hub.tail1.ts.net").as_deref(),
+            Some("hub.tail1.ts.net:443:100.64.10.2")
+        );
+        // Tailscale Service VIP uses its own host, never the node's Tailscale IP
+        assert_eq!(
+            self_resolve_arg(&status, "hub.tail1.ts.net", "bp.tail1.ts.net"),
+            None
+        );
+        // IPv6-only tailnet falls back to bracketed IPv6
+        let v6_only = json!({
+            "Self": {
+                "DNSName": "hub.tail1.ts.net.",
+                "TailscaleIPs": ["127.0.0.1", "fd7a:115c:a1e0::2"]
+            }
+        });
+        assert_eq!(
+            self_resolve_arg(&v6_only, "hub.tail1.ts.net", "hub.tail1.ts.net:8443").as_deref(),
+            Some("hub.tail1.ts.net:8443:[fd7a:115c:a1e0::2]")
+        );
+        assert_eq!(
+            self_resolve_arg(&json!({"Self":{"TailscaleIPs":[]}}), "hub.tail1.ts.net", "hub.tail1.ts.net:8443"),
+            None
+        );
+
+        let with_resolve = probe_curl_args("hub.tail1.ts.net:8443", Some("hub.tail1.ts.net:8443:100.64.10.2"));
+        assert!(with_resolve.windows(2).any(|w| w == ["--resolve", "hub.tail1.ts.net:8443:100.64.10.2"]), "{with_resolve:?}");
+        assert!(with_resolve.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(with_resolve.windows(2).any(|w| w == ["--noproxy", "*"]));
+        assert!(with_resolve.windows(2).any(|w| w == ["--url", "https://hub.tail1.ts.net:8443/auth/web/setup"]));
+
+        let without_resolve = probe_curl_args("bp.tail1.ts.net", None);
+        assert!(!without_resolve.iter().any(|a| a == "--resolve"), "{without_resolve:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_protected_directory_tightens_umask_002_hub_dirs_without_weakening_checks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let scratch = crate::plat::tmp::dir("web-umask-002");
+        let bp = scratch.join(".backplane");
+        let hub = bp.join("hub");
+        let web = hub.join("web");
+        std::fs::create_dir_all(&hub).unwrap();
+        // Simulate Debian/Ubuntu default umask 002 creating 0775 directories (and preserve setgid if present).
+        std::fs::set_permissions(&bp, std::fs::Permissions::from_mode(0o2775)).unwrap();
+        std::fs::set_permissions(&hub, std::fs::Permissions::from_mode(0o775)).unwrap();
+
+        let canon = ensure_protected_directory(&web).unwrap();
+        assert_eq!(std::fs::metadata(&canon).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&hub).unwrap().permissions().mode() & 0o022, 0);
+        assert_eq!(std::fs::metadata(&bp).unwrap().permissions().mode() & 0o7777, 0o2755, "setgid bit preserved while group-write cleared");
+        // If every ancestor above scratch is safe, protected_directory passes.
+        if scratch.ancestors().all(|a| std::fs::symlink_metadata(a).is_ok_and(|m| m.permissions().mode() & 0o022 == 0)) {
+            assert!(protected_directory(&canon).is_ok());
+        }
+
+        // Existing non-0700 web/ directory (e.g. world-writable 0777 or 0755) is STILL refused.
+        let bad_web = hub.join("web-open");
+        std::fs::create_dir(&bad_web).unwrap();
+        std::fs::set_permissions(&bad_web, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(
+            ensure_protected_directory(&bad_web).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        // write_saved_port refuses symlinked backend-port (O_NOFOLLOW).
+        let victim = scratch.join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        symlink(&victim, canon.join("backend-port")).unwrap();
+        assert!(write_saved_port(&canon, 49231).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        std::fs::remove_file(canon.join("backend-port")).unwrap();
+
+        // World-writable Backplane ancestor (0777) is NOT silently loosened/accepted.
+        let ww_bp = scratch.join(".backplane-ww");
+        let ww_hub = ww_bp.join("hub");
+        let ww_web = ww_hub.join("web");
+        std::fs::create_dir_all(&ww_hub).unwrap();
+        std::fs::set_permissions(&ww_bp, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let ww_canon = ensure_protected_directory(&ww_web).unwrap();
+        assert_eq!(std::fs::metadata(&ww_bp).unwrap().permissions().mode() & 0o777, 0o777);
+        assert_eq!(
+            protected_directory(&ww_canon).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+
+        // Symlinked web dir is refused and its target permissions are never altered.
+        let outside = scratch.join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = hub.join("web-link");
+        symlink(&outside, &link).unwrap();
+        assert_eq!(
+            ensure_protected_directory(&link).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0o755);
+
+        // Unrelated non-Backplane parent & hub dirs are NOT silently chmodded.
+        let other = scratch.join("shared-dir");
+        let other_hub = other.join("hub");
+        let other_web = other_hub.join("web");
+        std::fs::create_dir_all(&other_hub).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o775)).unwrap();
+        std::fs::set_permissions(&other_hub, std::fs::Permissions::from_mode(0o775)).unwrap();
+        let other_canon = ensure_protected_directory(&other_web).unwrap();
+        assert_eq!(std::fs::metadata(&other).unwrap().permissions().mode() & 0o777, 0o775);
+        assert_eq!(std::fs::metadata(&other_hub).unwrap().permissions().mode() & 0o777, 0o775);
+        assert_eq!(
+            protected_directory(&other_canon).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_status_bumps_views_so_connected_clients_refresh() {
+        let dir = crate::plat::tmp::dir("web-publish-bump");
+        let cfg = crate::hub::Cfg {
+            home: dir.to_path_buf(),
+            version: "0.16.5".into(),
+            commit: "test".into(),
+            listen: "127.0.0.1:0".into(),
+            os: "linux".into(),
+            arch: "x64".into(),
+        };
+        let hub = crate::hub::Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) }))
+            .await
+            .unwrap();
+        let rev0 = hub.revision().await;
+        let mut previous = Value::Null;
+        let status = json!({"canEnable": true, "reason": "Private HTTPS forwarding could not be verified. Backplane will retry.", "command": "/usr/bin/tailscale 'serve' '--bg' '--https=8443' 'http://127.0.0.1:49231'"});
+        publish_status(&hub, &mut previous, status.clone()).await;
+        let rev1 = hub.revision().await;
+        assert!(rev1 > rev0, "publishing a new web.status must bump views so remote clients re-fetch Settings");
+        assert_eq!(hub.info_now()["web.status"], status.to_string());
+        // Publishing the identical status again must not spuriously bump views.
+        publish_status(&hub, &mut previous, status).await;
+        assert_eq!(hub.revision().await, rev1);
     }
 }

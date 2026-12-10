@@ -265,6 +265,20 @@ impl Recent {
     pub fn new() -> Self { Self::default() }
     pub fn bind(&self, hub: &Arc<Hub>) { super::settings::set_version(&hub.cfg.version); let _ = self.hub.set(Arc::downgrade(hub)); }
 }
+fn settings_view_flags(params: &Value) -> (bool, bool) {
+    let action = text(params, "action");
+    let value = text(params, "value");
+    let link_page = (action == "link-open").then(|| settings_link(value)).flatten();
+    let machines_page = super::settings::page(&params["session"]) == "machines"
+        || (action == "settings-page" && super::settings::canon(value) == "machines")
+        || link_page == Some("machines");
+    let settings_open = super::settings::is_open(&params["session"])
+        || (action == "flag" && value == "settings")
+        || action == "settings-page"
+        || link_page.is_some();
+    (settings_open, machines_page)
+}
+
 impl super::Screen for Recent {
     fn name(&self) -> &'static str { "recent/thread (native sidebar)" }
     fn view(&self, params: &Value) -> Option<Value> {
@@ -277,11 +291,10 @@ impl super::Screen for Recent {
         let ob_closed = text(&params["session"]["drafts"], "@ob.closed") == "1";
         let ob_open = !ob_closed && text(&params["session"]["drafts"], "@ob.open") == "1";
         let setup = text(params,"action").starts_with("ob-") || ob_open || (!ob_closed && policies.with_state(|st|super::onboard::due(st,&params["session"])).unwrap_or(false));
-        // Settings → Devices: a press acts on the registry before the page reads it, so the list it draws is the one after the press (a new link listed,
+        // Settings → Machines & Devices: a press acts on the registry before the page reads it, so the list it draws is the one after the press (a new link listed,
         // a revoked device gone); opening the page reads it too (the page in the session is still the one before the press)
-        let devpage=super::settings::page(&params["session"])=="devices" || (text(params,"action")=="settings-page" && super::settings::canon(text(params,"value"))=="devices");
-        let acted; let params=if devpage && text(params,"action").starts_with("device-") { match super::settings::device_act(text(params,"action"),text(params,"value")) { Some(patch)=>{ let mut c=params.clone(); crate::session::patch::merge(&mut c["session"],&patch); c["action"]=json!(""); c["value"]=json!(""); acted=c; &acted } None=>params } } else { params };
-        let settings_open = super::settings::is_open(&params["session"]);
+        let (settings_open, machines_page) = settings_view_flags(params);
+        let acted; let params = if machines_page && text(params, "action").starts_with("device-") { match super::settings::device_act(text(params, "action"), text(params, "value")) { Some(patch) => { let mut c = params.clone(); crate::session::patch::merge(&mut c["session"], &patch); c["action"] = json!(""); c["value"] = json!(""); acted = c; &acted } None => params } } else { params };
         let probed_here = crate::settings::models::probed_here();
         let models_arc = crate::settings::models::info_value();
         let owned_info: Value;
@@ -290,12 +303,12 @@ impl super::Screen for Recent {
             let mut info = _hub.info_now();
             info["client"] = params["client"].clone();
             info["modelsProbedHere"] = json!(probed_here);
-            if devpage {
+            if machines_page {
                 if let Some(r) = crate::net::start::routes() { info["devices"] = r.devices(); }
                 info["shares"] = json!(crate::files::share::listed_now());
             }
-            if setup || super::settings::page(&params["session"]) == "machines" {
-                if settings_open && super::settings::page(&params["session"]) == "machines" { crate::net::enterprise_hub::refresh_soon(&_hub); }
+            if setup || machines_page {
+                if settings_open && machines_page { crate::net::enterprise_hub::refresh_soon(&_hub); }
                 if let Some(p) = crate::net::start::peering() { info["machines"] = crate::net::machinespage::with_presence(&_hub, p.page_data()); }
             }
             owned_info = info;
@@ -819,7 +832,7 @@ fn recent_unified_with_merged_env<'a>(st: &'a State,far: &[(String,&'a State)],u
             let send=json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"swarm.act","p":q}).to_string()});
             if let Some(a)=out["cmds"].as_array_mut() { a.insert(0,send) } else { out["cmds"]=json!([send]) } out["session"]["rid"]=json!(rid+1); }
         return Some(out) } else { return refused("action.swarm-need") } }
-    if text(p,"action")=="link-open" { if let Some(page)=settings_link(text(p,"value")) { let mut c=p.clone(); c["action"]=json!("settings-page"); c["value"]=json!(page); return recent_unified(st,far,un,&c) } }
+    if text(p,"action")=="link-open" { if let Some(page)=settings_link(text(p,"value")) { let mut c=p.clone(); c["action"]=json!("settings-page"); c["value"]=json!(page); return recent_unified_with_merged_env(st,far,un,pre_merged,&c,env) } }
     // a link clicked in a message: what it opens is decided here (present/linkopen.rs); a thread on a linked machine moves the target itself
     if text(p,"action")=="link-open" {
         let c=super::linkopen::request(st,far,un.here,p);
@@ -3422,5 +3435,51 @@ mod selected_thread_tests {
             ms(d_prov_notice), ms(d_onboard), ms(d_palette),
             ms(d_delta_eq), ms(d_delta_skip), ms(d_count_limit),
         );
+    }
+
+    #[test]
+    fn opening_settings_or_web_link_includes_hub_info_and_web_status_on_first_frame() {
+        // Opening Settings from a closed state or jumping to devices/web/machines must load hub_info.
+        assert_eq!(settings_view_flags(&json!({"session":{"open":{},"drafts":{}},"action":"flag","value":"settings"})), (true, false));
+        assert_eq!(settings_view_flags(&json!({"session":{"open":{},"drafts":{}},"action":"settings-page","value":"devices"})), (true, true));
+        assert_eq!(settings_view_flags(&json!({"session":{"open":{},"drafts":{}},"action":"settings-page","value":"web"})), (true, true));
+        assert_eq!(settings_view_flags(&json!({"session":{"open":{},"drafts":{}},"action":"link-open","value":"backplane://settings/web"})), (true, true));
+        assert_eq!(settings_view_flags(&json!({"session":{"open":{"settings":true},"drafts":{"@settings.page":"machines"}},"action":"","value":""})), (true, true));
+        assert_eq!(settings_view_flags(&json!({"session":{"open":{},"drafts":{}},"action":"","value":""})), (false, false));
+
+        // link-open backplane://settings/web must preserve ViewEnv::hub_info so web.status reaches Settings rows.
+        let mut st = State::default();
+        st.apply(&json!({"$":"SettingSet","key":"web.enabled","value":"1","at":1}));
+        let ws = json!({
+            "canEnable": true,
+            "reason": "Private HTTPS forwarding could not be verified. Backplane will retry.",
+            "command": "/usr/bin/tailscale 'serve' '--bg' '--https=8443' 'http://127.0.0.1:49231'"
+        });
+        let hub_info = json!({"web.status": ws.to_string()});
+        let req = json!({
+            "target": {"kind": "recent"},
+            "nativeSidebar": 1,
+            "nativeKey": "00112233445566778899aabbccddeeff",
+            "noOverlay": true,
+            "hub": "h1",
+            "generation": "g",
+            "epoch": "e",
+            "viewId": "v",
+            "revision": st.seq,
+            "now": 10_000,
+            "action": "link-open",
+            "value": "backplane://settings/web",
+            "session": {"open": {}, "drafts": {}}
+        });
+        let empty_s = HashMap::new();
+        let empty_v = HashMap::new();
+        let un = Unified { far: &empty_s, marks: &empty_v, here: "", rows: &empty_v };
+        let env = ViewEnv { hub_info: Some(&hub_info), ..ViewEnv::default() };
+        let out = recent_unified_with_merged_env(&st, &[], &un, None, &req, env).unwrap();
+        let rows = out["shown"]["settings"]["rows"].as_array().expect("settings rows");
+        let browser_row = rows.iter().find(|r| r["label"] == "Browser access").expect("Browser access row");
+        assert_eq!(browser_row["note"], ws["reason"]);
+        let setup_row = rows.iter().find(|r| r["label"] == "Set up private HTTPS forwarding").expect("setup row");
+        assert_eq!(setup_row["note"], ws["command"]);
     }
 }

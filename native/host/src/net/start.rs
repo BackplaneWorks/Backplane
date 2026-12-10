@@ -115,10 +115,12 @@ pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: b
                                     println!("Backplane over HTTPS on your tailnet: {} (pair in Settings)", link.trim_end_matches(&format!("/#token={token}")));
                                     h.set_info("tailscale.serve401", "").await;
                                     h.set_info("tailnet", "https").await; state = "reachable";
+                                    h.bump_views();
                                 }
                                 super::listener::HttpsOutcome::RootRequired { status_json, https_port } => {
                                     let payload = super::tailnet::serve_root_required_payload(&status_json, Some(https_port), None);
                                     h.set_info("tailscale.serve401", &payload.to_string()).await;
+                                    h.bump_views();
                                     eprintln!("backplane: tailscale serve did not give an HTTPS address");
                                 }
                                 super::listener::HttpsOutcome::Unavailable => {
