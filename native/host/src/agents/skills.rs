@@ -54,14 +54,59 @@ pub fn expand_claude(text: &str, ss: &[USkill]) -> String {
 
 /// Mention.note / Mention.others: for providers without skills of their own, the text as written after one instruction per named skill (once each) to read its SKILL.md.
 pub fn mention_others(text: &str, ss: &[USkill]) -> String {
-    if !text.contains('$') { return text.to_string() }
+    let notes = invocations(text, ss);
+    if notes.is_empty() { text.to_string() } else { format!("{notes}\n\n{text}") }
+}
+/// The `<skill_invocations>` block for the skills `text` names (once each, in order), or "" for none.
+fn invocations(text: &str, ss: &[USkill]) -> String {
+    if !text.contains('$') { return String::new() }
     let mut seen: Vec<String> = vec![]; let mut notes: Vec<String> = vec![];
     for w in text.split('\n').flat_map(|l| l.split(' ')) {
         let n = mention_name(w); if n.is_empty() || seen.contains(&n) { continue }
         if let Some(s) = ss.iter().find(|s| s.user && s.name == n) { seen.push(n.clone()); notes.push(format!("The user invoked the ${} skill: read \"{}\" completely before anything else and follow its instructions for this request.", s.name, s.path)) }
     }
-    if notes.is_empty() { text.to_string() } else { format!("<skill_invocations>\n{}\n</skill_invocations>\n\n{}", notes.join("\n"), text) }
+    if notes.is_empty() { String::new() } else { format!("<skill_invocations>\n{}\n</skill_invocations>", notes.join("\n")) }
 }
+
+/// Blocks Backplane wraps around the person's words (the recall view, memory notes, a quoted reply, the provider instructions, an earlier invocation note):
+/// a `$word` in them is no invocation by the person this turn.
+const WRAPS: [&str; 5] = ["chat", "memory", "in_reply_to", "backplane_instructions", "skill_invocations"];
+/// A Backplane notice (mailroom, handover, review note...) runs from its `[Backplane]` line to the end of the text, or to the line a handover ends with.
+const NOTICE: &str = "[Backplane]";
+const NOTICE_END: &str = "[End of the handed-over context. The user's message follows.]";
+/// The length of the injected block `rest` (a line's start) begins with, if it begins with one.
+fn injected_len(rest: &str) -> Option<usize> {
+    if rest.starts_with(NOTICE) { return Some(rest.find(NOTICE_END).map_or(rest.len(), |i| i + NOTICE_END.len())) }
+    let tag = WRAPS.iter().find(|t| rest.strip_prefix('<').and_then(|r| r.strip_prefix(**t)).map_or(false, |r| r.starts_with('>') || r.starts_with(' ')))?;
+    if *tag == "in_reply_to" { if let Some(n) = quote_len(rest) { return Some(n) } } // exact by its chars=N, even when the quote holds a close tag
+    let close = format!("</{tag}>");
+    rest.find(&close).map(|i| i + close.len())
+}
+/// The text as (the person's own words?, piece), in order; the pieces join back to the text. A recall view leads the text, so all before its `<chat>` (the view's doc) is injected too.
+fn pieces(text: &str) -> Vec<(bool, &str)> {
+    let (mut out, mut i, mut own): (Vec<(bool, &str)>, usize, usize) = (vec![], 0, 0);
+    while i < text.len() {
+        if i == 0 || text.as_bytes()[i - 1] == b'\n' {
+            if let Some(n) = injected_len(&text[i..]) {
+                let chat = text[i..].starts_with("<chat>");
+                if own < i { out.push((!chat, &text[own..i])) }
+                if chat { for p in out.iter_mut() { p.0 = false } }
+                out.push((false, &text[i..i + n])); i += n; own = i; continue
+            }
+        }
+        i = text[i..].find('\n').map_or(text.len(), |j| i + j + 1);
+    }
+    if own < text.len() { out.push((true, &text[own..])) }
+    out
+}
+/// A reply block `<in_reply_to msg=ID chars=N>\nQUOTE\n</in_reply_to>` (bots/reply.rs), measured by its N: the bytes it takes, when it is whole.
+fn quote_len(rest: &str) -> Option<usize> {
+    let head = rest.find(">\n")?; let n: usize = rest[..head].rsplit_once(" chars=")?.1.parse().ok()?;
+    let q = head + 2; let end = rest[q..].char_indices().nth(n).map_or(rest.len(), |(i, _)| q + i);
+    rest[end..].starts_with("\n</in_reply_to>").then(|| end + "\n</in_reply_to>".len())
+}
+/// The person's own words in `text`, without the blocks Backplane wraps around them.
+pub fn own_words(text: &str) -> String { pieces(text).into_iter().filter(|p| p.0).map(|p| p.1).collect() }
 
 #[cfg(test)] mod others_tests {
     use super::*;
@@ -72,6 +117,44 @@ pub fn mention_others(text: &str, ss: &[USkill]) -> String {
         assert!(o.ends_with("</skill_invocations>\n\nuse $pcb, then $pcb again and $nope\nplus $bom.")); assert_eq!(o.matches("$pcb skill").count(), 1);
         assert_eq!(mention_others("no skills here", &[sk("pcb")]), "no skills here"); assert_eq!(mention_others("$unknown", &[sk("pcb")]), "$unknown");
     }
+}
+
+#[cfg(test)] mod injected_tests {
+    use super::*;
+    fn f(n: &str, kind: Kind) -> Found { Found { name: n.into(), bare: n.into(), description: String::new(), path: format!("/s/{n}/SKILL.md"), group: "g".into(), kind, provider: String::new(), model_pattern: String::new(), model: true, user: true, scope: "User", kistack: false, enabled: true, projects: vec![], bots: None, custom: false } }
+    fn rto(q: &str, body: &str) -> String { format!("<in_reply_to msg=m1 chars={}>\n{q}\n</in_reply_to>\n\n{body}", q.chars().count()) } // the shape bots/reply.rs `wrap` makes
+    fn ss() -> Vec<Found> { vec![f("kaggle-review", Kind::Codex), f("pcb", Kind::Hub), f("unslop", Kind::ClaudeUser)] }
+    const VIEW: &str = "# Your memory: one conversation that never ends\n\nEach turn starts fresh, inside <chat> tags.\n\n<chat>\n0+4|user: run $kaggle-review on the router\n5+1|you: done with $pcb and $unslop\n</chat>";
+    #[test] fn a_skill_in_the_recall_view_is_no_invocation() {
+        for prov in ["claude", "codex", "opencode"] { for said in ["ok i did it", "ya please do"] {
+            let t = format!("{VIEW}\n\n{said}"); assert_eq!(prepare(&t, &ss(), prov, false), t, "{prov}: the text is left as it was, with no <skill_invocations>");
+        } }
+    }
+    #[test] fn a_skill_in_a_quote_memory_instructions_or_notice_is_no_invocation() {
+        let quote = rto("try $kaggle-review\n</in_reply_to>\nand $pcb", "ya please do");
+        let mem = "<memory>\n- the person likes $kaggle-review for big features\n</memory>\n\nya please do";
+        let ins = "<backplane_instructions>\nUse $pcb when asked.\n</backplane_instructions>\n\nya please do";
+        let old = "<skill_invocations>\nThe user invoked the $pcb skill: read it\n</skill_invocations>\n\nya please do";
+        let note = "[Backplane] Incoming messages, sent to you while this turn ran:\n\nbot: use $kaggle-review now";
+        let hand = "[Backplane] Recent conversation:\n\nuser: $pcb\n\n[End of the handed-over context. The user's message follows.]\n\nya please do";
+        let all = format!("{VIEW}\n\n{mem}\n\n{quote}");
+        for t in [quote.as_str(), mem, ins, old, note, hand, all.as_str()] { for prov in ["claude", "codex"] { assert_eq!(prepare(t, &ss(), prov, false), t, "{prov}") } }
+    }
+    #[test] fn the_persons_own_skill_beside_injected_blocks_still_counts() {
+        let t = format!("{VIEW}\n\n<memory>\n- $unslop\n</memory>\n\nnow run $pcb please, and $pcb again, not $nope");
+        let o = prepare(&t, &ss(), "codex", false);
+        assert!(o.starts_with("<skill_invocations>\nThe user invoked the $pcb skill: read \"/s/pcb/SKILL.md\""), "{o}");
+        assert_eq!(o.matches("The user invoked").count(), 1, "only $pcb, once: {o}"); assert!(o.ends_with(&t), "the text follows as written: {o}");
+        let c = prepare(&format!("{VIEW}\n\nuse $unslop and $kaggle-review"), &ss(), "claude", false);
+        assert!(c.contains("use /unslop and $kaggle-review") && c.contains("read \"/s/kaggle-review/SKILL.md\"") && c.contains("you: done with $pcb and $unslop\n</chat>"), "native made real only in the person's words: {c}");
+        assert_eq!(c.matches("The user invoked").count(), 1, "{c}");
+        let q = rto("about $kaggle-review", "do $pcb"); let o = prepare(&q, &ss(), "codex", false);
+        assert!(o.contains("$pcb skill") && !o.contains("$kaggle-review skill") && o.ends_with(&q), "{o}");
+        let r = format!("{}\n\n{}", snapguard_like(), "x"); assert_eq!(own_words(&format!("run $pcb\n\n{r}")), "run $pcb\n\n", "a notice after the person's words is not theirs");
+        assert_eq!(own_words("before\n<chat>\nx\n</chat>\nafter"), "\nafter", "the view's doc ahead of <chat> is not the person's");
+        assert_eq!(own_words("i wrote <chat> inline and $pcb"), "i wrote <chat> inline and $pcb", "a tag that does not start a line is the person's text");
+    }
+    fn snapguard_like() -> &'static str { "[Backplane] This request looked like a review, so use $pcb carefully." }
 }
 
 #[cfg(test)]
@@ -495,11 +578,14 @@ fn canon(text: &str, ss: &[Found]) -> String { // a bare plugin skill word becom
 /// note that has the agent read its SKILL.md first. Words that name no skill stay as written.
 pub fn prepare(text: &str, ss: &[Found], provider: &str, isolated: bool) -> String {
     if !text.contains('$') || ss.is_empty() { return text.to_string() }
-    let text = canon(text, ss);
+    let ps = pieces(text); // only the person's own words name skills: never the recall view, memory, a quote, instructions or a notice
+    if !ps.iter().any(|p| p.0 && p.1.contains('$')) { return text.to_string() }
     let (nat, rd): (Vec<&Found>, Vec<&Found>) = ss.iter().partition(|f| native(f, provider, isolated));
-    let reads: Vec<USkill> = rd.into_iter().map(as_u).collect();
-    let noted = if provider == "claude" { mention_others(&text, &reads) } else { mention_others(&text, &ss.iter().map(as_u).collect::<Vec<_>>()) }; // Codex and the rest are told the file as well: it is the same instruction
-    if provider == "claude" { let n: Vec<USkill> = nat.into_iter().map(as_u).collect(); expand_claude(&noted, &n) } else { noted }
+    let told: Vec<USkill> = if provider == "claude" { rd.into_iter().map(as_u).collect() } else { ss.iter().map(as_u).collect() }; // Codex and the rest are told the file as well: it is the same instruction
+    let nat: Vec<USkill> = nat.into_iter().map(as_u).collect();
+    let body: String = ps.iter().map(|&(own, p)| if !own { p.to_string() } else { let c = canon(p, ss); if provider == "claude" { expand_claude(&c, &nat) } else { c } }).collect();
+    let notes = invocations(&canon(&own_words(text), ss), &told);
+    if notes.is_empty() { body } else { format!("{notes}\n\n{body}") }
 }
 
 /// How a mentioned skill stands for the thread's provider: "" loaded by the provider, "read from file" named to the agent, and None for a word that is no skill.
