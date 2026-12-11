@@ -191,6 +191,8 @@ impl Backplane {
         self.screens.popup_shut = false;
         self.screens.popup_fast = None;
         self.screens.paging = None; // a page on its way was the last thread's: this one asks for its own
+        self.screens.paging_error = None;
+        self.screens.paging_slow_armed = false;
         if !self.selected.is_empty() && self.screens.seeking.is_none() {
             match self.timeline_place() { Some(p) => { self.screens.offsets.insert(self.selected.clone(), p); } None => { self.screens.offsets.remove(&self.selected); } }
         }
@@ -215,6 +217,8 @@ impl Backplane {
         self.timeline.reset(self.data["thread"]["entries"].as_array().map_or(0, |r| r.len()));
         self.screens.born.clear(); self.screens.shown_at = std::time::Instant::now();
         self.screens.pages_read.clear(); // the rows start over: no page of them is held yet
+        self.screens.paging_error = None;
+        self.screens.paging_slow_armed = false;
         self.screens.seeking = self.screens.offsets.get(raw).cloned();
         // another thread on show: the find bar of the last one shuts with its mark (a find opening this one keeps its own)
         if raw != self.screens.find.thread { let f = &mut self.screens.find; f.open = false; f.mark.clear(); f.going = None; }
@@ -295,6 +299,30 @@ impl Backplane {
     }
     /// The end of the thread, and following it again. (Past the last row: the list takes it for its end.)
     pub(crate) fn timeline_to_end(&self) { self.timeline.scroll_to(ListOffset { item_ix: self.timeline.item_count(), offset_in_item: px(0.) }); LATEST_FAR.store(false, std::sync::atomic::Ordering::Relaxed); }
+    /// Scroll the timeline up (`dir < 0`) or down (`dir > 0`) by ~85% of one viewport (PageUp / PageDown),
+    /// proactively triggering older-history prefetch when scrolling up and resuming stick-to-bottom at the end.
+    pub(crate) fn timeline_page(&mut self, dir: i32, cx: &mut Context<Self>) {
+        if self.data["thread"]["entries"].as_array().map_or(true, |a| a.is_empty()) { return; }
+        let vh = f32::from(self.timeline.viewport_bounds().size.height);
+        let step = if vh > 40. { (vh * 0.85).max(120.) } else { 480. };
+        let (max, y) = (f32::from(self.timeline.max_offset_for_scrollbar().height), -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y));
+        if dir > 0 && y + step >= max - 2. {
+            self.timeline_to_end();
+        } else {
+            self.timeline.scroll_by(px(dir.signum() as f32 * step));
+            let _ = self.note_far();
+            if dir < 0 { self.history_want(cx); }
+        }
+        cx.notify();
+    }
+    /// Jump to the top of loaded history and trigger older-history prefetch if more exists.
+    pub(crate) fn timeline_to_top(&mut self, cx: &mut Context<Self>) {
+        if self.data["thread"]["entries"].as_array().map_or(true, |a| a.is_empty()) { return; }
+        self.timeline.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        let _ = self.note_far();
+        self.history_want(cx);
+        cx.notify();
+    }
     /// Keep optimistic room/swarm post echoes across intermediate pictures until the hub's real post arrives.
     pub(crate) fn room_picture(&mut self, prev_bot: &Value) { keep_room_echoes(prev_bot, &mut self.data["bot"]); }
     /// Drop any un-ACKed room/swarm optimistic echoes on disconnect so they never linger as delivered.
@@ -356,13 +384,12 @@ impl Backplane {
         };
         // Append active outbox bubbles (`sending` / `queued` / `failed`) for this thread, deduplicated against real hub entries.
         let fresh = self.screens.unsent.merge_into_entries(fresh, &id);
-        let reader = self.reader(&held);
+        let anchor = self.capture_timeline_anchor(&held);
         let (rows, top) = if !held.is_empty() {
             match history::merge_changed(held, fresh) {
                 Ok((rows, i, a, b, new_ids)) => {
                     if !a.is_empty() || !b.is_empty() {
-                        splice_keeping(&self.timeline, a.clone(), b.len());
-                        self.hold_reader(reader, a, &rows);
+                        splice_anchored(&self.timeline, a, b.len(), &anchor, &rows);
                     }
                     // a row that came in with this picture arrives (ui.rs fades it in); one only drawn for the first time does not
                     if !new_ids.is_empty() {
@@ -393,58 +420,92 @@ impl Backplane {
     pub(crate) fn older_landed(&mut self, cursor: String, page: Option<Value>, cx: &mut Context<Self>) {
         // how long the page took, asked to landed (the wheel's notes say whether the reader waited for it at the top)
         if let Some(t) = self.screens.paging.take() { self.m("history", serde_json::json!({"ms": t.elapsed().as_millis() as u64, "page": history::page_mark(&cursor), "landed": page.is_some(), "rows": page.as_ref().and_then(|r| r["shown"]["thread"]["entries"].as_array()).map_or(0, |a| a.len())})); }
-        let Some(mut r) = page else { cx.notify(); return };
+        self.screens.paging_slow_armed = false;
+        let Some(mut r) = page else {
+            if !cursor.is_empty() && self.data["thread"]["historyOlder"] == cursor.as_str() {
+                self.screens.paging_error = Some(cursor);
+            }
+            cx.notify();
+            return;
+        };
         let (a, b) = (crate::string(&r["shown"]["thread"], "id"), crate::string(&self.data["thread"], "id"));
         if attach::raw_id(&a) != attach::raw_id(&b) { return; }
+        self.screens.paging_error = None;
         let mut rows = match r["shown"]["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
         for row in &mut rows { row[history::PAGE_KEY] = Value::String(cursor.clone()); }
         let old = match self.data["thread"]["entries"].take() { Value::Array(a) => a, _ => vec![] };
-        let (held, reader) = (old.len(), self.reader(&old));
+        let (held, anchor) = (old.len(), self.capture_timeline_anchor(&old));
         let (merged, x, y) = history::splice_changed(old, rows);
-        splice_keeping(&self.timeline, x.clone(), y.len());
-        self.hold_reader(reader, x, &merged);
+        splice_anchored(&self.timeline, x, y.len(), &anchor, &merged);
         self.screens.pages_read.insert(history::page_mark(&cursor));
-        // a page that brought no row the list did not hold asks for no other at once: a hub whose pages lead back to rows already read would
-        // otherwise be read for ever (after the next frame `history_want` still asks, but only for a page not read yet)
+        // a page that brought no row the list did not hold asks for no other at once unless the cursor strictly advanced
         let grew = merged.len() > held;
+        let mut cursor_advanced = false;
         if self.data["thread"]["historyOlder"] == cursor.as_str() {
             let next = history::next_older(&cursor, r["window"]["older"].as_str().unwrap_or(""), r["window"]["hasMore"] == true, merged.len(), &self.screens.pages_read);
+            cursor_advanced = !next.is_empty() && next != cursor;
             self.data["thread"]["historyOlder"] = Value::String(next);
         }
         self.data["thread"]["entries"] = Value::Array(merged);
         self.find_landed();
         self.timeline_seek();
-        // a page of a long thread is mostly tool calls folded into a few rows: while the reader is still within RUNWAY_ROWS of the top, ask for the next
-        // page now rather than after the next frame, so scrolling up a thread of a thousand messages does not wait at the top for each page in turn
-        // the same while a kept place deep in the thread is being looked for (reopening a long thread where it was left): page after page at once
-        if grew && (self.timeline.logical_scroll_top().item_ix < history::RUNWAY_ROWS || self.screens.seeking.is_some()) { self.history_want_now(); }
+        let top = self.timeline.logical_scroll_top();
+        let (max, y_px) = (f32::from(self.timeline.max_offset_for_scrollbar().height), -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y));
+        if (grew || cursor_advanced)
+            && history::should_prefetch_older(top.item_ix, self.timeline.item_count(), y_px, max, self.screens.seeking.is_some(), timeline::RUNWAY)
+        {
+            self.history_want_now(cx);
+        }
         cx.notify();
     }
-    /// The row at the top of the list (by id) and how far into it, before the rows change: `hold_reader` keeps the reader on it.
-    fn reader(&self, rows: &[Value]) -> (ListOffset, Option<String>) {
+    /// Capture the reader's exact visual anchor (top item + offset + fallback anchors) before mutating rows.
+    fn capture_timeline_anchor(&self, rows: &[Value]) -> history::ScrollAnchor {
         let top = self.timeline.logical_scroll_top();
-        (top, rows.get(top.item_ix).and_then(|r| r["id"].as_str()).map(str::to_string))
+        history::capture_anchor(rows, top.item_ix, f32::from(top.offset_in_item))
     }
-    /// The rows `old` were replaced. The list puts a reader whose top row was among them at the start of the replaced stretch (offset 0): a page
-    /// that re-laid the rows around the reader moved the screen to older rows and back (Nov 10). The reader stays on their row where it still is.
-    fn hold_reader(&self, (top, id): (ListOffset, Option<String>), old: std::ops::Range<usize>, rows: &[Value]) {
-        let Some(id) = id else { return };
-        if !old.contains(&top.item_ix) { return; }
-        if let Some(ix) = rows.iter().position(|r| r["id"].as_str() == Some(id.as_str())) { self.timeline.scroll_to(ListOffset { item_ix: ix, offset_in_item: top.offset_in_item }); }
+    /// Arm a single one-shot timer so the subtle "Loading earlier…" overlay appears only if a fetch exceeds `SLOW_PAGING_MS`.
+    fn arm_slow_paging(&mut self, cx: &mut Context<Self>) {
+        if self.screens.paging_slow_armed { return; }
+        self.screens.paging_slow_armed = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(history::SLOW_PAGING_MS + 15)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.screens.paging_slow_armed = false;
+                if this.screens.paging.is_some() { cx.notify(); }
+            });
+        }).detach();
+    }
+    /// Retry a failed older-history fetch (invoked by the non-intrusive top retry chip).
+    pub(crate) fn retry_older(&mut self, cx: &mut Context<Self>) {
+        self.screens.paging_error = None;
+        self.history_want_now(cx);
+        cx.notify();
     }
     /// The next older page, now (none while one is on its way, at the start of the thread, or on a project's page).
-    fn history_want_now(&mut self) {
+    fn history_want_now(&mut self, cx: &mut Context<Self>) {
         let older = crate::string(&self.data["thread"], "historyOlder");
         if older.is_empty() || self.data["projectHome"].is_object() || self.screens.paging.is_some() || self.screens.pages_read.contains(&history::page_mark(&older)) { return; }
-        if self.tx.try_send(Command::History(older)).is_ok() { self.screens.paging = Some(std::time::Instant::now()); }
+        if self.tx.try_send(Command::History(older)).is_ok() {
+            self.screens.paging = Some(std::time::Instant::now());
+            self.screens.paging_error = None;
+            self.arm_slow_paging(cx);
+        }
     }
     /// After each frame: the reader is within reach of the top of the rows held and more are there, so ask for them before they get there.
-    pub(crate) fn history_want(&mut self) {
+    pub(crate) fn history_want(&mut self, cx: &mut Context<Self>) {
         let older = crate::string(&self.data["thread"], "historyOlder");
         if older.is_empty() { if self.data["thread"]["loading"] != true { self.screens.seeking = None; } return; } // the start of the thread: the place is not there
+        if self.screens.paging_error.is_some() && self.screens.seeking.is_none() { return; }
         if self.data["projectHome"].is_object() || self.screens.paging.is_some_and(|t| t.elapsed().as_secs() < 10) || self.screens.pages_read.contains(&history::page_mark(&older)) { return; }
+        let top = self.timeline.logical_scroll_top();
         let (max, y) = (f32::from(self.timeline.max_offset_for_scrollbar().height), -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y));
-        if (self.screens.seeking.is_some() || timeline::near_top_within(y, max, timeline::LIST_OVERDRAW)) && self.tx.try_send(Command::History(older)).is_ok() { self.screens.paging = Some(std::time::Instant::now()); }
+        if history::should_prefetch_older(top.item_ix, self.timeline.item_count(), y, max, self.screens.seeking.is_some(), timeline::RUNWAY)
+            && self.tx.try_send(Command::History(older)).is_ok()
+        {
+            self.screens.paging = Some(std::time::Instant::now());
+            self.screens.paging_error = None;
+            self.arm_slow_paging(cx);
+        }
     }
     /// A run of tool calls opened or shut. A row read for history is outside the hub's newest page, so its page is read again to show it.
     pub(crate) fn fold_click(&self, value: String) {
@@ -733,6 +794,15 @@ mod tests {
     }
 }
 
+/// Splice `old` -> `count` rows while preserving the reader's exact visual anchor (item + pixel offset),
+/// including across overlapped history prepends, cut-fold merges, and streaming updates while scrolled up.
+pub(crate) fn splice_anchored(list: &ListState, old: std::ops::Range<usize>, count: usize, anchor: &history::ScrollAnchor, new_rows: &[Value]) {
+    list.splice(old.clone(), count);
+    if let Some((ix, off)) = history::resolve_anchor(anchor, &old, count, new_rows) {
+        list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(off) });
+    }
+}
+
 /// Rows `old` replaced by `count` new ones. The list resets the offset inside the top row to 0 when that row is among those replaced, which threw a reader
 /// scrolled inside a streaming message back to its top on every delta (they could never scroll down). A row replaced in place keeps its offset.
 pub(crate) fn splice_keeping(list: &ListState, old: std::ops::Range<usize>, count: usize) {
@@ -745,7 +815,9 @@ pub(crate) fn splice_keeping(list: &ListState, old: std::ops::Range<usize>, coun
 #[cfg(test)]
 mod splice_tests {
     use super::*;
+    use serde_json::json;
     fn list(n: usize) -> ListState { ListState::new(n, ListAlignment::Bottom, px(100.)) }
+    fn rows(ids: &[&str]) -> Vec<Value> { ids.iter().map(|i| json!({"id": i, "text": i})).collect() }
     #[core::prelude::v1::test] fn a_row_grown_in_place_keeps_the_reader_inside_it() {
         let l = list(5); l.scroll_to(ListOffset { item_ix: 4, offset_in_item: px(30.) });
         for _ in 0..3 { splice_keeping(&l, 4..5, 1); }
@@ -758,6 +830,37 @@ mod splice_tests {
         assert_eq!(l.logical_scroll_top().item_ix, l.item_count(), "at the end it follows");
         l.scroll_to(ListOffset { item_ix: 3, offset_in_item: px(7.) }); splice_keeping(&l, 0..0, 2);
         assert_eq!(l.logical_scroll_top().item_ix, 5);
+    }
+    #[core::prelude::v1::test] fn splice_anchored_preserves_zero_jump_on_prepend_cut_fold_and_streaming() {
+        // 1. Prepending 32 older rows while scrolled at row 2 (+45px) keeps exact item & pixel offset
+        let old = rows(&["m32", "m33", "m34", "m35", "m36"]);
+        let l = list(old.len());
+        l.scroll_to(ListOffset { item_ix: 2, offset_in_item: px(45.) });
+        let anchor = history::capture_anchor(&old, 2, 45.0);
+        let mut newer: Vec<Value> = (0..32).map(|i| json!({"id": format!("m{i}"), "text": "x"})).collect();
+        newer.extend(old.clone());
+        splice_anchored(&l, 0..0, 32, &anchor, &newer);
+        let top = l.logical_scroll_top();
+        assert_eq!((top.item_ix, f32::from(top.offset_in_item)), (34, 45.0));
+        assert_eq!(newer[top.item_ix]["id"], "m34");
+
+        // 2. Streaming update at the tail while scrolled up NEVER yanks the viewport to bottom
+        let tail_anchor = history::capture_anchor(&newer, top.item_ix, f32::from(top.offset_in_item));
+        let mut streamed = newer.clone();
+        streamed.push(json!({"id": "m37", "text": "streaming chunk"}));
+        splice_anchored(&l, newer.len()..newer.len(), 1, &tail_anchor, &streamed);
+        let top_after = l.logical_scroll_top();
+        assert_eq!((top_after.item_ix, f32::from(top_after.offset_in_item)), (34, 45.0));
+        assert_eq!(streamed[top_after.item_ix]["id"], "m34");
+
+        // 3. Cut fold at top replaced by merged fold on prepend anchors via surviving row below, not index 0
+        let fold_old = rows(&["fold:7", "m10", "m11"]);
+        let lf = list(fold_old.len());
+        lf.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(12.) });
+        let f_anchor = history::capture_anchor(&fold_old, 0, 12.0);
+        let fold_new = rows(&["m1", "m2", "m3", "fold:1", "m10", "m11"]);
+        splice_anchored(&lf, 0..1, 4, &f_anchor, &fold_new);
+        assert_eq!(lf.logical_scroll_top().item_ix, 3, "stays on merged fold:1 instead of jumping to index 0");
     }
 }
 

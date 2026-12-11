@@ -980,16 +980,96 @@ button.bp-proj-quick:hover { color: var(--accent); }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 16px 24px 12px;
   display: flex;
   flex-direction: column;
 }
-.bp-older-btn {
-  display: block;
-  margin: 0 auto 12px;
+.bp-older-status {
+  position: sticky;
+  top: 8px;
+  height: 0;
+  overflow: visible;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
   font-size: 11px;
   color: var(--dim);
   flex-shrink: 0;
+  pointer-events: none;
+  z-index: 12;
+}
+.bp-older-status > * {
+  pointer-events: auto;
+}
+.bp-older-status.is-loading {
+  color: var(--dim);
+}
+.bp-older-status.is-loading > span,
+.bp-older-status.is-start > span {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+}
+.bp-older-status.is-error {
+  color: var(--text);
+}
+.bp-older-status.is-error > span {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.bp-older-status.is-start {
+  position: static;
+  height: auto;
+  margin: 0 auto 10px;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+}
+.bp-older-status.is-start > span {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+.bp-older-retry {
+  padding: 4px 10px;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--accent);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.bp-older-retry:hover {
+  background: var(--raise);
+}
+.bp-to-latest-anchor {
+  position: sticky;
+  bottom: 42px;
+  height: 0;
+  overflow: visible;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 12;
+  flex-shrink: 0;
+}
+.bp-to-latest {
+  pointer-events: auto;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  background: var(--raise);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+.bp-to-latest:hover {
+  background: var(--panel);
 }
 .bp-timeline-list {
   display: flex;

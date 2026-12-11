@@ -430,6 +430,8 @@ function mountApp(): void {
   let railGen = 0;
   let threadSubId: SubId | null = null;
   let olderCursor: string | null = null;
+  let olderInFlightCursor: string | null = null;
+  const seenOlderCursors = new Set<string>();
   let activeRailKind = "";
   let secondaryRailKind = "";
   let lastDesignKind = "board";
@@ -2720,6 +2722,8 @@ function mountApp(): void {
     composer.closeModelPicker();
     const cached = threadCache.get(threadId);
     olderCursor = cached?.olderCursor ?? null;
+    olderInFlightCursor = null;
+    seenOlderCursors.clear();
     try { localStorage.setItem("bp.lastThread", threadId); } catch { /* ignore */ }
     sidebar.setSelected(threadId);
     sidebarEl.classList.remove("bp-sidebar-open");
@@ -2969,6 +2973,13 @@ function mountApp(): void {
     const gen = threadGen;
     const threadId = selectedThreadId;
     const cursor = olderCursor;
+    if (olderInFlightCursor === cursor) return;
+    if (seenOlderCursors.has(cursor)) {
+      olderCursor = null;
+      chat.setNoMoreOlder();
+      return;
+    }
+    olderInFlightCursor = cursor;
     try {
       const res = await hub.rpc<{ entries?: EntryItem[]; next?: string | null }>("thread.entries", {
         thread: threadId,
@@ -2976,10 +2987,16 @@ function mountApp(): void {
         before: cursor,
       });
       if (gen !== threadGen || selectedThreadId !== threadId) return;
-      olderCursor = res.next ?? null;
+      seenOlderCursors.add(cursor);
+      const next = res.next ?? null;
+      olderCursor = next && next !== cursor && !seenOlderCursors.has(next) ? next : null;
       chat.prependEntries(res.entries ?? [], Boolean(olderCursor));
     } catch {
-      if (gen === threadGen) chat.clearLoadingOlder();
+      if (gen === threadGen && selectedThreadId === threadId) {
+        chat.setOlderError("Could not load earlier messages");
+      }
+    } finally {
+      if (olderInFlightCursor === cursor) olderInFlightCursor = null;
     }
   }
 
