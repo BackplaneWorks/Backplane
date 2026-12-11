@@ -1,0 +1,6 @@
+name = "gerber_iso"
+version = "0.1.0"
+defaultTargets = ["GerberIso"]
+
+[[lean_lib]]
+name = "GerberIso"
