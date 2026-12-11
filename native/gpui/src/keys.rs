@@ -485,7 +485,8 @@ impl Backplane {
         let lit = crate::ui::rail_lit_id(&self.data["thread"], local, pane_frame.as_deref(), self.screens.rail_pending.as_deref());
         let cmd = if lit.as_deref() == Some(v) && !v.is_empty() { crate::screens::viewer::rail_command(&self.data["thread"]["viewer"], false, Some(v), v) } else { crate::screens::viewer::rail_command(&self.data["thread"]["viewer"], true, self.screens.rail_pending.as_deref(), v) };
         let opens = matches!(&cmd, Command::Action(_, k) if !k.is_empty());
-        if opens { if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| p.set_open(v, cx)); } }
+        // only a page with a KiCad editor (Board, Schematic, 3D) moves the pane's KiCad: Files, Diff, Review, Browser... leave it be
+        if opens && crate::viewers::kicad_pane::rail_frame(v).is_some() { if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| p.set_open(v, cx)); } }
         self.screens.rail_pending = Some(if opens { v.to_string() } else { String::new() }); self.screens.rail_at = Some(std::time::Instant::now());
         let shown = self.screens.plot.frame.as_ref().map(|f| f.key.clone()).unwrap_or_default(); self.screens.plot_click = (opens && matches!(v, "board" | "schematic" | "gerbers")).then(|| (std::time::Instant::now(), shown));
         cmd
