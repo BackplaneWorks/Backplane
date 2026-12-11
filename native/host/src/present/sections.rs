@@ -146,6 +146,12 @@ fn thread_row(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
     thread_row_with(hub, now, p, f, &[], "")
 }
 fn thread_row_with(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str) -> Value {
+    thread_row_inner(hub, now, p, f, folders, folder_id, false)
+}
+fn thread_row_concise(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
+    thread_row_inner(hub, now, p, f, &[], "", true)
+}
+fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str, for_concise: bool) -> Value {
     let t = f.t; let off = t.src.is_none();
     let provider = t.thread.or_else(|| t.src.and_then(|s| s.threads.get(t.id.as_ref()))).map_or("", |x| x.provider.as_str());
     let wn = want(t, f.word);
@@ -162,8 +168,11 @@ fn thread_row_with(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[Ta
         "label":lbl,"tone":tone,"glyph":glyph(f.word,wn),"snooze":snooze_of(hub,f),
         "settle":settle_of(hub,f),"menu":thread_menu_for(hub,f,p,folders,folder_id)});
     // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
-    super::home::enrich(&mut row, t.src, &t.id, f.word, &p.origin);
-    row["checks"] = json!("");
+    if for_concise {
+        super::home::enrich_concise(&mut row, t.src, &t.id, f.word);
+    } else {
+        super::home::enrich_sections(&mut row, t.src, &t.id, f.word, &p.origin);
+    }
     if !folder_id.is_empty() { row["folder"] = json!(folder_id); }
     row
 }
@@ -867,12 +876,16 @@ impl<'a> SwarmCache<'a> {
                 }
             }
         };
-        for t in &p.threads { if let Some(s) = t.src { visit(s); } }
-        if let Some((s, _)) = &p.settings_of { visit(*s); }
+        if p.ids.len() <= 1 {
+            if let Some((s, _)) = &p.settings_of { visit(*s); }
+        } else {
+            for t in &p.threads { if let Some(s) = t.src { visit(s); } }
+            if let Some((s, _)) = &p.settings_of { visit(*s); }
+        }
         out
     }
 
-    fn ended_swarms_of(&self, p: &MergedProject<'a>, c: &Ctx) -> Vec<Value> {
+    fn ended_swarms_recent_of(&self, p: &MergedProject<'a>, c: &Ctx) -> Vec<Value> {
         if self.ended_by_state_proj.is_empty() { return vec![] }
         let mut seen: Vec<usize> = vec![];
         let mut out = vec![];
@@ -883,14 +896,14 @@ impl<'a> SwarmCache<'a> {
             for (machine, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
                 let Some(rooms) = self.ended_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
                 for (room, nav) in rooms {
-                    let done = nav.state == "done";
-                    let (word, say_w, label, tone, status) = if done { ("done", "Done", "Done", "ok", "finished") } else { ("idle", "Stopped", "Stopped", "", "inactive") };
+                    if nav.state != "done" || c.now.saturating_sub(nav.last) > super::home::RECENT { continue }
+                    if !c.query.is_empty() && !hit(&nav.name, c.query) && !hit(&p.name, c.query) { continue }
                     out.push(json!({
                         "id": qid(c.hub, room), "name": nav.name, "state": nav.state, "members": nav.threads.len(),
                         "working": 0, "monitoring": false, "settled": true,
                         "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
-                        "kind": "swarm", "word": word, "title": nav.name, "say": say_w, "detail": super::home::swarm_detail(s, &nav.threads),
-                        "need": Value::Null, "want": "", "label": label, "tone": tone, "status": status, "glyph": if done { "circle-check" } else { "layers" },
+                        "kind": "swarm", "word": "done", "title": nav.name, "say": "Done", "detail": super::home::swarm_detail(s, &nav.threads),
+                        "need": Value::Null, "want": "", "label": "Done", "tone": "ok", "status": "finished", "glyph": "circle-check",
                         "settle": "", "menu": [],
                         "machine": machine, "mark": mark_of(p, machine),
                         "project": p.name, "projectKey": p.key, "off": false, "activity": nav.last
@@ -898,9 +911,35 @@ impl<'a> SwarmCache<'a> {
                 }
             }
         };
-        for t in &p.threads { if let Some(s) = t.src { visit(s); } }
-        if let Some((s, _)) = &p.settings_of { visit(*s); }
+        if p.ids.len() <= 1 {
+            if let Some((s, _)) = &p.settings_of { visit(*s); }
+        } else {
+            for t in &p.threads { if let Some(s) = t.src { visit(s); } }
+            if let Some((s, _)) = &p.settings_of { visit(*s); }
+        }
         out
+    }
+
+    fn for_each_ended_swarm(&self, p: &MergedProject<'a>, mut f: impl FnMut(&'a String, &'a crate::state::RoomNav)) {
+        if self.ended_by_state_proj.is_empty() { return }
+        let mut seen: Vec<usize> = vec![];
+        let mut visit = |s: &'a State| {
+            let ptr = s as *const State as usize;
+            if seen.contains(&ptr) { return }
+            seen.push(ptr);
+            for (_, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
+                let Some(rooms) = self.ended_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
+                for (room, nav) in rooms {
+                    f(room, nav);
+                }
+            }
+        };
+        if p.ids.len() <= 1 {
+            if let Some((s, _)) = &p.settings_of { visit(*s); }
+        } else {
+            for t in &p.threads { if let Some(s) = t.src { visit(s); } }
+            if let Some((s, _)) = &p.settings_of { visit(*s); }
+        }
     }
 }
 
@@ -1182,11 +1221,17 @@ fn hw_inflight() -> &'static std::sync::Mutex<HashSet<String>> {
     INFLIGHT.get_or_init(Default::default)
 }
 static HW_WARM_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Whether any cached hardware-folder entry is past its 300s TTL and should be refreshed in the background.
+/// Whether any cached hardware-folder entry is past its 300s TTL (or cold entries remain uncached) and should be refreshed in the background.
 pub fn hardware_cache_due() -> bool {
     if HW_WARM_INFLIGHT.load(std::sync::atomic::Ordering::Relaxed) { return false }
     let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
     m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
+}
+/// Like `hardware_cache_due`, also returns true if fewer than `min_entries` folders have been warmed yet.
+pub fn hardware_cache_due_for(min_entries: usize) -> bool {
+    if HW_WARM_INFLIGHT.load(std::sync::atomic::Ordering::Relaxed) { return false }
+    let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+    m.len() < min_entries || m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
 }
 /// Refresh expired (or missing) `hardware(folder)` entries outside `state.read` so `present.sections` never stalls on disk I/O.
 pub fn warm_hardware_cache(roots: &[String]) {
@@ -1308,8 +1353,7 @@ fn chat_row_with_projects(st: &State, c: &Ctx, id: &str, t: &crate::state::Threa
         "chat": true, "canChild": false, "off": false, "nav": q, "hide": "", "lead": [],
         "label": lbl, "tone": tone, "glyph": glyph(w, wn), "snooze": snooze, "settle": settle, "menu": menu,
     });
-    super::home::enrich(&mut r, Some(st), id, w, "");
-    r["checks"] = json!("");
+    super::home::enrich_sections(&mut r, Some(st), id, w, "");
     r
 }
 
@@ -1377,22 +1421,26 @@ pub fn build_and_jump_cached_with_groups(
     let need_groups = cached_groups_to.is_none();
     let (sections, built_groups_to, facts_build, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
         prof!("present.sections");
+        let hidden_map: HashMap<&str, u64> = st.settings_prefix("sidebar.hide.")
+            .filter_map(|(k, v)| k.strip_prefix("sidebar.hide.").and_then(|id| v.parse::<u64>().ok().filter(|&at| at > 0).map(|at| (id, at))))
+            .collect();
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
         let mut fj_overrides: HashMap<usize, Vec<Th>> = HashMap::new();
         for (pi, p) in rows.iter().enumerate() {
             let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
             let mut j_vec: Option<Vec<Th>> = None;
+            let has_away = p.machines.iter().any(|m| m["dim"] == true);
             for t in &p.threads {
                 let mut unhid = facts_here(t);
                 if !t.machine.is_empty() {
-                    let away = p.machines.iter().any(|m| m["name"].as_str() == Some(t.machine.as_ref()) && m["dim"] == true);
+                    let away = has_away && p.machines.iter().any(|m| m["name"].as_str() == Some(t.machine.as_ref()) && m["dim"] == true);
                     let w_unhid = far_word(unhid.word, away, c.now.saturating_sub(t.activity));
                     if w_unhid != unhid.word {
                         unhid.word = w_unhid;
                         unhid.show = visible_word(w_unhid, t.pinned);
                         unhid.needs = false;
                     }
-                    let hid = hidden_at(st, &t.id) >= t.activity.max(1);
+                    let hid = !hidden_map.is_empty() && hidden_map.get(t.id.as_ref()).copied().unwrap_or(0) >= t.activity.max(1);
                     let b_th = if hid && unhid.word != "idle" {
                         if need_jump && j_vec.is_none() {
                             let mut jv = Vec::with_capacity(p.threads.len());
@@ -1424,7 +1472,10 @@ pub fn build_and_jump_cached_with_groups(
     };
     let jump_val = match cached_jump {
         Some(j) => j,
-        None => jump_with_overrides(st, rows, c, &facts_build, &facts_jump_overrides, &swarm_cache, Some(&swarms_by_proj)),
+        None => {
+            prof!("present.jump");
+            jump_with_overrides(st, rows, c, &facts_build, &facts_jump_overrides, &swarm_cache, Some(&swarms_by_proj))
+        }
     };
     let groups_to_val = match cached_groups_to {
         Some(g) => g,
@@ -1469,8 +1520,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           let mark = if machine.is_empty() { Value::Null } else { crate::mirror::mark_of(&machine, false) };
           let mut r = json!({"id":qid(c.hub,id),"title":t.title,"provider":t.provider,"word":"needs","say":say("needs"),"want":w,"status":"blocked","state":"idle","depth":0,"children":0,"expanded":false,"agents":"",
               "ago":crate::sidebar::ago(c.now,t.activity),"activity":t.activity,"pinned":t.pinned,"machine":machine,"mark":mark,"project":place,"projectKey":"","chat":is_chat,"off":false,"nav":qid(c.hub,id),"glyph":glyph("needs",w)});
-          super::home::enrich(&mut r, Some(s), id, "needs", "");
-          r["checks"] = json!("");
+          super::home::enrich_sections(&mut r, Some(s), id, "needs", "");
           needs.push((if w == "approval" { 0 } else { 1 }, t.activity, r));
       } } }
     // a wait that is due asks last (an approval, a question and a stop come first): the longest overdue first
@@ -1535,9 +1585,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
               if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
               recent.push((f.t.activity + if un { 1 << 40 } else { 0 }, un, RecentItem::Thread { p, f, unread: un }));
           }
-          for r in swarm_cache.ended_swarms_of(p, c) { let at = r["activity"].as_u64().unwrap_or(0);
-              if r["state"] != "done" || c.now.saturating_sub(at) > super::home::RECENT { continue }
-              if !c.query.is_empty() && !hit(text_of(&r, "title"), c.query) && !hit(&p.name, c.query) { continue }
+          for r in swarm_cache.ended_swarms_recent_of(p, c) { let at = r["activity"].as_u64().unwrap_or(0);
               recent.push((at, false, RecentItem::Swarm { p, row: r })); }
       }
       for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
@@ -1556,7 +1604,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           let materialize = |item: RecentItem| -> Value {
               match item {
                   RecentItem::Thread { p, f, unread: is_un } => {
-                      let mut r = concise(with_project_mark(thread_row(c.hub, c.now, p, f), p));
+                      let mut r = concise(with_project_mark(thread_row_concise(c.hub, c.now, p, f), p));
                       if is_un { r["unread"] = json!(true); r["label"] = json!("Unread"); }
                       r
                   }
@@ -1966,12 +2014,12 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             let val = json!({"kind":"swarm","label":x.row["title"],"place":p.name,"action":"room","value":qid(c.hub, text_of(&x.row, "nav").trim_start_matches("@room:")),"word":x.word,"status":x.row["status"],"want":x.row["want"]});
             cands.push(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::Swarm(val) });
         }
-        for r in swarm_cache.ended_swarms_of(p, c) {
-            let title = r["title"].as_str().unwrap_or("").to_string();
-            let act = r["activity"].as_u64().unwrap_or(0);
-            let val = json!({"kind":"swarm","label":r["title"],"place":p.name,"action":"room","value":qid(c.hub, text_of(&r, "nav").trim_start_matches("@room:")),"word":r["word"],"status":r["status"],"want":r["want"]});
-            cands.push(JumpCand { rank: 3, activity: act, label: "", label_owned: Some(title), kind: JumpKind::Swarm(val) });
-        }
+        swarm_cache.for_each_ended_swarm(p, |room, nav| {
+            let done = nav.state == "done";
+            let (word, status) = if done { ("done", "finished") } else { ("idle", "inactive") };
+            let val = json!({"kind":"swarm","label":nav.name,"place":p.name,"action":"room","value":qid(c.hub, room),"word":word,"status":status,"want":""});
+            cands.push(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::Swarm(val) });
+        });
         if let Some((pf, ov)) = pre_facts {
             let list = ov.get(&pi).map(Vec::as_slice).unwrap_or_else(|| pf[pi].as_slice());
             for f in list {

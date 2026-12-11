@@ -63,7 +63,7 @@ fn resolve_snap_val<'a>(
 ) -> &'a Value {
     if let Some(s) = snap {
         if !(bots_in_body && key == "bots") {
-            if let Some(v) = s.fields.get(key) {
+            if let Some(v) = s.get(key) {
                 return v;
             }
         }
