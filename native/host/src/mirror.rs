@@ -378,6 +378,19 @@ pub fn unknown_links(hub: &crate::hub::Hub) -> Vec<String> {
 /// A machine known only from the registry (no mirror here yet) that is linked and answers is on, not off: its chips say so (`present::merged`).
 pub fn live_chips(m: &Mirrors, chips: &mut [Value]) {
     let names = m.names(); let away = m.away.read().unwrap();
+    live_chips_with(&names, &away, chips);
+}
+/// Batch `live_chips` across all merged projects: acquires `m.names()` and `m.away` once instead of once per project.
+pub fn live_chips_all(m: &Mirrors, list: &mut [crate::present::merged::MergedProject]) {
+    if !list.iter().any(|p| p.machines.iter().any(|c| c["state"] == "off")) {
+        return;
+    }
+    let names = m.names(); let away = m.away.read().unwrap();
+    for p in list.iter_mut() {
+        live_chips_with(&names, &away, &mut p.machines);
+    }
+}
+fn live_chips_with(names: &[(String, String)], away: &std::collections::HashSet<String>, chips: &mut [Value]) {
     for c in chips.iter_mut() {
         if c["state"] != "off" { continue }
         let n = c["name"].as_str().unwrap_or("");

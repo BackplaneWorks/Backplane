@@ -390,13 +390,48 @@ impl State {
     pub fn apply(&mut self, e: &Value) -> bool {
         let Some(kind) = s(e, "$") else { return false };
         if !KNOWN.contains(&kind) { return false }
+        let prev_turn_act = if kind == "TurnChanged" {
+            s(e, "thread").and_then(|th| self.threads.get(th)).map(|t| t.activity)
+        } else {
+            None
+        };
+        let prev_settled_pinned = if kind == "ThreadSettled" {
+            s(e, "id").and_then(|id| self.threads.get(id)).map(|t| t.pinned)
+        } else {
+            None
+        };
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
             Some(()) => {
                 self.seq += 1;
                 self.rev = self.rev.wrapping_add(1);
                 if event_affects_join(kind, e) {
-                    self.join_rev = self.join_rev.wrapping_add(1);
+                    let skip = match kind {
+                        "TurnChanged" => s(e, "thread").is_some_and(|th| {
+                            self.threads.get(th).is_some_and(|t| {
+                                prev_turn_act == Some(t.activity)
+                                    || t.deleted
+                                    || self.run_hidden(th)
+                                    || t.project == "scratch"
+                                    || t.project == "chats"
+                                    || t.project.ends_with("~chats")
+                            })
+                        }),
+                        "MessagePosted" => s(e, "thread").is_some_and(|th| {
+                            self.threads.get(th).is_some_and(|t| {
+                                t.deleted
+                                    || self.run_hidden(th)
+                                    || t.project == "scratch"
+                                    || t.project == "chats"
+                                    || t.project.ends_with("~chats")
+                            })
+                        }),
+                        "ThreadSettled" => prev_settled_pinned == Some(false),
+                        _ => false,
+                    };
+                    if !skip {
+                        self.join_rev = self.join_rev.wrapping_add(1);
+                    }
                 }
                 if event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);

@@ -129,12 +129,27 @@ pub fn next(text: &str) -> String {
 /// Put a thread's words on its row: `detail`, `refs`, `checks`, `next` and its `model`. A row from another machine's registry (no state) gets the
 /// empty ones, so every row has the same fields.
 pub fn enrich(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
+    enrich_inner(row, st, id, word, origin, true);
+}
+/// Like `enrich`, but omits computing `checks(reply)` (writing `""` directly) for `present/sections.rs`, which always clears `checks`.
+pub fn enrich_sections(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str) {
+    enrich_inner(row, st, id, word, origin, false);
+}
+/// Fast enrichment for `Recently finished` (`concise`) rows: only computes `detail` and `model` (skipping `refs`, `checks`, and `next`, which `concise` discards).
+pub fn enrich_concise(row: &mut Value, st: Option<&State>, id: &str, word: &str) {
+    row["detail"] = json!(st.map_or(String::new(), |s| detail(s, id, word)));
+    row["refs"] = json!([]);
+    row["checks"] = json!("");
+    row["next"] = json!("");
+    row["model"] = json!(st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));
+}
+fn enrich_inner(row: &mut Value, st: Option<&State>, id: &str, word: &str, origin: &str, with_checks: bool) {
     let reply = st.and_then(|s| s.ext.sum.get(id)).map_or("", |x| x.last_reply.as_str());
     // what a turn in flight said before it is not how this turn went: links, checks and asks are a finished (or stopped) thread's
     let settled = !matches!(word, "running" | "monitoring");
     row["detail"] = json!(st.map_or(String::new(), |s| detail(s, id, word)));
     row["refs"] = json!(if settled { refs(reply, origin) } else { vec![] });
-    row["checks"] = json!(if settled { checks(reply) } else { "" });
+    row["checks"] = json!(if with_checks && settled { checks(reply) } else { "" });
     let nx = if settled && word != "needs" { next(reply) } else { String::new() };
     row["next"] = json!(if nx == row["detail"].as_str().unwrap_or("") { String::new() } else { nx });
     row["model"] = json!(st.and_then(|s| s.threads.get(id)).map_or("", |t| t.model.as_str()));

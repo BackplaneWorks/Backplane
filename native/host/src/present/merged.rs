@@ -279,6 +279,118 @@ pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<M
     m.shown(|far| { let mut list = merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, &reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)); for p in list.iter_mut() { crate::mirror::live_chips(m, &mut p.machines) } f(list) })
 }
 
+/// Owned, pre-sorted cache of `Vec<MergedProject>` keyed by `JoinKey` so `JoinKey` hits can hydrate
+/// `Vec<MergedProject<'a>>` without re-running `merged_projects_in`, sorting all threads, or touching mirror locks.
+pub struct CachedMergedThread {
+    /// `None` for registry-only threads, `Some(0)` for local `st`, `Some(i + 1)` for `far[i]`.
+    pub state_idx: Option<u16>,
+    pub machine: String,
+    pub id: String,
+    pub title: String,
+    pub activity: u64,
+    pub pinned: bool,
+    pub archived: bool,
+    pub status: String,
+}
+pub struct CachedMergedProject {
+    pub key: String,
+    pub was: String,
+    pub name: String,
+    pub origin: String,
+    pub folder: String,
+    pub here: Option<String>,
+    pub ids: Vec<(String, String)>,
+    pub machines: Vec<Value>,
+    pub threads: Vec<CachedMergedThread>,
+    pub last_activity: u64,
+    pub icon: &'static str,
+    pub color: String,
+    pub css: &'static str,
+    pub settings_of: Option<(u16, String)>,
+}
+pub struct CachedMerged {
+    pub projects: Vec<CachedMergedProject>,
+}
+impl CachedMerged {
+    pub fn from_merged(list: &[MergedProject<'_>], st: &State, far: &[(String, &State)]) -> Self {
+        let state_idx_of = |s: &State| -> Option<u16> {
+            if std::ptr::eq(s, st) { return Some(0); }
+            far.iter().position(|(_, f)| std::ptr::eq(*f, s)).map(|i| (i + 1) as u16)
+        };
+        let projects = list.iter().map(|p| {
+            let threads = p.threads.iter().map(|t| CachedMergedThread {
+                state_idx: t.src.and_then(&state_idx_of),
+                machine: t.machine.as_ref().to_string(),
+                id: t.id.as_ref().to_string(),
+                title: t.title.as_ref().to_string(),
+                activity: t.activity,
+                pinned: t.pinned,
+                archived: t.archived,
+                status: t.status.as_ref().to_string(),
+            }).collect();
+            let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.clone())));
+            CachedMergedProject {
+                key: p.key.clone(),
+                was: p.was.clone(),
+                name: p.name.clone(),
+                origin: p.origin.clone(),
+                folder: p.folder.clone(),
+                here: p.here.clone(),
+                ids: p.ids.clone(),
+                machines: p.machines.clone(),
+                threads,
+                last_activity: p.last_activity,
+                icon: p.icon,
+                color: p.color.clone(),
+                css: p.css,
+                settings_of,
+            }
+        }).collect();
+        Self { projects }
+    }
+
+    pub fn hydrate<'a>(&'a self, st: &'a State, far: &[(String, &'a State)]) -> Vec<MergedProject<'a>> {
+        let state_of = |idx: u16| -> Option<&'a State> {
+            if idx == 0 { Some(st) } else { far.get((idx - 1) as usize).map(|(_, f)| *f) }
+        };
+        self.projects.iter().map(|p| {
+            let mut threads = Vec::with_capacity(p.threads.len());
+            for t in &p.threads {
+                let src = t.state_idx.and_then(&state_of);
+                let thread = src.and_then(|s| s.threads.get(&t.id));
+                threads.push(MergedThread {
+                    machine: Cow::Borrowed(t.machine.as_str()),
+                    id: Cow::Borrowed(t.id.as_str()),
+                    title: Cow::Borrowed(t.title.as_str()),
+                    activity: t.activity,
+                    pinned: t.pinned,
+                    archived: t.archived,
+                    src,
+                    thread,
+                    status: Cow::Borrowed(t.status.as_str()),
+                });
+            }
+            let settings_of = p.settings_of.as_ref().and_then(|(idx, id)| state_of(*idx).map(|s| (s, id.clone())));
+            MergedProject {
+                key: p.key.clone(),
+                was: p.was.clone(),
+                name: p.name.clone(),
+                origin: p.origin.clone(),
+                folder: p.folder.clone(),
+                here: p.here.clone(),
+                ids: p.ids.clone(),
+                machines: p.machines.clone(),
+                threads,
+                last_activity: p.last_activity,
+                icon: p.icon,
+                color: p.color.clone(),
+                css: p.css,
+                settings_of,
+            }
+        }).collect()
+    }
+}
+
 /// The sidebar's join (present/screen.rs, data/1): which project id draws each merged row (its owner: this machine's copy, else the copy of the
 /// first shown machine that has it, `far` order, then the lowest id: stable while activity moves) and every other live copy -> that owner.
 /// `rows` is per owner: `key`, `name`, `origin`, `machineChips` (every machine with a copy, `machines`' chips) and `off` (the copies only the
