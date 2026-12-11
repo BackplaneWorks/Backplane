@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
-    Attrs, AttrsList, CacheKey, Family, Font as CosmicTextFont, FontFeatures as CosmicFontFeatures,
+    Attrs, AttrsList, AttrsOwned, CacheKey, Family, Font as CosmicTextFont, FontFeatures as CosmicFontFeatures,
     FontSystem, ShapeBuffer, ShapeLine, SwashCache,
 };
 
@@ -42,6 +42,8 @@ struct CosmicTextSystemState {
     /// Caches the `FontId`s associated with a specific family to avoid iterating the font database
     /// for every font face in a family.
     font_ids_by_family_cache: HashMap<FontKey, SmallVec<[FontId; 4]>>,
+    /// A CJK family's Latin companion (`latin_companion`), found once per family; cleared when fonts are added.
+    companions: HashMap<String, Option<String>>,
 }
 
 struct LoadedFont {
@@ -61,6 +63,7 @@ impl CosmicTextSystem {
             scratch: ShapeBuffer::default(),
             loaded_fonts: Vec::new(),
             font_ids_by_family_cache: HashMap::default(),
+            companions: HashMap::default(),
         }))
     }
 }
@@ -192,6 +195,7 @@ impl CosmicTextSystemState {
 
     #[profiling::function]
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.companions.clear();
         let db = self.font_system.db_mut();
         for bytes in fonts {
             match bytes {
@@ -373,24 +377,65 @@ impl CosmicTextSystemState {
         }
     }
 
+    /// The Latin family drawn in place of a CJK family on a line with accented Latin, Greek or Cyrillic (`needs_latin_companion`): the
+    /// same family without its CJK part ("Noto Sans Mono CJK JP" -> "Noto Sans Mono"), else a common one, else JetBrains Mono, which the
+    /// Backplane client bundles. None for a family that is not CJK, or when none of them is installed.
+    fn latin_companion(&mut self, family: &str) -> Option<String> {
+        if !is_cjk_family(family) {
+            return None;
+        }
+        if let Some(found) = self.companions.get(family) {
+            return found.clone();
+        }
+        let base = family.split(" CJK").next().unwrap_or(family).trim().to_string();
+        let common: &[&str] = if family.contains("Mono") {
+            &["Noto Sans Mono", "DejaVu Sans Mono", "JetBrains Mono"]
+        } else if family.contains("Serif") {
+            &["Noto Serif", "DejaVu Serif", "Noto Sans", "JetBrains Mono"]
+        } else {
+            &["Noto Sans", "DejaVu Sans", "JetBrains Mono"]
+        };
+        let db = self.font_system.db();
+        let found = std::iter::once(base.as_str())
+            .chain(common.iter().copied())
+            .find(|name| !is_cjk_family(name) && db.faces().any(|face| face.families.iter().any(|f| f.0 == *name)))
+            .map(str::to_string);
+        self.companions.insert(family.to_string(), found.clone());
+        found
+    }
+
     #[profiling::function]
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
         let mut attrs_list = AttrsList::new(&Attrs::new());
         let mut offs = 0;
+        let latin_line = text.chars().any(needs_latin_companion);
         for run in font_runs {
             let loaded_font = self.loaded_font(run.font_id);
             let font = self.font_system.db().face(loaded_font.font.id()).unwrap();
-
-            attrs_list.add_span(
-                offs..(offs + run.len),
-                &Attrs::new()
-                    .metadata(run.font_id.0)
-                    .family(Family::Name(&font.families.first().unwrap().0))
-                    .stretch(font.stretch)
-                    .style(font.style)
-                    .weight(font.weight)
-                    .font_features(loaded_font.features.clone()),
-            );
+            let (family, stretch, style, weight) = (font.families.first().unwrap().0.clone(), font.stretch, font.style, font.weight);
+            let features = loaded_font.features.clone();
+            let companion = if latin_line { self.latin_companion(&family) } else { None };
+            let attrs = |family: &str| {
+                AttrsOwned::new(
+                    &Attrs::new()
+                        .metadata(run.font_id.0)
+                        .family(Family::Name(family))
+                        .stretch(stretch)
+                        .style(style)
+                        .weight(weight)
+                        .font_features(features.clone()),
+                )
+            };
+            match companion {
+                // the run's CJK characters stay in its CJK font; everything else in the line is drawn in the Latin companion
+                Some(companion) => {
+                    for (cjk, range) in split_cjk(&text[offs..offs + run.len]) {
+                        let span = attrs(if cjk { &family } else { &companion });
+                        attrs_list.add_span(offs + range.start..offs + range.end, &span.as_attrs());
+                    }
+                }
+                None => attrs_list.add_span(offs..(offs + run.len), &attrs(&family).as_attrs()),
+            }
             offs += run.len;
         }
 
@@ -457,6 +502,39 @@ impl CosmicTextSystemState {
             len: text.len(),
         }
     }
+}
+
+/// CJK fonts (Noto Sans CJK, Source Han) carry only the Latin, Greek and Cyrillic of their national standards: plain Greek but no
+/// accented Greek, a quarter of Latin Extended-A, no Ukrainian letters, and proportional glyphs beside the monospaced ASCII. A Greek,
+/// Polish or Ukrainian line drawn in one mixes its glyphs with fallback glyphs of other widths, weights and baselines. Such a line (one
+/// holding a letter below) is drawn in a Latin companion font instead (`latin_companion`); English lines keep the CJK font's ASCII.
+fn is_cjk_family(family: &str) -> bool {
+    family.contains(" CJK") || family.starts_with("Source Han")
+}
+
+/// Accented and extended Latin, IPA, combining marks, Greek and Cyrillic (with their supplements and extensions); not × and ÷.
+fn needs_latin_companion(c: char) -> bool {
+    matches!(c as u32, 0xC0..=0xD6 | 0xD8..=0xF6 | 0xF8..=0x36F | 0x370..=0x3FF | 0x400..=0x52F | 0x1C80..=0x1C8F
+        | 0x1E00..=0x1FFF | 0x2DE0..=0x2DFF | 0xA640..=0xA69F | 0xA720..=0xA7FF)
+}
+
+/// Hangul, CJK radicals, symbols and punctuation, kana, the ideographs, compatibility and full-width forms: what a CJK font is for.
+fn is_cjk_char(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0x2FFF | 0x3000..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
+}
+
+/// The byte ranges of `text` split where it changes between CJK characters (true) and the rest (false).
+fn split_cjk(text: &str) -> Vec<(bool, std::ops::Range<usize>)> {
+    let mut out: Vec<(bool, std::ops::Range<usize>)> = Vec::new();
+    for (i, c) in text.char_indices() {
+        let cjk = is_cjk_char(c);
+        match out.last_mut() {
+            Some((last, range)) if *last == cjk => range.end = i + c.len_utf8(),
+            _ => out.push((cjk, i..i + c.len_utf8())),
+        }
+    }
+    out
 }
 
 impl TryFrom<&FontFeatures> for CosmicFontFeatures {

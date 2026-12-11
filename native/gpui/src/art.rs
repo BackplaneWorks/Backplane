@@ -502,6 +502,37 @@ mod cjk_font_tests {
     }
 }
 
+/// A line of accented Latin, Greek or Cyrillic in a CJK interface font (the default, Noto Sans Mono CJK JP) is drawn in one Latin font, with
+/// its CJK characters in the CJK font; an English line keeps the CJK font (vendor/gpui linux text_system.rs, `latin_companion`). Such a
+/// font has plain Greek but no accented Greek, so Greek drew as a mix of fonts. Skipped where the CJK font is not installed.
+#[cfg(all(test, target_os = "linux"))]
+mod latin_companion_tests {
+    use gpui::{px, Font, FontFeatures, FontStyle, FontWeight, TextRun};
+    use core::prelude::v1::test;
+    #[test] fn a_greek_line_in_a_cjk_font_is_drawn_in_one_latin_font() {
+        let ts = gpui::text_system_for_tests();
+        ts.add_fonts(vec![std::borrow::Cow::Borrowed(super::MONO_REGULAR), std::borrow::Cow::Borrowed(super::MONO_BOLD)]).unwrap();
+        let names = ts.all_font_names();
+        let family = "Noto Sans Mono CJK JP";
+        if !names.iter().any(|n| n == family) { eprintln!("skipped: {family} is not installed"); return; }
+        let companion = ["Noto Sans Mono", "DejaVu Sans Mono", super::MONO].into_iter().find(|n| names.iter().any(|m| m == n)).unwrap();
+        let font = |f: &str| Font { family: f.to_string().into(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
+        let (cjk, latin) = (ts.resolve_font(&font(family)), ts.resolve_font(&font(companion)));
+        let fonts_of = |text: &str| {
+            let run = TextRun { len: text.len(), font: font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            ts.layout_line(text, px(13.), &[run], None).runs.iter().map(|r| (r.font_id, r.glyphs.len())).collect::<Vec<_>>()
+        };
+        for (line, want) in [
+            ("Καλημέρα, τι κάνεις;", vec![(latin, 20)]),
+            ("Привіт, як справи?", vec![(latin, 18)]),
+            ("Zażółć gęślą jaźń", vec![(latin, 17)]),
+            ("Ζάχαρη 日本 ok", vec![(latin, 7), (cjk, 2), (latin, 3)]),
+            ("The board is ready.", vec![(cjk, 19)]),
+            ("日本語 3 × 4", vec![(cjk, 9)]),
+        ] { assert_eq!(fonts_of(line), want, "{line:?} with {companion} as the Latin font"); }
+    }
+}
+
 #[cfg(test)]
 mod provider_mark_tests {
     use super::*;

@@ -916,3 +916,10 @@ pub(crate) fn font_name_with_fallbacks<'a>(name: &'a str, system: &'a str) -> &'
         _ => name,
     }
 }
+
+/// A text system on this platform's installed fonts with no window or app, for tests that lay out text (Linux only).
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[doc(hidden)]
+pub fn text_system_for_tests() -> WindowTextSystem {
+    WindowTextSystem::new(Arc::new(TextSystem::new(Arc::new(crate::platform::CosmicTextSystem::new()))))
+}
