@@ -1686,6 +1686,21 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     assert!(!ag.tool_update(T1, &json!({"threadId":T1,"report":true})).await.0, "nobody launched the root thread");
     ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn thread_launch_and_delegate_task_set_a_speed_their_model_takes() {
+    let (hub, ag, sd) = codex_start("tls").await; script(&sd, "claude", STANDIN); let from = len(&hub).await;
+    let (ok, r) = ag.tool_launch(T1, &json!({"prompt":"fast work","provider":"claude","model":"opus","effort":"high","speed":"fast"})).await; assert!(ok, "{r}"); assert_eq!(r["speed"], "fast");
+    let th = r["threadId"].as_str().unwrap().to_string(); let ev = log_from(&hub, from).await;
+    assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("speed.{th}") && e["value"] == "fast"), "the launched thread's speed dial is set: {ev:?}");
+    assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == format!("effort.{th}") && e["value"] == "high"), "with its effort");
+    let (ok, r) = ag.tool_launch(T1, &json!({"prompt":"x","provider":"claude","model":"sonnet","speed":"fast"})).await;
+    assert!(!ok && r["error"].as_str().unwrap().contains("no Fast mode"), "a model with no fast mode is refused, not run at Normal: {r}");
+    assert!(!ag.tool_launch(T1, &json!({"prompt":"x","speed":"turbo"})).await.0, "an unknown speed is refused");
+    let n = len(&hub).await;
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child","speed":"ultrafast"})).await; assert!(!ok, "Codex's catalog was never read here: Normal only: {r}");
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child","speed":"normal"})).await; assert!(ok && r.get("speed").is_none(), "{r}");
+    assert!(!log_from(&hub, n).await.iter().any(|e| is(e, "SettingSet") && e["key"].as_str().map_or(false, |k| k.starts_with("speed."))), "Normal sets nothing");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_finishes_a_torn_delivery_and_wakes_the_idle_parent() { // task_repair_activates_idle, end to end
     let sd = dir("rp-bin"); script(&sd, "codex", CODEX_STANDIN); let child = "t1700001001-1";
     let extra = format!("{{\"$\":\"TaskDelegated\",\"task\":\"k1\",\"parent\":\"{T1}\",\"child\":\"{child}\",\"depth\":1,\"provider\":\"codex\",\"model\":\"\",\"at\":1700000010}}\n{{\"$\":\"TaskStateSet\",\"task\":\"k1\",\"state\":\"done\",\"summary\":\"done it\",\"at\":1700000011}}\n{{\"$\":\"MessagePosted\",\"thread\":\"{T1}\",\"msg\":\"t:{child}:td-k1\",\"role\":\"system\",\"text\":\"note\",\"at\":1700000012}}\n");

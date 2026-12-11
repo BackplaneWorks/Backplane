@@ -80,6 +80,18 @@ pub fn takes(info: &Value, provider: &str, model: &str) -> Vec<&'static str> {
 pub fn effective(info: &Value, provider: &str, model: &str, want: &str) -> &'static str {
     takes(info, provider, model).into_iter().find(|m| *m == want).unwrap_or("")
 }
+/// A launch's `speed` argument (thread_launch, delegate_task) for `model` of `provider` ("" its default): "" for Normal (none given, or
+/// "normal"), else the mode when the model takes it. A mode it does not take is refused with the ones it does, rather than run as Normal.
+pub fn arg(info: &Value, provider: &str, model: &str, asked: &str) -> Result<&'static str, String> {
+    let asked = asked.trim().to_ascii_lowercase();
+    if asked.is_empty() || asked == "normal" { return Ok("") }
+    let Some(mode) = MODES.iter().copied().find(|m| *m == asked) else { return Err(format!("speed is normal, fast or ultrafast, not {asked:?}")) };
+    let ms = takes(info, provider, model);
+    if ms.contains(&mode) { return Ok(mode) }
+    let what = if model.is_empty() { format!("{provider}'s default model") } else { model.to_string() };
+    let has: Vec<&str> = std::iter::once("normal").chain(ms).collect();
+    Err(format!("{what} has no {} mode; its speeds: {} (model_list lists each model's speeds)", label(mode), has.join(", ")))
+}
 /// The dial's detents for a model: Normal then each mode it takes, each with its label and cost, `on` at the thread's mode; empty when it takes Normal only.
 pub fn detents(info: &Value, provider: &str, model: &str, want: &str) -> Vec<Value> {
     let ms = takes(info, provider, model);
@@ -109,6 +121,19 @@ pub fn info_now() -> Value { serde_json::from_str(&crate::settings::models::info
 
 #[cfg(test)]
 mod tests {
+    #[test] fn a_launch_takes_a_speed_its_model_has_and_refuses_one_it_lacks() {
+        let i = json!({"claude": ["opus", "sonnet"], "codex": ["gpt-6.1-sol", "gpt-6-luna"],
+            "about": {"claude": {"labels": {"opus": "Opus 5.5 \u{b7} claude-opus-5-5", "sonnet": "Sonnet 5.5 \u{b7} claude-sonnet-5-5"}},
+                      "codex": {"speeds": {"gpt-6.1-sol": ["fast", "ultrafast"], "gpt-6-luna": ["fast"]}}}});
+        assert_eq!(arg(&i, "claude", "opus", "fast"), Ok("fast"));
+        assert_eq!(arg(&i, "claude", "opus", " Normal "), Ok(""));
+        assert_eq!(arg(&i, "claude", "opus", ""), Ok(""));
+        assert_eq!(arg(&i, "codex", "gpt-6.1-sol", "ultrafast"), Ok("ultrafast"));
+        let e = arg(&i, "claude", "sonnet", "fast").unwrap_err(); assert!(e.contains("sonnet has no Fast mode") && e.contains("normal"), "{e}");
+        let e = arg(&i, "codex", "gpt-6-luna", "ultrafast").unwrap_err(); assert!(e.contains("normal, fast") && !e.contains("ultrafast,"), "{e}");
+        assert!(arg(&i, "claude", "opus", "turbo").unwrap_err().contains("normal, fast or ultrafast"));
+    }
+
     use super::*;
     fn info() -> Value {
         json!({"claude": ["opus", "fable", "sonnet", "haiku", "claude-opus-4-7", "claude-opus-4-8", "claude-fable-5-1"],
