@@ -321,7 +321,7 @@ impl Bots {
     /// the person's: its row says so, and the member goes on by itself once the sign-in works again); an active swarm whose members are all idle for
     /// `LIMITS.idle`, or whose turns or tokens are used up, pauses, as the policy has it (`guard_pause`).
     pub async fn swarm_tick(&self, now: u64) {
-        let rooms: Vec<Room> = { let w = self.world().await; w.rooms.values().filter(|r| !r.deleted && r.swarm() && !r.ended()).cloned().collect() };
+        let rooms: Vec<Room> = { let w = self.world_read().await; w.rooms.values().filter(|r| !r.deleted && r.swarm() && !r.ended()).cloned().collect() };
         for r in rooms {
             let mut all_idle = true; let mut infos = vec![];
             for th in r.threads() {
@@ -333,26 +333,43 @@ impl Bots {
             }
             self.members_failed(&r, &infos, now).await;
             if r.paused() {
-                let w = self.world().await; let Some(cur) = w.room(&r.id).cloned() else { continue };
-                if cur.paused() && !cur.ended() && all_idle && now.saturating_sub(cur.last) >= crate::sidebar::SWARM_STALE {
-                    let all_claims = claims(&w, &cur.id);
-                    let evs = vec![
-                        cur.set_ev(now, |x| { x.state = "stopped".into(); x.reason = "idle".into() }),
-                        need_ev(&cur.id, &with_pause(&need_rec(&w, &cur.id), None), now),
-                        self.guard_post(&cur.id, "Idle for 24 hours: swarm ended automatically.", &[], true, now),
-                    ];
-                    if self.hub.commit_many(&w.also(now, evs)).await.is_ok() {
-                        drop(w);
+                let _tx = self.tx_lock().await;
+                let stale_plan = {
+                    let w = self.world_read().await;
+                    let Some(cur) = w.room(&r.id).cloned() else { continue };
+                    if cur.paused() && !cur.ended() && all_idle && now.saturating_sub(cur.last) >= crate::sidebar::SWARM_STALE {
+                        let all_claims = claims(&w, &cur.id);
+                        let evs = vec![
+                            cur.set_ev(now, |x| { x.state = "stopped".into(); x.reason = "idle".into() }),
+                            need_ev(&cur.id, &with_pause(&need_rec(&w, &cur.id), None), now),
+                            self.guard_post(&cur.id, "Idle for 24 hours: swarm ended automatically.", &[], true, now),
+                        ];
+                        Some((w.also(now, evs), all_claims))
+                    } else { None }
+                };
+                if let Some((evs, all_claims)) = stale_plan {
+                    if self.hub.commit_many(&evs).await.is_ok() {
+                        drop(_tx);
                         self.release_later(all_claims, now);
                     }
                 }
                 continue
             }
-            let w = self.world().await; let Some(cur) = w.room(&r.id).cloned() else { continue }; if cur.paused() { continue }
-            let used = w.room_used.get(&r.id).copied().unwrap_or_default();
-            let why = if cur.budget.hit(&used).is_some() { Some("budget") } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.due.lock().unwrap().keys().all(|k| k.0 != r.id) { Some("idle") } else { None };
-            if let Some(why) = why { let after = self.guard_pause(&w, &cur, why, &used, now).await; drop(w);
-                match after { After::Tell(n) => self.tell_starter_now(&cur, &n, now).await, After::Wake => { let ths = cur.threads(); self.give_later(&cur.id, &ths, &ths, now).await } After::Nothing => {} } }
+            let _tx = self.tx_lock().await;
+            let pause_check = {
+                let w = self.world_read().await;
+                let Some(cur) = w.room(&r.id).cloned() else { continue };
+                if cur.paused() { continue }
+                let used = w.room_used.get(&r.id).copied().unwrap_or_default();
+                let why = if cur.budget.hit(&used).is_some() { Some("budget") } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.due.lock().unwrap().keys().all(|k| k.0 != r.id) { Some("idle") } else { None };
+                why.map(|why| (cur, why, used))
+            };
+            if let Some((cur, why, used)) = pause_check {
+                let w = self.world_read().await;
+                let after = self.guard_pause(&w, &cur, why, &used, now).await;
+                drop(w); drop(_tx);
+                match after { After::Tell(n) => self.tell_starter_now(&cur, &n, now).await, After::Wake => { let ths = cur.threads(); self.give_later(&cur.id, &ths, &ths, now).await } After::Nothing => {} }
+            }
         }
     }
     /// A guard's pause of a swarm (idle, budget: the tick's), as `swarm_need::policy` has it: a bot's swarm is resumed or raised at once (up to the cap), or
@@ -438,35 +455,39 @@ impl Bots {
         let mut alerts: HashMap<String, bool> = HashMap::new();
         for (_, i) in infos.iter().filter_map(|(t, i)| i.as_ref().filter(|i| i.turn == "failed").map(|i| (t, i))) { if !alerts.contains_key(&i.provider) {
             let on = !self.hub.setting(&crate::settings::accounts_hub::alert_key(&i.provider)).await.unwrap_or_default().is_empty(); alerts.insert(i.provider.clone(), on); } }
-        let w = self.world().await; let rec = need_rec(&w, &r.id);
-        let old: Vec<Value> = rec["failed"].as_array().cloned().unwrap_or_default();
-        let mut failed: Vec<Value> = vec![]; let mut evs = vec![]; let mut back: Vec<(String, String)> = vec![];
-        for (th, info) in infos {
-            let Some(i) = info else { continue };
-            let prev = old.iter().find(|f| f["thread"] == th.as_str()).cloned();
-            if i.turn != "failed" { continue } // working again (or idle after a turn that went well): it leaves the facts
-            let cause = if need::signin_cause(&i.why) { "sign-in" } else { "other" };
-            match prev {
-                Some(p) if p["cause"] == cause => {
-                    // a sign-in fixed since: the member goes on by itself
-                    if cause == "sign-in" && self.signin_back(alerts.get(&i.provider).copied().unwrap_or(false), &i.provider, &p) { back.push((th.clone(), i.provider.clone())); continue }
-                    failed.push(p)
-                }
-                _ => {
-                    let alert = alerts.get(&i.provider).copied().unwrap_or(false);
-                    failed.push(json!({"thread":th,"provider":i.provider,"cause":cause,"say":need::short(&i.why),"at":now,"alert":alert}));
-                    if cause == "sign-in" { let p = need::provider_say(&i.provider);
-                        evs.push(json!({"$":"ActivityLogged","thread":th,"act":format!("swarm-signin:{}:{now}", r.id),"tone":"warn","kind":"swarm","summary":format!("{p} sign-in expired: this swarm member cannot start a turn. Sign in to {p} (the swarm's row in Needs you has the button); it goes on by itself once the sign-in works."),"at":now})); }
+        let _tx = self.tx_lock().await;
+        let (evs, back) = {
+            let w = self.world_read().await; let rec = need_rec(&w, &r.id);
+            let old: Vec<Value> = rec["failed"].as_array().cloned().unwrap_or_default();
+            let mut failed: Vec<Value> = vec![]; let mut evs = vec![]; let mut back: Vec<(String, String)> = vec![];
+            for (th, info) in infos {
+                let Some(i) = info else { continue };
+                let prev = old.iter().find(|f| f["thread"] == th.as_str()).cloned();
+                if i.turn != "failed" { continue } // working again (or idle after a turn that went well): it leaves the facts
+                let cause = if need::signin_cause(&i.why) { "sign-in" } else { "other" };
+                match prev {
+                    Some(p) if p["cause"] == cause => {
+                        // a sign-in fixed since: the member goes on by itself
+                        if cause == "sign-in" && self.signin_back(alerts.get(&i.provider).copied().unwrap_or(false), &i.provider, &p) { back.push((th.clone(), i.provider.clone())); continue }
+                        failed.push(p)
+                    }
+                    _ => {
+                        let alert = alerts.get(&i.provider).copied().unwrap_or(false);
+                        failed.push(json!({"thread":th,"provider":i.provider,"cause":cause,"say":need::short(&i.why),"at":now,"alert":alert}));
+                        if cause == "sign-in" { let p = need::provider_say(&i.provider);
+                            evs.push(json!({"$":"ActivityLogged","thread":th,"act":format!("swarm-signin:{}:{now}", r.id),"tone":"warn","kind":"swarm","summary":format!("{p} sign-in expired: this swarm member cannot start a turn. Sign in to {p} (the swarm's row in Needs you has the button); it goes on by itself once the sign-in works."),"at":now})); }
+                    }
                 }
             }
-        }
-        // written only when the list changed (an unchanged one, empty or not, writes nothing: no event a minute per swarm)
-        if failed != old { let mut next = rec.clone(); next["failed"] = json!(failed); evs.push(need_ev(&r.id, &next, now)) }
-        for (th, prov) in &back { let nm = member_meta(&w, &r.id, &format!("{THREAD}{th}"))["name"].as_str().unwrap_or("peer").to_string();
-            evs.push(self.guard_post(&r.id, &format!("{nm} is back: its {} sign-in works again.", need::provider_say(prov)), &[], false, now)); }
-        if evs.is_empty() { return }
-        if self.hub.commit_many(&w.also(now, evs)).await.is_err() { return }
-        drop(w);
+            // written only when the list changed (an unchanged one, empty or not, writes nothing: no event a minute per swarm)
+            if failed != old { let mut next = rec.clone(); next["failed"] = json!(failed); evs.push(need_ev(&r.id, &next, now)) }
+            for (th, prov) in &back { let nm = member_meta(&w, &r.id, &format!("{THREAD}{th}"))["name"].as_str().unwrap_or("peer").to_string();
+                evs.push(self.guard_post(&r.id, &format!("{nm} is back: its {} sign-in works again.", need::provider_say(prov)), &[], false, now)); }
+            if evs.is_empty() { return }
+            (w.also(now, evs), back)
+        };
+        if self.hub.commit_many(&evs).await.is_err() { return }
+        drop(_tx);
         for (th, prov) in back { let _ = self.inbox_ride(&th, &format!("room:{}:signin:{now}", r.id), &format!("[#{}] The {} sign-in works again: carry on from the board (room_read {{room: \"{}\"}}).", r.name, need::provider_say(&prov), r.id)).await; }
     }
     /// Whether a member's provider sign-in works again since it failed (`f`: its failed record): Antigravity's token file was written after the failure (a sign-in
@@ -484,7 +505,8 @@ impl Bots {
     pub async fn thread_tool(self: &Arc<Self>, thread: &str, name: &str, a: &Value) -> Res {
         match name {
             "room_post" => {
-                let w = self.world().await;
+                let _tx = self.tx_lock().await;
+                let w = self.world_read().await;
                 let Some(r) = thread_room(&w, thread, gs(a, "room")).cloned() else { return fail("no such room of yours (room_read lists the rooms you are in)") };
                 if r.closed { return fail(&format!("#{} is closed", r.name)) }
                 let member = format!("{THREAD}{thread}");
@@ -493,7 +515,7 @@ impl Bots {
                 let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
                 match self.member_post(&w, now_s(), &who, &rr, a, vec![]).await {
                     Ok((mut ans, p, claim)) => {
-                        drop(w);
+                        drop(w); drop(_tx);
                         if let Some(c) = claim { self.finish_claim(&mut ans, c).await; }
                         self.post_finish(p, 1).await;
                         (true, ans)
@@ -501,7 +523,7 @@ impl Bots {
                     Err(e) => fail(&e),
                 }
             }
-            "room_read" => { let w = self.world().await; let mine: Vec<Room> = w.rooms.values().filter(|r| !r.deleted && r.members.iter().any(|m| m == &format!("{THREAD}{thread}"))).cloned().collect();
+            "room_read" => { let w = self.world_read().await; let mine: Vec<Room> = w.rooms.values().filter(|r| !r.deleted && r.members.iter().any(|m| m == &format!("{THREAD}{thread}"))).cloned().collect();
                 let room = gs(a, "room");
                 if room.is_empty() && mine.len() != 1 { return (true, json!({"rooms":mine.iter().map(|r| json!({"id":r.id,"name":r.name,"kind":r.kind,"state":r.state})).collect::<Vec<_>>(),"note":"name a room to read it"})) }
                 let Some(r) = (if room.is_empty() { mine.first() } else { mine.iter().find(|r| r.id == room || r.name.eq_ignore_ascii_case(room)) }).cloned() else { return fail("no such room of yours") };
@@ -521,33 +543,39 @@ impl Bots {
         if ms.len() < 2 || ms.len() > MAX_MEMBERS { return fail(&format!("a swarm has 2 to {MAX_MEMBERS} members (each {{provider, model?, role?, account?}})")) }
         let caller = if by.is_empty() { None } else { self.inbox.info(by).await };
         let now = now_s(); let goal = gs(a, "goal").trim().to_string(); let seed = gs(a, "seed").trim().to_string();
-        let (rid, plan, project) = { let w = self.world().await;
-            let asked = gs(a, "project");
-            let project = if !asked.is_empty() { w.projects.iter().find(|(id, p)| !p.2 && (id.as_str() == asked || p.0.eq_ignore_ascii_case(asked))).map(|(id, _)| id.clone()) } else { caller.as_ref().map(|c| c.project.clone()).filter(|p| !p.is_empty()) };
-            let Some(project) = project else { return fail("name the swarm's project (project_list)") };
-            let rid = self.id("r", now); let mut taken: Vec<String> = vec![]; let mut plan = vec![]; let mut evs = vec![];
-            for (i, m) in ms.iter().enumerate() {
-                let (prov, raw_model, role) = (gs(m, "provider"), gs(m, "model"), gs(m, "role"));
-                let model = crate::settings::models::sanitize_model_now(prov, raw_model);
-                let nm = gate::short_name(role, prov, &model, &taken); taken.push(nm.clone());
-                let tid = self.id("t", now); let key = format!("{THREAD}{tid}");
-                evs.push(json!({"$":"SettingSet","key":format!("room.member.{rid}.{key}"),"value":json!({"name":nm,"color":gate::color(i),"role":role,"provider":prov,"model":model}).to_string(),"at":now}));
-                plan.push((tid, nm, m.clone()));
-            }
-            let mut budget = gate::SWARM_BUDGET; if let Some(b) = a.get("budget") { if let Ok(x) = serde_json::from_value::<Budget>(b.clone()) { budget = Budget { posts: if x.posts > 0 { x.posts } else { budget.posts }, turns: if x.turns > 0 { x.turns } else { budget.turns }, tokens: if x.tokens > 0 { x.tokens } else { budget.tokens } } } }
-            let members: Vec<String> = plan.iter().map(|(t, _, _)| format!("{THREAD}{t}")).collect();
-            let set = json!({"$":"RoomSet","id":rid,"name":topic,"members":members.join("\n"),"ephemeral":false,"closed":false,"kind":"swarm","project":project,"goal":goal,"by":by,"state":"","reason":"","budget":budget,"at":now});
-            let mut all = vec![set]; all.extend(evs);
-            let byname = if by.is_empty() { "you".to_string() } else { w.run_bot(by).map(|b| b.name.clone()).or_else(|| caller.as_ref().map(|c| c.title.clone())).unwrap_or_else(|| "the starter".into()) };
-            let mut seedp = self.guard_post(&rid, &format!("Swarm started by {byname} with {}.{}{}", plan.iter().map(|p| p.1.clone()).collect::<Vec<_>>().join(", "), if goal.is_empty() { String::new() } else { format!(" Goal: {goal}.") }, if seed.is_empty() { String::new() } else { format!("\n\n{seed}") }), &[], true, now);
-            seedp["from"] = json!("hub");
-            all.push(seedp);
-            if let Err(e) = self.hub.commit_many(&w.also(now, all)).await { return fail(&format!("{e:#}")) }
-            (rid, plan, project) };
-        { let _w = self.world().await; } // the member cache sees the room before any member's agent lists its tools
+        let (rid, plan, project) = {
+            let _tx = self.tx_lock().await;
+            let (rid, plan, project, commit_evs) = {
+                let w = self.world_read().await;
+                let asked = gs(a, "project");
+                let project = if !asked.is_empty() { w.projects.iter().find(|(id, p)| !p.2 && (id.as_str() == asked || p.0.eq_ignore_ascii_case(asked))).map(|(id, _)| id.clone()) } else { caller.as_ref().map(|c| c.project.clone()).filter(|p| !p.is_empty()) };
+                let Some(project) = project else { return fail("name the swarm's project (project_list)") };
+                let rid = self.id("r", now); let mut taken: Vec<String> = vec![]; let mut plan = vec![]; let mut evs = vec![];
+                for (i, m) in ms.iter().enumerate() {
+                    let (prov, raw_model, role) = (gs(m, "provider"), gs(m, "model"), gs(m, "role"));
+                    let model = crate::settings::models::sanitize_model_now(prov, raw_model);
+                    let nm = gate::short_name(role, prov, &model, &taken); taken.push(nm.clone());
+                    let tid = self.id("t", now); let key = format!("{THREAD}{tid}");
+                    evs.push(json!({"$":"SettingSet","key":format!("room.member.{rid}.{key}"),"value":json!({"name":nm,"color":gate::color(i),"role":role,"provider":prov,"model":model}).to_string(),"at":now}));
+                    plan.push((tid, nm, m.clone()));
+                }
+                let mut budget = gate::SWARM_BUDGET; if let Some(b) = a.get("budget") { if let Ok(x) = serde_json::from_value::<Budget>(b.clone()) { budget = Budget { posts: if x.posts > 0 { x.posts } else { budget.posts }, turns: if x.turns > 0 { x.turns } else { budget.turns }, tokens: if x.tokens > 0 { x.tokens } else { budget.tokens } } } }
+                let members: Vec<String> = plan.iter().map(|(t, _, _)| format!("{THREAD}{t}")).collect();
+                let set = json!({"$":"RoomSet","id":rid,"name":topic,"members":members.join("\n"),"ephemeral":false,"closed":false,"kind":"swarm","project":project,"goal":goal,"by":by,"state":"","reason":"","budget":budget,"at":now});
+                let mut all = vec![set]; all.extend(evs);
+                let byname = if by.is_empty() { "you".to_string() } else { w.run_bot(by).map(|b| b.name.clone()).or_else(|| caller.as_ref().map(|c| c.title.clone())).unwrap_or_else(|| "the starter".into()) };
+                let mut seedp = self.guard_post(&rid, &format!("Swarm started by {byname} with {}.{}{}", plan.iter().map(|p| p.1.clone()).collect::<Vec<_>>().join(", "), if goal.is_empty() { String::new() } else { format!(" Goal: {goal}.") }, if seed.is_empty() { String::new() } else { format!("\n\n{seed}") }), &[], true, now);
+                seedp["from"] = json!("hub");
+                all.push(seedp);
+                (rid, plan, project, w.also(now, all))
+            };
+            if let Err(e) = self.hub.commit_many(&commit_evs).await { return fail(&format!("{e:#}")) }
+            (rid, plan, project)
+        };
+        { let _w = self.world_read().await; } // the member cache sees the room before any member's agent lists its tools
         let names: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
         let mut started = vec![]; let mut failed = vec![];
-        let (tier_ov, tier_extra) = { let w = self.world().await; (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, "")) };
+        let (tier_ov, tier_extra) = { let w = self.world_read().await; (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, "")) };
         for (tid, nm, m) in &plan {
             let peers: Vec<String> = names.iter().filter(|x| *x != nm).cloned().collect();
             let prov = gs(m, "provider");
@@ -559,8 +587,15 @@ impl Bots {
             match self.inbox.launch(by, args).await { Ok(t) if &t == tid => started.push(json!({"thread":t,"name":nm})), Ok(t) => failed.push(format!("{nm}: started as {t}, not the id the room lists")), Err(e) => failed.push(format!("{nm}: {e}")) }
         }
         if !failed.is_empty() { // a member that did not start is no member
-            let w = self.world().await; if let Some(r) = w.room(&rid).cloned() { let keep: Vec<String> = started.iter().map(|s| format!("{THREAD}{}", s["thread"].as_str().unwrap_or(""))).collect();
-                let _ = self.hub.commit_many(&w.also(now_s(), vec![r.set_ev(now_s(), |x| x.members.retain(|m| keep.contains(m))), self.guard_post(&rid, &format!("Not started: {}", failed.join("; ")), &[], true, now_s())])).await; }
+            let _tx = self.tx_lock().await;
+            let evs = {
+                let w = self.world_read().await;
+                w.room(&rid).cloned().map(|r| {
+                    let keep: Vec<String> = started.iter().map(|s| format!("{THREAD}{}", s["thread"].as_str().unwrap_or(""))).collect();
+                    w.also(now_s(), vec![r.set_ev(now_s(), |x| x.members.retain(|m| keep.contains(m))), self.guard_post(&rid, &format!("Not started: {}", failed.join("; ")), &[], true, now_s())])
+                })
+            };
+            if let Some(evs) = evs { let _ = self.hub.commit_many(&evs).await; }
         }
         (true, json!({"room":rid,"members":started,"failed":failed,"note":"The swarm runs on its own: its members post on the board (room_read it), and you hear when it pauses or ends with a synthesis. swarm_control pauses, resumes, stops, adds or removes members."}))
     }
@@ -568,15 +603,17 @@ impl Bots {
     /// swarm_control: the person ("") or the swarm's starter (the uberbot for the person) pauses, resumes, stops, adds or removes a member, or sets the budget.
     pub async fn swarm_control(self: &Arc<Self>, by: &str, a: &Value) -> Res {
         let now = now_s(); let act = gs(a, "action");
-        let w = self.world().await;
+        let _tx = self.tx_lock().await;
+        let w = self.world_read().await;
         let room = gs(a, "room"); let room = match room.rsplit_once('|') { Some((_, id)) if !w.rooms.contains_key(room) && w.rooms.contains_key(id) => id, _ => room }; // a row's id may carry its hub ("<hub>|<room>")
         let Some(r) = w.rooms.values().find(|r| !r.deleted && r.swarm() && (r.id == room || r.name.eq_ignore_ascii_case(room))).cloned() else { return fail("no such swarm") };
         if !by.is_empty() && by != r.by && w.triage_thread() != by { return fail("only the person or the swarm's starter controls it; members are equals and post on the board instead") }
         if r.ended() && act != "budget" { return fail(&format!("the swarm is over ({})", r.state)) }
         let who = if by.is_empty() { "the person".to_string() } else { w.run_bot(by).map(|b| b.name.clone()).unwrap_or_else(|| "its starter".into()) };
         match act {
-            "pause" => { let ev = vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = "person".into() }), self.guard_post(&r.id, &format!("Paused by {who}."), &["pause"], true, now)];
-                self.hub.commit_many(&w.also(now, ev)).await.map_or_else(|e| fail(&format!("{e:#}")), |_| (true, json!({"room":r.id,"state":"paused"}))) }
+            "pause" => { let ev = w.also(now, vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = "person".into() }), self.guard_post(&r.id, &format!("Paused by {who}."), &["pause"], true, now)]);
+                drop(w);
+                self.hub.commit_many(&ev).await.map_or_else(|e| fail(&format!("{e:#}")), |_| (true, json!({"room":r.id,"state":"paused"}))) }
             // resume: the pause's facts go, the posts held while it was paused are delivered, and a budget that is still used up gets a little more
             // (resuming into a spent budget would pause again at the next post); raise: the part that ran out half again (the person's own word has no cap)
             "resume" | "raise" => {
@@ -587,15 +624,17 @@ impl Bots {
                     let to = if act == "raise" { cur + (cur / 2).max(dflt / 2).max(1) } else { cur + (dflt / 4).max(1) }; set_part(&mut budget, part, to); said = format!(" Budget {part}: {to}.") }
                 let mut ev = vec![r.set_ev(now, |x| { x.state = String::new(); x.reason = String::new(); x.budget = budget }), self.guard_post(&r.id, &format!("Resumed by {who}.{said} Carry on from the board."), &["resume"], false, now)];
                 ev.extend(self.resume_facts(&w, &r, by.is_empty(), now));
-                if let Err(e) = self.hub.commit_many(&w.also(now, ev)).await { return fail(&format!("{e:#}")) }
-                let ths = r.threads(); drop(w); self.give_later(&r.id, &ths, &ths, now).await; (true, json!({"room":r.id,"state":"active","budget":budget})) }
+                let ev = w.also(now, ev);
+                drop(w);
+                if let Err(e) = self.hub.commit_many(&ev).await { return fail(&format!("{e:#}")) }
+                let ths = r.threads(); drop(_tx); self.give_later(&r.id, &ths, &ths, now).await; (true, json!({"room":r.id,"state":"active","budget":budget})) }
             // a member that failed: its sign-in (a Claude or Codex account opens its own sign-in; another CLI's sign-in runs in a terminal on the member's thread),
             // its turn again, or its work moved to a new Claude member (the failed one leaves)
             "signin" | "retry" | "move" => {
                 let th = gs(a, "thread").rsplit('|').next().unwrap_or("").to_string(); let key = format!("{THREAD}{th}");
                 if th.is_empty() || !r.members.contains(&key) { return fail("no such member (its thread)") }
                 let meta = member_meta(&w, &r.id, &key); let nm = meta["name"].as_str().unwrap_or("peer").to_string();
-                drop(w);
+                drop(w); drop(_tx);
                 let info = self.inbox.info(&th).await.unwrap_or_default();
                 let prov = if info.provider.is_empty() { meta["provider"].as_str().unwrap_or("").to_string() } else { info.provider.clone() };
                 match act {
@@ -619,24 +658,30 @@ impl Bots {
                         let (ok, added) = Box::pin(self.swarm_control(by, &json!({"room":r.id,"action":"add","member":{"provider":"claude","role":role}}))).await;
                         if !ok { return (false, added) }
                         if !full { let (ok, x) = Box::pin(self.swarm_control(by, &json!({"room":r.id,"action":"remove","thread":th}))).await; if !ok { return (false, x) } }
-                        let w = self.world().await; let mut rec = need_rec(&w, &r.id); if let Some(f) = rec["failed"].as_array_mut() { f.retain(|x| x["thread"] != th.as_str()) }
-                        let _ = self.hub.commit_many(&w.also(now, vec![need_ev(&r.id, &rec, now), self.guard_post(&r.id, &format!("{nm}'s part moved to {} (Claude).", added["name"].as_str().unwrap_or("a new member")), &[], false, now)])).await;
+                        let _tx2 = self.tx_lock().await;
+                        let evs = {
+                            let w = self.world_read().await; let mut rec = need_rec(&w, &r.id); if let Some(f) = rec["failed"].as_array_mut() { f.retain(|x| x["thread"] != th.as_str()) }
+                            w.also(now, vec![need_ev(&r.id, &rec, now), self.guard_post(&r.id, &format!("{nm}'s part moved to {} (Claude).", added["name"].as_str().unwrap_or("a new member")), &[], false, now)])
+                        };
+                        let _ = self.hub.commit_many(&evs).await;
                         (true, json!({"room":r.id,"removed":th,"thread":added["thread"],"name":added["name"]}))
                     }
                 }
             }
             "stop" => { self.end(&w, &r, "stopped", "", &who, now).await; (true, json!({"room":r.id,"state":"stopped"})) }
             "budget" => { let x: Budget = serde_json::from_value(a.get("budget").cloned().unwrap_or(Value::Null)).unwrap_or_default();
-                let ev = r.set_ev(now, |y| { if x.posts > 0 { y.budget.posts = x.posts } if x.turns > 0 { y.budget.turns = x.turns } if x.tokens > 0 { y.budget.tokens = x.tokens } });
-                self.hub.commit_many(&w.also(now, vec![ev])).await.map_or_else(|e| fail(&format!("{e:#}")), |_| (true, json!({"room":r.id}))) }
+                let ev = w.also(now, vec![r.set_ev(now, |y| { if x.posts > 0 { y.budget.posts = x.posts } if x.turns > 0 { y.budget.turns = x.turns } if x.tokens > 0 { y.budget.tokens = x.tokens } })]);
+                drop(w);
+                self.hub.commit_many(&ev).await.map_or_else(|e| fail(&format!("{e:#}")), |_| (true, json!({"room":r.id}))) }
             "remove" => { let th = gs(a, "thread"); let key = format!("{THREAD}{th}");
                 let th = if r.members.contains(&key) { th.to_string() } else { names(&w, &r).into_iter().find(|(_, n)| n.eq_ignore_ascii_case(gs(a, "member")) || n.eq_ignore_ascii_case(th)).and_then(|(m, _)| m.strip_prefix(THREAD).map(str::to_string)).unwrap_or_default() };
                 if th.is_empty() { return fail("no such member (its thread or name)") }
                 let key = format!("{THREAD}{th}"); let nm = member_meta(&w, &r.id, &key)["name"].as_str().unwrap_or("peer").to_string();
                 let mine: Vec<(String, Value)> = claims(&w, &r.id).into_iter().filter(|(_, c)| c["thread"] == th.as_str()).collect();
-                let ev = vec![r.set_ev(now, |x| x.members.retain(|m| m != &key)), self.guard_post(&r.id, &format!("{nm} left the swarm ({who} removed it)."), &[], true, now)];
-                if let Err(e) = self.hub.commit_many(&w.also(now, ev)).await { return fail(&format!("{e:#}")) }
-                drop(w); self.release(&mine, now).await;
+                let ev = w.also(now, vec![r.set_ev(now, |x| x.members.retain(|m| m != &key)), self.guard_post(&r.id, &format!("{nm} left the swarm ({who} removed it)."), &[], true, now)]);
+                drop(w);
+                if let Err(e) = self.hub.commit_many(&ev).await { return fail(&format!("{e:#}")) }
+                drop(_tx); self.release(&mine, now).await;
                 let _ = self.inbox_note(&th, &format!("room:{}:removed", r.id), &format!("[#{}] You were removed from the swarm: nothing more is needed from you there.", r.name)).await;
                 (true, json!({"room":r.id,"removed":th})) }
             "add" => { if r.members.len() >= MAX_MEMBERS { return fail(&format!("a swarm has at most {MAX_MEMBERS} members")) }
@@ -646,17 +691,20 @@ impl Bots {
                 let nm = gate::short_name(gs(&m, "role"), prov, &model, &taken);
                 let tid = self.id("t", now); let key = format!("{THREAD}{tid}");
                 let ann = self.guard_post(&r.id, &format!("{nm} joined the swarm (added by {who})."), &[], true, now); let ann_id = gs(&ann, "id").to_string();
-                let ev = vec![r.set_ev(now, |x| x.members.push(key.clone())),
+                let ev = w.also(now, vec![r.set_ev(now, |x| x.members.push(key.clone())),
                     json!({"$":"SettingSet","key":format!("room.member.{}.{key}", r.id),"value":json!({"name":nm,"color":gate::color(r.members.len()),"role":gs(&m, "role"),"provider":prov,"model":model}).to_string(),"at":now}),
-                    json!({"$":"SettingSet","key":format!("room.joined.{}.{key}", r.id),"value":ann_id,"at":now}), ann];
-                if let Err(e) = self.hub.commit_many(&w.also(now, ev)).await { return fail(&format!("{e:#}")) }
+                    json!({"$":"SettingSet","key":format!("room.joined.{}.{key}", r.id),"value":ann_id,"at":now}), ann]);
                 let (tier_ov, tier_extra) = (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, ""));
                 let tier = crate::agents::tier::ModelTier::classify(prov, &model, &tier_ov, &tier_extra);
-                let project = r.project.clone(); drop(w); { let _w = self.world().await; }
+                let project = r.project.clone(); drop(w);
+                if let Err(e) = self.hub.commit_many(&ev).await { return fail(&format!("{e:#}")) }
+                drop(_tx); { let _w = self.world_read().await; }
                 let mut args = json!({"project":project,"prompt":brief_for_tier(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true, tier),"provider":prov,"model":model,"title":member_title(&nm, &r.name),"subthread":false,"report":false,"_id":tid});
                 if !gs(&m, "account").is_empty() { args["account"] = m["account"].clone() }
                 match self.inbox.launch(&r.by, args).await { Ok(t) => (true, json!({"room":r.id,"thread":t,"name":nm})), Err(e) => {
-                    let w = self.world().await; if let Some(r2) = w.room(&r.id).cloned() { let _ = self.hub.commit_many(&w.also(now_s(), vec![r2.set_ev(now_s(), |x| x.members.retain(|m| m != &key))])).await; }
+                    let _tx2 = self.tx_lock().await;
+                    let evs = { let w = self.world_read().await; w.room(&r.id).cloned().map(|r2| w.also(now_s(), vec![r2.set_ev(now_s(), |x| x.members.retain(|m| m != &key))])) };
+                    if let Some(evs) = evs { let _ = self.hub.commit_many(&evs).await; }
                     fail(&format!("{nm} did not start: {e}")) } } }
             _ => fail("action: pause, resume, raise, stop, add, remove, budget, signin, retry or move"),
         }

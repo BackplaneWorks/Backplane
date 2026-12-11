@@ -76,7 +76,7 @@ pub async fn delete_post(hub: &Arc<Hub>, room: &str, post: &str) -> Result<(), S
     if room.contains('~') { return Err(ELSEWHERE.into()) }
     if post.is_empty() { return Err(NO_POST.into()) }
     let Some(b) = crate::bots::api::of(hub) else { return Err("unknown room".into()) };
-    let lines = { let w = b.world().await; if w.room(room).is_none() { return Err("unknown room".into()) } w.room_lines.get(room).cloned().unwrap_or_default() };
+    let lines = { let w = b.world_read().await; if w.room(room).is_none() { return Err("unknown room".into()) } w.room_lines.get(room).cloned().unwrap_or_default() };
     let needle = serde_json::to_string(post).unwrap_or_default();
     let found = lines.iter().rev().find_map(|l| { let raw = hub.store.get(*l - 1).ok()?; if !raw.contains(&needle) { return None }
         let e: Value = serde_json::from_str(&raw).ok()?; (e["$"] == "RoomPosted" && e["id"] == post).then_some(e) });

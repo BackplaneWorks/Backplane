@@ -128,7 +128,7 @@ fn find_message(hub: &Hub, entry: &str) -> Option<(String, String)> {
 async fn owner_deleted(hub: &Hub, owner: &str) -> bool {
     if let Some(room) = owner.strip_prefix("room:") {
         let Some(b) = crate::bots::api::of_ptr(hub) else { return true };
-        return b.world().await.room(room).map_or(true, |r| r.deleted);
+        return b.world_read().await.room(room).map_or(true, |r| r.deleted);
     }
     hub.model().await.threads.get(owner).map_or(true, |t| t.deleted)
 }

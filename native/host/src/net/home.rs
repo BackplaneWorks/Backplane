@@ -83,9 +83,16 @@ pub(crate) fn merge_moving(here: Option<Value>, job: Value) -> Value {
 static NAME: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 /// The facts as this hub has them now.
 pub async fn read(hub: &Arc<Hub>) -> Facts {
-    let at: Value = serde_json::from_str(&hub.setting_lean("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
+    let at_raw = hub.setting_lean("home.at").await.unwrap_or_default();
+    let boat_raw = hub.setting_lean(crate::net::alwayson::SETTING).await.unwrap_or_default();
+    let moving_raw = hub.setting_lean("home.moving").await.unwrap_or_default();
+    read_with_settings(hub, &at_raw, &boat_raw, &moving_raw).await
+}
+/// Same as `read`, using pre-fetched setting values so callers that already hold a single policy snapshot avoid repeated `state.read` locks.
+pub(crate) async fn read_with_settings(hub: &Arc<Hub>, at_raw: &str, boat_raw: &str, moving_raw: &str) -> Facts {
+    let at: Value = if at_raw.is_empty() { Value::Null } else { serde_json::from_str(at_raw).unwrap_or(Value::Null) };
     let link = at["link"].as_str().unwrap_or("").to_string();
-    let boat: Value = serde_json::from_str(&hub.setting_lean(crate::net::alwayson::SETTING).await.unwrap_or_default()).unwrap_or(Value::Null);
+    let boat: Value = if boat_raw.is_empty() { Value::Null } else { serde_json::from_str(boat_raw).unwrap_or(Value::Null) };
     let bots = crate::bots::api::of(hub);
     let me_id = bots.as_ref().map(|b| b.my_mid()).unwrap_or_default();
     let home_id = at["mid"].as_str().filter(|id| !id.is_empty()).map(str::to_string)
@@ -93,7 +100,7 @@ pub async fn read(hub: &Arc<Hub>) -> Facts {
     let queued = if link.is_empty() { 0 } else { crate::net::farsend::global().map_or(0, |o| o.items().iter().filter(|h| h.link == link).count()) };
     let now = crate::hub::now_ms() / 1000;
     // the machine coming home says so in `home.moving`; the one sending has the live job (step, note, done, total) in `job_at(now)`
-    let here: Value = serde_json::from_str(&hub.setting_lean("home.moving").await.unwrap_or_default()).unwrap_or(Value::Null);
+    let here: Value = if moving_raw.is_empty() { Value::Null } else { serde_json::from_str(moving_raw).unwrap_or(Value::Null) };
     let moving = merge_moving(crate::net::homemove::active_move(&here, now), crate::net::homemove::job_at(hub, now));
     Facts { away_since: if link.is_empty() { None } else { hub.mirrors().away_since(&link) }, at, boat_link: boat["link"].as_str().unwrap_or("").to_string(),
         me_id, me_name: NAME.get_or_init(crate::net::botnet::name).await.clone(), home_id, queued, moving }
@@ -116,6 +123,29 @@ pub(crate) async fn now_with_facts(hub: &Arc<Hub>, facts: &Facts, has_local_uber
     let mut h = home_of(facts);
     if let Some(pd) = page_data {
         let rows = super::machinespage::page_now_with_uber_and_data(hub, pd, info, has_local_uber, bot_name).await;
+        let (steps, machines) = super::machinespage::mirror(&rows, pd, info);
+        if steps.as_array().is_some_and(|a| !a.is_empty()) { h["steps"] = steps }
+        if machines.as_array().is_some_and(|a| !a.is_empty()) { h["machines"] = machines }
+    }
+    h
+}
+/// Synchronous `now_with_facts` using pre-fetched settings (zero `state.read` / `model.read` lock acquisitions).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn now_with_facts_and_settings(
+    hub: &Hub,
+    facts: &Facts,
+    has_local_uber: bool,
+    bot_name: &str,
+    info: &Value,
+    page_data: Option<&Value>,
+    home_at_raw: &str,
+    stays_on: bool,
+    hidden: Vec<String>,
+    tools: Vec<String>,
+) -> Value {
+    let mut h = home_of(facts);
+    if let Some(pd) = page_data {
+        let rows = super::machinespage::page_now_with_settings(hub, pd, info, has_local_uber, bot_name, home_at_raw, stays_on, hidden, tools);
         let (steps, machines) = super::machinespage::mirror(&rows, pd, info);
         if steps.as_array().is_some_and(|a| !a.is_empty()) { h["steps"] = steps }
         if machines.as_array().is_some_and(|a| !a.is_empty()) { h["machines"] = machines }

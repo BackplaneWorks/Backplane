@@ -131,7 +131,7 @@ async fn in_project(hub: &Hub, project: &str, t: &Value) -> bool {
 /// room here. The room is read before the model (one lock at a time, as term::cwd does).
 async fn chat_known(hub: &Arc<Hub>, chat: &str) -> bool {
     if let Some(room) = chat.strip_prefix("room:") {
-        return match crate::bots::api::of(hub) { Some(b) => !room.is_empty() && b.world().await.room(room).is_some(), None => false }
+        return match crate::bots::api::of(hub) { Some(b) => !room.is_empty() && b.world_read().await.room(room).is_some(), None => false }
     }
     hub.model().await.threads.get(chat).map_or(false, |t| !t.deleted)
 }

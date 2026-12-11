@@ -322,7 +322,9 @@ fn cap_rendered_ago(shown: &Value, st: &State, far: &[(String, &State)], hub: &s
         }
         None
     };
+    let min_until = now.saturating_add(1);
     let visit_thread_rows = |arr: &[Value], until: &mut u64| {
+        if *until <= min_until { return; }
         for r in arr {
             if let Some(a) = r.get("activity").and_then(Value::as_u64) {
                 if a > 0 { cap(until, ago_next_change(now, a)); }
@@ -331,6 +333,7 @@ fn cap_rendered_ago(shown: &Value, st: &State, far: &[(String, &State)], hub: &s
                     if a > 0 { cap(until, ago_next_change(now, a)); }
                 }
             }
+            if *until <= min_until { return; }
         }
     };
     if let Some(projs) = shown.get("projects").and_then(Value::as_array) {

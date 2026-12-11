@@ -180,7 +180,7 @@ impl Bots {
 
     pub async fn focus_tool_call(&self, thread: &str, name: &str, args: &Value) -> (bool, Value) {
         let now = now_s();
-        let w = self.world().await;
+        let w = self.world_read().await;
         let Some(bot) = w.run_bot(thread) else {
             return (false, Value::String("error: focus tools are only available to the Uberbot".into()));
         };
@@ -205,7 +205,7 @@ impl Bots {
 
         match name {
             "focus_snapshot" => {
-                let w = self.world().await;
+                let w = self.world_read().await;
                 let snap = with_state(&self.hub, |st| {
                     let tz = tz_offset_for_state(st, now);
                     build_view_payload(&w.focus, st, now, tz)
@@ -218,7 +218,8 @@ impl Bots {
                     return (false, Value::String("error: title is required".into()));
                 }
                 let active = args.get("active").and_then(Value::as_bool).unwrap_or(true);
-                let w = self.world().await;
+                let _tx = self.tx_lock().await;
+                let w = self.world_read().await;
                 let id = {
                     let given = gs(args, "id").trim();
                     if given.is_empty() { self.id("fp", now) } else { given.to_string() }
@@ -440,7 +441,7 @@ impl Bots {
         if crate::copy::on() || crate::guard::safe() {
             return;
         }
-        let w = self.world().await;
+        let w = self.world_read().await;
         let settings = {
             let e = w.setting(SETTING_ENABLED, "off");
             let s = w.setting(SETTING_SOLO_CALENDAR, "off");
@@ -550,7 +551,7 @@ impl RpcHandler for FocusRpc {
             let now = now_s();
             match method {
                 "focus.get" => {
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
                         build_view_payload(&w.focus, st, now, tz)
@@ -564,7 +565,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, "id and valid action (approve|delegate|snooze|drop) required")];
                     }
                     let expected_rev = gn(p, "expectedRev");
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     if w.setting(SETTING_ENABLED, "off") != "on" {
                         return vec![err(id, "Executive Focus is disabled")];
                     }
@@ -643,7 +644,7 @@ impl RpcHandler for FocusRpc {
                             ),
                         ).await;
                     }
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
                         build_view_payload(&w.focus, st, now, tz)
@@ -658,7 +659,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, "id and valid action (resume|delegate|park|archive) required")];
                     }
                     let (enabled, uber_thread, existing_commitment) = {
-                        let w = self.0.world().await;
+                        let w = self.0.world_read().await;
                         (
                             w.setting(SETTING_ENABLED, "off") == "on",
                             w.triage_thread(),
@@ -832,7 +833,7 @@ impl RpcHandler for FocusRpc {
                     } else {
                         return vec![err(id, "unsupported radar item id")];
                     }
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
                         build_view_payload(&w.focus, st, now, tz)
@@ -844,7 +845,7 @@ impl RpcHandler for FocusRpc {
                         "eod" => "eod",
                         _ => "morning",
                     };
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     if w.setting(SETTING_ENABLED, "off") != "on" {
                         return vec![err(id, "Executive Focus is disabled")];
                     }
@@ -857,7 +858,7 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
                         build_view_payload(&w.focus, st, now, tz)
@@ -870,7 +871,7 @@ impl RpcHandler for FocusRpc {
                     if brief_id.is_empty() || prop_id.is_empty() {
                         return vec![err(id, "briefId and proposalId are required")];
                     }
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     if w.setting(SETTING_ENABLED, "off") != "on" {
                         return vec![err(id, "Executive Focus is disabled")];
                     }
@@ -905,7 +906,7 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
                         build_view_payload(&w.focus, st, now, tz)
@@ -918,7 +919,7 @@ impl RpcHandler for FocusRpc {
                         return vec![err(id, "title is required")];
                     }
                     let active = p.get("active").and_then(Value::as_bool).unwrap_or(true);
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     if w.setting(SETTING_ENABLED, "off") != "on" {
                         return vec![err(id, "Executive Focus is disabled")];
                     }
@@ -945,7 +946,7 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
                         build_view_payload(&w.focus, st, now, tz)
@@ -965,7 +966,7 @@ impl RpcHandler for FocusRpc {
                     if let Err(e) = hub.commit(&ev).await {
                         return vec![err(id, &format!("{e:#}"))];
                     }
-                    let w = self.0.world().await;
+                    let w = self.0.world_read().await;
                     let snap = with_state(hub, |st| {
                         let tz = tz_offset_for_state(st, now);
                         build_view_payload(&w.focus, st, now, tz)

@@ -141,6 +141,26 @@ impl Bots {
         if skip { return Ok(false); }
         self.file_new_unlocked(body, is_new_conv, owner_snap, None, vec![]).await
     }
+    /// `file_body` without holding `bots.world` across `store::append` or `commit_many` (caller holds `tx_lock()`).
+    pub async fn file_body_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, body: Body) -> Result<bool, String> {
+        self.file_body_with_tx(_tx, body, None, vec![]).await
+    }
+    /// `file_body_with` without holding `bots.world` across `store::append` or `commit_many` (caller holds `tx_lock()`).
+    pub async fn file_body_with_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, body: Body, extra: Option<Vec<Value>>, after: Vec<Value>) -> Result<bool, String> {
+        let (skip, is_new_conv, owner_snap) = {
+            let w = self.world_read().await;
+            if w.mail.has(&body.mail.id) {
+                (true, false, None)
+            } else {
+                let is_new_conv = w.mail.conv(&body.conv.id).id.is_empty();
+                let ub = w.uber_bot();
+                let owner_snap = if extra.is_some() { None } else { w.triage_owner(&ub).then(|| (ub, w.uid(), w.me(), w.lease().1)) };
+                (false, is_new_conv, owner_snap)
+            }
+        };
+        if skip { return Ok(false); }
+        self.file_new_unlocked(body, is_new_conv, owner_snap, extra, after).await
+    }
     async fn file_new_unlocked(&self, body: Body, is_new_conv: bool, owner_snap: Option<(String, String, String, u64)>, extra: Option<Vec<Value>>, after: Vec<Value>) -> Result<bool, String> {
         let home = self.hub.cfg.home.clone(); let b2 = body.clone();
         if let Err(e) = tokio::task::spawn_blocking(move || store::append(&home, &b2)).await.map_err(|e| e.to_string())? {
@@ -160,7 +180,7 @@ impl Bots {
         if let Some(r) = self.router.get() { r.routed(&body) }
         Ok(true)
     }
-    async fn owner_track_snap(&self, ub: &str, uid: &str, me: &str, term: u64, b: &Body) -> Vec<Value> {
+    pub(super) async fn owner_track_snap(&self, ub: &str, uid: &str, me: &str, term: u64, b: &Body) -> Vec<Value> {
         let addr = format!("bot:{ub}"); let m = &b.mail;
         let addressed = m.to == addr || b.conv.parts.iter().any(|p| *p == addr);
         let inbound = m.from != addr && (m.to == addr || m.to.starts_with("room:"));

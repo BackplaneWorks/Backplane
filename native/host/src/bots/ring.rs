@@ -59,7 +59,7 @@ impl Bots {
     /// hears a 2xx); a new one is kept before the answer (a 503 when it could not be, so the app sends it again), then heard and sent behind it.
     pub(super) async fn ring_in(self: &Arc<Self>, hid: &str, req: &Req, ps: Vec<Part>, signed: bool) -> HttpReply {
         let h = |n: &str| req.header(n).trim().to_string(); let now = now_s();
-        let bot = { let w = self.world().await; match w.hooks.get(hid).filter(|x| !x.revoked && w.live(&x.bot)) { Some(x) => x.bot.clone(), None => return HttpReply::text("404 Not Found", "no such webhook") } };
+        let bot = { let w = self.world_read().await; match w.hooks.get(hid).filter(|x| !x.revoked && w.live(&x.bot)) { Some(x) => x.bot.clone(), None => return HttpReply::text("404 Not Found", "no such webhook") } };
         let test = h("x-index-test") == "true" || ringbox::text_of(&ps, "test") == "true" || h("x-index-trigger") == "test-event";
         if test {
             let _ = self.hub.commit_many(&[json!({"$":"HookHit","id":hid,"at":now})]).await;
@@ -104,18 +104,22 @@ impl Bots {
 
     /// The note to the hook's bot, as the person's words at hop 0 (only their phone holds the hook's token or secret).
     async fn ring_send(&self, n: &mut Note) -> Result<(), String> {
-        let w = self.world().await; let now = now_s();
-        let bot = w.hooks.get(&n.hook).filter(|h| !h.revoked).map(|h| h.bot.clone()).filter(|b| w.live(b)).ok_or("the ring's webhook or its bot is gone")?;
-        let th = w.bot(&bot).map(|b| b.thread.clone()).filter(|t| !t.is_empty()).ok_or("the ring's bot has no thread")?;
-        let z = super::clock::Zones { settings: &w.settings }; let said = n.recorded_ms / 1000;
-        let when = z.rule_of("person").map_or_else(|| format!("{said} (unix time)"), |r| r.show(said));
-        let text = ringbox::message(n, &when); let mid = self.hub_id("m", now);
-        // a spoken message like any other (voice/mark.rs): the agent is told to doubt it, every client draws its mic
-        let text = match n.best().filter(|_| !n.words().is_empty()) {
-            Some(h) => crate::voice::mark::wrap(&text, &crate::voice::mark::Meta { via: "ring".into(), stt: h.model.clone(), conf: h.conf.map(|c| c as f64 / 100.0), doubt: vec![], edited: false }),
-            None => text };
+        let _tx = self.tx_lock().await;
+        let (bot, th, mid, text, now) = {
+            let w = self.world_read().await; let now = now_s();
+            let bot = w.hooks.get(&n.hook).filter(|h| !h.revoked).map(|h| h.bot.clone()).filter(|b| w.live(b)).ok_or("the ring's webhook or its bot is gone")?;
+            let th = w.bot(&bot).map(|b| b.thread.clone()).filter(|t| !t.is_empty()).ok_or("the ring's bot has no thread")?;
+            let z = super::clock::Zones { settings: &w.settings }; let said = n.recorded_ms / 1000;
+            let when = z.rule_of("person").map_or_else(|| format!("{said} (unix time)"), |r| r.show(said));
+            let text = ringbox::message(n, &when); let mid = self.hub_id("m", now);
+            // a spoken message like any other (voice/mark.rs): the agent is told to doubt it, every client draws its mic
+            let text = match n.best().filter(|_| !n.words().is_empty()) {
+                Some(h) => crate::voice::mark::wrap(&text, &crate::voice::mark::Meta { via: "ring".into(), stt: h.model.clone(), conf: h.conf.map(|c| c as f64 / 100.0), doubt: vec![], edited: false }),
+                None => text };
+            (bot, th, mid, text, now)
+        };
         let woke = self.hub.commit_many(&[json!({"$":"BotWoke","bot":bot,"hop":0,"at":now})]).await.map_err(|e| format!("{e:#}"));
-        drop(w); woke?;
+        drop(_tx); woke?;
         self.inbox_deliver_raw(&th, &mid, &text, None).await?;
         n.state = "sent".into(); n.bot = bot; n.thread = th; n.msg = mid; Ok(())
     }
@@ -154,7 +158,7 @@ impl Bots {
         v
     }
     async fn ring_setup_here(&self) -> Value {
-        let w = self.world().await;
+        let w = self.world_read().await;
         let Some(b) = w.named(BOT_NAME).cloned() else {
             drop(w);
             // the person's home (and the ring with it) moved to another of their machines (net/homemove.rs): its record, as that machine has it, so this
@@ -172,22 +176,22 @@ impl Bots {
         let home = home_of(&self.hub).await;
         if !home.is_null() { return Err(format!("the ring is on {} now: set it up there", home["machine"].as_str().filter(|m| !m.is_empty()).unwrap_or("another hub"))) }
         if let Ok(at) = serde_json::from_str::<Value>(&self.hub.setting("home.at").await.unwrap_or_default()) { if let Some(n) = at["name"].as_str().filter(|n| !n.is_empty()) { return Err(format!("the ring is on {n} now, with your home")) } }
-        let bot = { let w = self.world().await; w.named(BOT_NAME).map(|b| b.id.clone()) };
+        let bot = { let w = self.world_read().await; w.named(BOT_NAME).map(|b| b.id.clone()) };
         let bot = match bot { Some(b) => b, None => {
             let r = self.create(&json!(0), &json!({"name": BOT_NAME, "persona": PERSONA})).await;
             let b = r.first().and_then(|r| r["bot"].as_str()).map(str::to_string).ok_or_else(|| r.first().and_then(|r| r["error"].as_str()).unwrap_or("Pebble could not be made").to_string())?;
-            let uber = { self.world().await.uber_bot() };
+            let uber = { self.world_read().await.uber_bot() };
             if !uber.is_empty() { let _ = self.hub.commit_many(&[json!({"$":"SettingSet","key":format!("bot.parent.{b}"),"value":uber,"at":now_s()})]).await; }
             b
         } };
-        let hook = { let w = self.world().await; w.hooks.values().filter(|h| !h.revoked && h.bot == bot).max_by_key(|h| (h.name == HOOK_NAME, h.created)).map(|h| h.id.clone()) };
+        let hook = { let w = self.world_read().await; w.hooks.values().filter(|h| !h.revoked && h.bot == bot).max_by_key(|h| (h.name == HOOK_NAME, h.created)).map(|h| h.id.clone()) };
         let hook = match hook { Some(h) => h, None => {
             let r = self.hook_new(&json!(0), &json!({"bot": bot, "name": HOOK_NAME})).await;
             r.first().and_then(|r| r["hook"].as_str()).map(str::to_string).ok_or("the webhook could not be made")?
         } };
         let r = self.hook_token(&json!(0), &json!({"hook": hook, "op": "show"})).await;
         if r.first().map_or(true, |r| r["ok"] != true) { return Err("the webhook's token could not be made".into()) }
-        let (room, uber) = { let w = self.world().await; (w.rooms.values().find(|r| r.listed() && r.name == ROOM_NAME).map(|r| (r.id.clone(), r.members.clone())), w.uber_bot()) };
+        let (room, uber) = { let w = self.world_read().await; (w.rooms.values().find(|r| r.listed() && r.name == ROOM_NAME).map(|r| (r.id.clone(), r.members.clone())), w.uber_bot()) };
         let want: Vec<String> = [bot.clone(), uber].into_iter().filter(|m| !m.is_empty()).collect();
         let (rid, mut members) = room.unwrap_or_else(|| (self.hub_id("r", now_s()), vec![]));
         let missing = want.iter().any(|m| !members.contains(m));
@@ -226,7 +230,7 @@ impl Bots {
         let notes = blocking(move || { let all = ringbox::list(&home); let key = ringbox::link_key(&home); let f = if q.trim().is_empty() { all.iter().collect::<Vec<_>>() } else { ringbox::search(&all, &q) };
             json!({"q": q, "total": all.len(), "found": f.len(), "notes": f.iter().take(40).map(|n| ringbox::summary(n, &base, &key)).collect::<Vec<_>>()}) }).await.unwrap_or(Value::Null);
         let busy = self.hub.info_now()["ring.busy"].as_str().unwrap_or("").to_string();
-        let w = self.world().await; let z = super::clock::Zones { settings: &w.settings }; let rule = z.rule_of("person");
+        let w = self.world_read().await; let z = super::clock::Zones { settings: &w.settings }; let rule = z.rule_of("person");
         let when = |t: u64| rule.as_ref().map_or_else(|| format!("{t}"), |r| r.show(t));
         crate::voice::ringpage::rows(&setup, &notes, &busy, q_typed, &when, true)
     }

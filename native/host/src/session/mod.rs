@@ -153,6 +153,14 @@ fn acknowledges(method: &str, mirror: bool) -> bool { method == "view.open" && !
 /// The thread whose conversation a connection's view shows ("" when it shows none): the one whose streamed text its picture carries.
 pub(crate) fn shown_thread(client: u64, target: &Value) -> String { actor::shown_thread(client, target) }
 
+static SUB_LOG_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, (usize, Value)>>> = std::sync::Mutex::new(None);
+static SUB_LOG_HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
+
+enum SubLogSnap {
+    Ready(Value),
+    Hydrate { held_as: String, count: usize, ents: Vec<crate::model::Ent> },
+}
+
 impl Hub {
     /// A view of the uberbot (or another bot, or its chat thread) whose home moved away: the same one on the machine that holds it now
     /// (`<link>~<id>`, net/homemove.rs), or back here; the reply names it as `nextTarget`, so a window that had Bub's chat open opens it there.
@@ -240,7 +248,10 @@ impl Hub {
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page, bb, has_sub_log) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } { Some((w, pg, bb, has_sub)) => (Some(w), Some(pg), bb, has_sub), None => (None, None, false, false) };
+        let (window, page, bb, sub_log_ready) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } {
+            Some((w, pg, bb, sub_log_ready)) => (Some(w), Some(pg), bb, sub_log_ready),
+            None => (None, None, false, None),
+        };
         // The Rust presenter only checks `window.is_object()` and `window.remaining`; line 272 inserts the full `window` into `result` after presentation.
         if let (Some(w), Some(o)) = (&window, params.as_object_mut()) {
             o.insert("window".into(), if self.presenter.wants_log() { w.clone() } else { json!({"remaining": w["remaining"]}) });
@@ -256,8 +267,13 @@ impl Hub {
             o.insert("incoming".into(), Value::Array(inc.into_iter().map(|(id, text, at)| json!({"id": id, "text": text, "at": at})).collect())); } } }
         if let (Some(th), true) = (shown.as_deref(), has_page) { let t = self.live_text(th); if !t.is_empty() { if let Some(o) = params.as_object_mut() { o.insert("liveText".into(), Value::String(t)); } } }
         // the thread's subagent log, for the Subagents panel's rows and their drill-down (present/panels.rs `subs_at`)
-        if let (Some(th), true) = (shown.as_deref(), has_page) {
-            let log = if has_sub_log { self.sub_log_for(th).await } else { Value::Null };
+        let has_sub_log = sub_log_ready.is_some();
+        if let (Some(_th), true) = (shown.as_deref(), has_page) {
+            let log = match sub_log_ready {
+                Some(SubLogSnap::Ready(v)) => v,
+                Some(SubLogSnap::Hydrate { held_as, count, ents }) => self.hydrate_sub_log(held_as, count, ents).await,
+                None => Value::Null,
+            };
             if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); }
         }
         // the subagent this window has open over the thread (its session's `sub`: the call that started it), its own timeline in place of the thread's
@@ -361,19 +377,47 @@ impl Hub {
         out
     }
 
-    async fn enrich_shown(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) {
+    pub(crate) async fn enrich_shown(&self, o: &mut Map<String, Value>, snap: Option<&crate::present::screen::SnapFields>) {
         prof!("view.enrich");
         let me = self.arc();
-        let home_facts = crate::net::home::read(&me).await;
-        let here_name = home_facts.me_name.clone();
-        let home_link = home_facts.at["link"].as_str().unwrap_or("").to_string();
-        let conflict_uid = self.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
-        let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
-        let info_arc = self.info_arc();
         let page_data = crate::net::start::peering().map(|p| p.page_data());
-        o.insert("home".into(), crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref()).await);
-        o.insert("presence".into(), crate::net::presence::now_with(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref()).await);
-        o.insert("fleet".into(), crate::present::fleet::fleet_now_with(&me, &here_name, &home_link));
+        // Snapshot all `lean_keeps` settings needed by `home`, `machinespage`, `presence`, and `second_machine_prompt`
+        // in a single `state.read` acquisition instead of 10-16 separate `setting_lean` calls.
+        let snap_settings = crate::statehost::policy_of(self).and_then(|p| {
+            p.with_state(|st| {
+                let get = |k: &str| st.settings.get(k).cloned().unwrap_or_default();
+                let home_at = get("home.at");
+                let boat = get(crate::net::alwayson::SETTING);
+                let moving = get("home.moving");
+                let uber_uid = get("uber.uid");
+                let stays_on = st.settings.get(crate::net::alwayson::other::STAYS_ON).map(String::as_str) == Some("on");
+                let picked = get(crate::net::alwayson::other::PICKED);
+                let gate_active = st.settings.get(crate::present::fleet::prompts::BOT_TOOLS_GATE_KEY).map(String::as_str) == Some("1");
+                let mut hidden = Vec::new();
+                let mut tools = Vec::new();
+                if let Some(pd) = page_data.as_ref() {
+                    for l in pd["linked"].as_array().into_iter().flatten() {
+                        let lid = l["id"].as_str().unwrap_or("");
+                        if st.settings.get(&format!("machine.steps.hide.{lid}")).is_some_and(|v| !v.is_empty()) {
+                            hidden.push(lid.to_string());
+                        }
+                        let allowed = match st.settings.get(&format!("bot.tools.{lid}")).map(String::as_str) {
+                            Some("allow") => true,
+                            Some("skip") => false,
+                            _ => !gate_active,
+                        };
+                        if allowed {
+                            tools.push(lid.to_string());
+                        }
+                    }
+                }
+                let bot_tools: std::collections::HashMap<String, String> = st.settings_prefix("bot.tools.")
+                    .filter_map(|(k, v)| k.strip_prefix("bot.tools.").map(|id| (id.to_string(), v.clone())))
+                    .collect();
+                (home_at, boat, moving, uber_uid, stays_on, picked, hidden, tools, bot_tools)
+            })
+        });
+        let info_arc = self.info_arc();
         let bot_name = o.get("bots")
             .and_then(Value::as_array)
             .and_then(|bs| bs.first())
@@ -381,6 +425,34 @@ impl Hub {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| snap.and_then(|s| s.first_bot_name.clone()));
+        if let Some((home_at, boat, moving, uber_uid, stays_on, picked, hidden, tools, bot_tools)) = snap_settings {
+            let home_facts = crate::net::home::read_with_settings(&me, &home_at, &boat, &moving).await;
+            let here_name = home_facts.me_name.clone();
+            let home_link = home_facts.at["link"].as_str().unwrap_or("").to_string();
+            let conflict_uid = if uber_uid.is_empty() { "uber".into() } else { uber_uid };
+            let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
+            o.insert("home".into(), crate::net::home::now_with_facts_and_settings(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref(), &home_at, stays_on, hidden, tools));
+            o.insert("presence".into(), crate::net::presence::now_with_settings(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref(), stays_on, &picked));
+            o.insert("fleet".into(), crate::present::fleet::fleet_now_with(&me, &here_name, &home_link));
+            if let Some(bot_name) = bot_name {
+                if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_with_settings(&me, &bot_name, &here_name, &bot_tools) {
+                    o.insert("secondMachinePrompt".into(), json!(sm));
+                }
+            }
+            if !meta.conflicts.is_empty() {
+                o.insert("memoryConflicts".into(), json!(meta.conflicts));
+                o.insert("memoryConflictUid".into(), json!(conflict_uid));
+            }
+            return;
+        }
+        let home_facts = crate::net::home::read(&me).await;
+        let here_name = home_facts.me_name.clone();
+        let home_link = home_facts.at["link"].as_str().unwrap_or("").to_string();
+        let conflict_uid = self.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
+        let meta = crate::bots::view_bots_meta(&me, &conflict_uid, &home_facts.me_name).await;
+        o.insert("home".into(), crate::net::home::now_with_facts(&me, &home_facts, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref()).await);
+        o.insert("presence".into(), crate::net::presence::now_with(&me, home_facts, meta.uber_named, info_arc.as_ref(), page_data.as_ref()).await);
+        o.insert("fleet".into(), crate::present::fleet::fleet_now_with(&me, &here_name, &home_link));
         if let Some(bot_name) = bot_name {
             if let Some(sm) = crate::present::fleet::prompts::second_machine_prompt_now(&me, &bot_name, &here_name).await {
                 o.insert("secondMachinePrompt".into(), json!(sm));
@@ -397,31 +469,40 @@ impl Hub {
     /// A thread's subagent log (`@sub:<thread>`, its newest SUB_WINDOW entries) as present/panels.rs's `sub_log`, with this machine's name: `{host, calls}`, null when
     /// the thread has none (a thread of another machine has none here). Read again only when the log grew, so a picture of a busy thread does not re-read it.
     pub(crate) async fn sub_log_for(&self, thread: &str) -> Value {
-        static CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, (usize, Value)>>> = std::sync::Mutex::new(None);
-        static HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
         let key = crate::agents::bg::log(thread); let held_as = format!("{}|{thread}", self.store.path().display()); // (one cache for every hub in the process: tests run several)
-        let calls = {
-            let (n, cached, ents) = {
-                let m = self.model().await;
-                let n = m.count(&key);
-                if n == 0 { return Value::Null }
-                let held = CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == n).map(|(_, v)| v.clone());
-                match held {
-                    Some(v) => (n, Some(v), Vec::new()),
-                    None => (n, None, m.tail_ents(&key, crate::present::panels::SUB_WINDOW)),
-                }
-            };
-            match cached {
-                Some(v) => v,
-                None => {
-                    let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&self.store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
-                    let v = crate::present::panels::sub_log(&rows);
-                    let mut c = CACHE.lock().unwrap(); let c = c.get_or_insert_with(Default::default); if c.len() > 64 { c.clear() } c.insert(held_as, (n, v.clone())); v
-                }
+        let (n, cached, ents) = {
+            let m = self.model().await;
+            let n = m.count(&key);
+            if n == 0 { return Value::Null }
+            let held = SUB_LOG_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == n).map(|(_, v)| v.clone());
+            match held {
+                Some(v) => (n, Some(v), Vec::new()),
+                None => (n, None, m.tail_ents(&key, crate::present::panels::SUB_WINDOW)),
             }
         };
-        let host = HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
-        json!({"host": host, "calls": calls})
+        match cached {
+            Some(v) => {
+                let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
+                json!({"host": host, "calls": v})
+            }
+            None => self.hydrate_sub_log(held_as, n, ents).await,
+        }
+    }
+
+    async fn hydrate_sub_log(&self, held_as: String, n: usize, ents: Vec<crate::model::Ent>) -> Value {
+        let store = self.store.clone();
+        let v = tokio::task::spawn_blocking(prof_carry!(move || {
+            let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
+            crate::present::panels::sub_log(&rows)
+        })).await.unwrap_or(Value::Null);
+        {
+            let mut c = SUB_LOG_CACHE.lock().unwrap();
+            let c = c.get_or_insert_with(Default::default);
+            if c.len() > 64 { c.clear() }
+            c.insert(held_as, (n, v.clone()));
+        }
+        let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
+        json!({"host": host, "calls": v})
     }
 
     /// One subagent's view (present/panels.rs `sub_view`): its head and its steps out of the thread's subagent log; null when the log has none of `key`.
@@ -447,29 +528,63 @@ impl Hub {
         rows.sort_by(|a, b| b.seq.cmp(&a.seq));
         crate::present::thread::last_input_backend(&rows)
     }
-    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page, bool, bool)> {
+    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page, bool, Option<SubLogSnap>)> {
         let t = p.get("target")?;
         let thread = thread?;
         // a thread of a linked machine: its page and context come from the mirror (net/farstore.rs), not from this hub's model
         let far = self.far().filter(|f| f.has(thread));
+        let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
         let sub_key = crate::agents::bg::log(thread);
-        let (page, ctx_ents, has_sub_log) = match &far {
-            Some(f) => (f.page(thread, before, 32)?, None, false),
+        let held_as = format!("{}|{thread}", self.store.path().display());
+        let (page, ctx_ents, older_picks, sub_snap) = match &far {
+            Some(f) => (f.page(thread, before, 32)?, None, None, None),
             None => {
-                let (picks, ctx_e, has_sub) = {
+                let (picks, ctx_e, older_p, sub_raw) = {
                     let m = self.model().await;
                     if !m.threads.contains_key(thread) { return None }
                     let picks = m.page_picks(thread, before, 32);
                     let ctx_e = if before != 0 { Some(m.latest_context_ents(thread, 128)) } else { None };
-                    let has_sub = m.count(&sub_key) > 0;
-                    (picks, ctx_e, has_sub)
+                    let older_p = if bot {
+                        picks.picks.iter().map(|e| e.ord as u64).min().map(|oldest| m.page_picks(thread, oldest, 32))
+                    } else {
+                        None
+                    };
+                    let sub_n = m.count(&sub_key);
+                    let sub_raw = if sub_n == 0 {
+                        None
+                    } else if let Some(cached) = SUB_LOG_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == sub_n).map(|(_, v)| v.clone()) {
+                        Some(Err(cached))
+                    } else {
+                        Some(Ok(SubLogSnap::Hydrate { held_as, count: sub_n, ents: m.tail_ents(&sub_key, crate::present::panels::SUB_WINDOW) }))
+                    };
+                    (picks, ctx_e, older_p, sub_raw)
                 };
-                (crate::model::Model::hydrate_page(&self.store, picks).ok()?, ctx_e, has_sub)
+                let page = crate::model::Model::hydrate_page(&self.store, picks).ok()?;
+                let sub_snap = match sub_raw {
+                    Some(Err(calls)) => {
+                        let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
+                        Some(SubLogSnap::Ready(json!({"host": host, "calls": calls})))
+                    }
+                    Some(Ok(h)) => Some(h),
+                    None => None,
+                };
+                (page, ctx_e, older_p, sub_snap)
             }
         };
-        let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
         // Bot.backend: only bot conversations have backend turns; skip the extra page read for regular threads.
-        let bb = if bot { self.backend_before(far.as_ref(), thread, &page).await } else { false };
+        let bb = if bot {
+            match older_picks {
+                Some(op) => {
+                    let mut rows = crate::model::Model::hydrate_page(&self.store, op).ok().map(|p| p.rows).unwrap_or_default();
+                    rows.retain(|r| r.thread == thread);
+                    rows.sort_by(|a, b| b.seq.cmp(&a.seq));
+                    crate::present::thread::last_input_backend(&rows)
+                }
+                None => self.backend_before(far.as_ref(), thread, &page).await,
+            }
+        } else {
+            false
+        };
         let mut req = Map::new(); req.insert("target".into(), t.clone());
         req.insert("backendBefore".into(), json!(bb));
         if let Some(a) = p.get("anchor") { req.insert("anchor".into(), a.clone()); }
@@ -493,13 +608,13 @@ impl Hub {
             vec![]
         };
         // the Rust window first (present::window), computed here because the model lock is async and a presenter Screen cannot take it
-        if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) { return Some((w, page, bb, has_sub_log)) }
+        if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) { return Some((w, page, bb, sub_snap)) }
         // what Rust does not answer (None) is the helper's, and only while the policy helper runs: the window helper is a child process the policy's V needs. A hub without the helper
         // starts nothing for any target, whatever BACKPLANE_WINDOW_BIN says (wants_log is false while the helper is not running): the native refusal stands
         if !self.presenter.wants_log() { return None }
         let bin = self.window_bin.get()?;
         let w = crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?;
-        Some((w, page, bb, has_sub_log))
+        Some((w, page, bb, sub_snap))
     }
 
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets

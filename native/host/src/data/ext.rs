@@ -547,7 +547,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut q = json!({"bot": bot});
             for k in ["name", "color", "look", "auto"] { if let Some(v) = p.get(k).filter(|v| !v.is_null()) { q[k] = v.clone() } }
             // Different cat: the next coat after the one it has (bots/cat.rs `shuffled`), so the app needs no cat arithmetic of its own
-            if p["shuffle"] == true { let w = crate::bots::api::of(hub).map(|b| b.clone()); let now = match w { Some(b) => b.world().await.bot(&bot).map(|x| x.look), None => None };
+            if p["shuffle"] == true { let w = crate::bots::api::of(hub).map(|b| b.clone()); let now = match w { Some(b) => b.world_read().await.bot(&bot).map(|x| x.look), None => None };
                 match now { Some(l) => q["look"] = json!(crate::bots::cat::shuffled(l)), None => return Some(Err(err("no such bot"))) } }
             rpc(hub, c, "bots.edit", q).await.map(|_| json!({})) }
         // feature "swarm" (docs/SWARM.md): the hub's own swarm.* requests; a swarm is a room, its member threads carry `swarm` (the room) and a project's list shows the swarm once
@@ -1041,7 +1041,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 let room = s(p, "room");
                 if !room.is_empty() {
                     // a swarm's page keeps the rail of the thread its viewer shows (present/rail.rs `room`, the one rule): no list of its own
-                    let swarm = match crate::bots::api::of(hub) { Some(b) => b.world().await.room(room).is_some_and(|r| r.swarm()), None => false };
+                    let swarm = match crate::bots::api::of(hub) { Some(b) => b.world_read().await.room(room).is_some_and(|r| r.swarm()), None => false };
                     let mut items = rail(RailInput { no_project: true, ..Default::default() });
                     let has = json!({"board": false, "schematic": false, "mech": false, "gerbers": false});
                     if !crate::present::rail::room(&mut items, swarm, &crate::present::rail::terminal(&hub.info_now(), &format!("room:{room}"))) {

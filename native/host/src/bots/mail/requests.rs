@@ -53,20 +53,28 @@ fn body_row(b: &Body) -> Value { let m = &b.mail; json!({"id":m.id,"from":m.from
 impl Bots {
     pub(crate) async fn mail_read(&self, id: &Value, p: &Value) -> Vec<Value> {
         let (conv, bot, n) = (gs(p, "conv"), gs(p, "bot"), limit(gn(p, "n", 50))); let before = gs(p, "before").to_string();
-        // under the world lock: the seen mark, and a copy of what the read needs (the conversation, the page's headers, the room's log lines).
-        // The files are read in a blocking task over that copy (the closure is 'static, so the guard cannot go into it), and the lock is taken again only for the row.
-        let snap = {
-            let w = self.world().await;
-            if !bot.is_empty() { // Mail.seen: reading opens it for that bot
+        // under the writer tx lock only when marking seen; `bots.world_read` is always dropped before commit IO and blocking file reads.
+        let snap = if !bot.is_empty() {
+            let _tx = self.tx_lock().await;
+            let (mark_ev, snap) = {
+                let w = self.world_read().await;
                 let now = now_s(); let c = w.mail.conv(conv);
-                if let Err(e) = self.hub.commit(&json!({"$":"MailMarked","bot":bot,"conv":conv,"status":"open","seen":c.last,"until":0,"at":now})).await { return vec![err(id, &format!("{e:#}"))] }
-            }
-            if conv.starts_with("room:") { match room_snapshot(&w, conv, &before, n) { Ok(s) => Some(s), Err(e) => return vec![err(id, &e)] } } else { None }
+                let ev = json!({"$":"MailMarked","bot":bot,"conv":conv,"status":"open","seen":c.last,"until":0,"at":now});
+                let snap = if conv.starts_with("room:") { match room_snapshot(&w, conv, &before, n) { Ok(s) => Some(s), Err(e) => return vec![err(id, &e)] } } else { None };
+                (ev, snap)
+            };
+            if let Err(e) = self.hub.commit(&mark_ev).await { return vec![err(id, &format!("{e:#}"))] }
+            snap
+        } else if conv.starts_with("room:") {
+            let w = self.world_read().await;
+            match room_snapshot(&w, conv, &before, n) { Ok(s) => Some(s), Err(e) => return vec![err(id, &e)] }
+        } else {
+            None
         };
         let (store_, home, c2) = (self.hub.store.clone(), self.hub.cfg.home.clone(), conv.to_string());
         let read = tokio::task::spawn_blocking(move || match snap { Some(s) => read_room(&store_, &home, &c2, s), None => read_plain(&home, &c2, &before, n) }).await;
         let (mails, more) = match read { Ok(Ok(v)) => v, Ok(Err(e)) => return vec![err(id, &e)], Err(e) => return vec![err(id, &e.to_string())] };
-        let w = self.world().await;
+        let w = self.world_read().await;
         vec![data(id, json!({"conv":row(&w, bot, &w.mail.conv(conv)),"mails":mails,"more":more}))]
     }
 
@@ -75,27 +83,47 @@ impl Bots {
     ///
     async fn mail_send(&self, id: &Value, p: &Value) -> Vec<Value> {
         let to = gs(p, "to");
-        let w = self.world().await;
-        let thread = if let Some(t) = to.strip_prefix("thread:") { t.split('/').next().unwrap_or("").to_string() } else if let Some(b) = to.strip_prefix("bot:") { w.bot(b.split('/').next().unwrap_or("")).map(|b| b.thread.clone()).unwrap_or_default() } else { String::new() };
-        if thread.is_empty() || !self.hub.model().await.threads.contains_key(&thread) { return vec![err(id, "invalid mail target")] }
         let now = now_s(); let msg = self.hub_id("mail", now); let text = gs(p, "text");
-        let addr = w.mail_addr(&thread);
-        let is_bot = w.bots.values().any(|b| !b.deleted && b.thread == thread);
         let o = Origin::new("person", "thread", "");
-        let cid = { let c = gs(p, "conv"); if c.is_empty() { super::route(&o, &addr) } else { c.to_string() } };
-        let old = w.mail.conv(&cid);
+        let (thread, addr, is_bot, cid, old, bots_map, addr_th, already) = {
+            let w = self.world_read().await;
+            let thread = if let Some(t) = to.strip_prefix("thread:") { t.split('/').next().unwrap_or("").to_string() } else if let Some(b) = to.strip_prefix("bot:") { w.bot(b.split('/').next().unwrap_or("")).map(|b| b.thread.clone()).unwrap_or_default() } else { String::new() };
+            if thread.is_empty() { return vec![err(id, "invalid mail target")] }
+            let addr = w.mail_addr(&thread);
+            let is_bot = w.bots.values().any(|b| !b.deleted && b.thread == thread);
+            let cid = { let c = gs(p, "conv"); if c.is_empty() { super::route(&o, &addr) } else { c.to_string() } };
+            let old = w.mail.conv(&cid);
+            let (bots_map, addr_th) = if old.id.is_empty() {
+                let bots_map = w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.name.clone())).collect();
+                let addr_th = if let Some(tid) = addr.strip_prefix("thread:") { tid.to_string() } else if let Some(bid) = addr.strip_prefix("bot:") { w.bot(bid).map(|b| b.thread.clone()).unwrap_or_default() } else { String::new() };
+                (bots_map, addr_th)
+            } else { (std::collections::HashMap::new(), String::new()) };
+            let already = w.mail.has(&msg);
+            (thread, addr, is_bot, cid, old, bots_map, addr_th, already)
+        };
+        let (exists, title_map, project) = {
+            let m = self.hub.model().await;
+            if !m.threads.contains_key(&thread) { return vec![err(id, "invalid mail target")] }
+            let mut tm = std::collections::HashMap::new();
+            if old.id.is_empty() {
+                if let Some(tid) = addr.strip_prefix("thread:") {
+                    if let Some(t) = m.threads.get(tid) { tm.insert(tid.to_string(), t.title.clone()); }
+                }
+            }
+            let proj = if old.id.is_empty() && !addr_th.is_empty() { m.threads.get(&addr_th).map(|t| t.project.clone()).unwrap_or_default() } else { String::new() };
+            (true, tm, proj)
+        };
+        let _ = exists;
         let conv = if old.id.is_empty() {
-            let n = self.names_for(&w).await;
+            let n = super::file::Names { bots: bots_map, threads: title_map };
             let subj = { let s = gs(p, "subject"); if s.is_empty() { subject(false, &n, &o, &addr) } else { s.to_string() } };
-            Conv { id: cid.clone(), subject: subj, kind: super::conv_mail_kind(&cid, "thread"), parts: vec![o.from.clone(), addr.clone()], project: self.project_of(&w, &addr).await, tags: vec![], made: now, last: now, n: 0 }
+            Conv { id: cid.clone(), subject: subj, kind: super::conv_mail_kind(&cid, "thread"), parts: vec![o.from.clone(), addr.clone()], project, tags: vec![], made: now, last: now, n: 0 }
         } else { old };
         let mail = Hdr { id: msg.clone(), conv: cid, from: "person".into(), to: addr, kind: "thread".into(), r#ref: String::new(), want: super::want("thread", gs(p, "want"), &super::flags(&o, text)), head: super::head(text), size: super::bytes(text), at: now };
         let body = Body { conv, mail, text: text.into() };
-        let already = w.mail.has(&msg);
-        drop(w);
         if !is_bot && !already { if let Err(e) = self.inbox_deliver_raw(&thread, &msg, text, None).await { return vec![err(id, &format!("could not deliver the message: {e}"))] } }
-        let w = self.world().await;
-        if let Err(e) = self.file_body(&w, body).await { return vec![err(id, &e)] }
+        let tx = self.tx_lock().await;
+        if let Err(e) = self.file_body_tx(&tx, body).await { return vec![err(id, &e)] }
         vec![ok(id)]
     }
 }
@@ -107,17 +135,19 @@ impl RpcHandler for MailRpc {
         Box::pin(async move {
             let b = &self.0;
             match method {
-                "mail.list" => { let w = b.world().await; vec![data(id, list(&w, p))] }
-                "mail.find" => { let w = b.world().await; vec![data(id, find(&w, p))] }
+                "mail.list" => { let w = b.world_read().await; vec![data(id, list(&w, p))] }
+                "mail.find" => { let w = b.world_read().await; vec![data(id, find(&w, p))] }
                 "mail.read" => b.mail_read(id, p).await,
                 "mail.mark" => {
                     let status = p.get("status").and_then(Value::as_str).unwrap_or("open");
                     if !["unread", "open", "snoozed", "done"].contains(&gs(p, "status")) { return vec![err(id, "invalid mail status")] }
-                    let w = b.world().await; let now = now_s(); let c = w.mail.conv(gs(p, "conv"));
-                    match b.hub.commit_many(&[json!({"$":"MailMarked","bot":gs(p, "bot"),"conv":gs(p, "conv"),"status":status,"seen":c.last,"until":gn(p, "until", 0),"at":now})]).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &format!("{e:#}"))] }
+                    let _tx = b.tx_lock().await;
+                    let seen = { let w = b.world_read().await; w.mail.conv(gs(p, "conv")).last };
+                    let now = now_s();
+                    match b.hub.commit_many(&[json!({"$":"MailMarked","bot":gs(p, "bot"),"conv":gs(p, "conv"),"status":status,"seen":seen,"until":gn(p, "until", 0),"at":now})]).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &format!("{e:#}"))] }
                 }
                 "mail.tag" => {
-                    let _w = b.world().await; let now = now_s();
+                    let _tx = b.tx_lock().await; let now = now_s();
                     let tags: Vec<&str> = p.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                     match b.hub.commit_many(&[json!({"$":"MailTagged","bot":gs(p, "bot"),"conv":gs(p, "conv"),"tags":tags.join("\n"),"at":now})]).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &format!("{e:#}"))] }
                 }

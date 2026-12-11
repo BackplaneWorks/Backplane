@@ -968,7 +968,7 @@ impl Bots {
     pub async fn done_tick_at(self: &Arc<Self>, now: u64) {
         if crate::copy::on() { return }
         let (report, expired_threads): (Vec<String>, Vec<(String, bool)>) = {
-            let w = self.world().await;
+            let w = self.world_read().await;
             let ub = w.uber_bot();
             if ub.is_empty() { (vec![], vec![]) } else {
                 let mut threads: Vec<String> = vec![];
@@ -1015,9 +1015,9 @@ impl Bots {
         self.arm_done_timer().await;
     }
     /// Arm `done_timer` for the earliest pending batch, fallback, or tell deadline.
-    pub(super) async fn arm_done_timer(self: &Arc<Self>) {
+    pub(crate) async fn arm_done_timer(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let due = { let w = self.world().await; next_deadline(&w, &w.uber_bot()) };
+        let due = { let w = self.world_read().await; next_deadline(&w, &w.uber_bot()) };
         self.done_timer(due);
     }
     /// Done.timer: once a batch opens, a flush when its window is over (the minute tick covers a restart in between)

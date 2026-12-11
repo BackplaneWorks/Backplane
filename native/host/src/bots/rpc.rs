@@ -502,23 +502,31 @@ impl Bots {
     /// guards count afresh from it). In a swarm that is over it is kept and wakes nobody.
     async fn post_k(&self, p: &Value, star: Option<u64>) -> Result<(), String> {
         let (msg, text) = (gs(p, "msg"), gs(p, "text"));
-        let w = self.world().await;
-        let Some(room) = w.room(gs(p, "room")).cloned() else { return Err("no such room".into()) };
-        if !msg.is_empty() && w.has_post(msg) { return Ok(()) }
-        let now = now_s(); let mid = if msg.is_empty() { self.id("p", now) } else { msg.to_string() };
-        let rr = super::post::RoomRef { id: room.id.clone(), name: room.name.clone(), members: room.members.clone() };
-        let (mut extra, offer) = self.star_for(star, &mid, text, now);
-        let mut heard = if room.ended() { super::post::Heard::held("over") } else { super::post::Heard::live() };
-        let tags: Vec<String> = p.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-        let tags = super::gate::tags_of(&tags); if !tags.is_empty() { heard.fields.insert("tags".into(), json!(tags)); }
-        let ms = super::gate::mentions(text, &super::swarm::names(&w, &room)); if !ms.is_empty() { heard.fields.insert("mentions".into(), json!(ms)); }
-        if room.paused() && !room.ended() { extra.insert(0, room.set_ev(now, |x| { x.state = String::new(); x.reason = String::new() }));
-            extra.extend(self.resume_facts(&w, &room, true, now)) } // a swarm: what Resume does too (held posts released, the pause's facts gone)
-        let pending = self.post_decide(&w, now, "", "you", "", &rr, text, 0, &mid, extra, heard).await?;
+        let _tx = self.tx_lock().await;
+        let (room, ev, pending, offer, syn, now) = {
+            let w = self.world_read().await;
+            let Some(room) = w.room(gs(p, "room")).cloned() else { return Err("no such room".into()) };
+            if !msg.is_empty() && w.has_post(msg) { return Ok(()) }
+            let now = now_s(); let mid = if msg.is_empty() { self.id("p", now) } else { msg.to_string() };
+            let rr = super::post::RoomRef { id: room.id.clone(), name: room.name.clone(), members: room.members.clone() };
+            let (mut extra, offer) = self.star_for(star, &mid, text, now);
+            let mut heard = if room.ended() { super::post::Heard::held("over") } else { super::post::Heard::live() };
+            let tags: Vec<String> = p.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+            let tags = super::gate::tags_of(&tags); if !tags.is_empty() { heard.fields.insert("tags".into(), json!(tags)); }
+            let ms = super::gate::mentions(text, &super::swarm::names(&w, &room)); if !ms.is_empty() { heard.fields.insert("mentions".into(), json!(ms)); }
+            if room.paused() && !room.ended() { extra.insert(0, room.set_ev(now, |x| { x.state = String::new(); x.reason = String::new() }));
+                extra.extend(self.resume_facts(&w, &room, true, now)) } // a swarm: what Resume does too (held posts released, the pause's facts gone)
+            let (ev, pending) = self.post_plan(&w, now, "", "you", "", &rr, text, 0, &mid, extra, heard);
+            let syn = room.swarm() && !room.ended() && tags.iter().any(|t| t == "synthesis");
+            (room, ev, pending, offer, syn, now)
+        };
+        self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
         if let Some((c, f)) = offer { self.hub.push(c, f); }
-        let syn = room.swarm() && !room.ended() && tags.iter().any(|t| t == "synthesis");
-        if syn { self.swarm_end_person(&w, &room, text, now).await }
-        drop(w);
+        if syn {
+            let w = self.world_read().await;
+            self.swarm_end_person(&w, &room, text, now).await;
+        }
+        drop(_tx);
         self.post_finish(pending, 0).await;
         Ok(())
     }

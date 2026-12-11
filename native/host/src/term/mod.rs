@@ -181,7 +181,7 @@ impl Terms {
     pub async fn cwd(&self, thread: &str) -> String {
         // a room's terminal (`room:<id>`, the client's key on a room's page): its swarm's project, read before the model (one lock at a time)
         let room_project = match (thread.strip_prefix("room:"), crate::bots::api::of(&self.hub)) {
-            (Some(room), Some(b)) => b.world().await.room(room).map(|r| r.project.clone()).unwrap_or_default(),
+            (Some(room), Some(b)) => b.world_read().await.room(room).map(|r| r.project.clone()).unwrap_or_default(),
             _ => String::new(),
         };
         let m = self.hub.model().await;
