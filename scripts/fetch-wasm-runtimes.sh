@@ -39,7 +39,7 @@ else
   trap 'rm -rf "$SC_STAGE"' EXIT
   echo "Fetching pinned solidcraft-web-0.56.0.zip (95 MB) ..."
   curl -fSL "$SC_URL" -o "$SC_STAGE/solidcraft-web-0.56.0.zip"
-  GOT_SHA="$(sha256sum "$SC_STAGE/solidcraft-web-0.56.0.zip" | awk '{print $1}')"
+  GOT_SHA="$(sha256sum < "$SC_STAGE/solidcraft-web-0.56.0.zip" | awk '{print $1}')"   # stdin: no `\` escape for a Windows path
   if [ "$GOT_SHA" != "$SC_SHA256" ]; then
     echo "SHA-256 mismatch for solidcraft-web-0.56.0.zip: expected $SC_SHA256, got $GOT_SHA" >&2
     exit 1

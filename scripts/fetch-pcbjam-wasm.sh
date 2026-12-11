@@ -69,11 +69,13 @@ EOF
   esac
 done
 
+# The file on stdin: GNU sha256sum escapes its line with a leading `\` when the file name holds a backslash (every
+# Windows path, e.g. %LOCALAPPDATA%\Backplane\... from serve-wasm.ts), which made the digest read `\<sha>` and never match.
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
+    sha256sum < "$1" | awk '{print $1}'
   else
-    shasum -a 256 "$1" | awk '{print $1}'
+    shasum -a 256 < "$1" | awk '{print $1}'
   fi
 }
 
