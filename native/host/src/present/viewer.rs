@@ -571,6 +571,31 @@ pub fn reopen(st: &State, hub: &str, session: &Value) -> Option<ViewOut> {
     Some(o)
 }
 
+/// The Board, Schematic or 3D page on show was watched from a folder that is no longer the thread's (`@view.at`'s root against `root_of`):
+/// the watch again, as the page's Retry sends it, so the page is drawn from where it is shown now. A project becomes hardware under an open
+/// page (its first `.kicad_pro`), and `design_root` then shows it from the main checkout instead of the thread's worktree: the page's key
+/// moved to the main folder, no watch was sent for it, and the page said "Loading the board…" for ever (Windows QA F2, 0.17). Once: the
+/// retry's watch writes the new key to `@view.at`. None when nothing moved (every other picture), on a far thread (its root is the
+/// owner's), and on Gerbers, Split and Mech, whose watches are not keyed `<kind>|<root>|`.
+pub fn rewatch_moved(st: &State, hub: &str, session: &Value) -> Option<ViewOut> {
+    let sel = s(session, "sel");
+    if sel.is_empty() || sel.contains('~') { return None }
+    let d = &session["drafts"];
+    let digit = match s(d, &format!("@view:{sel}")) { "board" => "0", "schematic" => "1", "3d" => "2", _ => return None };
+    if s(d, &format!("@view.gerbers:{sel}")) == "1" { return None }
+    let mut at = s(d, "@view.at").splitn(3, '|');
+    let (Some(k), Some(was)) = (at.next(), at.next()) else { return None };
+    if k != digit || was.is_empty() { return None }
+    let root = root_of(st, sel);
+    if !moved_root(was, &root) { return None }
+    view_action(st, hub, session, "retry")
+}
+/// Whether a page watched from `was` is now shown from `now`: another folder, however its separators are written.
+pub fn moved_root(was: &str, now: &str) -> bool {
+    let n = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+    !now.is_empty() && n(was) != n(now)
+}
+
 /// The project's boards as the Boards menu lists them (View.board.rows): two or more, the one on show marked, the project's own marked as the default. None for one board or none.
 fn boards_menu(session: &Value, sel: &str, root: &str) -> Option<Value> {
     let list: Vec<&str> = s(&session["info"], &format!("fab.boards:{sel}")).lines().filter(|l| !l.trim().is_empty()).collect();
@@ -3554,6 +3579,51 @@ mod tests {
         assert_eq!(limits["inner"],json!([[m,m],[m,m]]));
     }
 
+    /// Windows QA F2 (0.17): a thread's worktree board was on show (watched as `0|<worktree>|<file>`); the project then got its `.kicad_pro`,
+    /// became hardware, and `root_of` moved to the main checkout. The page is watched again from there, once, as its Retry would; nothing
+    /// moved, a Gerbers page and a far thread send nothing.
+    #[test] fn a_page_whose_root_moved_to_the_main_checkout_is_watched_again_once() {
+        let _shows = shows_shared();
+        let d = crate::plat::tmp::dir("rewatch-moved");
+        let main = d.to_string_lossy().replace('\\', "/");
+        let wt = format!("{main}/.backplane/worktrees/lane");
+        std::fs::create_dir_all(format!("{wt}/boards/b")).unwrap();
+        std::fs::write(format!("{wt}/boards/b/b.kicad_pcb"), "(kicad_pcb)").unwrap();
+        let mut st = State::new();
+        st.apply_line(&json!({"$":"ProjectCreated","id":"p","title":"Board","root":main,"at":1}).to_string());
+        st.apply_line(&json!({"$":"ThreadCreated","id":"t","project":"p","title":"T","env":"local","branch":"lane","worktree":wt,"provider":"claude","model":"","at":2}).to_string());
+        let file = format!("{wt}/boards/b/b.kicad_pcb");
+        let sess = json!({"sel":"t","rid":5,"drafts":{"@view:t":"board","@view.file:t":file,"@view.at":format!("0|{wt}|{file}")},"panel":false,"info":{}});
+        // not hardware yet: shown from the worktree, as watched
+        assert!(rewatch_moved(&st, "h", &sess).is_none(), "nothing moved");
+        // the project's first .kicad_pro, in the main checkout: hardware (hardware_cached keeps a reading 10 s, so a second folder)
+        let st2 = { let mut s = State::new();
+            let main2 = format!("{main}2"); let wt2 = format!("{main2}/.backplane/worktrees/lane");
+            for base in [main2.clone(), wt2.clone()] { std::fs::create_dir_all(format!("{base}/boards/b")).unwrap(); std::fs::write(format!("{base}/boards/b/b.kicad_pcb"), "(kicad_pcb)").unwrap(); }
+            std::fs::write(format!("{main2}/boards/b/b.kicad_pro"), "{}").unwrap();
+            s.apply_line(&json!({"$":"ProjectCreated","id":"p","title":"Board","root":main2,"at":1}).to_string());
+            s.apply_line(&json!({"$":"ThreadCreated","id":"t","project":"p","title":"T","env":"local","branch":"lane","worktree":wt2,"provider":"claude","model":"","at":2}).to_string());
+            (s, main2, wt2) };
+        let (st2, main2, wt2) = st2;
+        assert_eq!(root_of(&st2, "t"), main2, "a hardware project's design is shown from its main checkout");
+        let file2 = format!("{wt2}/boards/b/b.kicad_pcb");
+        let mut sess2 = json!({"sel":"t","rid":5,"drafts":{"@view:t":"board","@view.file:t":file2,"@view.at":format!("0|{wt2}|{file2}")},"panel":false,"info":{}});
+        let o = rewatch_moved(&st2, "h", &sess2).expect("the moved page is watched again");
+        let w: Vec<Value> = o.before.iter().filter_map(|c| serde_json::from_str::<Value>(c["text"].as_str()?).ok()).filter(|m| m["m"] == "kicad.watch").collect();
+        assert_eq!(w.len(), 1, "{:?}", o.before);
+        assert_eq!((w[0]["p"]["kind"].as_str(), w[0]["p"]["root"].as_str(), w[0]["p"]["force"].as_bool()), (Some("board"), Some(main2.as_str()), Some(true)));
+        crate::session::patch::merge(&mut sess2, &o.patch);
+        assert_eq!(sess2["drafts"]["@view.at"], format!("0|{main2}|"));
+        assert!(rewatch_moved(&st2, "h", &sess2).is_none(), "once: the new key is the one watched");
+        // a Gerbers page and a far thread are left alone
+        let mut g = sess2.clone(); g["drafts"]["@view.at"] = json!(format!("0|{wt2}|")); g["drafts"]["@view.gerbers:t"] = json!("1");
+        assert!(rewatch_moved(&st2, "h", &g).is_none());
+        let far = json!({"sel":"peer~t","rid":5,"drafts":{"@view:peer~t":"board","@view.at":format!("0|{wt2}|")},"panel":false,"info":{}});
+        assert!(rewatch_moved(&st2, "h", &far).is_none());
+        // Windows spellings of one folder are no move
+        assert!(!moved_root(r"E:\p\first-board", "E:/p/first-board/") && moved_root(r"E:\p\first-board\.backplane\worktrees\w", "E:/p/first-board"));
+        let _ = std::fs::remove_dir_all(&d); let _ = std::fs::remove_dir_all(&main2);
+    }
     fn fx() -> Value { serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/slim/fixtures/panel.json"))).unwrap() }
     fn state() -> (State, String) {
         let mut st = State::new();

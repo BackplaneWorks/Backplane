@@ -31,6 +31,16 @@ pub fn loading_line(text: &str, secs: u64, about_ms: u64) -> String {
     s
 }
 
+/// How long a Board, Schematic or Gerbers page waits for its first plot before it stops counting and offers Retry. A plot is sent within
+/// seconds of its watch (a big board's first parse is under 20 s on the slowest machine measured; the hub's own stages say so meanwhile),
+/// so a page past this waits on a watch that never went out (Windows QA F2, 0.17: "Loading the board… 139 s" and counting).
+pub const LOADING_GIVE_UP_SECS: u64 = 45;
+/// The loading line past `LOADING_GIVE_UP_SECS`: an error the person can act on (Retry asks the hub for the page again), never a count that
+/// runs on for ever. None while the page is still within its wait.
+pub fn stalled(secs: u64) -> Option<PaneState> {
+    (secs >= LOADING_GIVE_UP_SECS).then(|| PaneState::error(tf("gpui.c.loading.stalled", &[("secs", secs.into())]), true))
+}
+
 /// The loading text for a viewer page before its first frame or stage arrives.
 pub fn loading_for(open: &str, gerbers: bool) -> String {
     match open {
@@ -147,6 +157,8 @@ impl LoadingClock {
         self.starts.retain(|k, _| self.seen.contains(k));
         !self.seen.is_empty()
     }
+    /// Count `source` again from its next frame (a Retry of a page that stopped waiting: panestate::stalled).
+    pub fn restart(&mut self, source: &str) { let key = format!("{}\x1f{source}", self.thread); self.starts.remove(&key); }
     /// Tear down all loading state (pane closed or hidden).
     pub fn clear(&mut self) {
         self.starts.clear();
@@ -254,6 +266,16 @@ mod tests {
         crate::i18n::with_lang("ja", || {
             assert_eq!(loading_line("Loading the board…", 3, 0), "基板を読み込み中… 3秒");
         });
+    }
+
+    /// Windows QA F2 (0.17): a page counted "Loading the board… 139 s" for ever; past the give-up it is a retryable error that names the wait.
+    #[test] fn a_page_that_never_gets_its_plot_stops_counting_and_offers_retry() {
+        assert!(stalled(0).is_none() && stalled(LOADING_GIVE_UP_SECS - 1).is_none());
+        let st = stalled(LOADING_GIVE_UP_SECS).expect("past the wait: an error");
+        assert_eq!((st.kind, st.retry), (Kind::Error, true));
+        assert!(st.line.contains(&LOADING_GIVE_UP_SECS.to_string()), "{}", st.line);
+        assert!(!st.line.contains("gpui.c."), "the catalog has the line: {}", st.line);
+        crate::i18n::with_lang("ja", || assert!(!stalled(60).unwrap().line.contains("gpui.c."), "and in Japanese"));
     }
 
     #[test] fn classify_none_separates_empty_states_from_retryable_and_permanent_errors() {

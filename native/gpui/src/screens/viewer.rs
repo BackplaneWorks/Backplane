@@ -786,6 +786,24 @@ fn plot_loading(cx: &mut Context<Backplane>, light: bool, slot: usize, viewer: &
         return col.child(div().flex_1().min_h_0().bg(c("view")).flex().items_center().justify_center().text_color(c("faint")).child(say.to_string())).into_any_element();
     }
     let secs = match clock { Some(clk) => clk.track_now(load_key), None => pv.loading.track_now(load_key) };
+    // waited past any plot's time: its watch never went out (Windows QA F2, 0.17). Said, with Retry (the presenter's "retry" sends the page's
+    // watch again, forced), never a count that runs on; the main page counts again from its press
+    if let Some(st) = super::panestate::stalled(secs) {
+        if slot == 0 { DRAWN.with(|d| d.borrow_mut().1 = st.line.clone()); }
+        let ready = super::panestate::retry_ready(pv.last_retry, std::time::Instant::now());
+        let key = load_key.to_string();
+        let retry = super::panestate::retry_btn(cx, light, format!("plot-stalled-retry-{slot}"), ready, move |this, cx| {
+            let now = std::time::Instant::now();
+            if !super::panestate::retry_ready(this.screens.plots[0].last_retry, now) { return }
+            if this.tx.try_send(Command::Action("view".into(), "retry".into())).is_ok() {
+                eprintln!("GPUI_LOG {}", serde_json::json!({"plot_stalled_retry": key}));
+                this.screens.plots[0].last_retry = Some(now);
+                this.screens.plots[0].loading.restart(&key);
+                cx.notify();
+            }
+        });
+        return col.child(measured_body(super::panestate::view(light, &st, Some(retry)))).into_any_element();
+    }
     let line = super::panestate::loading_line(say, secs, 0);
     if slot == 0 { DRAWN.with(|d| d.borrow_mut().1 = line.clone()); }
     col.child(measured_body(super::panestate::view(light, &super::panestate::PaneState::loading(line), None))).into_any_element()
