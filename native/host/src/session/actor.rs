@@ -74,13 +74,25 @@ impl ViewActor {
     /// move forgets the scoped drafts and pauses the old selection's history playback before anything is drawn. The
     /// actor's own `sel` stays (same view), its `rid` is the larger and its panel stays after a hub-sent view.
     pub fn input(&self, view: &str, req: &Value) -> Value {
-        let mut session = req["session"].as_object().cloned().unwrap_or_default();
+        let req_session = req["session"].as_object();
+        let mut session = match req_session {
+            Some(src) => {
+                let mut dst = Map::with_capacity(src.len() + 2);
+                for (k, v) in src {
+                    if matches!(k.as_str(), "drafts" | "info" | "outbox" | "watchedHistory") { continue; }
+                    dst.insert(k.clone(), v.clone());
+                }
+                dst
+            }
+            None => Map::new(),
+        };
         let target = &req["target"];
         let first = self.target.is_none();
         let th = owner(target, self.bot.as_ref());
         let thread_ok = !th.is_empty() && !th.starts_with('@');
-        let cd = session.get("drafts").and_then(Value::as_object).cloned().unwrap_or_default();
-        let ci = session.get("info").and_then(Value::as_object).cloned().unwrap_or_default();
+        let empty_map = Map::new();
+        let cd = req_session.and_then(|s| s.get("drafts")).and_then(Value::as_object).unwrap_or(&empty_map);
+        let ci = req_session.and_then(|s| s.get("info")).and_then(Value::as_object).unwrap_or(&empty_map);
         let same = !first && self.view == view && self.target.as_ref().map_or(false, |t| t["kind"] == target["kind"] && t["id"] == target["id"]);
         // what the page may give, as Actor.safe_input
         let mut safe = Map::new();
@@ -106,8 +118,8 @@ impl ViewActor {
             for (k, t) in sheets { d.insert(k, json!(t)); }
             for k in [format!("@intent.edit:{th}"), format!("@intent.draft:{th}")] { if let Some(t) = cd.get(&k).and_then(|v| within(v, 131072)) { d.insert(k, json!(t)); } }
             let mut i = Map::new();
-            for (k, v) in &ci { if pref(k) || *k == format!("panel:{th}") { i.insert(k.clone(), v.clone()); } }
-            for (k, v) in seed_info(&ci) { i.insert(k, v); }
+            for (k, v) in ci { if pref(k) || *k == format!("panel:{th}") { i.insert(k.clone(), v.clone()); } }
+            for (k, v) in seed_info(ci) { i.insert(k, v); }
             // the viewer the person had open (#1225): a new connection (a reconnect to the same hub) is a fresh actor, and without the record
             // of what was on show its first picture says no viewer is open, which closes it. The page's own record is taken, bounded.
             if thread_ok { for (k, n) in [(format!("@view:{th}"), 32), (format!("@view.file:{th}"), 4096), (format!("@files.dir:{th}"), 4096), (format!("@mech.part:{th}"), 4096), ("@view.at".to_string(), 4096)] {
@@ -130,7 +142,7 @@ impl ViewActor {
             d.insert("@remote".into(), json!(""));
             d.insert("@btab".into(), json!(route_tab(req).unwrap_or_default()));
             d.insert("@sync".into(), json!("1"));
-            for (k, v) in &ci { if pref(k) { i.insert(k.clone(), v.clone()); } }
+            for (k, v) in ci { if pref(k) { i.insert(k.clone(), v.clone()); } }
             // Actor.seed.view: a thread the actor has shown no viewer for (its view.kind is empty) takes the page's record
             if i.get(&format!("view.kind:{th}")).and_then(Value::as_str).map_or(true, str::is_empty) {
                 for k in [format!("@sch:{th}"), format!("@split.sheet:{th}")] { d.insert(k.clone(), json!(sheets.iter().find(|(s, _)| *s == k).map(|(_, t)| t.as_str()).unwrap_or(""))); }
@@ -221,7 +233,11 @@ impl ViewActor {
 
     /// `view` is the view's id, `req` the view request (target, away, session.drafts), `pol` the policy's session.
     pub fn reply(&mut self, view: &str, req: &Value, pol: &Value) -> Value {
-        let Some(mut session) = pol.as_object().cloned() else { return pol.clone() };
+        self.reply_owned(view, req, pol.clone())
+    }
+    /// Ownership-taking `reply`: mutates `pol`'s session/drafts/info maps in place without cloning them first.
+    pub fn reply_owned(&mut self, view: &str, req: &Value, pol: Value) -> Value {
+        let Value::Object(mut session) = pol else { return pol };
         let target = req["target"].clone();
         let first = self.target.is_none();
         // Actor.refresh `same`: the same view AND the same target; anything else is a navigation boundary.
@@ -234,7 +250,7 @@ impl ViewActor {
             self.watched = None;
         }
         let th = owner(&target, self.bot.as_ref());
-        let mut drafts = session.get("drafts").and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut drafts = match session.remove("drafts") { Some(Value::Object(m)) => m, _ => Map::new() };
         drafts.retain(|k, _| !render_scratch(k) && !k.starts_with("@away."));
         // Actor.away.input: a request without the mark leaves it as it was; the marks are kept per thread (Actor.scope.keep keeps @away.*).
         if !th.is_empty() && !th.starts_with('@') { if let Some(a) = req["away"].as_str().filter(|a| a.len() <= 128) { self.away.insert(th.clone(), a.to_string()); } }
@@ -255,7 +271,8 @@ impl ViewActor {
         // an answer from a hub job (fab.look, files.dir, git.* ...) reaches the JS actor after the view request that was already being served, so it
         // shows from the request after that one (recA/session-gpui: view.open sent right after fab.look carries none; the next update does)
         let late = std::mem::take(&mut self.late); self.replied.extend(late); cap(&mut self.replied);
-        let mut info = session.get("info").and_then(Value::as_object).cloned().unwrap_or_default();
+        let had_info = session.contains_key("info");
+        let mut info = match session.remove("info") { Some(Value::Object(m)) => m, _ => Map::new() };
         // Actor.refresh: a thread (or none) this actor has shown no viewer for takes the page's record, "" when it has none.
         if !first && !self.keys.contains(&format!("view.kind:{th}")) {
             for k in ["@sch:", "@split.sheet:"] { drafts.entry(format!("{k}{th}")).or_insert_with(|| json!("")); }
@@ -271,7 +288,7 @@ impl ViewActor {
         self.view = view.to_string();
         self.sel = Some(sel);
         session.insert("drafts".into(), Value::Object(drafts));
-        if session.contains_key("info") { session.insert("info".into(), Value::Object(info)); }
+        if had_info { session.insert("info".into(), Value::Object(info)); }
         Value::Object(session)
     }
 }
@@ -290,13 +307,14 @@ fn bound(m: &mut HashMap<u64, ViewActor>, keep: usize) {
 
 /// The policy's answer with its session made the connection's actor's, mutating `pol` in place to avoid cloning `shown`/`window`/`overlay`.
 pub fn apply_in_place(client: u64, view: &str, req: &Value, pol: &mut Value) {
-    let Some(s_ref) = pol.get("session").filter(|s| s.is_object()) else { return };
+    if !pol.get("session").is_some_and(Value::is_object) { return }
     let ids = sent_ids(pol);
+    let Some(s_owned) = pol.as_object_mut().and_then(|o| o.remove("session")) else { return };
     let s = {
         let mut m = ACTORS.lock().unwrap();
         let a = m.entry(client).or_default();
         for id in ids { a.sent.insert(id); cap(&mut a.sent); }
-        let s = a.reply(view, req, s_ref);
+        let s = a.reply_owned(view, req, s_owned);
         bound(&mut m, MAX_ACTORS);
         s
     };

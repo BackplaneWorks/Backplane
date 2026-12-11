@@ -144,6 +144,14 @@ pub struct State {
     /// Monotonic in-memory mutation counter bumped on every `apply` / `rebuild_pebble_index` for safe presentation caching.
     #[serde(skip)]
     pub rev: u64,
+    /// Fine-grained monotonic counter bumped only when project/merge topology or project/thread activity
+    /// read by `merged_projects_in` / `join_full_with_merged_reg` changes.
+    #[serde(skip)]
+    pub join_rev: u64,
+    /// Fine-grained monotonic counter bumped only when state read by `SidebarSnap` or `InvariantEntry`
+    /// (`sidebar::plan`, `sections::build_and_jump`, `rooms`, `bots`, `groupsTo`, `jump`) changes.
+    #[serde(skip)]
+    pub sidebar_rev: u64,
 }
 
 /// every event name decoder knows
@@ -184,6 +192,137 @@ pub fn is_mail_run_id(thread: &str) -> bool {
         || local.strip_prefix("run").is_some_and(|rest| rest.starts_with('-') || rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
 }
 
+/// Settings prefixes/keys read by `merged_projects_in` / `join_full_with_merged_reg`.
+#[inline]
+fn setting_affects_join(k: &str) -> bool {
+    k == "uber.bot"
+        || k.starts_with("project.link.")
+        || k.starts_with("project.pick.")
+        || k.starts_with("project.color.")
+        || k.starts_with("project.icon.")
+        || k.starts_with("mail.private.owner.")
+}
+
+/// Conservative skip-list of high-frequency setting prefixes proven never to be read by
+/// `SidebarSnap` or `InvariantEntry` (`sidebar::plan`, `sections`, `rooms`, `bots`, `merged`).
+/// Any setting key NOT matching this list bumps `sidebar_rev`.
+#[inline]
+fn setting_affects_sidebar(k: &str) -> bool {
+    const NON_SIDEBAR_PREFIXES: &[&str] = &[
+        "turn.live.",
+        "usage.",
+        "todos.",
+        "told.",
+        "board.",
+        "session.",
+        "seen.",
+        "voice.",
+        "ui.",
+        "mouse.",
+        "browser.",
+        "accounts.",
+        "account.",
+        "owner.mail.",
+        "triage.",
+        "recall.",
+        "focus.",
+        "run.",
+        "text.",
+        "push.",
+        "fallback.input.",
+        "launch.input.",
+        "view.",
+        "layout.",
+        "wake.",
+        "wakes.",
+        "lock.",
+        "locks.",
+        "tok.",
+        "rule.",
+    ];
+    !NON_SIDEBAR_PREFIXES.iter().any(|p| k.starts_with(p))
+}
+
+/// Events that can mutate fields read by `merged_projects_in` / `join_full_with_merged_reg`.
+#[inline]
+fn event_affects_join(kind: &str, e: &Value) -> bool {
+    match kind {
+        "ProjectCreated"
+        | "ProjectRemoved"
+        | "ThreadCreated"
+        | "ThreadRenamed"
+        | "ThreadProjectSet"
+        | "ThreadPinned"
+        | "ThreadDeleted"
+        | "ThreadArchived"
+        | "ThreadSettled"
+        | "ThreadMerged"
+        | "ThreadUnsettled"
+        | "TurnChanged"
+        | "RunSet" => true,
+        "MessagePosted" => e.get("role").and_then(Value::as_str) == Some("user"),
+        // SettingSet / UberSet handled in `State::set`
+        _ => false,
+    }
+}
+
+/// Conservative skip-list of events proven never to mutate fields read by `SidebarSnap` or `InvariantEntry`
+/// (other than via `State::set`, which bumps `sidebar_rev` on its own).
+#[inline]
+fn event_affects_sidebar(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "ActivityLogged"
+            | "SettingSet"
+            | "UsageSet"
+            | "TurnUsage"
+            | "TodosSet"
+            | "TodosChanged"
+            | "SessionSet"
+            | "WorktreeSet"
+            | "WorktreeSkipped"
+            | "WorktreeRemoved"
+            | "WorkSet"
+            | "MemorySaved"
+            | "MemoryForgot"
+            | "MailPosted"
+            | "TaskDelivered"
+            | "Reminded"
+            | "UberOp"
+            | "WakeSet"
+            | "WakeDropped"
+            | "LockChanged"
+            | "DeviceRegistered"
+            | "DeviceDropped"
+            | "DevicePrefs"
+            | "PushOrdered"
+            | "PushSent"
+            | "PushCleared"
+            | "HookSet"
+            | "HookHit"
+            | "RoutineSet"
+            | "RoutineDeleted"
+            | "RoutineFired"
+            | "RoutinePlan"
+            | "RoutineSlot"
+            | "RoutineDone"
+            | "SpaceSet"
+            | "SpacePageSet"
+            | "PeerSet"
+            | "BotWoke"
+            | "TaskSet"
+            | "TaskDeleted"
+            | "MessageFrom"
+            | "ConvSet"
+            | "MailMarked"
+            | "MailTagged"
+            | "CharterSet"
+            | "DecisionLogged"
+            | "DeployAsked"
+            | "DeployBuilt"
+    )
+}
+
 impl State {
     pub fn new() -> State { State::default() }
     /// Uber.is: the uberbot of this machine
@@ -205,6 +344,8 @@ impl State {
     pub fn rebuild_pebble_index(&mut self) {
         self.pebble = pebble::PebbleIndex::rebuild_from(self);
         self.rev = self.rev.wrapping_add(1);
+        self.join_rev = self.join_rev.wrapping_add(1);
+        self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
     }
     #[inline]
     fn sync_pebble_thread(&mut self, id: &str) {
@@ -222,6 +363,12 @@ impl State {
         self.pebble.on_setting(k, v);
         if let Some(th) = k.strip_prefix("mail.private.owner.") {
             self.sync_pebble_thread(th);
+        }
+        if setting_affects_join(k) {
+            self.join_rev = self.join_rev.wrapping_add(1);
+        }
+        if setting_affects_sidebar(k) {
+            self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
         }
     }
     fn get(&self, k: &str, d: &str) -> String { self.settings.get(k).cloned().unwrap_or_else(|| d.to_string()) }
@@ -244,7 +391,20 @@ impl State {
         let Some(kind) = s(e, "$") else { return false };
         if !KNOWN.contains(&kind) { return false }
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
-        match self.fold(kind, e) { Some(()) => { self.seq += 1; self.rev = self.rev.wrapping_add(1); true } None => false }
+        match self.fold(kind, e) {
+            Some(()) => {
+                self.seq += 1;
+                self.rev = self.rev.wrapping_add(1);
+                if event_affects_join(kind, e) {
+                    self.join_rev = self.join_rev.wrapping_add(1);
+                }
+                if event_affects_sidebar(kind) {
+                    self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
+                }
+                true
+            }
+            None => false,
+        }
     }
 
     fn fold(&mut self, kind: &str, e: &Value) -> Option<()> {

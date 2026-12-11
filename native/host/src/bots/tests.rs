@@ -2183,3 +2183,34 @@ async fn bot_create_concurrent_duplicate_name_is_atomic() {
     let w = bots.world_read().await;
     assert_eq!(w.bots.values().filter(|b| !b.deleted && b.name == "racebot").count(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_mail_tx_does_not_block_world_read_while_tx_lock_held() {
+    let (hub, bots, _r) = start("mail-tx-nonblock", "").await;
+    let ada = bot(&hub, "ada").await;
+    let _ = bots.world_read().await; // ensure initial sync
+
+    // Hold `tx_lock()` and run `file_mail_tx`: concurrent `world_read()` must succeed without waiting on tx_lock.
+    let tx = bots.tx_lock().await;
+    let b2 = bots.clone();
+    let reader = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_millis(200), b2.world_read())
+            .await
+            .is_ok()
+    });
+    let o = crate::bots::mail::Origin::new("thread:t-src", "thread", "");
+    let filed = bots
+        .file_mail_tx(&tx, 1_700_000_000, &o, &format!("bot:{ada}"), "hello without blocking world", "m-tx-1")
+        .await
+        .expect("file_mail_tx should succeed");
+    assert!(filed, "new message should be filed");
+    // Second call with same msg id must be deduplicated cleanly.
+    let filed_again = bots
+        .file_mail_tx(&tx, 1_700_000_001, &o, &format!("bot:{ada}"), "hello without blocking world", "m-tx-1")
+        .await
+        .expect("duplicate file_mail_tx should succeed");
+    assert!(!filed_again, "duplicate message id must not re-file");
+    drop(tx);
+    assert!(reader.await.unwrap(), "world_read() must remain unblocked while tx_lock + file_mail_tx run");
+    assert!(bots.world_read().await.mail.has("m-tx-1"), "filed message must appear in world");
+}

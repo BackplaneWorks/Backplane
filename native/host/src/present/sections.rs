@@ -1327,7 +1327,7 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
     }
     let swarm_cache = SwarmCache::new(rows);
     let swarms_by_proj: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| swarm_cache.swarms_of(p, c)).collect();
-    build_with(st, rows, bub, c, &facts_of, &swarm_cache, &swarms_by_proj)
+    build_with(st, rows, bub, c, &facts_of, &swarm_cache, &swarms_by_proj, false).0
 }
 
 /// Earliest `now` timestamp at which `jump` could change without any state/mirror/registry mutation
@@ -1359,8 +1359,23 @@ pub fn build_and_jump(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) 
 
 /// Like `build_and_jump`, but skips recomputing `jump` when `cached_jump` is supplied (already verified valid for the same state/mirrors/hub/now).
 pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, cached_jump: Option<Value>) -> (Value, Value) {
+    let (s, j, _) = build_and_jump_cached_with_groups(st, rows, bub, c, cached_jump, Some(Value::Null));
+    (s, j)
+}
+
+/// Combined `build` + `jump` + `move_targets` sharing `facts_here`, `SwarmCache`, `swarms_by_proj`, and `Groups::of`.
+/// Skips recomputing `jump` and/or `groups_to` when supplied from cache.
+pub fn build_and_jump_cached_with_groups(
+    st: &State,
+    rows: &[MergedProject],
+    bub: &Value,
+    c: &Ctx,
+    cached_jump: Option<Value>,
+    cached_groups_to: Option<Value>,
+) -> (Value, Value, Value) {
     let need_jump = cached_jump.is_none();
-    let (sections, facts_build, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
+    let need_groups = cached_groups_to.is_none();
+    let (sections, built_groups_to, facts_build, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
         prof!("present.sections");
         let mut fb: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
         let mut fj_overrides: HashMap<usize, Vec<Th>> = HashMap::new();
@@ -1404,17 +1419,21 @@ pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c:
         }
         let sc = SwarmCache::new(rows);
         let sbp: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| sc.swarms_of(p, c)).collect();
-        let sections = build_with(st, rows, bub, c, &fb, &sc, &sbp);
-        (sections, fb, fj_overrides, sc, sbp)
+        let (sections, built_groups_to) = build_with(st, rows, bub, c, &fb, &sc, &sbp, need_groups);
+        (sections, built_groups_to, fb, fj_overrides, sc, sbp)
     };
     let jump_val = match cached_jump {
         Some(j) => j,
         None => jump_with_overrides(st, rows, c, &facts_build, &facts_jump_overrides, &swarm_cache, Some(&swarms_by_proj)),
     };
-    (sections, jump_val)
+    let groups_to_val = match cached_groups_to {
+        Some(g) => g,
+        None => built_groups_to.unwrap_or_else(|| move_targets(st, rows)),
+    };
+    (sections, jump_val, groups_to_val)
 }
 
-fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>]) -> Value {
+fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>], want_groups_to: bool) -> (Value, Option<Value>) {
     let waits_by_proj: Vec<Option<Wait>> = rows.iter().map(|p| wait_for(st, p)).collect();
     let mut out = vec![];
     if bub.is_object() { out.push(json!({"id":"bub","kind":"bub","title":"","rows":[bub]})); }
@@ -1763,11 +1782,12 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
             let n = r["count"].as_u64().unwrap_or(0) as usize;
             r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = Value::Array(recent_peek); } }
     }
+    let groups_to = want_groups_to.then(|| move_targets_from(&all));
     // each section says which of the sidebar's tabs it is under (`tab_of`)
     for x in out.iter_mut() { let id = text_of(x, "id").to_string(); let t = tab_of(&id); if !t.is_empty() { x["tab"] = json!(t); }
         if SHUTS.contains(&id.as_str()) { *x = shuttable(x.take(), c); }
         let g = section_glyph(&id); if !g.is_empty() { x["glyph"] = json!(g); } }
-    Value::Array(out)
+    (Value::Array(out), groups_to)
 }
 
 /// The sidebar's tab a section is under: Focus holds whose move it is (the person's, the agents', the world's, what finished, what is idle),
@@ -1831,9 +1851,13 @@ pub fn tabs_for(st: &State, sections: &Value, crew_asks: u64) -> Value {
     v
 }
 
+fn move_targets_from(all: &Groups) -> Value {
+    json!(all.list().into_iter().map(|(g, n)| json!({"value":g,"label":n})).collect::<Vec<_>>())
+}
+
 /// Every group once, by name (`Groups`): what an older client's menu lists to move a project to. A row's own `menu` leaves out its group.
 pub fn move_targets(st: &State, rows: &[MergedProject]) -> Value {
-    json!(Groups::of(st, rows).list().into_iter().map(|(g, n)| json!({"value":g,"label":n})).collect::<Vec<_>>())
+    move_targets_from(&Groups::of(st, rows))
 }
 
 // ---- a project's page -----------------------------------------------------------------------------------------------------

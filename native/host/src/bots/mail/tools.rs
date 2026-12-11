@@ -214,25 +214,35 @@ impl Bots {
     async fn mail_commit(&self, e: Value) -> Res { match self.hub.commit(&e).await { Ok(_) => (true, json!({"ok":true})), Err(e) => fail(&format!("{e:#}")) } }
     /// Mail.send from a thread: a bot's thread with the mailroom on gets the mail only; any other is delivered to, through the funnel, then filed in the conversation
     async fn mail_send_tool(self: &Arc<Self>, thread: &str, a: &Value) -> Res {
-        let w = self.world().await; let now = now_s();
-        let run = w.mail.run_of(thread).cloned();
-        let reply_to = |r: &super::mailbox::Run| w.mail.conv(&r.conv).parts.iter().find(|h| **h != format!("bot:{}", r.bot) && **h != format!("thread:{}", r.thread)).cloned().unwrap_or_default();
-        let to = if a.get("to").is_some() { gs(a, "to").to_string() } else { run.as_ref().map(reply_to).unwrap_or_default() };
-        let conv = if a.get("conv").is_some() { gs(a, "conv").to_string() } else { run.as_ref().map(|r| r.conv.clone()).unwrap_or_default() };
-        if to.starts_with("room:") { return fail("mail to a room is not served here yet; use room_post") }
-        let th = target(&w, &to); let text = gs(a, "text");
+        let tx = self.tx_lock().await;
+        let now = now_s();
+        let text = gs(a, "text");
+        let (to, conv, th, from, addr, quiet) = {
+            let w = self.world_read().await;
+            let run = w.mail.run_of(thread).cloned();
+            let reply_to = |r: &super::mailbox::Run| w.mail.conv(&r.conv).parts.iter().find(|h| **h != format!("bot:{}", r.bot) && **h != format!("thread:{}", r.thread)).cloned().unwrap_or_default();
+            let to = if a.get("to").is_some() { gs(a, "to").to_string() } else { run.as_ref().map(reply_to).unwrap_or_default() };
+            let conv = if a.get("conv").is_some() { gs(a, "conv").to_string() } else { run.as_ref().map(|r| r.conv.clone()).unwrap_or_default() };
+            if to.starts_with("room:") { return fail("mail to a room is not served here yet; use room_post") }
+            let th = target(&w, &to);
+            let (from, addr) = (w.mail_addr(thread), w.mail_addr(&th));
+            let quiet = w.setting("mail.on", "off") == "on" && w.is_bot_thread(&th);
+            (to, conv, th, from, addr, quiet)
+        };
+        let _ = to;
         if th.is_empty() || !self.hub.model().await.threads.contains_key(&th) { return (true, json!({"ok":true})) } // Mail.send.valid: an unknown target is no step
-        let (from, addr, msg) = (w.mail_addr(thread), w.mail_addr(&th), self.hub_id("mail", now));
-        let quiet = w.setting("mail.on", "off") == "on" && w.is_bot_thread(&th); let o = Origin::new(&from, "thread", "");
+        let msg = self.hub_id("mail", now);
+        let o = Origin::new(&from, "thread", "");
         let cid = if conv.is_empty() { super::route(&o, &addr) } else { conv.clone() };
-        let filed = self.file_in(&w, now, &o, &addr, text, &msg, gs(a, "want"), vec![], &cid).await; drop(w);
+        let filed = self.file_in_tx(&tx, now, &o, &addr, text, &msg, gs(a, "want"), vec![], &cid).await;
+        drop(tx);
         if let Err(e) = filed { return fail(&e) }
         if !quiet { let id = format!("t:{thread}:{msg}"); if let Err(e) = self.inbox_deliver_raw(&th, &id, text, Some((from, "thread".into(), String::new()))).await { return fail(&e) } }
         (true, json!({"ok":true}))
     }
     /// Context.read: the owner's whole conversation, a page at a time; no other thread can be named
     async fn mail_context(&self, caller: &str, a: &Value) -> Res {
-        let owner = { let w = self.world().await; let live = |t: &str| t == "running";
+        let owner = { let w = self.world_read().await; let live = |t: &str| t == "running";
             let m = self.hub.model().await; let turn = m.threads.get(caller).map(|t| t.turn.clone()).unwrap_or_default(); drop(m);
             if w.private_is(caller) && live(&turn) { w.triage_thread() } else { match w.mail.run_of(caller) { Some(r) if r.live && live(&turn) && w.run_of(caller).is_some() => w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default(), _ => String::new() } } };
         let shape = a.as_object().map_or(a.is_null(), |o| o.iter().all(|(k, v)| (k == "query" && v.is_string()) || (k == "before" && v.is_number())));

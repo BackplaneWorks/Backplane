@@ -204,7 +204,7 @@ impl Bots {
                 RouteOut::Deliver { thread, msg, text, origin, system } => { if let Err(e) = self.inbox_deliver_role(system, &thread, &msg, &text, Some(origin)).await { eprintln!("mail: delivery to a run failed: {e}") } }
                 RouteOut::Note { thread, id, text } => { if let Err(e) = self.inbox_note(&thread, &id, &text).await { eprintln!("mail: a note could not ride: {e}") } }
                 RouteOut::Ride { thread, id, text } => { if let Err(e) = self.inbox_ride(&thread, &id, &text).await { eprintln!("mail: a note could not ride: {e}") } }
-                RouteOut::File { o, addr, text, msg, want, after, conv } => { let w = self.world().await; if let Err(e) = self.file_in(&w, now_s(), &o, &addr, &text, &msg, &want, after, &conv).await { eprintln!("bots: could not file a mail: {e}") } }
+                RouteOut::File { o, addr, text, msg, want, after, conv } => { let tx = self.tx_lock().await; if let Err(e) = self.file_in_tx(&tx, now_s(), &o, &addr, &text, &msg, &want, after, &conv).await { eprintln!("bots: could not file a mail: {e}") } }
             }
         }
     }) }
@@ -214,7 +214,7 @@ impl Bots {
         if crate::copy::on() || steps.is_empty() { return }
         let mut report: Vec<String> = steps.iter().filter_map(|s| match s { StepEnd::Turn { thread, .. } | StepEnd::Fallback { thread, .. } => Some(thread.clone()), _ => None }).collect();
         if on && steps.iter().any(|s| matches!(s, StepEnd::Turn { thread, .. } if thread.starts_with("mailcoord-"))) {
-            let w = self.world().await;
+            let w = self.world_read().await;
             let ub = w.uber_bot();
             if !ub.is_empty() {
                 if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(&w.setting(&super::done::batch_key(&ub), "[]")) {
@@ -292,7 +292,8 @@ impl Bots {
     /// its answer: answering again changes nothing once answered) is answered now; with the carry on a queue with nothing live goes on (Run.queue.recover).
     pub async fn run_recover(self: &Arc<Self>, cut: &[String]) {
         if crate::copy::on() || crate::guard::safe() { return }
-        let (carry, runs): (bool, Vec<_>) = { let w = self.world().await; let on = w.setting("mail.on", "off") == "on" || !w.uber_bot().is_empty(); if !on { return } (self.hub.setting("restart.continue").await.map_or(true, |v| v != "off"), w.mail.runs.values().cloned().collect()) };
+        let runs: Vec<_> = { let w = self.world_read().await; let on = w.setting("mail.on", "off") == "on" || !w.uber_bot().is_empty(); if !on { return } w.mail.runs.values().cloned().collect() };
+        let carry = self.hub.setting("restart.continue").await.map_or(true, |v| v != "off");
         let report: Vec<String> = cut.to_vec();
         let outs = self.decide(&report, |c| {
             let mut st = Step::none();
@@ -308,7 +309,7 @@ impl Bots {
     }
     /// RunJob.read: the bound input's exact body, else the conversation's last 20 (newest first); then Run.start
     async fn run_start(self: &Arc<Self>, th: String, conv: String, head: String) {
-        let bound = self.world().await.setting(&format!("run.bound.{th}"), "");
+        let bound = self.world_read().await.setting(&format!("run.bound.{th}"), "");
         let home = self.hub.cfg.home.clone(); let (c2, b2) = (conv.clone(), bound.clone());
         let read = tokio::task::spawn_blocking(move || {
             let p = store::path(&home, &c2); if !p.exists() { return Err(format!("missing {}", p.display())) }
@@ -325,7 +326,7 @@ impl Bots {
     }
     /// Run.start.on (Run.ready): the first turn of a live run still waiting for its brief
     async fn run_ready(self: &Arc<Self>, th: String, head: String, bs: Vec<Body>) {
-        let (ready, now, seq) = { let w = self.world().await; (w.mail.run_of(&th).map_or(false, |r| r.live) && w.setting(&format!("run.pending.{th}"), "") == "on", now_s(), self.hub.store.len() as u64) };
+        let (ready, now, seq) = { let w = self.world_read().await; (w.mail.run_of(&th).map_or(false, |r| r.live) && w.setting(&format!("run.pending.{th}"), "") == "on", now_s(), self.hub.store.len() as u64) };
         if !ready { return }
         // Run.pending.text: what reached the run while it waited for its brief, newest first
         let pending: String = self.hub.page(&th, 0, 32).await.map(|p| p.rows.iter().filter(|r| r.kind == "msg" && r.thread == th).map(|r| format!("{}\n", super::route::take_chars(&r.text, 2000))).collect()).unwrap_or_default();

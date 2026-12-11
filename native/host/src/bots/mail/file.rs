@@ -46,9 +46,130 @@ impl Bots {
         let m = self.hub.model().await;
         Names { bots: w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.name.clone())).collect(), threads: m.threads.iter().map(|(k, t)| (k.clone(), t.title.clone())).collect() }
     }
+    /// O(1) variant of `names_for`: looks up only the thread titles referenced by `addrs` instead of cloning every thread in the hub.
+    async fn names_for_addrs(&self, bots: std::collections::HashMap<String, String>, addrs: &[&str]) -> Names {
+        let tids: Vec<&str> = addrs.iter().filter_map(|a| a.strip_prefix("thread:")).collect();
+        let threads = if tids.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let m = self.hub.model().await;
+            tids.into_iter()
+                .filter_map(|id| m.threads.get(id).map(|t| (id.to_string(), t.title.clone())))
+                .collect()
+        };
+        Names { bots, threads }
+    }
     pub(crate) async fn project_of(&self, w: &World, addr: &str) -> String {
         let th = if let Some(id) = addr.strip_prefix("thread:") { id.to_string() } else if let Some(id) = addr.strip_prefix("bot:") { w.bot(id).map(|b| b.thread.clone()).unwrap_or_default() } else { return String::new() };
         self.hub.model().await.threads.get(&th).map(|t| t.project.clone()).unwrap_or_default()
+    }
+    async fn project_of_thread(&self, th: &str) -> String {
+        if th.is_empty() { return String::new() }
+        self.hub.model().await.threads.get(th).map(|t| t.project.clone()).unwrap_or_default()
+    }
+    /// Mail.file without holding `bots.world` across disk IO or `commit_many` (caller holds `tx_lock()`).
+    pub async fn file_mail_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, now: u64, o: &Origin, to: &str, text: &str, msg: &str) -> Result<bool, String> {
+        self.file_operational_tx(_tx, now, o, to, text, msg, "", vec![]).await
+    }
+    /// Operational.mail without holding `bots.world` across disk IO or `commit_many` (caller holds `tx_lock()`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn file_operational_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, now: u64, o: &Origin, to: &str, text: &str, msg: &str, want: &str, after: Vec<Value>) -> Result<bool, String> {
+        self.file_in_tx(_tx, now, o, to, text, msg, want, after, "").await
+    }
+    /// `file_in` without holding `bots.world` across `model()`, `store::append`, or `commit_many` (caller holds `tx_lock()`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn file_in_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, now: u64, o: &Origin, to: &str, text: &str, msg: &str, want: &str, after: Vec<Value>, conv: &str) -> Result<bool, String> {
+        let conv_id = if conv.is_empty() { super::route(o, to) } else { conv.to_string() };
+        let (has_msg, old, bots_map, from_th, to_th, owner_snap) = {
+            let w = self.world_read().await;
+            if w.mail.has(msg) {
+                (true, Conv::default(), std::collections::HashMap::new(), String::new(), String::new(), None)
+            } else {
+                let old = w.mail.conv(&conv_id);
+                let (bots_map, from_th, to_th) = if old.id.is_empty() {
+                    let bots_map = w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.name.clone())).collect();
+                    let resolve_th = |addr: &str| -> String {
+                        if let Some(id) = addr.strip_prefix("thread:") { id.to_string() }
+                        else if let Some(id) = addr.strip_prefix("bot:") { w.bot(id).map(|b| b.thread.clone()).unwrap_or_default() }
+                        else { String::new() }
+                    };
+                    (bots_map, resolve_th(&o.from), resolve_th(to))
+                } else {
+                    (std::collections::HashMap::new(), String::new(), String::new())
+                };
+                let ub = w.uber_bot();
+                let owner_snap = w.triage_owner(&ub).then(|| (ub, w.uid(), w.me(), w.lease().1));
+                (false, old, bots_map, from_th, to_th, owner_snap)
+            }
+        };
+        if has_msg {
+            if !after.is_empty() { self.hub.commit_many(&after).await.map_err(|e| format!("{e:#}"))?; }
+            return Ok(false);
+        }
+        let is_new_conv = old.id.is_empty();
+        let conv = if is_new_conv {
+            let n = self.names_for_addrs(bots_map, &[&o.from, to]).await;
+            let subj = subject(o.kind == "launch", &n, o, to);
+            let p1 = self.project_of_thread(&from_th).await;
+            let project = if p1.is_empty() { self.project_of_thread(&to_th).await } else { p1 };
+            Conv { id: conv_id.clone(), subject: subj, kind: super::conv_mail_kind(&conv_id, &o.kind), parts: vec![o.from.clone(), to.to_string()], project, tags: vec![], made: now, last: now, n: 0 }
+        } else {
+            old
+        };
+        let mail = Hdr { id: msg.into(), conv: conv_id, from: o.from.clone(), to: to.into(), kind: o.kind.clone(), r#ref: o.r#ref.clone(), want: super::want(&o.kind, want, &super::flags(o, text)), head: super::head(text), size: super::bytes(text), at: now };
+        self.file_new_unlocked(Body { conv, mail, text: text.into() }, is_new_conv, owner_snap, None, after).await
+    }
+    /// `file_room_mail` without holding `bots.world` across `store::append` or `commit_many` (caller holds `tx_lock()`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn file_room_mail_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, now: u64, from: &str, room: &str, text: &str, msg: &str, parts: Vec<String>, subject: &str) -> Result<bool, String> {
+        let o = Origin::new(from, "room", room); let to = format!("room:{room}"); let conv = super::route(&o, &to);
+        let c = Conv { id: conv.clone(), subject: subject.into(), kind: super::conv_mail_kind(&conv, "room"), parts, project: String::new(), tags: vec![], made: now, last: now, n: 0 };
+        let mail = Hdr { id: msg.into(), conv: conv.clone(), from: from.into(), to, kind: "room".into(), r#ref: room.into(), want: "fyi".into(), head: super::head(text), size: super::bytes(text), at: now };
+        let body = Body { conv: c, mail, text: text.into() };
+        let (skip, is_new_conv, owner_snap) = {
+            let w = self.world_read().await;
+            let mail_on = w.setting("mail.on", "off") == "on";
+            if mail_on && w.mail.has(&body.mail.id) {
+                (true, false, None)
+            } else {
+                let is_new_conv = w.mail.conv(&body.conv.id).id.is_empty();
+                let ub = w.uber_bot();
+                let owner_snap = w.triage_owner(&ub).then(|| (ub, w.uid(), w.me(), w.lease().1));
+                (false, is_new_conv, owner_snap)
+            }
+        };
+        if skip { return Ok(false); }
+        self.file_new_unlocked(body, is_new_conv, owner_snap, None, vec![]).await
+    }
+    async fn file_new_unlocked(&self, body: Body, is_new_conv: bool, owner_snap: Option<(String, String, String, u64)>, extra: Option<Vec<Value>>, after: Vec<Value>) -> Result<bool, String> {
+        let home = self.hub.cfg.home.clone(); let b2 = body.clone();
+        if let Err(e) = tokio::task::spawn_blocking(move || store::append(&home, &b2)).await.map_err(|e| e.to_string())? {
+            eprintln!("mail: append failed: {e}"); if let Some(r) = self.router.get() { r.failed(&body, e) } return Err(e.to_string())
+        }
+        let mut ev: Vec<Value> = vec![];
+        if is_new_conv { ev.push(conv_event(&body.conv)) }
+        ev.push(header_event(&body.mail));
+        match extra {
+            Some(x) => ev.extend(x),
+            None => if let Some((ub, uid, me, term)) = owner_snap {
+                ev.extend(self.owner_track_snap(&ub, &uid, &me, term, &body).await);
+            }
+        }
+        ev.extend(after);
+        self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
+        if let Some(r) = self.router.get() { r.routed(&body) }
+        Ok(true)
+    }
+    async fn owner_track_snap(&self, ub: &str, uid: &str, me: &str, term: u64, b: &Body) -> Vec<Value> {
+        let addr = format!("bot:{ub}"); let m = &b.mail;
+        let addressed = m.to == addr || b.conv.parts.iter().any(|p| *p == addr);
+        let inbound = m.from != addr && (m.to == addr || m.to.starts_with("room:"));
+        if !(addressed && inbound) || self.hub.setting(&format!("owner.mail.id.{}", m.id)).await.map_or(false, |v| !v.is_empty()) { return vec![] }
+        let rec = json!({"uid":uid,"origin":me,"mail":mail_json(m),"conversation":conv_json(&b.conv),"id":m.id,"conv":m.conv,"stamp":format!("{}:{}:{}", m.at, self.hub.store.len(), term)});
+        let key = format!("owner:{}", json!([uid, me, m.id]));
+        let r = rec.to_string();
+        vec![json!({"$":"SettingSet","key":format!("owner.mail.id.{}", m.id),"value":key,"at":m.at}), json!({"$":"SettingSet","key":format!("owner.mail.local.{key}"),"value":r,"at":m.at}),
+            json!({"$":"SettingSet","key":format!("owner.mail.pending.{key}"),"value":r,"at":m.at})]
     }
     /// Mail.file: file a mail from `o` to `to`. Ok(false) when the id was filed already.
     pub async fn file_mail(&self, w: &World, now: u64, o: &Origin, to: &str, text: &str, msg: &str) -> Result<bool, String> { self.file_operational(w, now, o, to, text, msg, "", vec![]).await }
@@ -59,10 +180,12 @@ impl Bots {
     #[allow(clippy::too_many_arguments)]
     pub async fn file_in(&self, w: &World, now: u64, o: &Origin, to: &str, text: &str, msg: &str, want: &str, after: Vec<Value>, conv: &str) -> Result<bool, String> {
         if w.mail.has(msg) { if !after.is_empty() { self.hub.commit_many(&after).await.map_err(|e| format!("{e:#}"))?; } return Ok(false) }
-        let conv_id = if conv.is_empty() { super::route(o, to) } else { conv.to_string() }; let n = self.names_for(w).await;
-        let subj = subject(o.kind == "launch", &n, o, to);
+        let conv_id = if conv.is_empty() { super::route(o, to) } else { conv.to_string() };
         let old = w.mail.conv(&conv_id);
         let conv = if old.id.is_empty() {
+            let bots_map = w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.name.clone())).collect();
+            let n = self.names_for_addrs(bots_map, &[&o.from, to]).await;
+            let subj = subject(o.kind == "launch", &n, o, to);
             let project = or(self.project_of(w, &o.from).await, self.project_of(w, to).await);
             Conv { id: conv_id.clone(), subject: subj, kind: super::conv_mail_kind(&conv_id, &o.kind), parts: vec![o.from.clone(), to.to_string()], project, tags: vec![], made: now, last: now, n: 0 }
         } else { old };

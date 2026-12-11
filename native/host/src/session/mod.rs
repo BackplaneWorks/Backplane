@@ -108,7 +108,31 @@ fn design_desktop(local: bool, client: &Value, id: u64) -> Option<u64> {
     (local && client["kind"] == "desktop").then_some(id)
 }
 
-fn strip_hub_owned(params: &mut Value) { if let Some(o) = params.as_object_mut() { for k in ["designDesktop", "window", "page", "reads", "local", "wants", "botPage", "roomPage", "subLog", "subView", "liveText", "incoming", "memory", "noOverlay"] { o.remove(k); } } }
+const HUB_OWNED_KEYS: &[&str] = &[
+    "designDesktop", "window", "page", "reads", "local", "wants", "botPage", "roomPage",
+    "subLog", "subView", "liveText", "incoming", "memory", "noOverlay",
+];
+
+fn strip_hub_owned(params: &mut Value) {
+    if let Some(o) = params.as_object_mut() {
+        for &k in HUB_OWNED_KEYS { o.remove(k); }
+    }
+}
+
+/// Clone incoming view params while skipping hub-owned fields and (when it is an object that
+/// `actor::input` will immediately replace) `"session"`, avoiding a redundant deep clone of
+/// `session.drafts` + `session.info` on every `view.update`.
+fn clone_view_params(p: &Value) -> Value {
+    let Some(src) = p.as_object() else { return p.clone() };
+    let skip_session = src.get("session").is_some_and(Value::is_object);
+    let mut dst = Map::with_capacity(src.len() + 8);
+    for (k, v) in src {
+        if HUB_OWNED_KEYS.contains(&k.as_str()) { continue; }
+        if skip_session && k == "session" { continue; }
+        dst.insert(k.clone(), v.clone());
+    }
+    Value::Object(dst)
+}
 
 /// PRESENTER_UNAVAILABLE is retryable on the wire: a target the Rust presenter has not ported (the helper is not running) or a helper that is restarting answers "not yet", never "no"
 /// (Hub::error has retryable:false for every code).
@@ -178,8 +202,7 @@ impl Hub {
             let pol = json!({"remoteReady": false, "nextTarget": next, "session": p.get("session").cloned().unwrap_or(Value::Null), "cmds": []});
             return vec![json!({"t":"reply","id":id,"ok":true,"result":self.assemble(p, &view_id, rev, pol)})]
         }
-        let mut params = p.clone();
-        strip_hub_owned(&mut params);   // window, page, reads and local are the hub's: whatever the client sent is gone before the hub's own are put in
+        let mut params = clone_view_params(p);   // window, page, reads, local and hub-owned fields are excluded before the hub's own go in
         if let Some(o) = params.as_object_mut() {
             o.insert("designDesktop".into(), json!(design_desktop(c.local_view_socket, &p["client"], c.client)));
             // what the presenter needs of the hub: the view's id, the hub's signal revision (SignalRevision: activity lines and assistant text do not move it;
@@ -260,7 +283,12 @@ impl Hub {
         let err_action = params["action"].as_str().unwrap_or("").to_string();
         let err_field = field_of(&params);
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
-            match tokio::task::spawn_blocking(prof_carry!(move || { prof!("present.view"); rt.block_on(pr.view_presented(&params)) })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
+            match tokio::task::spawn_blocking(prof_carry!(move || {
+                let res = { prof!("present.view"); rt.block_on(pr.view_presented(&params)) };
+                // Drop `params` (which holds `page` rows + `session` + `subLog`) off the RPC critical path.
+                rt.spawn_blocking(move || drop(params));
+                res
+            })).await { Ok(r) => r, Err(e) => Err(anyhow::anyhow!("presenter task: {e}")) } };
         let presented = match presented { Ok(v) => v, Err(e) => { eprintln!("view unavailable: target {err_kind} action {err_action:?}{err_field}: {e:#}"); return vec![unavailable(&id)] } }; // (content-free: kind, action and the presenter's reason)
         let (mut pol, presented_snap, snap_bots_in_body, presented_picker_agents) = (presented.value, presented.snap, presented.snap_bots_in_body, presented.picker_agents);
         // the policy's verdicts on the request: a refused native-sidebar-page action (Hub.thin.act.native) and a target that does not exist
