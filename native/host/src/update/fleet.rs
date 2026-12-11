@@ -583,21 +583,9 @@ pub fn app_item_from_status(
     let cur = if !s("current").is_empty() { s("current") } else { current.to_string() };
 
     let (state, display_note, retryable) = match raw_state.as_str() {
-        "" | "package" => (
-            "package".into(),
-            format!(
-                "{} · {}",
-                vstr(&cur),
-                if cfg!(target_os = "macos") {
-                    "brew upgrade backplane"
-                } else if cfg!(target_os = "windows") {
-                    "winget upgrade Backplane"
-                } else {
-                    "apt upgrade backplane"
-                }
-            ),
-            false,
-        ),
+        // a hub not run from a builds folder (svc.rs: a system package, a plain folder, a dev build) or one that said nothing: how it is
+        // updated is not known here, so no package manager is named (Backplane ships no apt, brew or winget package)
+        "" | "package" => ("package".into(), format!("{} · updated outside Backplane", vstr(&cur)), false),
         "off" => ("off".into(), format!("{} · self-updates disabled", vstr(&cur)), false),
         "checking" => ("checking".into(), vstr(&cur), false),
         "downloading" => ("downloading".into(), format!("{} → {}", vstr(&cur), vstr(&avail)), false),
@@ -1781,6 +1769,16 @@ mod tests {
         assert!(e4.contains("already running"), "{e4}");
         let e5 = idle_gate(&IdleCheck { active_turns: 0, open_asks: 0, fleet_running: false, copy_mode: true }).unwrap_err();
         assert!(e5.contains("Copy mode"), "{e5}");
+    }
+
+    #[test]
+    fn a_hub_updated_outside_backplane_names_no_package_manager() {
+        for status in ["", r#"{"state":"package","current":"0.16.4"}"#, r#"{"state":""}"#] {
+            let a = app_item_from_status("0.16.4", "stable", status, 0);
+            assert_eq!((a.state.as_str(), a.retryable), ("package", false), "{status}");
+            assert!(a.note.ends_with("· updated outside Backplane") && a.note.contains("0.16.4"), "{}", a.note);
+            for pm in ["apt", "brew", "winget"] { assert!(!a.note.contains(pm), "{}", a.note); }
+        }
     }
 
     #[test]

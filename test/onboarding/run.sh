@@ -65,7 +65,8 @@ hub_up() { curl --noproxy "*" -sf -m 3 "http://127.0.0.1:$(hub_port)/hello" >/de
 launch "$R/noagents" BACKPLANE_KICAD_CLI=/nonexistent/kicad-cli
 sleep 6; shot 00-choose-home
 hub_up && bad "a hub started before a home was chosen" || ok "no hub runs until a home is chosen"
-[ ! -e "$HUB_HOME" ] && ok "the chooser made no folder" || bad "the chooser made a folder by itself"
+# a dev-profile build (main-build.sh with BACKPLANE_DEV_PROFILE=1) writes its own snapshots under the default home from the first frame: not the chooser's doing
+{ [ ! -e "$HUB_HOME" ] || [ "$(ls -A "$HUB_HOME")" = dev-profile ]; } && ok "the chooser made no folder" || bad "the chooser made a folder by itself: $(ls -A "$HUB_HOME" | head -5 | tr '\n' ' ')"
 
 # the window is 1400x900 centred by i3 at full screen; First centres a 620 px column. The Start button is found by its rectangle in the client's log.
 pos() { python3 "$D/pos.py" "$R/win.log" "$1"; }
@@ -84,8 +85,8 @@ assert all(not v.get('path') for v in c['agents'].values()), c['agents']
 assert not c['kicad'].get('runs'), c['kicad']
 EOF
 
-# 2. the five steps and Done, with Enter, skipping what is not done (Finish later and a relaunch on Design tools)
-ids=(welcome agents tools alwayson project done)
+# 2. the seven steps and Done (present/onboard.rs STEPS), with Enter, skipping what is not done (Finish later and a relaunch on Design tools)
+ids=(welcome cloud agents tools uber alwayson project done)
 i=0
 for id in "${ids[@]}"; do
   i=$((i+1)); n=$(printf %02d $((i+1)))

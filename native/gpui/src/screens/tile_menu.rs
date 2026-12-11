@@ -804,6 +804,8 @@ pub(super) fn corner(
         .children(
             message.map(|(_, _, text)| div().text_size(crate::scale::tpx(12.)).child(text.clone())),
         )
+        // Add paints just left of the controls: keep that room empty so it never lands on the page's own bar tools (the text viewer's Find/Reveal)
+        .when(!boards_before, |d| d.child(div().flex_shrink_0().w(size)))
         .child(div().relative().child(controls).child(add))
         .into_any_element()
 }

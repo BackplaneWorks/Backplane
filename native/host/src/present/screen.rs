@@ -1262,6 +1262,12 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                 Some(super::viewer::LayoutOut::Refused { code, key, text }) => {
                     cmds.push(json!({"type":"say","tone":"note","code":code,"key":key,"text":text}));
                 }
+                // a rail page (Board, Mech, ...) pressed with no thread on screen: nothing to draw yet, so say how to get one, as a note (not
+                // the red "Not ready yet. Try again." a refused action reads as: trying again changes nothing)
+                None if !vst.threads.contains_key(vsel.as_str()) => {
+                    let text=super::layout::catalog_text("empty.thread",locale).unwrap_or("Pick a thread, or start one with + next to a project.");
+                    cmds.push(json!({"type":"say","tone":"note","code":"noThread","key":"empty.thread","text":text}));
+                }
                 None => return refused("action.view-unported"),
             }
         },
@@ -2847,6 +2853,19 @@ mod thread_binding_tests {
         let kept=out["session"]["drafts"][format!("@view.layout:{tid}")].as_str().unwrap_or("");
         assert!(kept.is_empty() || serde_json::from_str::<layout::Layout>(kept).unwrap().tiles().len()==1,"a close takes one tile: {kept}");
         assert_eq!(out["session"]["drafts"][format!("@view:{tid}")],"board","the remaining tile is still on show");
+    }
+    /// A rail page pressed with no thread on screen (the home, after setup) answers with a note on how to get one, not a refusal: a refused
+    /// action draws the red "Not ready yet. Try again.", and trying again changes nothing.
+    #[test] fn a_rail_page_with_no_thread_on_screen_says_how_to_get_one() {
+        let (st,p0,_)=fixture(true);
+        for kind in ["mech","board"] {
+            let mut q=p0.clone(); q["target"]=json!({"kind":"recent","id":""}); q["session"]=json!({"rid":1,"open":{},"drafts":{},"panel":false,"info":{}});
+            q["action"]=json!("view"); q["value"]=json!(kind);
+            let out=recent(&st,&q).unwrap_or_else(|| panic!("{kind}: refused"));
+            let say=out["cmds"].as_array().into_iter().flatten().find(|c| c["type"]=="say").unwrap_or_else(|| panic!("{kind}: no note: {}",out["cmds"]));
+            assert_eq!((say["tone"].as_str(),say["key"].as_str()),(Some("note"),Some("empty.thread")),"{say}");
+            assert!(say["text"].as_str().unwrap_or("").starts_with("Pick a thread"),"{say}");
+        }
     }
     /// A stored layout of several tiles sends its watch set when its thread is SELECTED (the session last drew another thread, or none), once: not on the requests after.
     #[test] fn selecting_a_thread_with_a_stored_layout_sends_its_set_once() {
