@@ -315,7 +315,9 @@ impl RpcHandler for Misc {
                 // the file picker's list (FileList.cmd): git's view of the tree in a repository (cached + untracked, not ignored), else a bounded walk; 3000 at most
                 "files.list" => {
                     let thread = s("thread");
-                    let Some(cwd_p) = super::root_of(hub, &thread).await else { return vec![super::threadpath::refusal(id)] };
+                    // `pane` (the Files tab's search, files.tree find): the folder the tab lists, a hardware project's main checkout (mod.rs pane_root)
+                    let root = if p.get("pane") == Some(&Value::Bool(true)) { super::pane_root(hub, &thread).await } else { super::root_of(hub, &thread).await };
+                    let Some(cwd_p) = root else { return vec![super::threadpath::refusal(id)] };
                     let cwd = cwd_p.to_string_lossy().into_owned();
                     let files: Vec<String> = if super::git::is_repo(&cwd).await {
                         let r = super::git::run_ro(&cwd, &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).await;

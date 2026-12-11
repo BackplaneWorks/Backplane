@@ -6430,6 +6430,7 @@ gpui.files.ed.find = 検索
 gpui.files.ed.nohead = git にこのファイルの以前の版はありません。すべて新規です
 gpui.files.ed.trash = ゴミ箱に移動
 gpui.files.ed.trashed = ゴミ箱に移動しました
+gpui.files.ed.unlisted = このフォルダーを一覧表示できませんでした
 gpui.files.ed.nochanges = 前回のコミットから変更はありません
 gpui.files.ed.open.folder = フォルダで開く
 gpui.files.ed.open.default = 既定のアプリで開く

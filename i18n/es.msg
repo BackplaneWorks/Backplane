@@ -6407,6 +6407,7 @@ gpui.files.ed.find = Buscar
 gpui.files.ed.nohead = Git no tiene una versión anterior de este archivo: todo es nuevo
 gpui.files.ed.trash = Mover a la papelera
 gpui.files.ed.trashed = Movido a la papelera
+gpui.files.ed.unlisted = No se pudo listar esa carpeta
 gpui.files.ed.nochanges = Sin cambios desde el último commit
 gpui.files.ed.open.folder = Abrir en la carpeta
 gpui.files.ed.open.default = Abrir con la app predeterminada

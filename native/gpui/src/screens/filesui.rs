@@ -122,6 +122,16 @@ pub fn fuzzy_score(path: &str, q: &str) -> Option<i64> {
 }
 /// The rows on show and each one's depth: with a filter, the whole project's files that match it (best first, at most 300; the folder
 /// on show only, while the project's list has not come); without, the folder's rows with each open folder's rows under it.
+/// A folder the hub would not list (`files.tree` refused, `{error, path}`): it closes again rather than stay open with no rows (F2), and
+/// the words to say. A refusal naming no folder closes every open folder still waiting for its rows.
+pub fn tree_refused(u: &mut FilesUi, v: &Value) -> String {
+    match v["path"].as_str() {
+        Some(p) => { u.open_dirs.remove(p); }
+        None => { let kids = &u.kids; u.open_dirs.retain(|d| kids.contains_key(d)); }
+    }
+    let e = v["error"].as_str().unwrap_or("").trim();
+    if e.is_empty() { trs("That folder could not be listed") } else { trs(e) }
+}
 pub fn listing(base: Vec<FileRow>, kids: &HashMap<String, Vec<FileRow>>, open: &HashSet<String>, found: Option<&Vec<FileRow>>, q: &str) -> (Vec<FileRow>, Vec<u16>) {
     if !q.trim().is_empty() {
         let pool: Vec<FileRow> = match found { Some(f) => f.clone(), None => base };
@@ -392,7 +402,7 @@ pub fn rpc_done(this: &mut Backplane, tag: &str, ok: bool, why: &str, cx: &mut C
         "files-video" => video::reply(this, ok, why, cx),
         "files-tree" => {
             let v: Value = serde_json::from_str(why).unwrap_or(Value::Null);
-            if !ok { return }
+            if !ok { let why = tree_refused(&mut this.screens.files, &v); return say(this, why, cx) }
             let rows = viewer::file_rows(&v);
             if v["find"] == true { this.screens.files.found = Some(rows); this.screens.files.found_for = v["thread"].as_str().unwrap_or("").to_string(); } else if let Some(p) = v["path"].as_str() { this.screens.files.kids.insert(p.to_string(), rows); }
             cx.notify();
@@ -960,6 +970,19 @@ mod tests {
         let (r, d) = listing(rs.clone(), &kids, &open, Some(&found), "bom"); assert_eq!(r.iter().map(|x| x.value.as_str()).collect::<Vec<_>>(), ["mfg/bom.csv", "boards/main/bom_old.txt", "docs/bom-notes.md"], "the name holding it first, the shorter name first"); assert!(d.iter().all(|&x| x == 0));
         assert_eq!(listing(rs, &kids, &open, Some(&found), "mtrrs").0[0].value, "firmware/src/motor.rs", "letters in order find a path");
         assert!(fuzzy_score("a/b.rs", "zz").is_none()); assert!(fuzzy_score("x/bom.csv", "bom") > fuzzy_score("bom/x.csv", "bom"));
+    }
+    #[test] fn a_folder_the_hub_would_not_list_closes_and_says_why() {
+        // F2: a refused `files.tree` left the folder open with no rows and no word; it closes, the others stay as they were
+        let mut u = FilesUi::default();
+        for d in ["mech", "docs", "docs/deep"] { u.open_dirs.insert(d.into()); }
+        u.kids.insert("docs".into(), vec![row("a.txt", "text")]);
+        let why = tree_refused(&mut u, &serde_json::json!({"error": "that folder is not in this project", "path": "mech"}));
+        assert_eq!(why, "that folder is not in this project");
+        assert!(!u.open_dirs.contains("mech") && u.open_dirs.contains("docs") && u.open_dirs.contains("docs/deep"));
+        // no folder named: those still waiting for rows close, and the words are never empty
+        let why = tree_refused(&mut u, &serde_json::json!({"error": ""}));
+        assert_eq!(why, "That folder could not be listed");
+        assert_eq!(u.open_dirs.iter().collect::<Vec<_>>(), [&"docs".to_string()]);
     }
     #[test] fn a_pdfs_path_comes_back_out_of_its_url() {
         assert_eq!(path_of_url("/img?path=%2Fhome%2Fh%2Fa%20b.pdf"), "/home/h/a b.pdf"); assert_eq!(path_of_url("/img?path=/x/y.pdf&z=1"), "/x/y.pdf"); assert_eq!(path_of_url("/nothing"), "");
