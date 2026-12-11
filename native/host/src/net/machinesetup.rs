@@ -40,7 +40,8 @@ fn destination<'a>(
         | "machine-steps-hide"
         | "machine-steps-check"
         | "machine-terminal-open" => Some(v),
-        "fleet-update-start" => Some("@fleet"),
+        "fleet-update-start" => Some(if v.is_empty() { "@fleet" } else { v }),
+        "fleet-update-cancel" => Some("@fleet"),
         "machine-code" => Some("@here"),
         "machine-signin"
         | "machine-signin-install"

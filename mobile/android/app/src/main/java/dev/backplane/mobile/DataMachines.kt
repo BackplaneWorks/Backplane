@@ -21,6 +21,9 @@ internal fun machinesPendingLabel(action: String, value: String): String? = when
     "machine-home", "machine-home-replace", "alwayson-move", "alwayson-move-replace" -> "Moving…"
     "machine-home-reclaim" -> "Reclaiming…"
     "machine-home-preflight" -> "Checking…"
+    "fleet-update-start" -> "Updating…"
+    "fleet-update-retry", "fleet-update-retry-failed" -> "Retrying…"
+    "fleet-update-cancel" -> "Cancelling…"
     "secret-save" -> if (value.startsWith("@signin")) "Sending…" else null
     "machine-signin", "machine-signin-sync" -> "Starting…"
     "machine-signin-install" -> "Installing…"

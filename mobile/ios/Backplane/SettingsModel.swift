@@ -385,6 +385,9 @@ struct DPageActionPending: Equatable {
         case "machine-home", "machine-home-replace", "alwayson-move", "alwayson-move-replace": return "Moving…"
         case "machine-home-reclaim": return "Reclaiming…"
         case "machine-home-preflight": return "Checking…"
+        case "fleet-update-start": return "Updating…"
+        case "fleet-update-retry", "fleet-update-retry-failed": return "Retrying…"
+        case "fleet-update-cancel": return "Cancelling…"
         case "secret-save": return value.hasPrefix("@signin") ? "Sending…" : nil
         case "machine-signin", "machine-signin-sync": return "Starting…"
         case "machine-signin-install": return "Installing…"

@@ -549,6 +549,9 @@ fn summarize(hub: &Arc<Hub>, fresh: bool, only_new: bool) {
             keep_summary(&hub, &link, match &r { Ok(d) => summary_of(d, "", at), Err(e) => summary_of(&Value::Null, e, at) });
             SUMMARIZING.lock().unwrap().retain(|(h, l)| !(*h == hub.cfg.home && *l == link));
             publish_summaries(&hub).await;
+            if r.is_ok() {
+                crate::net::homemove::recheck_preflight_soon(&hub, &link);
+            }
         });
     }
 }

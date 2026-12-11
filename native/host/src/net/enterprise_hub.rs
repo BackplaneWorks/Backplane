@@ -1056,6 +1056,7 @@ pub async fn push_to_bridges(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         let peer_id = hub.setting(&vm_peer_key(&vm_id)).await.unwrap_or_default();
         if !peer_id.is_empty() {
             push_to_link(hub, &peer_id).await;
+            super::homemove::recheck_preflight_soon(hub, &peer_id);
         }
     }
 }

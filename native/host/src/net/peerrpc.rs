@@ -21,6 +21,7 @@ impl RpcHandler for PeerRpc {
                 "machines.page" => {
                     crate::settings::accounts_there::summarize_soon(hub, false);
                     super::enterprise_hub::refresh_soon(hub);
+                    super::homemove::refresh_preflights_soon(hub);
                     let r = super::machinespage::page_now(hub, &self.0).await;
                     // `busy`: a sign-in panel there changes by itself now; the phones read the page again every 2 s while it says so
                     let info = hub.info_now();

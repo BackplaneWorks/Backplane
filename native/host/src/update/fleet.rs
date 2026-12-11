@@ -223,7 +223,7 @@ pub fn summarize(machines: &[MachineUpdateItem]) -> FleetUpdateSummary {
             "package" | "off" => { s.managed_elsewhere += 1; s.done_items += 1; s.total_items += 1; }
             "waiting_idle" => { s.waiting_idle += 1; s.total_items += 1; }
             "failed" => { s.failed += 1; s.done_items += 1; s.total_items += 1; }
-            "checking" | "downloading" | "updating" => { s.in_progress += 1; s.total_items += 1; }
+            "checking" | "downloading" | "updating" | "restarting" => { s.in_progress += 1; s.total_items += 1; }
             _ => {}
         }
         for p in &m.providers {
@@ -618,6 +618,33 @@ pub fn app_item_from_status(
         note: display_note,
         active_turns,
         retryable,
+    }
+}
+
+/// Whether a `/far/rpc` reply from `fleet.node.update` means the peer predates remote self-update.
+pub fn is_unsupported_remote_update(code: u16, body: &str) -> bool {
+    let trimmed = body.trim();
+    code == 501
+        || (code == 403 && trimmed == "not something this machine shares")
+        || (code == 200 && trimmed.contains("not something this machine does"))
+}
+
+/// Clear, actionable explanation when a peer predates `fleet.node.update`.
+pub fn unsupported_remote_update_note(name: &str, kind: &str) -> String {
+    if kind == "cloud" {
+        "Runs an older Backplane build that predates remote self-update. Update this Cloud Hub from its host/AWS control plane once; future updates can run from here.".into()
+    } else {
+        format!("Runs an older Backplane build that predates remote self-update. Update Backplane directly on {name} once; future updates can run from here.")
+    }
+}
+
+/// Clear explanation when a Cloud Hub VM runs an image-managed binary without `BACKPLANE_BUILDS`.
+pub fn cloud_package_update_note(cur_ver: &str) -> String {
+    let v = vstr(cur_ver);
+    if v.is_empty() {
+        "Cloud Hub binary is image-managed and cannot self-update in place. Update this Cloud Hub from its host/AWS control plane.".into()
+    } else {
+        format!("{v} · Cloud Hub binary is image-managed and cannot self-update in place. Update this Cloud Hub from its host/AWS control plane.")
     }
 }
 
@@ -1108,22 +1135,34 @@ impl FleetUpdater {
         let mut all_peers: Vec<(String, String, bool, String)> = Vec::new(); // (id, name, away, kind)
         let info_now = hub.info_now();
         let peering_data = crate::net::start::peering().map(|p| p.page_data());
-        for (link, name, _url) in hub.far_machines() {
-            seen_peers.insert(link.clone());
-            let away = hub.mirrors().away_since(&link).is_some();
-            all_peers.push((link, name, away, "computer".into()));
-        }
         let info_machines_parsed: Value = info_now["machines"]
             .as_str()
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_else(|| info_now["machines"].clone());
-        let linked_sources = peering_data
+        let linked_meta: Vec<Value> = peering_data
             .as_ref()
             .and_then(|d| d["linked"].as_array())
             .into_iter()
             .flatten()
-            .chain(info_machines_parsed["linked"].as_array().into_iter().flatten());
-        for l in linked_sources {
+            .chain(info_machines_parsed["linked"].as_array().into_iter().flatten())
+            .cloned()
+            .collect();
+        let kind_for = |id: &str| -> String {
+            linked_meta
+                .iter()
+                .find(|l| l["id"].as_str() == Some(id))
+                .map_or("computer", |l| {
+                    if crate::net::machinespage::is_cloud(l, &info_now) { "cloud" } else { "computer" }
+                })
+                .to_string()
+        };
+        for (link, name, _url) in hub.far_machines() {
+            seen_peers.insert(link.clone());
+            let away = hub.mirrors().away_since(&link).is_some();
+            let kind = kind_for(&link);
+            all_peers.push((link, name, away, kind));
+        }
+        for l in &linked_meta {
             if l["state"].as_str() != Some("paired") { continue }
             let id = l["id"].as_str().unwrap_or("").to_string();
             if id.is_empty() || !seen_peers.insert(id.clone()) { continue }
@@ -1243,7 +1282,7 @@ impl FleetUpdater {
                         me.merge_machine_sync("local", final_item, pf_done.as_ref());
                         me.publish(&hub).await;
                     } else {
-                        me.run_remote_peer(&hub, &m.id, &m.name, m_pfilter, include_app, cancel).await;
+                        me.run_remote_peer(&hub, &m.id, &m.name, &m.kind, m_pfilter, include_app, cancel).await;
                     }
                 }));
             }
@@ -1343,6 +1382,7 @@ impl FleetUpdater {
         hub: &Arc<Hub>,
         link: &str,
         name: &str,
+        kind: &str,
         pfilter: Option<HashSet<String>>,
         include_app: bool,
         cancel: Arc<AtomicBool>,
@@ -1355,15 +1395,28 @@ impl FleetUpdater {
         let (code, body) = hub.far_raw(link, "fleet.node.update", &params).await;
         match crate::settings::accounts_there::answer(name, code, &body) {
             Ok(val) => {
-                if let Ok(mut item) = serde_json::from_value::<MachineUpdateItem>(val) {
+                let mut saw_app_update = include_app;
+                let mut waiting_reconnect = false;
+                let mut lost_polls: u32 = 0;
+                let normalize = |item: &mut MachineUpdateItem| {
                     item.id = link.to_string();
                     item.name = name.to_string();
                     item.is_local = false;
+                    item.kind = kind.to_string();
                     item.online = true;
+                    if kind == "cloud" && item.app.state == "package" {
+                        item.app.note = cloud_package_update_note(&item.app.old_version);
+                    }
+                };
+                if let Ok(mut item) = serde_json::from_value::<MachineUpdateItem>(val) {
+                    normalize(&mut item);
+                    if matches!(item.app.state.as_str(), "checking" | "downloading" | "updating") {
+                        saw_app_update = true;
+                    }
                     self.merge_machine_sync(link, item, pfilter.as_ref());
                     self.publish(hub).await;
                 }
-                // Poll `fleet.node.status` until the remote machine finishes (or cancelled)
+                // Poll `fleet.node.status` until the remote machine finishes (or restarts & reconnects, or cancelled).
                 for _ in 0..120 {
                     if cancel.load(SeqCst) {
                         let _ = hub.far_raw(link, "fleet.node.cancel", &json!({})).await;
@@ -1371,49 +1424,104 @@ impl FleetUpdater {
                     }
                     let done = {
                         let g = self.state.lock().unwrap();
-                        g.machines
-                            .iter()
-                            .find(|m| m.id == link)
-                            .map_or(true, |m| !matches!(m.state.as_str(), "checking" | "updating"))
+                        g.machines.iter().find(|m| m.id == link).map_or(true, |m| {
+                            !matches!(m.state.as_str(), "checking" | "updating")
+                                && !matches!(m.app.state.as_str(), "checking" | "downloading" | "updating" | "restarting")
+                        })
                     };
-                    if done {
+                    if done && !waiting_reconnect {
                         break;
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let (sc, sb) = hub.far_raw(link, "fleet.node.status", &json!({})).await;
                     if let Ok(sv) = crate::settings::accounts_there::answer(name, sc, &sb) {
                         if let Ok(mut item) = serde_json::from_value::<MachineUpdateItem>(sv) {
-                            item.id = link.to_string();
-                            item.name = name.to_string();
-                            item.is_local = false;
-                            item.online = true;
+                            normalize(&mut item);
+                            if waiting_reconnect {
+                                waiting_reconnect = false;
+                                lost_polls = 0;
+                                if matches!(item.state.as_str(), "idle" | "done")
+                                    && matches!(item.app.state.as_str(), "idle" | "up_to_date" | "updated")
+                                {
+                                    item.state = "updated".into();
+                                    if item.app.state != "updated" {
+                                        item.app.state = "updated".into();
+                                    }
+                                    if item.app.note.is_empty() {
+                                        item.app.note = format!("Reconnected on {}", vstr(&item.app.old_version));
+                                    }
+                                }
+                            } else if matches!(item.app.state.as_str(), "checking" | "downloading" | "updating") {
+                                saw_app_update = true;
+                            }
                             self.merge_machine_sync(link, item, pfilter.as_ref());
                             self.publish(hub).await;
                         }
                     } else if sc == 0 {
-                        self.mark_peer_offline(hub, link, name, "Connection lost during update").await;
+                        if saw_app_update && lost_polls < 45 {
+                            waiting_reconnect = true;
+                            lost_polls += 1;
+                            if lost_polls == 1 {
+                                let restarting_item = {
+                                    let g = self.state.lock().unwrap();
+                                    let mut cur = g
+                                        .machines
+                                        .iter()
+                                        .find(|m| m.id == link)
+                                        .cloned()
+                                        .unwrap_or_else(|| MachineUpdateItem {
+                                            id: link.to_string(),
+                                            name: name.to_string(),
+                                            is_local: false,
+                                            kind: kind.to_string(),
+                                            online: true,
+                                            ..Default::default()
+                                        });
+                                    cur.online = true;
+                                    cur.state = "updating".into();
+                                    cur.note = format!("Restarting {name} and waiting for it to reconnect…");
+                                    cur.app.state = "restarting".into();
+                                    cur.app.note = "Restarting and reconnecting…".into();
+                                    cur
+                                };
+                                self.update_machine_sync(link, restarting_item);
+                                self.publish(hub).await;
+                            }
+                            continue;
+                        }
+                        let msg = if waiting_reconnect {
+                            "Did not reconnect after restarting"
+                        } else {
+                            "Connection lost during update"
+                        };
+                        self.mark_peer_offline(hub, link, name, kind, msg).await;
                         break;
                     }
                 }
             }
             Err(why) => {
                 if code == 0 {
-                    self.mark_peer_offline(hub, link, name, "Machine is offline — skipped").await;
+                    self.mark_peer_offline(hub, link, name, kind, "Machine is offline — skipped").await;
                 } else {
+                    let msg = if is_unsupported_remote_update(code, &body) {
+                        unsupported_remote_update_note(name, kind)
+                    } else {
+                        why
+                    };
                     self.update_machine_sync(
                         link,
                         MachineUpdateItem {
                             id: link.to_string(),
                             name: name.to_string(),
                             is_local: false,
-                            kind: "computer".into(),
+                            kind: kind.to_string(),
                             os: String::new(),
                             online: true,
                             state: "failed".into(),
-                            note: why.clone(),
+                            note: msg.clone(),
                             app: AppUpdateItem {
                                 state: "failed".into(),
-                                note: why,
+                                note: msg,
                                 retryable: true,
                                 ..Default::default()
                             },
@@ -1424,16 +1532,18 @@ impl FleetUpdater {
                 }
             }
         }
+        // Automatically re-evaluate bot-move preflight after a peer update finishes or fails.
+        crate::net::homemove::on_fleet_update_finished(hub, link);
     }
 
-    async fn mark_peer_offline(&self, hub: &Arc<Hub>, link: &str, name: &str, note: &str) {
+    async fn mark_peer_offline(&self, hub: &Arc<Hub>, link: &str, name: &str, kind: &str, note: &str) {
         self.update_machine_sync(
             link,
             MachineUpdateItem {
                 id: link.to_string(),
                 name: name.to_string(),
                 is_local: false,
-                kind: "computer".into(),
+                kind: kind.to_string(),
                 os: String::new(),
                 online: false,
                 state: "offline".into(),
@@ -2076,5 +2186,36 @@ mod tests {
         assert!(!off.online);
         assert_eq!(off.state, "offline");
         assert!(off.note.contains("Offline"));
+    }
+
+    #[test]
+    fn unsupported_remote_update_detection_and_cloud_hub_guidance() {
+        assert!(is_unsupported_remote_update(501, "not implemented"));
+        assert!(is_unsupported_remote_update(403, "not something this machine shares"));
+        assert!(is_unsupported_remote_update(200, r#"{"ok":false,"error":"not something this machine does"}"#));
+        assert!(!is_unsupported_remote_update(401, "bad signature"));
+        assert!(!is_unsupported_remote_update(403, "not yours"));
+
+        let cloud_note = unsupported_remote_update_note("bot-home", "cloud");
+        assert!(cloud_note.contains("predates remote self-update"));
+        assert!(cloud_note.contains("host/AWS control plane"));
+        let desk_note = unsupported_remote_update_note("lab-box", "computer");
+        assert!(desk_note.contains("lab-box"));
+
+        let pkg_note = cloud_package_update_note("0.16.6");
+        assert!(pkg_note.contains("v0.16.6"));
+        assert!(pkg_note.contains("image-managed"));
+        assert!(!pkg_note.contains("apt upgrade"));
+
+        let restarting = MachineUpdateItem {
+            id: "L1".into(),
+            name: "cloud-vm".into(),
+            online: true,
+            state: "updating".into(),
+            app: AppUpdateItem { state: "restarting".into(), ..Default::default() },
+            ..Default::default()
+        };
+        let sum = summarize(&[restarting]);
+        assert_eq!(sum.in_progress, 1, "restarting peer must count as in_progress");
     }
 }

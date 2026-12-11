@@ -249,7 +249,9 @@ impl Agents {
         .await;
         for (id, name, url, r) in results {
             if let Ok((true, ref b)) = r {
-                crate::net::peerver::record_json(&self.hub.cfg.home, &id, b);
+                if crate::net::peerver::record_json(&self.hub.cfg.home, &id, b) {
+                    crate::net::homemove::recheck_preflight_soon(&self.hub, &id);
+                }
             }
             let mut row = machine_row(&id, &name, &url, r);
             if row.get("version").is_none() {
