@@ -57,7 +57,7 @@ fn model_rows(p: &Prefs, info: &Value) -> Value {
 }
 fn key_row(info: &Value, err: &str) -> Value {
     let key = info["voice.key"].as_str().unwrap_or("");
-    let note = if !err.is_empty() { err.to_string() } else if key.is_empty() { "For GPT-Live-Transcribe; stored in the local vault.".into() } else { format!("Saved: {key}. Paste a new one to replace it.") };
+    let note = if !err.is_empty() { err.to_string() } else if key.is_empty() { "OpenAI dictation; kept in the vault.".into() } else { format!("Saved: {key}. Paste a new one to replace it.") };
     let mut b = vec![btn("Save", "secret-save", &format!("@apikey\u{1f}{KEY_NAME}"), true)]; if !key.is_empty() { b.push(btn("Remove", "voice-op", "unkey", false)) }
     let mut r = json!({"label": "OpenAI API key", "note": note, "fields": [{"name": "kval", "hint": "sk-…", "secret": true, "vault": true, "value": ""}], "buttons": b});
     if !err.is_empty() { r["tone"] = json!("bad") }
@@ -67,7 +67,6 @@ fn mic_row(p: &Prefs, info: &Value) -> Value {
     let d = parsed(info, "voice.devices"); let cur = set(p, "voice.device", ""); let def = d["default"].as_str().unwrap_or("");
     let list = d["devices"].as_array().cloned().unwrap_or_default();
     let label = |name: &str| list.iter().find(|x| x["name"] == name).and_then(|x| x["label"].as_str().filter(|l| !l.is_empty())).unwrap_or(name).to_string();
-    let now = if cur.is_empty() { if def.is_empty() { "default microphone".to_string() } else { format!("default microphone ({})", label(def)) } } else { label(cur) };
     let mut b = vec![btn("Default", "setting", "voice.device=", cur.is_empty())];
     let mut opts = vec![json!({"value": "voice.device=", "label": if def.is_empty() { "Default".to_string() } else { format!("Default ({})", label(def)) }})];
     for x in &list {
@@ -76,7 +75,7 @@ fn mic_row(p: &Prefs, info: &Value) -> Value {
         b.push(btn(&lbl, "setting", &format!("voice.device={n}"), n == cur));
         opts.push(json!({"value": format!("voice.device={n}"), "label": lbl}));
     }
-    let mut r = row("Microphone", &format!("Input device on this machine ({now})."), b);
+    let mut r = row("Microphone", "Input device on this machine.", b);
     r["select"] = json!({
         "id": "vdevice",
         "action": "setting",
@@ -173,7 +172,7 @@ fn command_rows(p: &Prefs) -> Vec<Value> {
     let own = set(p, SEND, "").trim(); let off = own == "-"; let now = cmds::send_text(p);
     let note = if off { "Off. Enter phrases or press Default.".to_string() }
         else { format!("Say “{}” to auto-send after 3 s.", now.split(',').next().unwrap_or("").trim()) };
-    let b = vec![btn("Save", "voice-phrases", "", true), btn("Default", "setting", &format!("{SEND}="), own.is_empty()), btn("Off", "setting", &format!("{SEND}=-"), off)];
+    let b = vec![btn("Save", "voice-phrases", "", false), btn("Default", "setting", &format!("{SEND}="), own.is_empty()), btn("Off", "setting", &format!("{SEND}=-"), off)];
     let toggle = |label: &str, k: &str| { let on = set(p, k, "") == "on"; btn(label, "setting", &format!("{k}={}", if on { "" } else { "on" }), on) };
     let auto = set(p, AUTO, ""); let mut ab = vec![btn("Off", "setting", &format!("{AUTO}="), auto.is_empty())];
     for s in AUTO_CHOICES { ab.push(btn(&format!("{s} s"), "setting", &format!("{AUTO}={s}"), auto == s.to_string())) }
@@ -227,7 +226,7 @@ mod tests {
     }
     #[test] fn microphones_are_chips_by_their_labels() {
         let i = json!({"voice.devices": json!({"default":"a","devices":[{"name":"a","label":"Desk"},{"name":"b","label":""}]}).to_string()});
-        let r = rows(&prefs(&[]), &i, "", ""); let m = find(&r, "Microphone"); assert_eq!(labels(m), ["Default", "Desk", "b"]); assert_eq!(m["note"], "Input device on this machine (default microphone (Desk))."); assert_eq!(m["buttons"][0]["on"], true);
+        let r = rows(&prefs(&[]), &i, "", ""); let m = find(&r, "Microphone"); assert_eq!(labels(m), ["Default", "Desk", "b"]); assert_eq!(m["note"], "Input device on this machine."); assert_eq!(m["select"]["currentLabel"], "Default (Desk)"); assert_eq!(m["buttons"][0]["on"], true);
         let r = rows(&prefs(&[("voice.device", "b")]), &i, "", ""); assert_eq!(find(&r, "Microphone")["buttons"][2]["on"], true);
     }
     #[test] fn entries_and_learned_fixes_can_each_be_taken_out() {
