@@ -1,0 +1,3 @@
+#!/bin/sh
+# scp for Boat's CLI: as ./ssh (scp passes -o on to the ssh it starts).
+. "$(dirname "$0")/real.sh"; exec "$(bp_real scp)" -o PubkeyAcceptedAlgorithms=+ssh-ed25519 "$@"

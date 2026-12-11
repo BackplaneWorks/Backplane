@@ -12,6 +12,7 @@
 # Prints each build job's minutes at the end.
 set -euo pipefail
 repo=BackplaneWorks/Backplane; here=$(cd "$(dirname "$0")" && pwd)
+. "$here/lib-boat-ssh.sh"   # boat ssh works under a hardened ~/.ssh/config
 mode=${1:?usage: release-dispatch.sh dispatch [--ref REF] [-f k=v ...] | watch RUN_ID}; shift
 # gh 2.46 has no `gh variable get`: read the list once (a failure to read is fatal, never "unset": an empty answer started no machine on rc.2's first run)
 vars=$(gh variable list -R "$repo" --json name,value 2>&1) || { echo "release-dispatch: cannot read the repo variables: $vars" >&2; exit 1; }

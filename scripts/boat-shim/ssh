@@ -1,0 +1,4 @@
+#!/bin/sh
+# ssh for Boat's CLI (scripts/lib-boat-ssh.sh puts this folder first on PATH): the real ssh, with ssh-ed25519 accepted for public keys.
+# Boat signs in with an ed25519 key; a ~/.ssh/config `Host *` PubkeyAcceptedAlgorithms list without it never offers that key.
+. "$(dirname "$0")/real.sh"; exec "$(bp_real ssh)" -o PubkeyAcceptedAlgorithms=+ssh-ed25519 "$@"
