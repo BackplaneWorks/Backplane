@@ -233,8 +233,18 @@ impl Backplane {
         }
         let older = crate::string(&self.data["thread"], "historyOlder");
         if older.is_empty() || self.screens.find.pages >= PAGES { self.screens.find.going = None; return; } // the start of the thread: it is not there
-        if self.screens.paging.is_some() { return } // a page is on its way; this runs again when it lands
-        if self.tx.try_send(Command::History(older)).is_ok() { self.screens.paging = Some(std::time::Instant::now()); self.screens.find.pages += 1; }
+        if self.screens.paging.is_some()
+            || self.screens.paging_cursor.as_deref() == Some(older.as_str())
+            || self.screens.pages_read.contains(&super::history::page_mark(&older))
+        {
+            return;
+        }
+        if self.tx.try_send(Command::History(older.clone())).is_ok() {
+            self.screens.paging = Some(std::time::Instant::now());
+            self.screens.paging_cursor = Some(older);
+            self.screens.paging_error = None;
+            self.screens.find.pages += 1;
+        }
     }
 }
 

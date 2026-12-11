@@ -981,7 +981,7 @@ button.bp-proj-quick:hover { color: var(--accent); }
   min-height: 0;
   overflow-y: auto;
   overflow-anchor: none;
-  padding: 16px 24px 44px;
+  padding: 36px 24px 16px;
   display: flex;
   flex-direction: column;
 }
@@ -990,9 +990,10 @@ button.bp-proj-quick:hover { color: var(--accent); }
 }
 .bp-older-status {
   position: sticky;
-  top: 8px;
+  top: 6px;
   height: 0;
   overflow: visible;
+  transform: translateY(-28px);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -1046,27 +1047,22 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-older-retry:hover {
   background: var(--raise);
 }
-.bp-to-latest-anchor {
-  position: sticky;
-  bottom: 42px;
-  height: 0;
-  overflow: visible;
+.bp-to-latest-bar {
   display: flex;
   justify-content: center;
-  pointer-events: none;
-  z-index: 12;
+  padding: 4px 0 6px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
   flex-shrink: 0;
 }
 .bp-to-latest {
-  pointer-events: auto;
-  height: 28px;
+  height: 24px;
   padding: 0 12px;
-  font-size: 12px;
+  font-size: 11px;
   border: 1px solid var(--line);
   background: var(--raise);
   color: var(--text);
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 .bp-to-latest:hover {
   background: var(--panel);
