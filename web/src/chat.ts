@@ -614,11 +614,12 @@ export class ChatView {
     this.olderStatusEl.setAttribute("data-testid", "older-status");
     this.olderStatusEl.setAttribute("aria-live", "polite");
 
+    // Dedicated non-overlapping bottom strip for the jump-to-latest pill (never covers message text).
     this.latestAnchorEl = document.createElement("div");
-    this.latestAnchorEl.className = "bp-to-latest-anchor";
+    this.latestAnchorEl.className = "bp-to-latest-bar bp-hidden";
     this.latestBtn = document.createElement("button");
     this.latestBtn.type = "button";
-    this.latestBtn.className = "bp-to-latest bp-hidden";
+    this.latestBtn.className = "bp-to-latest";
     this.latestBtn.setAttribute("data-testid", "to-latest-btn");
     this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
     this.latestBtn.addEventListener("click", () => {
@@ -682,8 +683,8 @@ export class ChatView {
     this.grantNoticeHost = document.createElement("div");
     this.grantNoticeHost.className = "bp-chat-grant-notice";
     attachTimelineCopyHandler(this.scrollEl);
-    this.scrollEl.append(this.olderStatusEl, this.listEl, this.taskHost, this.grantNoticeHost, this.latestAnchorEl);
-    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl);
+    this.scrollEl.append(this.olderStatusEl, this.listEl, this.taskHost, this.grantNoticeHost);
+    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl, this.latestAnchorEl);
   }
 
   private renderGrantNotice(): void {
@@ -824,6 +825,7 @@ export class ChatView {
       this.scrollEl.scrollTop,
       this.scrollEl.clientHeight,
     );
+    this.latestAnchorEl.classList.toggle("bp-hidden", !show);
     this.latestBtn.classList.toggle("bp-hidden", !show);
   }
 
@@ -999,6 +1001,7 @@ export class ChatView {
     this.proposalModal.sync([]);
     this.renderBanners();
     this.renderOlderStatus();
+    this.latestAnchorEl.classList.add("bp-hidden");
     this.latestBtn.classList.add("bp-hidden");
     const el = document.createElement("div");
     el.className = "bp-empty-state";
@@ -1022,6 +1025,7 @@ export class ChatView {
     this.proposalModal.sync([]);
     this.renderBanners();
     this.renderOlderStatus();
+    this.latestAnchorEl.classList.add("bp-hidden");
     this.latestBtn.classList.add("bp-hidden");
     const box = document.createElement("div");
     box.className = "bp-empty-state";
@@ -1687,6 +1691,7 @@ export class ChatView {
     this.renderOlderStatus();
     if (!this.thread) {
       this.resetRowCaches();
+      this.latestAnchorEl.classList.add("bp-hidden");
       this.latestBtn.classList.add("bp-hidden");
       const empty = document.createElement("div");
       empty.className = "bp-empty-state";
@@ -1836,13 +1841,12 @@ export class ChatView {
         if (scrollRect.height > 0 && elRect.height > 0) {
           const newOffset = elRect.top - scrollRect.top;
           const drift = newOffset - anchor.viewportOffset;
-          if (Math.abs(drift) > 0.05) {
+          if (Math.abs(drift) > 0.01) {
             this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + drift);
-            // Second-pass correction for subpixel scrollTop clamping
-            const checkOffset = anchorMounted.el.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top;
-            const rem = checkOffset - anchor.viewportOffset;
-            if (Math.abs(rem) > 0.25) {
-              this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + rem);
+            // Absorb any sub-pixel scrollTop rounding remainder into topSpacerEl so anchor top is 0.000 px bit-identical.
+            const rem = (anchorMounted.el.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top) - anchor.viewportOffset;
+            if (Math.abs(rem) > 0.01 && Math.abs(rem) < 2.0 && win.topPx - rem >= 0) {
+              this.topSpacerEl.style.height = `${win.topPx - rem}px`;
             }
           }
         } else if (heightDeltaAboveAnchor !== 0) {

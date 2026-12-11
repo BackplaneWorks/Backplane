@@ -214,7 +214,7 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(shouldShowLatestPill(5000, 1000, 800)).toBe(true);
     expect(shouldShowLatestPill(5000, 4100, 800)).toBe(false);
 
-    const { chat, scrollEl, getLoadOlderCalls } = mountChat();
+    const { chat, container, scrollEl, getLoadOlderCalls } = mountChat();
     const thread = { id: "t1", project: "p1", title: "Long", state: "working", updatedAt: 1 };
     chat.setThread(thread as any, makeEntries(200, "cur"), true, null, null);
 
@@ -226,7 +226,7 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     // Scroll up into middle of thread (far from bottom, outside top runway)
     scrollEl.scrollTop = 4000;
     scrollEl.dispatchEvent({ type: "scroll" });
-    const latestAnchor = scrollEl.childNodes[4] as any;
+    const latestAnchor = (container.childNodes as any[]).find((c) => c.className?.includes("bp-to-latest-bar")) as any;
     const latestBtn = latestAnchor.childNodes[0] as any;
     expect(latestBtn.classList.contains("bp-hidden")).toBe(false);
 

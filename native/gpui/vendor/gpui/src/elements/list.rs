@@ -205,7 +205,9 @@ struct ListItemSummary {
     count: usize,
     rendered_count: usize,
     unrendered_count: usize,
+    unestimated_count: usize,
     height: Pixels,
+    measured_height: Pixels,
     has_focus_handles: bool,
 }
 
@@ -487,7 +489,7 @@ impl ListState {
         let drag_offset =
             // if dragging the scrollbar, we want to offset the point if the height changed
             content_height - state.scrollbar_drag_start_height.unwrap_or(content_height);
-        let offset = summary.height + avg * (summary.unrendered_count as f32) + logical_scroll_top.offset_in_item - drag_offset;
+        let offset = summary.height + avg * (summary.unestimated_count as f32) + logical_scroll_top.offset_in_item - drag_offset;
 
         Point::new(px(0.), -offset)
     }
@@ -502,7 +504,7 @@ impl StateInner {
     fn estimated_row_height(&self) -> Pixels {
         let s = self.items.summary();
         if s.rendered_count > 0 {
-            (s.height / s.rendered_count as f32).clamp(px(36.), px(240.))
+            (s.measured_height / s.rendered_count as f32).clamp(px(36.), px(240.))
         } else {
             px(84.)
         }
@@ -510,7 +512,7 @@ impl StateInner {
 
     fn estimated_total_height(&self) -> Pixels {
         let s = self.items.summary();
-        s.height + self.estimated_row_height() * (s.unrendered_count as f32)
+        s.height + self.estimated_row_height() * (s.unestimated_count as f32)
     }
 
     fn visible_range(&self, height: Pixels, scroll_top: &ListOffset) -> Range<usize> {
@@ -923,26 +925,49 @@ impl StateInner {
         let height = bounds.size.height;
 
         let padding = self.last_padding.unwrap_or_default();
-        let content_height = self.items.summary().height;
+        let content_height = self.estimated_total_height();
         let scroll_max = (content_height + padding.top + padding.bottom - height).max(px(0.));
         let drag_offset =
             // if dragging the scrollbar, we want to offset the point if the height changed
             content_height - self.scrollbar_drag_start_height.unwrap_or(content_height);
         let new_scroll_top = (point.y - drag_offset).abs().max(px(0.)).min(scroll_max);
 
-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
+        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max && scroll_max > px(0.) {
             self.logical_scroll_top = None;
-        } else {
+        } else if self.items.summary().unestimated_count == 0 {
             let (start, _, _) =
                 self.items
                     .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
 
             let item_ix = start.count;
-            let offset_in_item = new_scroll_top - start.height;
+            let offset_in_item = (new_scroll_top - start.height).max(px(0.));
             self.logical_scroll_top = Some(ListOffset {
                 item_ix,
                 offset_in_item,
             });
+        } else {
+            // Map proportional scrollbar offset smoothly across measured + unestimated items.
+            let avg = self.estimated_row_height();
+            let count = self.items.summary().count;
+            let mut acc = px(0.);
+            let mut chosen = ListOffset { item_ix: count.saturating_sub(1), offset_in_item: px(0.) };
+            for (ix, item) in self.items.iter().enumerate() {
+                let h = match item {
+                    ListItem::Measured { size, .. } => size.height,
+                    ListItem::Unmeasured { estimated_height, .. } => {
+                        if *estimated_height > px(0.) { *estimated_height } else { avg }
+                    }
+                };
+                if acc + h > new_scroll_top || ix + 1 == count {
+                    chosen = ListOffset {
+                        item_ix: ix,
+                        offset_in_item: (new_scroll_top - acc).clamp(px(0.), h),
+                    };
+                    break;
+                }
+                acc += h;
+            }
+            self.logical_scroll_top = Some(chosen);
         }
     }
 }
@@ -1166,7 +1191,9 @@ impl sum_tree::Item for ListItem {
                 count: 1,
                 rendered_count: 0,
                 unrendered_count: 1,
+                unestimated_count: usize::from(*estimated_height == px(0.)),
                 height: *estimated_height,
+                measured_height: px(0.),
                 has_focus_handles: focus_handle.is_some(),
             },
             ListItem::Measured {
@@ -1175,7 +1202,9 @@ impl sum_tree::Item for ListItem {
                 count: 1,
                 rendered_count: 1,
                 unrendered_count: 0,
+                unestimated_count: 0,
                 height: size.height,
+                measured_height: size.height,
                 has_focus_handles: focus_handle.is_some(),
             },
         }
@@ -1191,7 +1220,9 @@ impl sum_tree::ContextLessSummary for ListItemSummary {
         self.count += summary.count;
         self.rendered_count += summary.rendered_count;
         self.unrendered_count += summary.unrendered_count;
+        self.unestimated_count += summary.unestimated_count;
         self.height += summary.height;
+        self.measured_height += summary.measured_height;
         self.has_focus_handles |= summary.has_focus_handles;
     }
 }
@@ -1361,12 +1392,24 @@ mod test {
         let max_before = state.max_offset_for_scrollbar().height;
         assert!(max_before > px(0.));
 
-        // In-place splice on the last item (streaming update) must NOT collapse measured height
+        // In-place splice on the last item (streaming update) must NOT collapse measured height or double-count
+        let height_before = state.0.borrow().items.summary().height;
+        let est_before = state.0.borrow().estimated_total_height();
         state.splice(29..30, 1);
-        assert_eq!(state.0.borrow().items.summary().height, state.0.borrow().items.summary().height);
-        assert!(state.0.borrow().items.summary().height >= px(200.));
+        assert_eq!(state.0.borrow().items.summary().height, height_before);
+        assert_eq!(state.0.borrow().estimated_total_height(), est_before);
 
-        // Scrolling UP by 120px from bottom-follow must break follow immediately (item_ix < 30)
+        // Scrollbar thumb drag on a partially measured list maps smoothly across unmeasured items
+        state.scrollbar_drag_started();
+        let drag_max = state.max_offset_for_scrollbar().height;
+        state.set_offset_from_scrollbar(point(px(0.), -(drag_max * 0.25)));
+        let dragged = state.logical_scroll_top();
+        assert!(dragged.item_ix > 0 && dragged.item_ix < 20, "expected proportional mid-top drag, got {dragged:?}");
+        state.scrollbar_drag_ended();
+
+        // Reset back to bottom-follow, then verify scrolling UP by 120px breaks follow immediately
+        state.scroll_to(gpui::ListOffset { item_ix: 30, offset_in_item: px(0.) });
+        state.0.borrow_mut().logical_scroll_top = None;
         state.scroll_by(px(-120.));
         let top = state.logical_scroll_top();
         assert!(top.item_ix < 30, "expected PageUp/scroll_by(-120) to break bottom-follow, got {top:?}");
