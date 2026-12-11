@@ -1,0 +1,6 @@
+return 0 FAIL 2
+loop 1 PASS area2=25
+return 2 PASS
+moat 3 PASS
+moat 4 FAIL 0:2 2:1
+keepout3d 5 PASS

@@ -950,6 +950,7 @@ fn doc_bytes(f: &project::Files, s: &str) -> u64 { std::fs::metadata(if s == "dr
 
 async fn finish(hub: &Arc<Hub>, pro: &str, s: &str, rev: &str, o: Outcome, took: u64) {
     { let k = format!("{pro}|{s}"); RUNNING.lock().unwrap().retain(|r| r.0 != k); }
+    let ran = matches!(o, Some(Ok(_)));
     {
         let mut m = state().lock().unwrap();
         let Some(p) = m.get_mut(pro) else { return };
@@ -963,7 +964,24 @@ async fn finish(hub: &Arc<Hub>, pro: &str, s: &str, rev: &str, o: Outcome, took:
         save(hub, pro, p);
     }
     publish(hub, pro).await;
+    if s == "drc" && ran { formal_after_drc(hub, pro).await }
     wake();
+}
+/// The proved invariants (kicad/formal: what DRC does not check, each check sound by a Lean theorem) of a board that has a rules
+/// file beside it (`<board>.kicad_formal`), as their own source, read again after each DRC of the board. No rules file: nothing.
+async fn formal_after_drc(hub: &Arc<Hub>, pro: &str) {
+    let Some(pcb) = with(pro, |p| p.files.pcb.clone()).filter(|p| !p.is_empty()) else { return };
+    let path = std::path::PathBuf::from(pcb);
+    if !super::formal::rules_path(&path).is_file() { return }
+    let fs = tokio::task::spawn_blocking(move || super::formal::check_file(&path)).await.unwrap_or_default();
+    let _ = set_findings(hub, pro, super::formal::SOURCE, fs.iter().map(formal_finding).collect(), json!({"label": "Proved invariants"})).await;
+}
+/// A proved check's finding in the list's form: its invariant as the rule, its place as the anchor.
+pub fn formal_finding(f: &super::checks::Finding) -> Finding {
+    let rule = f.kind.strip_prefix("formal/").unwrap_or(&f.kind).to_string();
+    Finding { severity: f.severity.clone(), title: format!("Proved invariant broken: {rule}"), rule, detail: f.text.clone(),
+        anchors: if f.place.is_empty() { vec![] } else { vec![fd::Anchor { doc: "pcb".into(), text: f.place.clone(), ..Default::default() }] },
+        fix: "Move the copper or parts named here, or change the rule in the board's .kicad_formal file if the design intent changed".into(), ..Default::default() }
 }
 
 // Requests -----------------------------------------------------------------------------------------------------------------------

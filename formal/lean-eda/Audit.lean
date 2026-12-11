@@ -54,6 +54,7 @@ elab "#audit_eda" : command => do
 #print axioms Eda.checkMoat_sound
 #print axioms Eda.padInMoat_witness
 #print axioms Eda.checkCreepage_sound
+#print axioms Eda.checkCreepage3_sound
 #print axioms Eda.checkReturn_sound
 #print axioms Eda.checkStitch_iff
 #print axioms Eda.checkLoop_sound

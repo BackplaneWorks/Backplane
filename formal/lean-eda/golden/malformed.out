@@ -1,0 +1,16 @@
+error bad record: track (3 fields)
+error non-integer field in: via
+error bad record: moat (6 fields)
+error bad record: nonsense (0 fields)
+error bad record: loop (9 fields)
+error non-integer field in: amp
+moat 2 PASS
+pdn 1 FAIL value=0 cut=0 cert=cut
+moat 4 PASS
+ival 1 none
+isqrt 1 0
+stack 3 PASS lo=0 hi=0
+refine 1 PASS
+schgeom 2 PASS
+keepout3d 5 PASS
+moat 5 PASS

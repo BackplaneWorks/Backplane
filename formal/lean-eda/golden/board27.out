@@ -1,0 +1,6 @@
+moat 0 FAIL 0:1 2:1
+stitch 1 PASS
+moat 2 FAIL 0:1 2:1
+return 3 PASS
+keepout3d 4 PASS
+keepout3d 5 PASS

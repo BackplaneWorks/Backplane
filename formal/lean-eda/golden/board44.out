@@ -1,0 +1,6 @@
+return 0 PASS
+keepout3d 1 FAIL 0:1
+keepout3d 2 FAIL 0:1
+keepout3d 3 FAIL 0:1
+keepout3d 4 FAIL 0:1
+moat 5 PASS

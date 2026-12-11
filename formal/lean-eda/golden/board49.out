@@ -1,0 +1,6 @@
+stitch 0 FAIL 1
+return 1 FAIL 0
+return 2 PASS
+loop 3 PASS area2=0
+moat 4 FAIL 1:0 2:0
+stitch 5 FAIL 0 2

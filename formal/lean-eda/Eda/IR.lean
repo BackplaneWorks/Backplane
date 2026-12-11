@@ -23,6 +23,7 @@ inductive Spec where
   | loop (s : LoopSpec)
   | keepout3d (id : Nat)
   | creep (s : CreepSpec)
+  | creep3 (s : Creep3Spec)
   | pdn (s : PdnSpec)
   | decap (s : DecapSpec)
   | imp (s : ImpSpec)
@@ -106,6 +107,8 @@ def addLine (m : Model) (kw : String) (a : List Int) : Model :=
   | "keepout3d", [id] => spec (.keepout3d (n id))
   | "creep", [id, req, ax, ay, bx, by_, sx0, sy0, sx1, sy1] =>
     spec (.creep ⟨n id, ⟨ax, ay⟩, ⟨bx, by_⟩, ⟨sx0, sy0, sx1, sy1⟩, req⟩)
+  | "creep3", [id, req, ax, ay, bx, by_, sx0, sy0, sx1, sy1, t, opp] =>
+    spec (.creep3 ⟨⟨n id, ⟨ax, ay⟩, ⟨bx, by_⟩, ⟨sx0, sy0, sx1, sy1⟩, req⟩, t, opp != 0⟩)
   | "pdn", id :: nn :: src :: dst :: req :: es => spec (.pdn ⟨n id, n nn, triples es, n src, n dst, req⟩)
   | "decap", id :: nn :: src :: cap :: pin :: maxDist :: slack :: es =>
     spec (.decap ⟨n id, n nn, triples es, n src, n cap, n pin, maxDist, slack⟩)
@@ -152,11 +155,12 @@ def parse (text : String) : Model :=
 
 def verdict (ok : Bool) : String := if ok then "PASS" else "FAIL"
 
+/-- Items are printed once each (a diagonal track is several collinear pieces with one id). -/
 def pairs2 (l : List (Nat × Nat)) : String :=
-  String.join (l.map fun (a, b) => s!" {a}:{b}")
+  String.join (l.eraseDups.map fun (a, b) => s!" {a}:{b}")
 def pairs3 (l : List (Nat × Nat × Nat)) : String :=
   String.join (l.map fun (a, b, c) => s!" {a}:{b}:{c}")
-def ids (l : List Nat) : String := String.join (l.map fun a => s!" {a}")
+def ids (l : List Nat) : String := String.join (l.eraseDups.map fun a => s!" {a}")
 
 /-- One verdict line per spec. Every `PASS` is backed by the corresponding `*_sound` theorem. -/
 def report (m : Model) (s : Spec) : String :=
@@ -168,6 +172,7 @@ def report (m : Model) (s : Spec) : String :=
     s!"loop {x.id} {verdict (checkLoop m.board x)} area2={area2 x.poly}{pairs2 (loopViolations m.board x)}"
   | .keepout3d id => s!"keepout3d {id} {verdict (checkKeepout3D m.boxes)}{pairs2 (collisions m.boxes)}"
   | .creep x => s!"creep {x.id} {verdict (checkCreepage x)} bound={creepBound x}"
+  | .creep3 x => s!"creep3 {x.base.id} {verdict (checkCreepage3 x)} bound={creepBound3 x}"
   | .pdn x =>
     let r := pdnAnalyse x
     let cut := cutCap3 (cutSide r) x.edges

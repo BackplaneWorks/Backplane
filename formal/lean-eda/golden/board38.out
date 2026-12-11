@@ -1,0 +1,6 @@
+loop 0 PASS area2=0
+moat 1 PASS
+moat 2 FAIL 1:1
+stitch 3 PASS
+moat 4 PASS
+moat 5 PASS

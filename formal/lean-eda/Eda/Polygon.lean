@@ -261,14 +261,69 @@ theorem crosses_step_v {a b : Pt} {m : Rect} (h : Avoid a b m) (p q : Pt) (hp : 
   revert key
   cases crosses a b p <;> cases crosses a b q <;> cases stepPot p a <;> cases stepPot p b <;> simp
 
-/-- All edges of the polygon avoid the rectangle. -/
+/-! ### Seams
+
+A filled zone with holes is written as one outline: each hole is joined to the outer boundary by a
+*seam*, a segment walked once in each direction. A seam bounds nothing — its two passes cancel in
+every parity count — so the edges that matter are those left after cancelling such pairs. -/
+
+/-- One step of seam cancellation: an edge meets its own reverse and both go. -/
+def cancelStep (e : Pt × Pt) (r : List (Pt × Pt)) : List (Pt × Pt) :=
+  if (e.2, e.1) ∈ r then r.erase (e.2, e.1) else e :: r
+
+/-- The edges of a cycle with every seam (an edge and its reverse) removed. -/
+def cancel : List (Pt × Pt) → List (Pt × Pt)
+  | [] => []
+  | e :: es => cancelStep e (cancel es)
+
+theorem par_erase (f : Pt × Pt → Bool) (x : Pt × Pt) :
+    ∀ l : List (Pt × Pt), x ∈ l → par f l = (f x ^^ par f (l.erase x)) := by
+  intro l
+  induction l with
+  | nil => intro h; cases h
+  | cons y ys ih =>
+    intro h
+    by_cases hxy : y = x
+    · subst hxy; simp [par]
+    · have hx : x ∈ ys := by
+        rcases List.mem_cons.mp h with h' | h'
+        · exact absurd h'.symm hxy
+        · exact h'
+      have e : (y :: ys).erase x = y :: ys.erase x := by
+        simp [hxy]
+      rw [e]; simp only [par]; rw [ih hx]
+      cases f y <;> cases f x <;> cases par f (ys.erase x) <;> rfl
+
+/-- **Seams are invisible to any direction-blind parity count.** -/
+theorem par_cancel (f : Pt × Pt → Bool) (hf : ∀ a b : Pt, f (a, b) = f (b, a)) :
+    ∀ es : List (Pt × Pt), par f (cancel es) = par f es := by
+  intro es
+  induction es with
+  | nil => rfl
+  | cons e es ih =>
+    simp only [cancel, cancelStep, par]
+    by_cases h : (e.2, e.1) ∈ cancel es
+    · simp only [h, ↓reduceIte]; rw [← ih, par_erase f _ _ h, hf e.2 e.1]
+      cases f (e.1, e.2) <;> cases par f ((cancel es).erase (e.2, e.1)) <;> rfl
+    · simp only [h, ↓reduceIte, par]; rw [ih]
+
+/-- The edges of the polygon that bound something: its cycle without the seams. -/
+def boundary (poly : List Pt) : List (Pt × Pt) := cancel (edges poly)
+
+theorem insideEO_boundary (poly : List Pt) (p : Pt) :
+    insideEO poly p = par (fun e => crosses e.1 e.2 p) (boundary poly) := by
+  simp only [insideEO, boundary]
+  exact (par_cancel (fun e => crosses e.1 e.2 p) (fun a b => crosses_symm a b p) _).symm
+
+/-- Every bounding edge of the polygon avoids the rectangle (seams may run through it). -/
 def polyAvoidsRect (poly : List Pt) (m : Rect) : Bool :=
-  (edges poly).all fun e => segAvoidsRect e.1 e.2 m
+  (boundary poly).all fun e => segAvoidsRect e.1 e.2 m
 
 theorem insideEO_step_h {poly : List Pt} {m : Rect} (h : polyAvoidsRect poly m = true)
     (p q : Pt) (hp : p ∈ m) (hq : q ∈ m) (hx : q.x = p.x + 1) (hy : q.y = p.y) :
     insideEO poly p = insideEO poly q := by
   simp only [polyAvoidsRect, List.all_eq_true] at h
+  rw [insideEO_boundary, insideEO_boundary]
   exact par_congr fun e he => crosses_step_h (avoid_of_segAvoidsRect (h e he)) p q hp hq hx hy
 
 theorem insideEO_step_v {poly : List Pt} {m : Rect} (h : polyAvoidsRect poly m = true)
@@ -276,9 +331,13 @@ theorem insideEO_step_v {poly : List Pt} {m : Rect} (h : polyAvoidsRect poly m =
     insideEO poly p = insideEO poly q := by
   simp only [polyAvoidsRect, List.all_eq_true] at h
   have e1 : (insideEO poly p ^^ insideEO poly q) = false := by
-    simp only [insideEO]; rw [par_xor]
+    rw [insideEO_boundary, insideEO_boundary, par_xor]
     rw [par_congr (f' := fun e => stepPot p e.1 ^^ stepPot p e.2)
       (fun e he => crosses_step_v (avoid_of_segAvoidsRect (h e he)) p q hp hq hx hy)]
+    -- the potential's coboundary is direction-blind, so the seams drop out of it too
+    simp only [boundary]
+    rw [par_cancel (fun e => stepPot p e.1 ^^ stepPot p e.2)
+      (fun a b => by cases stepPot p a <;> cases stepPot p b <;> rfl)]
     exact par_coboundary (stepPot p) poly
   revert e1; cases insideEO poly p <;> cases insideEO poly q <;> simp
 
@@ -308,7 +367,7 @@ theorem insideEO_shift_y {poly : List Pt} {m : Rect} (h : polyAvoidsRect poly m 
     rw [ih p hp hmid]
     exact insideEO_step_v h _ _ hmid hq rfl (by simp only [Int.natCast_add]; omega)
 
-/-- **Box lemma (discrete Jordan).** If no edge of the polygon touches the rectangle, the
+/-- **Box lemma (discrete Jordan).** If no bounding edge of the polygon touches the rectangle, the
 even–odd parity is constant over all lattice points of the rectangle. -/
 theorem insideEO_const_on_box {poly : List Pt} {m : Rect} (h : polyAvoidsRect poly m = true)
     (c p : Pt) (hc : c ∈ m) (hp : p ∈ m) : insideEO poly c = insideEO poly p := by

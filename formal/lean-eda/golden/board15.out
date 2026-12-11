@@ -1,0 +1,6 @@
+keepout3d 0 PASS
+keepout3d 1 PASS
+keepout3d 2 PASS
+loop 3 FAIL area2=-142 0:3 1:0 1:1 1:4
+keepout3d 4 PASS
+keepout3d 5 PASS

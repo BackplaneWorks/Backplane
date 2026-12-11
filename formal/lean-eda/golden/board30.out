@@ -1,0 +1,6 @@
+loop 0 PASS area2=0
+moat 1 FAIL 0:0 3:0 3:2
+moat 2 PASS
+loop 3 FAIL area2=-249 0:3
+keepout3d 4 PASS
+moat 5 FAIL 3:0 3:2

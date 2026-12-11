@@ -1,0 +1,15 @@
+sheet 0 1 10
+slabel 0 0 0 0 0 40
+sbox 0 0 40 40 45 47
+sheet 1 1 10
+slabel 1 0 0 0 30 20
+sbox 1 0 40 40 45 47
+sheet 2 2 10
+swire 2 99 1 0 50 10 0
+slabel 2 0 0 0 30 20
+sbox 2 0 40 40 45 47
+refine 0 0 1
+refine 1 0 2
+refine 2 2 1
+schgeom 3 0
+schgeom 4 2

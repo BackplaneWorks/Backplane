@@ -1,0 +1,11 @@
+track 0 1 0 9 2 -9 2 2
+via 0 0 8 10 3 0 1
+via 1 1 -5 -14 7 2 3
+pad 0 1 0 1 -5 -7 -1 5
+fill 0 1 2 -2 6 1 6 1 7 -2 7 -2 6 -1 7 -1 6 0 6 0 7 -1 7
+keepout3d 0
+return 1 0 0 2 1
+keepout3d 2
+stitch 3 1 2 1
+moat 4 2 2 -14 11 -13 11
+return 5 0 1 0 0
