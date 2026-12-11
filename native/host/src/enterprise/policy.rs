@@ -2021,7 +2021,7 @@ impl PolicyState {
 
             // Hardware / KiCad / Altium / SolidCraft / Plan
             "viewer_show" | "viewer_render" | "kicad_ipc_status" | "altium_status"
-            | "review_comments" | "plan_get" | "fab_profile" => {
+            | "review_comments" | "plan_get" | "fab_profile" | "gerber_verify" => {
                 self.check_capability(Capability::BoardsRead)
             }
             "review_comment" => self.check_capability(Capability::BoardsComment),

@@ -48,6 +48,20 @@ pub fn md(run: &Value, notes: &str) -> String {
     let fs: Vec<&Value> = run["findings"].as_array().into_iter().flatten().collect();
     let mut s = format!("# Design review\n\n{} · scope {} · {} must change, {} should, {} notes\n", run["verdict"].as_str().unwrap_or(""), run["scope"].as_str().unwrap_or(""), run["counts"]["error"], run["counts"]["warning"], run["counts"]["info"]);
     { let n = drc_note(run); if !n.is_empty() { s.push_str(&format!("\nDRC: {n}.\n")) } }
+    if let Some(g) = run.get("gerber_iso").filter(|v| v.is_object()) {
+        let verdict = g["verdict"].as_str().unwrap_or("");
+        let set = g["set"].as_str().unwrap_or("");
+        let src = g["netlist_source"].as_str().unwrap_or("");
+        let pads = g["stats"]["pads"].as_u64().unwrap_or(0);
+        let nets = g["stats"]["nets_schematic"].as_u64().unwrap_or(0);
+        let sh = g["shorts"].as_array().map_or(0, Vec::len);
+        let op = g["opens"].as_array().map_or(0, Vec::len);
+        if verdict == "certified" {
+            s.push_str(&format!("\nGerber netlist ({set}, {src}): certified · {pads} pads on {nets} nets.\n"));
+        } else if !verdict.is_empty() {
+            s.push_str(&format!("\nGerber netlist ({set}, {src}): {verdict} · {sh} short{}, {op} open{}.\n", if sh == 1 { "" } else { "s" }, if op == 1 { "" } else { "s" }));
+        }
+    }
     for (sev, head) in [("error", "Must change"), ("warning", "Should"), ("info", "Notes")] {
         let xs: Vec<&&Value> = fs.iter().filter(|f| f["severity"] == sev).collect();
         if xs.is_empty() { continue }
@@ -215,6 +229,138 @@ async fn drc_erc(hub: &Arc<Hub>, pro: &str, wait: bool) -> (Vec<Finding>, Vec<St
     (out, skipped, json!({"drc": sum["drc"]["rev"], "erc": sum["erc"]["rev"]}))
 }
 
+/// Exact-geometry (integer nanometre) Gerber-to-netlist isomorphism check for a project's newest Gerber set.
+/// In `full` / `order` scope, exports the saved schematic's netlist via `kicad-cli` when available (checking pin swaps and missing pads
+/// in addition to copper/polarity/drill faults); otherwise checks copper against the Gerbers' own X2 net attributes.
+pub async fn outputs_iso(hub: &Arc<Hub>, root: &Path, use_schematic: bool) -> (Vec<Finding>, Vec<String>, Option<Value>) {
+    use crate::files::kicad::gerber::{self, iso_verify};
+    let set_dir = {
+        let r = root.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let (o, _) = newest_outputs(&r);
+            o.map(|o| r.join(o.dir)).or_else(|| gerber::default_set(&r))
+        }).await.unwrap_or(None)
+    };
+    let Some(set_dir) = set_dir else { return (vec![], vec![], None) };
+    let set_rel = set_dir.strip_prefix(root).unwrap_or(&set_dir).to_string_lossy().replace('\\', "/");
+    let mut skipped: Vec<String> = vec![];
+    let mut sch_net: Option<(iso_verify::Netlist, &'static str)> = None;
+    let sch_path = crate::files::kicad::project::read(&root.to_string_lossy()).sch;
+    if use_schematic && !sch_path.is_empty() {
+        match crate::files::kicad::checkrun::export_netlist(hub, &sch_path).await {
+            Ok(tmp_net) => {
+                let text = std::fs::read_to_string(&tmp_net).ok();
+                let _ = std::fs::remove_file(&tmp_net);
+                if let Some(t) = text {
+                    let parsed = iso_verify::Netlist::parse(&t);
+                    if !parsed.pin_net.is_empty() { sch_net = Some((parsed, "schematic")); }
+                }
+            }
+            Err(e) => skipped.push(format!("Outputs schematic netlist parity: {e} (checked copper against Gerber X2 net attributes instead)")),
+        }
+    } else if !use_schematic && !sch_path.is_empty() {
+        skipped.push("Outputs schematic netlist parity: full/order review exports the schematic netlist (save scope checks Gerber copper against X2 net attributes)".into());
+    }
+    let root_buf = root.to_path_buf();
+    let set_rel2 = set_rel.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        let b = gerber::iso_board_in(&set_dir, Some(&root_buf));
+        if b.layers.is_empty() { return Err(format!("Outputs netlist isomorphism: {set_rel2} has no copper Gerber layers")) }
+        if !iso_verify::has_x2_pads(&b) {
+            return Err(format!("Outputs netlist isomorphism: {set_rel2} has no Gerber X2 pad attributes (TO.P); re-export with X2 attributes enabled for exact short/open verification"));
+        }
+        let own;
+        let (sch, src) = match &sch_net {
+            Some((n, s)) => (n, *s),
+            None => { own = iso_verify::Netlist::from_attrs(&b); (&own, "x2_attrs") }
+        };
+        let x = iso_verify::extract(&b);
+        let r = iso_verify::verify_with(&b, &x, sch, None);
+        let mut fs = crate::files::kicad::checkrun::iso_findings("outputs", &set_rel2, &r);
+        fd::assign_ids(&mut fs);
+        let summary = gerber::iso_report_json(&r, &set_rel2, src, b.off_grid);
+        Ok((fs, summary))
+    }).await;
+    match res {
+        Ok(Ok((fs, summary))) => (fs, skipped, Some(summary)),
+        Ok(Err(why)) => { skipped.push(why); (vec![], skipped, None) }
+        Err(_) => { skipped.push("Outputs netlist isomorphism: verification task failed".into()); (vec![], skipped, None) }
+    }
+}
+
+/// Verify a Gerber output set with exact-geometry (nm) netlist isomorphism (`gerber_verify` MCP tool).
+pub async fn verify_gerbers(
+    hub: &Arc<Hub>,
+    root: &Path,
+    path: Option<&str>,
+    netlist: Option<&str>,
+    audit: Option<bool>,
+) -> Result<Value, String> {
+    use crate::files::kicad::gerber::{self, iso_verify};
+    let canon_root = crate::plat::fs::canonicalize(root).map_err(|e| format!("cannot resolve project root: {e}"))?;
+    let set_dir = match path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let candidate = if Path::new(raw).is_absolute() { PathBuf::from(raw) } else { root.join(raw) };
+            gerber::canon_in(&candidate, &canon_root).ok_or_else(|| format!("Gerber path {raw:?} is missing or outside the project folder"))?
+        }
+        None => {
+            let r = root.to_path_buf();
+            let found = tokio::task::spawn_blocking(move || gerber::default_set(&r)).await.unwrap_or(None);
+            let p = found.ok_or_else(|| "no Gerber output folder found under mfg/ or gerbers/ in this project (pass `path` to specify one)".to_string())?;
+            gerber::canon_in(&p, &canon_root).ok_or_else(|| "Gerber folder is outside the project root".to_string())?
+        }
+    };
+    let set_rel = set_dir.strip_prefix(&canon_root).unwrap_or(&set_dir).to_string_lossy().replace('\\', "/");
+    let mut netlist_note = String::new();
+    let sch_net: Option<(iso_verify::Netlist, &'static str)> = match netlist.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let candidate = if Path::new(raw).is_absolute() { PathBuf::from(raw) } else { root.join(raw) };
+            let canon_net = gerber::canon_in(&candidate, &canon_root).ok_or_else(|| format!("netlist path {raw:?} is missing or outside the project folder"))?;
+            let text = std::fs::read_to_string(&canon_net).map_err(|e| format!("cannot read netlist {raw:?}: {e}"))?;
+            Some((iso_verify::Netlist::parse(&text), "file"))
+        }
+        None => {
+            let sch_path = crate::files::kicad::project::read(&root.to_string_lossy()).sch;
+            if !sch_path.is_empty() {
+                match crate::files::kicad::checkrun::export_netlist(hub, &sch_path).await {
+                    Ok(tmp_net) => {
+                        let text = std::fs::read_to_string(&tmp_net).ok();
+                        let _ = std::fs::remove_file(&tmp_net);
+                        text.map(|t| (iso_verify::Netlist::parse(&t), "schematic")).filter(|(n, _)| !n.pin_net.is_empty())
+                    }
+                    Err(e) => {
+                        netlist_note = format!("schematic netlist export unavailable ({e}); verified against Gerber X2 net attributes");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        }
+    };
+    let root_buf = canon_root.clone();
+    let set_rel2 = set_rel.clone();
+    tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let b = gerber::iso_board_in(&set_dir, Some(&root_buf));
+        if b.layers.is_empty() {
+            return Ok(json!({"verdict": "skipped", "set": set_rel2, "reason": "no copper Gerber layers found in this folder"}));
+        }
+        if !iso_verify::has_x2_pads(&b) {
+            return Ok(json!({"verdict": "skipped", "set": set_rel2, "reason": "Gerbers have no X2 pad attributes (TO.P); re-export with Gerber X2 attributes enabled for exact netlist isomorphism verification"}));
+        }
+        let own;
+        let (sch, src) = match &sch_net {
+            Some((n, s)) => (n, *s),
+            None => { own = iso_verify::Netlist::from_attrs(&b); (&own, "x2_attrs") }
+        };
+        let x = iso_verify::extract(&b);
+        let r = iso_verify::verify_with(&b, &x, sch, audit);
+        let mut out = gerber::iso_report_json(&r, &set_rel2, src, b.off_grid);
+        if !netlist_note.is_empty() { out["netlist_note"] = json!(netlist_note); }
+        Ok(out)
+    }).await.map_err(|_| "gerber verification failed".to_string())?
+}
+
 /// Fab.review.run: a run of the scope ("save": the file checks only; "full" and "order": DRC and ERC fresh too), kept, written and published.
 pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, String> {
     let t0 = crate::hub::now_ms();
@@ -241,11 +387,15 @@ pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, Stri
             skipped.retain(|x| !x.starts_with("Outputs against the board: a fresh export"));
         }
     }
+    let (iso_fs, iso_skip, iso_json) = outputs_iso(hub, root, scope != "save").await;
+    fs.extend(iso_fs);
+    skipped.extend(iso_skip);
     if scope == "save" { skipped.push("Agent-judged checks (datasheets against footprints): on demand and before an order".into()) }
     let r = root.to_path_buf(); let (scope2, skipped2) = (scope.to_string(), skipped.clone());
     let v = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let fp = crate::settings::order::fingerprint(&r);
         let mut v = run_json(crate::agents::now_s(), &scope2, &fp, &rev, &fs, &skipped2, crate::hub::now_ms() - t0);
+        if let Some(iso) = iso_json { v["gerber_iso"] = iso; }
         // the agent-judged section stays while the design is the one it judged
         if let Some(old) = std::fs::read_to_string(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) { if old["judged"]["fingerprint"] == json!(fp) { v["judged"] = old["judged"].clone() } }
         if !crate::copy::on() {
@@ -294,8 +444,10 @@ pub fn current(root: &Path) -> Option<Value> {
 /// The tool's answer: the run's summary and its findings (the first `max`), each with its id, severity in the review's words, where and the fix.
 pub fn answer(v: &Value, max: usize) -> Value {
     let fs: Vec<Value> = v["findings"].as_array().into_iter().flatten().take(max).map(|f| { let mut f = f.clone(); f["level"] = json!(level(f["severity"].as_str().unwrap_or(""))); f }).collect();
-    json!({"verdict": v["verdict"], "scope": v["scope"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"], "findings": fs,
-        "more": v["findings"].as_array().map_or(0, |a| a.len().saturating_sub(max)), "written": [".backplane/review.md", FILE]})
+    let mut out = json!({"verdict": v["verdict"], "scope": v["scope"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"], "findings": fs,
+        "more": v["findings"].as_array().map_or(0, |a| a.len().saturating_sub(max)), "written": [".backplane/review.md", FILE]});
+    if v["gerber_iso"].is_object() { out["gerber_iso"] = v["gerber_iso"].clone(); }
+    out
 }
 
 /// The evidence an agent judges (scope "judged"): the parts worth checking against their datasheets, what to do, and how to answer.
@@ -341,22 +493,44 @@ pub async fn judged_record(hub: &Arc<Hub>, root: &Path, a: &Value) -> Result<Val
 pub struct Tools(pub Arc<Hub>);
 pub const TOOL: &str = "design_review";
 pub const JUDGED: &str = "design_review_judged";
+pub const GERBER_VERIFY: &str = "gerber_verify";
+pub fn gerber_verify_def() -> Value {
+    json!({
+        "name": GERBER_VERIFY,
+        "description": "Verify a Gerber/Excellon fabrication output set with exact integer-nanometre copper-to-netlist isomorphism (spanning-forest connectedness and Farkas separation certificates). Detects sub-micron sliver shorts, clear-polarity (LPC) hairline cuts, unplated/missing vias, and schematic-vs-Gerber pin swaps that raster visual comparison misses. Returns verdict (certified|failed|inconclusive|skipped), exact integer nm and board-mm coordinates, net names, pad pairs, conductor crossing chains for shorts, island counts and gaps for opens, net ties, and missing pads.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Optional Gerber output folder path (relative to project root or absolute inside project). Defaults to the newest Gerber set under mfg/ or gerbers/."},
+                "netlist": {"type": "string", "description": "Optional KiCad .net (or NET: R1.1 C2.2) netlist file inside the project. Defaults to exporting the project's saved schematic netlist via kicad-cli, falling back to Gerber X2 net attributes."},
+                "audit": {"type": "boolean", "description": "If true, force the full quadratic Farkas separation audit even above 1500 conductors."}
+            },
+            "required": []
+        }
+    })
+}
 pub fn judged_def() -> Value {
     json!({"name": JUDGED, "description": "Record the agent-judged part of the design review (after design_review with scope \"judged\" handed you the parts and their evidence): each mismatch between a part's symbol or footprint and its datasheet, with the datasheet page it rests on and your confidence. They are kept apart from Backplane's deterministic findings, marked agent-judged, in .backplane/review.md and the Checks list.",
         "inputSchema": {"type": "object", "properties": {"findings": {"type": "array", "items": {"type": "object"}, "description": "[{reference, pin?, severity: must change|should|note, title, detail, page (datasheet page and table or figure), confidence (0-1), fix?}]; none when everything matched"},
             "checked": {"type": "array", "items": {"type": "string"}, "description": "the references you checked"}, "unchecked": {"type": "array", "items": {"type": "string"}, "description": "the references you could not check (no datasheet)"}}, "required": ["findings", "checked"]}})
 }
 pub fn tool_def() -> Value {
-    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. scope: full (default) or order (the same, before ordering), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order.",
+    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes, plus exact integer-nanometre Gerber-to-netlist short/open isomorphism verification), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. scope: full (default) or order (the same, before ordering), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order.",
         "inputSchema": {"type": "object", "properties": {"scope": {"type": "string", "description": "full (default), order, save or judged"}, "max": {"type": "number", "description": "findings in the answer (default 60); all are in .backplane/review.md"}}, "required": []}})
 }
 impl crate::agents::mcp::ToolSet for Tools {
-    fn list(&self, _thread: &str) -> Vec<Value> { vec![tool_def(), judged_def()] }
-    fn owns(&self, name: &str) -> bool { name == TOOL || name == JUDGED }
+    fn list(&self, _thread: &str) -> Vec<Value> { vec![tool_def(), judged_def(), gerber_verify_def()] }
+    fn owns(&self, name: &str) -> bool { name == TOOL || name == JUDGED || name == GERBER_VERIFY }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> crate::api::Fut<'a, (bool, Value)> {
         Box::pin(async move {
             let Some(r) = crate::files::root_of(&self.0, thread).await else { return (false, json!({"error": "this thread has no project folder"})) };
             let root = PathBuf::from(crate::files::kicad::canonical::design_root(&r.to_string_lossy()));
+            if name == GERBER_VERIFY {
+                let path = a.get("path").and_then(Value::as_str);
+                let netlist = a.get("netlist").and_then(Value::as_str);
+                let audit = a.get("audit").and_then(Value::as_bool);
+                return match verify_gerbers(&self.0, &root, path, netlist, audit).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) };
+            }
             if name == JUDGED { return match judged_record(&self.0, &root, a).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) } }
             if a["scope"] == "judged" { return match judged_evidence(&root).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) } }
             let scope = match a["scope"].as_str().unwrap_or("") { "save" => "save", "order" => "order", _ => "full" };
