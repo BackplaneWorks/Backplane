@@ -99,7 +99,7 @@ impl<G: std::ops::DerefMut<Target = World>> std::ops::DerefMut for WorldGuard<'_
     fn deref_mut(&mut self) -> &mut World { &mut self.guard }
 }
 
-pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
+pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
     /// the threads that run with infinite context (recall::on_threads), as last folded, and the memory tree's engine (Bots::start installs it)
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
     #[cfg(test)] pub(crate) quiet: super::mail::run::Quiet,
@@ -174,7 +174,8 @@ impl Bots {
             w
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); // what the start folded was answered when it happened
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let init_seen = w.lines_seen();
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| me.world.blocking_read().save(store)); }
         { let me = b.clone(); tokio::spawn(async move { loop { tokio::time::sleep(std::time::Duration::from_secs(20)).await; me.owner_outbox().await } }); } // OwnerJob: the outbox is walked again
@@ -233,13 +234,16 @@ impl Bots {
             prof!("bots.world.sync");
             if let Err(e) = g.sync(&self.hub.store) { eprintln!("bots: reading the log: {e:#}") }
         }
-        if behind > 0 { self.refresh_threads(g) }
+        if behind > 0 {
+            self.refresh_threads(g);
+            self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
+        }
     }
     /// Read-only view of the world caught up with the log. Shared across concurrent readers and never blocked by writers' `commit_many` IO.
     pub async fn world_read(&self) -> impl std::ops::Deref<Target = World> + Send + '_ {
         #[cfg(test)]
         self.world_acquires.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        {
+        if self.hub.store.len() <= self.world_seen.load(std::sync::atomic::Ordering::Acquire) {
             let g = prof_lock!("bots.world", self.world.read().await);
             if self.hub.store.len() <= g.lines_seen() {
                 return g;
@@ -366,16 +370,21 @@ impl Bots {
     /// Delete bot: what its confirm says (`api::delete_ask`) and no more: the bot, its threads (its chat and its mail runs, each deleted as
     /// the sidebar's Delete does: `thread.delete`), its routines and its home folder (`<bots root>/<bot>`). The uberbot is refused.
     async fn delete(&self, id: &Value, p: &Value) -> Vec<Value> {
-        let bot = gs(p, "bot"); let w = self.world().await;
-        if !w.live(bot) { return vec![err(id, "no such bot")] }
-        if w.uber_is(bot) { return vec![err(id, "the uberbot cannot be deleted")] }
-        let threads = owned_threads(&w, bot);
-        let now = now_s();
-        let mut evs = vec![json!({"$":"BotDeleted","id":bot,"at":now})];
-        let mut rs: Vec<&String> = w.routines.values().filter(|r| r.bot == bot && !r.deleted).map(|r| &r.id).collect(); rs.sort();
-        evs.extend(rs.into_iter().map(|r| json!({"$":"RoutineDeleted","id":r,"at":now})));
+        let bot = gs(p, "bot");
+        let _tx = self.tx_lock().await;
+        let (threads, evs) = {
+            let w = self.world_read().await;
+            if !w.live(bot) { return vec![err(id, "no such bot")] }
+            if w.uber_is(bot) { return vec![err(id, "the uberbot cannot be deleted")] }
+            let threads = owned_threads(&w, bot);
+            let now = now_s();
+            let mut evs = vec![json!({"$":"BotDeleted","id":bot,"at":now})];
+            let mut rs: Vec<&String> = w.routines.values().filter(|r| r.bot == bot && !r.deleted).map(|r| &r.id).collect(); rs.sort();
+            evs.extend(rs.into_iter().map(|r| json!({"$":"RoutineDeleted","id":r,"at":now})));
+            (threads, evs)
+        };
         let r = self.commit_reply(id, evs).await;
-        drop(w);
+        drop(_tx);
         if r[0]["ok"] != true { return r }
         // B.AgentStop only after the commit; BotFx gone (the browser page) is the term lane's: PARITY
         for th in &threads { self.inbox.stop(th).await }

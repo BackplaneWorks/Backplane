@@ -446,7 +446,7 @@ impl Recall {
         m.scanned = upto; // a row filed meanwhile is read next time
         m.leaves.extend(new); m.leaves.clone()
     }
-    async fn kept(&self, th: &str) -> Kept { match self.bots.upgrade() { Some(b) => b.world().await.recall.get(th).cloned().unwrap_or_default(), None => Kept::default() } }
+    async fn kept(&self, th: &str) -> Kept { match self.bots.upgrade() { Some(b) => b.world_read().await.recall.get(th).cloned().unwrap_or_default(), None => Kept::default() } }
 
     /// The block a fresh turn starts with: the doc and the view of the conversation up to the turn's own messages (the person's and
     /// the notes at its end, which the turn's message carries whole). A batch merge it makes is kept (`RecallView`). "" for no conversation.
@@ -480,7 +480,7 @@ impl Recall {
     pub async fn zoom(&self, th: &str, id: u64, n: u64, at: usize) -> String {
         let leaves = self.leaves(th).await; let count = leaves.len() as u64;
         let kept = self.kept(th).await;
-        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
+        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world_read().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
         let r = Reader::new(&self.hub.store, &kept, &leaves);
         if n == 1 && id < count {
             let Some((w, text, t)) = r.message(id) else { return format!("Message {id} could not be read.") };
@@ -518,7 +518,7 @@ impl Recall {
         let home = self.hub.cfg.home.clone();
         if !force && self.measured.lock().unwrap().get(th) == Some(&sig) { if let Some(v) = progress::shown(&home, th) { return v } }
         let p = self.measure(th).await;
-        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
+        let zone = match self.bots.upgrade() { Some(b) => { let w = b.world_read().await; let z = super::clock::Zones { settings: &w.settings }; z.rule(&z.person()) } None => None }.unwrap_or_else(super::clock::TzRule::utc0);
         let v = progress::json(&p, &|t| { let w = zone.wall(t); format!("{:02}:{:02}", w % 86400 / 3600, w % 3600 / 60) });
         self.measured.lock().unwrap().insert(th.to_string(), sig);
         if progress::keep(&home, th, v.clone()) { let _ = self.hub.frames.send(json!({"t":"memory","thread":th})); self.hub.bump_views(); }
@@ -539,7 +539,7 @@ impl Recall {
         tokio::spawn(async move {
             // the hub's start first; the progress every client shows a few seconds in, before the first round
             tokio::time::sleep(Duration::from_secs(5)).await;
-            if let Some(r) = me.upgrade() { let ths: Vec<String> = match r.bots.upgrade() { Some(b) => { let _ = b.world().await; b.recall_on.read().unwrap().iter().cloned().collect() } None => return }; for th in &ths { r.publish(th, false).await; } }
+            if let Some(r) = me.upgrade() { let ths: Vec<String> = match r.bots.upgrade() { Some(b) => { let _ = b.world_read().await; b.recall_on.read().unwrap().iter().cloned().collect() } None => return }; for th in &ths { r.publish(th, false).await; } }
             tokio::time::sleep(Duration::from_secs(25)).await;
             loop {
                 let Some(r) = me.upgrade() else { return };
@@ -554,7 +554,7 @@ impl Recall {
     /// to write or every thread with work is held. Answers how many lines were written.
     pub async fn round(self: &Arc<Self>) -> usize {
         let jobs = self.hub.setting("recall.jobs").await.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(2).clamp(1, 8);
-        let mut ths: Vec<String> = match self.bots.upgrade() { Some(b) => { let _ = b.world().await; b.recall_on.read().unwrap().iter().cloned().collect() } None => return 0 };
+        let mut ths: Vec<String> = match self.bots.upgrade() { Some(b) => { let _ = b.world_read().await; b.recall_on.read().unwrap().iter().cloned().collect() } None => return 0 };
         ths.sort();
         self.unpublish(&ths.iter().cloned().collect());
         for th in &ths { self.publish(th, false).await; }
@@ -618,7 +618,7 @@ impl Recall {
         }
         let n = nodes.len();
         if n > 0 { if let Err(e) = self.hub.commit_many(&[json!({"$":"RecallNoted","thread":th,"nodes":nodes,"at":now_s()})]).await { eprintln!("recall: {th}: lines not kept: {e:#}") } }
-        if let Some(b) = self.bots.upgrade() { let _ = b.world().await; } // the lines folded before the nodes are let go, so the next batch sees them written
+        if let Some(b) = self.bots.upgrade() { let _ = b.world_read().await; } // the lines folded before the nodes are let go, so the next batch sees them written
         { let mut b = self.busy.lock().unwrap(); for (p, _) in &batch { b.remove(&(th.to_string(), *p)); } }
         self.publish(th, false).await;
         n

@@ -61,8 +61,8 @@ impl Bots {
             }
         }
         if let Some((parts, name)) = p.filing {
-            let w = self.world().await;
-            if let Err(e) = self.file_room_mail(&w, p.now, &p.sender, &p.room, &p.text, &p.mid, parts, &name).await { eprintln!("bots: could not file a mail: {e}") }
+            let tx = self.tx_lock().await;
+            if let Err(e) = self.file_room_mail_tx(&tx, p.now, &p.sender, &p.room, &p.text, &p.mid, parts, &name).await { eprintln!("bots: could not file a mail: {e}") }
         }
     }
 }

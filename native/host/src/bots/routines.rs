@@ -117,48 +117,65 @@ impl Bots {
         Some((ev, wake, None))
     }
 
-    /// The firing of one routine: `w` is the world it was decided on, let go before any delivery (an agent's actor must never wait on a lock held for it)
-    async fn fire_commit(&self, r: &Routine, w: impl std::ops::DerefMut<Target = World> + Send + '_, now: u64, i: usize, gate: bool) -> Result<bool, String> {
-        let alert_prev = if r.kind == "remind" { let th = w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default(); self.hub.setting(&format!("alert.{th}")).await.unwrap_or_default() } else { String::new() };
+    /// The firing of one routine: serialized by `tx_lock()`, with `bots.world` dropped before any IO, `commit_many`, or mail filing.
+    async fn fire_commit(&self, tx: &tokio::sync::MutexGuard<'_, ()>, r: &Routine, now: u64, i: usize, gate: bool) -> Result<bool, String> {
+        let th = if r.kind == "remind" {
+            let w = self.world_read().await;
+            w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let alert_prev = if r.kind == "remind" { self.hub.setting(&format!("alert.{th}")).await.unwrap_or_default() } else { String::new() };
         let nr = self.hub.setting("notify.reminders").await.unwrap_or_default();
-        let Some((mut ev, wake, filing)) = self.fire(&w, r, now, i, &alert_prev, &nr) else { return Ok(false) };
-        if gate { // the uberbot's routine: a "fired" op tells the other machines which slot ran (Bots.tick.uber)
-            let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
-            let slot = plan_of(r).slot_next(&z, mo, me);
-            ev.extend(w.ops(now, &[super::uber::b_fired(&super::uber::gid(&w.me(), &r.id), slot)]));
-        }
+        let (ev, wake, filing) = {
+            let w = self.world_read().await;
+            let Some((mut ev, wake, filing)) = self.fire(&w, r, now, i, &alert_prev, &nr) else { return Ok(false) };
+            if gate { // the uberbot's routine: a "fired" op tells the other machines which slot ran (Bots.tick.uber)
+                let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
+                let slot = plan_of(r).slot_next(&z, mo, me);
+                ev.extend(w.ops(now, &[super::uber::b_fired(&super::uber::gid(&w.me(), &r.id), slot)]));
+            }
+            (ev, wake, filing)
+        };
         self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
-        if let Some(f) = filing { if let Err(e) = self.file_mail(&w, now, &f.origin, &f.to, &f.text, &f.msg).await { eprintln!("bots: could not file a mail: {e}") } }
-        drop(w);
+        if let Some(f) = filing { if let Err(e) = self.file_mail_tx(tx, now, &f.origin, &f.to, &f.text, &f.msg).await { eprintln!("bots: could not file a mail: {e}") } }
         if let Some(k) = wake { let _ = self.inbox_deliver(&k).await; }
         Ok(true)
     }
 
     /// bots.routine_run {routine}: run now; a done or removed routine is not run again
     pub(super) async fn routine_run(&self, id: &Value, routine: &str) -> Vec<Value> {
-        let w = self.world().await;
-        let Some(r) = w.routines.get(routine).cloned().filter(|r| !r.deleted && !r.done) else { return vec![err(id, "That routine is done or removed; edit its time to schedule it again.")] };
+        let tx = self.tx_lock().await;
         let now = now_s();
-        // a second Run while its turn still runs: nothing more (the row says it is running)
-        let th = w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default();
-        if !w.uber_is(&r.bot) && super::api::routine_running(super::api::turn_running(&th), r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
-        match self.fire_commit(&r, w, now, 0, false).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
+        let r = {
+            let w = self.world_read().await;
+            let Some(r) = w.routines.get(routine).cloned().filter(|r| !r.deleted && !r.done) else { return vec![err(id, "That routine is done or removed; edit its time to schedule it again.")] };
+            // a second Run while its turn still runs: nothing more (the row says it is running)
+            let th = w.bot(&r.bot).map(|b| b.thread.clone()).unwrap_or_default();
+            if !w.uber_is(&r.bot) && super::api::routine_running(super::api::turn_running(&th), r.last, now) { return vec![ok(id)] } // (the uberbot's run in a mail lane of its own, and queues)
+            r
+        };
+        match self.fire_commit(&tx, &r, now, 0, false).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
     }
 
     /// Bots.tick.routines: every routine due at `now` runs once. Each is decided on the world the one before it left (Bots.tick.state): an uberbot's op counter moves within a tick,
     /// and a routine overdue by hours is one firing: its `last` moves to now, and for the uberbot the slot it answers is the next after the last run, so it never fires per missed minute.
     pub async fn tick_at(&self, now: u64) -> usize {
         if crate::copy::on() { return 0 } // a hub on a copy of a log fires no routine, reminder or wake
-        let ids: Vec<String> = { let w = self.world().await; let mut v: Vec<String> = w.routines.keys().cloned().collect(); v.sort(); v }; // Map.values: by id
+        let ids: Vec<String> = { let w = self.world_read().await; let mut v: Vec<String> = w.routines.keys().cloned().collect(); v.sort(); v }; // Map.values: by id
         let mut n = 0;
         for (i, id) in ids.iter().enumerate() {
-            let w = self.world().await;
-            let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
-            let Some(r) = w.routines.get(id).filter(|r| plan_of(r).due(&z, now, mo, me)).cloned() else { continue };
-            if !r.bot.is_empty() && !w.live(&r.bot) { continue }
-            let uber = w.uber_is(&r.bot);
-            if uber && !w.fires(&super::uber::gid(&w.me(), &r.id), plan_of(&r).slot_next(&z, mo, me)) { continue }
-            if let Ok(true) = self.fire_commit(&r, w, now, i, uber).await { n += 1 }
+            let tx = self.tx_lock().await;
+            let due = {
+                let w = self.world_read().await;
+                let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
+                let Some(r) = w.routines.get(id).filter(|r| plan_of(r).due(&z, now, mo, me)).cloned() else { continue };
+                if !r.bot.is_empty() && !w.live(&r.bot) { continue }
+                let uber = w.uber_is(&r.bot);
+                if uber && !w.fires(&super::uber::gid(&w.me(), &r.id), plan_of(&r).slot_next(&z, mo, me)) { continue }
+                (r, uber)
+            };
+            if let Ok(true) = self.fire_commit(&tx, &due.0, now, i, due.1).await { n += 1 }
         }
         n
     }
@@ -166,13 +183,17 @@ impl Bots {
     /// Mail.due: with the mailroom on, a snooze that is over reopens its conversation unread
     pub async fn mail_due(&self, now: u64) {
         if crate::copy::on() { return }
-        let w = self.world().await; if w.setting("mail.on", "off") != "on" { return }
-        let evs: Vec<Value> = w.mail.due(now).into_iter().map(|m| json!({"$":"MailMarked","bot":m.bot,"conv":m.conv,"status":"unread","seen":m.seen,"until":0,"at":now})).collect();
+        let _tx = self.tx_lock().await;
+        let evs: Vec<Value> = {
+            let w = self.world_read().await;
+            if w.setting("mail.on", "off") != "on" { return }
+            w.mail.due(now).into_iter().map(|m| json!({"$":"MailMarked","bot":m.bot,"conv":m.conv,"status":"unread","seen":m.seen,"until":0,"at":now})).collect()
+        };
         if !evs.is_empty() { if let Err(e) = self.hub.commit_many(&evs).await { eprintln!("mail: {e:#}") } }
     }
     /// The soonest instant after `now`, no later than `until`, a live routine is due (Sched.soon); 0: none
     pub async fn soon(&self, now: u64, until: u64) -> u64 {
-        let w = self.world().await; let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
+        let w = self.world_read().await; let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
         w.routines.values().map(|r| plan_of(r).next(&z, now, mo, me)).filter(|t| *t > now && *t <= until).min().unwrap_or(0)
     }
 
