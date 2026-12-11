@@ -28,11 +28,6 @@ fn lean_exe() -> Option<PathBuf> {
     assert!(!env_on("FORMAL_REQUIRE_LEAN"), "FORMAL_REQUIRE_LEAN is set and {} is not built (cd formal/lean-eda && lake build)", p.display());
     None
 }
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("bp-formal-{}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d.join(name)
-}
 fn lean_report(exe: &Path, ir_path: &Path) -> String {
     let o = std::process::Command::new(exe).arg(ir_path).output().expect("edacheck runs");
     assert!(o.status.success(), "edacheck failed: {}", String::from_utf8_lossy(&o.stderr));
@@ -67,7 +62,8 @@ fn differ(name: &str, ir_text: &str) -> String {
 fn differ_live(name: &str, ir_text: &str) -> (String, bool) {
     let rust = ir::report_all(&ir::parse(ir_text));
     let Some(exe) = lean_exe() else { eprintln!("formal: {name}: the Lean program is not built, Rust only"); return (rust, false) };
-    let p = tmp(&format!("{name}.ir"));
+    let d = crate::plat::tmp::dir("formal");
+    let p = d.path().join(format!("{name}.ir"));
     std::fs::write(&p, ir_text).unwrap();
     let live = lean_report(&exe, &p);
     assert!(rust == live, "case {name}: Rust differs from Lean at {}", first_diff(&rust, &live));
