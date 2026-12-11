@@ -194,6 +194,14 @@ impl PlatformDisplay for WindowsDisplay {
     fn bounds(&self) -> Bounds<Pixels> {
         self.bounds
     }
+
+    fn visible_bounds(&self) -> Bounds<Pixels> {
+        // the monitor's work area: without the taskbar
+        let Some(info) = get_monitor_info(self.handle).log_err() else { return self.bounds };
+        let w = info.monitorInfo.rcWork;
+        let physical = size(DevicePixels::from(w.right - w.left), DevicePixels::from(w.bottom - w.top));
+        Bounds { origin: logical_point(w.left as f32, w.top as f32, self.scale_factor), size: physical.to_pixels(self.scale_factor) }
+    }
 }
 
 fn available_monitors() -> SmallVec<[HMONITOR; 4]> {

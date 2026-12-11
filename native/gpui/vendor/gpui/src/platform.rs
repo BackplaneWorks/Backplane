@@ -308,6 +308,12 @@ pub trait PlatformDisplay: Send + Sync + Debug {
     /// Get the bounds for this display
     fn bounds(&self) -> Bounds<Pixels>;
 
+    /// The part of the display a window may use, in the same coordinates as [`Self::bounds`]: without the menu bar and the Dock
+    /// (macOS) or the taskbar (Windows). The whole display where the platform does not say.
+    fn visible_bounds(&self) -> Bounds<Pixels> {
+        self.bounds()
+    }
+
     /// Get the default bounds for this display to place a window
     fn default_bounds(&self) -> Bounds<Pixels> {
         let bounds = self.bounds();
