@@ -1,0 +1,16 @@
+# The engine on its own: native/host/src/kicad/gerber/{rs274x,excellon,iso_verify}.rs compiled as they are (by path), with no hub
+# around them. For quick turns on the engine, for the release-mode timings of the benchmark, and to write the Lean witness files.
+[package]
+name = "gerber-iso"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "gerber-iso"
+path = "src/main.rs"
+
+[workspace]
+
+[profile.release]
+debug = false
