@@ -68,3 +68,4 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   finished underline, strikethrough or background stub on the new line when the decoration run ended right at a `WrapBoundary`, and carry continuing wrapped
   decorations to the next line's aligned x instead of unaligned `origin.x`.
 - `src/platform/mac/window.rs`: `GPUIView` registers `rightMouseDragged:` and `otherMouseDragged:` with `handle_view_event` alongside `mouseDragged:` (backport of upstream `zed-industries/zed#49637`, #1887); `src/platform/mac/events.rs` already translates `NSRightMouseDragged` and `NSOtherMouseDragged` into `MouseMoveEvent`.
+- `src/taffy.rs`: exposes pure `TestLayoutNode`, `TestNodeLayout`, and `compute_test_layout` (re-exported in `src/gpui.rs`) so client unit tests can run GPUI's exact `Style::to_taffy` + Taffy 0.9 layout engine deterministically without a platform window or `test-support` dev-dependencies.
