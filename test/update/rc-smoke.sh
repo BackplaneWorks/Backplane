@@ -54,7 +54,7 @@ if [ -z "$win" ]; then
   env BACKPLANE_ARCHIVE="$A" BACKPLANE_PREFIX="$PREFIX" BACKPLANE_BIN="$T/bin" BACKPLANE_HOME="$H" BACKPLANE_PORT=$P BACKPLANE_START=1 BACKPLANE_NO_DESKTOP=1 \
     BACKPLANE_HUB_ARGS=--no-tailscale sh "$REL/install.sh" --quiet > "$T/install.log" 2>&1 || no install "install.sh: $(tail -2 "$T/install.log")"
 else
-  Z=$T/zip; mkdir -p "$Z"; (cd "$Z" && unzip -q "$REL/backplane-$TAG-$TGT-native.zip") || no install "unzip failed"
+  Z=$T/zip; mkdir -p "$Z"; (cd "$Z" && if command -v unzip >/dev/null; then unzip -q "$REL/backplane-$TAG-$TGT-native.zip"; else "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$REL/backplane-$TAG-$TGT-native.zip")"; fi) || no install "unzip failed"  # windows-latest Git Bash has no unzip since Dec 2026: Windows' own tar (bsdtar) reads zip; Git's GNU tar does not
   "$Z/backplane-gpui.exe" --install "$(cygpath -w "$PREFIX")" > "$T/install.log" 2>&1; rc=$?
   [ $rc = 0 ] || no install "backplane-gpui.exe --install: exit $rc $(tail -2 "$T/install.log")"
   "$G" hub run --home "$(cygpath -w "$H")" --port $P --host 127.0.0.1 --builds "$(cygpath -w "$PREFIX")" --log "$(cygpath -w "$H/hub.log")" -- --no-tailscale --foreground > "$T/guard.log" 2>&1 &
