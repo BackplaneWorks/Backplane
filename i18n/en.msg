@@ -6249,6 +6249,8 @@ push.ui.scope.all = All my phones
 # the viewer in a window of its own (native/gpui/src/screens/detach.rs)
 gpui.detach.window.title = {what} — Viewer · Backplane
 gpui.detach.window.title.none = Viewer · Backplane
+gpui.window.title = {what} — Backplane
+gpui.window.title.none = Backplane
 gpui.detach.dock = Dock back
 gpui.detach.dock.tip = Dock the viewer back into the main window
 gpui.detach.dock.where = Put the viewer back beside the thread in the main window

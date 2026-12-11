@@ -6249,6 +6249,8 @@ push.ui.scope.all = Todos mis teléfonos
 # the viewer in a window of its own (native/gpui/src/screens/detach.rs)
 gpui.detach.window.title = {what} — Visor · Backplane
 gpui.detach.window.title.none = Visor · Backplane
+gpui.window.title = {what} — Backplane
+gpui.window.title.none = Backplane
 gpui.detach.dock = Volver a acoplar
 gpui.detach.dock.tip = Volver a acoplar el visor en la ventana principal
 gpui.detach.dock.where = Devolver el visor junto al hilo en la ventana principal

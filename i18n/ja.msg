@@ -6272,6 +6272,8 @@ push.ui.scope.all = すべてのスマートフォン
 # the viewer in a window of its own (native/gpui/src/screens/detach.rs)
 gpui.detach.window.title = {what} — ビューア · Backplane
 gpui.detach.window.title.none = ビューア · Backplane
+gpui.window.title = {what} — Backplane
+gpui.window.title.none = Backplane
 gpui.detach.dock = メインに戻す
 gpui.detach.dock.tip = ビューアをメインウィンドウに戻す
 gpui.detach.dock.where = ビューアをメインウィンドウのスレッドの横に戻す

@@ -1319,6 +1319,10 @@ impl Render for Backplane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::scale::set(self.local.text_pct); // every text size this frame draws at goes through it (scale.rs)
         self.nav_see(); // Back and Forward hear what is on show (screens/navhist.rs)
+        // the title says where the window is once the hub has said (F4); before that it keeps the start's
+        // (not on Linux yet: its e2e scripts and dev-reload.sh find this window by the start's title; they move to WM_CLASS first)
+        #[cfg(not(target_os = "linux"))]
+        if !self.data.is_null() { let t = crate::screens::detach::main_title(&self.data, self.project_page.as_deref()); if t != self.screens.detach.main_title { window.set_window_title(&t); self.screens.detach.main_title = t; } }
         crate::screens::detach::note_main(window); if let Ok(mut h) = crate::screens::detach::HINT.lock() { *h = crate::keys::hint(&self.local, "viewer-window"); } self.viewer_restore(window, cx);
         self.voice_watch(window.is_window_active()); // always on: the open thread and the window's focus, to the hub when they change
         self.screens.plots[0].layers_key = crate::keys::hint(&self.local, "layers");

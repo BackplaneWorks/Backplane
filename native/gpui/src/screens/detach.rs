@@ -37,6 +37,8 @@ pub struct Detach {
     pub palette_here: bool,
     /// the window's title last set (set again only when the thread's changes)
     title: String,
+    /// the main window's title last set (main_title), set again only when it changes
+    pub main_title: String,
     /// the saved window put back once, at the first picture after start
     pub restored: bool,
     /// the window is being opened (the main window already draws no pane)
@@ -132,6 +134,13 @@ pub fn where_for(data: &Value) -> String {
 pub fn title_for(data: &Value) -> String {
     let what = where_for(data);
     if what.is_empty() { crate::i18n::tf("gpui.detach.window.title.none", &[]) } else { crate::i18n::tf("gpui.detach.window.title", &[("what", what.into())]) }
+}
+/// The main window's title (F4): where it is, then the product: a project's page names the project, a thread its project and itself;
+/// nothing open yet is the product alone. Replaces the start's placeholder title once the hub's first picture is here.
+#[cfg_attr(target_os = "linux", allow(dead_code))] // drawn on macOS and Windows (ui.rs)
+pub fn main_title(data: &Value, page: Option<&str>) -> String {
+    let what = match super::projects::page_title(data, page).filter(|t| !t.is_empty()) { Some(t) => crate::streamer::project_shown(&t), None => where_for(data) };
+    if what.is_empty() { crate::i18n::tf("gpui.window.title.none", &[]) } else { crate::i18n::tf("gpui.window.title", &[("what", what.into())]) }
 }
 /// The tabs the viewer's own window offers (the rail's pages, the tools left out): id, label, icon, key, lit, enabled.
 pub fn tabs(viewer: &Value, simulation: bool, lit: Option<&str>) -> Vec<(String, String, String, String, bool, bool)> {
@@ -431,6 +440,15 @@ mod tests {
         crate::i18n::set_choice("en");
         assert_eq!(title_for(&json!({"thread": {"title": "Fix the LDO", "project": {"title": "Amp"}}})), "Amp › Fix the LDO — Viewer · Backplane");
         assert_eq!(title_for(&json!({})), "Viewer · Backplane");
+    }
+    #[test] fn the_main_window_is_titled_by_what_it_shows() {
+        // F4: never the start's "Backplane GPUI · experimental" once the hub has said where the window is
+        crate::i18n::set_choice("en");
+        assert_eq!(main_title(&json!({}), None), "Backplane");
+        let d = json!({"thread": {"title": "Fix the LDO", "project": {"title": "Amp"}}, "projects": [{"id": "h|p1", "title": "Bench supply"}]});
+        assert_eq!(main_title(&d, None), "Amp › Fix the LDO — Backplane");
+        assert_eq!(main_title(&d, Some("p1")), "Bench supply — Backplane", "a project's page names that project, not the thread under it");
+        assert_eq!(main_title(&d, Some("gone")), "Amp › Fix the LDO — Backplane");
     }
 
     #[test] fn the_window_tabs_are_the_rails_pages_without_its_tools() {
