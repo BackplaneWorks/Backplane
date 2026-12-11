@@ -896,11 +896,14 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     bannerEl.classList.toggle("is-warn", warn);
   }
 
+  /** What the Files page's folder is called ("Project", the thread's name, "This thread's copy"): files.git's scope, as the desktop's header says it. */
+  let filesScope = "";
   function currentFileName(): string {
     if (selectedPath) return basename(selectedPath);
     if (page === "board" || page === "3d") return basename(filesInfo.pcb);
     if (page === "schematic") return basename(filesInfo.sch);
     if (page === "mech") return basename(selectedMech);
+    if (page === "files") return filesScope;
     return "";
   }
 
@@ -1415,6 +1418,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       // Non-plot panes (Files, Diff, Review, Terminal) use their own data/1 RPCs directly.
       void api.hub.rpc("viewer.watch", { thread: threadId, kind: "" }).catch(() => {});
       if (page === "files") {
+        filesScope = "";
         activePane = mountFilesPane(
           stage,
           api,
@@ -1425,7 +1429,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
             if (kind === "mech") selectedMech = relPath;
             void startWatch(false);
           },
-          filesTarget
+          filesTarget,
+          (label) => { if (filesScope !== label) { filesScope = label; renderHeader(); } }
         );
       } else if (page === "diff") {
         activePane = mountDiffPane(stage, api, threadId);

@@ -250,3 +250,12 @@ export function nameProblem(name: string): string {
   if (n.length > 255) return "That name is too long";
   return "";
 }
+
+/** What the listed folder is called, from `files.git`'s `scope` (the hub's files_root_crumb, as the desktop's trail names it): "Project" for the
+ *  project's own folder, "This thread's copy" for a thread's worktree with no name (both in the person's language through `tr`), or the
+ *  thread's name (`literal`: never translated). Windows QA F6 (0.17). */
+export function scopeLabel(scope: { label?: string; literal?: boolean } | null | undefined, tr: (english: string) => string): string {
+  const label = scope?.label ?? "";
+  if (!label) return "";
+  return scope?.literal ? label : tr(label);
+}

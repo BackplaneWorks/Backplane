@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   badgeOf, cellValue, compareCells, dragPayload, fuzzy, fuzzyFilter, handoffOf, iconOf, languageOf, menuFor, nameProblem, parseCsv,
-  revealLabel, sepOf, sortedOrder, viewerOf,
+  revealLabel, scopeLabel, sepOf, sortedOrder, viewerOf,
 } from "../src/viewers/files-model";
 
 describe("files-model: which viewer a file opens in", () => {
@@ -114,5 +114,16 @@ describe("files-model: explorer actions", () => {
     expect(badgeOf({ "a.rs": "?" }, "a.rs")?.title).toBe("Untracked");
     expect(badgeOf({ src: "•" }, "src")?.letter).toBe("•");
     expect(badgeOf({}, "x")).toBeNull();
+  });
+});
+
+describe("files-model: what the listed folder is called", () => {
+  test("the project's folder and a nameless copy are translated; a thread's name never is", () => {
+    const tr = (e: string) => ({ "Project": "Proyecto", "This thread's copy": "La copia de este hilo" } as Record<string, string>)[e] ?? e;
+    expect(scopeLabel({ label: "Project" }, tr)).toBe("Proyecto");
+    expect(scopeLabel({ label: "This thread's copy" }, tr)).toBe("La copia de este hilo");
+    expect(scopeLabel({ label: "Project", literal: true }, tr)).toBe("Project");
+    expect(scopeLabel({ label: "Amp layout", literal: true }, tr)).toBe("Amp layout");
+    expect(scopeLabel(undefined, tr)).toBe("");
   });
 });

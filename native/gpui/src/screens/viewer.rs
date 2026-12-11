@@ -11,7 +11,11 @@ use super::pane_header::{Controls, Header, Identity, Tool, Press, button, comman
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab { pub label: String, pub value: String, pub on: bool }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Crumb { pub label: String, pub action: String, pub value: String }
+pub struct Crumb { pub label: String, pub action: String, pub value: String, pub literal: bool }
+impl Crumb {
+    /// What the crumb says: the trail's first ("Project", "This thread's copy") in the person's language, a thread's name (`literal`) and a folder as they are.
+    pub fn shown(&self) -> String { if self.value.is_empty() && !self.literal { trs(&self.label) } else { self.label.clone() } }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileRow { pub label: String, pub action: String, pub value: String, pub detail: String, pub kind: String, pub down: String }
 #[derive(Clone, Debug, PartialEq)]
@@ -117,7 +121,8 @@ pub fn edit_go(viewer: &Value, page: &str) -> EditGo {
 
 fn arr<'a>(v: &'a Value, k: &str) -> impl Iterator<Item = &'a Value> { v[k].as_array().into_iter().flatten() }
 pub fn tabs(viewer: &Value) -> Vec<Tab> { arr(viewer, "choices").map(|c| Tab { label: string(c, "label"), value: string(c, "value"), on: c["on"].as_bool().unwrap_or(false) }).collect() }
-pub fn crumbs(files: &Value) -> Vec<Crumb> { arr(files, "trail").map(|c| Crumb { label: string(c, "label"), action: string(c, "action"), value: string(c, "value") }).collect() }
+pub fn crumbs(files: &Value) -> Vec<Crumb> { arr(files, "trail").map(crumb).collect() }
+pub fn crumb(c: &Value) -> Crumb { Crumb { label: string(c, "label"), action: string(c, "action"), value: string(c, "value"), literal: c["literal"] == true } }
 pub fn file_rows(files: &Value) -> Vec<FileRow> { arr(files, "rows").map(|r| FileRow { label: string(r, "label"), action: string(r, "action"), value: string(r, "value"), detail: string(r, "detail"), kind: string(r, "kind"), down: string(r, "down") }).collect() }
 pub fn diff_files(diff: &Value) -> Vec<DiffFile> {
     arr(diff, "files").map(|f| DiffFile { name: string(f, "name"), status: string(f, "status"),

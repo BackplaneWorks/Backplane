@@ -111,6 +111,7 @@ proj.createat = Crear proyecto {path}
 proj.addcand = Añadir {name}
 proj.browse = Añadir un proyecto desde una carpeta
 fm.root = Proyecto
+fm.root.thread = La copia de este hilo
 btw.thinking = Pensando…
 
 # queue, todos, mech page

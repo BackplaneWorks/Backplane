@@ -5,12 +5,13 @@
 // Reveal / Open with the default app through `files.reveal` on the machine the files are on. All dynamic text is textContent.
 
 import type { ViewerHostApi } from "../app";
+import { trs } from "../i18n";
 import { renderMarkdown } from "../md";
 import type { PaneHandle } from "./panes";
 import type { CodeEditorHandle, CodeEditorOptions } from "./editor";
 import {
   badgeOf, baseName, dragPayload, formatSize, fuzzyFilter, handoffOf, iconOf, joinPath, languageOf, menuFor, nameProblem, parentOf,
-  parseCsv, sepOf, sortedOrder, viewerOf, type DiffMode, type MenuItem, type ViewerKind,
+  parseCsv, scopeLabel, sepOf, sortedOrder, viewerOf, type DiffMode, type MenuItem, type ViewerKind,
 } from "./files-model";
 
 interface Entry { dir: boolean; size: number; name: string }
@@ -66,6 +67,7 @@ export function mountFilesExplorer(
   threadId: string,
   onOpenViewer: (kind: string, relPath: string) => void,
   initial?: { path?: string; line?: number },
+  onScope?: (label: string) => void,
 ): PaneHandle {
   let alive = true;
   const far = threadId.includes("~");
@@ -167,7 +169,8 @@ export function mountFilesExplorer(
   }
   async function loadGit(): Promise<boolean> {
     try {
-      const r = await rpc<{ badges?: Record<string, string>; branch?: string; root?: string }>("files.git", {});
+      const r = await rpc<{ badges?: Record<string, string>; branch?: string; root?: string; scope?: { label?: string; literal?: boolean } }>("files.git", {});
+      if (alive && r?.scope) onScope?.(scopeLabel(r.scope, trs));
       const before = JSON.stringify(badges);
       badges = r?.badges ?? {};
       branch = r?.branch ?? "";

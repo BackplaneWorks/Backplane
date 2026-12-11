@@ -1084,8 +1084,20 @@ pub(crate) fn rows_of(text: &str, thread: &str, dir: &str) -> Vec<Value> {
     }).collect()
 }
 /// Fm.trail: the project, then each folder down to the one on show.
-pub fn files_trail(dir: &str) -> Vec<Value> {
-    let mut v = vec![json!({"label": "Project", "action": "fm-cd", "value": ""})]; let mut at = String::new();
+pub fn files_trail(dir: &str) -> Vec<Value> { files_trail_at(json!({"label": "Project", "action": "fm-cd", "value": ""}), dir) }
+/// The Files trail's first crumb names the folder listed (Windows QA F6, 0.17): "Project" when it is the project's own folder (its main
+/// checkout); a thread's worktree is that thread's copy, called by the thread's name (`literal`: a name, never translated) or, with none,
+/// "This thread's copy". The folder listed stays the thread's own (files/mod.rs `pane_root`, #2350); only what it is called follows it.
+pub fn files_root_crumb(root: &str, thread_title: &str) -> Value {
+    if !root.replace('\\', "/").contains("/.backplane/worktrees/") { return json!({"label": "Project", "action": "fm-cd", "value": ""}) }
+    let title = thread_title.trim();
+    if title.is_empty() { json!({"label": "This thread's copy", "action": "fm-cd", "value": ""}) } else { json!({"label": title, "action": "fm-cd", "value": "", "literal": true}) }
+}
+/// The first crumb the page's Files listing has (what its folder is called), else "Project".
+pub fn page_root_crumb(viewer: &Value) -> Value { viewer["files"]["trail"].get(0).filter(|c| c["value"] == "").cloned().unwrap_or_else(|| json!({"label": "Project", "action": "fm-cd", "value": ""})) }
+/// The trail under a first crumb (`files_root_crumb`, or the page's own: a tile and the header reuse the listing's).
+pub fn files_trail_at(first: Value, dir: &str) -> Vec<Value> {
+    let mut v = vec![first]; let mut at = String::new();
     for p in dir.split('/').filter(|p| !p.is_empty()) { at = crate::files::fm::join(&at, p); v.push(json!({"label": p, "action": "fm-cd", "value": at})); }
     v
 }
@@ -1096,7 +1108,8 @@ fn files_page(st: &State, root: &str, sel: &str, dir: &str) -> Value {
     // a project on another machine (`<link>~<id>`): its folder is listed there, not read from this disk
     // a project on another machine (`<link>~<id>`): its folder is listed there and the listing comes over (net/farfiles.rs); its files download through here
     let far = sel.contains('~');
-    let listed = if far { match crate::net::farfiles::listing(sel, dir) { Some(r) => r, None => return json!({"trail": files_trail(dir), "rows": [], "ready": false, "error": "", "zip": "", "zipName": ""}) } }
+    let trail = if far { files_trail(dir) } else { files_trail_at(files_root_crumb(root, &st.threads.get(sel).map(|t| t.title.clone()).unwrap_or_default()), dir) };
+    let listed = if far { match crate::net::farfiles::listing(sel, dir) { Some(r) => r, None => return json!({"trail": trail, "rows": [], "ready": false, "error": "", "zip": "", "zipName": ""}) } }
         else if root.is_empty() { Err("This thread has no project folder.".to_string()) } else { crate::files::dir::list(std::path::Path::new(root), dir).map_err(|e| crate::plat::privacy_block(root).unwrap_or_else(|| e.to_string())) };
     if let (false, Ok(t)) = (far, &listed) { crate::files::watch_dir::touch(root, dir, crate::files::watch_dir::signature(t)); }
     let (mut rows, err) = match listed { Ok(t) => (rows_of(&t, sel, dir), String::new()), Err(e) => (vec![], e) };
@@ -1104,7 +1117,7 @@ fn files_page(st: &State, root: &str, sel: &str, dir: &str) -> Value {
     if far { for r in rows.iter_mut() { if r["kind"] == "folder" { r["down"] = json!(""); } } }
     // the project's manufacturing outputs (mfg/: Gerbers, BOM, CPL) one press away, from anywhere else in its files
     let mfg = !far && dir != "mfg" && !root.is_empty() && std::path::Path::new(root).join("mfg").is_dir();
-    let mut listing = json!({"trail": files_trail(dir), "rows": rows, "ready": true, "error": err, "zip": if far { String::new() } else { down_url(sel, dir, true) }, "zipName": zip_name(&project_title(st, sel), dir), "mfg": if mfg { "mfg" } else { "" }});
+    let mut listing = json!({"trail": trail, "rows": rows, "ready": true, "error": err, "zip": if far { String::new() } else { down_url(sel, dir, true) }, "zipName": zip_name(&project_title(st, sel), dir), "mfg": if mfg { "mfg" } else { "" }});
     // the folder on this machine the rows are in: the desktop drags a row out as that file (a linked machine's rows have none here)
     if !far && !root.is_empty() { listing["localRoot"] = json!(root); }
     listing
@@ -2781,7 +2794,7 @@ fn build_tiles_picture(
             if viewer["files"].is_object() && s(&viewer["files"], "dir") == tile.source {
                 o.insert("files".into(), viewer["files"].clone());
             } else {
-                o.insert("files".into(), json!({"dir": tile.source, "trail": files_trail(&tile.source)}));
+                o.insert("files".into(), json!({"dir": tile.source, "trail": files_trail_at(page_root_crumb(viewer), &tile.source)}));
             }
         }
         if !linked {
@@ -3840,6 +3853,25 @@ mod tests {
         let th = "t1700000003-8".to_string(); let proj = st.threads.get(&th).map(|t| t.project.clone()).unwrap();
         if let Some(p) = st.projects.get_mut(&proj) { p.root = d.to_string_lossy().into_owned(); p.title = "My: Board".into(); }
         (st, th, d)
+    }
+    /// Windows QA F6 (0.17): "Files · Project" listed the onboarding thread's worktree. The folder listed stays the thread's own; the trail's
+    /// first crumb says which it is: "Project" for the project's main checkout, the thread's name (or "This thread's copy") for its worktree.
+    #[test] fn the_files_trail_names_the_main_checkout_project_and_a_worktree_the_threads_copy() {
+        let (mut st, th, d) = files_world("scope"); let main = d.to_string_lossy().into_owned();
+        let wt = d.join(".backplane").join("worktrees").join("w1"); std::fs::create_dir_all(wt.join("boards")).unwrap();
+        let wt = wt.to_string_lossy().into_owned();
+        assert_eq!(files_page(&st, &main, &th, "")["trail"][0], json!({"label":"Project","action":"fm-cd","value":""}), "the main checkout is the project");
+        st.threads.get_mut(&th).unwrap().title = "Amp layout".into();
+        let f = files_page(&st, &wt, &th, "boards");
+        assert_eq!(f["trail"][0], json!({"label":"Amp layout","action":"fm-cd","value":"","literal":true}), "a worktree is the thread's copy, by its name");
+        assert_eq!(f["trail"][1]["label"], "boards");
+        st.threads.get_mut(&th).unwrap().title = " ".into();
+        assert_eq!(files_page(&st, &wt, &th, "")["trail"][0]["label"], "This thread's copy", "no name");
+        assert_eq!(files_root_crumb(r"E:\p\first-board\.backplane\worktrees\w1", "New thread")["label"], "New thread", "Windows spelling");
+        assert_eq!(files_root_crumb(r"E:\p\first-board", "New thread")["label"], "Project");
+        // the header and a tile name the folder as the listing does
+        let viewer = json!({"files": {"trail": [files_root_crumb(&wt, "Amp layout")]}});
+        assert_eq!(page_root_crumb(&viewer)["label"], "Amp layout"); assert_eq!(page_root_crumb(&json!({}))["label"], "Project");
     }
     #[test] fn pressing_files_while_files_is_on_show_closes_it() {
         let (st, th, d) = files_world("toggle");

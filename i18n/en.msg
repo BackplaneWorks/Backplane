@@ -111,6 +111,7 @@ proj.createat = Create project {path}
 proj.addcand = Add {name}
 proj.browse = Add a project from a folder
 fm.root = Project
+fm.root.thread = This thread's copy
 btw.thinking = Thinking…
 
 # queue, todos, mech page
