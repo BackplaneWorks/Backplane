@@ -204,6 +204,10 @@ pub fn prewarm_builds_nothing(reply: &Value) -> bool {
     }
 }
 pub fn frame_for(open: &str) -> &'static str { match open { "schematic" => "SCH", "3d" => "PCB_3D", _ => "PCB" } } // i18n-ok: wire frame kind enum names
+/// The KiCad frame a rail page puts in the pane: Board, Schematic and 3D have one; every other page (Files, Diff, Review, Browser, Mech,
+/// Split, Gerbers) has none, so a press on it leaves KiCad alone. (0.17.0 QA: a Files press went through `frame_for`'s default and asked
+/// KiCad to show its PCB editor, which mapped over the Files pane when the pane's KiCad belonged to another page.) Pure.
+pub fn rail_frame(page: &str) -> Option<&'static str> { matches!(page, "board" | "schematic" | "3d").then(|| frame_for(page)) } // i18n-ok: rail page kinds
 
 fn is_abs_path(s: &str) -> bool {
     s.starts_with('/') || s.starts_with('\\')
@@ -1372,6 +1376,8 @@ impl KicadPane {
     /// The rail moved to another page: show its editor (the hub opens it when KiCad has not yet).
     pub fn set_open(&mut self, open: &str, cx: &mut Context<Self>) { self.set_open_by(open, "rail page (set_open)", cx) } // i18n-ok: a debug log cause (BACKPLANE_KICAD_DEBUG)
     pub fn set_open_by(&mut self, open: &str, cause: &str, cx: &mut Context<Self>) {
+        // a page with no editor of its own never moves KiCad (rail_frame)
+        if rail_frame(open).is_none() { return }
         let was_tab = self.tab(); self.set_open_inner(open, cx); self.note_tab(&was_tab, cause, cx);
     }
     fn set_open_inner(&mut self, open: &str, cx: &mut Context<Self>) {
@@ -3555,6 +3561,22 @@ mod tests {
         let asking = waiting(&json!({"state": "ready", "dialogs": ["Load Schematic", "Information"]}), false).unwrap();
         assert!(asking.contains("Information") && !asking.contains("Starting"), "{asking}");
         assert!(waiting(&json!({"state": "ready", "dialogs": ["Information"]}), true).is_none(), "the editor on show says nothing over it");
+    }
+    #[test] fn only_board_schematic_and_3d_presses_move_kicad_never_files_diff_review_or_browser() {
+        use super::rail_frame;
+        use serde_json::json;
+        // 0.17.0 QA (macOS): Schematic open in the pane, New thread, Files: the press asked KiCad for "PCB" and its board editor covered Files
+        for page in ["files", "diff", "review", "browser", "mech", "split", "gerbers", "image", "pdf", "text", ""] { // i18n-ok: rail page kinds
+            assert_eq!(rail_frame(page), None, "a {page:?} press must not set the KiCad pane open");
+            assert_ne!(rail_frame(page), Some("PCB"), "a {page:?} press must never ask KiCad for its PCB editor");
+        }
+        assert_eq!(rail_frame("board"), Some("PCB"));
+        assert_eq!(rail_frame("schematic"), Some("SCH"));
+        assert_eq!(rail_frame("3d"), Some("PCB_3D"));
+        // the hub-sync path keeps to the same pages: a pending Files press never re-opens the pane's editor
+        let _ = crate::screens::viewer::rail_command(&json!({"open": ""}), false, None, "files");
+        assert_eq!(crate::screens::viewer::editor_press(&json!({"open": ""})), None);
+        crate::screens::viewer::forget_press();
     }
     #[test] fn stale_hub_open_never_reverts_a_rail_switch_while_svg_plots() {
         let mut last = "board".to_string();
