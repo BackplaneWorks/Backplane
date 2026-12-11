@@ -401,8 +401,37 @@ pub async fn detect_installed_providers(cli: &Cli) -> Vec<DetectedProvider> {
     out
 }
 
-/// Runs the real OS-appropriate non-interactive upgrade command for a single installed provider.
+/// Runs the real OS-appropriate non-interactive upgrade command for a single installed provider; its outcome held to the version
+/// Backplane needs (`held_to_min`), the same `min` setup and the picker go by.
 pub async fn upgrade_provider(
+    det: &DetectedProvider,
+    cli: &Cli,
+    tools: &Path,
+    os: &str,
+    arch: &str,
+    cancel: &AtomicBool,
+) -> ProviderUpdateItem {
+    held_to_min(run_provider_update(det, cli, tools, os, arch, cancel).await)
+}
+
+/// An agent CLI still older than the oldest version Backplane supports (`agent_versions` `min`) after its update is never "Up to date"
+/// nor "Updated" (F6: Fleet said Codex 0.100.0 was up to date while setup said it needs 0.169.0): it failed, can be tried again, and says
+/// what it is and what is needed, with the CLI's page. A manual-only one says the same in its note.
+pub fn held_to_min(mut item: ProviderUpdateItem) -> ProviderUpdateItem {
+    let v = &item.new_version;
+    if v.trim().is_empty() || !matches!(item.state.as_str(), "up_to_date" | "updated" | "manual") { return item }
+    let Some(support) = agent_versions::of(&item.id) else { return item };
+    if agent_versions::verdict(&item.id, v)["state"] != "old" { return item }
+    let needs = format!("Backplane needs {} or newer", vstr(support.min));
+    if item.state == "manual" { item.note = format!("{}: {needs}", vstr(v)); return item }
+    item.note = format!("{} after its updater; {needs}", vstr(v));
+    item.state = "failed".into();
+    item.retryable = true;
+    if item.page.is_empty() { item.page = support.page.to_string(); }
+    item
+}
+
+async fn run_provider_update(
     det: &DetectedProvider,
     cli: &Cli,
     tools: &Path,
@@ -1847,6 +1876,27 @@ pub fn install(hub: &Arc<Hub>, updates: Arc<Updates>) -> Arc<FleetUpdater> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn item(id: &str, state: &str, new: &str) -> ProviderUpdateItem {
+        ProviderUpdateItem { id: id.into(), title: "T".into(), state: state.into(), old_version: "0.100.0".into(), new_version: new.into(), note: vstr(new), retryable: false, page: String::new() }
+    }
+    #[test]
+    fn an_agent_still_too_old_after_its_updater_is_never_up_to_date() {
+        // F6: the same `min` as setup's ("update needed, Backplane needs 0.169.0 or newer")
+        let min = agent_versions::of("codex").unwrap().min;
+        let old = held_to_min(item("codex", "up_to_date", "0.100.0"));
+        assert_eq!((old.state.as_str(), old.retryable), ("failed", true));
+        assert_eq!(old.note, format!("v0.100.0 after its updater; Backplane needs v{min} or newer"));
+        assert!(!old.page.is_empty(), "the CLI's page to update it by hand");
+        assert_eq!(held_to_min(item("codex", "updated", "0.150.0")).state, "failed", "updated, but still below the minimum");
+        let ok = held_to_min(item("codex", "up_to_date", min)); assert_eq!((ok.state.as_str(), ok.note.as_str()), ("up_to_date", vstr(min).as_str()));
+        assert_eq!(held_to_min(item("codex", "updated", "9.0.0")).state, "updated");
+        let manual = held_to_min(item("muse", "manual", "0.1.0")); assert_eq!(manual.state, "manual"); assert!(manual.note.contains("Backplane needs"), "{}", manual.note);
+        // no version read, an agent the table does not know, a failure: as they were
+        assert_eq!(held_to_min(item("codex", "up_to_date", "")).state, "up_to_date");
+        assert_eq!(held_to_min(item("nope", "up_to_date", "0.1.0")).state, "up_to_date");
+        assert_eq!(held_to_min(item("codex", "failed", "0.100.0")).note, "v0.100.0");
+    }
     use crate::{hub::Cfg, presenter::Canned};
 
     async fn test_hub(name: &str) -> Arc<Hub> {
