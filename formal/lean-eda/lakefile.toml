@@ -1,0 +1,10 @@
+name = "eda"
+version = "0.1.0"
+defaultTargets = ["Eda", "edacheck"]
+
+[[lean_lib]]
+name = "Eda"
+
+[[lean_exe]]
+name = "edacheck"
+root = "Main"
