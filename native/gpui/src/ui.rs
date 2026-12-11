@@ -1280,13 +1280,23 @@ impl Backplane {
                 { let rows = &this.read(cx).data["thread"]["entries"]; reg.borrow_mut().resolve_by(|id| rows.as_array().and_then(|r| r.iter().position(|e| e["id"].as_str() == Some(id)))); }
                 let needs_poll = { let r = this.read(cx); !r.screens.img_poll && r.screens.images.loading() };
                 if needs_poll { window.refresh(); }
-                cx.defer(move |cx| this.update(cx, |this, _| this.history_want()));
+                cx.defer(move |cx| this.update(cx, |this, cx| this.history_want(cx)));
             } }, |_, _, _, _| {}).absolute().size_0())
             // far up a long thread: "Latest" goes back to the end (0.14 had the page's scrollbar); it shows and goes as the list is read
             .child(canvas({ let me = cx.entity().downgrade(); move |_, _, cx| {
                 let Some(this) = me.upgrade() else { return };
                 if this.read(cx).note_far() { cx.defer(move |cx| this.update(cx, |_, cx| cx.notify())); }
             } }, |_, _, _, _| {}).absolute().size_0())
+            .when(!no_rows && self.screens.paging_error.is_some(), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
+                .child(div().id("older-retry").flex().items_center().gap_2().px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
+                    .text_size(crate::scale::tpx(11.)).text_color(c("dim"))
+                    .child(trs("Could not load earlier messages"))
+                    .child(div().id("older-retry-btn").px_2().py_0p5().border_1().border_color(c("line")).bg(c("panel")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("raise")))
+                        .child(trs("Retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_older(cx)))))))
+            .when(!no_rows && self.screens.paging_error.is_none() && self.screens.paging.is_some_and(|t| t.elapsed().as_millis() >= crate::screens::history::SLOW_PAGING_MS as u128), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
+                .child(div().id("older-loading").px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
+                    .text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Loading earlier…")))))
             .when(!no_rows && self.far_from_end(), |d| d.child(div().absolute().bottom_3().left_0().right_0().flex().justify_center()
                 .child(div().id("to-latest").flex().items_center().gap_1().px_3().py_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
                     .text_size(crate::scale::tpx(12.)).text_color(c("text")).tooltip(crate::keys::tip("Go to the newest message", "", light)).child(ic(light, "chevron-down", 14., "dim")).child(trs("Latest"))

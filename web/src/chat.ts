@@ -375,7 +375,46 @@ export interface VirtualWindow {
 
 export const VIRTUAL_OVERSCAN_PX = 800;
 export const VIRTUAL_FALLBACK_WINDOW = 60;
+export const WEB_PREFETCH_RUNWAY_PX = 1600;
+export const WEB_LATEST_FAR_PX = 600;
+export const WEB_SLOW_OLDER_MS = 250;
 const ROW_CACHE_MAX = 256;
+
+/** Pure decision for proactive older-history prefetching on scroll-up. */
+export function shouldPrefetchOlder(
+  scrollTop: number,
+  viewportHeight: number,
+  hasMore: boolean,
+  loadingOlder: boolean,
+  hasError: boolean,
+): boolean {
+  if (!hasMore || loadingOlder || hasError) return false;
+  const runway = Math.max(WEB_PREFETCH_RUNWAY_PX, viewportHeight * 2);
+  return scrollTop < runway;
+}
+
+/** Pure decision for showing the floating jump-to-latest pill. */
+export function shouldShowLatestPill(scrollHeight: number, scrollTop: number, clientHeight: number): boolean {
+  return clientHeight > 0 && (scrollHeight - scrollTop - clientHeight) > WEB_LATEST_FAR_PX;
+}
+
+let prefixScratch = new Float64Array(0);
+function ensurePrefixScratch(len: number): Float64Array {
+  if (prefixScratch.length < len) {
+    let cap = Math.max(256, prefixScratch.length || 256);
+    while (cap < len) cap *= 2;
+    prefixScratch = new Float64Array(cap);
+  }
+  return prefixScratch;
+}
+
+interface ViewportAnchor {
+  key: string;
+  fallbackKeys: string[];
+  mode: "dom" | "virtual";
+  viewportOffset: number;
+  offsetInRow: number;
+}
 
 /**
  * Pure windowed-range calculator for virtualized chat timelines.
@@ -396,7 +435,8 @@ export function computeVirtualWindow(
   const n = heights.length;
   if (n === 0) return { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
 
-  const prefix = new Float64Array(n + 1);
+  const prefix = ensurePrefixScratch(n + 1);
+  prefix[0] = 0;
   for (let i = 0; i < n; i++) {
     prefix[i + 1] = prefix[i] + (heights[i] > 0 ? heights[i] : 80);
   }
@@ -516,7 +556,9 @@ export class ChatView {
   private grantNotice: { threadId: string; text: string; stale?: boolean } | null = null;
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
-  private olderBtn: HTMLButtonElement;
+  private olderStatusEl: HTMLElement;
+  private latestAnchorEl: HTMLElement;
+  private latestBtn: HTMLButtonElement;
   private cb: ChatCallbacks;
   private thread: ThreadItem | null = null;
   private entries: EntryItem[] = [];
@@ -526,10 +568,14 @@ export class ChatView {
   private lastWindow: VirtualWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
   private scrollRafId = 0;
   private liveRafId = 0;
+  private slowOlderTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingLiveIds = new Set<string>();
   private pendingLiveScrollBottom = false;
   private hasMore = false;
   private loadingOlder = false;
+  private olderSlowVisible = false;
+  private olderError = "";
+  private prefetchChainCount = 0;
   private review: ReviewBar | null = null;
   private unanswered: UnansweredNotice | null = null;
   private noProvider: NoProviderNotice | null = null;
@@ -558,28 +604,36 @@ export class ChatView {
     this.scrollEl = document.createElement("div");
     this.scrollEl.className = "bp-timeline-scroll";
     this.scrollEl.setAttribute("data-testid", "timeline");
+    this.scrollEl.tabIndex = -1;
 
-    this.olderBtn = document.createElement("button");
-    this.olderBtn.type = "button";
-    this.olderBtn.className = "bp-older-btn bp-hidden";
-    this.olderBtn.textContent = t("android.load.earlier", "Load earlier");
-    this.olderBtn.setAttribute("data-testid", "load-older-btn");
-    this.olderBtn.addEventListener("click", () => {
-      if (!this.loadingOlder && this.hasMore) {
-        this.loadingOlder = true;
-        this.cb.onLoadOlder();
-      }
+    // Non-blocking top status strip: hidden during normal scrolling; shows subtle "Loading earlier…"
+    // only if a fetch exceeds WEB_SLOW_OLDER_MS, compact Retry on actual fetch error, or a quiet
+    // "Beginning of thread" marker at the true start of long threads. Zero manual load-earlier button.
+    this.olderStatusEl = document.createElement("div");
+    this.olderStatusEl.className = "bp-older-status bp-hidden";
+    this.olderStatusEl.setAttribute("data-testid", "older-status");
+    this.olderStatusEl.setAttribute("aria-live", "polite");
+
+    this.latestAnchorEl = document.createElement("div");
+    this.latestAnchorEl.className = "bp-to-latest-anchor";
+    this.latestBtn = document.createElement("button");
+    this.latestBtn.type = "button";
+    this.latestBtn.className = "bp-to-latest bp-hidden";
+    this.latestBtn.setAttribute("data-testid", "to-latest-btn");
+    this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
+    this.latestBtn.addEventListener("click", () => {
+      this.scrollToBottom();
+      this.updateLatestPill();
     });
+    this.latestAnchorEl.appendChild(this.latestBtn);
 
-    // Load older messages automatically on scroll near top (matching desktop paging),
-    // coalesce virtual-window updates to 1/frame, and track whether the viewport is
-    // pinned to the latest message so resizes never clip the last entry under the composer.
+    // Proactive runway prefetch on scroll-up, coalesced 1/frame virtual-window reconciliation,
+    // and stick-to-bottom + jump-to-latest pill tracking.
     this.scrollEl.addEventListener("scroll", () => {
       this.pinnedToBottom = this.isNearBottom();
-      if (this.hasMore && !this.loadingOlder && this.scrollEl.scrollTop < 240) {
-        this.loadingOlder = true;
-        this.cb.onLoadOlder();
-      }
+      this.updateLatestPill();
+      this.prefetchChainCount = 0;
+      this.maybeTriggerOlderPrefetch();
       this.scheduleScrollReconcile();
     }, { passive: true });
 
@@ -619,7 +673,7 @@ export class ChatView {
     this.grantNoticeHost = document.createElement("div");
     this.grantNoticeHost.className = "bp-chat-grant-notice";
     attachTimelineCopyHandler(this.scrollEl);
-    this.scrollEl.append(this.olderBtn, this.listEl, this.taskHost, this.grantNoticeHost);
+    this.scrollEl.append(this.olderStatusEl, this.listEl, this.taskHost, this.grantNoticeHost, this.latestAnchorEl);
     container.append(this.bannerEl, this.pushBannerEl, this.scrollEl);
   }
 
@@ -664,7 +718,7 @@ export class ChatView {
     actions.appendChild(dismissBtn);
     bar.append(msg, actions);
     this.grantNoticeHost.appendChild(bar);
-    this.scrollToBottom();
+    if (this.pinnedToBottom) this.scrollToBottom();
   }
 
   /** Show the calm stale-approval notice when an approval card was already decided elsewhere. */
@@ -698,6 +752,10 @@ export class ChatView {
       cancelAnimationFrame(this.liveRafId);
     }
     this.liveRafId = 0;
+    this.clearSlowOlderTimer();
+    this.olderSlowVisible = false;
+    this.olderError = "";
+    this.prefetchChainCount = 0;
     this.pendingLiveIds.clear();
     this.pendingLiveScrollBottom = false;
     this.displayRows = [];
@@ -705,6 +763,171 @@ export class ChatView {
     this.rowCache.clear();
     this.liveNodes.clear();
     this.lastWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
+  }
+
+  private clearSlowOlderTimer(): void {
+    if (this.slowOlderTimer !== null) {
+      clearTimeout(this.slowOlderTimer);
+      this.slowOlderTimer = null;
+    }
+  }
+
+  private renderOlderStatus(): void {
+    this.olderStatusEl.replaceChildren();
+    if (this.olderError) {
+      this.olderStatusEl.className = "bp-older-status is-error";
+      const msg = document.createElement("span");
+      msg.textContent = this.olderError;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "bp-older-retry";
+      retry.setAttribute("data-testid", "older-retry-btn");
+      retry.textContent = t("tools.retry", "Retry");
+      retry.addEventListener("click", () => {
+        this.olderError = "";
+        this.prefetchChainCount = 0;
+        this.startOlderPrefetch();
+      });
+      this.olderStatusEl.append(msg, retry);
+      return;
+    }
+    if (this.loadingOlder && this.olderSlowVisible) {
+      this.olderStatusEl.className = "bp-older-status is-loading";
+      const lbl = document.createElement("span");
+      lbl.textContent = t("web.chat.loading.earlier", "Loading earlier…");
+      this.olderStatusEl.append(lbl);
+      return;
+    }
+    if (!this.hasMore && this.entries.length >= 40) {
+      this.olderStatusEl.className = "bp-older-status is-start";
+      this.olderStatusEl.setAttribute("data-boundary", "start");
+      const lbl = document.createElement("span");
+      lbl.textContent = t("web.chat.beginning", "Beginning of thread");
+      this.olderStatusEl.append(lbl);
+      return;
+    }
+    this.olderStatusEl.className = "bp-older-status bp-hidden";
+  }
+
+  private updateLatestPill(): void {
+    const show = this.entries.length > 0 && shouldShowLatestPill(
+      this.scrollEl.scrollHeight,
+      this.scrollEl.scrollTop,
+      this.scrollEl.clientHeight,
+    );
+    this.latestBtn.classList.toggle("bp-hidden", !show);
+  }
+
+  private startOlderPrefetch(): void {
+    if (!this.hasMore || this.loadingOlder || this.olderError) return;
+    this.loadingOlder = true;
+    this.olderSlowVisible = false;
+    this.clearSlowOlderTimer();
+    this.slowOlderTimer = setTimeout(() => {
+      this.slowOlderTimer = null;
+      if (this.loadingOlder && !this.olderError) {
+        this.olderSlowVisible = true;
+        this.renderOlderStatus();
+      }
+    }, WEB_SLOW_OLDER_MS);
+    this.renderOlderStatus();
+    this.cb.onLoadOlder();
+  }
+
+  private maybeTriggerOlderPrefetch(): void {
+    if (shouldPrefetchOlder(
+      this.scrollEl.scrollTop,
+      this.scrollEl.clientHeight,
+      this.hasMore,
+      this.loadingOlder,
+      Boolean(this.olderError),
+    )) {
+      this.startOlderPrefetch();
+    }
+  }
+
+  public setOlderError(message: string): void {
+    this.clearSlowOlderTimer();
+    this.loadingOlder = false;
+    this.olderSlowVisible = false;
+    this.olderError = message || t("web.chat.older.error", "Could not load earlier messages");
+    this.renderOlderStatus();
+  }
+
+  public setNoMoreOlder(): void {
+    this.clearSlowOlderTimer();
+    this.loadingOlder = false;
+    this.olderSlowVisible = false;
+    this.olderError = "";
+    this.hasMore = false;
+    this.renderOlderStatus();
+  }
+
+  private captureViewportAnchor(heights?: readonly number[]): ViewportAnchor | null {
+    const vh = this.scrollEl.clientHeight;
+    if (vh <= 0 || this.displayRows.length === 0) return null;
+
+    // Real browser layout: capture exact pixel offset of the first visible mounted row relative to scrollEl top.
+    if (typeof this.scrollEl.getBoundingClientRect === "function") {
+      const scrollRect = this.scrollEl.getBoundingClientRect();
+      if (scrollRect && scrollRect.height > 0) {
+        const children = this.listEl.children;
+        for (let i = 0; i < children.length; i++) {
+          const el = children[i] as HTMLElement;
+          const key = el.getAttribute?.("data-entry-id");
+          if (!key) continue;
+          const r = el.getBoundingClientRect();
+          if (r.bottom > scrollRect.top + 0.5) {
+            const idx = this.displayRows.findIndex((row) => row.key === key);
+            const fallbackKeys: string[] = [];
+            if (idx >= 0) {
+              for (let k = idx + 1; k < Math.min(this.displayRows.length, idx + 5); k++) {
+                fallbackKeys.push(this.displayRows[k].key);
+              }
+            }
+            return {
+              key,
+              fallbackKeys,
+              mode: "dom",
+              viewportOffset: r.top - scrollRect.top,
+              offsetInRow: Math.max(0, scrollRect.top - r.top),
+            };
+          }
+        }
+      }
+    }
+
+    // Virtual/headless fallback: resolve anchor row + offset from exact prefix sum at current scrollTop.
+    const scrollTop = Math.max(0, this.scrollEl.scrollTop);
+    let acc = 0;
+    for (let i = 0; i < this.displayRows.length; i++) {
+      const h = heights ? heights[i] : this.heightOf(this.displayRows[i]);
+      if (acc + h > scrollTop || i === this.displayRows.length - 1) {
+        const fallbackKeys: string[] = [];
+        for (let k = i + 1; k < Math.min(this.displayRows.length, i + 5); k++) {
+          fallbackKeys.push(this.displayRows[k].key);
+        }
+        return {
+          key: this.displayRows[i].key,
+          fallbackKeys,
+          mode: "virtual",
+          viewportOffset: acc - scrollTop,
+          offsetInRow: Math.max(0, scrollTop - acc),
+        };
+      }
+      acc += h;
+    }
+    return null;
+  }
+
+  private resolveAnchorRowIndex(anchor: ViewportAnchor): number {
+    let idx = this.displayRows.findIndex((r) => r.key === anchor.key);
+    if (idx >= 0) return idx;
+    for (const fb of anchor.fallbackKeys) {
+      idx = this.displayRows.findIndex((r) => r.key === fb);
+      if (idx >= 0) return idx;
+    }
+    return -1;
   }
 
   private scheduleScrollReconcile(): void {
@@ -766,7 +989,8 @@ export class ChatView {
     this.planReviseDrafts.clear();
     this.proposalModal.sync([]);
     this.renderBanners();
-    this.olderBtn.classList.add("bp-hidden");
+    this.renderOlderStatus();
+    this.latestBtn.classList.add("bp-hidden");
     const el = document.createElement("div");
     el.className = "bp-empty-state";
     el.textContent = t("web.chat.loading", "Loading messages…");
@@ -788,7 +1012,8 @@ export class ChatView {
     this.planReviseDrafts.clear();
     this.proposalModal.sync([]);
     this.renderBanners();
-    this.olderBtn.classList.add("bp-hidden");
+    this.renderOlderStatus();
+    this.latestBtn.classList.add("bp-hidden");
     const box = document.createElement("div");
     box.className = "bp-empty-state";
     const msg = document.createElement("div");
@@ -808,7 +1033,8 @@ export class ChatView {
 
   public refreshLocale(): void {
     const savedScroll = this.scrollEl.scrollTop;
-    this.olderBtn.textContent = t("android.load.earlier", "Load earlier");
+    this.latestBtn.textContent = `↓ ${t("web.chat.latest", "Latest")}`;
+    this.renderOlderStatus();
     this.renderBanners();
     this.rowCache.clear();
     this.liveNodes.clear();
@@ -874,23 +1100,33 @@ export class ChatView {
   }
 
   public prependEntries(older: EntryItem[], hasMore: boolean): void {
+    this.clearSlowOlderTimer();
     this.loadingOlder = false;
+    this.olderSlowVisible = false;
+    this.olderError = "";
     const prevScrollHeight = this.scrollEl.scrollHeight;
     const prevScrollTop = this.scrollEl.scrollTop;
     const prevRowCount = this.displayRows.length;
     const prevFirstKey = this.displayRows[0]?.key ?? "";
+    const anchor = this.captureViewportAnchor();
     const seen = new Set(this.entries.map((e) => e.id));
     const add = older.filter((e) => !isHiddenSystemNote(e) && !seen.has(e.id));
     this.entries = [...add, ...this.entries];
     this.hasMore = hasMore;
 
     if (add.length === 0) {
-      this.olderBtn.classList.toggle("bp-hidden", !this.hasMore);
+      this.renderOlderStatus();
+      if (this.hasMore && this.prefetchChainCount < 4) {
+        this.prefetchChainCount++;
+        this.maybeTriggerOlderPrefetch();
+      }
       return;
     }
 
     this.rebuildDisplayRows();
     this.renderPushSummaryBar();
+    this.renderOlderStatus();
+    const anchorIdx = anchor ? this.resolveAnchorRowIndex(anchor) : -1;
     const addedRows = prevFirstKey
       ? Math.max(0, this.displayRows.findIndex((r) => r.key === prevFirstKey))
       : Math.max(0, this.displayRows.length - prevRowCount);
@@ -902,16 +1138,25 @@ export class ChatView {
 
     if (this.scrollEl.clientHeight > 0 && addedPx > 0) {
       this.scrollEl.scrollTop = prevScrollTop + addedPx;
-      this.reconcileWindow(false);
+      this.reconcileWindow(false, anchorIdx, anchor ?? undefined);
     } else {
-      this.reconcileWindow(false);
+      this.reconcileWindow(false, anchorIdx, anchor ?? undefined);
       const delta = this.scrollEl.scrollHeight - prevScrollHeight;
       if (delta > 0) this.scrollEl.scrollTop = prevScrollTop + delta;
+    }
+
+    // Keep runway topped up automatically if the reader is still within the prefetch zone.
+    if (this.hasMore && !this.olderError && this.prefetchChainCount < 4) {
+      this.prefetchChainCount++;
+      this.maybeTriggerOlderPrefetch();
     }
   }
 
   public clearLoadingOlder(): void {
+    this.clearSlowOlderTimer();
     this.loadingOlder = false;
+    this.olderSlowVisible = false;
+    this.renderOlderStatus();
   }
 
   public upsertEntry(entry: EntryItem): void {
@@ -980,8 +1225,11 @@ export class ChatView {
   }
 
   public appendLiveText(entryId: string, append: string, at: number): void {
-    const atBottom = this.isNearBottom();
-    let entry = this.entries.find((e) => e.id === entryId);
+    const atBottom = this.pinnedToBottom && this.isNearBottom();
+    let entry: EntryItem | undefined;
+    for (let i = this.entries.length - 1; i >= 0; i--) {
+      if (this.entries[i].id === entryId) { entry = this.entries[i]; break; }
+    }
     if (!entry) {
       entry = { id: entryId, kind: "assistant", text: append, at, live: true };
       this.entries.push(entry);
@@ -1012,12 +1260,15 @@ export class ChatView {
   private flushPendingLiveText(): void {
     if (this.pendingLiveIds.size === 0) return;
     const ids = Array.from(this.pendingLiveIds);
-    const shouldScroll = this.pendingLiveScrollBottom;
+    const shouldScroll = this.pendingLiveScrollBottom && this.pinnedToBottom;
     this.pendingLiveIds.clear();
     this.pendingLiveScrollBottom = false;
 
     for (const entryId of ids) {
-      const entry = this.entries.find((e) => e.id === entryId);
+      let entry: EntryItem | undefined;
+      for (let i = this.entries.length - 1; i >= 0; i--) {
+        if (this.entries[i].id === entryId) { entry = this.entries[i]; break; }
+      }
       const node = this.liveNodes.get(entryId);
       if (!entry || !node) continue;
       node.replaceChildren(
@@ -1034,7 +1285,8 @@ export class ChatView {
         if (cached.el.offsetHeight > 0) this.rowHeights.set(entryId, cached.el.offsetHeight);
       }
     }
-    if (shouldScroll) this.scrollToBottom();
+    if (shouldScroll && this.pinnedToBottom) this.scrollToBottom();
+    else this.updateLatestPill();
   }
 
   private isNearBottom(): boolean {
@@ -1423,9 +1675,10 @@ export class ChatView {
   }
 
   private renderEntries(scrollToBottom: boolean): void {
-    this.olderBtn.classList.toggle("bp-hidden", !this.hasMore);
+    this.renderOlderStatus();
     if (!this.thread) {
       this.resetRowCaches();
+      this.latestBtn.classList.add("bp-hidden");
       const empty = document.createElement("div");
       empty.className = "bp-empty-state";
       empty.textContent = t("web.chat.choose", "Choose a project thread on the left to begin.");
@@ -1461,7 +1714,7 @@ export class ChatView {
     );
   }
 
-  private reconcileWindow(scrollToBottom: boolean, forceIncludeIdx = -1): void {
+  private reconcileWindow(scrollToBottom: boolean, forceIncludeIdx = -1, anchorOverride?: ViewportAnchor): void {
     let savedRevise: {
       askId: string;
       start: number | null;
@@ -1497,6 +1750,9 @@ export class ChatView {
     }
 
     const vh = this.scrollEl.clientHeight;
+    const anchor = !scrollToBottom && vh > 0
+      ? (anchorOverride ?? this.captureViewportAnchor(heights))
+      : null;
     const effectiveScrollTop = scrollToBottom && vh > 0
       ? Math.max(0, totalEst - vh)
       : this.scrollEl.scrollTop;
@@ -1516,7 +1772,7 @@ export class ChatView {
 
     this.liveNodes.clear();
     const desired: HTMLElement[] = [this.topSpacerEl];
-    const mountedRows: Array<{ key: string; el: HTMLElement }> = [];
+    const mountedRows: Array<{ key: string; el: HTMLElement; idx: number }> = [];
     for (let i = win.start; i <= win.end; i++) {
       const row = this.displayRows[i];
       const cached = this.getOrBuildRow(row);
@@ -1524,7 +1780,7 @@ export class ChatView {
         this.liveNodes.set(row.entry.id, cached.liveBody);
       }
       desired.push(cached.el);
-      mountedRows.push({ key: row.key, el: cached.el });
+      mountedRows.push({ key: row.key, el: cached.el, idx: i });
     }
     desired.push(this.bottomSpacerEl);
 
@@ -1546,11 +1802,38 @@ export class ChatView {
       }
     }
 
-    // Record real rendered heights for mounted rows when layout is available.
+    // Record real rendered heights for mounted rows and preserve exact 0-px visual anchor.
+    let heightDeltaAboveAnchor = 0;
+    const anchorIdx = anchor ? this.resolveAnchorRowIndex(anchor) : -1;
     if (vh > 0) {
       for (const m of mountedRows) {
         const oh = m.el.offsetHeight;
-        if (oh > 0) this.rowHeights.set(m.key, oh);
+        if (oh > 0) {
+          const prevH = heights[m.idx];
+          this.rowHeights.set(m.key, oh);
+          if (anchorIdx >= 0 && m.idx < anchorIdx) {
+            heightDeltaAboveAnchor += (oh - prevH);
+          }
+        }
+      }
+    }
+
+    if (anchor && anchorIdx >= 0 && !scrollToBottom && vh > 0) {
+      const anchorMounted = mountedRows.find((m) => m.idx === anchorIdx);
+      if (anchor.mode === "dom" && anchorMounted && typeof this.scrollEl.getBoundingClientRect === "function") {
+        const scrollRect = this.scrollEl.getBoundingClientRect();
+        const elRect = anchorMounted.el.getBoundingClientRect();
+        if (scrollRect.height > 0 && elRect.height > 0) {
+          const newOffset = elRect.top - scrollRect.top;
+          const drift = newOffset - anchor.viewportOffset;
+          if (Math.abs(drift) > 0.25) {
+            this.scrollEl.scrollTop = Math.max(0, Math.round(this.scrollEl.scrollTop + drift));
+          }
+        } else if (heightDeltaAboveAnchor !== 0) {
+          this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + heightDeltaAboveAnchor);
+        }
+      } else if (heightDeltaAboveAnchor !== 0) {
+        this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + heightDeltaAboveAnchor);
       }
     }
 
@@ -1566,6 +1849,7 @@ export class ChatView {
       }
     }
     if (scrollToBottom && !savedRevise) this.scrollToBottom();
+    this.updateLatestPill();
   }
 
   private buildEntryRow(entry: EntryItem, prevUserAt: number | undefined, fp: string): CachedRow {

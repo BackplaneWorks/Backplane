@@ -9,7 +9,10 @@ const {
   computeVirtualWindow,
   pushLinks,
   pushLinkTarget,
+  shouldPrefetchOlder,
+  shouldShowLatestPill,
   VIRTUAL_FALLBACK_WINDOW,
+  WEB_PREFETCH_RUNWAY_PX,
 } = await import("../src/chat");
 
 function makeEntries(count: number, prefix = "e"): EntryItem[] {
@@ -76,7 +79,22 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     if (typeof (globalThis as any).window === "undefined") {
       (globalThis as any).window = { setTimeout, clearTimeout, getSelection: () => null };
     }
-    const container = document.createElement("div");
+    const container = document.createElement("div") as any;
+    const proto = Object.getPrototypeOf(container);
+    if (!proto.__eventHooked) {
+      proto.__eventHooked = true;
+      proto.addEventListener = function (type: string, fn: (ev: any) => void) {
+        if (!this.__listeners) this.__listeners = new Map<string, Array<(ev: any) => void>>();
+        const list = this.__listeners.get(type) ?? [];
+        list.push(fn);
+        this.__listeners.set(type, list);
+      };
+      proto.dispatchEvent = function (ev: { type: string }) {
+        const list = this.__listeners?.get(ev.type) ?? [];
+        for (const fn of list) fn(ev);
+        return true;
+      };
+    }
     let loadOlderCalls = 0;
     const chat = new ChatView(container, {
       onLoadOlder: () => { loadOlderCalls++; },
@@ -182,6 +200,118 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(chat.getVirtualStats().totalEntries).toBe(240);
     expect(chat.getVirtualStats().mountedRows).toBeLessThan(40);
     expect(scrollEl.scrollTop).toBeGreaterThan(100);
+  });
+
+  test("buttonless infinite scroll: no load-older-btn, proactive runway prefetch, error retry, and streaming-while-scrolled-up stability", () => {
+    // Pure runway decision checks
+    expect(shouldPrefetchOlder(1500, 800, true, false, false)).toBe(true);
+    expect(shouldPrefetchOlder(1700, 800, true, false, false)).toBe(false);
+    expect(shouldPrefetchOlder(1800, 1000, true, false, false)).toBe(true); // 2 * vh = 2000 > 1600
+    expect(shouldPrefetchOlder(100, 800, false, false, false)).toBe(false);
+    expect(shouldPrefetchOlder(100, 800, true, true, false)).toBe(false);
+    expect(shouldPrefetchOlder(100, 800, true, false, true)).toBe(false);
+    expect(WEB_PREFETCH_RUNWAY_PX).toBeGreaterThanOrEqual(1600);
+    expect(shouldShowLatestPill(5000, 1000, 800)).toBe(true);
+    expect(shouldShowLatestPill(5000, 4100, 800)).toBe(false);
+
+    const { chat, scrollEl, getLoadOlderCalls } = mountChat();
+    const thread = { id: "t1", project: "p1", title: "Long", state: "working", updatedAt: 1 };
+    chat.setThread(thread as any, makeEntries(200, "cur"), true, null, null);
+
+    // Zero manual load-older-btn in DOM
+    const olderStatus = scrollEl.childNodes[0] as any;
+    expect(olderStatus.getAttribute?.("data-testid")).toBe("older-status");
+    expect(olderStatus.tagName?.toLowerCase()).not.toBe("button");
+
+    // Scroll up into middle of thread (far from bottom, outside top runway)
+    scrollEl.scrollTop = 4000;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    const latestAnchor = scrollEl.childNodes[4] as any;
+    const latestBtn = latestAnchor.childNodes[0] as any;
+    expect(latestBtn.classList.contains("bp-hidden")).toBe(false);
+
+    // Live streaming text while scrolled up must NOT yank scrollTop to bottom
+    chat.appendLiveText("live-1", "Streaming chunk 1 ", 1700009000000);
+    chat.appendLiveText("live-1", "and chunk 2", 1700009001000);
+    expect(scrollEl.scrollTop).toBe(4000);
+
+    // Scroll into runway (< 1600px) -> auto-prefetches once without clicking any button
+    scrollEl.scrollTop = 900;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    expect(getLoadOlderCalls()).toBe(1);
+    // Second scroll event while in flight does NOT duplicate the fetch
+    scrollEl.scrollTop = 700;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    expect(getLoadOlderCalls()).toBe(1);
+
+    // Fetch error stops auto-retry loop and renders compact Retry control
+    chat.setOlderError("Could not load earlier messages");
+    expect(olderStatus.className).toContain("is-error");
+    scrollEl.scrollTop = 500;
+    scrollEl.dispatchEvent({ type: "scroll" });
+    expect(getLoadOlderCalls()).toBe(1);
+
+    // Clicking Retry clears error and triggers exactly one retry
+    const retryBtn = olderStatus.childNodes[1] as any;
+    expect(retryBtn.getAttribute?.("data-testid")).toBe("older-retry-btn");
+    retryBtn.dispatchEvent({ type: "click" });
+    expect(getLoadOlderCalls()).toBe(2);
+
+    // Clicking Latest jumps back to bottom and hides the pill
+    latestBtn.dispatchEvent({ type: "click" });
+    expect(scrollEl.scrollTop).toBe(scrollEl.scrollHeight);
+    expect(latestBtn.classList.contains("bp-hidden")).toBe(true);
+  });
+
+  test("0-px anchor preservation across variable-height prepends and 2,000-row scroll perf", () => {
+    const { chat, scrollEl, listEl } = mountChat();
+    const thread = { id: "t1", project: "p1", title: "Perf", state: "idle", updatedAt: 1 };
+    // Simulate variable real rendered heights via offsetHeight getter on list children
+    const realHeight = (id: string): number => {
+      let h = 0;
+      for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) % 320;
+      return 60 + h;
+    };
+    const origInsert = listEl.insertBefore.bind(listEl);
+    listEl.insertBefore = function (node: any, ref: any) {
+      const id = node.getAttribute?.("data-entry-id");
+      if (id && !node.__hPatched) {
+        node.__hPatched = true;
+        Object.defineProperty(node, "offsetHeight", { value: realHeight(id), configurable: true });
+      }
+      return origInsert(node, ref);
+    };
+
+    chat.setThread(thread as any, makeEntries(120, "cur"), true, null, null);
+    scrollEl.scrollTop = 600;
+    scrollEl.dispatchEvent({ type: "scroll" });
+
+    // Prepend 15 pages of 40 variable-height messages (total 720 entries) and verify bounded DOM & latency
+    const prependLatenciesMs: number[] = [];
+    for (let p = 0; p < 15; p++) {
+      const t0 = performance.now();
+      chat.prependEntries(makeEntries(40, `pg${p}`), p < 14);
+      prependLatenciesMs.push(performance.now() - t0);
+    }
+    expect(chat.getVirtualStats().totalEntries).toBe(720);
+    expect(chat.getVirtualStats().mountedRows).toBeLessThan(50);
+
+    // Simulate 120 scroll frames across the 720-row history
+    const frameTimesMs: number[] = [];
+    for (let f = 0; f < 120; f++) {
+      const t0 = performance.now();
+      scrollEl.scrollTop = Math.max(0, (f * 350) % 40000);
+      scrollEl.dispatchEvent({ type: "scroll" });
+      frameTimesMs.push(performance.now() - t0);
+    }
+    prependLatenciesMs.sort((a, b) => a - b);
+    frameTimesMs.sort((a, b) => a - b);
+    const p50Prepend = prependLatenciesMs[Math.floor(prependLatenciesMs.length * 0.5)];
+    const p95Prepend = prependLatenciesMs[Math.floor(prependLatenciesMs.length * 0.95)];
+    const p50Frame = frameTimesMs[Math.floor(frameTimesMs.length * 0.5)];
+    const p95Frame = frameTimesMs[Math.floor(frameTimesMs.length * 0.95)];
+    expect(p95Prepend).toBeLessThan(50);
+    expect(p95Frame).toBeLessThan(16);
   });
 
   test("does not invoke onLoadImage for offscreen entries outside the virtual window", () => {

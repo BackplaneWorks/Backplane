@@ -9,8 +9,90 @@ use std::{collections::{HashMap, HashSet}, ops::Range};
 pub const MAX_ROWS: usize = 8192;
 /// While the reader's top row is within this many rows of the first one held, a page that lands asks for the next at once (glue.rs `older_landed`).
 pub const RUNWAY_ROWS: usize = 40;
+/// Delay before showing the subtle non-blocking "Loading earlier…" indicator while an automatic fetch is in flight.
+pub const SLOW_PAGING_MS: u64 = 350;
 /// Where a row read for history remembers its page, so a fold opened in it can be read again. Not the hub's: `changed` ignores it.
 pub const PAGE_KEY: &str = "historyPage";
+
+/// Snapshot of the reader's exact viewport anchor before a splice or merge.
+/// Captures the top visible row's id and pixel offset plus up to 4 subsequent stable anchor rows,
+/// so even if the top row is a cut fold (`fold:7`) replaced by a merged fold (`fold:1`) on prepend,
+/// the viewport stays pinned to the exact same visual position with zero jump.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollAnchor {
+    pub was_following: bool,
+    pub item_ix: usize,
+    pub offset_in_item: f32,
+    pub anchors: Vec<(String, usize)>,
+}
+
+/// Capture the reader's visual anchor from `rows` at `(item_ix, offset_in_item)`.
+pub fn capture_anchor(rows: &[Value], item_ix: usize, offset_in_item: f32) -> ScrollAnchor {
+    if item_ix >= rows.len() {
+        return ScrollAnchor { was_following: true, item_ix, offset_in_item: 0.0, anchors: Vec::new() };
+    }
+    let mut anchors = Vec::with_capacity(5);
+    if let Some(first) = rows[item_ix]["id"].as_str().filter(|s| !s.is_empty()) {
+        anchors.push((first.to_string(), 0));
+    }
+    for (delta, row) in rows[item_ix..].iter().enumerate().skip(1) {
+        if anchors.len() >= 5 { break; }
+        if anchor(row) {
+            anchors.push((id(row).to_string(), delta));
+        }
+    }
+    ScrollAnchor { was_following: false, item_ix, offset_in_item, anchors }
+}
+
+/// After `ListState::splice(old_range, new_count)` has run, compute whether an explicit `scroll_to`
+/// correction is needed to preserve the exact visual anchor in `new_rows`.
+/// Returns `None` when the list should stay as-is (following bottom, or GPUI's `splice` already shifted
+/// `item_ix` to the exact same anchor row with its original `offset_in_item`).
+pub fn resolve_anchor(anchor: &ScrollAnchor, old_range: &Range<usize>, new_count: usize, new_rows: &[Value]) -> Option<(usize, f32)> {
+    if anchor.was_following || anchor.anchors.is_empty() || new_rows.is_empty() {
+        return None;
+    }
+    let primary_id = &anchor.anchors[0].0;
+    if !old_range.contains(&anchor.item_ix) {
+        let shifted = if old_range.end <= anchor.item_ix {
+            anchor.item_ix.saturating_sub(old_range.end - old_range.start) + new_count
+        } else {
+            anchor.item_ix
+        };
+        if new_rows.get(shifted).and_then(|r| r["id"].as_str()) == Some(primary_id.as_str()) {
+            return None;
+        }
+    }
+    // Primary anchor survived (e.g. inside overlapped splice range): restore exact item + pixel offset.
+    if let Some(ix) = new_rows.iter().position(|r| r["id"].as_str() == Some(primary_id.as_str())) {
+        return Some((ix, anchor.offset_in_item));
+    }
+    // Primary row was replaced (e.g. a cut fold merged into a full fold): anchor via first surviving row below it.
+    for (fb_id, delta) in anchor.anchors.iter().skip(1) {
+        if let Some(fb_ix) = new_rows.iter().position(|r| r["id"].as_str() == Some(fb_id.as_str())) {
+            return Some((fb_ix.saturating_sub(*delta), 0.0));
+        }
+    }
+    None
+}
+
+/// Decide whether to proactively prefetch the next older history page.
+/// - While `seeking` (restoring a deep thread position): always prefetch.
+/// - While following the bottom (`top_ix >= item_count`): GPUI's `ListState` only measures the
+///   viewport plus `LIST_OVERDRAW` (640 px), so `max` stays ~640 px regardless of how many unmeasured
+///   rows sit above. Only prime 1 page when `item_count < 16 && max < runway_px` (e.g. an initial page
+///   of folded tool runs that doesn't even fill a screen); never dump history on initial thread open.
+/// - While scrolled up (`top_ix < item_count`): prefetch whenever within `RUNWAY_ROWS` of the top of
+///   loaded history, OR within `runway_px` pixels when near the measured top (avoiding spurious fetches
+///   when hundreds of unmeasured rows still sit above the viewport).
+pub fn should_prefetch_older(top_ix: usize, item_count: usize, y: f32, max: f32, seeking: bool, runway_px: f32) -> bool {
+    if seeking { return true; }
+    if item_count == 0 { return false; }
+    if top_ix >= item_count {
+        return item_count < 16 && max < runway_px;
+    }
+    top_ix < RUNWAY_ROWS || (top_ix < RUNWAY_ROWS * 2 && y.min(max) < runway_px)
+}
 
 fn id(row: &Value) -> &str { row["id"].as_str().unwrap_or("") }
 
@@ -333,5 +415,44 @@ mod tests {
         // no shared anchor -> Err(fresh)
         let disjoint = rows(&["x", "y"]);
         assert_eq!(ids(&merge_changed(held, disjoint).unwrap_err()), ["x", "y"]);
+    }
+    #[test] fn scroll_anchor_preserves_exact_row_and_offset_across_prepend_and_cut_fold_merge() {
+        // 1. Reader at bottom (following) -> resolve_anchor returns None (stays bottom-aligned)
+        let held = rows(&["c", "d", "e"]);
+        let a_bot = capture_anchor(&held, 3, 0.0);
+        assert!(a_bot.was_following);
+        assert_eq!(resolve_anchor(&a_bot, &(0..0), 2, &rows(&["a", "b", "c", "d", "e"])), None);
+
+        // 2. Clean prepend strictly above anchor -> GPUI splice already shifts item_ix; no extra scroll_to needed
+        let a_mid = capture_anchor(&held, 1, 42.5);
+        assert_eq!(resolve_anchor(&a_mid, &(0..0), 2, &rows(&["a", "b", "c", "d", "e"])), None);
+
+        // 3. Overlapped splice containing anchor row -> restores exact new index and pixel offset
+        let a_ov = capture_anchor(&held, 0, 17.25);
+        assert_eq!(resolve_anchor(&a_ov, &(0..1), 3, &rows(&["a", "b", "c", "d", "e"])), Some((2, 17.25)));
+
+        // 4. Cut fold at top (`fold:7`) replaced by full fold (`fold:1`) on prepend -> falls back to surviving anchor `m`
+        let fold_held = rows(&["fold:7", "m", "n"]);
+        let a_fold = capture_anchor(&fold_held, 0, 12.0);
+        let merged = rows(&["a", "b", "fold:1", "m", "n"]);
+        // `m` was delta=1 below `fold:7`; in `merged`, `m` is at index 3, so 3 - 1 = 2 (`fold:1`) instead of jumping to 0!
+        assert_eq!(resolve_anchor(&a_fold, &(0..1), 3, &merged), Some((2, 0.0)));
+    }
+    #[test] fn should_prefetch_older_primes_runway_without_eager_initial_open_or_unmeasured_storm() {
+        // Normal initial thread open at bottom (even when ListState only measured 640px overdraw!): do NOT eagerly fetch
+        assert!(!should_prefetch_older(32, 32, 640.0, 640.0, false, 1600.0));
+        assert!(!should_prefetch_older(32, 32, 2400.0, 2400.0, false, 1600.0));
+        // Short initial page at bottom (e.g. 6 folded tool-call rows, max < 1600px): prime 1 page of runway
+        assert!(should_prefetch_older(6, 6, 300.0, 300.0, false, 1600.0));
+        // Scrolled up near top within RUNWAY_ROWS (even if rows are tall and y > 1600px): prefetch!
+        assert!(should_prefetch_older(25, 200, 3200.0, 15000.0, false, 1600.0));
+        // Scrolled up with 150 unmeasured rows above (y = 640px because only overdraw is measured): do NOT spuriously fetch!
+        assert!(!should_prefetch_older(150, 200, 640.0, 4000.0, false, 1600.0));
+        // Scrolled up at row 50 with y < 1600px (near measured top): prefetch!
+        assert!(should_prefetch_older(50, 200, 1200.0, 12000.0, false, 1600.0));
+        // Seeking a saved place always prefetches
+        assert!(should_prefetch_older(200, 200, 9000.0, 9000.0, true, 1600.0));
+        // Empty list without seeking never prefetches
+        assert!(!should_prefetch_older(0, 0, 0.0, 0.0, false, 1600.0));
     }
 }
