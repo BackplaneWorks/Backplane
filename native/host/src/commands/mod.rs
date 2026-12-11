@@ -158,7 +158,38 @@ impl RpcHandler for Commands {
                 _ => None,
             };
             // the conversation is read before the fold is taken: a long thread must not hold up every command
-            let cx = if plan::needs_entries(method) { entries_of(hub, &p["thread"].as_str().unwrap_or("").to_string()).await }
+            let mut entries_bounded: Option<(&str, &str)> = None; // (thread, to_provider) when switch entries were skipped or bounded
+            let mut cx = if plan::needs_entries(method) {
+                let th_raw = p["thread"].as_str().unwrap_or("");
+                match method {
+                    // plan::account_select caps missed at `.min(128)`
+                    "accounts.select" | "accounts.choose" => {
+                        let th = th_raw.rsplit('|').next().unwrap_or(th_raw);
+                        entries_upto(hub, th, 128).await
+                    }
+                    "thread.provider" | "fallback.switch" => {
+                        let to = p["provider"].as_str().unwrap_or("");
+                        let (cur_provider, count) = {
+                            let m = hub.model().await;
+                            (m.threads.get(th_raw).map(|t| t.provider.clone()).unwrap_or_default(), m.count(th_raw))
+                        };
+                        if method == "thread.provider" && cur_provider == to {
+                            entries_bounded = Some((th_raw, to));
+                            Ctx::default()
+                        } else {
+                            let seen: usize = hub.setting(&format!("seen.{th_raw}.{to}")).await.and_then(|v| v.parse().ok()).unwrap_or(0);
+                            if seen > 0 {
+                                entries_bounded = Some((th_raw, to));
+                                let missed = count.saturating_sub(seen);
+                                if missed == 0 { Ctx::default() } else { entries_upto(hub, th_raw, missed.saturating_add(16)).await }
+                            } else {
+                                entries_of(hub, th_raw).await
+                            }
+                        }
+                    }
+                    _ => entries_of(hub, th_raw).await,
+                }
+            }
                 else if method == "order.buy" { let th = p["thread"].as_str().unwrap_or(""); let get = |k: String| async move { hub.setting(&k).await.unwrap_or_default() };
                     Ctx { buy: plan::Buy { on: get("order.enabled".into()).await != "off", buying: !get(format!("buy.{th}")).await.is_empty(), last: get(format!("buy.last.{th}")).await }, ..Default::default() } }
                 else { Ctx::default() };
@@ -170,6 +201,20 @@ impl RpcHandler for Commands {
                 if let Err(why) = check_base(&root, base).await { return vec![json!({"t":"reply","id":id,"ok":false,"error":why})] }
             } }
             if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
+            if let Some((th, to)) = entries_bounded {
+                let from = f.threads.get(th).map(|t| t.provider.as_str()).unwrap_or("");
+                if from != to {
+                    let seen: usize = f.setting(&format!("seen.{th}.{to}")).parse().unwrap_or(0);
+                    let count = f.count.get(th).copied().unwrap_or(0);
+                    let missed = count.saturating_sub(seen);
+                    if missed > cx.entries.len() {
+                        drop(f);
+                        cx = entries_upto(hub, th, missed).await;
+                        f = self.fold.lock().await;
+                        if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
+                    }
+                }
+            }
             f.default_agent = crate::settings::models::live().then(|| crate::settings::models::default_now(f.setting("agent.provider"), f.setting("accounts.inventory")));
             f.chats_root = hub.cfg.home.join("chats").to_string_lossy().into_owned();
             f.alloc = Some(hub.alloc_n(4) as usize); // p<at>-<n>, t<at>-<n+1>, g<at>-<n+3>: a number no other request shares
@@ -249,21 +294,30 @@ pub use plan::hand_text;
 pub async fn recent(hub: &Arc<Hub>, th: &str) -> Ctx { entries_upto(hub, th, 256).await }
 /// A thread's own entries, newest first: the rows filed under it that it wrote, not the messages it sent elsewhere.
 pub(crate) async fn entries_of(hub: &Arc<Hub>, th: &str) -> Ctx { entries_upto(hub, th, usize::MAX).await }
-/// The newest `max` or so entries (whole pages of 32), newest first.
+/// The newest `max` entries of a thread, newest first: the rows filed under it that it wrote, not the messages it sent elsewhere.
 async fn entries_upto(hub: &Arc<Hub>, th: &str, max: usize) -> Ctx {
-    let mut out = vec![]; let mut before = 0u64;
-    loop {
-        let (page, rows) = match hub.page(th, before, 32).await {
-            Ok(p) => { // the page cuts activity text at 513 characters; the handoff cuts its own (Hand.line)
-                let rows: Vec<_> = p.rows.iter().filter(|r| p.ids.contains(&r.ord.to_string()) && r.thread == th)
-                    .filter_map(|r| crate::model::Model::hydrate_row(&hub.store, crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }, false).ok()).collect();
-                (p, rows) }
-            Err(_) => break };
-        for r in rows { out.push(Line { id: r.id.clone(), msg: r.kind == "msg", role: r.role.clone(), kind: r.akind.clone(), text: r.text.clone() }) }
-        if out.len() >= max { break }
-        match page.ids.last().and_then(|l| l.parse::<u64>().ok()) { Some(l) if page.ids.len() == 32 && l > 1 => before = l, _ => break }
+    if max == 0 || th.is_empty() { return Ctx::default() }
+    let snap = { let m = hub.model().await; m.tail_ents_snap(th, max) };
+    let ents = snap.resolve();
+    let mut out = Vec::with_capacity(ents.len());
+    for chunk in ents.chunks(256) {
+        match crate::model::hydrate_rows(&hub.store, chunk, false) {
+            Ok(rows) => {
+                for r in rows {
+                    if r.thread != th { continue }
+                    out.push(Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
+                }
+            }
+            Err(_) => {
+                for &ent in chunk {
+                    if let Ok(r) = crate::model::Model::hydrate_row(&hub.store, ent, false) {
+                        if r.thread != th { continue }
+                        out.push(Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
+                    }
+                }
+            }
+        }
     }
-    out.truncate(max);
     Ctx { entries: out, ..Default::default() }
 }
 

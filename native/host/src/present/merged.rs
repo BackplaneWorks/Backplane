@@ -169,8 +169,9 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
             by_p.insert(pid.as_str(), (0, Vec::new()));
         }
         for (tid, t) in &s.threads {
-            if t.deleted || s.run_hidden(tid) { continue }
+            if t.deleted { continue }
             if let Some(e) = by_p.get_mut(t.project.as_str()) {
+                if s.run_hidden(tid) { continue }
                 let act = t.activity.max(t.created);
                 if act > e.0 { e.0 = act; }
                 e.1.push((tid, t));
@@ -290,11 +291,13 @@ pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<M
 
 /// Owned, pre-sorted cache of `Vec<MergedProject>` keyed by `JoinKey` so `JoinKey` hits can hydrate
 /// `Vec<MergedProject<'a>>` without re-running `merged_projects_in`, sorting all threads, or touching mirror locks.
+/// Thread IDs are packed into a single contiguous `id_arena: String` to eliminate ~8k per-thread heap allocations on JoinKey misses.
 pub struct CachedMergedThread {
     /// `None` for registry-only threads, `Some(0)` for local `st`, `Some(i + 1)` for `far[i]`.
     pub state_idx: Option<u16>,
     pub machine: String,
-    pub id: String,
+    pub id_off: u32,
+    pub id_len: u16,
     pub title: String,
     pub activity: u64,
     pub pinned: bool,
@@ -318,6 +321,7 @@ pub struct CachedMergedProject {
     pub settings_of: Option<(u16, String)>,
 }
 pub struct CachedMerged {
+    pub id_arena: String,
     pub projects: Vec<CachedMergedProject>,
 }
 impl CachedMerged {
@@ -326,21 +330,29 @@ impl CachedMerged {
             if std::ptr::eq(s, st) { return Some(0); }
             far.iter().position(|(_, f)| std::ptr::eq(*f, s)).map(|i| (i + 1) as u16)
         };
+        let arena_cap: usize = list.iter().flat_map(|p| p.threads.iter()).map(|t| t.id.len()).sum();
+        let mut id_arena = String::with_capacity(arena_cap);
         let projects = list.iter().map(|p| {
-            let threads = p.threads.iter().map(|t| {
+            let mut threads = Vec::with_capacity(p.threads.len());
+            for t in &p.threads {
                 let state_idx = t.src.and_then(&state_idx_of);
-                CachedMergedThread {
+                let id_str = t.id.as_ref();
+                let id_off = id_arena.len() as u32;
+                let id_len = id_str.len().min(u16::MAX as usize) as u16;
+                id_arena.push_str(&id_str[..id_len as usize]);
+                threads.push(CachedMergedThread {
                     state_idx,
                     machine: t.machine.as_ref().to_string(),
-                    id: t.id.as_ref().to_string(),
+                    id_off,
+                    id_len,
                     // Live threads borrow `th.title` directly during `hydrate`, avoiding ~8k String clones on JoinKey misses.
                     title: if state_idx.is_some() { String::new() } else { t.title.as_ref().to_string() },
                     activity: t.activity,
                     pinned: t.pinned,
                     archived: t.archived,
                     status: t.status.as_ref().to_string(),
-                }
-            }).collect();
+                });
+            }
             let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.clone())));
             CachedMergedProject {
                 key: p.key.clone(),
@@ -359,22 +371,24 @@ impl CachedMerged {
                 settings_of,
             }
         }).collect();
-        Self { projects }
+        Self { id_arena, projects }
     }
 
     pub fn hydrate<'a>(&'a self, st: &'a State, far: &[(String, &'a State)]) -> Vec<MergedProject<'a>> {
         let state_of = |idx: u16| -> Option<&'a State> {
             if idx == 0 { Some(st) } else { far.get((idx - 1) as usize).map(|(_, f)| *f) }
         };
+        let arena = self.id_arena.as_str();
         self.projects.iter().map(|p| {
             let mut threads = Vec::with_capacity(p.threads.len());
             for t in &p.threads {
+                let id = &arena[t.id_off as usize..(t.id_off as usize + t.id_len as usize)];
                 let src = t.state_idx.and_then(&state_of);
-                let thread = src.and_then(|s| s.threads.get(&t.id));
+                let thread = src.and_then(|s| s.threads.get(id));
                 let title = thread.map_or(Cow::Borrowed(t.title.as_str()), |th| Cow::Borrowed(th.title.as_str()));
                 threads.push(MergedThread {
                     machine: Cow::Borrowed(t.machine.as_str()),
-                    id: Cow::Borrowed(t.id.as_str()),
+                    id: Cow::Borrowed(id),
                     title,
                     activity: t.activity,
                     pinned: t.pinned,
@@ -563,5 +577,36 @@ mod tests {
         s.apply(&json!({"$":"SettingSet","key":format!("sidebar.pin.{a}"),"value":"","at":10}));
         assert!(moves(&s).is_empty());
         assert_eq!(s.settings.get(&format!("sidebar.pin.{o}")).map(String::as_str), Some("77"), "nothing is removed: the top keeps its pin");
+    }
+
+    #[test] fn cached_merged_arena_parity_and_scale_perf() {
+        let mut evs = Vec::with_capacity(8100);
+        for p in 0..100u64 {
+            evs.push(pc(&format!("p{p}"), &format!("Proj {p}"), &format!("/r/p{p}"), 1 + p));
+        }
+        for i in 0..8000u64 {
+            let p = i % 100;
+            evs.push(tc(&format!("t{i:05}"), &format!("p{p}"), 1000 + i));
+        }
+        let s = st(&evs);
+        let lo = |_: &str| String::new();
+        let lr = |_: &str| String::new();
+        let t0 = std::time::Instant::now();
+        let list = merged_projects_in(&s, &[], &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &lo, &lr);
+        let merged_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = std::time::Instant::now();
+        let cached = CachedMerged::from_merged(&list, &s, &[]);
+        let from_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let t2 = std::time::Instant::now();
+        let hydrated = cached.hydrate(&s, &[]);
+        let hydrate_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(hydrated.len(), list.len());
+        for (a, b) in hydrated.iter().zip(&list) {
+            assert_eq!((&a.key, &a.name, a.last_activity, a.threads.len()), (&b.key, &b.name, b.last_activity, b.threads.len()));
+            for (ta, tb) in a.threads.iter().zip(&b.threads) {
+                assert_eq!((ta.id.as_ref(), ta.title.as_ref(), ta.activity, ta.pinned), (tb.id.as_ref(), tb.title.as_ref(), tb.activity, tb.pinned));
+            }
+        }
+        eprintln!("BENCH merged_projects_in(8k)={merged_ms:.2}ms CachedMerged::from_merged={from_ms:.2}ms hydrate={hydrate_ms:.2}ms");
     }
 }

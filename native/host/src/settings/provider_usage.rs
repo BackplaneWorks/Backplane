@@ -393,27 +393,52 @@ pub fn account_row(o: &Value, model: &str, current: bool, now: u64) -> Value {
 }
 /// The providers of [`OTHERS`] whose CLI the last detection found (`models::info`'s `about.<p>.cli`).
 pub fn installed() -> Vec<String> {
-    let m: Value = serde_json::from_str(&super::models::info()).unwrap_or(Value::Null);
+    let m = super::models::info_value();
     OTHERS.iter().filter(|p| m["about"][**p]["cli"].as_str().map_or(false, |c| !c.is_empty())).map(|p| p.to_string()).collect()
 }
-/// The settings `others` and `observed` read, from the hub.
-pub async fn others_of(hub: &Arc<Hub>, now: u64) -> Value {
+/// The setting keys `others` and `observed` read from the hub log.
+pub fn other_setting_keys() -> Vec<String> {
+    let mut keys: Vec<String> = Vec::with_capacity(OTHERS.len() * 3);
+    for p in OTHERS {
+        keys.push(key(p));
+        keys.push(seen_key(p));
+        keys.push(super::fallback::Limit::key(p));
+    }
+    keys
+}
+/// Extract the `tok.*` daily totals for [`OTHERS`] from a live `State` snapshot.
+pub fn other_tokens_from_state(st: &crate::state::State, now: u64) -> Vec<(String, String)> {
     let day = crate::state::fam::day_of(now);
-    let mut keys: Vec<String> = vec![];
-    for p in OTHERS { keys.push(key(p)); keys.push(seen_key(p)); keys.push(super::fallback::Limit::key(p)); }
-    let mut settings = std::collections::HashMap::new();
-    for k in &keys { if let Some(v) = hub.setting(k).await { settings.insert(k.clone(), v); } }
+    let g = |k: &str| st.settings.get(k).cloned().unwrap_or_default();
+    let ep = format!("{}{}", g("tok.epoch"), g("tok.recount"));
+    let x = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
+    let mut v: Vec<(String, String)> = Vec::with_capacity(2 + OTHERS.len());
+    v.push(("tok.epoch".into(), g("tok.epoch")));
+    v.push(("tok.recount".into(), g("tok.recount")));
+    for p in OTHERS {
+        let k = format!("{x}dv.{day}|{p}");
+        v.push((k.clone(), g(&k)));
+    }
+    v
+}
+/// Build `others` from pre-fetched hub settings and `tok.*` totals (avoids redundant `settings_batch` and `state.read` calls).
+pub fn others_from(base_settings: &std::collections::BTreeMap<String, String>, tok: &[(String, String)], now: u64) -> Value {
+    let get = |k: &str| -> String {
+        if let Some((_, v)) = tok.iter().find(|(tk, _)| tk == k) {
+            return v.clone();
+        }
+        base_settings.get(k).cloned().unwrap_or_default()
+    };
+    others(&get, &installed(), now)
+}
+/// The settings `others` and `observed` read, from the hub (single batched read).
+pub async fn others_of(hub: &Arc<Hub>, now: u64) -> Value {
+    let keys = other_setting_keys();
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let settings = hub.settings_batch(&[], &key_refs).await;
     // the token totals are the views' fold's (state/fam.rs `turn_usage`), not the log's settings: its epoch names their keys
-    let tok = crate::statehost::with_state_of(hub, |st| {
-        let g = |k: &str| st.settings.get(k).cloned().unwrap_or_default();
-        let ep = format!("{}{}", g("tok.epoch"), g("tok.recount"));
-        let x = if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") };
-        let mut v: Vec<(String, String)> = vec![("tok.epoch".into(), g("tok.epoch")), ("tok.recount".into(), g("tok.recount"))];
-        for p in OTHERS { let k = format!("{x}dv.{day}|{p}"); v.push((k.clone(), g(&k))) }
-        v
-    }).unwrap_or_default();
-    settings.extend(tok);
-    others(&|k: &str| settings.get(k).cloned().unwrap_or_default(), &installed(), now)
+    let tok = crate::statehost::with_state_of(hub, |st| other_tokens_from_state(st, now)).unwrap_or_default();
+    others_from(&settings, &tok, now)
 }
 
 #[cfg(test)]

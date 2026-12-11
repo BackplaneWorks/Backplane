@@ -325,20 +325,56 @@ impl RpcHandler for AccountsRpc {
             let mut snap = self.mgr.request(p).await;
             // a sync account another machine made, removed here: that machine is asked to remove it too, so it leaves every machine
             if op == "remove" && kind == super::accounts_io::SYNC && !origin.is_empty() && snap["error"].as_str().unwrap_or("").is_empty() { super::accounts_sync::dropped(hub, &origin, pid).await; }
-            // a client that names a thread is also told what the thread is bound to (the account chip and its menu need the binding to send `accounts.select` with `expected`)
-            snap["defaults"] = json!({"claude": hub.setting("account.default.claude").await.unwrap_or_default(), "codex": hub.setting("account.default.codex").await.unwrap_or_default()});
-            let mut model = String::new();
-            if let Some(th) = p.get("thread").and_then(Value::as_str).map(|t| t.rsplit('|').next().unwrap_or(t)).filter(|t| !t.is_empty()) { // a picture names a thread `hub|id`
-                let (provider, m) = { let m = hub.model().await; m.threads.get(th).map(|t| (t.provider.clone(), t.model.clone())).unwrap_or_default() }; model = m;
-                let raw = if accounts::supported(&provider) { hub.setting(&accounts::binding_key(th, &provider)).await.unwrap_or_default() } else { String::new() };
-                let chosen = if accounts::supported(&provider) { hub.setting(&accounts::chosen_key(th, &provider)).await.unwrap_or_default() } else { String::new() };
-                snap["thread"] = json!({"id": th, "provider": provider, "binding": raw, "pinned": serde_json::from_str::<Value>(&chosen).map_or(false, |c| c["by"] == "person")});
+            let now = now_ms() / 1000;
+            let th_opt = p.get("thread").and_then(Value::as_str).map(|t| t.rsplit('|').next().unwrap_or(t)).filter(|t| !t.is_empty());
+            // Read thread provider/model and `OTHERS` daily token totals in a single brief `state.read` (falling back to `model.read` if state isn't booted).
+            let (thread_meta, tok) = match crate::statehost::with_state_of(hub, |st| {
+                let meta = th_opt.map(|th| st.threads.get(th).map(|t| (t.provider.clone(), t.model.clone())).unwrap_or_default());
+                let tok = super::provider_usage::other_tokens_from_state(st, now);
+                (meta, tok)
+            }) {
+                Some((meta, tok)) => (meta, tok),
+                None => {
+                    let meta = match th_opt {
+                        Some(th) => { let m = hub.model().await; Some(m.threads.get(th).map(|t| (t.provider.clone(), t.model.clone())).unwrap_or_default()) }
+                        None => None,
+                    };
+                    (meta, Vec::new())
+                }
+            };
+            let mut exact_owned = super::provider_usage::other_setting_keys();
+            let (mut thread_keys, mut model) = (None::<(String, String, String)>, String::new());
+            if let (Some(th), Some((provider, m))) = (th_opt, thread_meta) {
+                model = m;
+                if accounts::supported(&provider) {
+                    let bk = accounts::binding_key(th, &provider);
+                    let ck = accounts::chosen_key(th, &provider);
+                    exact_owned.push(bk.clone());
+                    exact_owned.push(ck.clone());
+                    thread_keys = Some((provider, bk, ck));
+                } else {
+                    thread_keys = Some((provider, String::new(), String::new()));
+                }
             }
-            snap["holds"] = holds(hub, &snap["profiles"], &model).await;
+            let mut exact: Vec<&str> = Vec::with_capacity(3 + exact_owned.len());
+            exact.push("account.default.claude");
+            exact.push("account.default.codex");
+            exact.push("tz.machine");
+            exact.extend(exact_owned.iter().map(String::as_str));
+            let settings = hub.settings_batch(&["account.limit."], &exact).await;
+            let get = |k: &str| settings.get(k).map(String::as_str).unwrap_or("");
+            // a client that names a thread is also told what the thread is bound to (the account chip and its menu need the binding to send `accounts.select` with `expected`)
+            snap["defaults"] = json!({"claude": get("account.default.claude"), "codex": get("account.default.codex")});
+            if let (Some(th), Some((provider, bk, ck))) = (th_opt, thread_keys) {
+                let raw = if bk.is_empty() { "" } else { get(&bk) };
+                let chosen = if ck.is_empty() { "" } else { get(&ck) };
+                snap["thread"] = json!({"id": th, "provider": provider, "binding": raw, "pinned": serde_json::from_str::<Value>(chosen).map_or(false, |c| c["by"] == "person")});
+            }
+            snap["holds"] = holds_from(&settings, &snap["profiles"], &model, now);
             // the providers without accounts (Antigravity, Grok, Muse, Oh My Pi, Pi, OpenCode): their own usage reading, or what the hub saw of them (#1337)
-            snap["others"] = super::provider_usage::others_of(hub, now_ms() / 1000).await;
+            snap["others"] = super::provider_usage::others_from(&settings, &tok, now);
             // the accounts by person, with a bar a limit window: what Settings › Accounts draws (accounts_people.rs)
-            snap["people"] = json!(super::accounts_people::people(&snap, &hub.setting("tz.machine").await.unwrap_or_default(), now_ms() / 1000));
+            snap["people"] = json!(super::accounts_people::people(&snap, get("tz.machine"), now));
             vec![json!({"t":"reply","id":id,"ok":snap["error"].as_str().unwrap_or("").is_empty(),"result":snap})]
         })
     }
@@ -348,8 +384,11 @@ impl RpcHandler for AccountsRpc {
 /// the holds. The CLI's own login is id "" (each provider's: a hold names its provider); it is out when its hold is, as a named account is.
 pub async fn holds(hub: &Arc<Hub>, profiles: &Value, model: &str) -> Value {
     let settings = hub.settings_batch(&["account.limit."], &["tz.machine"]).await;
+    holds_from(&settings, profiles, model, now_ms() / 1000)
+}
+pub fn holds_from(settings: &std::collections::BTreeMap<String, String>, profiles: &Value, model: &str, now: u64) -> Value {
     let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
-    let (now, zone) = (now_ms() / 1000, get("tz.machine"));
+    let zone = get("tz.machine");
     let mut out = serde_json::Map::new();
     let own: Vec<Value> = ["claude", "codex"].iter().map(|pv| json!({"id":"","provider":pv,"epoch":0})).collect();
     for p in own.iter().chain(profiles.as_array().into_iter().flatten()) { let (id, pv, e) = (p["id"].as_str().unwrap_or(""), p["provider"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0));
@@ -559,5 +598,39 @@ mod tests {
         let s = json!({"profiles":[{"id":"w","kind":"","catalog":[{"id":"opus"}]},{"id":"g","kind":"gateway","catalog":[{"id":"openai/gpt-6"},{"id":""},{"id":"z-ai/glm-5"}]}]});
         assert_eq!(gateway_models(&s), ["openai/gpt-6", "z-ai/glm-5"]);
         assert!(gateway_models(&json!({"profiles":[{"id":"w","catalog":[{"id":"opus"}]}]})).is_empty(), "no gateway: nothing beyond the detected list");
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn accounts_rpc_batches_settings_with_full_parity_and_low_latency() {
+        let home = crate::plat::tmp::dir("acc-hub-batch");
+        let hub = Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let mut evs = vec![
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","provider":"claude","model":"opus","at":1}),
+            json!({"$":"SettingSet","key":"account.default.claude","value":"{\"id\":\"p1\",\"epoch\":1}","at":2}),
+            json!({"$":"SettingSet","key":"account.default.codex","value":"{\"id\":\"\",\"epoch\":0}","at":3}),
+            json!({"$":"SettingSet","key":"account.thread.t1.claude","value":"{\"id\":\"p1\",\"epoch\":1}","at":4}),
+            json!({"$":"SettingSet","key":"account.chosen.t1.claude","value":"{\"id\":\"p1\",\"epoch\":1,\"by\":\"person\"}","at":5}),
+            json!({"$":"SettingSet","key":"tz.machine","value":"UTC","at":6}),
+        ];
+        for (i, k) in super::super::provider_usage::other_setting_keys().into_iter().enumerate() {
+            evs.push(json!({"$":"SettingSet","key":k,"value":"{}","at":10 + i as u64}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+        let rpc = AccountsRpc::new(Arc::new(Accounts::open(&home, Arc::new(|p: &str| Ok(std::path::PathBuf::from(p))))));
+        let who = Caller { gen: "g".into(), client: 9101 };
+        rpc.grant(&who);
+        let t0 = std::time::Instant::now();
+        let reply = rpc.call(&hub, &who, &json!(1), "accounts", &json!({"op":"list","thread":"h|t1","accountProfiles":true})).await.remove(0);
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let res = &reply["result"];
+        assert_eq!(res["defaults"]["claude"], "{\"id\":\"p1\",\"epoch\":1}");
+        assert_eq!(res["thread"]["id"], "t1");
+        assert_eq!(res["thread"]["provider"], "claude");
+        assert_eq!(res["thread"]["binding"], "{\"id\":\"p1\",\"epoch\":1}");
+        assert_eq!(res["thread"]["pinned"], true);
+        assert!(res["holds"].is_object() && res["others"].is_array() && res["people"].is_array());
+        eprintln!("BENCH rpc.accounts(list+thread)={elapsed_ms:.2}ms");
+        assert!(elapsed_ms < 50.0, "rpc.accounts too slow: {elapsed_ms:.2}ms");
+        rpc.revoke(&who);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

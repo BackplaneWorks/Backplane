@@ -1780,6 +1780,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let row_state=|qid: &str| -> Option<(&State,String)> { let id=qid.strip_prefix(&format!("{hub}|")).unwrap_or(qid); if id.contains('~') { far.iter().map(|(_,f)|*f).find(|f|f.threads.contains_key(id)).map(|f|(f,id.to_string())) } else { st.threads.get(id).map(|_|(st,id.to_string())) } };
         let row_key=|kind: &str,qid: &str| -> i128 { row_state(qid).map_or(0,|(s,id)| sidebar::row_key(s,kind,&id)) };
         let link_cands = if un.rows.is_empty() { vec![] } else { link_with_candidates(un.rows) };
+        let mut kbuf = String::with_capacity(48);
         let mut projects: Vec<Value>=selected.into_iter().filter_map(|owner| {
             // the plan (and state) that holds this project: this hub's, else the linked machine's it came from
             let (pst,pplan,machine)=match fplans.iter().find(|(_,f,_)|f.projects.contains_key(owner)) { Some((m,f,fp)) if !st.projects.contains_key(owner) => (*f,fp,*m), _ => (st,&plan,"") };
@@ -1788,14 +1789,18 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                 indices.sort_unstable(); // Mob.native.tree_rows filters in tree order.
                 (indices,pager)
             })?;
-            let pick=setting(pst,&format!("project.pick.{owner}"));
-            let icon=super::badge::icon_eff(setting(pst,&format!("project.icon.{owner}")),pick,pst.projects.get(owner).map_or("",|p|p.title.as_str()));
+            kbuf.clear(); kbuf.push_str("project.pick."); kbuf.push_str(owner);
+            let pick=setting(pst,&kbuf);
+            kbuf.clear(); kbuf.push_str("project.icon."); kbuf.push_str(owner);
+            let icon=super::badge::icon_eff(setting(pst,&kbuf),pick,pst.projects.get(owner).map_or("",|p|p.title.as_str()));
             project["icon"]=json!(icon);
-            let color=super::badge::color_eff(setting(pst,&format!("project.color.{owner}")),pick,owner);
+            kbuf.clear(); kbuf.push_str("project.color."); kbuf.push_str(owner);
+            let color=super::badge::color_eff(setting(pst,&kbuf),pick,owner);
             project["color"]=json!(color); project["css"]=json!(super::badge::css_of(color));
             project["machine"]=json!(machine);
             // folded by its chevron (0.14's project-closed:<id>): the window draws its head alone
-            project["closed"]=json!(flag(&session,&format!("project-closed:{owner}")));
+            kbuf.clear(); kbuf.push_str("project-closed:"); kbuf.push_str(owner);
+            project["closed"]=json!(flag(&session,&kbuf));
             if machine.is_empty() && text(&session["drafts"],"@look")==owner { project["look"]=super::badge::editor(owner,color,icon); }
             // another machine's project: its marker after the name ("on desktop"); this machine's has none
             if !machine.is_empty() { let m=un.mark(machine); sidebar::label_rows(&mut project,&m); project["mark"]=m; }
