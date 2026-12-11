@@ -7,11 +7,12 @@
 //   runs on a strictly separate origin with zero DOM/OPFS/IndexedDB access to Backplane.
 //   Auto-fetches and SHA-256-verifies the pinned PCBJam KiCad-WASM runtime into Backplane's
 //   persistent managed runtime directory on startup or on demand (`POST /vendor-gpl/pcbjam/__install`).
+// - OpenCASCADE (`/wasm/occt-import-js/*`, the 3D CAD tab's STEP tessellation) is fetched on startup the same way when missing.
 
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
 const DIST_DIR = join(ROOT, "web/dist");
@@ -316,7 +317,33 @@ if (!isPcbJamReady() && !PCBJAM_NO_AUTO_FETCH && !NO_ISOLATION) {
   startPcbJamInstall();
 }
 
+// OpenCASCADE (occt-import-js, LGPL-2.1, 4 MB) for the 3D CAD tab's STEP files: fetched on start into the managed runtime folder when it is
+// missing, pinned and checked (scripts/fetch-wasm-runtimes.sh occt), as PCBJam is; the tab's Retry Tessellation finds it once it is there.
+// BP_OCCT_NO_AUTO_FETCH=1 leaves it to `scripts/fetch-wasm-runtimes.sh`.
+const OCCT_NO_AUTO_FETCH = process.env.BP_OCCT_NO_AUTO_FETCH === "1";
+function isOcctReady(): boolean {
+  return existsSync(join(OCCT_DIR, "occt-import-js.js")) && existsSync(join(OCCT_DIR, "occt-import-js.wasm"));
+}
+function startOcctFetch(): void {
+  const script = join(ROOT, "scripts/fetch-wasm-runtimes.sh");
+  if (!existsSync(script)) return console.error(`  [occt] missing ${script}`);
+  const child = spawn("bash", [script, dirname(OCCT_DIR), "occt"], {
+    cwd: ROOT,
+    env: { ...process.env, BP_OCCT_DIR: OCCT_DIR },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let errBuf = "";
+  child.stdout?.on("data", (c: Buffer) => { for (const l of c.toString("utf8").split(/\r?\n/).filter(Boolean)) console.log(`  [occt] ${l.trim()}`); });
+  child.stderr?.on("data", (c: Buffer) => { errBuf += c.toString("utf8"); });
+  child.on("close", (code) => {
+    if (code === 0 && isOcctReady()) console.log("  [occt] OpenCASCADE ready: the 3D CAD tab's Retry Tessellation loads it");
+    else console.error(`  [occt] fetch failed: ${errBuf.trim().split(/\r?\n/).pop() || `exit ${code}`} (run scripts/fetch-wasm-runtimes.sh)`);
+  });
+  child.on("error", (e) => console.error(`  [occt] fetch failed: ${e.message}`));
+}
+if (!isOcctReady() && !OCCT_NO_AUTO_FETCH) startOcctFetch();
+
 console.log(`Backplane Browser WASM server listening at http://127.0.0.1:${mainServer.port}/wasm.html`);
 console.log(`  COOP/COEP: ${NO_ISOLATION ? "disabled (--no-isolation)" : "enabled (same-origin + require-corp)"}`);
-console.log(`  OCCT dir:  ${OCCT_DIR} (${existsSync(join(OCCT_DIR, "occt-import-js.wasm")) ? "ready" : "not fetched"})`);
+console.log(`  OCCT dir:  ${OCCT_DIR} (${isOcctReady() ? "ready" : OCCT_NO_AUTO_FETCH ? "not fetched" : "fetching"})`);
 console.log(`  GPL origin: http://127.0.0.1:${gplServer.port}/vendor-gpl/pcbjam/ (${getPcbJamStatus().state} · ${PCBJAM_DIR})`);
