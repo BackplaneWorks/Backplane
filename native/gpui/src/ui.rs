@@ -892,7 +892,18 @@ impl Backplane {
             inner.with_animation(SharedString::from(format!("arrive-{id}")), Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
                 |el, d| el.opacity(d).mt(px(10. * (1. - d)))).into_any_element()
         } else { inner.into_any_element() };
-        div().w_full().flex().justify_center().child(inner).into_any_element()
+        let start_cap = (ei == 0
+            && crate::string(&self.data["thread"], "historyOlder").is_empty()
+            && len >= 40
+            && self.screens.paging.is_none()
+            && self.screens.paging_error.is_none())
+            .then(|| {
+                div().w_full().pt_2().pb_3().flex().justify_center().child(
+                    div().id("thread-start").px_3().py_1().border_1().border_color(c("line")).bg(c("panel"))
+                        .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Beginning of thread")),
+                )
+            });
+        div().w_full().flex().flex_col().items_center().children(start_cap).child(inner).into_any_element()
     }
     /// The Crew pane body, a cached part of its own (part.rs) so moving cats only repaint this small pane
     /// instead of rebuilding the 40-project sidebar list on every animation tick.
@@ -1297,13 +1308,9 @@ impl Backplane {
             .when(!no_rows && self.screens.paging_error.is_none() && self.screens.paging.is_some_and(|t| t.elapsed().as_millis() >= crate::screens::history::SLOW_PAGING_MS as u128), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
                 .child(div().id("older-loading").px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Loading earlier…")))))
-            .when(!no_rows && self.screens.paging_error.is_none() && self.screens.paging.is_none() && crate::string(thread, "historyOlder").is_empty() && thread["entries"].as_array().map_or(false, |e| e.len() >= 40) && self.timeline.logical_scroll_top().item_ix == 0 && self.timeline.logical_scroll_top().offset_in_item <= px(8.), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
-                .child(div().id("thread-start").px_3().py_1().border_1().border_color(c("line")).bg(c("panel"))
-                    .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Beginning of thread")))))
-            .when(!no_rows && self.far_from_end(), |d| d.child(div().w_full().py_1().border_t_1().border_color(c("line")).bg(c("bg")).flex().justify_center()
-                .child(div().id("to-latest").flex().items_center().gap_1().px_3().py_0p5().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
-                    .text_size(crate::scale::tpx(11.)).text_color(c("text")).tooltip(crate::keys::tip("Go to the newest message", "", light)).child(ic(light, "chevron-down", 13., "dim")).child(trs("Latest"))
-                    .on_click(cx.listener(|this, _, _, cx| { this.timeline_to_end(); cx.notify(); })))))
+            .when(!no_rows && self.far_from_end(), |d| d.child(div().id("to-latest").absolute().bottom_2().right_5().flex().items_center().gap_1().px_3().py_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
+                .text_size(crate::scale::tpx(11.)).text_color(c("text")).tooltip(crate::keys::tip("Go to the newest message", "", light)).child(ic(light, "chevron-down", 13., "dim")).child(trs("Latest"))
+                .on_click(cx.listener(|this, _, _, cx| { this.timeline_to_end(); cx.notify(); }))))
             .into_any_element()
     }
 }
