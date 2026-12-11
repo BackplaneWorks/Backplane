@@ -17,6 +17,7 @@
 #      BP_BOAT_COOLDOWN (seconds without offloading after boat itself failed, default 300), BP_BOAT_PASS (extra variable names to forward), BP_BOAT_BASE (snapshot name),
 #      BP_BOAT_DISK_HIGH / BP_BOAT_DISK_LOW (the disk guard's marks, default 70 / 55 %, scripts/boat-disk.py).
 BO_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+. "$BO_HERE/lib-boat-ssh.sh"   # boat ssh/scp/rsync work under a hardened ~/.ssh/config
 bo_dir() { echo "${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks}"; }
 bo_say() { echo "boat: $*" >&2; }
 bo_b() { boat --no-update "$@"; }

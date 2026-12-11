@@ -10,6 +10,7 @@
 set -u
 REPO=$(git rev-parse --show-toplevel); cd "$REPO"
 . scripts/lib-bptmp.sh
+. scripts/lib-boat-ssh.sh   # boat ssh/scp work under a hardened ~/.ssh/config
 MREPO=BackplaneWorks/Backplane
 FROM=; TO=; OUT=
 while [ $# -gt 0 ]; do case $1 in --from) FROM=$2; shift;; --to) TO=$2; shift;; --out) OUT=$2; shift;; *) echo "nightly-update-gate: unknown $1" >&2; exit 2;; esac; shift; done

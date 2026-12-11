@@ -15,6 +15,7 @@
 #   scripts/boat-hub-cutover.sh rollback        the lease back to the desktop, the retired things restored there, the box hub stopped
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd); ROOT=$(cd "$HERE/.." && pwd)
+. "$HERE/lib-boat-ssh.sh"   # boat ssh works under a hardened ~/.ssh/config
 DH=${DESK_HOME:-$HOME/.backplane-gpui-fresh/home}; DURL=${DESK_URL:-ws://127.0.0.1:3797}
 BOX=boat-hub.tail9e0cf2.ts.net; R=/home/user/bp; BH=$R/home
 ST=$HOME/.config/backplane/boat-hub/cutover; mkdir -p "$ST"

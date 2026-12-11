@@ -18,6 +18,7 @@ set -uo pipefail
 {   # the whole script is one block: bash reads it all before running any of it, so editing this file during a run changes nothing
 REPO=$(git rev-parse --show-toplevel); cd "$REPO"
 . scripts/lib-bptmp.sh
+. scripts/lib-boat-ssh.sh   # boat ssh/scp work under a hardened ~/.ssh/config
 SRC=release; TAG=latest; SHA=; ADIR=; IMAGE=ubuntu:24.04; KEEP=; OUT=
 while [ $# -gt 0 ]; do case $1 in
   --release) SRC=release; TAG=${2:-latest}; shift;; --commit) SRC=commit; SHA=$2; shift;; --image) IMAGE=$2; shift;;
