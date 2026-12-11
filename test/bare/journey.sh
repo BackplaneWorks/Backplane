@@ -62,7 +62,7 @@ xstuck() { [ -f "$OUT/logs/xstuck.txt" ] && return 0; local f=$OUT/logs/xstuck.t
     done; } >"$f" 2>&1
   bad "an X call did not return during: $STEP ($1; logs/xstuck.txt: $(grep -m1 "fresh X client" "$f"))"; }
 shot() { xrun 20 import -window root "$OUT/shots/$1.png" 2>/dev/null; return 0; }
-cleanup() { docker rm -f "$C" >/dev/null 2>&1; [ -n "$IP" ] && kill "$IP" 2>/dev/null; [ -n "$XP" ] && kill "$XP" 2>/dev/null; }
+cleanup() { : >"$OUT/logs/stallwatch.stop" 2>/dev/null; docker rm -f "$C" >/dev/null 2>&1; [ -n "$IP" ] && kill "$IP" 2>/dev/null; [ -n "$XP" ] && kill "$XP" 2>/dev/null; }
 trap cleanup EXIT
 
 # --- harness on the host (never in the box) ---
@@ -90,6 +90,8 @@ chmod +x "$OUT/standins/bin/"*
 docker pull -q "$IMAGE" >/dev/null || { bad "pull $IMAGE"; exit 1; }
 docker run -d --name "$C" --network host --shm-size 2g -v /tmp/.X11-unix:/tmp/.X11-unix:ro -v "$HH:$PH" -v "$OUT/standins:/opt/standins:ro" \
   -v "$OUT/projects:/srv/projects" "$IMAGE" sleep infinity >/dev/null || { bad "start the box"; exit 1; }
+# what holds the client's main thread, seen live from the host: its syscall, whether X still answers, the stacks (test/bare/stallwatch.py)
+sudo -n python3 "$HERE/stallwatch.py" "$C" "$DISP" "$OUT/logs" >"$OUT/logs/stallwatch.err" 2>&1 &
 in_box sh -c "getent passwd $(id -u) | cut -d: -f1 | xargs -r userdel 2>/dev/null; useradd -u $(id -u) -M -d $PH -s /bin/bash person" || { bad "make the person's user"; exit 1; }
 chmod 755 "$HH"
 case $IMAGE in ubuntu*|debian*) PM=apt;; fedora*) PM=dnf;; *) PM=apt;; esac
@@ -338,9 +340,17 @@ over=[e for e in ev if (e['what']=='wake' and e['ms']>wake_b) or (e['what']!='wa
 worst={}
 for e in ev: k='wake' if e['what']=='wake' else 'step'; worst[k]=max(worst.get(k,0),e['ms'])
 print(f"SUM {len(ev)} logged over 50 ms; worst step {worst.get('step',0):.0f} ms, worst late timer {worst.get('wake',0):.0f} ms; {len(over)} over the bounds")
+# the stall watcher's episodes (start ms, ms, kind, detail): what held it, seen live (stallwatch.py)
+sw=[]
+swp=__import__('os').path.join(__import__('os').path.dirname(ph),'logs','stallwatch.tsv')
+for l in (open(swp) if __import__('os').path.exists(swp) else []):
+    f=l.rstrip('\n').split('\t')
+    if len(f)>=4: sw.append((int(f[0]),int(f[1]),f[2],f[3]))
 for e in over[:12]:
     j=bisect.bisect_right(at,e.get('at_ms',0))-1
-    print(f"OVER {e['what']} {e['ms']:.0f} ms in phase '{phases[j][1] if j>=0 else 'before the journey'}'")
+    end=e.get('at_ms',0); start=end-e['ms']
+    seen=[f"{k} {d} ({m} ms)" for (s0,m,k,d) in sw if s0<end+500 and s0+m>start-500]
+    print(f"OVER {e['what']} {e['ms']:.0f} ms in phase '{phases[j][1] if j>=0 else 'before the journey'}'" + (f"; seen live: {'; '.join(seen)}" if seen else ""))
 PYEOF2
 )
 printf '%s\n' "$LOOP" | tee "$OUT/logs/looptrace.txt"

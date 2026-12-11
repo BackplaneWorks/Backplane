@@ -49,4 +49,8 @@ if rmark r3 720; then sleep 3; S3=$(kfield state); F3=$(kfield frames); n=$(kcou
     || { bad "R3 after Backplane was killed and started again, Edit did not show KiCad ($S3, frames $F3)"; cut_ 1 restart "after Backplane was killed mid-edit, Edit did not show KiCad again"; }
   [ "$n" = 1 ] && ok "R3 one KiCad for the project after the restart (the killed hub's is gone or reused)" || { bad "R3 $n KiCads for the project after the restart"; cut_ 1 restart "a KiCad left by the killed Backplane runs beside the new one ($n)"; }
 else bad "R3 after Backplane was killed and started again, Edit never painted KiCad ($(kinfo | cut -c1-200))"; cut_ 1 restart "after Backplane was killed mid-edit, Edit did not show KiCad again"; fi
+# R4: the restarted pane left as a person leaves it after Edit: the client stays open while KiCad warms the schematic in the background
+# and the hub runs the checks on it (gate 3 on cc2340dcf: the client's main thread held 3.4 s here while KiCad's schematic checks took 3.1 s,
+# not 19 ms; the client was killed before them in gate 4). The loop-trace check and test/bare/stallwatch.py read this stretch.
+phase "restart rows: settle"; sleep 25
 cp "$HH/win.log" "$OUT/logs/win-restart-3.log" 2>/dev/null; WP=$(cat "$HH/.client.pid" 2>/dev/null); [ -n "$WP" ] && in_box kill "$WP" 2>/dev/null; sleep 1
