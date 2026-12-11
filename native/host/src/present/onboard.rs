@@ -351,7 +351,9 @@ fn agent_row(f: &Facts, a: &Agent) -> Value {
         "agy" if f.signed(a.id) => row(a.name, &format!("{at} Connected."), vec![]),
         "agy" if s(c, "signed") == "no" => row(a.name, &format!("{at} Not signed in. Run {} in a terminal to sign in.", a.sign_in.split(',').next().unwrap_or(a.sign_in)), vec![copy(a.sign_in.split(',').next().unwrap_or(a.sign_in))]),
         // the others sign in with their own command, which Backplane cannot check
-        _ => row(a.name, &format!("{at} If it is not signed in yet, run {} in a terminal.", a.sign_in), vec![copy(a.sign_in.split(',').next().unwrap_or(a.sign_in))]),
+        // Antigravity's sign_in already says "then sign in" ("run agy, then sign in in a terminal"): the hint names only its command
+        _ => { let cmd = a.sign_in.split(',').next().unwrap_or(a.sign_in);
+            row(a.name, &format!("{at} If it is not signed in yet, run {} in a terminal.", if a.id == "agy" { cmd } else { a.sign_in }), vec![copy(cmd)]) }
     }
 }
 
@@ -366,7 +368,8 @@ fn agents(f: &Facts, session: &Value) -> Step {
     if more { rows.extend(AGENTS[MAIN_AGENTS..].iter().map(|a| agent_row(f, a))); }
     // Connect opens that provider's accounts panel under the list
     let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p.to_string(), _ => String::new() };
-    let done = f.signed("claude") || f.signed("codex") || AGENTS[2..].iter().any(|a| f.found(a.id));
+    // an agent whose sign-in Backplane cannot check counts once found; Antigravity's can be checked, and a signed-out one is not ready
+    let done = f.signed("claude") || f.signed("codex") || AGENTS[2..].iter().any(|a| f.found(a.id) && !(a.id == "agy" && s(f.agent(a.id), "signed") == "no"));
     Step { id: "agents", rail_title: "Agents", group: "", title: "Agents".into(), body, rows, choice_cards: vec![], enterprise_form: Value::Null, choices: vec![], panel, done, task: true, accept: false }
 }
 
@@ -1047,9 +1050,15 @@ mod tests {
         let agy_no = row_of(&at(&cst(c.clone(), &[]), "agents", &i, &desk()), "Antigravity");
         assert!(agy_no["note"].as_str().unwrap().contains("Not signed in"), "{}", agy_no["note"]);
         assert_eq!(agy_no["buttons"][0]["value"], "agy");
+        // a signed-out Antigravity alone does not finish the step (Claude, Codex and the rest not ready)
+        let mut alone = c.clone(); alone["agents"]["claude"]["signed"] = json!("no"); alone["agents"]["claude"]["who"] = json!("");
+        for id in ["codex", "grok", "muse", "opencode", "pi", "omp"] { alone["agents"][id] = json!({}); } alone["accounts"] = json!({});
+        assert_ne!(at(&cst(alone.clone(), &[]), "agents", &i, &desk())["state"], "done", "a signed-out Antigravity is not a ready agent");
+        alone["agents"]["agy"]["signed"] = json!("unknown");
+        assert_eq!(at(&cst(alone, &[]), "agents", &i, &desk())["state"], "done", "an Antigravity whose sign-in is unknown counts, as the other CLIs do");
         c["agents"]["agy"]["signed"] = json!("unknown");
         let agy_unk = row_of(&at(&cst(c, &[]), "agents", &i, &desk()), "Antigravity");
-        assert!(agy_unk["note"].as_str().unwrap().contains("If it is not signed in yet"), "{}", agy_unk["note"]);
+        assert!(agy_unk["note"].as_str().unwrap().ends_with("If it is not signed in yet, run agy in a terminal."), "{}", agy_unk["note"]);
         assert_eq!(agy_unk["buttons"][0]["value"], "agy");
         // Connect opens that provider's accounts panel under the list, and a step change closes it
         let o = act(&s0, "h", &sess(json!({"@ob.step": "agents"})), &i, &desk(), "/h", "ob-connect", "claude").unwrap(); assert_eq!(o.patch["drafts"]["@ob.panel"], "claude");
