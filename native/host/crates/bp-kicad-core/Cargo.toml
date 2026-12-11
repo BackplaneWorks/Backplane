@@ -1,6 +1,6 @@
 [package]
 name = "bp-kicad-core"
-version = "0.16.4"
+version = "0.17.0"
 edition = "2021"
 publish = false
 
