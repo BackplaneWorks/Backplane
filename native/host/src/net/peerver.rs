@@ -104,11 +104,13 @@ fn now_s() -> u64 {
 }
 
 /// Record a peer's reported version, commit, and capability list.
-pub fn record(home: &Path, link: &str, version: &str, commit: &str, features: Vec<String>) {
-    record_full(home, link, version, commit, features, 0, 0, 0, 0);
+/// Returns `true` when the peer's version, commit, or feature set changed (or was newly recorded).
+pub fn record(home: &Path, link: &str, version: &str, commit: &str, features: Vec<String>) -> bool {
+    record_full(home, link, version, commit, features, 0, 0, 0, 0)
 }
 
 /// Record a peer's reported version, commit, capability list, and wire/log protocol versions.
+/// Returns `true` when the peer's version, commit, or feature set changed (or was newly recorded).
 #[allow(clippy::too_many_arguments)]
 pub fn record_full(
     home: &Path,
@@ -120,15 +122,22 @@ pub fn record_full(
     proto_max: u16,
     log_read: u32,
     log_write: u32,
-) {
+) -> bool {
     if link.is_empty() || (version.is_empty() && commit.is_empty() && features.is_empty()) {
-        return;
+        return false;
     }
+    let version = version.trim().to_string();
     let short_commit: String = commit.chars().take(10).collect();
-    store().lock().unwrap().insert(
-        (home.to_path_buf(), link.to_string()),
+    let mut g = store().lock().unwrap();
+    let key = (home.to_path_buf(), link.to_string());
+    let changed = match g.get(&key) {
+        Some(prev) => prev.version != version || prev.commit != short_commit || prev.features != features,
+        None => true,
+    };
+    g.insert(
+        key,
         PeerInfo {
-            version: version.trim().to_string(),
+            version,
             commit: short_commit,
             features,
             seen_at: now_s(),
@@ -138,10 +147,12 @@ pub fn record_full(
             log_write,
         },
     );
+    changed
 }
 
 /// Record from a JSON object carrying `version`, `commit`, `features`, and optional `proto`/`log`.
-pub fn record_json(home: &Path, link: &str, v: &Value) {
+/// Returns `true` when the peer's version, commit, or feature set changed (or was newly recorded).
+pub fn record_json(home: &Path, link: &str, v: &Value) -> bool {
     let ver = v["version"].as_str().unwrap_or("");
     let commit = v["commit"].as_str().unwrap_or("");
     let feats: Vec<String> = v["features"]
@@ -154,7 +165,7 @@ pub fn record_json(home: &Path, link: &str, v: &Value) {
     let proto_max = v["proto"]["max"].as_u64().unwrap_or(0) as u16;
     let log_read = v["log"]["read"].as_u64().unwrap_or(0) as u32;
     let log_write = v["log"]["write"].as_u64().unwrap_or(0) as u32;
-    record_full(home, link, ver, commit, feats, proto_min, proto_max, log_read, log_write);
+    record_full(home, link, ver, commit, feats, proto_min, proto_max, log_read, log_write)
 }
 
 /// Whether a recorded peer advertises a given capability feature.

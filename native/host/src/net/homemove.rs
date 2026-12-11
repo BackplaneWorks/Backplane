@@ -29,6 +29,7 @@ pub struct MoveRuntime {
     moving: Mutex<Option<Moving>>,
     seen: Mutex<Option<HashSet<[u8; 32]>>>,
     preflight: Mutex<Option<HashMap<String, Value>>>,
+    preflight_in_flight: Mutex<HashSet<String>>,
     pub ownership: tokio::sync::Mutex<()>,
 }
 
@@ -634,9 +635,12 @@ pub async fn reconcile_peer(hub: &Arc<Hub>, link: &str) -> Result<Value, String>
 }
 
 /// Called from `peerws.rs` whenever a `/far/ws` `hello` handshake completes with `link`.
-/// Automatically reconciles split-brain ownership in both directions:
+/// Automatically reconciles split-brain ownership in both directions AND refreshes bot-move
+/// preflight so updating or reconnecting a peer clears stale blockers without a manual Recheck:
 /// 1. If this hub holds Uberbot with a pending reclaim (or strictly newer `reclaim_epoch`), demote the peer.
 /// 2. If the peer holds Uberbot with a strictly higher `reclaim_epoch` while this hub still has a stale copy, demote locally.
+/// 3. Invalidate stale `update_required` preflight cache when the peer now advertises all required move capabilities,
+///    and automatically re-run `preflight` in the background.
 pub fn on_peer_connected(hub: &Arc<Hub>, link: &str, hello: &Value) {
     if crate::copy::on() || link.is_empty() {
         return;
@@ -645,6 +649,14 @@ pub fn on_peer_connected(hub: &Arc<Hub>, link: &str, hello: &Value) {
     let l = link.to_string();
     let peer_epoch = hello["reclaim_epoch"].as_u64().unwrap_or(0);
     let peer_holds = hello["holds_uber"].as_bool().unwrap_or(false);
+    let hello_feats: Vec<String> = hello["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_string))
+        .collect();
+    let hello_ver = gs(hello, "version").to_string();
+    let hello_commit = gs(hello, "commit").to_string();
     tokio::spawn(async move {
         let local_epoch = current_reclaim_epoch(&h).await;
         let local_holds = !uber(&h).await.is_empty();
@@ -665,6 +677,17 @@ pub fn on_peer_connected(hub: &Arc<Hub>, link: &str, hello: &Value) {
                 .map(|(_, n, _)| n)
                 .unwrap_or_else(|| l.clone());
             let _ = apply_demotion(&h, &l, peer_epoch, "", "", &peer_name).await;
+        }
+        invalidate_preflight_on_peer_hello(&h, &l, &hello_ver, &hello_commit, &hello_feats).await;
+        let has_cached = h
+            .home_move
+            .preflight
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&l));
+        if local_holds || has_cached {
+            recheck_preflight_soon(&h, &l);
         }
     });
 }
@@ -1627,6 +1650,131 @@ async fn publish_preflight_cache(hub: &Arc<Hub>, link: &str, entry: Value) {
     hub.bump_views();
 }
 
+/// Immediately clears a stale cached preflight entry when a peer's `hello` reports a newer
+/// build or all required move capabilities, so a resolved capability blocker disappears right
+/// away while the fresh preflight handshake completes.
+async fn invalidate_preflight_on_peer_hello(
+    hub: &Arc<Hub>,
+    link: &str,
+    peer_version: &str,
+    peer_commit: &str,
+    hello_features: &[String],
+) {
+    let caps_now_ok = !hello_features.is_empty()
+        && super::peerver::missing_move_capabilities(hello_features).is_empty();
+    let should_clear = {
+        let g = hub.home_move.preflight.lock().unwrap();
+        g.as_ref().and_then(|m| m.get(link)).is_some_and(|cached| {
+            let cap_stale = cached["update_required"] == true && caps_now_ok;
+            let ver_changed = (!peer_version.is_empty()
+                && !gs(cached, "peer_version").is_empty()
+                && gs(cached, "peer_version") != peer_version)
+                || (!peer_commit.is_empty()
+                    && !gs(cached, "peer_commit").is_empty()
+                    && gs(cached, "peer_commit") != peer_commit);
+            let was_unreachable = cached["block_kind"] == "unreachable";
+            cap_stale || ver_changed || was_unreachable
+        })
+    };
+    if should_clear {
+        publish_preflight_cache(hub, link, Value::Null).await;
+    }
+}
+
+struct PreflightFlightGuard {
+    hub: Arc<Hub>,
+    link: String,
+}
+impl Drop for PreflightFlightGuard {
+    fn drop(&mut self) {
+        self.hub.home_move.preflight_in_flight.lock().unwrap().remove(&self.link);
+    }
+}
+
+/// Triggers a deduplicated background `preflight` re-evaluation for `link` (no manual Recheck needed).
+pub fn recheck_preflight_soon(hub: &Arc<Hub>, link: &str) {
+    if crate::copy::on() || link.is_empty() {
+        return;
+    }
+    {
+        let mut g = hub.home_move.preflight_in_flight.lock().unwrap();
+        if !g.insert(link.to_string()) {
+            return;
+        }
+    }
+    let h = hub.clone();
+    let l = link.to_string();
+    tokio::spawn(async move {
+        let _guard = PreflightFlightGuard { hub: h.clone(), link: l.clone() };
+        if h.mirrors().away_since(&l).is_some() {
+            return;
+        }
+        let has_peer = h.far_machines().into_iter().any(|(id, _, _)| id == l);
+        if !has_peer {
+            return;
+        }
+        let has_cached = h
+            .home_move
+            .preflight
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&l));
+        if uber(&h).await.is_empty() && !has_cached {
+            return;
+        }
+        let _ = preflight(&h, &l).await;
+    });
+}
+
+/// Called by `update::fleet` when a remote peer update completes or fails so preflight re-evaluates automatically.
+pub fn on_fleet_update_finished(hub: &Arc<Hub>, link: &str) {
+    if crate::copy::on() || link.is_empty() {
+        return;
+    }
+    if hub.mirrors().away_since(link).is_none() {
+        recheck_preflight_soon(hub, link);
+    }
+}
+
+/// Refreshes bot-move preflight automatically for connected paired peers when Settings → Machines opens,
+/// sign-in summaries change, or Enterprise sessions sync. Skips recently verified `ready: true` entries
+/// to avoid redundant RPC traffic during 2 s UI polling.
+pub fn refresh_preflights_soon(hub: &Arc<Hub>) {
+    if crate::copy::on() {
+        return;
+    }
+    let h = hub.clone();
+    tokio::spawn(async move {
+        if uber(&h).await.is_empty() {
+            return;
+        }
+        let now = now_s();
+        let peers: Vec<String> = h
+            .far_machines()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .filter(|id| h.mirrors().away_since(id).is_none())
+            .collect();
+        for link in peers {
+            let needs_check = {
+                let g = h.home_move.preflight.lock().unwrap();
+                match g.as_ref().and_then(|m| m.get(&link)) {
+                    None => true,
+                    Some(entry) => {
+                        let age = now.saturating_sub(entry["at"].as_u64().unwrap_or(0));
+                        // Re-check blocked entries every 5 s while panel refreshes; ready entries every 30 s.
+                        if entry["ready"] == true { age >= 30 } else { age >= 5 }
+                    }
+                }
+            };
+            if needs_check {
+                recheck_preflight_soon(&h, &link);
+            }
+        }
+    });
+}
+
 /// Evaluate a target's `home.move.preflight` raw HTTP/WS response into a structured preflight result
 /// (pure helper used by both live `preflight` and unit tests).
 pub fn evaluate_preflight_response(
@@ -1774,7 +1922,7 @@ pub fn evaluate_preflight_response(
                 }
                 let clean_err = humanize_move_error(name, &err);
                 all_reasons.push(format!(
-                    "Automatic Enterprise session sync to {name} failed ({clean_err}). Sign in on {name}, then recheck."
+                    "Automatic Enterprise session sync to {name} failed ({clean_err}). Sign in on {name}; readiness updates automatically."
                 ));
             }
             _ => {
@@ -1798,7 +1946,7 @@ pub fn evaluate_preflight_response(
         }
         let detail = if target_ent_err.is_empty() { "sign-in expired or revoked" } else { target_ent_err };
         all_reasons.push(format!(
-            "Enterprise sign-in on {name} is expired or revoked ({detail}). Sign in again on {name}, then recheck."
+            "Enterprise sign-in on {name} is expired or revoked ({detail}). Sign in again on {name}; readiness updates automatically."
         ));
     }
 
@@ -1817,7 +1965,7 @@ pub fn evaluate_preflight_response(
             ));
         } else {
             all_reasons.push(format!(
-                "{name} does not have an active live link to this computer. Wait for both machines to connect, then recheck."
+                "{name} does not have an active live link to this computer. Readiness updates automatically once both machines connect."
             ));
         }
     }
@@ -1869,6 +2017,8 @@ pub fn evaluate_preflight_response(
         "missing_labels": missing_labels,
         "callback": cb,
         "enterprise_state": target_ent,
+        "peer_version": gs(&v, "version"),
+        "peer_commit": gs(&v, "commit"),
         "reclaim_epoch": v["reclaim_epoch"].as_u64().unwrap_or(0),
         "needs": need,
         "uber": uber,
@@ -2633,6 +2783,23 @@ pub fn rows_with(
     reclaim_confirm: bool,
     home_away: bool,
 ) -> Vec<Value> {
+    rows_with_fleet(uber, at, mv, offer, preflight_json, reclaim_json, reclaim_confirm, home_away, "")
+}
+
+/// Extended Settings → Machines Uberbot rows with live per-machine fleet update state folded
+/// directly into capability-blocked preflight rows (downloading / restarting / reconnecting / errors).
+#[allow(clippy::too_many_arguments)]
+pub fn rows_with_fleet(
+    uber: bool,
+    at: &str,
+    mv: &str,
+    offer: &Value,
+    preflight_json: &str,
+    reclaim_json: &str,
+    reclaim_confirm: bool,
+    home_away: bool,
+    fleet_json: &str,
+) -> Vec<Value> {
     let row = |label: &str, note: &str, b: Vec<Value>| json!({"label": label, "note": note, "buttons": b});
     let btn = |label: &str, v: &str| json!({"label": label, "action": "machine-home", "value": v, "on": false});
     let mut r = vec![];
@@ -2640,6 +2807,8 @@ pub fn rows_with(
     let mv: Value = serde_json::from_str(mv).unwrap_or(Value::Null);
     let pf_map: Value = serde_json::from_str(preflight_json).unwrap_or(Value::Null);
     let rec: Value = serde_json::from_str(reclaim_json).unwrap_or(Value::Null);
+    let fleet_snap: Value = serde_json::from_str(fleet_json).unwrap_or(Value::Null);
+    let fleet_running = fleet_snap["running"].as_bool().unwrap_or(false);
     let moving = gs(&mv, "state") == "moving";
     let targets: Vec<&Value> = offer.as_array().into_iter().flatten().filter(|l| gs(l, "state") == "paired").collect();
     let has_remote_holder = !gs(&at, "name").is_empty();
@@ -2713,7 +2882,13 @@ pub fn rows_with(
             } else {
                 vec![]
             };
-            let cap_blocked = pf.is_some_and(|p| p["update_required"] == true) || !missing_from_hello.is_empty();
+            // If the peer's live `hello` already advertises all required move capabilities, a stale
+            // cached `update_required: true` from an older build must never keep blocking the move.
+            let cap_blocked = if !feats.is_empty() {
+                !missing_from_hello.is_empty()
+            } else {
+                pf.is_some_and(|p| p["update_required"] == true)
+            };
             let ent_blocked = pf.is_some_and(|p| p["auth_sync_failed"] == true);
             let cb_blocked = pf.is_some_and(|p| p["callback_failed"] == true);
             let prov_blocked = pf.is_some_and(|p| gs(p, "block_kind") == "provider_auth");
@@ -2723,19 +2898,119 @@ pub fn rows_with(
                     .map(|p| gs(p, "missing_labels").to_string())
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| super::peerver::format_missing_capabilities(&missing_from_hello));
-                let mut b = row(
-                    &format!("Update {lname} before moving Uberbot"),
-                    &format!(
-                        "{lname} needs a Backplane update before Uberbot can move safely ({labels}). Update {lname} first so Uberbot cannot be stranded there."
-                    ),
-                    vec![
-                        json!({"label": format!("Update {lname} first"), "action": "fleet-update-start", "value": "", "on": true}),
-                        json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
-                    ],
-                );
+                let peer_upd = fleet_snap["machines"]
+                    .as_array()
+                    .and_then(|ms| ms.iter().find(|m| gs(m, "id") == lid));
+                let m_state = peer_upd.map(|m| gs(m, "state")).unwrap_or("");
+                let app_state = peer_upd.map(|m| gs(&m["app"], "state")).unwrap_or("");
+                let app_note = peer_upd.map(|m| gs(&m["app"], "note")).unwrap_or("");
+                let m_note = peer_upd.map(|m| gs(m, "note")).unwrap_or("");
+                let detail = if !app_note.is_empty() { app_note } else { m_note };
+                let is_updating = fleet_running
+                    && matches!(
+                        m_state,
+                        "checking" | "updating" | "waiting_idle"
+                    );
+                let mut b = if is_updating {
+                    let live_note = match app_state {
+                        "downloading" => {
+                            if detail.is_empty() {
+                                format!("Downloading Backplane update on {lname}…")
+                            } else {
+                                format!("Downloading Backplane update on {lname} ({detail})…")
+                            }
+                        }
+                        "restarting" => format!("Restarting {lname} and waiting for it to reconnect… Readiness updates automatically."),
+                        "updating" => {
+                            if detail.is_empty() {
+                                format!("Installing Backplane update and restarting {lname}… Waiting for it to reconnect.")
+                            } else {
+                                format!("Installing Backplane update on {lname} ({detail})… Waiting for it to reconnect.")
+                            }
+                        }
+                        "waiting_idle" => {
+                            if detail.is_empty() {
+                                format!("Waiting for active turns on {lname} to finish before updating…")
+                            } else {
+                                format!("{detail}. Readiness updates automatically once {lname} restarts.")
+                            }
+                        }
+                        _ => format!("Checking for a newer Backplane build on {lname}…"),
+                    };
+                    let mut x = row(
+                        &format!("Updating {lname}…"),
+                        &live_note,
+                        vec![json!({"label": "Cancel update", "action": "fleet-update-cancel", "value": "", "on": false})],
+                    );
+                    x["tone"] = json!("info");
+                    x["phase"] = json!("updating");
+                    x
+                } else if matches!(m_state, "updated" | "done") && matches!(app_state, "updated" | "up_to_date") {
+                    let mut x = row(
+                        &format!("Rechecking {lname}…"),
+                        &format!("Update finished on {lname}. Waiting for {lname} to reconnect on the new build — Move will enable automatically."),
+                        vec![],
+                    );
+                    x["tone"] = json!("info");
+                    x["phase"] = json!("checking");
+                    x
+                } else if m_state == "failed" || app_state == "failed" {
+                    let err_line = if detail.is_empty() {
+                        format!("Could not trigger a remote update on {lname}. Update Backplane directly on {lname} (or its host/AWS control plane) once.")
+                    } else {
+                        detail.to_string()
+                    };
+                    let mut x = row(
+                        &format!("Could not update {lname} remotely"),
+                        &format!("{err_line}\nReadiness updates automatically once {lname} reconnects on a newer build."),
+                        vec![json!({"label": format!("Retry updating {lname}"), "action": "fleet-update-start", "value": lid, "on": true})],
+                    );
+                    x["tone"] = json!("bad");
+                    x["phase"] = json!("failed");
+                    x
+                } else if matches!(app_state, "package" | "off") {
+                    let why = if detail.is_empty() {
+                        format!("{lname} manages Backplane updates outside the app. Update it from its host or package manager.")
+                    } else {
+                        detail.to_string()
+                    };
+                    let mut x = row(
+                        &format!("Update {lname} from its host"),
+                        &format!("{why}\nReadiness updates automatically once {lname} reconnects on a newer build."),
+                        vec![json!({"label": format!("Retry updating {lname}"), "action": "fleet-update-start", "value": lid, "on": false})],
+                    );
+                    x["tone"] = json!("warn");
+                    x["phase"] = json!("failed");
+                    x
+                } else if m_state == "offline" {
+                    let why = if detail.is_empty() {
+                        format!("{lname} is offline right now.")
+                    } else {
+                        detail.to_string()
+                    };
+                    let mut x = row(
+                        &format!("{lname} is offline"),
+                        &format!("{why} Readiness updates automatically once {lname} reconnects."),
+                        vec![json!({"label": format!("Retry updating {lname}"), "action": "fleet-update-start", "value": lid, "on": true})],
+                    );
+                    x["tone"] = json!("warn");
+                    x["phase"] = json!("failed");
+                    x
+                } else {
+                    let mut x = row(
+                        &format!("Update {lname} before moving Uberbot"),
+                        &format!(
+                            "{lname} needs a Backplane update before Uberbot can move safely ({labels}). Update {lname} first so Uberbot cannot be stranded there — readiness updates automatically once it reconnects."
+                        ),
+                        vec![
+                            json!({"label": format!("Update {lname} first"), "action": "fleet-update-start", "value": lid, "on": true}),
+                        ],
+                    );
+                    x["tone"] = json!("warn");
+                    x["phase"] = json!("blocked");
+                    x
+                };
                 b["sub"] = json!(true);
-                b["tone"] = json!("warn");
-                b["phase"] = json!("blocked");
                 blocked_rows.push(b);
             } else if ent_blocked {
                 let reason = pf
@@ -2747,7 +3022,6 @@ pub fn rows_with(
                         format!("Enterprise sign-in expired on {lname}"),
                         vec![
                             json!({"label": "Sign in to Enterprise", "action": "settings-page", "value": "enterprise", "on": true}),
-                            json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
                             json!({"label": "Retry sync", "action": "machine-enterprise-sync", "value": lid, "on": false}),
                         ],
                     )
@@ -2756,7 +3030,6 @@ pub fn rows_with(
                         format!("Sign-in sync required on {lname}"),
                         vec![
                             json!({"label": format!("Sync Enterprise session to {lname}"), "action": "machine-enterprise-sync", "value": lid, "on": true}),
-                            json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
                         ],
                     )
                 };
@@ -2772,10 +3045,8 @@ pub fn rows_with(
                 let reason = humanize_move_error(lname, raw_reason);
                 let mut b = row(
                     &format!("{lname} cannot reach this computer back"),
-                    &reason,
-                    vec![
-                        json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": true}),
-                    ],
+                    &format!("{reason} Readiness updates automatically once both machines can reach each other."),
+                    vec![],
                 );
                 b["sub"] = json!(true);
                 b["tone"] = json!("warn");
@@ -2787,13 +3058,12 @@ pub fn rows_with(
                     .iter()
                     .find(|a| a.id == prov_id)
                     .map_or("its AI provider", |a| a.name);
-                let reason = format!("Uberbot needs {prov_name} signed in on {lname} to answer messages.");
+                let reason = format!("Uberbot needs {prov_name} signed in on {lname} to answer messages. Readiness updates automatically once signed in.");
                 let mut b = row(
                     &format!("Sign in required on {lname}"),
                     &reason,
                     vec![
                         json!({"label": "Sign in agents", "action": "machine-signin-open", "value": lid, "on": true}),
-                        json!({"label": "Recheck", "action": "machine-home-preflight", "value": lid, "on": false}),
                     ],
                 );
                 b["sub"] = json!(true);
@@ -4466,5 +4736,163 @@ mod tests {
         assert_eq!(rec2["demoted"], false, "pending un-demoted reclaim_record must survive restart");
         publish_reclaim_info(&hub2).await;
         assert!(hub2.info_now().get("home.reclaim").is_some(), "reclaim banner info must re-publish on restart");
+    }
+
+    #[test]
+    fn update_preflight_row_is_peer_scoped_shows_live_progress_and_omits_manual_recheck() {
+        let need = vec!["claude".to_string()];
+        let old_pf = evaluate_preflight_response("cloud-vm", "L1", ("0.16.6", "new"), 501, "not ported", "claude", &need, 512, false, None);
+        let offer_old = json!([{"id": "L1", "name": "cloud-vm", "state": "paired", "features": ["peerws", "peerwsV2"]}]);
+        let pf_json = json!({"L1": old_pf}).to_string();
+
+        // 1. Idle blocked state: scoped `value = "L1"`, NO manual "Recheck" button.
+        let rs_idle = rows_with_fleet(true, "", "", &offer_old, &pf_json, "", false, false, "");
+        let blk = rs_idle.iter().find(|r| r["label"] == "Update cloud-vm before moving Uberbot").unwrap();
+        assert_eq!(blk["buttons"].as_array().unwrap().len(), 1, "no manual Recheck button: {blk}");
+        assert_eq!(blk["buttons"][0]["action"], "fleet-update-start");
+        assert_eq!(blk["buttons"][0]["value"], "L1", "must target specific peer link id");
+
+        // 2. Live downloading progress shown inline.
+        let fleet_dl = json!({
+            "running": true,
+            "machines": [{"id": "L1", "name": "cloud-vm", "state": "updating", "online": true, "app": {"state": "downloading", "note": "v0.16.4 → v0.16.6"}}]
+        }).to_string();
+        let rs_dl = rows_with_fleet(true, "", "", &offer_old, &pf_json, "", false, false, &fleet_dl);
+        let dl_row = rs_dl.iter().find(|r| r["label"] == "Updating cloud-vm…").unwrap();
+        assert_eq!(dl_row["phase"], "updating");
+        assert!(dl_row["note"].as_str().unwrap().contains("Downloading"), "{dl_row}");
+        assert_eq!(dl_row["buttons"][0]["action"], "fleet-update-cancel");
+
+        // 3. Live restarting / reconnecting progress shown inline.
+        let fleet_rst = json!({
+            "running": true,
+            "machines": [{"id": "L1", "name": "cloud-vm", "state": "updating", "online": true, "app": {"state": "restarting", "note": "Restarting and reconnecting…"}}]
+        }).to_string();
+        let rs_rst = rows_with_fleet(true, "", "", &offer_old, &pf_json, "", false, false, &fleet_rst);
+        let rst_row = rs_rst.iter().find(|r| r["label"] == "Updating cloud-vm…").unwrap();
+        assert!(rst_row["note"].as_str().unwrap().contains("Restarting cloud-vm"), "{rst_row}");
+
+        // 4. Failed remote update surfaces clear actionable error inline + peer-scoped Retry.
+        let fleet_fail = json!({
+            "running": false,
+            "machines": [{"id": "L1", "name": "cloud-vm", "state": "failed", "online": true, "app": {"state": "failed", "note": "Runs an older Backplane build that predates remote self-update. Update this Cloud Hub from its host/AWS control plane once; future updates can run from here."}}]
+        }).to_string();
+        let rs_fail = rows_with_fleet(true, "", "", &offer_old, &pf_json, "", false, false, &fleet_fail);
+        let fail_row = rs_fail.iter().find(|r| r["label"] == "Could not update cloud-vm remotely").unwrap();
+        assert_eq!(fail_row["tone"], "bad");
+        assert!(fail_row["note"].as_str().unwrap().contains("host/AWS control plane"), "{fail_row}");
+        assert_eq!(fail_row["buttons"][0]["action"], "fleet-update-start");
+        assert_eq!(fail_row["buttons"][0]["value"], "L1");
+        assert!(fail_row["buttons"].as_array().unwrap().iter().all(|b| b["label"] != "Recheck"));
+
+        // 5. Once peer reconnects with all required move capabilities in `features`, stale cached
+        //    `update_required: true` clears automatically and enables Move without any Recheck click!
+        let offer_upgraded = json!([{
+            "id": "L1", "name": "cloud-vm", "state": "paired",
+            "features": super::super::peerver::REQUIRED_MOVE_CAPABILITIES
+        }]);
+        let rs_ok = rows_with_fleet(true, "", "", &offer_upgraded, &pf_json, "", false, false, &fleet_fail);
+        let uber_row = rs_ok.iter().find(|r| r["label"] == "Uberbot").unwrap();
+        assert!(uber_row["buttons"].as_array().unwrap().iter().any(|b| b["label"] == "Move Uberbot to cloud-vm" && b["value"] == "L1"),
+            "Move button must enable automatically when peer advertises required capabilities: {rs_ok:?}");
+        assert!(rs_ok.iter().all(|r| !r["label"].as_str().unwrap_or("").contains("Update cloud-vm")),
+            "stale update blocker must disappear automatically: {rs_ok:?}");
+
+        // 6. None of the other blocked states (enterprise auth, callback, provider auth) render a manual "Recheck" button.
+        let ent_pf = json!({"L1": {"auth_sync_failed": true, "auto_sync_attempted": true, "reasons": ["Expired."]}}).to_string();
+        let cb_pf = json!({"L1": {"callback_failed": true, "reasons": ["Unreachable."]}}).to_string();
+        let prov_pf = json!({"L1": {"block_kind": "provider_auth", "uber": "claude"}}).to_string();
+        for p in [&ent_pf, &cb_pf, &prov_pf] {
+            let rows = rows_with_fleet(true, "", "", &offer_upgraded, p, "", false, false, "");
+            for row in &rows {
+                for b in row["buttons"].as_array().into_iter().flatten() {
+                    assert_ne!(b["label"], "Recheck", "manual Recheck button must not be emitted: {row}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn peer_reconnect_auto_rechecks_and_clears_stale_preflight_without_manual_recheck() {
+        use crate::net::{
+            farstore::FarStore,
+            farsync::FarSync,
+            peering::tests::{know, link_by_code, node_extra},
+            peerws,
+        };
+        use std::time::Duration;
+
+        let a = node_extra("auto-recheck-a", false, false, None).await;
+        let b = node_extra("auto-recheck-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link_id = link_by_code(&b, &a).await;
+
+        let _bots_a = crate::bots::Bots::start_with(a.hub.clone(), Arc::new(DummyInbox)).await;
+        let _bots_b = crate::bots::Bots::start_with(b.hub.clone(), Arc::new(DummyInbox)).await;
+        a.hub.commit_many(&[
+            json!({"$":"ThreadCreated","id":"t1","project":"","title":"Uberbot","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+            json!({"$":"BotSet","id":"b1","name":"Uberbot","thread":"t1","at":1}),
+            json!({"$":"UberSet","bot":"b1","uid":"u-auto-recheck","at":1}),
+        ]).await.unwrap();
+
+        let sa = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        let sb = FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone());
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
+        b.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sb.clone(), false)));
+        peerws::start(&a.hub, sa.clone());
+        peerws::start(&b.hub, sb.clone());
+
+        let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url_b = format!("http://127.0.0.1:{}", lb.local_addr().unwrap().port());
+        let hb_srv = b.hub.clone();
+        let srv_b = tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = lb.accept().await else { break };
+                let h = hb_srv.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        let conn = tokio::spawn(peerws::connect_outbound(a.hub.clone(), sa.clone(), link_id.clone(), url_b.clone()));
+        for _ in 0..60 {
+            if peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id) { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(peerws::connected(&a.home, &link_id) && peerws::connected(&b.home, &link_id));
+
+        // Seed a stale `update_required: true` preflight cache (as if B had been on an old commit like d73b8ca4af).
+        let stale = evaluate_preflight_response("auto-recheck-b", &link_id, ("0.16.6", "new"), 501, "not ported", "claude", &["claude".into()], 512, false, None);
+        assert_eq!(stale["update_required"], true);
+        publish_preflight_cache(&a.hub, &link_id, stale).await;
+
+        // Simulate B reconnecting on the upgraded build (sending `/far/ws` `hello` with all required capabilities).
+        let hello = json!({
+            "k": "hello",
+            "version": b.hub.cfg.version,
+            "commit": b.hub.cfg.commit,
+            "features": super::super::peerver::PEER_FEATURES,
+            "reclaim_epoch": 0,
+            "holds_uber": false,
+        });
+        on_peer_connected(&a.hub, &link_id, &hello);
+
+        // Wait for automatic background recheck to replace the stale entry without any manual Recheck call.
+        let mut refreshed = Value::Null;
+        for _ in 0..80 {
+            let raw = a.hub.info_now()["home.preflight"].as_str().unwrap_or("").to_string();
+            if let Ok(map) = serde_json::from_str::<Value>(&raw) {
+                let entry = &map[&link_id];
+                if entry.is_object() && entry["update_required"] == false {
+                    refreshed = entry.clone();
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(refreshed["update_required"], false, "peer reconnect must auto-recheck and clear stale update_required: {refreshed}");
+        assert!(refreshed["missing_capabilities"].as_array().unwrap().is_empty(), "must detect all required capabilities on reconnected peer: {refreshed}");
+
+        conn.abort();
+        srv_b.abort();
     }
 }

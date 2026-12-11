@@ -1623,7 +1623,11 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
         "agent-update" => { send(session, hub, "onboard.install", json!({"tool": format!("update:{value}")}), &mut cmds, &mut rid); json!({}) }
         "update-check" => { send(session, hub, "update.check", json!({}), &mut cmds, &mut rid); json!({}) }
         "update-now" => { send(session, hub, "update.now", json!({}), &mut cmds, &mut rid); json!({}) }
-        "fleet-update-start" => { send(session, hub, "fleet.update.start", json!({}), &mut cmds, &mut rid); json!({}) }
+        "fleet-update-start" => {
+            let params = if value.is_empty() { json!({}) } else { json!({"machines": [value]}) };
+            send(session, hub, "fleet.update.start", params, &mut cmds, &mut rid);
+            json!({})
+        }
         "fleet-update-cancel" => { send(session, hub, "fleet.update.cancel", json!({}), &mut cmds, &mut rid); json!({}) }
         "fleet-update-retry-failed" => { send(session, hub, "fleet.update.start", json!({"retryFailed": true}), &mut cmds, &mut rid); json!({}) }
         "fleet-update-retry" => {
@@ -3005,5 +3009,19 @@ mod tests {
         let tray2 = rows2.iter().find(|r| r["label"] == "Show tray icon").expect("Show tray icon row");
         assert_eq!(tray2["buttons"][0]["on"], false);
         assert_eq!(tray2["buttons"][1]["on"], true);
+    }
+
+    #[test] fn fleet_update_start_scopes_to_machine_when_value_is_set() {
+        let out_one = act("h1", &json!({"rid": 10}), "fleet-update-start", "p-cloud-1").expect("handled");
+        assert_eq!(out_one.cmds.len(), 1);
+        let msg_one: Value = serde_json::from_str(out_one.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(msg_one["m"], "fleet.update.start");
+        assert_eq!(msg_one["p"], json!({"machines": ["p-cloud-1"]}));
+
+        let out_all = act("h1", &json!({"rid": 11}), "fleet-update-start", "").expect("handled");
+        assert_eq!(out_all.cmds.len(), 1);
+        let msg_all: Value = serde_json::from_str(out_all.cmds[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(msg_all["m"], "fleet.update.start");
+        assert_eq!(msg_all["p"], json!({}));
     }
 }

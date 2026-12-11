@@ -155,10 +155,12 @@ mod tests {
         assert_eq!(card_buttons(&rows[0]).iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Docs"], "the switch and the press are not drawn twice");
         let plain = super::super::settings::parse(&serde_json::json!({"rows":[{"label":"x","note":"","buttons":[]}]})); assert!(plain[0].kind.is_empty() && plain[0].raw.is_null());
         assert_eq!(fleet_state_badge("updated"), ("Updated", "ok"));
+        assert_eq!(fleet_state_badge("restarting"), ("Restarting…", "busy"));
         assert_eq!(fleet_state_badge("waiting_idle"), ("Waiting for idle", "warn"));
         assert_eq!(fleet_state_badge("offline"), ("Offline", "warn"));
         assert_eq!(fleet_state_badge("failed"), ("Failed", "bad"));
         assert_eq!(super::super::settings::pending_action_label("fleet-update-start", ""), Some("Updating…"));
+        assert_eq!(super::super::settings::pending_action_label("fleet-update-start", "p1"), Some("Updating…"));
     }
 }
 
@@ -172,6 +174,7 @@ pub fn fleet_state_badge(state: &str) -> (&'static str, &'static str) {
         "checking" => ("Checking…", "busy"),
         "downloading" => ("Downloading…", "busy"),
         "updating" => ("Updating…", "busy"),
+        "restarting" => ("Restarting…", "busy"),
         "waiting_idle" => ("Waiting for idle", "warn"),
         "offline" => ("Offline", "warn"),
         "manual" => ("Manual", "dim"),

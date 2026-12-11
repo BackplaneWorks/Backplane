@@ -333,7 +333,7 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         // the always-on Cloud VM this computer made: how it is, what it costs, Restart, Resize, Delete
         r.extend(super::alwayson::rows::cloud_rows(&aon));
         let offer: Vec<&Value> = linked.iter().filter(|l| s(l, "state") == "paired" && setup_rows(l, f).is_empty()).collect();
-        let home_rows = super::homemove::rows_with(
+        let home_rows = super::homemove::rows_with_fleet(
             f.uber,
             f.home_at,
             f.info["home.move"].as_str().unwrap_or(""),
@@ -342,6 +342,7 @@ pub fn page(f: &Facts, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             f.info["home.reclaim"].as_str().unwrap_or(""),
             f.info["home.reclaim.confirm"].as_str().unwrap_or("") == "1",
             home_away,
+            f.info["fleet.update"].as_str().unwrap_or(""),
         );
         r.extend(home_rows);
     }
@@ -535,11 +536,13 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
             crate::settings::accounts_there::summarize_soon(hub, false);
             crate::settings::accounts_there::refresh_open_soon(hub);
             super::enterprise_hub::refresh_soon(hub);
+            super::homemove::refresh_preflights_soon(hub);
             Ok(json!({}))
         }
         "machine-steps-check" => {
             crate::settings::accounts_there::summarize_soon(hub, true);
             crate::settings::accounts_there::refresh_open_soon(hub);
+            super::homemove::refresh_preflights_soon(hub);
             Ok(json!({}))
         }
         "machine-approve" => p.approve(hub, value).await.map(|_| json!({})),
@@ -580,7 +583,8 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
         }
         "fleet-update-start" => {
             let Some(fl) = crate::update::fleet::of(hub) else { return Err("fleet updater is not running".into()) };
-            let (snap, deduped) = fl.start_fleet(hub, None, None).await;
+            let machines = (!value.is_empty()).then(|| vec![value.to_string()]);
+            let (snap, deduped) = fl.start_fleet(hub, machines, None).await;
             Ok(json!({"state": snap, "deduped": deduped}))
         }
         "fleet-update-cancel" => {
