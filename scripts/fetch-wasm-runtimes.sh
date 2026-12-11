@@ -21,7 +21,8 @@ SC_DEST="$BASE_DEST/solidcraft-web"
 SC_URL="https://github.com/tangency-labs/solidcraft/releases/download/v0.56.0/solidcraft-web-0.56.0.zip"
 SC_SHA256="58823554e1df0fa5a3abadc6e9b329b48821259a688b5b149b8b648f1d727242"
 
-sha256_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
+# stdin, not a path argument: GNU sha256sum prefixes the hash with `\` when the path holds a `\` (a Windows temp folder)
+sha256_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1" | awk '{print $1}'; else shasum -a 256 < "$1" | awk '{print $1}'; fi; }
 
 # 1. OpenCASCADE WASM (`occt-import-js`): the two files land together (staged beside, then moved), so a half fetch never looks ready
 if [ "$WHAT" = solidcraft ]; then :
@@ -38,7 +39,7 @@ else
     echo "SHA-256 mismatch for occt-import-js-0.0.23.tgz: expected $OCCT_SHA256, got $GOT_SHA" >&2
     exit 1
   fi
-  tar -xzf "$STAGE/occt.tgz" -C "$STAGE"
+  (cd "$STAGE" && tar -xzf -) < "$STAGE/occt.tgz"   # no path to tar: GNU tar reads `E:\…` as a remote host:path (-f) or mangles it (-C)
   cp "$STAGE/package/LICENSE"* "$OCCT_DEST/" 2>/dev/null || true
   cp "$STAGE/package/dist/occt-import-js.js" "$OCCT_DEST/.occt-import-js.js.part"
   cp "$STAGE/package/dist/occt-import-js.wasm" "$OCCT_DEST/occt-import-js.wasm"
