@@ -6407,6 +6407,7 @@ gpui.files.ed.find = Find
 gpui.files.ed.nohead = Git holds no earlier version of this file: everything is new
 gpui.files.ed.trash = Move to Trash
 gpui.files.ed.trashed = Moved to the Trash
+gpui.files.ed.unlisted = That folder could not be listed
 gpui.files.ed.nochanges = No changes since the last commit
 gpui.files.ed.open.folder = Open in Folder
 gpui.files.ed.open.default = Open with Default App

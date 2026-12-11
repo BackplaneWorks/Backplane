@@ -55,6 +55,13 @@ pub async fn root_of(hub: &Arc<Hub>, id: &str) -> Option<PathBuf> {
         |i| m.threads.get(i).map(|t| threadpath::T { project: &t.project, worktree: &t.worktree, deleted: t.deleted }),
         |i| m.projects.get(i).map(|p| threadpath::P { root: &p.root, removed: p.removed })).map(PathBuf::from)
 }
+/// The folder the Files tab shows and acts on: the thread's folder, or for a hardware project's thread the main checkout its design is
+/// shown from (kicad/canonical.rs `design_root`, as the viewer's Files page lists it). The thread's code worktree holds none of the design
+/// files, so a folder opened in place, a rename or a download read there missed what the tab lists (`mech/` showed no rows).
+pub async fn pane_root(hub: &Arc<Hub>, id: &str) -> Option<PathBuf> {
+    let root = root_of(hub, id).await?;
+    Some(PathBuf::from(crate::files::kicad::canonical::design_root(&root.to_string_lossy())))
+}
 
 /// The rail's Diff badge (present/rail.rs): how many files each thread's diff holds, as the hub's info `rail.diff` (a JSON object of
 /// thread to count, zero left out), so every client's rail says it without the Diff page having been opened. Counted when a turn ends
@@ -124,14 +131,14 @@ impl HttpHandler for Downloads {
             }
             if req.route() == "/files/get" && req.param("inline") == "1" {
                 // the explorer's viewers: a PDF, picture or video in place, with ranges (serve::send keeps the sandbox CSP on every reply)
-                let (root, rel, range) = (root_of(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")), req.header("range").to_string());
+                let (root, rel, range) = (pane_root(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")), req.header("range").to_string());
                 return match ops::inline_path(&root, &rel) {
                     Ok((p, ct)) => tokio::task::spawn_blocking(move || serve::send(&p.to_string_lossy(), ct, &range)).await.unwrap_or_else(|_| err("500 Internal Server Error", "cannot read file")),
                     Err(e) => err("404 Not Found", &e),
                 };
             }
             if req.route() == "/files/get" {
-                let (root, rel) = (root_of(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")));
+                let (root, rel) = (pane_root(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")));
                 return match tokio::task::spawn_blocking(move || ops::read(&root, &rel).map(|b| (b, rel))).await {
                     Ok(Ok((b, rel))) => HttpReply { status: "200 OK", ctype: "application/octet-stream".into(), extra: format!("Cache-Control: private, no-store\r\nContent-Disposition: attachment; filename=\"{}\"\r\n{}", fm::last(&rel).replace(['"', '\r', '\n', '\\'], "_"), serve::MEDIA_SECURITY_HEADERS), body: b },
                     Ok(Err(e)) => err("404 Not Found", &e),
@@ -139,7 +146,7 @@ impl HttpHandler for Downloads {
                 };
             }
             if req.route() == "/files/zip" {
-                let (root, rel) = (root_of(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")));
+                let (root, rel) = (pane_root(hub, &thread).await.unwrap(), fm::from_uri(&req.param("path")));
                 return match tokio::task::spawn_blocking(move || ops::zip_dir(&root, &rel).map(|b| (b, rel))).await {
                     Ok(Ok((b, rel))) => HttpReply { status: "200 OK", ctype: "application/zip".into(), extra: format!("Cache-Control: private, no-store\r\nContent-Disposition: attachment; filename=\"{}.zip\"\r\n{}", { let n = fm::last(&rel); if n.is_empty() { "project" } else { n } }.replace(['"', '\r', '\n', '\\'], "_"), serve::MEDIA_SECURITY_HEADERS), body: b },
                     Ok(Err(e)) => err("404 Not Found", &e),
@@ -175,7 +182,7 @@ async fn files_dir(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
     // Hub.dir.k: a path that fails Fm.files.safe is refused first, then a thread with no folder (Hub.folder.job)
     if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"}) }
-    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
     let (r, rel_o) = (root.clone(), rel.to_string());
     let listed = tokio::task::spawn_blocking(move || dir::list(&r, &rel_o)).await.unwrap_or(Err(dir::UNAVAILABLE));
     match listed {
@@ -293,6 +300,46 @@ mod boundary_tests {
         // a path outside the project is refused first, as the JS hub's Hub.dir.k does
         let r = hub.rpc_for("files.dir").unwrap().call(&hub, &who, &json!(9), "files.dir", &json!({"thread":"","path":"../etc"})).await;
         assert_eq!(r[0]["error"], "that folder is not in this project");
+    }
+    #[tokio::test] async fn the_files_tab_reads_a_hardware_projects_main_checkout_not_the_threads_code_worktree() {
+        // a hardware project (a board at its root) whose thread has a code worktree: the tab lists the main checkout (present/viewer.rs files_page
+        // through design_root), so a folder opened in place, a read, a download and the search reach the same folder, never the worktree,
+        // where design files are not (F2: `mech/` opened with no rows); a code project keeps its worktree
+        let (home, hw, code) = (tmp("home"), tmp("hw"), tmp("code"));
+        std::fs::write(hw.join("board.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::create_dir_all(hw.join("mech/deep")).unwrap();
+        std::fs::write(hw.join("mech/bracket.step"), "ISO-10303-21;").unwrap();
+        std::fs::write(hw.join("mech/deep/notes.txt"), "n").unwrap();
+        let wt = hw.join(".backplane/worktrees/w1"); std::fs::create_dir_all(wt.join("src")).unwrap(); std::fs::write(wt.join("src/main.rs"), "fn main() {}").unwrap();
+        let cwt = code.join(".backplane/worktrees/w2"); std::fs::create_dir_all(&cwt).unwrap(); std::fs::write(cwt.join("lib.rs"), "").unwrap();
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        start(hub.clone());
+        let tc = |id: &str, project: &str, wt: &std::path::Path| json!({"$":"ThreadCreated","id":id,"project":project,"title":"T","env":"local","branch":"","worktree":wt.to_string_lossy(),"provider":"claude","model":"","at":2});
+        hub.commit_many(&[json!({"$":"ProjectCreated","id":"p1","title":"HW","root":hw.to_string_lossy(),"at":1}), json!({"$":"ProjectCreated","id":"p2","title":"Code","root":code.to_string_lossy(),"at":1}),
+            tc("hw", "p1", &wt), tc("sw", "p2", &cwt)]).await.unwrap();
+        let hub = crate::hub::TestHub { hub, _tmp: home };
+        let call = |m: &'static str, p: Value| { let hub = hub.clone(); async move { hub.rpc_for(m).unwrap().call(&hub, &Caller { gen: "g".into(), client: 1 }, &json!(5), m, &p).await.remove(0) } };
+        assert_eq!(pane_root(&hub, "hw").await.unwrap(), *hw, "the main checkout");
+        assert_eq!(root_of(&hub, "hw").await.unwrap(), wt, "the agent's folder is unchanged");
+        assert_eq!(pane_root(&hub, "sw").await.unwrap(), cwt, "a code project's thread keeps its worktree");
+        let top = call("files.dir", json!({"thread":"hw","path":""})).await; assert!(top["result"]["fmEntries"].as_str().unwrap().contains("board.kicad_pcb"), "{top}");
+        // a folder, then the folder in it, opened in place
+        let t = call("files.tree", json!({"thread":"hw","path":"mech"})).await; assert_eq!(t["ok"], true, "{t}");
+        let vals: Vec<&str> = t["result"]["rows"].as_array().unwrap().iter().filter_map(|r| r["value"].as_str()).collect();
+        assert_eq!(vals, ["mech/deep", "mech/bracket.step"], "{t}"); assert_eq!(t["result"]["path"], "mech");
+        let d = call("files.tree", json!({"thread":"hw","path":"mech/deep"})).await;
+        assert_eq!(d["result"]["rows"][0]["value"], "mech/deep/notes.txt", "{d}");
+        assert_eq!(call("files.read", json!({"thread":"hw","path":"mech/deep/notes.txt"})).await["result"]["text"], "n");
+        let req = Req::new("GET", "/files/get?thread=hw&path=mech/bracket.step", vec![]);
+        let g = hub.http_for("/files/get").unwrap().call(&hub, &req).await; assert!(g.status.starts_with("200") && g.body == b"ISO-10303-21;", "{}", g.status);
+        let f = call("files.tree", json!({"thread":"hw","find":true})).await;
+        assert!(f["result"]["rows"].as_array().unwrap().iter().any(|r| r["value"] == "mech/deep/notes.txt"), "the search covers what the tab lists: {f}");
+        // a folder that cannot be listed: refused, naming it, so the client closes it and says why
+        let gone = call("files.tree", json!({"thread":"hw","path":"nope"})).await;
+        assert_eq!((gone["ok"].as_bool(), gone["result"]["path"].as_str()), (Some(false), Some("nope")), "{gone}"); assert!(gone["error"].as_str().is_some_and(|e| !e.is_empty()));
+        let bad = call("files.tree", json!({"thread":"hw","path":"../x"})).await; assert_eq!(bad["result"]["path"], "../x", "{bad}");
+        let none = call("files.tree", json!({"thread":"nope","path":"mech"})).await; assert_eq!((none["error"].as_str(), none["result"]["path"].as_str()), (Some(threadpath::NO_FOLDER), Some("mech")));
     }
     #[tokio::test] async fn a_thread_that_resolves_still_works() {
         let (hub, proj) = world().await;
@@ -419,7 +466,7 @@ mod boundary_tests {
 /// Ok: `{ok:true, result:{path, thread, op}}` (files.read: `{text, path}`); a refusal says why in `result.text`. A hub on a copied log writes nothing.
 async fn files_op(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value {
     let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
-    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
     // a hub on a copied log writes nothing; the editor's `load` is a read and stays
     if method == "files.op" && crate::copy::on() && p.get("op").and_then(Value::as_str) != Some("load") { let e = crate::copy::HOME_ONLY; return json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"thread":thread}}) }
     let (p2, m) = (p.clone(), method.to_string());
@@ -437,7 +484,7 @@ async fn files_op(hub: &Arc<Hub>, id: &Value, method: &str, p: &Value) -> Value 
 /// repository answers no badges.
 async fn files_git(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     let thread = p.get("thread").and_then(Value::as_str).unwrap_or("");
-    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
     let cwd = root.to_string_lossy().into_owned();
     if !git::is_repo(&cwd).await { return json!({"t":"reply","id":id,"ok":true,"result":{"badges":{},"repo":false,"root":cwd,"head":null,"thread":thread}}) }
     let r = git::run_ro_env(&cwd, &["-c", "core.quotepath=false", "status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=normal"], &[("GIT_OPTIONAL_LOCKS", "0")]).await;
@@ -460,13 +507,15 @@ async fn files_tree(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Valu
     let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
     if p.get("find") == Some(&Value::Bool(true)) {
         let Some(h) = hub.rpc_for("files.list") else { return json!({"t":"reply","id":id,"ok":false,"error":"no file list"}) };
-        let mut r = h.call(hub, who, id, "files.list", &json!({"thread": thread})).await.remove(0);
+        let mut r = h.call(hub, who, id, "files.list", &json!({"thread": thread, "pane": true})).await.remove(0);
         if r["ok"] != true { return r }
         let rows: Vec<Value> = r["result"]["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| fm::files_safe(f)).map(|f| crate::present::viewer::found_row(thread, f)).collect();
         r["result"] = json!({"find": true, "rows": rows, "thread": thread});
         return r
     }
-    if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that folder is not in this project"}) }
+    // every refusal names the folder asked for (`result.path`): the client closes it and says why, never a folder left open with no rows
+    let no = |e: &str| json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"path":rel,"thread":thread}});
+    if !fm::files_safe(rel) { return no("that folder is not in this project") }
     // a project on another machine: its folder is listed there (net/farfiles.rs, as the Files page lists it) and the rows made here, so
     // a file downloads through this hub; a folder's zip does not come over the link
     if crate::net::far::is(thread) {
@@ -483,7 +532,7 @@ async fn files_tree(hub: &Arc<Hub>, who: &Caller, id: &Value, p: &Value) -> Valu
         }
         return json!({"t":"reply","id":id,"ok":false,"error":"that machine has not answered","result":{"text":"that machine has not answered","path":rel,"thread":thread}})
     }
-    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(root) = pane_root(hub, thread).await else { return no(threadpath::NO_FOLDER) };
     let (r, rel_o) = (root.clone(), rel.to_string());
     match tokio::task::spawn_blocking(move || dir::list(&r, &rel_o)).await.unwrap_or(Err(dir::UNAVAILABLE)) {
         Ok(text) => json!({"t":"reply","id":id,"ok":true,"result":{"path":rel,"rows":crate::present::viewer::rows_of(&text, thread, rel),"thread":thread}}),
@@ -502,7 +551,7 @@ async fn files_video(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     let no = |e: &str| json!({"t":"reply","id":id,"ok":false,"error":e,"result":{"text":e,"path":rel,"thread":thread}});
     if crate::net::far::is(thread) { return no("that video is on another machine: download it to play it here") }
     if !fm::files_safe(rel) || rel.is_empty() || ops::read_forbidden(rel) { return no("that path is not in this project") }
-    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
     let Some(abs) = fm::contained(&root, &fm::parent(rel)).map(|d| d.join(fm::last(rel))) else { return no(dir::UNAVAILABLE) };
     let cache = hub.cfg.home.join("video");
     let Ok(_turn) = VIDEO.acquire().await else { return no("busy") };
@@ -522,7 +571,7 @@ async fn files_reveal(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     let (thread, rel) = (p.get("thread").and_then(Value::as_str).unwrap_or(""), p.get("path").and_then(Value::as_str).unwrap_or(""));
     if crate::net::far::is(thread) { return json!({"t":"reply","id":id,"ok":false,"error":"that file is on another machine: download it to open it here"}) }
     if !fm::files_safe(rel) { return json!({"t":"reply","id":id,"ok":false,"error":"that path is not in this project"}) }
-    let Some(root) = root_of(hub, thread).await else { return threadpath::refusal(id) };
+    let Some(root) = pane_root(hub, thread).await else { return threadpath::refusal(id) };
     let Some(abs) = fm::contained(&root, &fm::parent(rel)).map(|d| if rel.is_empty() { d } else { d.join(fm::last(rel)) }) else { return json!({"t":"reply","id":id,"ok":false,"error":dir::UNAVAILABLE}) };
     let how = if p.get("how").and_then(Value::as_str) == Some("open") { "open" } else { "reveal" };
     let m = "file.open"; let who = Caller { gen: "files".into(), client: 0 };
