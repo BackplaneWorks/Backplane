@@ -37,6 +37,14 @@ fn first_board_shown(user_home: &str) -> String {
     if user_home.is_empty() || crate::plat::dirs::win_abs(user_home) { first_board(user_home) } else { "~/Backplane/first-board".into() }
 }
 
+/// A project's folder as the person reads it: a Windows folder in Windows separators (`E:\p\Backplane\first-board`; the hub keeps roots
+/// with `/`, which showed as `E:/p/Backplane/first-board`: Windows QA F7, 0.17), any other as it is kept.
+fn root_shown(root: &str) -> String {
+    let b = root.as_bytes();
+    let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\');
+    if drive || root.starts_with("\\\\") { root.replace('/', "\\") } else { root.to_string() }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mark { Done, Skipped, Todo }
 impl Mark { pub fn word(self) -> &'static str { match self { Mark::Done => "done", Mark::Skipped => "skipped", Mark::Todo => "todo" } } }
@@ -632,7 +640,7 @@ fn project(f: &Facts, session: &Value, user_home: &str) -> Step {
     let body = "Pick an existing project folder or create a new one.".to_string();
     let mut rows = vec![];
     if let Some(p) = ps.iter().max_by_key(|p| p.created) {
-        rows.push(row(&p.title, &p.root, vec![]));
+        rows.push(row(&p.title, &root_shown(&p.root), vec![]));
         let id = f.st.projects.iter().find(|(_, x)| x.root == p.root).map(|(i, _)| i.as_str()).unwrap_or("");
         let n = f.started();
         let mut r = row("First message", &if n == 0 { "Start a thread now, or leave empty to write later.".to_string() } else { format!("{n} {} so far. Send another to start a new thread.", if n == 1 { "thread" } else { "threads" }) }, vec![btn("Start", "ob-thread", id, n == 0)]);
@@ -1293,6 +1301,9 @@ mod tests {
         let p = at(&s0, "project", &i, &desk()); assert_eq!(row_of(&p, "Folder")["fields"][0]["value"], "~/Backplane/first-board", "short enough for the box");
         assert_eq!(first_board_shown(r"C:\Users\ann"), r"C:\Users\ann\Backplane\first-board", "no ~ on Windows");
         assert_eq!(first_board(r"C:\Users\ann"), r"C:\Users\ann\Backplane\first-board", "Windows separators throughout");
+        assert_eq!(root_shown("E:/bpqa/home/Backplane/first-board"), r"E:\bpqa\home\Backplane\first-board", "a made project's folder, as Windows writes it");
+        assert_eq!(root_shown(r"\\srv\share/x"), r"\\srv\share\x");
+        assert_eq!(root_shown("/home/x/Backplane/first-board"), "/home/x/Backplane/first-board");
         assert_eq!(row_of(&p, "Pair a phone")["buttons"][0]["action"], "device-invite");
         assert_eq!(row_of(&p, "Folder")["buttons"][0]["label"], "Use this folder", "one word for a folder that exists (added) and one that does not (made)");
         let o = act(&s0, "h", &sess(json!({"@ob.step": "project"})), &i, &desk(), "/home/x", "ob-project", "").unwrap();
