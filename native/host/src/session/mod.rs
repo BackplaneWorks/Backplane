@@ -73,17 +73,18 @@ fn page_before(p: &Value) -> u64 {
 }
 
 /// The page as the presenter takes it: the thread's rows as strings (10 cells each) and the counts.
-fn page_json(thread: &str, before: u64, pg: &crate::model::Page) -> Value {
-    let rows: Vec<Value> = pg.rows.iter().map(|r| Value::Array(vec![
+/// Takes `pg` by value to move row Strings directly into `Value::String` without cloning 32-49 message bodies.
+fn page_json(thread: &str, before: u64, pg: crate::model::Page) -> Value {
+    let rows: Vec<Value> = pg.rows.into_iter().map(|r| Value::Array(vec![
         Value::String(r.seq.to_string()),
         Value::String(r.ord.to_string()),
-        Value::String(r.id.clone()),
-        Value::String(r.thread.clone()),
-        Value::String(r.src.clone()),
+        Value::String(r.id),
+        Value::String(r.thread),
+        Value::String(r.src),
         Value::String(r.kind.to_string()),
-        Value::String(r.role.clone()),
-        Value::String(r.akind.clone()),
-        Value::String(r.text.clone()),
+        Value::String(r.role),
+        Value::String(r.akind),
+        Value::String(r.text),
         Value::String(r.at.to_string()),
     ])).collect();
     let mut m = Map::with_capacity(5);
@@ -239,25 +240,30 @@ impl Hub {
             Some("room") => Some(crate::present::swarmform::viewer_thread(&params["roomPage"])).filter(|t| !t.is_empty()), _ => None };
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
-        let (window, page, bb) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } { Some((w, pg, bb)) => (Some(w), Some(pg), bb), None => (None, None, false) };
+        let (window, page, bb, has_sub_log) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } { Some((w, pg, bb, has_sub)) => (Some(w), Some(pg), bb, has_sub), None => (None, None, false, false) };
         // The Rust presenter only checks `window.is_object()` and `window.remaining`; line 272 inserts the full `window` into `result` after presentation.
         if let (Some(w), Some(o)) = (&window, params.as_object_mut()) {
             o.insert("window".into(), if self.presenter.wants_log() { w.clone() } else { json!({"remaining": w["remaining"]}) });
         }
-        if let (Some(pg), Some(_)) = (&page, params.as_object_mut()) {
+        let has_page = page.is_some();
+        if let Some(pg) = page {
             let th = shown.as_deref().unwrap_or("");
             let mut pj = page_json(th, before, pg); pj["backendBefore"] = json!(bb); params["page"] = pj;
         }
         // the reply the agent is streaming now (Hub::live_delta), drawn in place of "Working" until its message lands
         // the person's messages the hub took and the thread's agent has not logged yet, on the newest page only (present/thread.rs)
-        if let (Some(th), true, 0) = (shown.as_deref(), page.is_some(), before) { let inc = self.incoming(th); if !inc.is_empty() { if let Some(o) = params.as_object_mut() {
+        if let (Some(th), true, 0) = (shown.as_deref(), has_page, before) { let inc = self.incoming(th); if !inc.is_empty() { if let Some(o) = params.as_object_mut() {
             o.insert("incoming".into(), Value::Array(inc.into_iter().map(|(id, text, at)| json!({"id": id, "text": text, "at": at})).collect())); } } }
-        if let (Some(th), true) = (shown.as_deref(), page.is_some()) { let t = self.live_text(th); if !t.is_empty() { if let Some(o) = params.as_object_mut() { o.insert("liveText".into(), Value::String(t)); } } }
+        if let (Some(th), true) = (shown.as_deref(), has_page) { let t = self.live_text(th); if !t.is_empty() { if let Some(o) = params.as_object_mut() { o.insert("liveText".into(), Value::String(t)); } } }
         // the thread's subagent log, for the Subagents panel's rows and their drill-down (present/panels.rs `subs_at`)
-        if let (Some(th), true) = (shown.as_deref(), page.is_some()) { let log = self.sub_log_for(th).await; if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); } }
+        if let (Some(th), true) = (shown.as_deref(), has_page) {
+            let log = if has_sub_log { self.sub_log_for(th).await } else { Value::Null };
+            if let Some(o) = params.as_object_mut() { o.insert("subLog".into(), log); }
+        }
         // the subagent this window has open over the thread (its session's `sub`: the call that started it), its own timeline in place of the thread's
-        if let (Some(th), true) = (shown.as_deref(), page.is_some()) { if let Some(k) = p["session"]["sub"].as_str().filter(|k| !k.is_empty() && k.len() <= 256) {
-            let v = self.sub_view_for(th, k).await; if let Some(o) = params.as_object_mut() { o.insert("subView".into(), v); } } }
+        if let (Some(th), true) = (shown.as_deref(), has_page) { if let Some(k) = p["session"]["sub"].as_str().filter(|k| !k.is_empty() && k.len() <= 256) {
+            let v = if has_sub_log { self.sub_view_for(th, k).await } else { Value::Null };
+            if let Some(o) = params.as_object_mut() { o.insert("subView".into(), v); } } }
         if let (Some(o), true) = (params.as_object_mut(), p.get("session").map_or(false, Value::is_object)) { o.insert("session".into(), actor::input(c.client, &view_id, p)); }
         { let reads = actor::take_reads(c.client, &view_id, &p["target"]); if let Some(o) = params.as_object_mut() { o.remove("reads"); if !reads.is_empty() { o.insert("reads".into(), Value::Array(reads)); } } }   // only the hub says what it read
         // Hub.autosettle.read_view: mark the opened thread read before building the view so the reply itself reflects the read state immediately.
@@ -441,22 +447,24 @@ impl Hub {
         rows.sort_by(|a, b| b.seq.cmp(&a.seq));
         crate::present::thread::last_input_backend(&rows)
     }
-    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page, bool)> {
+    async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<(Value, crate::model::Page, bool, bool)> {
         let t = p.get("target")?;
         let thread = thread?;
         // a thread of a linked machine: its page and context come from the mirror (net/farstore.rs), not from this hub's model
         let far = self.far().filter(|f| f.has(thread));
-        let (page, ctx_ents) = match &far {
-            Some(f) => (f.page(thread, before, 32)?, None),
+        let sub_key = crate::agents::bg::log(thread);
+        let (page, ctx_ents, has_sub_log) = match &far {
+            Some(f) => (f.page(thread, before, 32)?, None, false),
             None => {
-                let (picks, ctx_e) = {
+                let (picks, ctx_e, has_sub) = {
                     let m = self.model().await;
                     if !m.threads.contains_key(thread) { return None }
                     let picks = m.page_picks(thread, before, 32);
                     let ctx_e = if before != 0 { Some(m.latest_context_ents(thread, 128)) } else { None };
-                    (picks, ctx_e)
+                    let has_sub = m.count(&sub_key) > 0;
+                    (picks, ctx_e, has_sub)
                 };
-                (crate::model::Model::hydrate_page(&self.store, picks).ok()?, ctx_e)
+                (crate::model::Model::hydrate_page(&self.store, picks).ok()?, ctx_e, has_sub)
             }
         };
         let bot = if far.is_some() { crate::data::far_bot(self, thread) } else { crate::data::bot_chat(thread) }; // (a bot of a linked machine: its mirror's state says)
@@ -485,13 +493,13 @@ impl Hub {
             vec![]
         };
         // the Rust window first (present::window), computed here because the model lock is async and a presenter Screen cannot take it
-        if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) { return Some((w, page, bb)) }
+        if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) { return Some((w, page, bb, has_sub_log)) }
         // what Rust does not answer (None) is the helper's, and only while the policy helper runs: the window helper is a child process the policy's V needs. A hub without the helper
         // starts nothing for any target, whatever BACKPLANE_WINDOW_BIN says (wants_log is false while the helper is not running): the native refusal stands
         if !self.presenter.wants_log() { return None }
         let bin = self.window_bin.get()?;
         let w = crate::window::compute(bin, &std::env::temp_dir(), thread, &self.epoch, before, &page, &ctx, &req).await?;
-        Some((w, page, bb))
+        Some((w, page, bb, has_sub_log))
     }
 
     /// Vd.output: a client that offered {viewDelta:{version:1, token}} holds the body sent under that token; it gets

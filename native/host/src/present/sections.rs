@@ -142,16 +142,16 @@ fn mark_of(p: &MergedProject, machine: &str) -> Value {
 }
 /// A qualified id as the window keys rows (`<hub>|<id>`); the phones' (`hub` ""), the id alone.
 fn qid(hub: &str, id: &str) -> String { if hub.is_empty() { id.to_string() } else { format!("{hub}|{id}") } }
+fn thread_row_with_peering(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str, peering_live: Option<&[(String, String)]>) -> Value {
+    thread_row_inner(hub, now, p, f, folders, folder_id, false, peering_live)
+}
+fn thread_row_concise_with(hub: &str, now: u64, p: &MergedProject, f: &Th, peering_live: Option<&[(String, String)]>) -> Value {
+    thread_row_inner(hub, now, p, f, &[], "", true, peering_live)
+}
 fn thread_row(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
-    thread_row_with(hub, now, p, f, &[], "")
+    thread_row_inner(hub, now, p, f, &[], "", false, None)
 }
-fn thread_row_with(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str) -> Value {
-    thread_row_inner(hub, now, p, f, folders, folder_id, false)
-}
-fn thread_row_concise(hub: &str, now: u64, p: &MergedProject, f: &Th) -> Value {
-    thread_row_inner(hub, now, p, f, &[], "", true)
-}
-fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str, for_concise: bool) -> Value {
+fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[TaskFolder], folder_id: &str, for_concise: bool, peering_live: Option<&[(String, String)]>) -> Value {
     let t = f.t; let off = t.src.is_none();
     let provider = t.thread.or_else(|| t.src.and_then(|s| s.threads.get(t.id.as_ref()))).map_or("", |x| x.provider.as_str());
     let wn = want(t, f.word);
@@ -166,7 +166,7 @@ fn thread_row_inner(hub: &str, now: u64, p: &MergedProject, f: &Th, folders: &[T
         // another machine's thread can be hidden here (its menu's first item on the desktop, a long press on the phones)
         "hide":hide,"lead":lead,
         "label":lbl,"tone":tone,"glyph":glyph(f.word,wn),"snooze":snooze_of(hub,f),
-        "settle":settle_of(hub,f),"menu":thread_menu_for(hub,f,p,folders,folder_id)});
+        "settle":settle_of(hub,f),"menu":thread_menu_for_with(hub,f,p,folders,folder_id,peering_live)});
     // what it asks, the step it is on or what it did, with the pull requests and commits it names (present/home.rs)
     if for_concise {
         super::home::enrich_concise(&mut row, t.src, &t.id, f.word);
@@ -274,7 +274,23 @@ pub fn thread_menu(hub: &str, f: &Th) -> Value {
 /// Machines a thread in `p` can move to (`row-move-machine` submenu items):
 /// - local thread -> every paired remote machine in `p` (with `<link>~<id>`), tagging offline ones with a note
 /// - remote thread -> this machine (`@here`) if `p.here.is_some()`, plus any other paired remote machine in `p`
+fn peering_live_targets() -> Vec<(String, String)> {
+    crate::net::start::peering().map_or_else(Vec::new, |peering| {
+        peering.table.with(|pt| {
+            pt.live()
+                .into_iter()
+                .filter(|r| pt.verified(&r.id) && !pt.sync_off(&r.name))
+                .map(|r| (r.id, r.name))
+                .collect()
+        })
+    })
+}
+
 pub fn move_machine_targets(hub: &str, p: &MergedProject, t: &MergedThread) -> Vec<Value> {
+    move_machine_targets_with(hub, p, t, None)
+}
+
+fn move_machine_targets_with(hub: &str, p: &MergedProject, t: &MergedThread, peering_live: Option<&[(String, String)]>) -> Vec<Value> {
     if t.src.is_none() || t.archived { return vec![] }
     let q = qid(hub, &t.id);
     let mut out = vec![];
@@ -287,22 +303,28 @@ pub fn move_machine_targets(hub: &str, p: &MergedProject, t: &MergedThread) -> V
         }
         return out;
     }
-    let mut seen_links: Vec<String> = vec![];
+    let mut seen_links: Vec<&str> = Vec::new();
     for (m_name, pid) in &p.ids {
         if m_name.is_empty() { continue }
         let Some((link, _)) = pid.split_once('~') else { continue };
-        seen_links.push(link.to_string());
+        seen_links.push(link);
         let dim = p.machines.iter().find(|m| m["name"].as_str() == Some(m_name.as_str())).map_or(false, |m| m["dim"] == true);
         let mut item = json!({"id":"machine","label":m_name,"action":"row-move-machine","value":format!("{q}\u{1f}{link}")});
         if dim { item["note"] = json!("Offline — will queue until back"); }
         out.push(item);
     }
     // Plug-and-play: also include verified paired machines immediately after pairing (before watch_origins' 60s tick merges p.ids).
-    if let Some(peering) = crate::net::start::peering() {
+    if let Some(live) = peering_live {
+        for (link, m_name) in live {
+            if !seen_links.contains(&link.as_str()) {
+                out.push(json!({"id":"machine","label":m_name,"action":"row-move-machine","value":format!("{q}\u{1f}{link}")}));
+            }
+        }
+    } else if let Some(peering) = crate::net::start::peering() {
         let extra: Vec<(String, String)> = peering.table.with(|pt| {
             pt.live()
                 .into_iter()
-                .filter(|r| pt.verified(&r.id) && !pt.sync_off(&r.name) && !seen_links.contains(&r.id))
+                .filter(|r| pt.verified(&r.id) && !pt.sync_off(&r.name) && !seen_links.contains(&r.id.as_str()))
                 .map(|r| (r.id, r.name))
                 .collect()
         });
@@ -314,8 +336,12 @@ pub fn move_machine_targets(hub: &str, p: &MergedProject, t: &MergedThread) -> V
 }
 
 pub fn thread_menu_for(hub: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str) -> Value {
+    thread_menu_for_with(hub, f, p, folders, folder_id, None)
+}
+
+fn thread_menu_for_with(hub: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder], folder_id: &str, peering_live: Option<&[(String, String)]>) -> Value {
     let mut v = thread_menu_with(hub, f, &p.key, folders, folder_id).as_array().cloned().unwrap_or_default();
-    let targets = move_machine_targets(hub, p, f.t);
+    let targets = move_machine_targets_with(hub, p, f.t, peering_live);
     if !targets.is_empty() {
         v.push(json!({"id":"move_machine","label":"Move to machine\u{2026}","action":"","value":"","sub":targets}));
     }
@@ -755,10 +781,44 @@ fn names_of(rows: &[MergedProject], keys: &[String]) -> String { let mut n: Vec<
 /// Whether the person has not read a finished thread's newest reply (the settle clock's own mark, state/autosettle.rs `read`): a thread of
 /// this machine that is theirs. Recently finished lists these first and keeps them past its two days.
 fn unread(f: &Th) -> bool {
+    let uber = f.t.src.and_then(|st| st.bots_nav.get(get(st, "uber.bot")).map(|b| b.thread.as_str()).filter(|t| !t.is_empty()));
+    let mut kbuf = String::with_capacity(64);
+    unread_fast(f, uber, &mut kbuf)
+}
+
+/// Fast `unread` check reusing a scratch key buffer and precomputed `uber` thread,
+/// checking `autosettle.output`/`autosettle.read` before the `launch.<id>` BTreeMap lookup.
+fn unread_fast(f: &Th, uber: Option<&str>, kbuf: &mut String) -> bool {
     let Some(st) = f.t.src else { return false };
-    if !f.t.machine.is_empty() || f.word != "done" || f.kid || !own(st, &f.t.id) { return false }
-    let out = { let o = get(st, &format!("autosettle.output.{}", f.t.id)); if o.is_empty() { st.ext.sum.get(f.t.id.as_ref()).map_or("", |s| s.output.as_str()) } else { o } };
-    !out.is_empty() && out != get(st, &format!("autosettle.read.{}", f.t.id))
+    if !f.t.machine.is_empty() || f.word != "done" || f.kid { return false }
+    let id = f.t.id.as_ref();
+    if st.pebble.is_bot_thread(id) || st.runs.contains_key(id) || st.run_hidden(id)
+        || id.starts_with("run") || id.starts_with("mailcoord-")
+        || st.swarm_of.contains_key(id) || st.pebble.is_task_child(id)
+    {
+        return false;
+    }
+    kbuf.clear();
+    kbuf.push_str("autosettle.output.");
+    kbuf.push_str(id);
+    let out = match st.settings.get(kbuf.as_str()).map(String::as_str) {
+        Some(o) if !o.is_empty() => o,
+        _ => st.ext.sum.get(id).map_or("", |s| s.output.as_str()),
+    };
+    if out.is_empty() { return false }
+    kbuf.clear();
+    kbuf.push_str("autosettle.read.");
+    kbuf.push_str(id);
+    if st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("") == out {
+        return false;
+    }
+    // Check `own` launcher rule only for the rare unread candidates.
+    kbuf.clear();
+    kbuf.push_str("launch.");
+    kbuf.push_str(id);
+    let by = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("").get(1..).unwrap_or("");
+    by.is_empty() || by == id || Some(by) == uber
+        || !(st.pebble.is_bot_thread(by) || st.runs.contains_key(by) || st.run_hidden(by) || by.starts_with("run") || by.starts_with("mailcoord-"))
 }
 /// How long an unread result stays in Recently finished (a read one leaves after home::RECENT), and how many rows the section lists.
 pub const UNREAD_KEEP: u64 = 14 * 86400;
@@ -1030,7 +1090,8 @@ fn is_done_fold(f: &Th) -> bool {
 }
 
 /// One project row: the merged row (`merged::row_json`) with its counts and its visible threads (Needs you's are not repeated under it).
-fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEntry], wait: Option<&Wait>, gid: &str, groups: &Groups, folders: &HashMap<String, Vec<TaskFolder>>) -> Value {
+#[allow(clippy::too_many_arguments)]
+fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEntry], wait: Option<&Wait>, gid: &str, groups: &Groups, folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>) -> Value {
     let mut r = super::merged::row_json(p);
     // what runs: a turn running (one that also asks the person counts here and in Needs you), work it owns, a turn held for a reset
     let running = ths.iter().filter(|f| !snoozed(f, c.now)).filter(|f| matches!(f.word, "running" | "monitoring" | "limit") || (f.word == "needs" && f.t.thread.or_else(|| f.t.src.and_then(|s| s.threads.get(f.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))).count();
@@ -1042,14 +1103,15 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
     // Filed non-pinned threads are grouped into their folder; in attention-only mode, a filed thread that needs the person
     // still appears in the top-level `Needs you` section (so asks are never hidden) as well as inside its folder.
     let proj_folders: &[TaskFolder] = if p.key.is_empty() { &[] } else { folders.get(&p.key).map_or(&[], Vec::as_slice) };
-    let mut by_folder: HashMap<String, Vec<&Th>> = HashMap::new();
+    let mut by_folder: HashMap<&str, Vec<&Th>> = HashMap::new();
     let mut filed_ids: HashSet<&str> = HashSet::new();
-    if q.is_empty() && !proj_folders.is_empty() {
+    if q.is_empty() && !proj_folders.is_empty() && !folder_of_thread.is_empty() {
         for f in ths.iter().filter(|f| !f.kid && !f.t.archived && !f.t.pinned) {
-            let fid = thread_folder(st, &f.t.id, &p.key);
-            if !fid.is_empty() {
-                filed_ids.insert(f.t.id.as_ref());
-                by_folder.entry(fid).or_default().push(f);
+            if let Some(&fid) = folder_of_thread.get(f.t.id.as_ref()) {
+                if proj_folders.iter().any(|pf| pf.id == fid) {
+                    filed_ids.insert(f.t.id.as_ref());
+                    by_folder.entry(fid).or_default().push(f);
+                }
             }
         }
     }
@@ -1075,8 +1137,8 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
         let done_total = done_ths.len();
         let done_count = if folded { 0 } else { done_total };
         let done_open = !folded && done_total > 0 && done_open_req;
-        let rows: Vec<Value> = if folded { vec![] } else { active_ths.iter().take(under_active).map(|f| thread_row_with(c.hub, c.now, p, f, proj_folders, "")).collect() };
-        let done_rows: Vec<Value> = if done_open { done_ths.iter().take(PAGE).map(|f| thread_row_with(c.hub, c.now, p, f, proj_folders, "")).collect() } else { vec![] };
+        let rows: Vec<Value> = if folded { vec![] } else { active_ths.iter().take(under_active).map(|f| thread_row_with_peering(c.hub, c.now, p, f, proj_folders, "", peering_live)).collect() };
+        let done_rows: Vec<Value> = if done_open { done_ths.iter().take(PAGE).map(|f| thread_row_with_peering(c.hub, c.now, p, f, proj_folders, "", peering_live)).collect() } else { vec![] };
         let under = under_active + done_total + sw_unfolded.len() + proj_folders.len();
         (rows, done_rows, done_count, done_open, if done_count > 0 { done_toggle } else { String::new() }, folded, under)
     } else {
@@ -1098,18 +1160,18 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
         let has_selected = has_selected_in_folder || shown.iter().take(under_threads).any(|f| on_show(f));
         let folded = q.is_empty() && folded_at(st, &p.key) > 0 && !has_selected;
         let under = if q.is_empty() { under_threads + proj_folders.len() } else { 0 };
-        let rows: Vec<Value> = if folded { vec![] } else { shown.iter().take(under_threads).map(|f| thread_row_with(c.hub, c.now, p, f, proj_folders, "")).collect() };
+        let rows: Vec<Value> = if folded { vec![] } else { shown.iter().take(under_threads).map(|f| thread_row_with_peering(c.hub, c.now, p, f, proj_folders, "", peering_live)).collect() };
         (rows, vec![], 0, false, String::new(), folded, under)
     };
     let folders_json: Vec<Value> = if q.is_empty() && !folded && !proj_folders.is_empty() {
         proj_folders.iter().map(|fld| {
-            let mut fths: Vec<&Th> = by_folder.remove(&fld.id).unwrap_or_default();
+            let mut fths: Vec<&Th> = by_folder.remove(fld.id.as_str()).unwrap_or_default();
             fths.sort_by_key(|f| (is_done_fold(f), std::cmp::Reverse(f.t.activity)));
             let open = folder_folded_at(st, &fld.id) == 0;
             let capped: Vec<&Th> = fths.into_iter().take(PAGE).collect();
             let count = capped.len();
             let render_row = |f: &&Th| {
-                let mut row = thread_row_with(c.hub, c.now, p, f, proj_folders, &fld.id);
+                let mut row = thread_row_with_peering(c.hub, c.now, p, f, proj_folders, &fld.id, peering_live);
                 if is_done_fold(f) { row["faded"] = json!(true); }
                 row
             };
@@ -1485,6 +1547,7 @@ pub fn build_and_jump_cached_with_groups(
 }
 
 fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>], want_groups_to: bool) -> (Value, Option<Value>) {
+    let peering_live = peering_live_targets();
     let waits_by_proj: Vec<Option<Wait>> = rows.iter().map(|p| wait_for(st, p)).collect();
     let mut out = vec![];
     if bub.is_object() { out.push(json!({"id":"bub","kind":"bub","title":"","rows":[bub]})); }
@@ -1492,7 +1555,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     let mut needs: Vec<(u8, u64, Value)> = vec![];
     for (p, ths) in rows.iter().zip(facts_of) { for f in ths.iter().filter(|f| f.needs && !snoozed(f, c.now)) {
         if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
-        let r = with_project_mark(thread_row(c.hub, c.now, p, f), p);
+        let r = with_project_mark(thread_row_with_peering(c.hub, c.now, p, f, &[], "", Some(&peering_live)), p);
         let rank = match r["want"].as_str().unwrap_or("") { "approval" => 0, "question" | "sign-in" => 1, "failed" => 2, _ => 3 };
         needs.push((rank, f.t.activity, r));
     } }
@@ -1544,7 +1607,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                 // a thread that only watches its order while the project waits on the fab: the project's row of Waiting stands for it
                 if waits && order_only(f) { continue }
                 if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
-                running.push((f.t.activity, with_project_mark(thread_row(c.hub, c.now, p, f), p)));
+                running.push((f.t.activity, with_project_mark(thread_row_with_peering(c.hub, c.now, p, f, &[], "", Some(&peering_live)), p)));
             }
             for x in sw { if x.settled || x.word != "running" { continue }
                 if !c.query.is_empty() && !hit(text_of(&x.row, "title"), c.query) && !hit(&p.name, c.query) { continue }
@@ -1573,6 +1636,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
       }
       let mut recent: Vec<(u64, bool, RecentItem)> = vec![];
       let has_swarms = !st.swarm_of.is_empty();
+      let mut kbuf = String::with_capacity(64);
       for (p, ths) in rows.iter().zip(facts_of) {
           for f in ths {
               // `p.threads` (and thus `ths`) is sorted by `activity` descending: once older than UNREAD_KEEP (14d > home::RECENT 2d), no remaining thread can be unread or recent.
@@ -1580,7 +1644,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
               if age > UNREAD_KEEP { break }
               if f.t.archived || snoozed(f, c.now) || (has_swarms && st.swarm_of.contains_key(f.t.id.as_ref())) { continue }
               // a result the person has not read stays (UNREAD_KEEP) and is listed first; a read one leaves after two days
-              let un = unread(f);
+              let un = unread_fast(f, uber, &mut kbuf);
               if !un && !super::home::is_recent(f.word, f.t.activity, c.now, f.kid) { continue }
               if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
               recent.push((f.t.activity + if un { 1 << 40 } else { 0 }, un, RecentItem::Thread { p, f, unread: un }));
@@ -1604,7 +1668,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           let materialize = |item: RecentItem| -> Value {
               match item {
                   RecentItem::Thread { p, f, unread: is_un } => {
-                      let mut r = concise(with_project_mark(thread_row_concise(c.hub, c.now, p, f), p));
+                      let mut r = concise(with_project_mark(thread_row_concise_with(c.hub, c.now, p, f, Some(&peering_live)), p));
                       if is_un { r["unread"] = json!(true); r["label"] = json!("Unread"); }
                       r
                   }
@@ -1635,7 +1699,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     { let mut snz: Vec<(u64, Value)> = vec![];
       for (p, ths) in rows.iter().zip(facts_of) { for f in ths.iter().filter(|f| snoozed(f, c.now) && !f.kid && (f.show || f.needs)) {
           if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
-          let mut r = with_project_mark(thread_row(c.hub, c.now, p, f), p); let until = snooze_end(f);
+          let mut r = with_project_mark(thread_row_with_peering(c.hub, c.now, p, f, &[], "", Some(&peering_live)), p); let until = snooze_end(f);
           r["wake"] = json!(format!("{}|off", qid(c.hub, &f.t.id))); r["until"] = json!(until); r["ago"] = json!(crate::sidebar::ago(until, c.now)); r["status"] = json!("snoozed"); r["glyph"] = json!("clock"); r["tone"] = json!(""); r["want"] = json!(""); r["label"] = json!(""); r["snooze"] = json!([]); r["settle"] = json!("");
           snz.push((until, r)); } }
       for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
@@ -1690,8 +1754,15 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     }
     let all = Groups::of(st, rows);
     let folders = folders_by_project(st);
+    let folder_of_thread: HashMap<&str, &str> = if folders.is_empty() {
+        HashMap::new()
+    } else {
+        st.settings_prefix(FOLDER_OF)
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix(FOLDER_OF).map(|tid| (tid, v.as_str()))).flatten())
+            .collect()
+    };
     let materialize_proj = |it: &ProjItem<'_>| -> Value {
-        let mut row = project_row(st, c, it.p, it.ths, it.sw, it.wait, &it.gid, &all, &folders);
+        let mut row = project_row(st, c, it.p, it.ths, it.sw, it.wait, &it.gid, &all, &folders, &folder_of_thread, Some(&peering_live));
         if it.settle_ready {
             row["settleReady"] = json!(true);
             row["settle"] = json!(it.p.key);
@@ -1736,10 +1807,11 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         if made_quiet(st, p) { quiet.push(item); continue }
         // the project of the open thread is always on the bench (the person is in it now)
         if p.key == held { active.push((u64::MAX, item)); continue }
-        if !shows && bench_rank(st, p) + QUIET <= c.now && p.last_activity + QUIET <= c.now { quiet.push(item); continue }
+        let br = bench_rank(st, p);
+        if !shows && br + QUIET <= c.now && p.last_activity + QUIET <= c.now { quiet.push(item); continue }
         // a project of a group the person made (or of the automatic groups, when on) is in its group
         // (one with something to show, or one the person was in within ACTIVE, is on the bench all the same)
-        if item.gid.is_empty() || shows || bench_rank(st, p) + ACTIVE > c.now { active.push((bench_rank(st, p), item)); continue }
+        if item.gid.is_empty() || shows || br + ACTIVE > c.now { active.push((br, item)); continue }
         let gid_key = item.gid.clone();
         match groups.iter_mut().find(|g| g.0 == gid_key) { Some(g) => g.2.push(item), None => { let name = all.name(st, &gid_key); groups.push((gid_key, name, vec![item])) } }
     }
@@ -1974,7 +2046,9 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
     enum JumpKind<'a> {
         Chat { id: &'a str, word: &'static str, t: &'a crate::state::Thread },
         Project(&'a MergedProject<'a>),
-        Swarm(Value),
+        LiveSwarm { p: &'a MergedProject<'a>, entry: &'a SwarmEntry },
+        LiveSwarmOwned { p: &'a MergedProject<'a>, entry: SwarmEntry },
+        EndedSwarm { p: &'a MergedProject<'a>, room: &'a str, nav: &'a crate::state::RoomNav },
         Thread { p: &'a MergedProject<'a>, t: &'a MergedThread<'a>, word: &'static str },
     }
     struct JumpCand<'a> {
@@ -1997,28 +2071,30 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
         let w = status_of_thread(st, id, t);
         let se = settled_of_thread(t);
-        let rank = if w == "needs" { 0 } else if !se || visible(st, id) { 1 } else { 3 };
+        let vis = if !se { true } else {
+            t.pinned || live(w) || owns_work(st, id) || (abnormal(w) && !looked_of_thread(st, id, t) && own(st, id))
+        };
+        let rank = if w == "needs" { 0 } else if vis { 1 } else { 3 };
         let label = if t.title.is_empty() { "New chat" } else { t.title.as_str() };
         cands.push(JumpCand { rank, activity: t.activity.max(t.created), label, label_owned: None, kind: JumpKind::Chat { id: id.as_str(), word: w, t } });
     }
     for (pi, p) in rows.iter().enumerate() {
         cands.push(JumpCand { rank: 2, activity: 0, label: p.name.as_str(), label_owned: None, kind: JumpKind::Project(p) });
-        let owned_swarms;
-        let sw_slice: &[SwarmEntry] = match pre_swarms {
-            Some(all) => &all[pi],
-            None => { owned_swarms = swarm_cache.swarms_of(p, c); &owned_swarms }
-        };
-        for x in sw_slice {
-            let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
-            let title = x.row["title"].as_str().unwrap_or("").to_string();
-            let val = json!({"kind":"swarm","label":x.row["title"],"place":p.name,"action":"room","value":qid(c.hub, text_of(&x.row, "nav").trim_start_matches("@room:")),"word":x.word,"status":x.row["status"],"want":x.row["want"]});
-            cands.push(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::Swarm(val) });
+        if let Some(all) = pre_swarms {
+            for x in &all[pi] {
+                let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
+                let title = x.row["title"].as_str().unwrap_or("");
+                cands.push(JumpCand { rank, activity: x.activity, label: title, label_owned: None, kind: JumpKind::LiveSwarm { p, entry: x } });
+            }
+        } else {
+            for x in swarm_cache.swarms_of(p, c) {
+                let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
+                let title = x.row["title"].as_str().unwrap_or("").to_string();
+                cands.push(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::LiveSwarmOwned { p, entry: x } });
+            }
         }
         swarm_cache.for_each_ended_swarm(p, |room, nav| {
-            let done = nav.state == "done";
-            let (word, status) = if done { ("done", "finished") } else { ("idle", "inactive") };
-            let val = json!({"kind":"swarm","label":nav.name,"place":p.name,"action":"room","value":qid(c.hub, room),"word":word,"status":status,"want":""});
-            cands.push(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::Swarm(val) });
+            cands.push(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
         });
         if let Some((pf, ov)) = pre_facts {
             let list = ov.get(&pi).map(Vec::as_slice).unwrap_or_else(|| pf[pi].as_slice());
@@ -2046,25 +2122,81 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         cands.truncate(JUMP);
     }
     cands.sort_by(cmp);
+    let materialize_live_swarm = |p: &MergedProject, x: &SwarmEntry| -> Value {
+        let mut m = serde_json::Map::with_capacity(8);
+        m.insert("kind".into(), Value::String("swarm".into()));
+        m.insert("label".into(), x.row["title"].clone());
+        m.insert("place".into(), Value::String(p.name.clone()));
+        m.insert("action".into(), Value::String("room".into()));
+        m.insert("value".into(), Value::String(qid(c.hub, text_of(&x.row, "nav").trim_start_matches("@room:"))));
+        m.insert("word".into(), Value::String(x.word.into()));
+        m.insert("status".into(), x.row["status"].clone());
+        m.insert("want".into(), x.row["want"].clone());
+        Value::Object(m)
+    };
     let out: Vec<Value> = cands.into_iter().map(|item| match item.kind {
         JumpKind::Chat { id, word, t } => {
             let mt = MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(st), thread: Some(t), status: Cow::Borrowed("") };
             let wn = want(&mt, word);
-            json!({
-                "kind":"thread","label":item.label,
-                "place":crate::sidebar::CHATS_TITLE,"chat":true,"word":word,"status":dot_word(word),"state":turn_word(word),"want":wn,
-                "action":"select","value":qid(c.hub, id),"off":false
-            })
+            let mut m = serde_json::Map::with_capacity(11);
+            m.insert("kind".into(), Value::String("thread".into()));
+            m.insert("label".into(), Value::String(item.label.into()));
+            m.insert("place".into(), Value::String(crate::sidebar::CHATS_TITLE.into()));
+            m.insert("chat".into(), Value::Bool(true));
+            m.insert("word".into(), Value::String(word.into()));
+            m.insert("status".into(), Value::String(dot_word(word).into()));
+            m.insert("state".into(), Value::String(turn_word(word).into()));
+            m.insert("want".into(), Value::String(wn.into()));
+            m.insert("action".into(), Value::String("select".into()));
+            m.insert("value".into(), Value::String(qid(c.hub, id)));
+            m.insert("off".into(), Value::Bool(false));
+            Value::Object(m)
         }
         JumpKind::Project(p) => {
-            let machines: Vec<String> = p.machines.iter().filter_map(|m| m["short"].as_str().map(String::from)).collect();
-            json!({"kind":"project","label":p.name,"place":machines.join(" · "),"action":"project-page","value":p.key,"pid":pid_of(p)})
+            let mut place = String::new();
+            for (i, mk) in p.machines.iter().filter_map(|m| m["short"].as_str()).enumerate() {
+                if i > 0 { place.push_str(" · "); }
+                place.push_str(mk);
+            }
+            let mut m = serde_json::Map::with_capacity(6);
+            m.insert("kind".into(), Value::String("project".into()));
+            m.insert("label".into(), Value::String(p.name.clone()));
+            m.insert("place".into(), Value::String(place));
+            m.insert("action".into(), Value::String("project-page".into()));
+            m.insert("value".into(), Value::String(p.key.clone()));
+            m.insert("pid".into(), Value::String(pid_of(p)));
+            Value::Object(m)
         }
-        JumpKind::Swarm(val) => val,
+        JumpKind::LiveSwarm { p, entry } => materialize_live_swarm(p, entry),
+        JumpKind::LiveSwarmOwned { p, entry } => materialize_live_swarm(p, &entry),
+        JumpKind::EndedSwarm { p, room, nav } => {
+            let done = nav.state == "done";
+            let (word, status) = if done { ("done", "finished") } else { ("idle", "inactive") };
+            let mut m = serde_json::Map::with_capacity(8);
+            m.insert("kind".into(), Value::String("swarm".into()));
+            m.insert("label".into(), Value::String(nav.name.clone()));
+            m.insert("place".into(), Value::String(p.name.clone()));
+            m.insert("action".into(), Value::String("room".into()));
+            m.insert("value".into(), Value::String(qid(c.hub, room)));
+            m.insert("word".into(), Value::String(word.into()));
+            m.insert("status".into(), Value::String(status.into()));
+            m.insert("want".into(), Value::String(String::new()));
+            Value::Object(m)
+        }
         JumpKind::Thread { p, t, word } => {
             let place = match &t.src { Some(_) if t.machine.is_empty() => p.name.clone(), _ => format!("{} · {}", p.name, crate::mirror::short_name(&t.machine)) };
-            json!({"kind":"thread","label":item.label,"place":place,"word":word,"status":dot_word(word),"state":turn_word(word),"want":want(t, word),
-                "action":if t.src.is_some() { "select" } else { "" },"value":qid(c.hub, &t.id),"off":t.src.is_none()})
+            let mut m = serde_json::Map::with_capacity(10);
+            m.insert("kind".into(), Value::String("thread".into()));
+            m.insert("label".into(), Value::String(item.label.into()));
+            m.insert("place".into(), Value::String(place));
+            m.insert("word".into(), Value::String(word.into()));
+            m.insert("status".into(), Value::String(dot_word(word).into()));
+            m.insert("state".into(), Value::String(turn_word(word).into()));
+            m.insert("want".into(), Value::String(want(t, word).into()));
+            m.insert("action".into(), Value::String(if t.src.is_some() { "select" } else { "" }.into()));
+            m.insert("value".into(), Value::String(qid(c.hub, &t.id)));
+            m.insert("off".into(), Value::Bool(t.src.is_none()));
+            Value::Object(m)
         }
     }).collect();
     Value::Array(out)
