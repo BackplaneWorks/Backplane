@@ -244,14 +244,18 @@ jobs:
         with:
           path: ~/.cache/backplane/occt-7.9.2-static-*
           key: occt-7.9.2-${{ hashFiles('scripts/build-occt.sh') }}-${{ matrix.target }}
-      # prebuilt cargo-about (2s) instead of compiling from source (~90s on cold cache)
+      # prebuilt cargo-about (2s) instead of compiling from source (~90s on cold cache). On a self-hosted Windows runner whose HOME is its own
+      # folder (bp-winbuild: D:\bp-rel\home) the action's PowerShell wrapper looks for main.sh's "bash started" marker under USERPROFILE while
+      # main.sh writes it under HOME, so it reports a bash startup failure after a good install: never fail on it; the next step checks the tool.
       - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        continue-on-error: true
         with:
           tool: cargo-about@0.9.3
       # STEP mesher and rust license notices are independent; run them in parallel (saves 20-100s per release target)
       - name: STEP mesher and rust notices
         env: { MACOSX_DEPLOYMENT_TARGET: "12.0" }
         run: |
+          command -v cargo-about >/dev/null && [ "$(cargo-about --version)" = "cargo-about 0.9.3" ] || cargo install --locked --features cli cargo-about@0.9.3
           (STATIC=1 scripts/build-step2glb.sh dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}) & s=$!
           (scripts/rust-licenses.sh ${{ matrix.target }} build/licenses/rust) & r=$!
           wait $s; rs=$?; wait $r; rr=$?; exit $((rs | rr))
