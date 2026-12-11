@@ -606,3 +606,129 @@ impl From<Size<Pixels>> for Size<AvailableSpace> {
         }
     }
 }
+
+/// Measured layout output for one node in [`compute_test_layout`].
+#[derive(Clone, Copy, Debug)]
+pub struct TestNodeLayout {
+    /// Absolute border-box bounds relative to the root node's origin.
+    pub bounds: Bounds<Pixels>,
+    /// Taffy's reported content size for this node.
+    pub content_size: Size<Pixels>,
+}
+
+/// Node in a pure Taffy layout tree for deterministic client layout tests without a platform window.
+pub enum TestLayoutNode {
+    /// Non-leaf container with GPUI `Style` and children.
+    Container {
+        /// Optional lookup tag recorded in the returned map.
+        tag: Option<String>,
+        /// GPUI style converted through `Style::to_taffy`.
+        style: Style,
+        /// Child nodes.
+        children: Vec<TestLayoutNode>,
+    },
+    /// Measured leaf (e.g. wrapped text) with a measure callback matching GPUI's `request_measured_layout`.
+    Leaf {
+        /// Optional lookup tag recorded in the returned map.
+        tag: Option<String>,
+        /// GPUI style converted through `Style::to_taffy`.
+        style: Style,
+        /// Measure callback `(known_dimensions, available_space) -> size`.
+        measure: Box<dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>) -> Size<Pixels>>,
+    },
+}
+
+/// Compute layout for `root` using GPUI's exact `Style::to_taffy` conversion and Taffy 0.9 engine.
+/// Returns the root's [`TestNodeLayout`] and a map of every tagged descendant's [`TestNodeLayout`].
+pub fn compute_test_layout(
+    root: TestLayoutNode,
+    available_space: Size<AvailableSpace>,
+    rem_size: Pixels,
+) -> (TestNodeLayout, std::collections::HashMap<String, TestNodeLayout>) {
+    type MeasureFn = Box<dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>) -> Size<Pixels>>;
+
+    fn build(
+        taffy: &mut TaffyTree<MeasureFn>,
+        node: TestLayoutNode,
+        rem_size: Pixels,
+        tagged: &mut Vec<(String, NodeId)>,
+    ) -> NodeId {
+        match node {
+            TestLayoutNode::Container { tag, style, children } => {
+                let child_ids: Vec<NodeId> = children
+                    .into_iter()
+                    .map(|c| build(taffy, c, rem_size, tagged))
+                    .collect();
+                let taffy_style = style.to_taffy(rem_size, 1.0);
+                let id = if child_ids.is_empty() {
+                    taffy.new_leaf(taffy_style).expect(EXPECT_MESSAGE)
+                } else {
+                    taffy.new_with_children(taffy_style, &child_ids).expect(EXPECT_MESSAGE)
+                };
+                if let Some(t) = tag {
+                    tagged.push((t, id));
+                }
+                id
+            }
+            TestLayoutNode::Leaf { tag, style, measure } => {
+                let taffy_style = style.to_taffy(rem_size, 1.0);
+                let id = taffy
+                    .new_leaf_with_context(taffy_style, measure)
+                    .expect(EXPECT_MESSAGE);
+                if let Some(t) = tag {
+                    tagged.push((t, id));
+                }
+                id
+            }
+        }
+    }
+
+    fn abs_layout(taffy: &TaffyTree<MeasureFn>, id: NodeId) -> TestNodeLayout {
+        let layout = taffy.layout(id).expect(EXPECT_MESSAGE);
+        let mut origin = point(Pixels(layout.location.x), Pixels(layout.location.y));
+        let mut cur = id;
+        while let Some(parent) = taffy.parent(cur) {
+            let pl = taffy.layout(parent).expect(EXPECT_MESSAGE);
+            origin.x += Pixels(pl.location.x);
+            origin.y += Pixels(pl.location.y);
+            cur = parent;
+        }
+        TestNodeLayout {
+            bounds: Bounds {
+                origin,
+                size: size(Pixels(layout.size.width), Pixels(layout.size.height)),
+            },
+            content_size: size(Pixels(layout.content_size.width), Pixels(layout.content_size.height)),
+        }
+    }
+
+    let mut taffy = TaffyTree::<MeasureFn>::new();
+    taffy.enable_rounding();
+    let mut tagged = Vec::new();
+    let root_id = build(&mut taffy, root, rem_size, &mut tagged);
+
+    taffy
+        .compute_layout_with_measure(
+            root_id,
+            available_space.into(),
+            |known_dimensions, avail, _id, ctx, _style| {
+                let Some(measure) = ctx else {
+                    return taffy::geometry::Size::default();
+                };
+                let known = Size {
+                    width: known_dimensions.width.map(Pixels),
+                    height: known_dimensions.height.map(Pixels),
+                };
+                let sz = measure(known, avail.into());
+                size(sz.width.0, sz.height.0).into()
+            },
+        )
+        .expect(EXPECT_MESSAGE);
+
+    let root_layout = abs_layout(&taffy, root_id);
+    let mut map = std::collections::HashMap::with_capacity(tagged.len());
+    for (tag, id) in tagged {
+        map.insert(tag, abs_layout(&taffy, id));
+    }
+    (root_layout, map)
+}
