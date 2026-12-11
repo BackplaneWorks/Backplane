@@ -35,14 +35,17 @@ impl Bots {
         if crate::copy::on() { return }
         let mut evs: Vec<Value> = vec![];
         let first = self.hub.setting(CLASSIFIED).await.unwrap_or_default().is_empty();
-        let w = self.world().await;
-        if first {
-            let old = classify(&w);
-            for r in &old { eprintln!("bots: room {} ({}) is a bots' exchange from before: ephemeral, closed", r.id, r.name) }
-            evs.extend(old.into_iter().map(|r| super::tools::close_ev(&r.id, &r.name, &r.members, now)));
-            evs.push(json!({"$":"SettingSet","key":CLASSIFIED,"value":"1","at":now}));
+        let _tx = self.tx_lock().await;
+        {
+            let w = self.world_read().await;
+            if first {
+                let old = classify(&w);
+                for r in &old { eprintln!("bots: room {} ({}) is a bots' exchange from before: ephemeral, closed", r.id, r.name) }
+                evs.extend(old.into_iter().map(|r| super::tools::close_ev(&r.id, &r.name, &r.members, now)));
+                evs.push(json!({"$":"SettingSet","key":CLASSIFIED,"value":"1","at":now}));
+            }
+            evs.extend(idle(&w, now).into_iter().map(|r| super::tools::close_ev(&r.id, &r.name, &r.members, now)));
         }
-        evs.extend(idle(&w, now).into_iter().map(|r| super::tools::close_ev(&r.id, &r.name, &r.members, now)));
         if evs.is_empty() { return }
         if let Err(e) = self.hub.commit_many(&evs).await { eprintln!("bots: rooms: {e:#}") }
     }

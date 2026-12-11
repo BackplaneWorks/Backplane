@@ -122,7 +122,7 @@ impl Bots {
     /// Bots.call.private, Bots.call.scoped for notify_person (tool_call_at asks this first; None: its plain path): a back office publishes with tell_person only, a managed thread's
     /// notice goes through the coordinator
     pub async fn notify_relay(self: &Arc<Self>, thread: &str, a: &Value) -> Option<Res> {
-        let (private, managed, run) = { let w = self.world().await; (w.private_is(thread), w.managed(thread), w.run_of(thread).cloned()) };
+        let (private, managed, run) = { let w = self.world_read().await; (w.private_is(thread), w.managed(thread), w.run_of(thread).cloned()) };
         if private { return Some(fail("Private coordinator: use tell_person(text, key, kind, ref) to publish only what is material (landed, release, completed, needs_you, its ref verified by the hub) into the original user conversation. No message was sent and no approval or source input was handled.")) }
         if !managed { return None }
         let (reason, text) = (gs(a, "reason").to_string(), gs(a, "text").to_string());
@@ -141,7 +141,7 @@ impl Bots {
                 let proof: super::gate::Proof = match gs(a, "ref").trim() { "" => None, s => match super::gate::Ref::parse(s) {
                     Ok(r) => {
                         let v = match &r {
-                            super::gate::Ref::Thread { id } if { let w = self.world().await; w.private_is(id) || w.mail.run_of(id).is_some() || w.chat_is(id) } => {
+                            super::gate::Ref::Thread { id } if { let w = self.world_read().await; w.private_is(id) || w.mail.run_of(id).is_some() || w.chat_is(id) } => {
                                 Err("it is an internal mailroom or coordinator thread".into())
                             }
                             _ => super::gate::verify(&self.hub, &r, now_s()).await,
@@ -168,7 +168,7 @@ impl Bots {
                 r
             }
             "decide" | "escalate" | "charter_set" => {
-                let on = { let w = self.world().await; w.setting("mail.on", "off") == "on" || (mail_uber(&w, thread) && w.run_is(thread)) };
+                let on = { let w = self.world_read().await; w.setting("mail.on", "off") == "on" || (mail_uber(&w, thread) && w.run_is(thread)) };
                 if !on { return fail("mail is off") }
                 if name == "charter_set" { return self.charter_set(thread, a).await }
                 let (r, outs) = self.decide_with(&[], |c| run_call(c, thread, name, a)).await; self.perform(outs).await; r
@@ -179,17 +179,22 @@ impl Bots {
     }
     /// Mcp.charter.got: the front of house's own bot; the charter is also written beside its work
     async fn charter_set(&self, thread: &str, a: &Value) -> Res {
-        let w = self.world().await; let now = now_s();
-        let Some(b) = w.bots.values().find(|b| !b.deleted && b.thread == thread).cloned() else { return fail("charter_set is for the front of house bot only") };
-        let ev = [json!({"$":"CharterSet","bot":b.id,"text":gs(a, "text"),"by":"bot","at":now}), json!({"$":"ActivityLogged","thread":b.thread,"act":self.hub_id("charter", now),"tone":"info","kind":"charter","summary":gs(a, "reason"),"at":now})];
+        let _tx = self.tx_lock().await;
+        let (b, ev) = {
+            let w = self.world_read().await; let now = now_s();
+            let Some(b) = w.bots.values().find(|b| !b.deleted && b.thread == thread).cloned() else { return fail("charter_set is for the front of house bot only") };
+            let ev = [json!({"$":"CharterSet","bot":b.id,"text":gs(a, "text"),"by":"bot","at":now}), json!({"$":"ActivityLogged","thread":b.thread,"act":self.hub_id("charter", now),"tone":"info","kind":"charter","summary":gs(a, "reason"),"at":now})];
+            (b, ev)
+        };
         if let Err(e) = self.hub.commit_many(&ev).await { return fail(&format!("{e:#}")) }
+        drop(_tx);
         let m = self.hub.model().await; let dir = m.threads.get(&b.thread).map(|t| t.worktree.clone()).unwrap_or_default(); drop(m);
         if !dir.is_empty() { let (p, t) = (std::path::Path::new(&dir).join("CHARTER.md"), gs(a, "text").to_string()); let _ = tokio::task::spawn_blocking(move || std::fs::write(p, t)).await; }
         (true, json!({"ok":true}))
     }
     /// Mcp.mail.call: the box itself; with the mailroom off the uberbot still lists and reads its mail
     async fn mail_box(self: &Arc<Self>, thread: &str, name: &str, a: &Value) -> Res {
-        let (ok, p, conv_ok) = { let w = self.world().await;
+        let (ok, p, conv_ok) = { let w = self.world_read().await;
             let (uber, sc) = (mail_uber(&w, thread), scope(&w, thread)); let on = w.setting("mail.on", "off") == "on";
             let free = ["mail", "mail_list", "mail_search"].contains(&name);
             let key = if sc.starts_with("thread:") { sc.clone() } else { format!("bot:{sc}") };
@@ -199,11 +204,11 @@ impl Bots {
             (on || (uber && ["mail_list", "mail_read"].contains(&name)), p, free || allowed) };
         if !(ok && conv_ok) { return fail("mail is off or the conversation is not yours") }
         match name {
-            "mail_list" => (true, requests::list(&*self.world().await, &p)),
-            "mail_search" => (true, requests::find(&*self.world().await, &p)),
+            "mail_list" => (true, requests::list(&*self.world_read().await, &p)),
+            "mail_search" => (true, requests::find(&*self.world_read().await, &p)),
             "mail_read" => { let r = self.mail_read(&json!(0), &p).await.remove(0); if r["ok"] == true { (true, r["result"].clone()) } else { (false, json!({"error":r["error"]})) } }
             "mail_tag" => { let tags: Vec<&str> = p["tags"].as_array().map(|x| x.iter().filter_map(Value::as_str).collect()).unwrap_or_default(); self.mail_commit(json!({"$":"MailTagged","bot":p["bot"],"conv":p["conv"],"tags":tags.join("\n"),"at":now_s()})).await }
-            "mail_snooze" | "mail_done" => { let w = self.world().await; let now = now_s(); let sc = scope(&w, thread);
+            "mail_snooze" | "mail_done" => { let w = self.world_read().await; let now = now_s(); let sc = scope(&w, thread);
                 let until = if name == "mail_done" { 0 } else { match a.get("until").and_then(Value::as_u64).filter(|u| *u > 0) { Some(u) => u, None => { let z = crate::bots::clock::Zones { settings: &w.settings }; when_parse(&format!("in {}", gs(a, "in")), now, &person_rule(&z, now)).unwrap_or(0) } } };
                 let c = w.mail.conv(gs(a, "conv")); drop(w);
                 self.mail_commit(json!({"$":"MailMarked","bot":sc,"conv":gs(a, "conv"),"status":if name == "mail_done" { "done" } else { "snoozed" },"seen":c.last,"until":until,"at":now})).await }

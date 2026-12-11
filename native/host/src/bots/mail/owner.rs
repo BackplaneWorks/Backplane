@@ -105,7 +105,7 @@ impl Bots {
     async fn setting_or_empty(&self, k: &str) -> String { self.hub.setting(k).await.unwrap_or_default() }
     /// Owner.current: the ticket is still the one pending (a stale worker cannot clear one imported back after a lease move)
     async fn owner_current(&self, r: &Value) -> bool { self.setting_or_empty(&pending_key(&key(r))).await == show(r) }
-    fn owner_stamp(&self, w: &World, now: u64) -> String { format!("{now}:{}:{}", self.hub.store.len(), w.lease().1) }
+    fn owner_stamp(&self, term: u64, now: u64) -> String { format!("{now}:{}:{term}", self.hub.store.len()) }
 
     /// Owner.records: at most sixteen pending tickets (up to 8 newest + up to 8 oldest so neither starves)
     pub async fn owner_records(&self) -> Vec<Value> {
@@ -126,7 +126,7 @@ impl Bots {
 
     /// OwnerJob.records: each pending ticket is read back from the journal and either routed here, sent to its holder, or planned again.
     /// Nothing on a hub started on a copy of a log (Copy.on: OwnerJob.start.on), one walker at a time (Fh.busy), and every decision about a ticket is made and
-    /// committed under the world lock: Owner.current is only meaningful if the check and the write are one step, as in actor.
+    /// committed under the writer tx lock (`bots.world` is dropped before async setting lookups and commit IO): Owner.current is only meaningful if the check and the write are one step, as in actor.
     pub async fn owner_outbox(&self) {
         if crate::copy::on() { return }
         if self.owner_busy.swap(true, std::sync::atomic::Ordering::AcqRel) { return }
@@ -139,18 +139,38 @@ impl Bots {
             let Some(b) = b else { continue };
             let to = gs(&r, "to").to_string();
             if to.is_empty() {
-                let w = self.world().await;
-                if remote(&w) { let evs = self.owner_plan(&w, &r).await; self.owner_commit(evs).await }
-                else if self.owner_current(&r).await { drop(w); if let Some(rt) = self.router.get() { rt.routed(&b) } } // Hub.owner.ready: Mail.route
+                let _tx = self.tx_lock().await;
+                let (is_remote, lease) = { let w = self.world_read().await; (remote(&w), w.lease()) };
+                if is_remote {
+                    let evs = self.owner_plan_snap(is_remote, &lease, &r).await;
+                    self.owner_commit(evs).await;
+                } else if self.owner_current(&r).await {
+                    drop(_tx);
+                    if let Some(rt) = self.router.get() { rt.routed(&b) } // Hub.owner.ready: Mail.route
+                }
                 continue
             }
-            let (link, req) = { let w = self.world().await; (w.link_of(&to), self.owner_request(&w, &r, &b).await) };
+            let (link, me, uid, ub, lease_term) = {
+                let w = self.world_read().await;
+                (w.link_of(&to), w.me(), w.uid(), w.uber_bot(), w.lease().1)
+            };
+            let req = self.owner_request_snap(&me, &uid, &ub, lease_term, &r, &b).await;
             let Some(l) = self.owner_link.get() else { continue };
             if link.is_empty() { continue }
             let ans = tokio::time::timeout(POST_TIMEOUT, l.post(&link, req)).await.ok().flatten();
             match ans {
-                Some((200, body)) if response_is(&body, &r, "committed") => { let w = self.world().await; let evs = self.owner_sent(&w, &r).await; self.owner_commit(evs).await }
-                Some((409, body)) if response_is(&body, &r, "moved") => { let w = self.world().await; let evs = self.owner_plan(&w, &r).await; self.owner_commit(evs).await }
+                Some((200, body)) if response_is(&body, &r, "committed") => {
+                    let _tx = self.tx_lock().await;
+                    let bot = { self.world_read().await.uber_bot() };
+                    let evs = self.owner_sent_snap(&bot, &r).await;
+                    self.owner_commit(evs).await
+                }
+                Some((409, body)) if response_is(&body, &r, "moved") => {
+                    let _tx = self.tx_lock().await;
+                    let (is_remote, lease) = { let w = self.world_read().await; (remote(&w), w.lease()) };
+                    let evs = self.owner_plan_snap(is_remote, &lease, &r).await;
+                    self.owner_commit(evs).await
+                }
                 _ => {}
             }
         }
@@ -158,22 +178,31 @@ impl Bots {
     /// Owner.legacy (OwnerJob's start): every queued input of the uberbot has a ticket: one written before tickets existed gets its first, one a stop put back gets its own again
     pub async fn owner_legacy(&self) {
         if crate::copy::on() { return }
-        let w = self.world().await; let (now, seq) = (now_s(), self.hub.store.len());
-        let mut keys = w.settings.keys_with_prefix("triage.queue."); keys.sort(); keys.reverse();
-        let mut evs = vec![];
-        for k in &keys {
-            let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { continue }; let [bot, conv] = parts.as_slice() else { continue };
-            if !w.triage_owner(bot) { continue }
-            let ids: Vec<String> = serde_json::from_str(&w.setting(k, "[]")).unwrap_or_default();
-            for id in ids {
-                let Some(m) = w.mail.headers(conv).iter().find(|h| h.id == id).cloned() else { continue };
-                let key = w.setting(&map_key(&id), "");
-                if key.is_empty() { evs.extend(self.owner_track_of(&w, &Body { conv: w.mail.conv(conv), mail: m, text: String::new() }).await) }
-                else if w.setting(&pending_key(&key), "").is_empty() { // Owner.waiting.known
-                    let prior: Value = serde_json::from_str(&w.setting(&local_key(&key), "")).unwrap_or(Value::Null);
-                    evs.extend(register(&attempt(&prior, "", w.lease().1, &format!("{now}:{seq}")), now));
+        let _tx = self.tx_lock().await;
+        let (evs, to_track) = {
+            let w = self.world_read().await; let (now, seq) = (now_s(), self.hub.store.len());
+            let mut keys = w.settings.keys_with_prefix("triage.queue."); keys.sort(); keys.reverse();
+            let mut evs = vec![];
+            let mut to_track = vec![];
+            for k in &keys {
+                let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { continue }; let [bot, conv] = parts.as_slice() else { continue };
+                if !w.triage_owner(bot) { continue }
+                let ids: Vec<String> = serde_json::from_str(&w.setting(k, "[]")).unwrap_or_default();
+                for id in ids {
+                    let Some(m) = w.mail.headers(conv).iter().find(|h| h.id == id).cloned() else { continue };
+                    let key = w.setting(&map_key(&id), "");
+                    if key.is_empty() { to_track.push((w.uber_bot(), w.uid(), w.me(), w.lease().1, Body { conv: w.mail.conv(conv), mail: m, text: String::new() })) }
+                    else if w.setting(&pending_key(&key), "").is_empty() { // Owner.waiting.known
+                        let prior: Value = serde_json::from_str(&w.setting(&local_key(&key), "")).unwrap_or(Value::Null);
+                        evs.extend(register(&attempt(&prior, "", w.lease().1, &format!("{now}:{seq}")), now));
+                    }
                 }
             }
+            (evs, to_track)
+        };
+        let mut evs = evs;
+        for (ub, uid, me, term, b) in &to_track {
+            evs.extend(self.owner_track_snap(ub, uid, me, *term, b).await);
         }
         if !evs.is_empty() { self.owner_commit(evs).await }
     }
@@ -182,64 +211,74 @@ impl Bots {
     async fn owner_commit(&self, evs: Vec<Value>) { if !evs.is_empty() { if let Err(e) = self.hub.commit_many(&evs).await { eprintln!("owner.mail: {e:#}") } } }
 
     /// Owner.plan: choose the recipient (the holder, for a machine that is not it) and persist it before IO
-    async fn owner_plan(&self, w: &World, r: &Value) -> Vec<Value> {
+    async fn owner_plan_snap(&self, is_remote: bool, lease: &(String, u64), r: &Value) -> Vec<Value> {
         if !self.owner_current(r).await { return vec![] }
-        let lease = w.lease(); let next = attempt(r, if remote(w) { &lease.0 } else { "" }, lease.1, &format!("{}:{}", now_s(), self.hub.store.len()));
+        let next = attempt(r, if is_remote { &lease.0 } else { "" }, lease.1, &format!("{}:{}", now_s(), self.hub.store.len()));
         vec![set(&pending_key(&key(r)), &show(&next), now_s())]
     }
     /// Owner.sent: clear the ticket and take the input out of the triage queue
-    async fn owner_sent(&self, w: &World, r: &Value) -> Vec<Value> {
+    async fn owner_sent_snap(&self, bot: &str, r: &Value) -> Vec<Value> {
         if !self.owner_current(r).await { return vec![] }
-        let (bot, conv, now) = (w.uber_bot(), gs(r, "conv"), now_s());
-        let q: Vec<String> = serde_json::from_str::<Vec<Value>>(&self.setting_or_empty(&queue_key(&bot, conv)).await).unwrap_or_default().iter().filter_map(|x| x.as_str().map(str::to_string)).filter(|x| x != gs(r, "id")).collect();
-        vec![set(&pending_key(&key(r)), "", now), set(&queue_key(&bot, conv), &show(&json!(q)), now)]
+        let (conv, now) = (gs(r, "conv"), now_s());
+        let q: Vec<String> = serde_json::from_str::<Vec<Value>>(&self.setting_or_empty(&queue_key(bot, conv)).await).unwrap_or_default().iter().filter_map(|x| x.as_str().map(str::to_string)).filter(|x| x != gs(r, "id")).collect();
+        vec![set(&pending_key(&key(r)), "", now), set(&queue_key(bot, conv), &show(&json!(q)), now)]
     }
     /// Owner.request: the signed body (the transport adds its nonce)
-    async fn owner_request(&self, w: &World, r: &Value, b: &Body) -> String {
+    async fn owner_request_snap(&self, me: &str, uid: &str, ub: &str, lease_term: u64, r: &Value, b: &Body) -> String {
         let body: Value = serde_json::from_str(body_line(b).trim_end()).unwrap_or(Value::Null);
-        let hold = self.setting_or_empty(&hold_key(&w.uber_bot(), gs(r, "conv"))).await;
-        let term = r.get("lease").and_then(Value::as_u64).unwrap_or_else(|| w.lease().1);
-        show(&json!({"m":"owner.mail","p":{"sender":w.me(),"uid":w.uid(),"term":term,"ticket":r,"body":body,"hold":hold}}))
+        let hold = self.setting_or_empty(&hold_key(ub, gs(r, "conv"))).await;
+        let term = r.get("lease").and_then(Value::as_u64).unwrap_or(lease_term);
+        show(&json!({"m":"owner.mail","p":{"sender":me,"uid":uid,"term":term,"ticket":r,"body":body,"hold":hold}}))
     }
 
     /// Owner.import.body: the mail as this machine's uberbot sees it, None when the request is not a valid ticket for it
-    async fn owner_import(&self, w: &World, p: &Value) -> Option<Body> {
+    fn owner_import_with_prior(w: &World, p: &Value, prior: &Value) -> Option<Body> {
         let r = p.get("ticket")?; let k = key(r);
-        let prior: Value = serde_json::from_str(&self.setting_or_empty(&local_key(&k)).await).unwrap_or(Value::Null);
         let origin = gs(r, "origin").to_string();
-        let id = if gs(&prior, "id").is_empty() { k.clone() } else { gs(&prior, "id").to_string() };
-        let conv = if gs(&prior, "conv").is_empty() { format!("owner:{}", show(&json!([gs(r, "uid"), origin, gs(&r["conversation"], "id")]))) } else { gs(&prior, "conv").to_string() };
+        let id = if gs(prior, "id").is_empty() { k.clone() } else { gs(prior, "id").to_string() };
+        let conv = if gs(prior, "conv").is_empty() { format!("owner:{}", show(&json!([gs(r, "uid"), origin, gs(&r["conversation"], "id")]))) } else { gs(prior, "conv").to_string() };
         let b = body_parse(&show(p.get("body")?))?;
         let m = body_parse(&show(&json!({"v":1,"conv":r["conversation"],"mail":r["mail"],"text":""})))?; // the ticket's own mail and conversation, decoded the way a body's are
         if gs(r, "uid") != w.uid() || b.mail.id != gs(r, "id") || b.mail.conv != gs(r, "conv") { return None }
         Some(Body { conv: w.import_conv(&m.conv, &origin, &conv, &m.mail.to), mail: w.import_mail(&m.mail, &origin, &id, &conv), text: b.text })
     }
     /// Owner.import.changes: the ticket as imported, the receipt, and the sender's hold on the conversation
-    fn owner_import_changes(&self, w: &World, p: &Value, b: &Body, now: u64) -> Vec<Value> {
+    fn owner_import_changes(&self, ub: &str, term: u64, p: &Value, b: &Body, now: u64) -> Vec<Value> {
         let r = &p["ticket"];
-        let rec = json!({"uid":r["uid"],"origin":r["origin"],"mail":r["mail"],"conversation":r["conversation"],"id":b.mail.id,"conv":b.mail.conv,"stamp":self.owner_stamp(w, now)});
+        let rec = json!({"uid":r["uid"],"origin":r["origin"],"mail":r["mail"],"conversation":r["conversation"],"id":b.mail.id,"conv":b.mail.conv,"stamp":self.owner_stamp(term, now)});
         let mut evs = register(&rec, now);
         evs.push(set(&receipt_key(gs(p, "sender"), gn(p, "term"), &key(&rec)), "committed", now));
-        if !gs(p, "hold").is_empty() { evs.push(set(&hold_key(&w.uber_bot(), &b.mail.conv), gs(p, "hold"), now)) }
+        if !gs(p, "hold").is_empty() { evs.push(set(&hold_key(ub, &b.mail.conv), gs(p, "hold"), now)) }
         evs
     }
 
     /// Hub.owner.received: the holder's side of the request. (status, body)
     pub async fn owner_received(&self, link: &str, o: &Value) -> (u16, String) {
-        let p = &o["p"]; let w = self.world().await; let now = now_s();
+        let p = &o["p"]; let now = now_s();
         let r = p.get("ticket").cloned().unwrap_or(Value::Null);
-        if !w.owner_peer(link, p) { return (403, "owner identity mismatch".into()) }
-        let rk = receipt_key(gs(p, "sender"), gn(p, "term"), &key(&r));
-        let seen = || async { self.setting_or_empty(&rk).await != "" };
-        if seen().await { return (200, response(&r, "committed")) }
-        if !w.owner_accept(link, p) { return (409, response(&r, "moved")) }
-        let Some(b) = self.owner_import(&w, p).await else { return (400, "invalid owner mail".into()) };
-        let changes = self.owner_import_changes(&w, p, &b, now);
-        if w.mail.has(&b.mail.id) { // already filed here (an input that came back): only the ticket and receipt, and route it again
+        let k = key(&r);
+        let rk = receipt_key(gs(p, "sender"), gn(p, "term"), &k);
+        let tx = self.tx_lock().await;
+        let (peer_ok, accept_ok) = {
+            let w = self.world_read().await;
+            (w.owner_peer(link, p), w.owner_accept(link, p))
+        };
+        if !peer_ok { return (403, "owner identity mismatch".into()) }
+        if !self.setting_or_empty(&rk).await.is_empty() { return (200, response(&r, "committed")) }
+        if !accept_ok { return (409, response(&r, "moved")) }
+        let prior: Value = serde_json::from_str(&self.setting_or_empty(&local_key(&k)).await).unwrap_or(Value::Null);
+        let (b, changes, already_has) = {
+            let w = self.world_read().await;
+            let Some(b) = Self::owner_import_with_prior(&w, p, &prior) else { return (400, "invalid owner mail".into()) };
+            let changes = self.owner_import_changes(&w.uber_bot(), w.lease().1, p, &b, now);
+            let already_has = w.mail.has(&b.mail.id);
+            (b, changes, already_has)
+        };
+        if already_has { // already filed here (an input that came back): only the ticket and receipt, and route it again
             if let Err(e) = self.hub.commit_many(&changes).await { eprintln!("owner.mail: {e:#}"); return (503, "mail not committed".into()) }
-            drop(w); if let Some(rt) = self.router.get() { rt.routed(&b) }
-        } else if let Err(e) = self.file_body_with(&w, b, Some(changes), vec![]).await { eprintln!("owner.mail: {e}"); return (503, "mail not committed".into()) } else { drop(w) }
-        if seen().await { (200, response(&r, "committed")) } else { (503, "mail not committed".into()) }
+            drop(tx); if let Some(rt) = self.router.get() { rt.routed(&b) }
+        } else if let Err(e) = self.file_body_with_tx(&tx, b, Some(changes), vec![]).await { eprintln!("owner.mail: {e}"); return (503, "mail not committed".into()) } else { drop(tx) }
+        if !self.setting_or_empty(&rk).await.is_empty() { (200, response(&r, "committed")) } else { (503, "mail not committed".into()) }
     }
 }
 

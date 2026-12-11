@@ -176,6 +176,30 @@ pub async fn second_machine_prompt_now(
     }
     None
 }
+/// Synchronous `second_machine_prompt_now` using pre-fetched `bot.tools.<link>` settings (zero `state.read` / `model.read` lock acquisitions).
+pub(crate) fn second_machine_prompt_with_settings(
+    hub: &Hub,
+    bot_name: &str,
+    home_name: &str,
+    bot_tools: &std::collections::HashMap<String, String>,
+) -> Option<SecondMachinePromptView> {
+    let m = hub.mirrors();
+    for (link, name) in m.names() {
+        if m.away_since(&link).is_some() {
+            continue;
+        }
+        let decided = bot_tools.get(&link).is_some_and(|v| !v.is_empty());
+        if !decided {
+            return Some(second_machine_prompt(&SecondMachineFacts {
+                bot_name: bot_name.to_string(),
+                home_name: home_name.to_string(),
+                new_machine_mid: link,
+                new_machine_name: name,
+            }));
+        }
+    }
+    None
+}
 
 /// Format a `SecondMachinePromptView` into a Needs-you section row (keyed `label_key` + `args`,
 /// no hub-written English prose, wired to `prompt.second_machine.act`).

@@ -96,18 +96,21 @@ pub fn takeable(w: &World, uid: &str, ops: &[Value]) -> Vec<Value> {
     }
     out
 }
-/// Hold the bots world guard through the commit, as local op writers do.
+/// Hold the bots writer transaction lock through the commit, dropping `bots.world` before IO.
 async fn take(
     hub: &Arc<Hub>,
     bots: &super::rpc::Bots,
     uid: &str,
     ops: &[Value],
 ) -> Result<usize, String> {
-    let w = bots.world().await;
-    if w.uid() != uid {
-        return Ok(0);
-    }
-    let events = takeable(&w, uid, ops);
+    let _tx = bots.tx_lock().await;
+    let events = {
+        let w = bots.world_read().await;
+        if w.uid() != uid {
+            return Ok(0);
+        }
+        takeable(&w, uid, ops)
+    };
     if !events.is_empty() {
         hub.commit_many(&events)
             .await
@@ -121,7 +124,7 @@ pub async fn serve(hub: &Arc<Hub>, p: &Value) -> Value {
     let Some(bots) = super::api::of(hub) else {
         return json!({"t":"reply","ok":false,"error":"bots are not running"});
     };
-    let uid = bots.world().await.uid();
+    let uid = bots.world_read().await.uid();
     if uid.is_empty() || p["uid"].as_str() != Some(uid.as_str()) {
         return json!({"t":"reply","ok":true,"result":{"uid":uid,"vv":{},"ops":[],"more":false,"mid":bots.my_mid()}});
     }
@@ -134,7 +137,7 @@ pub async fn serve(hub: &Arc<Hub>, p: &Value) -> Value {
         }
     }
     let theirs = p["vv"].as_object().cloned().unwrap_or_default();
-    let w = bots.world().await;
+    let w = bots.world_read().await;
     if w.uid() != uid {
         return json!({"t":"reply","ok":false,"error":"uberbot changed during sync"});
     }
@@ -152,7 +155,7 @@ pub(crate) async fn sync_with(
     let mut took = 0;
     for _ in 0..8 {
         let (uid, vv, mut ops, mid) = {
-            let w = bots.world().await;
+            let w = bots.world_read().await;
             let uid = w.uid();
             let ops = match peer.as_ref() {
                 Some((peer_uid, counts)) if peer_uid == &uid => {
@@ -205,7 +208,7 @@ pub(crate) async fn sync_with(
         took += received;
         let counts = result["vv"].as_object().ok_or("missing uber.sync counts")?;
         let can_push = {
-            let w = bots.world().await;
+            let w = bots.world_read().await;
             let next = ops_after(&w, &uid, counts, 1).0;
             next.first()
                 .is_some_and(|op| op.to_string().len() < PUSH_BYTES)

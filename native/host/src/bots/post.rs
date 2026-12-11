@@ -21,16 +21,14 @@ impl Heard {
 pub fn link_id(from: &str, msg: &str) -> String { if from.is_empty() { msg.to_string() } else { format!("t:{from}:{msg}") } }
 
 impl Bots {
-    /// Log `before` (a new room), the post, and decide who hears it. The world lock stays held by the caller until this returns.
-    /// `from` is the sender's thread ("" for the person), `fname` its name as the room shows it, `me` its bot id.
+    /// Plan `before` (a new room), the post, and who hears it without committing yet so callers can drop `bots.world` before IO.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn post_decide(&self, w: &World, now: u64, from: &str, fname: &str, me: &str, room: &RoomRef, text: &str, hop: u64, mid: &str, before: Vec<Value>, heard: Heard) -> Result<Pending, String> {
+    pub(super) fn post_plan(&self, w: &World, now: u64, from: &str, fname: &str, me: &str, room: &RoomRef, text: &str, hop: u64, mid: &str, before: Vec<Value>, heard: Heard) -> (Vec<Value>, Pending) {
         let seq = self.hub.store.len() as u64;
         let mail = w.setting("mail.on", "off") == "on";
         let mut posted = json!({"$":"RoomPosted","id":mid,"room":room.id,"from":fname,"text":text,"hop":hop,"at":now});
         for (k, v) in &heard.fields { posted[k.as_str()] = v.clone() }
         let mut ev = before; ev.push(posted);
-        self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
         let n = note(fname, &room.id, &room.name, text);
         let mut wakes = vec![];
         // the member threads: every one but the sender, batched; the person's post and a mention are urgent
@@ -50,7 +48,15 @@ impl Bots {
         let sender = w.mail_sender(from); let ub = w.uber_bot();
         let mut parts = room_parts(&room.members); if !parts.contains(&sender) { parts.insert(0, sender.clone()) }
         let filing = if mail || (!ub.is_empty() && parts.contains(&format!("bot:{ub}"))) { Some((parts, room.name.clone())) } else { None };
-        Ok(Pending { wakes, filing, now, sender, room: room.id.clone(), mid: mid.into(), text: text.into(), from: from.into(), threads, urgent })
+        (ev, Pending { wakes, filing, now, sender, room: room.id.clone(), mid: mid.into(), text: text.into(), from: from.into(), threads, urgent })
+    }
+    /// Log `before` (a new room), the post, and decide who hears it. The world lock stays held by the caller until this returns.
+    /// `from` is the sender's thread ("" for the person), `fname` its name as the room shows it, `me` its bot id.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn post_decide(&self, w: &World, now: u64, from: &str, fname: &str, me: &str, room: &RoomRef, text: &str, hop: u64, mid: &str, before: Vec<Value>, heard: Heard) -> Result<Pending, String> {
+        let (ev, pending) = self.post_plan(w, now, from, fname, me, room, text, hop, mid, before, heard);
+        self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
+        Ok(pending)
     }
     /// The rest of a post, with the lock let go: each member in turn is logged as woken and hears the note, then the room mail is filed.
     pub(super) async fn post_finish(&self, p: Pending, hop: u64) {

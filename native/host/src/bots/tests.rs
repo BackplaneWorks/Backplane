@@ -2214,3 +2214,90 @@ async fn file_mail_tx_does_not_block_world_read_while_tx_lock_held() {
     assert!(reader.await.unwrap(), "world_read() must remain unblocked while tx_lock + file_mail_tx run");
     assert!(bots.world_read().await.mail.has("m-tx-1"), "filed message must appear in world");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn read_only_bots_rpcs_and_ticks_never_stall_behind_tx_lock() {
+    let (hub, bots, _r) = start("bots-readonly-tx", "").await;
+    let _ada = bot(&hub, "ada").await;
+    let _ = bots.world_read().await; // ensure world synced
+
+    // Hold the writer transaction lock (`tx_lock()`). Every read-only RPC/tick converted from
+    // `world()` to `world_read()` must complete immediately without waiting on `tx_lock`.
+    let _tx = bots.tx_lock().await;
+    let lim = std::time::Duration::from_millis(300);
+
+    let r_list = tokio::time::timeout(lim, rpc(&hub, "mail.list", json!({}))).await
+        .expect("mail.list must not stall behind tx_lock");
+    assert_eq!(r_list["ok"], true, "{r_list:?}");
+
+    let r_find = tokio::time::timeout(lim, rpc(&hub, "mail.find", json!({"q":"hi"}))).await
+        .expect("mail.find must not stall behind tx_lock");
+    assert_eq!(r_find["ok"], true, "{r_find:?}");
+
+    let r_focus = tokio::time::timeout(lim, rpc(&hub, "focus.get", json!({}))).await
+        .expect("focus.get must not stall behind tx_lock");
+    assert_eq!(r_focus["ok"], true, "{r_focus:?}");
+
+    let (code, _) = tokio::time::timeout(lim, bots.far_received("L1", "bots.list", &json!({}))).await
+        .expect("far bots.list must not stall behind tx_lock");
+    assert_eq!(code, 200);
+
+    tokio::time::timeout(lim, bots.arm_done_timer()).await
+        .expect("arm_done_timer must not stall behind tx_lock");
+
+    let u_reply = tokio::time::timeout(lim, crate::bots::ubsync::serve(&hub, &json!({"uid":""}))).await
+        .expect("ubsync::serve read path must not stall behind tx_lock");
+    assert_eq!(u_reply["ok"], true, "{u_reply:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn enrich_shown_single_lock_matches_legacy_and_measures_latency() {
+    let (hub, bots, _r) = start("enrich-parity", "").await;
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":"machine.stays_on","value":"on","at":10}),
+        json!({"$":"SettingSet","key":"alwayson.other","value":"{\"link\":\"L1\"}","at":10}),
+        json!({"$":"SettingSet","key":"bot.tools.L1","value":"allow","at":10}),
+    ]).await.unwrap();
+    let _ = bots.world_read().await;
+
+    // Wait briefly for policy state to boot so `enrich_shown` uses the single-lock path.
+    for _ in 0..50 {
+        if crate::statehost::policy_of(&hub).is_some_and(|p| p.booted()) { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    let me = hub.clone();
+    let info_arc = hub.info_arc();
+    let page_data = crate::net::start::peering().map(|p| p.page_data());
+
+    // Reference legacy multi-lock path
+    let t_legacy = std::time::Instant::now();
+    let mut legacy_home = Value::Null;
+    let mut legacy_pres = Value::Null;
+    for _ in 0..50 {
+        let hf = crate::net::home::read(&me).await;
+        let cuid = hub.setting_lean("uber.uid").await.filter(|u| !u.is_empty()).unwrap_or_else(|| "uber".into());
+        let meta = crate::bots::view_bots_meta(&me, &cuid, &hf.me_name).await;
+        legacy_home = crate::net::home::now_with_facts(&me, &hf, meta.has_local_uber, &meta.uber_named.1, info_arc.as_ref(), page_data.as_ref()).await;
+        legacy_pres = crate::net::presence::now_with(&me, hf, meta.uber_named, info_arc.as_ref(), page_data.as_ref()).await;
+    }
+    let legacy_us = t_legacy.elapsed().as_micros();
+
+    // New single-lock path via `enrich_shown`
+    let t_fast = std::time::Instant::now();
+    let mut fast_home = Value::Null;
+    let mut fast_pres = Value::Null;
+    for _ in 0..50 {
+        let mut o = serde_json::Map::new();
+        hub.enrich_shown(&mut o, None).await;
+        fast_home = o.remove("home").unwrap_or(Value::Null);
+        fast_pres = o.remove("presence").unwrap_or(Value::Null);
+    }
+    let fast_us = t_fast.elapsed().as_micros();
+
+    assert_eq!(fast_home, legacy_home, "single-lock home must match legacy multi-lock home");
+    assert_eq!(fast_pres, legacy_pres, "single-lock presence must match legacy multi-lock presence");
+    eprintln!("enrich_shown 50x: legacy={}us ({:.1}us/op), single_lock={}us ({:.1}us/op)", legacy_us, legacy_us as f64 / 50.0, fast_us, fast_us as f64 / 50.0);
+}

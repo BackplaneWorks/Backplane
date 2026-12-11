@@ -144,10 +144,16 @@ impl Bots {
             return (true, json!({"text":self.plane_text_unlocked(now, idle).await}));
         }
         if name == "room_post" && self.world_read().await.run_bot(thread).is_none() { return self.thread_tool(thread, name, a).await }
-        let w = self.world().await;
+        if matches!(name, "bot_whoami" | "room_list") || (name == "person_timezone" && gs(a, "zone").trim().is_empty()) {
+            let w = self.world_read().await;
+            let mut later: Option<(Pending, u64)> = None;
+            return self.tool_decide(&w, thread, name, a, &mut later, now).await;
+        }
+        let _tx = self.tx_lock().await;
+        let w = self.world_read().await;
         let mut later: Option<(Pending, u64)> = None;
         let r = self.tool_decide(&w, thread, name, a, &mut later, now).await;
-        drop(w);
+        drop(w); drop(_tx);
         // the members of a room hear a post only once the lock is let go (a delivery can take a while)
         if let Some((p, hop)) = later { self.post_finish(p, hop).await }
         r
@@ -554,13 +560,17 @@ impl Bots {
             Err(e) => return text(format!("error: {}", gs(&e, "error"))),
         };
         let root = root_norm(&root);
-        let w = self.world().await;
-        // Bots.newproj.made: a folder that is a project already answers that project; any other becomes one
-        if let Some((id, p)) = w.projects.iter().find(|(_, p)| !p.2 && root_norm(&p.1) == root) { return (true, json!({"project":{"id":id,"name":p.0,"folder":p.1},"note":"already a project"})) }
-        let title = if name.is_empty() { root.rsplit('/').find(|x| !x.is_empty()).unwrap_or("project").to_string() } else { name.to_string() };
-        let id = self.hub_id("p", now);
-        let ev = json!({"$":"ProjectCreated","id":id,"title":title,"root":root,"at":now});
-        match self.t_commit(&w, now, vec![ev]).await { Ok(()) => (true, json!({"project":{"id":id,"name":title,"folder":root},"note":"created"})), Err(e) => fail(&e) }
+        let _tx = self.tx_lock().await;
+        let (id, title, evs) = {
+            let w = self.world_read().await;
+            // Bots.newproj.made: a folder that is a project already answers that project; any other becomes one
+            if let Some((id, p)) = w.projects.iter().find(|(_, p)| !p.2 && root_norm(&p.1) == root) { return (true, json!({"project":{"id":id,"name":p.0,"folder":p.1},"note":"already a project"})) }
+            let title = if name.is_empty() { root.rsplit('/').find(|x| !x.is_empty()).unwrap_or("project").to_string() } else { name.to_string() };
+            let id = self.hub_id("p", now);
+            let ev = json!({"$":"ProjectCreated","id":id,"title":title,"root":root,"at":now});
+            (id, title, w.also(now, vec![ev]))
+        };
+        match self.hub.commit_many(&evs).await { Ok(_) => (true, json!({"project":{"id":id,"name":title,"folder":root},"note":"created"})), Err(e) => fail(&format!("{e:#}")) }
     }
 
     async fn t_zone(&self, w: &World, now: u64, zone: &str) -> Res {

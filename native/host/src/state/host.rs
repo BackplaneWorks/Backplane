@@ -178,6 +178,19 @@ async fn boot_task(policy: Arc<Policy>, hub: Arc<Hub>, _folding: crate::guard::F
     crate::startup::mark("policy state folded");
     let derived = policy.finish_boot(core, len, now_s);
     crate::ckpt::trim_heap();
+    // Pre-warm git-origin and KiCad hardware-folder caches off-thread at boot so the first
+    // `rpc.view.open` does not stall `present.sections` (~60ms) or `present.recent` (~10ms) on cold disk scans.
+    if let Some(roots) = policy.with_state(|st| {
+        st.projects.values()
+            .filter(|p| !p.removed && !p.root.is_empty())
+            .map(|p| p.root.clone())
+            .collect::<Vec<_>>()
+    }) {
+        if !roots.is_empty() {
+            crate::mirror::warm_project_roots_async(roots.clone());
+            crate::present::sections::warm_hardware_cache_async(roots);
+        }
+    }
     crate::startup::mark("policy state booted");
     if !derived.is_empty() && !policy.passive() { let _ = hub.commit_many(&derived).await; }
 }

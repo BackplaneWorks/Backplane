@@ -61,27 +61,32 @@ impl Bots {
     /// bots.routine {bot, routine?, name, schedule|cron | at, tz?, prompt, on?, keep?}
     pub(super) async fn routine(&self, id: &Value, p: &Value) -> Vec<Value> {
         let bot = gs(p, "bot");
-        let w = self.world().await;
-        if !w.live(bot) { return vec![err(id, "no such bot")] }
-        let now = now_s(); let rid_in = gs(p, "routine");
-        let rid = if rid_in.is_empty() { self.hub_id("o", now) } else { rid_in.to_string() };
-        let name = p.get("name").and_then(Value::as_str).unwrap_or("routine");
-        let prompt = gs(p, "prompt"); let on = p.get("on").and_then(Value::as_bool).unwrap_or(true);
-        let ex = w.routines.get(rid_in).filter(|r| !r.deleted);
-        if p.get("keep").and_then(Value::as_bool).unwrap_or(false) { // a toggle keeps the plan and the schedule as they are: only RoutineSet
-            let cron = w.routines.get(rid_in).map_or("", |r| r.cron.as_str());
-            return self.commit_reply_pub(id, w.also(now, vec![json!({"$":"RoutineSet","id":rid_in,"bot":bot,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now})])).await
-        }
-        let sch = if gs(p, "cron").is_empty() { gs(p, "schedule") } else { gs(p, "cron") };
-        let z = Zones { settings: &w.settings };
-        match plan(&z, now, gs(p, "tz"), sch, gs(p, "at"), ex) {
-            Pick::Bad(m) => vec![err(id, &m)],
-            Pick::Plan { cron, once, tz } => {
-                let kind = w.routines.get(rid_in).map_or("", |r| r.kind.as_str());
-                self.commit_reply_pub(id, w.also(now, vec![json!({"$":"RoutineSet","id":rid,"bot":bot,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now}),
-                    json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"at":now})])).await
+        let _tx = self.tx_lock().await;
+        let evs = {
+            let w = self.world_read().await;
+            if !w.live(bot) { return vec![err(id, "no such bot")] }
+            let now = now_s(); let rid_in = gs(p, "routine");
+            let rid = if rid_in.is_empty() { self.hub_id("o", now) } else { rid_in.to_string() };
+            let name = p.get("name").and_then(Value::as_str).unwrap_or("routine");
+            let prompt = gs(p, "prompt"); let on = p.get("on").and_then(Value::as_bool).unwrap_or(true);
+            let ex = w.routines.get(rid_in).filter(|r| !r.deleted);
+            if p.get("keep").and_then(Value::as_bool).unwrap_or(false) { // a toggle keeps the plan and the schedule as they are: only RoutineSet
+                let cron = w.routines.get(rid_in).map_or("", |r| r.cron.as_str());
+                w.also(now, vec![json!({"$":"RoutineSet","id":rid_in,"bot":bot,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now})])
+            } else {
+                let sch = if gs(p, "cron").is_empty() { gs(p, "schedule") } else { gs(p, "cron") };
+                let z = Zones { settings: &w.settings };
+                match plan(&z, now, gs(p, "tz"), sch, gs(p, "at"), ex) {
+                    Pick::Bad(m) => return vec![err(id, &m)],
+                    Pick::Plan { cron, once, tz } => {
+                        let kind = w.routines.get(rid_in).map_or("", |r| r.kind.as_str());
+                        w.also(now, vec![json!({"$":"RoutineSet","id":rid,"bot":bot,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now}),
+                            json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"at":now})])
+                    }
+                }
             }
-        }
+        };
+        self.commit_reply_pub(id, evs).await
     }
 
     /// The events a routine firing logs, and the message its bot hears. `Bots.fire`: a reminder is delivered to the person, a routine wakes its bot at hop 0.

@@ -66,7 +66,7 @@ impl Bots {
     /// The members as machine `link` reads them (see `mesh::member_out`). A member on a third machine whose id is not known is left out.
     async fn to_wire(&self, link: &str, members: &[String]) -> Vec<String> {
         if members.iter().any(|m| m.contains('@')) { self.mesh_learn().await }
-        let w = self.world().await;
+        let w = self.world_read().await;
         let mut out: Vec<String> = vec![];
         for m in members {
             let x = super::mesh::member_out(m, link, |id| w.bot(id).filter(|b| !b.deleted).map(|b| b.name.clone()), |mach| self.machine_link(mach), |l| self.mid_known(l));
@@ -77,7 +77,7 @@ impl Bots {
     /// Wire members from machine `link` as this one stores them: its bots stay `name@<link>`, ours become bot ids, a third machine's become `name@<our link to it>`; others are dropped
     async fn from_wire(&self, link: &str, wire: &[String]) -> Vec<String> {
         if wire.iter().any(|x| x.rsplit_once('@').map_or(false, |(_, m)| m != link)) { self.mesh_learn().await }
-        let w = self.world().await;
+        let w = self.world_read().await;
         let mut out: Vec<String> = vec![];
         for x in wire {
             let id = super::mesh::member_in(x, link, |n| w.named(n).map(|b| b.id.clone()).or_else(|| w.bot(n).filter(|b| !b.deleted).map(|b| b.id.clone())), |mid| self.link_of_mid(mid));
@@ -104,7 +104,7 @@ impl Bots {
         if self.machines().is_empty() { return }
         for e in events {
             let (kind, room) = (gs(&e, "$").to_string(), if gs(&e, "$") == "RoomPosted" { gs(&e, "room").to_string() } else { gs(&e, "id").to_string() });
-            let (members, name, life) = { let w = self.world().await; match w.rooms.get(&room) { Some(r) => (r.members.clone(), r.name.clone(), (r.ephemeral, r.closed)), None => continue } };
+            let (members, name, life) = { let w = self.world_read().await; match w.rooms.get(&room) { Some(r) => (r.members.clone(), r.name.clone(), (r.ephemeral, r.closed)), None => continue } };
             let had: Vec<String> = self.far.sent.lock().unwrap().keys().filter(|(r, _)| *r == room).map(|(_, l)| l.clone()).collect();
             let now_links = if kind == "RoomDeleted" { vec![] } else { self.remote_link(&members) };
             match kind.as_str() {
@@ -166,7 +166,7 @@ impl Bots {
     async fn far_room_sync(&self, link: &str, p: &Value) -> (u16, String) {
         let (room, now) = (gs(p, "room").to_string(), now_s());
         if room.is_empty() || room.starts_with("dm:") || room.contains('~') { return (400, "no room".into()) }
-        let existing = { let w = self.world().await; w.rooms.get(&room).cloned() };
+        let existing = { let w = self.world_read().await; w.rooms.get(&room).cloned() };
         // a room this machine made by itself is not another machine's to change by guessing its id
         if let Some(r) = &existing { if !r.deleted && !self.remote_link(&r.members).contains(&link.to_string()) { return (409, "that room is not shared with you".into()) } }
         if p["deleted"].as_bool().unwrap_or(false) {
@@ -195,33 +195,41 @@ impl Bots {
     async fn far_room_post(self: &Arc<Self>, link: &str, p: &Value) -> (u16, String) {
         let (room, from, text, now) = (gs(p, "room"), gs(p, "from"), gs(p, "text"), now_s());
         if from.is_empty() || text.is_empty() { return (400, "empty post".into()) }
-        let w = self.world().await;
-        let Some(r) = w.room(room).cloned() else { return (404, "no such room".into()) };
-        if !self.remote_link(&r.members).contains(&link.to_string()) { return (403, "that room is not shared with you".into()) }
-        let mid = format!("{link}~{}", gs(p, "msg"));
-        if w.has_post(&mid) { return (200, "ok".into()) }
-        let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
         let hop = p["hop"].as_u64().unwrap_or(0);
-        let shown = format!("{from}@{}", self.machine_name(link));
-        // a linked machine's post: its guards ran there; here a paused room or a hop past the backstop holds it
-        let heard = if w.room(&rr.id).map_or(false, |r| r.paused()) { super::post::Heard::held("paused") } else if hop > super::gate::LIMITS.backstop { super::post::Heard::held("backstop") } else { super::post::Heard::live() };
-        match self.post_decide(&w, now, "", &shown, "", &rr, text, hop, &mid, vec![], heard).await {
-            Ok(pending) => { drop(w); self.post_finish(pending, hop).await; (200, "ok".into()) }
-            Err(e) => (503, e),
-        }
+        let _tx = self.tx_lock().await;
+        let (ev, pending) = {
+            let w = self.world_read().await;
+            let Some(r) = w.room(room).cloned() else { return (404, "no such room".into()) };
+            if !self.remote_link(&r.members).contains(&link.to_string()) { return (403, "that room is not shared with you".into()) }
+            let mid = format!("{link}~{}", gs(p, "msg"));
+            if w.has_post(&mid) { return (200, "ok".into()) }
+            let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
+            let shown = format!("{from}@{}", self.machine_name(link));
+            // a linked machine's post: its guards ran there; here a paused room or a hop past the backstop holds it
+            let heard = if w.room(&rr.id).map_or(false, |r| r.paused()) { super::post::Heard::held("paused") } else if hop > super::gate::LIMITS.backstop { super::post::Heard::held("backstop") } else { super::post::Heard::live() };
+            self.post_plan(&w, now, "", &shown, "", &rr, text, hop, &mid, vec![], heard)
+        };
+        if let Err(e) = self.hub.commit_many(&ev).await { return (503, format!("{e:#}")) }
+        drop(_tx);
+        self.post_finish(pending, hop).await;
+        (200, "ok".into())
     }
 
     /// A bot of the other machine joins or leaves a room here (it is `name@<link>` in the room)
     async fn far_member(&self, link: &str, join: bool, p: &Value) -> (u16, String) {
         let (word, bot, now) = (gs(p, "room"), gs(p, "bot"), now_s());
         if bot.is_empty() { return (400, "which bot?".into()) }
-        let w = self.world().await;
-        let l = word.to_lowercase();
-        let Some(r) = w.rooms.values().filter(|r| r.live() && !r.id.starts_with("dm:")).find(|r| r.id == word || (r.listed() && r.name.to_lowercase() == l)).cloned() else { return (404, "no such room".into()) };
-        let me = format!("{bot}@{link}");
-        let mut ms: Vec<String> = r.members.iter().filter(|m| !m.eq_ignore_ascii_case(&me)).cloned().collect();
-        if join { ms.push(me) }
-        match self.hub.commit(&json!({"$":"RoomSet","id":r.id,"name":r.name,"members":ms.join("\n"),"at":now})).await { Ok(_) => (200, "ok".into()), Err(e) => (503, format!("{e:#}")) }
+        let _tx = self.tx_lock().await;
+        let ev = {
+            let w = self.world_read().await;
+            let l = word.to_lowercase();
+            let Some(r) = w.rooms.values().filter(|r| r.live() && !r.id.starts_with("dm:")).find(|r| r.id == word || (r.listed() && r.name.to_lowercase() == l)).cloned() else { return (404, "no such room".into()) };
+            let me = format!("{bot}@{link}");
+            let mut ms: Vec<String> = r.members.iter().filter(|m| !m.eq_ignore_ascii_case(&me)).cloned().collect();
+            if join { ms.push(me) }
+            json!({"$":"RoomSet","id":r.id,"name":r.name,"members":ms.join("\n"),"at":now})
+        };
+        match self.hub.commit(&ev).await { Ok(_) => (200, "ok".into()), Err(e) => (503, format!("{e:#}")) }
     }
     /// The bots of the linked machines: name@machine
     pub async fn far_bots(&self) -> Value {

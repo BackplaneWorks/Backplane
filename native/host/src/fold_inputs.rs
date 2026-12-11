@@ -59,6 +59,8 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("net/peers.rs", "crate::hub", "the host; Peers::fold takes the event"),
     ("state/host.rs", "crate::hub", "the host; the state folds log lines"),
     ("state/host.rs", "crate::agents::summarizer", "a ticker's job at run time; the state folds log lines"),
+    ("state/host.rs", "crate::mirror::warm_project_roots_async", "background cache warm-up after boot; nothing from it is folded or saved"),
+    ("state/host.rs", "crate::present::sections::warm_hardware_cache_async", "background cache warm-up after boot; nothing from it is folded or saved"),
 ];
 
 /// A file's code: everything before its test module, with blank lines and whole-line comments dropped and indentation ignored. Editing a test or a comment refolds nothing.

@@ -166,10 +166,22 @@ pub fn presence_of(f: &Facts) -> Value {
 }
 
 /// The name of one exact state: the same facts give the same name on every hub and after a restart (FNV-1a of the object as written).
+/// Streams directly into the FNV-1a accumulator without allocating a temporary JSON String.
 fn revision(o: &Value) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in o.to_string().bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
-    format!("{h:016x}")
+    struct Fnv(u64);
+    impl std::io::Write for Fnv {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            for &b in buf {
+                self.0 ^= b as u64;
+                self.0 = self.0.wrapping_mul(0x100000001b3);
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+    let mut h = Fnv(0xcbf29ce484222325);
+    let _ = serde_json::to_writer(&mut h, o);
+    format!("{:016x}", h.0)
 }
 
 /// What a press asks for, checked against the state it was pressed on: `Err(fresh)` when that state is gone (the client draws `fresh` and a quiet
@@ -189,6 +201,11 @@ pub async fn read(hub: &Arc<Hub>) -> Facts {
     read_with(hub, home, uber, info.as_ref(), pd.as_ref()).await
 }
 pub(crate) async fn read_with(hub: &Arc<Hub>, home: super::home::Facts, (bid, bot): (String, String), info: &Value, page_data: Option<&Value>) -> Facts {
+    let picked_raw = hub.setting_lean(super::alwayson::other::PICKED).await.unwrap_or_default();
+    let stays_on = hub.setting_lean(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on");
+    read_with_settings(hub, home, (bid, bot), info, page_data, stays_on, &picked_raw)
+}
+pub(crate) fn read_with_settings(hub: &Arc<Hub>, home: super::home::Facts, (bid, bot): (String, String), info: &Value, page_data: Option<&Value>, stays_on: bool, picked_raw: &str) -> Facts {
     let mut machines = vec![];
     if let Some(d) = page_data {
         let ent: Value = info["enterprise"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
@@ -205,16 +222,19 @@ pub(crate) async fn read_with(hub: &Arc<Hub>, home: super::home::Facts, (bid, bo
             });
         }
     }
-    let picked: Value = serde_json::from_str(&hub.setting_lean(super::alwayson::other::PICKED).await.unwrap_or_default()).unwrap_or(Value::Null);
+    let picked: Value = if picked_raw.is_empty() { Value::Null } else { serde_json::from_str(picked_raw).unwrap_or(Value::Null) };
     // the home's own word that it is restarting, over the peer socket (net/peerws.rs `peer_draining`), until its grace runs out
     let restarting = { let l = home.at["link"].as_str().unwrap_or(""); !l.is_empty() && super::peerws::is_draining(&hub.cfg.home, l) };
-    Facts { home, bid, bot, machines, restarting, stays_on: hub.setting_lean(super::alwayson::other::STAYS_ON).await.as_deref() == Some("on"),
+    Facts { home, bid, bot, machines, restarting, stays_on,
         picked: picked["link"].as_str().unwrap_or("").to_string() }
 }
 /// The presence object now (`hello.presence`, `k:"presence"`, `shown.presence`); null when this hub has no uberbot.
 pub async fn now(hub: &Arc<Hub>) -> Value { presence_of(&read(hub).await) }
 pub(crate) async fn now_with(hub: &Arc<Hub>, home: super::home::Facts, uber: (String, String), info: &Value, page_data: Option<&Value>) -> Value {
     presence_of(&read_with(hub, home, uber, info, page_data).await)
+}
+pub(crate) fn now_with_settings(hub: &Arc<Hub>, home: super::home::Facts, uber: (String, String), info: &Value, page_data: Option<&Value>, stays_on: bool, picked_raw: &str) -> Value {
+    presence_of(&read_with_settings(hub, home, uber, info, page_data, stays_on, picked_raw))
 }
 
 /// `presence.act {id, revision}`: a press on the presence line or the bot's page. A press on a state that has changed does nothing and
@@ -395,5 +415,18 @@ mod tests {
         assert_eq!((r["stale"].as_bool(), r["label_key"].as_str(), r["presence"]["state"].as_str()), (Some(true), Some("presence.stale"), Some("asleep")));
         assert!(pressed(&after, "move_here", after["revision"].as_str().unwrap()).is_err(), "not offered while the home is away");
         assert_eq!(presence_of(&f)["revision"], after["revision"], "the same facts, the same name");
+    }
+
+    #[test] fn streaming_fnv_revision_matches_to_string_fnv() {
+        let legacy = |o: &Value| -> String {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in o.to_string().bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3); }
+            format!("{h:016x}")
+        };
+        for f in [here(), at("L1", "Desktop")] {
+            let mut o = presence_of(&f);
+            o.as_object_mut().unwrap().remove("revision");
+            assert_eq!(revision(&o), legacy(&o), "streaming FNV-1a must match to_string() FNV-1a byte-for-byte");
+        }
     }
 }

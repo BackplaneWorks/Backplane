@@ -141,7 +141,7 @@ impl Bots {
         if crate::import014::ran_this_start(&self.hub.cfg.home) { return Ok(false) }
         let end = std::time::Instant::now() + wait;
         loop {
-            let th = { let w = self.world().await; let bot = w.uber_bot(); if bot.is_empty() || !w.holder_me() { return Ok(false) } w.bot(&bot).map(|b| b.thread.clone()).unwrap_or_default() };
+            let th = { let w = self.world_read().await; let bot = w.uber_bot(); if bot.is_empty() || !w.holder_me() { return Ok(false) } w.bot(&bot).map(|b| b.thread.clone()).unwrap_or_default() };
             if th.is_empty() { return Ok(false) }
             if self.inbox.deliver_system_idle(&th, &self.id("m", now_s()), &restarted_text(why)).await? { return Ok(true) }
             if std::time::Instant::now() >= end { eprintln!("bots: the uberbot's chat was busy for {wait:?} after the restart: its wake is dropped"); return Ok(false) }
@@ -151,65 +151,87 @@ impl Bots {
     /// the uberbot has no conversation thread (an imported history ends with a BotSet that has none, and the sidebar then takes it for a bot on another machine): give it one
     pub async fn uber_heal(&self, now: u64) -> bool {
         if crate::copy::on() { return false }
-        let w = self.world().await;
-        let Some((bot, name, binds)) = w.heal_wants() else { return false };
-        let Some(b) = w.bot(&bot) else { return false };
+        let _tx = self.tx_lock().await;
+        let (bot, name, binds) = {
+            let w = self.world_read().await;
+            let Some(want) = w.heal_wants() else { return false };
+            if w.bot(&want.0).is_none() { return false }
+            want
+        };
         let th = { let m = self.hub.model().await;
             binds.into_iter().find(|t| m.threads.contains_key(t)).or_else(|| { let mut c: Vec<_> = m.threads.iter().filter(|(_, t)| t.title == name && !t.deleted).map(|(i, _)| i.clone()).collect(); c.sort(); c.into_iter().next() }) };
         let Some(th) = th else { return false };
-        let ev = vec![super::catrig::with(json!({"$":"BotSet","id":bot,"name":b.name,"thread":th,"look":b.look,"persona":b.persona,"at":now}), b.look, b.auto, &b.color)];
-        let ev = w.also(now, ev); drop(w);
+        let ev = {
+            let w = self.world_read().await;
+            let Some(b) = w.bot(&bot) else { return false };
+            let ev = vec![super::catrig::with(json!({"$":"BotSet","id":bot,"name":b.name,"thread":th,"look":b.look,"persona":b.persona,"at":now}), b.look, b.auto, &b.color)];
+            w.also(now, ev)
+        };
         self.hub.commit_many(&ev).await.is_ok()
     }
     /// Uber.init (the minute): the uberbot's first ops, while this machine has no bind op
     pub async fn uber_init(&self, now: u64) -> usize { if crate::copy::on() { return 0 } self.uber_init_now(now).await }
     /// the first ops without the copy gate (a test fixture on a copy hub builds the uberbot's state with it)
     pub(crate) async fn uber_init_now(&self, now: u64) -> usize {
-        let w = self.world().await;
-        // whenever this machine has no bind op, not when its op count is 0: a memory saved in the first minute is op 1, and the who, lease and bind would never be logged
-        if !(w.ub_on() && w.reg(&w.uid(), &format!("bind:{}", w.me())).is_empty()) { return 0 }
-        let ops = w.ops(now, &w.init_bodies(&w.ub.settings.get("uber.bot").cloned().unwrap_or_default()));
+        let _tx = self.tx_lock().await;
+        let ops = {
+            let w = self.world_read().await;
+            // whenever this machine has no bind op, not when its op count is 0: a memory saved in the first minute is op 1, and the who, lease and bind would never be logged
+            if !(w.ub_on() && w.reg(&w.uid(), &format!("bind:{}", w.me())).is_empty()) { return 0 }
+            w.ops(now, &w.init_bodies(&w.ub.settings.get("uber.bot").cloned().unwrap_or_default()))
+        };
         let n = ops.len(); if n > 0 && self.hub.commit_many(&ops).await.is_err() { return 0 } n
     }
     /// bots.pin {routine, pin}: pin one of the uberbot's routines to a machine ("here" is this one, "" takes the pin off)
     pub(super) async fn pin(&self, id: &Value, p: &Value) -> Vec<Value> {
-        let w = self.world().await; let now = now_s();
-        let (rid, pin) = (p["routine"].as_str().unwrap_or(""), p["pin"].as_str().unwrap_or(""));
-        let pin = if pin == "here" { w.me() } else { pin.to_string() };
-        let ops = match w.routines.get(rid).filter(|r| w.uber_is(&r.bot)) { Some(r) => w.ops(now, &[w.routine_pin_body(r, &pin)]), None => vec![] };
+        let _tx = self.tx_lock().await;
+        let ops = {
+            let w = self.world_read().await; let now = now_s();
+            let (rid, pin) = (p["routine"].as_str().unwrap_or(""), p["pin"].as_str().unwrap_or(""));
+            let pin = if pin == "here" { w.me() } else { pin.to_string() };
+            match w.routines.get(rid).filter(|r| w.uber_is(&r.bot)) { Some(r) => w.ops(now, &[w.routine_pin_body(r, &pin)]), None => vec![] }
+        };
         if ops.is_empty() { return vec![err(id, "only the uberbot's routines can be pinned")] }
         self.commit_reply_pub(id, ops).await
     }
     /// bots.uber_home {}: this machine takes the conversation now (the lease moves here one term on)
     pub(super) async fn uber_home(&self, id: &Value) -> Vec<Value> {
-        let w = self.world().await; let now = now_s();
-        if !w.ub_on() { return vec![err(id, "this machine has no uberbot")] }
-        if w.holder_me() { return vec![ok(id)] }
-        let ops = w.ops(now, &[b_lease(&w.me(), w.lease().1 + 1)]);
+        let _tx = self.tx_lock().await;
+        let ops = {
+            let w = self.world_read().await; let now = now_s();
+            if !w.ub_on() { return vec![err(id, "this machine has no uberbot")] }
+            if w.holder_me() { return vec![ok(id)] }
+            w.ops(now, &[b_lease(&w.me(), w.lease().1 + 1)])
+        };
         self.commit_reply_pub(id, ops).await // the old holder's last entries are queued ahead of the next message through the mirror (net lane), not here
     }
     /// bots.uber_join {uid}: join the uberbot another machine offered (setting uber.offer): a replica bot tied to the uid
     pub(super) async fn uber_join(self: &std::sync::Arc<Self>, id: &Value, uid: &str) -> Vec<Value> {
-        let w = self.world().await; let now = now_s();
-        if w.me().is_empty() { return vec![err(id, "this machine has no id yet; try again in a moment")] }
-        let offer: Value = serde_json::from_str(&w.ub.settings.get("uber.offer").cloned().unwrap_or_default()).unwrap_or(Value::Null);
-        let on_offer = offer["uid"].as_str() == Some(uid) && !uid.is_empty();
-        if !on_offer { return vec![err(id, "that uberbot is not on offer here")] }
-        if !w.uber_bot().is_empty() { return vec![err(id, "this machine has an uberbot already; make it not the uberbot first")] }
-        let (name, look) = (offer["name"].as_str().unwrap_or("").to_string(), offer["look"].as_u64().unwrap_or(0));
-        // the offered cat as it was there: its look, whether it follows the name, its colour (an offer from before these keeps the look it says)
-        let (look, auto, color) = super::catrig::of_event(&json!({"name": name, "look": look, "auto": offer["auto"], "color": offer["color"]}));
-        if !super::rpc::name_ok(&name) || w.named(&name).is_some() { return vec![err(id, &format!("this machine has a bot called {name} already; rename it first"))] }
-        let (bot, th) = (self.hub_id("b", now), self.hub_id("t", now));
-        let provider = crate::settings::models::default_now(&w.setting("agent.provider", "claude"), "");
-        let model = crate::settings::models::sanitize_model_now(&provider, &w.setting("agent.model", ""));
-        let mut ev = vec![json!({"$":"ThreadCreated","id":th,"project":"","title":name,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now}),
-            super::catrig::with(json!({"$":"BotSet","id":bot,"name":name,"thread":th,"look":look,"persona":"","at":now}), look, auto, &color),
-            json!({"$":"UberSet","bot":bot,"uid":uid,"at":now}), json!({"$":"SettingSet","key":"uber.offer","value":"","at":now})];
+        let _tx = self.tx_lock().await;
+        let (bot, th, ev, bind_ops) = {
+            let w = self.world_read().await; let now = now_s();
+            if w.me().is_empty() { return vec![err(id, "this machine has no id yet; try again in a moment")] }
+            let offer: Value = serde_json::from_str(&w.ub.settings.get("uber.offer").cloned().unwrap_or_default()).unwrap_or(Value::Null);
+            let on_offer = offer["uid"].as_str() == Some(uid) && !uid.is_empty();
+            if !on_offer { return vec![err(id, "that uberbot is not on offer here")] }
+            if !w.uber_bot().is_empty() { return vec![err(id, "this machine has an uberbot already; make it not the uberbot first")] }
+            let (name, look) = (offer["name"].as_str().unwrap_or("").to_string(), offer["look"].as_u64().unwrap_or(0));
+            // the offered cat as it was there: its look, whether it follows the name, its colour (an offer from before these keeps the look it says)
+            let (look, auto, color) = super::catrig::of_event(&json!({"name": name, "look": look, "auto": offer["auto"], "color": offer["color"]}));
+            if !super::rpc::name_ok(&name) || w.named(&name).is_some() { return vec![err(id, &format!("this machine has a bot called {name} already; rename it first"))] }
+            let (bot, th) = (self.hub_id("b", now), self.hub_id("t", now));
+            let provider = crate::settings::models::default_now(&w.setting("agent.provider", "claude"), "");
+            let model = crate::settings::models::sanitize_model_now(&provider, &w.setting("agent.model", ""));
+            let ev = vec![json!({"$":"ThreadCreated","id":th,"project":"","title":name,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now}),
+                super::catrig::with(json!({"$":"BotSet","id":bot,"name":name,"thread":th,"look":look,"persona":"","at":now}), look, auto, &color),
+                json!({"$":"UberSet","bot":bot,"uid":uid,"at":now}), json!({"$":"SettingSet","key":"uber.offer","value":"","at":now})];
+            let bind_ops = w.ops_with(uid, now, &[b_bind(&w.me(), &bot, &th, &name)]);
+            (bot, th, ev, bind_ops)
+        };
         let mut ev = self.accounts_created(ev).await;
-        ev.extend(w.ops_with(uid, now, &[b_bind(&w.me(), &bot, &th, &name)]));
+        ev.extend(bind_ops);
         let r = self.hub.commit_many(&ev).await;
-        drop(w);
+        drop(_tx);
         if let Err(e) = r { return vec![err(id, &format!("{e:#}"))] }
         let (me, b2, t2) = (self.clone(), bot.clone(), th.clone());
         self.job(async move { me.home_pub(&b2, &t2).await });

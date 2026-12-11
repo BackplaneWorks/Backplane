@@ -445,6 +445,12 @@ pub(crate) async fn page_now_with_uber_and_data(hub: &Arc<Hub>, page_data: &Valu
     for l in d["linked"].as_array().into_iter().flatten() { if crate::present::fleet::prompts::bot_tools_allowed(hub, s(l, "id")).await { tools.push(s(l, "id").to_string()) } }
     page(&Facts { d: &d, info, uber, home_at: &at, stays_on, hidden, bot, tools }, &|_| String::new())
 }
+/// Synchronous `page_now_with_uber_and_data` using pre-fetched settings.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn page_now_with_settings(hub: &Hub, page_data: &Value, info: &Value, uber: bool, bot: &str, home_at: &str, stays_on: bool, hidden: Vec<String>, tools: Vec<String>) -> Vec<Value> {
+    let d = with_presence(hub, page_data.clone());
+    page(&Facts { d: &d, info, uber, home_at, stays_on, hidden, bot, tools }, &|_| String::new())
+}
 /// What a browser may see of the page (it is refused `machines.page`: data/webpolicy.rs): the set-up steps as words alone, and each linked
 /// machine as a name, a kind and a line. No buttons, no fields, no address, no code.
 pub fn mirror(rows: &[Value], d: &Value, info: &Value) -> (Value, Value) {
