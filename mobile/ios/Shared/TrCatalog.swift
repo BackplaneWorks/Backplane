@@ -696,6 +696,7 @@ proj.createat	Create project {path}	プロジェクト{path}を作成	Crear proy
 proj.addcand	Add {name}	{name}を追加	Añadir {name}
 proj.browse	Add a project from a folder	フォルダからプロジェクトを追加	Añadir un proyecto desde una carpeta
 fm.root	Project	プロジェクト	Proyecto
+fm.root.thread	This thread's copy	このスレッドのコピー	La copia de este hilo
 btw.thinking	Thinking…	考え中…	Pensando…
 queue.resume	Resume	再開	Reanudar
 queue.edit	Edit	編集	Editar

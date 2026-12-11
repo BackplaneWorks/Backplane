@@ -1,5 +1,5 @@
 //! Build the header from the displayed page and verified source facts.
-use super::{files_trail, s};
+use super::{files_trail_at, page_root_crumb, s};
 use serde_json::{json, Value};
 
 /// Normalize separators on behalf of Windows peers too. Accept an absolute path
@@ -34,7 +34,7 @@ pub(super) fn identity(page: &str, viewer: &Value, sources: &Sources, exists: &i
     };
     if page == "files" {
         let dir = relative(sources.root, path);
-        out["trail"] = json!(files_trail(dir.as_deref().unwrap_or("")));
+        out["trail"] = json!(files_trail_at(page_root_crumb(viewer), dir.as_deref().unwrap_or("")));
     }
     if !matches!(page,"review"|"diff"|"browser"|"split") && !(page=="files" && path.is_empty()) {
         match relative(sources.root,path) {

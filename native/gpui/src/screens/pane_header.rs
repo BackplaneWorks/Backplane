@@ -68,10 +68,7 @@ impl Identity {
         if rel.is_empty() && name.is_empty() {
             if facts["missing"] == true { name = t("history.source.unknown"); }
             else if !scope.is_empty() { name = trs(&scope); }
-            else if let Some(crumb) = facts["trail"].as_array().and_then(|a| a.last()) {
-                let label = field(crumb, "label");
-                name = if crumb["value"] == "" { trs(&label) } else { label };
-            }
+            else if let Some(crumb) = facts["trail"].as_array().and_then(|a| a.last()) { name = super::viewer::crumb(crumb).shown(); }
         } else if !scope.is_empty() && version.is_empty() {
             version = scope.clone();
         }
@@ -713,10 +710,19 @@ mod tests {
             ("diff", json!({"scope":"Thread changes"}), "Diff · Thread changes"),
             ("review", json!({"scope":"Working copy"}), "Review · Working copy"),
             ("files", json!({"trail":[{"label":"Project","value":""}]}), "Files · Project"),
+            ("files", json!({"trail":[{"label":"This thread's copy","value":""}]}), "Files · This thread's copy"),
+            ("files", json!({"trail":[{"label":"Amp layout","value":"","literal":true}]}), "Files · Amp layout"),
         ] {
             let id = Identity::new(page, &facts);
             assert_eq!(id.text(&id.name), expected);
         }
+        // Windows QA F6 (0.17): the folder's name is translated; a thread's name never is, whatever it says
+        crate::i18n::with_lang("es", || {
+            let name = |c: serde_json::Value| { let id = Identity::new("files", &json!({"trail":[c]})); id.name.clone() };
+            assert_eq!(name(json!({"label":"Project","value":""})), "Proyecto");
+            assert_eq!(name(json!({"label":"This thread's copy","value":""})), "La copia de este hilo");
+            assert_eq!(name(json!({"label":"Project","value":"","literal":true})), "Project", "a thread called Project");
+        });
         let id = Identity::new("gerbers", &json!({"source":{"rel":"mfg/gerbers","name":"gerbers"}, "set":{"madeAt":123}}));
         assert_eq!(id.text(&id.rel), "Gerbers · mfg/gerbers");
         assert_eq!(id.detail, "1970-01-01");

@@ -114,6 +114,7 @@ proj.createat = プロジェクト{path}を作成
 proj.addcand = {name}を追加
 proj.browse = フォルダからプロジェクトを追加
 fm.root = プロジェクト
+fm.root.thread = このスレッドのコピー
 btw.thinking = 考え中…
 
 # queue, todos, mech page
