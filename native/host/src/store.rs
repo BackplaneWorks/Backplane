@@ -130,6 +130,7 @@ struct Inner {
     w: std::sync::Mutex<W>,
     compact_lock: std::sync::Mutex<()>,
     idx: std::sync::RwLock<IdxStore>,
+    len: std::sync::atomic::AtomicUsize,
     held: std::sync::RwLock<std::collections::HashSet<usize>>,
     rows: std::sync::Mutex<RowCache>,
     att: std::sync::Mutex<AttachCache>,
@@ -235,12 +236,15 @@ impl Store {
         let held = held_lines(path);
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
         let bad = arch_bad + hot_bad;
+        let idx_store = IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail };
+        let init_len = idx_store.len();
         Ok(Store {
             inner: Arc::new(Inner {
                 path: path.to_path_buf(),
                 w: std::sync::Mutex::new(W { file: Some(file), size, torn: torn_bytes > 0, hot_bad }),
                 compact_lock: std::sync::Mutex::new(()),
-                idx: std::sync::RwLock::new(IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail }),
+                idx: std::sync::RwLock::new(idx_store),
+                len: std::sync::atomic::AtomicUsize::new(init_len),
                 held: std::sync::RwLock::new(held),
                 rows: Default::default(),
                 att: Default::default(),
@@ -421,7 +425,7 @@ impl Store {
         }
         Ok(arch_lines + total)
     }
-    pub fn len(&self) -> usize { prof_lock!("store.idx.read", self.inner.idx.read().unwrap()).len() }
+    pub fn len(&self) -> usize { self.inner.len.load(std::sync::atomic::Ordering::Acquire) }
     pub fn archived_lines(&self) -> usize { prof_lock!("store.idx.read", self.inner.idx.read().unwrap()).archived_lines() }
     pub fn hot_bytes(&self) -> u64 { self.inner.w.lock().unwrap().size }
     pub fn archive_stats(&self) -> ArchiveStats {
@@ -629,6 +633,7 @@ impl Store {
         }
         w.size += buf.len() as u64; w.torn = false;
         let mut idx = prof_lock!("store.idx.write", self.inner.idx.write().unwrap()); let first = idx.len(); idx.tail.extend(spans);
+        self.inner.len.store(idx.len(), std::sync::atomic::Ordering::Release);
         Ok(first)
     }
     pub fn append(&self, line: &str) -> Result<()> { self.append_many(&[line]).map(|_| ()) }
@@ -894,6 +899,7 @@ impl Store {
             idx.archive = new_archive;
             idx.hot_read = Some(new_hot_read);
             idx.tail = shifted_tail;
+            self.inner.len.store(idx.len(), std::sync::atomic::Ordering::Release);
             new_hot_size
         };
 
@@ -1483,5 +1489,46 @@ mod tests {
             picks.len(),
             seq_ms / par_ms.max(0.01),
         );
+    }
+
+    #[test]
+    fn store_len_lock_free_and_exact_across_append_compact_reopen() {
+        let dir = crate::plat::tmp::dir("store-len-atomic");
+        let p = dir.join("events.jsonl");
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.len(), 0);
+
+        let lines: Vec<String> = (0..120)
+            .map(|i| format!(r#"{{"$":"MessagePosted","thread":"t1","msg":"m{i}","role":"user","text":"payload-{i}-{}","at":{}}}"#, "x".repeat(120), i + 1))
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        s.append_many(&refs).unwrap();
+        assert_eq!(s.len(), 120);
+
+        // Prove `store.len()` is lock-free (zero `store.idx.read` acquisitions):
+        // holding `idx.write()` on the same thread would deadlock if `len()` touched `idx`.
+        {
+            let _wg = s.inner.idx.write().unwrap();
+            assert_eq!(s.len(), 120, "store.len() must be lock-free while idx.write() is held");
+        }
+
+        // Compact and verify `store.len()` stays exact before & after compaction + reopen.
+        let cfg = CompactConfig {
+            trigger_bytes: 1024,
+            hot_target_bytes: 2048,
+            segment_bytes: 4096,
+            frame_bytes: 1024,
+            min_archive_bytes: 512,
+        };
+        let rep = s.compact(&cfg).unwrap();
+        assert!(rep.compacted, "expected compaction to archive oldest prefix");
+        assert_eq!(s.len(), 120, "store.len() must stay exact after compaction");
+
+        s.append(r#"{"$":"MessagePosted","thread":"t1","msg":"m-after","role":"user","text":"after","at":200}"#).unwrap();
+        assert_eq!(s.len(), 121);
+
+        let reopened = Store::open(&p).unwrap();
+        assert_eq!(reopened.len(), 121, "store.len() must stay exact after reopen");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

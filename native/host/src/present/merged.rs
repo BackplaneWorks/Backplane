@@ -160,12 +160,21 @@ pub fn merged_projects_in<'a>(st: &'a State, far: &[(String, &'a State)], away: 
     // Group live threads by project in a single O(T) pass per State instead of scanning all threads twice per project (O(P * T)).
     let index_threads = |s: &'a State| -> HashMap<&'a str, (u64, Vec<(&'a String, &'a crate::state::Thread)>)> {
         let mut by_p: HashMap<&'a str, (u64, Vec<(&'a String, &'a crate::state::Thread)>)> = HashMap::with_capacity(s.projects.len());
+        for (pid, p) in &s.projects {
+            if p.removed || pid.as_str() == crate::sidebar::SCRATCH || crate::sidebar::is_chats(pid)
+                || pid.rsplit_once('~').is_some_and(|(_, r)| r == crate::sidebar::SCRATCH)
+            {
+                continue;
+            }
+            by_p.insert(pid.as_str(), (0, Vec::new()));
+        }
         for (tid, t) in &s.threads {
             if t.deleted || s.run_hidden(tid) { continue }
-            let act = t.activity.max(t.created);
-            let e = by_p.entry(t.project.as_str()).or_insert_with(|| (0, vec![]));
-            if act > e.0 { e.0 = act; }
-            e.1.push((tid, t));
+            if let Some(e) = by_p.get_mut(t.project.as_str()) {
+                let act = t.activity.max(t.created);
+                if act > e.0 { e.0 = act; }
+                e.1.push((tid, t));
+            }
         }
         by_p
     };

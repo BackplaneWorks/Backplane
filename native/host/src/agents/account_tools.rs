@@ -104,9 +104,7 @@ impl Agents {
         let binding: Value = serde_json::from_str(&self.hub.setting(&ac::binding_key(target, &tprov)).await.unwrap_or_default()).unwrap_or(json!({"id":"","epoch":0}));
         let current = (binding["id"].as_str().unwrap_or("").to_string(), binding["epoch"].as_u64().unwrap_or(0));
         let chosen: Value = serde_json::from_str(&self.hub.setting(&ac::chosen_key(target, &tprov)).await.unwrap_or_default()).unwrap_or(Value::Null);
-        let mut settings = std::collections::HashMap::new();
-        let keys: Vec<String> = { let m = self.hub.model().await; m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()).collect() };
-        for k in keys.into_iter().chain(["account.default.claude".to_string(), "account.default.codex".to_string()]) { if let Some(v) = self.hub.setting(&k).await { settings.insert(k, v); } }
+        let settings = self.hub.settings_batch(&["account.limit."], &["account.default.claude", "account.default.codex"]).await;
         let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
         let is_default = |p: &str, id: &str, e: u64| serde_json::from_str::<Value>(&get(&format!("account.default.{p}"))).map_or(id.is_empty(), |d| d["id"].as_str().unwrap_or("") == id && d["epoch"].as_u64().unwrap_or(0) == e);
         let want = s(a, "provider"); let now = now_s();

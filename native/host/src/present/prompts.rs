@@ -99,21 +99,13 @@ pub async fn grandfather_existing_pairs(hub: &Arc<Hub>) {
     if hub.setting(BOT_TOOLS_GATE_KEY).await.as_deref() == Some("1") {
         return;
     }
-    let peer_own_keys: Vec<String> = {
-        let m = hub.model().await;
-        m.settings_with_prefix("peer.own.")
-            .filter_map(|(k, _)| k.strip_prefix("peer.own.").map(str::to_string))
-            .collect()
-    };
+    let peer_own = hub.settings_with_prefix("peer.own.").await;
     let mut mids: Vec<String> = Vec::new();
-    for mid in peer_own_keys {
-        if !mid.is_empty()
-            && hub
-                .setting(&format!("peer.own.{mid}"))
-                .await
-                .is_some_and(|v| !v.is_empty())
-        {
-            mids.push(mid);
+    for (k, v) in peer_own {
+        if let Some(mid) = k.strip_prefix("peer.own.") {
+            if !mid.is_empty() && !v.is_empty() {
+                mids.push(mid.to_string());
+            }
         }
     }
     for (link, _) in hub.mirrors().names() {

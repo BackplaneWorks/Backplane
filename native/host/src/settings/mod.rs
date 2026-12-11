@@ -104,11 +104,7 @@ mod read_tests {
 pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     { let h = hub.clone(); tokio::spawn(async move {
         crate::files::kicad::project::set_backend(&h.setting("eda.backend").await.unwrap_or_default());
-        let keys: Vec<String> = h.model.read().await.settings_with_prefix(crate::files::kicad::project::PROJECT_SETTING_PREFIX).map(|(k, _)| k).collect();
-        let mut pairs = Vec::with_capacity(keys.len());
-        for k in keys {
-            if let Some(v) = h.setting(&k).await { pairs.push((k, v)); }
-        }
+        let pairs = h.settings_with_prefix(crate::files::kicad::project::PROJECT_SETTING_PREFIX).await;
         crate::files::kicad::project::sync_project_backends(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     }); }
     let weak = Arc::downgrade(&hub);

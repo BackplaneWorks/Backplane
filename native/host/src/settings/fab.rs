@@ -242,9 +242,11 @@ pub async fn opts(hub: &Arc<Hub>, thread: &str) -> Opts {
     let server = server_of(&hub.setting("order.server").await.unwrap_or_default());
     // the project's buy threads (their ids), so the card can say what of it was ordered
     let ids: Vec<String> = {
+        let buy_snap = { hub.model().await.settings_snapshot(&["buy."], &[]) };
+        let buy_ids: Vec<String> = buy_snap.resolve_seqs().into_keys().filter_map(|k| k.strip_prefix("buy.").map(str::to_string)).collect();
         let m = hub.model().await;
         let project = m.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default();
-        let mut v: Vec<String> = m.settings_with_prefix("buy.").filter_map(|(k, _)| k.strip_prefix("buy.").map(str::to_string)).filter(|id| m.threads.get(id).map_or(false, |t| t.project == project)).collect();
+        let mut v: Vec<String> = buy_ids.into_iter().filter(|id| m.threads.get(id).map_or(false, |t| t.project == project)).collect();
         v.sort(); v
     };
     Opts { estimates: est, server, buy_threads: ids }

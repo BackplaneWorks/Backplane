@@ -205,8 +205,17 @@ impl Agents {
         let mut tells = vec![];
         {
             let _g = self.work_lock.lock().await; let now = now_s();
-            for name in self.lock_names().await {
-                let l = self.lock_get(&name).await; if l.idle() { continue }
+            // Snapshot all non-idle locks in a single `agents.world` acquisition instead of acquiring it once per historical lock name.
+            let active: Vec<(String, Lock)> = {
+                let w = self.world().await;
+                let mut out = Vec::new();
+                for name in bg::lines(&w.setting("locks.names")) {
+                    let l = Lock::read(&w.setting(&format!("lock.{name}")));
+                    if !l.idle() { out.push((name, l)); }
+                }
+                out
+            };
+            for (name, l) in active {
                 let mut n = l.clone(); let mut keep = vec![];
                 for p in std::mem::take(&mut n.waiters) { if self.party_live(&p, now).await { keep.push(p) } } n.waiters = keep;
                 let gone = match &n.holder { Some(h) if !self.party_live(h, now).await => Some(h.id.clone()), _ => None };
@@ -240,8 +249,19 @@ impl Agents {
     /// After a restart every client gets a fresh lease: the downtime must not cost a live helper its place.
     async fn locks_extend(&self) {
         let _g = self.work_lock.lock().await; let now = now_s();
-        for name in self.lock_names().await {
-            let mut l = self.lock_get(&name).await; let mut moved = false;
+        let active: Vec<(String, Lock)> = {
+            let w = self.world().await;
+            let mut out = Vec::new();
+            for name in bg::lines(&w.setting("locks.names")) {
+                let l = Lock::read(&w.setting(&format!("lock.{name}")));
+                if l.holder.iter().chain(l.waiters.iter()).any(|p| p.kind == "client") {
+                    out.push((name, l));
+                }
+            }
+            out
+        };
+        for (name, mut l) in active {
+            let mut moved = false;
             for p in l.holder.iter_mut().chain(l.waiters.iter_mut()).filter(|p| p.kind == "client") { p.lease = now + CLIENT_LEASE; moved = true }
             if moved { self.commit_events(vec![change(&name, &l, now)]).await }
         }

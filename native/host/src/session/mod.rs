@@ -470,14 +470,14 @@ impl Hub {
     /// the thread has none (a thread of another machine has none here). Read again only when the log grew, so a picture of a busy thread does not re-read it.
     pub(crate) async fn sub_log_for(&self, thread: &str) -> Value {
         let key = crate::agents::bg::log(thread); let held_as = format!("{}|{thread}", self.store.path().display()); // (one cache for every hub in the process: tests run several)
-        let (n, cached, ents) = {
+        let (n, cached, tail_snap) = {
             let m = self.model().await;
             let n = m.count(&key);
             if n == 0 { return Value::Null }
             let held = SUB_LOG_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == n).map(|(_, v)| v.clone());
             match held {
-                Some(v) => (n, Some(v), Vec::new()),
-                None => (n, None, m.tail_ents(&key, crate::present::panels::SUB_WINDOW)),
+                Some(v) => (n, Some(v), None),
+                None => (n, None, Some(m.tail_ents_snap(&key, crate::present::panels::SUB_WINDOW))),
             }
         };
         match cached {
@@ -485,7 +485,10 @@ impl Hub {
                 let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
                 json!({"host": host, "calls": v})
             }
-            None => self.hydrate_sub_log(held_as, n, ents).await,
+            None => {
+                let ents = tail_snap.map(|s| s.resolve()).unwrap_or_default();
+                self.hydrate_sub_log(held_as, n, ents).await
+            }
         }
     }
 
@@ -539,25 +542,28 @@ impl Hub {
         let (page, ctx_ents, older_picks, sub_snap) = match &far {
             Some(f) => (f.page(thread, before, 32)?, None, None, None),
             None => {
-                let (picks, ctx_e, older_p, sub_raw) = {
+                let (ents_snap, sub_raw) = {
                     let m = self.model().await;
                     if !m.threads.contains_key(thread) { return None }
-                    let picks = m.page_picks(thread, before, 32);
-                    let ctx_e = if before != 0 { Some(m.latest_context_ents(thread, 128)) } else { None };
-                    let older_p = if bot {
-                        picks.picks.iter().map(|e| e.ord as u64).min().map(|oldest| m.page_picks(thread, oldest, 32))
-                    } else {
-                        None
-                    };
+                    let ents_snap = m.thread_ents_snap(thread, before);
                     let sub_n = m.count(&sub_key);
                     let sub_raw = if sub_n == 0 {
                         None
                     } else if let Some(cached) = SUB_LOG_CACHE.lock().unwrap().as_ref().and_then(|c| c.get(&held_as)).filter(|(k, _)| *k == sub_n).map(|(_, v)| v.clone()) {
                         Some(Err(cached))
                     } else {
-                        Some(Ok(SubLogSnap::Hydrate { held_as, count: sub_n, ents: m.tail_ents(&sub_key, crate::present::panels::SUB_WINDOW) }))
+                        Some(Ok((held_as, sub_n, m.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW))))
                     };
-                    (picks, ctx_e, older_p, sub_raw)
+                    (ents_snap, sub_raw)
+                };
+                // Resolve disk slices off `model.read()`, reading `own` and `sent` at most once even on `view.page` + bot threads.
+                let resolved = ents_snap.resolve();
+                let picks = resolved.page_picks(before, 32);
+                let ctx_e = if before != 0 { Some(resolved.latest_context_ents(128)) } else { None };
+                let older_p = if bot {
+                    picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
+                } else {
+                    None
                 };
                 let page = crate::model::Model::hydrate_page(&self.store, picks).ok()?;
                 let sub_snap = match sub_raw {
@@ -565,7 +571,7 @@ impl Hub {
                         let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
                         Some(SubLogSnap::Ready(json!({"host": host, "calls": calls})))
                     }
-                    Some(Ok(h)) => Some(h),
+                    Some(Ok((held_as, count, snap))) => Some(SubLogSnap::Hydrate { held_as, count, ents: snap.resolve() }),
                     None => None,
                 };
                 (page, ctx_e, older_p, sub_snap)

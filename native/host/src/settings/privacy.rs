@@ -91,42 +91,37 @@ impl RpcHandler for PrivacyIds {
             let inventory = serde_json::from_str::<Value>(&hub.setting("accounts.inventory").await.unwrap_or_default()).unwrap_or(Value::Null);
             let google: Vec<String> = tokio::task::spawn_blocking(|| crate::google::store::accounts().into_iter().map(|a| a.email).collect()).await.unwrap_or_default();
             let machines = MACHINES.get().map(|f| f()).unwrap_or_default();
-            let (mut projects, allowance_keys, group_keys) = {
+            let mut projects: Vec<(String, String)> = {
                 let m = hub.model().await;
-                let projects: Vec<(String, String)> = m.projects.iter()
+                m.projects.iter()
                     .filter(|(pid, p)| !p.removed && pid.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(pid))
                     .map(|(_, p)| (p.title.clone(), folder_basename(&p.root)))
-                    .collect();
-                let allowance_keys: Vec<String> = m.settings_with_prefix("allowance.").map(|(k, _)| k.to_string()).collect();
-                let group_keys: Vec<String> = m.settings_with_prefix("sidebar.group.name.")
-                    .chain(m.settings_with_prefix("sidebar.group.pick."))
-                    .chain(m.settings_with_prefix("sidebar.folder.name."))
-                    .map(|(k, _)| k.to_string())
-                    .collect();
-                (projects, allowance_keys, group_keys)
+                    .collect()
             };
+            let batch = hub.settings_batch(
+                &["allowance.", "sidebar.group.name.", "sidebar.group.pick.", "sidebar.folder.name."],
+                &["models"],
+            ).await;
             let mut extra_emails = vec![];
-            for k in allowance_keys {
-                if let Some(raw) = hub.setting(&k).await {
-                    if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            let mut groups = vec![];
+            for (k, raw) in &batch {
+                if k.starts_with("allowance.") {
+                    if let Ok(v) = serde_json::from_str::<Value>(raw) {
                         if let Some(e) = v["email"].as_str() { extra_emails.push(e.to_string()); }
                     }
-                }
-            }
-            if let Some(raw) = hub.setting("models").await {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    for arr_key in ["accts", "signed"] {
-                        for item in v["agy"][arr_key].as_array().into_iter().flatten() {
-                            if let Some(s) = item.as_str().filter(|s| s.contains('@')) {
-                                extra_emails.push(s.to_string());
+                } else if k == "models" {
+                    if let Ok(v) = serde_json::from_str::<Value>(raw) {
+                        for arr_key in ["accts", "signed"] {
+                            for item in v["agy"][arr_key].as_array().into_iter().flatten() {
+                                if let Some(s) = item.as_str().filter(|s| s.contains('@')) {
+                                    extra_emails.push(s.to_string());
+                                }
                             }
                         }
                     }
+                } else {
+                    groups.push(raw.clone());
                 }
-            }
-            let mut groups = vec![];
-            for k in group_keys {
-                if let Some(g) = hub.setting(&k).await { groups.push(g); }
             }
             hub.mirrors().shown(|far| {
                 for (_, st) in far {
