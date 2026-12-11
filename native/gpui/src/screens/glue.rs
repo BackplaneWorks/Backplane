@@ -191,6 +191,7 @@ impl Backplane {
         self.screens.popup_shut = false;
         self.screens.popup_fast = None;
         self.screens.paging = None; // a page on its way was the last thread's: this one asks for its own
+        self.screens.paging_cursor = None;
         self.screens.paging_error = None;
         self.screens.paging_slow_armed = false;
         if !self.selected.is_empty() && self.screens.seeking.is_none() {
@@ -217,6 +218,7 @@ impl Backplane {
         self.timeline.reset(self.data["thread"]["entries"].as_array().map_or(0, |r| r.len()));
         self.screens.born.clear(); self.screens.shown_at = std::time::Instant::now();
         self.screens.pages_read.clear(); // the rows start over: no page of them is held yet
+        self.screens.paging_cursor = None;
         self.screens.paging_error = None;
         self.screens.paging_slow_armed = false;
         self.screens.seeking = self.screens.offsets.get(raw).cloned();
@@ -420,6 +422,9 @@ impl Backplane {
     pub(crate) fn older_landed(&mut self, cursor: String, page: Option<Value>, cx: &mut Context<Self>) {
         // how long the page took, asked to landed (the wheel's notes say whether the reader waited for it at the top)
         if let Some(t) = self.screens.paging.take() { self.m("history", serde_json::json!({"ms": t.elapsed().as_millis() as u64, "page": history::page_mark(&cursor), "landed": page.is_some(), "rows": page.as_ref().and_then(|r| r["shown"]["thread"]["entries"].as_array()).map_or(0, |a| a.len())})); }
+        if self.screens.paging_cursor.as_deref() == Some(cursor.as_str()) {
+            self.screens.paging_cursor = None;
+        }
         self.screens.paging_slow_armed = false;
         let Some(mut r) = page else {
             if !cursor.is_empty() && self.data["thread"]["historyOlder"] == cursor.as_str() {
@@ -478,15 +483,24 @@ impl Backplane {
     /// Retry a failed older-history fetch (invoked by the non-intrusive top retry chip).
     pub(crate) fn retry_older(&mut self, cx: &mut Context<Self>) {
         self.screens.paging_error = None;
+        self.screens.paging_cursor = None;
         self.history_want_now(cx);
         cx.notify();
     }
     /// The next older page, now (none while one is on its way, at the start of the thread, or on a project's page).
     fn history_want_now(&mut self, cx: &mut Context<Self>) {
         let older = crate::string(&self.data["thread"], "historyOlder");
-        if older.is_empty() || self.data["projectHome"].is_object() || self.screens.paging.is_some() || self.screens.pages_read.contains(&history::page_mark(&older)) { return; }
-        if self.tx.try_send(Command::History(older)).is_ok() {
+        if older.is_empty()
+            || self.data["projectHome"].is_object()
+            || self.screens.paging.is_some()
+            || self.screens.paging_cursor.as_deref() == Some(older.as_str())
+            || self.screens.pages_read.contains(&history::page_mark(&older))
+        {
+            return;
+        }
+        if self.tx.try_send(Command::History(older.clone())).is_ok() {
             self.screens.paging = Some(std::time::Instant::now());
+            self.screens.paging_cursor = Some(older);
             self.screens.paging_error = None;
             self.arm_slow_paging(cx);
         }
@@ -496,13 +510,20 @@ impl Backplane {
         let older = crate::string(&self.data["thread"], "historyOlder");
         if older.is_empty() { if self.data["thread"]["loading"] != true { self.screens.seeking = None; } return; } // the start of the thread: the place is not there
         if self.screens.paging_error.is_some() && self.screens.seeking.is_none() { return; }
-        if self.data["projectHome"].is_object() || self.screens.paging.is_some_and(|t| t.elapsed().as_secs() < 10) || self.screens.pages_read.contains(&history::page_mark(&older)) { return; }
+        if self.data["projectHome"].is_object()
+            || self.screens.paging.is_some_and(|t| t.elapsed().as_secs() < 10)
+            || self.screens.paging_cursor.as_deref() == Some(older.as_str())
+            || self.screens.pages_read.contains(&history::page_mark(&older))
+        {
+            return;
+        }
         let top = self.timeline.logical_scroll_top();
         let (max, y) = (f32::from(self.timeline.max_offset_for_scrollbar().height), -f32::from(self.timeline.scroll_px_offset_for_scrollbar().y));
         if history::should_prefetch_older(top.item_ix, self.timeline.item_count(), y, max, self.screens.seeking.is_some(), timeline::RUNWAY)
-            && self.tx.try_send(Command::History(older)).is_ok()
+            && self.tx.try_send(Command::History(older.clone())).is_ok()
         {
             self.screens.paging = Some(std::time::Instant::now());
+            self.screens.paging_cursor = Some(older);
             self.screens.paging_error = None;
             self.arm_slow_paging(cx);
         }
