@@ -395,8 +395,8 @@ impl<'a> Ctx<'a> {
     }
     /// Triage.audit: the newest assessments of a bot, newest first
     pub fn triage_audit(&self, bot: &str) -> String {
-        let mut ks = self.w.settings.entries_with_prefix(&format!("triage.audit.{bot}.")); ks.sort_by(|a, b| b.0.cmp(&a.0));
-        ks.iter().take(8).map(|(_, v)| format!("{}\n", take(v, 1600))).collect()
+        let ks = self.w.settings.entries_with_prefix_rev_limit(&format!("triage.audit.{bot}."), 8);
+        ks.iter().map(|(_, v)| format!("{}\n", take(v, 1600))).collect()
     }
     /// Triage.context
     pub fn triage_context(&self, bot: &str) -> String {

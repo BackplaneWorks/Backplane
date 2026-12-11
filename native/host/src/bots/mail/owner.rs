@@ -109,7 +109,8 @@ impl Bots {
 
     /// Owner.records: at most sixteen pending tickets (up to 8 newest + up to 8 oldest so neither starves)
     pub async fn owner_records(&self) -> Vec<Value> {
-        let m = self.hub.model().await; let mut seqs: Vec<u32> = m.settings_with_prefix("owner.mail.pending.").map(|(_, s)| s).collect(); drop(m);
+        let snap = { self.hub.model().await.settings_snapshot(&["owner.mail.pending."], &[]) };
+        let mut seqs: Vec<u32> = snap.resolve_seqs().into_values().collect();
         seqs.sort_unstable();
         let mut picked: Vec<u32> = Vec::with_capacity(16);
         for &s in seqs.iter().rev().take(8) { picked.push(s); }

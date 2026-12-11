@@ -201,12 +201,78 @@ impl DiskMapBase {
             bi += 1;
         }
     }
+    fn scan_prefix_rev_limit(
+        &self,
+        prefix: &str,
+        limit: usize,
+        delta: &BTreeMap<String, Option<String>>,
+    ) -> Vec<(String, String)> {
+        if self.idx.is_empty() || limit == 0 { return Vec::new() }
+        let start_bi = match prefix_upper_bound(prefix) {
+            Some(ub) => match self.idx.binary_search_by(|(k, _)| k.as_ref().cmp(ub.as_str())) {
+                Ok(0) | Err(0) => return Vec::new(),
+                Ok(i) | Err(i) => i - 1,
+            },
+            None => self.idx.len() - 1,
+        };
+        let mut out: Vec<(String, String)> = Vec::with_capacity(limit);
+        let mut buf = Vec::new();
+        let mut block_matches: Vec<(String, String)> = Vec::new();
+        let mut bi = start_bi;
+        loop {
+            let start = self.idx[bi].1;
+            let end = if bi + 1 < self.idx.len() { self.idx[bi + 1].1 } else { self.end };
+            buf.resize((end - start) as usize, 0);
+            if self.file.read_exact_at(&mut buf, start).is_err() { break }
+            block_matches.clear();
+            let mut p = 0usize;
+            while p + 6 <= buf.len() {
+                let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+                let vlen = le32(&buf, p + 2) as usize;
+                p += 6;
+                if p + klen + vlen > buf.len() { break }
+                if let (Ok(k), Ok(v)) = (std::str::from_utf8(&buf[p..p + klen]), std::str::from_utf8(&buf[p + klen..p + klen + vlen])) {
+                    if prefix.is_empty() || k.starts_with(prefix) {
+                        if !delta.contains_key(k) {
+                            block_matches.push((k.to_string(), v.to_string()));
+                        }
+                    } else if k > prefix {
+                        break;
+                    }
+                }
+                p += klen + vlen;
+            }
+            for item in block_matches.drain(..).rev() {
+                out.push(item);
+                if out.len() >= limit { return out }
+            }
+            if bi == 0 || (!prefix.is_empty() && self.idx[bi].0.as_ref() <= prefix) {
+                break;
+            }
+            bi -= 1;
+        }
+        out
+    }
+}
+
+fn prefix_upper_bound(prefix: &str) -> Option<String> {
+    if prefix.is_empty() { return None }
+    let mut b = prefix.as_bytes().to_vec();
+    while let Some(last) = b.pop() {
+        if last < 0xFF {
+            b.push(last + 1);
+            if let Ok(s) = String::from_utf8(b.clone()) {
+                return Some(s);
+            }
+        }
+    }
+    None
 }
 
 #[derive(Default, Clone)]
 pub struct DiskMap {
     disk: Option<Arc<DiskMapBase>>,
-    delta: HashMap<String, Option<String>>,
+    delta: BTreeMap<String, Option<String>>,
 }
 
 impl std::fmt::Debug for DiskMap {
@@ -256,12 +322,50 @@ impl DiskMap {
     pub fn entries_with_prefix(&self, prefix: &str) -> Vec<(String, String)> {
         let mut out = BTreeMap::new();
         if let Some(d) = &self.disk { d.scan_prefix(prefix, &mut out); }
-        for (k, v) in &self.delta {
-            if prefix.is_empty() || k.starts_with(prefix) {
+        if prefix.is_empty() {
+            for (k, v) in &self.delta {
+                match v { Some(val) => { out.insert(k.clone(), val.clone()); } None => { out.remove(k); } }
+            }
+        } else {
+            for (k, v) in self.delta.range(prefix.to_string()..).take_while(|(k, _)| k.starts_with(prefix)) {
                 match v { Some(val) => { out.insert(k.clone(), val.clone()); } None => { out.remove(k); } }
             }
         }
         out.into_iter().collect()
+    }
+    /// Up to `limit` entries starting with `prefix`, sorted in reverse key order (newest/largest key first).
+    /// Scans at most the trailing disk block(s) matching `prefix` plus matching `delta` entries.
+    pub fn entries_with_prefix_rev_limit(&self, prefix: &str, limit: usize) -> Vec<(String, String)> {
+        if limit == 0 { return Vec::new() }
+        let mut out = match &self.disk {
+            Some(d) => d.scan_prefix_rev_limit(prefix, limit, &self.delta),
+            None => Vec::new(),
+        };
+        if prefix.is_empty() {
+            for (k, v) in self.delta.iter().rev() {
+                if let Some(val) = v {
+                    out.push((k.clone(), val.clone()));
+                    if out.len() >= limit * 2 { break }
+                }
+            }
+        } else {
+            let iter: Box<dyn Iterator<Item = (&String, &Option<String>)>> = match prefix_upper_bound(prefix) {
+                Some(ub) => Box::new(self.delta.range(prefix.to_string()..ub).rev()),
+                None => Box::new(self.delta.range(prefix.to_string()..).rev()),
+            };
+            let mut added = 0usize;
+            for (k, v) in iter {
+                if !k.starts_with(prefix) { break }
+                if let Some(val) = v {
+                    out.push((k.clone(), val.clone()));
+                    added += 1;
+                    if added >= limit { break }
+                }
+            }
+        }
+        out.sort_by(|a, b| b.0.cmp(&a.0));
+        out.truncate(limit);
+        out
     }
     pub fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
         self.entries_with_prefix(prefix).into_iter().map(|(k, _)| k).collect()
@@ -310,7 +414,7 @@ impl DiskMap {
         idx.shrink_to_fit();
         let file = File::open(path)?;
         self.disk = Some(Arc::new(DiskMapBase { file, end: pos, count, idx }));
-        self.delta = HashMap::new();
+        self.delta = BTreeMap::new();
         drop(merged);
         trim_heap();
         Ok(())
@@ -401,5 +505,34 @@ mod tests {
         let m2: DiskMap = serde_json::from_str(&j).unwrap();
         assert_eq!(m2.len(), 600);
         assert_eq!(m2.get("gamma.1").as_deref(), Some("new"));
+    }
+
+    #[test] fn disk_map_rev_limit_parity_and_scale() {
+        let d = crate::plat::tmp::dir("ckpt-diskmap-rev-limit");
+        let p = d.join("m.bin");
+        let mut m = DiskMap::default();
+        for i in 0..10_000 {
+            m.insert(format!("triage.audit.b1.{i:06}"), format!("audit-{i}"));
+            m.insert(format!("other.{i:06}"), format!("v-{i}"));
+        }
+        m.compact_to(&p).unwrap();
+        // Mix of delta tombstones at the tail, override, and brand-new highest key.
+        m.remove("triage.audit.b1.009999");
+        m.remove("triage.audit.b1.009997");
+        m.insert("triage.audit.b1.009996".into(), "override-9996".into());
+        m.insert("triage.audit.b1.010005".into(), "fresh-10005".into());
+
+        for pre in ["triage.audit.b1.", "other.", "missing."] {
+            let mut full = m.entries_with_prefix(pre);
+            full.sort_by(|a, b| b.0.cmp(&a.0));
+            full.truncate(8);
+            let t0 = std::time::Instant::now();
+            let fast = m.entries_with_prefix_rev_limit(pre, 8);
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(fast, full, "rev_limit parity mismatch for prefix {pre}");
+            if pre == "triage.audit.b1." {
+                eprintln!("DISKMAP_REV_LIMIT_BENCH (20k compacted + delta): rev_limit(8)={ms:.3}ms");
+            }
+        }
     }
 }

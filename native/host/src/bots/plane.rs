@@ -190,10 +190,40 @@ fn deploy(c: &Ctx) -> Vec<Row> {
     vec![Row { kind: "deploy", id: "deploy".into(), title: "Restart pending".into(), sub: format!("{} · Cancel", blocking(n, o["locked"].as_bool().unwrap_or(false))), state: "waiting".into(), at: since }]
 }
 
+/// Lightweight snapshot of the `bots::World` fields needed by `plane::read`,
+/// so `bots.world` can be dropped before acquiring `state.read`.
+pub struct PlaneWorld {
+    asks: Vec<(String, String)>,
+    bots: Vec<(String, String, String, u64, bool)>,
+    routines: Vec<(String, String, String, String, String, u64, u64, bool)>,
+}
+
+impl PlaneWorld {
+    pub fn from_world(w: &World, now: u64) -> Self {
+        let asks = w.asks.values().filter(|(_, _, open)| *open).map(|(th, kind, _)| (th.clone(), kind.clone())).collect();
+        let mut bots: Vec<_> = w.bots.values().filter(|b| !b.deleted).map(|b| (b.id.clone(), b.thread.clone(), b.name.clone(), b.created, w.uber_is(&b.id))).collect();
+        bots.sort_by_key(|b| (b.3, b.0.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0), b.0.clone()));
+        let z = Zones { settings: &w.settings };
+        let routines = w.routines.values().filter(|r| !r.deleted && r.on && !r.done).map(|r| {
+            let s = row(&z, r, now);
+            let th = w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone());
+            let sub = format!("{}{}", s.when, if s.next_text.is_empty() || s.kind != "routine" { String::new() } else { format!(" · {}", s.next_text) });
+            (r.id.clone(), r.name.clone(), th, sub, r.kind.clone(), r.last, s.next, r.kind == "remind")
+        }).collect();
+        Self { asks, bots, routines }
+    }
+}
+
 /// Plane.read: the plane as an agent reads it. `idle` lists the day's idle threads, else their count.
 pub fn read(st: &State, w: &World, rooms: &[RoomNews], now: u64, idle: bool) -> String {
+    let pw = PlaneWorld::from_world(w, now);
+    read_snap(st, &pw, rooms, now, idle)
+}
+
+/// Plane.read from a pre-extracted `PlaneWorld` snapshot (no `bots.world` lock held).
+pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle: bool) -> String {
     let mut asks: HashMap<&str, HashSet<&str>> = HashMap::new();
-    for (th, kind, open) in w.asks.values() { if *open { asks.entry(th.as_str()).or_default().insert(kind.as_str()); } }
+    for (th, kind) in &pw.asks { asks.entry(th.as_str()).or_default().insert(kind.as_str()); }
     let c = Ctx { st, ix: signal::index(st), asks, secrets: secrets(st), blank: blank() };
     // Plane.of.f: the live threads of every project, then the bots' own threads that wait on the person or run
     let bot_thread = |p: &str| st.bot_threads_has(p);
@@ -217,8 +247,7 @@ pub fn read(st: &State, w: &World, rooms: &[RoomNews], now: u64, idle: bool) -> 
             if sec(&state) < 2 || now <= t.activity + IDLE_AGE { all.push(c.row("thread", id, id, &t.title, &p.title, state)) } // Plane.shows
         }
     }
-    let mut bots: Vec<_> = w.bots.values().filter(|b| !b.deleted).collect(); bots.sort_by_key(|b| (b.created, b.id.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0), b.id.clone()));
-    for b in bots.iter().filter(|b| !b.thread.is_empty()) { let s = c.state(&b.thread); if sec(&s) <= 1 { all.push(c.row("bot", &b.id, &b.thread, &b.name, "", s)) } }
+    for (bid, bth, bname, _, _) in pw.bots.iter().filter(|b| !b.1.is_empty()) { let s = c.state(bth); if sec(&s) <= 1 { all.push(c.row("bot", bid, bth, bname, "", s)) } }
     let by_part = |n: u8| -> Vec<Row> { all.iter().filter(|r| sec(&r.state) == n).cloned().collect() };
     // Plane.before: most urgent first, the newer first among equals
     let urgent = |mut v: Vec<Row>| { v.sort_by(|a, b| rank(&b.state).cmp(&rank(&a.state)).then(b.at.cmp(&a.at))); v };
@@ -226,16 +255,13 @@ pub fn read(st: &State, w: &World, rooms: &[RoomNews], now: u64, idle: bool) -> 
     let need = urgent(by_part(0)); let mut run = deploy(&c); run.extend(newer(by_part(1)));
     let rest: Vec<Row> = by_part(2).into_iter().filter(|r| now <= r.at + IDLE_AGE).collect(); let rest = urgent(rest);
     // BU.rows: the bots here but the uberbot, each with what it does now
-    let cats: Vec<Row> = bots.iter().filter(|b| !w.uber_is(&b.id)).map(|b| { let mut r = c.row("bot", &b.id, &b.thread, &b.name, c.mood(&b.thread), c.current(&b.thread)); if b.thread.is_empty() { r.at = 0 } r }).collect();
+    let cats: Vec<Row> = pw.bots.iter().filter(|b| !b.4).map(|(bid, bth, bname, _, _)| { let mut r = c.row("bot", bid, bth, bname, c.mood(bth), c.current(bth)); if bth.is_empty() { r.at = 0 } r }).collect();
     let mut news: Vec<Row> = rooms.iter().filter(|r| r.unread > 0).map(|r| Row { kind: "room", id: r.id.clone(), title: r.name.clone(), sub: format!("{} unread", r.unread), state: "unread".into(), at: r.at }).collect();
     news.sort_by(|a, b| b.at.cmp(&a.at));
     // Plane.routine.t: those on and not done; a busy bot's routine that fired within the window is running
-    let z = Zones { settings: &w.settings };
-    let mut rs: Vec<Row> = w.routines.values().filter(|r| !r.deleted && r.on && !r.done).map(|r| {
-        let s = row(&z, r, now); let th = w.bot(&r.bot).map_or(String::new(), |b| b.thread.clone());
-        let run = signal::active(c.signal(&th)) && r.last > 0 && now <= r.last + ROUTINE_WINDOW;
-        let sub = format!("{}{}", s.when, if s.next_text.is_empty() || s.kind != "routine" { String::new() } else { format!(" · {}", s.next_text) });
-        Row { kind: "routine", id: r.id.clone(), title: r.name.clone(), sub, state: if run { "working" } else if r.kind == "remind" { "reminder" } else { "idle" }.into(), at: s.next }
+    let mut rs: Vec<Row> = pw.routines.iter().map(|(rid, rname, th, sub, _, rlast, snext, is_remind)| {
+        let run = signal::active(c.signal(th)) && *rlast > 0 && now <= *rlast + ROUTINE_WINDOW;
+        Row { kind: "routine", id: rid.clone(), title: rname.clone(), sub: sub.clone(), state: if run { "working" } else if *is_remind { "reminder" } else { "idle" }.into(), at: *snext }
     }).collect();
     rs.sort_by(|a, b| a.id.cmp(&b.id));
     // Plane.due.before: a routine running first, then the soonest due (never, 0, last)

@@ -391,9 +391,12 @@ impl Bots {
     /// Plane.read of this machine (reads room news outside `bots.world`).
     pub(super) async fn plane_text_unlocked(&self, now: u64, idle: bool) -> String {
         let rooms = self.room_news_unlocked(now).await;
-        let w = self.world_read().await;
-        let text = crate::statehost::policies().and_then(|p| p.with_state(|st| super::plane::read(st, &w, &rooms, now, idle)));
-        match text { Some(t) => t, None => { drop(w); let st = self.state_folded(); let w = self.world_read().await; super::plane::read(&st, &w, &rooms, now, idle) } }
+        let pw = {
+            let w = self.world_read().await;
+            super::plane::PlaneWorld::from_world(&w, now)
+        };
+        let text = crate::statehost::policies().and_then(|p| p.with_state(|st| super::plane::read_snap(st, &pw, &rooms, now, idle)));
+        match text { Some(t) => t, None => { let st = self.state_folded(); super::plane::read_snap(&st, &pw, &rooms, now, idle) } }
     }
     pub(super) async fn room_news_unlocked(&self, now: u64) -> Vec<super::plane::RoomNews> {
         let items: Vec<(String, String, Vec<usize>)> = {

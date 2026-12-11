@@ -421,11 +421,11 @@ async fn verify_thread(hub: &crate::hub::Hub, id: &str) -> Result<(), String> {
     if hub.setting(&format!("mail.private.owner.{id}")).await.is_some_and(|v| !v.is_empty()) {
         return Err("it is an internal mailroom or coordination thread".into());
     }
-    let (t, secret_seqs) = {
+    let (t, secret_snap) = {
         let m = hub.model().await;
         let t = m.threads.get(id).filter(|t| !t.deleted).cloned();
-        let seqs: Vec<u32> = m.settings_with_prefix("secret.ask.").map(|(_, s)| s).collect();
-        (t, seqs)
+        let snap = m.settings_snapshot(&["secret.ask."], &[]);
+        (t, snap)
     };
     let Some(t) = t else {
         return Err("no such thread in the hub".into());
@@ -433,6 +433,7 @@ async fn verify_thread(hub: &crate::hub::Hub, id: &str) -> Result<(), String> {
     if t.turn != "completed" {
         return Err(format!("thread is {}, not completed", if t.turn.is_empty() { "idle" } else { t.turn.as_str() }));
     }
+    let secret_seqs: Vec<u32> = secret_snap.resolve_seqs().into_values().collect();
     let secret_idxs: Vec<usize> = secret_seqs.into_iter().filter(|&s| s > 0).map(|s| s as usize - 1).collect();
     let secret_asked = hub.store.get_many(&secret_idxs).unwrap_or_default().into_iter().any(|l| {
         serde_json::from_str::<Value>(&l).ok()

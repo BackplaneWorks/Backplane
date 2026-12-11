@@ -178,9 +178,7 @@ pub fn renew_over(rec: &str, profiles: &[Value], now: u64) -> bool {
 /// launch checks it), not held by a limit that is still on, in the order they were saved. `(id, epoch, label)`.
 pub async fn others(hub: &Arc<Hub>, mgr: &Accounts, provider: &str, except: &str) -> Vec<(String, u64, String)> {
     let snap = mgr.snapshot(); let now = now_ms() / 1000;
-    let keys: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()).collect() };
-    let mut held = std::collections::HashMap::new();
-    for k in keys { if let Some(v) = hub.setting(&k).await { held.insert(k, v); } }
+    let held = hub.settings_with_prefix("account.limit.").await;
     let get = |k: &str| held.get(k).cloned().unwrap_or_default();
     // a gateway account is never another account's stand-in (fallback.rs `eligible`)
     snap["profiles"].as_array().into_iter().flatten().filter(|p| p["provider"] == provider && p["id"] != except && p["kind"] != super::accounts_io::GATEWAY && matches!(p["state"].as_str(), Some("connected" | "unchecked")))
@@ -269,9 +267,9 @@ pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: 
     // still dead with nothing to take over: the one alert (the push module sends it in the uberbot's name)
     let dead: Vec<&str> = seen.iter().filter(|(_, (_, d))| *d).map(|(id, _)| id.as_str()).collect();
     if dead.is_empty() { return }
-    let keys: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()).chain(["claude", "codex"].iter().map(|p| alert_key(p))).collect() };
-    let mut held = std::collections::HashMap::new();
-    for k in keys { if let Some(v) = hub.setting(&k).await { held.insert(k, v); } }
+    let ak_c = alert_key("claude");
+    let ak_o = alert_key("codex");
+    let mut held = hub.settings_batch(&["account.limit."], &[&ak_c, &ak_o]).await;
     for id in dead {
         let get = |k: &str| held.get(k).cloned().unwrap_or_default();
         if let Some(rec) = signin_alert(&profiles, &get, at, id) {
@@ -349,11 +347,9 @@ impl RpcHandler for AccountsRpc {
 /// Which accounts are out now, for the menus and Settings: `{profile id: {"until": seconds, "text": "limited until 15:40"}}`. The client shows the words; the hub knows the zone and
 /// the holds. The CLI's own login is id "" (each provider's: a hold names its provider); it is out when its hold is, as a named account is.
 pub async fn holds(hub: &Arc<Hub>, profiles: &Value, model: &str) -> Value {
-    let keys: Vec<String> = { let m = hub.model().await; m.settings_with_prefix("account.limit.").map(|(k, _)| k.to_string()).collect() };
-    let mut settings = std::collections::HashMap::new();
-    for k in keys { if let Some(v) = hub.setting(&k).await { settings.insert(k, v); } }
+    let settings = hub.settings_batch(&["account.limit."], &["tz.machine"]).await;
     let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
-    let (now, zone) = (now_ms() / 1000, hub.setting("tz.machine").await.unwrap_or_default());
+    let (now, zone) = (now_ms() / 1000, get("tz.machine"));
     let mut out = serde_json::Map::new();
     let own: Vec<Value> = ["claude", "codex"].iter().map(|pv| json!({"id":"","provider":pv,"epoch":0})).collect();
     for p in own.iter().chain(profiles.as_array().into_iter().flatten()) { let (id, pv, e) = (p["id"].as_str().unwrap_or(""), p["provider"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0));

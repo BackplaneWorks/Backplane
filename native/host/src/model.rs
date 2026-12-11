@@ -258,6 +258,103 @@ impl DiskModel {
     }
 }
 
+enum SeqAt {
+    Known(u64),
+    Disk(usize),
+}
+
+pub(crate) struct ThreadEntsSnap {
+    disk: Option<std::sync::Arc<DiskModel>>,
+    seq_at: SeqAt,
+    own_disk: Option<DiskSlice>,
+    own_tail: Vec<Ent>,
+    sent_disk: Option<DiskSlice>,
+    sent_tail: Vec<Ent>,
+}
+
+pub(crate) struct ResolvedThreadEnts {
+    own: Vec<Ent>,
+    sent: Vec<Ent>,
+    seq_at: u64,
+}
+
+impl ThreadEntsSnap {
+    pub(crate) fn resolve(self) -> ResolvedThreadEnts {
+        let seq_at = match self.seq_at {
+            SeqAt::Known(s) => s,
+            SeqAt::Disk(idx) => self.disk.as_ref().and_then(|d| d.all_at(idx)).map_or(TOP, |s| s as u64),
+        };
+        let mut own = match (&self.disk, self.own_disk) {
+            (Some(d), Some(s)) => d.read_slice(s),
+            _ => Vec::new(),
+        };
+        own.extend_from_slice(&self.own_tail);
+        let mut sent = match (&self.disk, self.sent_disk) {
+            (Some(d), Some(s)) => d.read_slice(s),
+            _ => Vec::new(),
+        };
+        sent.extend_from_slice(&self.sent_tail);
+        ResolvedThreadEnts { own, sent, seq_at }
+    }
+}
+
+impl ResolvedThreadEnts {
+    pub(crate) fn page_picks(&self, before: u64, limit: usize) -> PagePicks {
+        page_picks_from_slices(&self.own, &self.sent, before, self.seq_at, limit)
+    }
+    pub(crate) fn page_picks_before_ent(&self, oldest: Ent, limit: usize) -> PagePicks {
+        page_picks_from_slices(&self.own, &self.sent, oldest.ord as u64, oldest.seq as u64, limit)
+    }
+    pub(crate) fn latest_context_ents(&self, max_ents: usize) -> Vec<Ent> {
+        let (mut i, mut j) = (self.own.len(), self.sent.len());
+        let mut out = Vec::with_capacity(max_ents.min(self.own.len() + self.sent.len()));
+        while out.len() < max_ents && (i > 0 || j > 0) {
+            let take_own = match (i > 0, j > 0) {
+                (true, true) => self.own[i - 1].seq >= self.sent[j - 1].seq,
+                (true, false) => true,
+                (false, true) => false,
+                (false, false) => break,
+            };
+            if take_own { i -= 1; out.push(self.own[i]); } else { j -= 1; out.push(self.sent[j]); }
+        }
+        out
+    }
+}
+
+pub(crate) struct TailEntsSnap {
+    disk: Option<std::sync::Arc<DiskModel>>,
+    own_disk: Option<DiskSlice>,
+    own_tail: Vec<Ent>,
+    n: usize,
+}
+
+impl TailEntsSnap {
+    pub(crate) fn resolve(self) -> Vec<Ent> {
+        if self.own_tail.len() >= self.n {
+            return self.own_tail.iter().rev().take(self.n).copied().collect();
+        }
+        let mut own = match (&self.disk, self.own_disk) {
+            (Some(d), Some(s)) => d.read_slice(s),
+            _ => Vec::new(),
+        };
+        own.extend_from_slice(&self.own_tail);
+        own.iter().rev().take(self.n).copied().collect()
+    }
+}
+
+fn page_picks_from_slices(own: &[Ent], sent: &[Ent], before: u64, seq_at: u64, limit: usize) -> PagePicks {
+    let cap = limit.min(32);
+    let lim = cap + LOOKAHEAD;
+    let (a, b) = (before_seq(own, seq_at), before_seq(sent, seq_at));
+    let mut picks: Vec<Ent> = own[a.saturating_sub(lim)..a].iter().chain(sent[b.saturating_sub(lim)..b].iter()).copied().collect();
+    picks.sort_by(|x, y| y.seq.cmp(&x.seq)); picks.truncate(lim);
+    let below = if picks.len() == lim { let l = picks.last().unwrap().seq as u64; (before_seq(own, l) + before_seq(sent, l)) as u64 } else { 0 };
+    let above = if before != 0 { ((own.len() - a) + (sent.len() - b)) as u64 } else { 0 };
+    let mut ords: Vec<u64> = picks.iter().map(|e| e.ord as u64).collect(); ords.sort_unstable_by(|x, y| y.cmp(x)); ords.dedup();
+    let ids = ords.into_iter().filter(|n| before == 0 || *n < before).take(cap).map(|n| n.to_string()).collect();
+    PagePicks { picks, below, above, ids }
+}
+
 #[derive(Default)]
 pub struct Model {
     pub next_ord: u32,
@@ -719,22 +816,51 @@ impl Model {
         Self::hydrate_row(store, ent, cut)
     }
 
-    /// Pure in-memory selection for `page`: O(log N) binary search, no disk I/O.
+    /// Pure in-memory snapshot of a thread's `own` and `sent` index slices + `Arc<DiskModel>`,
+    /// taken under a brief `model.read()` guard so all `model.bin` `pread`s run outside the lock.
+    pub(crate) fn thread_ents_snap(&self, thread: &str, before: u64) -> ThreadEntsSnap {
+        let bound = if before == 0 { TOP } else { before };
+        let dlen = self.disk.as_ref().map_or(0, |d| d.all_len);
+        let seq_at = if bound > self.next_ord as u64 {
+            SeqAt::Known(TOP)
+        } else {
+            let idx = bound as usize - 1;
+            if idx < dlen {
+                SeqAt::Disk(idx)
+            } else {
+                SeqAt::Known(self.all.get(idx - dlen).map_or(TOP, |&s| s as u64))
+            }
+        };
+        let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
+        let sent_disk = if self.sent_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.sent.get(thread).copied()) };
+        ThreadEntsSnap {
+            disk: self.disk.as_ref().map(std::sync::Arc::clone),
+            seq_at,
+            own_disk,
+            own_tail: self.own.get(thread).cloned().unwrap_or_default(),
+            sent_disk,
+            sent_tail: self.sent.get(thread).cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Pure in-memory snapshot of a thread's (or `@sub:<thread>` log's) `own` slice for `tail_ents` outside `model.read()`.
+    pub(crate) fn tail_ents_snap(&self, thread: &str, n: usize) -> TailEntsSnap {
+        let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
+        TailEntsSnap {
+            disk: self.disk.as_ref().map(std::sync::Arc::clone),
+            own_disk,
+            own_tail: self.own.get(thread).cloned().unwrap_or_default(),
+            n,
+        }
+    }
+
+    /// Pure in-memory selection for `page`: O(log N) binary search.
     /// Pair with `Model::hydrate_page(store, picks)` outside the `Model` lock.
     pub fn page_picks(&self, thread: &str, before: u64, limit: usize) -> PagePicks {
-        let cap = limit.min(32);
-        let lim = cap + LOOKAHEAD;
         let bound = if before == 0 { TOP } else { before };
         let seq_at = if bound > self.next_ord as u64 { TOP } else { self.all_at(bound as usize - 1).map_or(TOP, |s| s as u64) }; // first entry with ord >= bound
         let (own, sent) = (self.read_own(thread), self.read_sent(thread));
-        let (a, b) = (before_seq(&own, seq_at), before_seq(&sent, seq_at));
-        let mut picks: Vec<Ent> = own[a.saturating_sub(lim)..a].iter().chain(sent[b.saturating_sub(lim)..b].iter()).copied().collect();
-        picks.sort_by(|x, y| y.seq.cmp(&x.seq)); picks.truncate(lim);
-        let below = if picks.len() == lim { let l = picks.last().unwrap().seq as u64; (before_seq(&own, l) + before_seq(&sent, l)) as u64 } else { 0 };
-        let above = if before != 0 { ((own.len() - a) + (sent.len() - b)) as u64 } else { 0 };
-        let mut ords: Vec<u64> = picks.iter().map(|e| e.ord as u64).collect(); ords.sort_unstable_by(|x, y| y.cmp(x)); ords.dedup();
-        let ids = ords.into_iter().filter(|n| before == 0 || *n < before).take(cap).map(|n| n.to_string()).collect();
-        PagePicks { picks, below, above, ids }
+        page_picks_from_slices(&own, &sent, before, seq_at, limit)
     }
 
     /// Hydrate `PagePicks` from `Store` / `RowCache` without holding the `Model` lock.
@@ -1187,5 +1313,59 @@ mod tests {
         assert_eq!(got.get("exact.one"), expected_exact.as_ref());
         assert!(!got.contains_key("exact.missing"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_prefix_100k_scale_sub_ms_and_parity() {
+        let mut m = Model::default();
+        for i in 0..105_000u32 {
+            let k = if i < 12 {
+                format!("account.limit.k{i:02}")
+            } else {
+                format!("z.bulk.{i:06}")
+            };
+            m.settings.insert(k, Some(i + 1));
+        }
+        let t0 = std::time::Instant::now();
+        let snap = m.settings_snapshot(&["account.limit."], &["z.bulk.050000"]);
+        let snap_us = t0.elapsed().as_micros();
+        let got = snap.resolve_seqs();
+        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let expected: BTreeMap<String, u32> = m.settings_with_prefix("account.limit.").collect();
+        assert_eq!(expected.len(), 12);
+        for (k, seq) in &expected {
+            assert_eq!(got.get(k), Some(seq));
+        }
+        assert_eq!(got.get("z.bulk.050000"), Some(&50_001));
+        eprintln!("MODEL_SETTINGS_105K_BENCH: snapshot={snap_us}us total={total_ms:.3}ms");
+        assert!(total_ms < 5.0, "105k prefix scan must be O(log N + K), took {total_ms:.2}ms");
+    }
+
+    #[test]
+    fn thread_ents_snap_parity_with_page_picks_and_latest_context() {
+        let s = store();
+        let m0 = Model::open(&s).unwrap();
+        assert!(m0.save(&s).unwrap());
+        let loaded = Model::load(&s).expect("checkpoint loaded");
+        for &(th, before) in &[("t1", 0u64), ("t1", 10u64), ("t2", 0u64), ("t3", 0u64)] {
+            let direct = loaded.page_picks(th, before, 32);
+            let direct_ctx = loaded.latest_context_ents(th, 128);
+            let snap = loaded.thread_ents_snap(th, before);
+            let resolved = snap.resolve();
+            let got = resolved.page_picks(before, 32);
+            let got_ctx = resolved.latest_context_ents(128);
+            assert_eq!(got.ids, direct.ids, "ids mismatch for {th} before={before}");
+            assert_eq!(got.below, direct.below, "below mismatch for {th} before={before}");
+            assert_eq!(got.above, direct.above, "above mismatch for {th} before={before}");
+            assert_eq!(got.picks.len(), direct.picks.len());
+            assert_eq!(got_ctx.len(), direct_ctx.len());
+            if let Some(oldest) = got.picks.iter().min_by_key(|e| e.ord).copied() {
+                let older_direct = loaded.page_picks(th, oldest.ord as u64, 32);
+                let older_got = resolved.page_picks_before_ent(oldest, 32);
+                assert_eq!(older_got.ids, older_direct.ids, "older_picks mismatch for {th}");
+                assert_eq!(older_got.below, older_direct.below);
+                assert_eq!(older_got.above, older_direct.above);
+            }
+        }
     }
 }

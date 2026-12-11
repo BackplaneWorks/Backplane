@@ -1548,6 +1548,7 @@ pub fn build_and_jump_cached_with_groups(
 
 fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>], want_groups_to: bool) -> (Value, Option<Value>) {
     let peering_live = peering_live_targets();
+    let mut move_projs_cache: Option<Vec<(&str, &str)>> = None;
     let waits_by_proj: Vec<Option<Wait>> = rows.iter().map(|p| wait_for(st, p)).collect();
     let mut out = vec![];
     if bub.is_object() { out.push(json!({"id":"bub","kind":"bub","title":"","rows":[bub]})); }
@@ -1577,7 +1578,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           let is_chat = t.project == crate::sidebar::CHATS;
           let place = if is_chat { crate::sidebar::CHATS_TITLE.to_string() } else { s.pebble.bot_of_thread(id).and_then(|bid| s.bots_nav.get(bid)).map(|b| b.name.clone()).unwrap_or_else(|| crate::sidebar::NO_PROJECT.into()) };
           if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(&place, c.query) { continue }
-          if is_chat && machine.is_empty() { needs.push((if want(&MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(t), status: Cow::Borrowed("") }, "needs") == "approval" { 0 } else { 1 }, t.activity, chat_row(s, c, id, t))); continue }
+          if is_chat && machine.is_empty() { let mp = move_projs_cache.get_or_insert_with(|| sorted_move_projects(st)); needs.push((if want(&MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(t), status: Cow::Borrowed("") }, "needs") == "approval" { 0 } else { 1 }, t.activity, chat_row_with_projects(s, c, id, t, mp))); continue }
           let mt = MergedThread { machine: Cow::Borrowed(machine.as_str()), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(t), status: Cow::Borrowed("") };
           let w = want(&mt, "needs");
           let mark = if machine.is_empty() { Value::Null } else { crate::mirror::mark_of(&machine, false) };
@@ -1620,7 +1621,8 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
             let until = st.snooze_until.get(id).copied().unwrap_or(0);
             if w == "needs" || !live(w) || until > c.now || uber == Some(id.as_str()) { continue }
             if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
-            running.push((t.activity, chat_row(st, c, id, t)));
+            let mp = move_projs_cache.get_or_insert_with(|| sorted_move_projects(st));
+            running.push((t.activity, chat_row_with_projects(st, c, id, t, mp)));
         }
         running.sort_by(|a, b| b.0.cmp(&a.0));
         if !running.is_empty() { out.push(json!({"id":"running","kind":"threads","title":"Running","count":running.len(),"rows":running.into_iter().map(|x| x.1).collect::<Vec<_>>()})); }
@@ -1665,7 +1667,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           let open = c.open.contains("sec:recent") || !c.query.is_empty();
           let un = recent.iter().filter(|x| x.1).count();
           let n = recent.len();
-          let materialize = |item: RecentItem| -> Value {
+          let mut materialize = |item: RecentItem| -> Value {
               match item {
                   RecentItem::Thread { p, f, unread: is_un } => {
                       let mut r = concise(with_project_mark(thread_row_concise_with(c.hub, c.now, p, f, Some(&peering_live)), p));
@@ -1673,7 +1675,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                       r
                   }
                   RecentItem::Swarm { p, row } => concise(with_project_mark(row, p)),
-                  RecentItem::Chat { id, t } => concise(chat_row(st, c, id, t)),
+                  RecentItem::Chat { id, t } => { let mp = move_projs_cache.get_or_insert_with(|| sorted_move_projects(st)); concise(chat_row_with_projects(st, c, id, t, mp)) }
               }
           };
           let shown: Vec<Value> = if open { recent.into_iter().take(PAGE).map(|x| materialize(x.2)).collect() } else {
@@ -1708,7 +1710,8 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           let until = st.snooze_until.get(id).copied().unwrap_or(0);
           if until <= c.now || status(st, id) == "needs" { continue }
           if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
-          let mut r = chat_row(st, c, id, t);
+          let mp = move_projs_cache.get_or_insert_with(|| sorted_move_projects(st));
+          let mut r = chat_row_with_projects(st, c, id, t, mp);
           r["wake"] = json!(format!("{}|off", qid(c.hub, id))); r["until"] = json!(until); r["ago"] = json!(crate::sidebar::ago(until, c.now)); r["status"] = json!("snoozed"); r["glyph"] = json!("clock"); r["tone"] = json!(""); r["want"] = json!(""); r["label"] = json!(""); r["snooze"] = json!([]); r["settle"] = json!("");
           snz.push((until, r));
       }
@@ -1736,8 +1739,8 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                 .then_with(|| ia.cmp(ib))
         });
         if !chats.is_empty() {
-            let move_projs = sorted_move_projects(st);
-            let rows: Vec<Value> = chats.into_iter().map(|(id, t)| chat_row_with_projects(st, c, id, t, &move_projs)).collect();
+            let move_projs = move_projs_cache.get_or_insert_with(|| sorted_move_projects(st));
+            let rows: Vec<Value> = chats.into_iter().map(|(id, t)| chat_row_with_projects(st, c, id, t, move_projs)).collect();
             out.push(json!({"id":"chats","kind":"threads","title":crate::sidebar::CHATS_TITLE,"count":rows.len(),"rows":rows}));
         }
     }

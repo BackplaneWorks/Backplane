@@ -17,8 +17,9 @@ impl Bindings {
     pub fn new() -> Arc<Self> { Arc::new(Self::default()) }
     /// Fill from the log without overwriting what a committed batch already told the mirror.
     pub async fn seed(&self, hub: &Arc<Hub>) {
-        let keys: Vec<String> = { let m = hub.model().await; ["account.default.", "account.thread."].iter().flat_map(|p| m.settings_with_prefix(p).map(|(k, _)| k.to_string()).collect::<Vec<_>>()).collect() };
-        for k in keys { if let Some(v) = hub.setting(&k).await { self.vals.lock().unwrap().entry(k).or_insert(v); } }
+        let vals = hub.settings_batch(&["account.default.", "account.thread."], &[]).await;
+        let mut g = self.vals.lock().unwrap();
+        for (k, v) in vals { g.entry(k).or_insert(v); }
     }
     fn apply(&self, events: &[Value]) { let mut g = self.vals.lock().unwrap(); for e in events { if e["$"] == "SettingSet" { let k = e["key"].as_str().unwrap_or(""); if mine(k) { g.insert(k.to_string(), e["value"].as_str().unwrap_or("").to_string()); } } } }
     /// The batch with each new or forked thread's bindings added right after the event that made it (unless the batch has them).

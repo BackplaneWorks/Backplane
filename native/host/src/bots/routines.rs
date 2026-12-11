@@ -167,7 +167,16 @@ impl Bots {
     /// and a routine overdue by hours is one firing: its `last` moves to now, and for the uberbot the slot it answers is the next after the last run, so it never fires per missed minute.
     pub async fn tick_at(&self, now: u64) -> usize {
         if crate::copy::on() { return 0 } // a hub on a copy of a log fires no routine, reminder or wake
-        let ids: Vec<String> = { let w = self.world_read().await; let mut v: Vec<String> = w.routines.keys().cloned().collect(); v.sort(); v }; // Map.values: by id
+        let ids: Vec<String> = {
+            let w = self.world_read().await;
+            let z = Zones { settings: &w.settings }; let (mo, me) = machine_off(&z, now);
+            let mut v: Vec<String> = w.routines.iter()
+                .filter(|(_, r)| plan_of(r).due(&z, now, mo, me) && (r.bot.is_empty() || w.live(&r.bot)))
+                .map(|(k, _)| k.clone())
+                .collect();
+            v.sort();
+            v
+        }; // Map.values: by id, pre-filtered to due routines so idle minutes acquire tx_lock zero times
         let mut n = 0;
         for (i, id) in ids.iter().enumerate() {
             let tx = self.tx_lock().await;
