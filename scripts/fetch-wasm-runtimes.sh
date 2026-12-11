@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Fetch optional client-side CAD WASM runtimes into `$BP_TMP/wasm-runtimes/`:
-#   1. `occt-import-js@0.0.23` (LGPL-2.1 OpenCASCADE WASM for `.step`/`.stp`)
+# Fetch optional client-side CAD WASM runtimes into `$BP_TMP/wasm-runtimes/` (or DEST):
+#   1. `occt-import-js@0.0.23` (LGPL-2.1 OpenCASCADE WASM for `.step`/`.stp`; the npm registry's tarball, pinned SHA-256, no npm needed)
 #   2. `solidcraft-web-0.56.0` (pinned SHA-256 official SolidCraft Web WASM for real `.sc` designs)
-# Served by `scripts/serve-wasm.ts` at `/wasm/occt-import-js/` and `/wasm/solidcraft-web/`.
+# Served by `scripts/serve-wasm.ts` at `/wasm/occt-import-js/` and `/wasm/solidcraft-web/`; serve-wasm.ts runs `... DEST occt` itself on start
+# when OCCT is missing (as it does for PCBJam), so the 3D CAD tab needs no step by hand.
+# Usage: fetch-wasm-runtimes.sh [DEST] [all|occt|solidcraft]   (BP_OCCT_DIR: OCCT's own folder, as serve-wasm.ts reads it)
 # Never commits large binary WASM blobs into git.
 set -euo pipefail
 
@@ -10,31 +12,47 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ROOT/scripts/lib-bptmp.sh"
 
 BASE_DEST="${1:-$BP_TMP/wasm-runtimes}"
-OCCT_DEST="$BASE_DEST/occt-import-js"
+WHAT="${2:-all}"
+case "$WHAT" in all|occt|solidcraft) ;; *) echo "fetch-wasm-runtimes: what to fetch is all, occt or solidcraft, not '$WHAT'" >&2; exit 2;; esac
+OCCT_DEST="${BP_OCCT_DIR:-$BASE_DEST/occt-import-js}"
+OCCT_URL="https://registry.npmjs.org/occt-import-js/-/occt-import-js-0.0.23.tgz"
+OCCT_SHA256="eaab9ca7bf02799360d8fc70468dc8bf78eb2073c3fafb1ff982006e558fc1f3"
 SC_DEST="$BASE_DEST/solidcraft-web"
 SC_URL="https://github.com/tangency-labs/solidcraft/releases/download/v0.56.0/solidcraft-web-0.56.0.zip"
 SC_SHA256="58823554e1df0fa5a3abadc6e9b329b48821259a688b5b149b8b648f1d727242"
 
-mkdir -p "$OCCT_DEST" "$SC_DEST"
+sha256_file() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
-# 1. OpenCASCADE WASM (`occt-import-js`)
-if [ -f "$OCCT_DEST/occt-import-js.js" ] && [ -f "$OCCT_DEST/occt-import-js.wasm" ]; then
+# 1. OpenCASCADE WASM (`occt-import-js`): the two files land together (staged beside, then moved), so a half fetch never looks ready
+if [ "$WHAT" = solidcraft ]; then :
+elif [ -f "$OCCT_DEST/occt-import-js.js" ] && [ -f "$OCCT_DEST/occt-import-js.wasm" ]; then
   echo "occt-import-js already staged at $OCCT_DEST"
 else
+  mkdir -p "$OCCT_DEST"
   STAGE="$(mktemp -d "$BP_TMP/occt-fetch-XXXXXX")"
   trap 'rm -rf "$STAGE"' EXIT
-  echo "Fetching occt-import-js@0.0.23 (LGPL-2.1) into $OCCT_DEST ..."
-  (cd "$STAGE" && npm pack occt-import-js@0.0.23 >/dev/null && tar -xzf occt-import-js-*.tgz)
-  cp "$STAGE/package/dist/occt-import-js.js" "$OCCT_DEST/occt-import-js.js"
+  echo "Fetching occt-import-js@0.0.23 (LGPL-2.1, 4 MB) into $OCCT_DEST ..."
+  curl --proto '=https' --tlsv1.2 -fsSL "$OCCT_URL" -o "$STAGE/occt.tgz"
+  GOT_SHA="$(sha256_file "$STAGE/occt.tgz")"
+  if [ "$GOT_SHA" != "$OCCT_SHA256" ]; then
+    echo "SHA-256 mismatch for occt-import-js-0.0.23.tgz: expected $OCCT_SHA256, got $GOT_SHA" >&2
+    exit 1
+  fi
+  tar -xzf "$STAGE/occt.tgz" -C "$STAGE"
+  cp "$STAGE/package/LICENSE"* "$OCCT_DEST/" 2>/dev/null || true
+  cp "$STAGE/package/dist/occt-import-js.js" "$OCCT_DEST/.occt-import-js.js.part"
   cp "$STAGE/package/dist/occt-import-js.wasm" "$OCCT_DEST/occt-import-js.wasm"
-  cp "$STAGE/package/LICENSE" "$OCCT_DEST/LICENSE" 2>/dev/null || true
+  mv "$OCCT_DEST/.occt-import-js.js.part" "$OCCT_DEST/occt-import-js.js"
+  echo "occt-import-js ready (sha256 verified)"
   rm -rf "$STAGE"
 fi
 
 # 2. Pinned SolidCraft Web WASM v0.56.0
-if [ -f "$SC_DEST/index.html" ] && ls "$SC_DEST"/solidcraft-web-*.wasm >/dev/null 2>&1; then
+if [ "$WHAT" = occt ]; then :
+elif [ -f "$SC_DEST/index.html" ] && ls "$SC_DEST"/solidcraft-web-*.wasm >/dev/null 2>&1; then
   echo "solidcraft-web v0.56.0 already staged at $SC_DEST"
 else
+  mkdir -p "$SC_DEST"
   SC_STAGE="$(mktemp -d "$BP_TMP/sc-fetch-XXXXXX")"
   trap 'rm -rf "$SC_STAGE"' EXIT
   echo "Fetching pinned solidcraft-web-0.56.0.zip (95 MB) ..."
@@ -54,4 +72,5 @@ else
   rm -rf "$SC_STAGE"
 fi
 
-ls -lh "$OCCT_DEST/occt-import-js.wasm" "$SC_DEST"/solidcraft-web-*.wasm
+[ "$WHAT" = solidcraft ] || ls -lh "$OCCT_DEST/occt-import-js.wasm"
+[ "$WHAT" = occt ] || ls -lh "$SC_DEST"/solidcraft-web-*.wasm
