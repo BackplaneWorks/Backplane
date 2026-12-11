@@ -12,7 +12,7 @@
 phase "update at Edit ($UPDATE_FROM)"
 WP=$(cat "$HH/.client.pid" 2>/dev/null); [ -n "$WP" ] && in_box kill "$WP" 2>/dev/null; sleep 2
 cat >"$HH/update.json" <<J
-[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
+[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-section:done:open"},{"wait":1200},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
  {"kicad":{"wait_painted":120000,"kind":"PCB","tag":"old"}},{"kicad":{"report":true,"tag":"old"}},{"mark":"old-ready"},{"wait":2400000},{"mark":"uend"}]
 J
 : >"$HH/win.log"

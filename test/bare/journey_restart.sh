@@ -14,7 +14,7 @@ WP=$(cat "$HH/.client.pid" 2>/dev/null); [ -n "$WP" ] && in_box kill "$WP" 2>/de
 KPIDS=$(cat "$HH/win.log" "$OUT"/logs/win*.log 2>/dev/null | grep -o '"kicad_info"[^}]*' | grep -o '"pid":[0-9]*' | cut -d: -f2 | grep -v '^0$' | sort -u | tr '\n' ' ')
 [ -n "$KPIDS" ] && in_box kill $KPIDS 2>/dev/null; sleep 3
 cat >"$HH/restart.json" <<J
-[{"wait":3000},{"click":"project:$pid_"},{"wait":1500},{"click":"page-thread:$tid"},{"wait":300},{"click":"rail:Board"},{"wait":600},{"click":"ui:Edit"},
+[{"wait":3000},{"click":"project:$pid_"},{"wait":1500},{"click":"page-section:done:open"},{"wait":1200},{"click":"page-thread:$tid"},{"wait":300},{"click":"rail:Board"},{"wait":600},{"click":"ui:Edit"},
  {"kicad":{"wait_painted":120000,"kind":"PCB","tag":"r1"}},{"kicad":{"report":true,"tag":"r1"}},{"mark":"r1"},{"wait":20000},
  {"click":"kicad:open-again","within":60000},{"kicad":{"wait_painted":120000,"kind":"PCB","tag":"r2"}},{"kicad":{"report":true,"tag":"r2"}},{"mark":"r2"},{"wait":1800000}]
 J
@@ -39,7 +39,7 @@ HPID=$(cut -d' ' -f1 "$HUBH/hub.lock" 2>/dev/null); WP=$(cat "$HH/.client.pid" 2
 hub_up && ok "R3 Backplane started again after it was killed (hub on port $(hub_port))" || { bad "R3 Backplane did not start again after it was killed"; cut_ 1 restart "after Backplane was killed it did not start again"; }
 WP=$(cat "$HH/.client.pid" 2>/dev/null); [ -n "$WP" ] && in_box kill "$WP" 2>/dev/null; sleep 2
 cat >"$HH/restart3.json" <<J
-[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
+[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-section:done:open"},{"wait":1200},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
  {"kicad":{"wait_painted":120000,"kind":"PCB","tag":"r3"}},{"kicad":{"report":true,"tag":"r3"}},{"mark":"r3"},{"wait":600000}]
 J
 : >"$HH/win.log"; t=$(date +%s)

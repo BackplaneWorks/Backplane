@@ -56,7 +56,7 @@ PY
   # a third session: the libgate board in the pane, kept open while the row runs
   WP=$(cat "$HH/.client.pid" 2>/dev/null); [ -n "$WP" ] && in_box kill "$WP" 2>/dev/null; sleep 2
   cat >"$HH/libgate.json" <<J
-[{"wait":3000},{"click":"project:$lpid"},{"wait":2000},{"click":"page-thread:$ltid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
+[{"wait":3000},{"click":"project:$lpid"},{"wait":2000},{"click":"page-section:done:open"},{"wait":1200},{"click":"page-thread:$ltid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
  {"kicad":{"wait_painted":120000,"kind":"PCB","tag":"lib"}},{"kicad":{"report":true,"tag":"lib"}},{"mark":"lib-ready"},{"wait":1800000},{"mark":"end3"}]
 J
   cp "$HH/win.log" "$OUT/logs/win-2b.log" 2>/dev/null; : >"$HH/win.log"

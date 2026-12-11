@@ -36,8 +36,10 @@ if pos first-use >/dev/null; then bad "reopening shows the data-folder chooser a
 elif grep -q '"id":"hub:menu"' "$HH/win.log"; then ok "reopening goes straight to this computer's hub"
 else bad "reopening did not reach the hub (no main window)"; cut_ 1 reopen "reopening Backplane does not reach its hub: $(tail -2 "$HH/win.log" | cut -c1-200)"; fi
 WP=$(cat "$HH/.client.pid" 2>/dev/null); [ -n "$WP" ] && in_box kill "$WP" 2>/dev/null; sleep 2
+# every journey opens the thread from the project page: once its turn ends it is filed under the folded "Done (n)", so each script presses
+# page-section:done:open first (drawn only while Done is folded and has threads; a no-op otherwise) and never depends on the turn still running
 cat >"$HH/journey.json" <<J
-[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"mark":"board-view"},{"click":"ui:Edit"},
+[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-section:done:open"},{"wait":1200},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"mark":"board-view"},{"click":"ui:Edit"},
  {"kicad":{"wait_painted":120000,"kind":"PCB","tag":"pcb"}},{"mark":"pcb"},{"kicad":{"report":true,"tag":"pcb"}},{"wait":1500},
  {"click":"rail:Schematic"},{"kicad":{"wait_painted":60000,"kind":"SCH","tag":"sch"}},{"mark":"sch"},{"kicad":{"report":true,"tag":"sch"}},{"wait":1500},
  {"click":"rail:Board"},{"kicad":{"wait_painted":30000,"kind":"PCB","tag":"back"}},{"mark":"back"},{"kicad":{"report":true,"tag":"back"}},

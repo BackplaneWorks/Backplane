@@ -503,11 +503,16 @@ pub fn page_lists(cx: &mut Context<Backplane>, light: bool, data: &Value, pid: &
         if rows.is_empty() && !fold { continue }
         if fold && s["count"].as_u64().unwrap_or(0) == 0 { continue }
         let (id, title, open, toggle) = (string(s, "id"), string(s, "title"), s["open"] == true, string(s, "toggle"));
-        if fold { ctl.push(CtlEntry { id: format!("page-section:{id}"), label: title.clone(), ctl: Ctl::Node("side-section".into(), toggle.clone()) }); }
+        if fold {
+            for cid in fold_ids(&id, open) { ctl.push(CtlEntry { id: cid, label: title.clone(), ctl: Ctl::Node("side-section".into(), toggle.clone()) }); }
+        }
         // (ruled and inset as the page's other section labels are, GOAL & NOTES and README under it: the fold's chevron is at the row's right end)
-        out.push(div().id(SharedString::from(format!("page-sec-{id}"))).pt_5().pb_1().border_b_1().border_color(c("line")).flex().items_center().justify_between().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
+        let head = crate::ui::with_rect(div().id(SharedString::from(format!("page-sec-{id}"))), { let id = id.clone(); move || format!("page-section:{id}") });
+        out.push(head.pt_5().pb_1().border_b_1().border_color(c("line")).flex().items_center().justify_between().text_size(crate::scale::tpx(11.)).text_color(c("faint"))
             .child(trs(&title).to_uppercase()).children(fold.then(|| crate::ui::ic(light, if open { "chevron-down" } else { "chevron-right" }, 14., "dim")))
-            .when(fold, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); }))).into_any_element());
+            .when(fold, |d| { let key = toggle.clone(); d.cursor_pointer().focusable().tab_stop(true).focus(|s| s.text_color(c("accent")))
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| if activates(e) { cx.stop_propagation(); w.prevent_default(); this.go("side-section", key.clone(), cx); }))
+                .on_click(cx.listener(move |this, _, _, cx| { this.go("side-section", toggle.clone(), cx); })) }).into_any_element());
         for t in &rows {
             let id = string(t, "id"); let raw = id.rsplit('|').next().unwrap_or(&id).to_string();
             if t["off"] != true { ctl.push(CtlEntry { id: format!("page-thread:{raw}"), label: string(t, "title"), ctl: Ctl::Select(id.clone()) }); }
@@ -526,11 +531,18 @@ pub fn page_lists(cx: &mut Context<Backplane>, light: bool, data: &Value, pid: &
                 .children(pin)
                 .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id))
                 .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(if string(t, "say").is_empty() { trs(&string(t, "ago")) } else { trs(&string(t, "say")) }))
-                .when(!off, |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx)))).into_any_element());
+                .when(!off, |d| { let key = id.clone(); d.focusable().tab_stop(true).focus(|s| s.bg(c("raise")))
+                    .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, cx| if activates(e) { cx.stop_propagation(); w.prevent_default(); this.select(key.clone(), w, cx); }))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| this.select(id.clone(), window, cx))) }).into_any_element());
         }
     }
     Some(out)
 }
+/// A fold of the page's lists as a driver presses it: `page-section:<id>` toggles; `page-section:<id>:open` is there only while it is folded
+/// (`:close` only while open), so a driver that needs a thread filed under Done opens it without knowing how the person left it.
+fn fold_ids(id: &str, open: bool) -> [String; 2] { [format!("page-section:{id}"), format!("page-section:{id}:{}", if open { "close" } else { "open" })] }
+/// Enter or Space on a focused row of the page's lists presses it, as a click does.
+fn activates(e: &KeyDownEvent) -> bool { matches!(e.keystroke.key.as_str(), "enter" | "space") }
 
 #[cfg(test)]
 mod tests {
@@ -548,6 +560,10 @@ mod tests {
         assert_eq!(fold_target(&d, Some("p3"), None, ""), None, "nothing under it, open: nothing to fold");
         assert_eq!(fold_target(&d, Some("p4"), None, ""), None, "an older hub sends no fold");
         assert_eq!(fold_target(&d, None, None, ""), None);
+    }
+    #[test] fn a_folded_done_list_has_a_press_that_only_opens_it() {
+        assert_eq!(fold_ids("done", false), ["page-section:done".to_string(), "page-section:done:open".to_string()]);
+        assert_eq!(fold_ids("done", true), ["page-section:done".to_string(), "page-section:done:close".to_string()], "once open, no :open press is drawn: pressing it again is a no-op for a driver");
     }
     #[test] fn a_project_is_found_in_any_section_by_its_raw_id() {
         let d = json!({"sections":[{"id":"needs","kind":"threads","rows":[{"id":"h|t1"}]},{"id":"active","kind":"projects","rows":[{"id":"h|p1","nav":"k1"}]},{"id":"quiet","kind":"projects","rows":[{"id":"h|L~p2","nav":"k2"}]}]});

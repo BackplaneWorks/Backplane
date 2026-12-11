@@ -25,7 +25,7 @@ as_person sh -c "mkdir -p $PROJ/mfg && $KB/bin/kicad-cli pcb export gerbers -o $
 WP=$(cat "$HH/.client.pid" 2>/dev/null); [ -n "$WP" ] && in_box kill "$WP" 2>/dev/null; sleep 2
 # one script; the harness acts between its marks (each wait below is the room it has)
 cat >"$HH/panels.json" <<J
-[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
+[{"wait":3000},{"click":"project:$pid_"},{"wait":2000},{"click":"page-section:done:open"},{"wait":1200},{"click":"page-thread:$tid"},{"wait":2500},{"click":"rail:Board"},{"wait":2500},{"click":"ui:Edit"},
  {"kicad":{"wait_painted":120000,"kind":"PCB","tag":"p2"}},{"kicad":{"report":true,"tag":"p2"}},{"mark":"p2-ready"},{"wait":30000},{"kicad":{"report":true,"tag":"p2c"}},{"mark":"commented"},
  {"wait":8000},{"mark":"bom"},{"wait":8000},
  {"click":"mgmt:checks"},{"wait":8000},{"mark":"checks"},{"wait":30000},
