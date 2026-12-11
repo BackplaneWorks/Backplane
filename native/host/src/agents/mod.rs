@@ -103,7 +103,7 @@ pub fn handle() -> Option<Arc<Agents>> { HANDLE.get().cloned() }
 pub struct Agents { pub hist_ends: StdMutex<HashMap<String, Arc<HistEnds>>>, pub guards: locks::Guards, stopped: std::sync::atomic::AtomicBool, carry_gone: std::sync::atomic::AtomicBool, carrying: std::sync::atomic::AtomicUsize, pub copy_point: StdMutex<(Vec<(String, String, bool)>, Vec<String>)>, pub works: StdMutex<HashMap<String, work::Ctl>>, pub work_lock: tokio::sync::Mutex<()>, pub tool_sets: StdMutex<Vec<Arc<dyn mcp::ToolSet>>>, pub stopped_by: StdMutex<HashMap<String, String>>, pub hub: Arc<Hub>, pub cli: Cli, pub host: host::HostInfo, world: Mutex<World>, actors: StdMutex<HashMap<String, mpsc::Sender<Cmd>>>, pub stats: Stats, n: AtomicU64,
     pub driver_asks: StdMutex<HashMap<String, String>>, pub mcp: std::sync::OnceLock<Arc<mcp::Mcp>>, gens: StdMutex<HashMap<String, String>>, pub parked: StdMutex<HashMap<String, mcp::Parked>>, pub order_asks: StdMutex<HashMap<String, crate::settings::order::Asked>>, pub mailroom: std::sync::OnceLock<Arc<dyn mailroom::Mailroom>>, /** the memory tree (bots/recall): a thread with infinite context starts each turn fresh with its view */ pub recall: std::sync::OnceLock<Arc<dyn recall::Recall>>, /** the account manager (set by the accounts mod): a thread bound to a named account is launched through it */ pub accounts: std::sync::OnceLock<Arc<crate::settings::accounts_io::Accounts>>, cut: StdMutex<Vec<String>>, /** the selected KiCad's env for the turn being started (kicadsel.rs), set with its prompt */ pub kicad_env: StdMutex<Vec<(String, String)>>,
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
-    /** snapguard.rs: each running turn's snapshot, review mode and deletion counts */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
+    /** snapguard.rs: each running turn's snapshot and review mode */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
     /** idle persistent-process reap timeouts in ms (0 disables): normal threads (default 15m) vs ephemeral mailcoord-/run* threads (default 60s) (#2258) */
     idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64 }
 
@@ -1424,7 +1424,7 @@ impl Actor {
         // The message and TurnChanged are durable: acknowledge the caller immediately before pre-turn git snapshot and agent spawn.
         if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
         // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, Some(&text), self.pressed && origin.is_none()).await { return Ok(()) }
+        if !self.guard_turn_start(&cwd, Some(&text)).await { return Ok(()) }
         self.jobs_start(&cwd, &msg); if !self.settle_ends().await { return Ok(()) } // a Stop while it waited for the checkpoint: no agent is started, the Stop ends the turn
         // the person's message starts the turn: the <terminals> note follows it (and the chat's unpinned terminals stop)
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
@@ -1475,7 +1475,7 @@ impl Actor {
         let text = if handed.is_empty() { text } else { format!("{handed}\n\n{text}") };
         self.commit(ev).await;
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, Some(&text), false).await { return Ok(()) }
+        if !self.guard_turn_start(&cwd, Some(&text)).await { return Ok(()) }
         self.jobs_start(&cwd, ""); if !self.settle_ends().await { return Ok(()) }
         if self.codex { self.codex_run(&t, &cwd, &text).await } else { let msg = hub_id("q", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &text, &text, now).await }
         Ok(())
@@ -1736,7 +1736,7 @@ impl Actor {
         self.cx = cx; self.cwd = cwd.clone(); self.codex = t.provider != "claude"; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         let mut ev = codex::ride_done(&th, &v, "with a new turn", now); ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, None, false).await { return Ok(()) }
+        if !self.guard_turn_start(&cwd, None).await { return Ok(()) }
         self.jobs_start(&cwd, &codex::ride_last(&v)); if !self.settle_ends().await { return Ok(()) }
         let input = codex::ride_input(&v);
         if self.codex { self.codex_run(&t, &cwd, &input).await } else { let msg = hub_id("w", now, self.ag.seq()); self.claude_send(&t, &cwd, &msg, &input, &input, now).await }
@@ -1754,7 +1754,7 @@ impl Actor {
         let now = now_s(); let mut ev = codex::ride_done(&th, &ride, "with a new turn", now);
         ev.push(json!({"$":"TurnChanged","thread":th,"state":"running","at":now}));
         self.commit(ev).await; self.cwd = cwd.clone(); // #1163: the folder is a repository and snapshotted before the turn's own captures and before the agent gets anything (snapguard.rs)
-        if !self.guard_turn_start(&cwd, None, false).await { return }
+        if !self.guard_turn_start(&cwd, None).await { return }
         self.jobs_start(&cwd, &codex::ride_last(&ride)); if !self.settle_ends().await { return }
         self.codex_run(&t, &cwd, &codex::ride_input(&ride)).await;
     }
@@ -1866,10 +1866,10 @@ impl Actor {
 
     /// Pre-turn git snapshot before the agent gets anything: answers the caller first (the turn's events are already durable) so
     /// `turn.start` / `thread_send` never block on a slow snapshot, and cancels cleanly if `interrupt` / `stop` arrives while waiting.
-    async fn guard_turn_start(&mut self, cwd: &str, text: Option<&str>, person: bool) -> bool {
+    async fn guard_turn_start(&mut self, cwd: &str, text: Option<&str>) -> bool {
         let stop_gen = self.hist_ends.stop_gen();
         if let Some(re) = self.early.take() { let _ = re.send(Ok(())); }
-        match self.ag.turn_guard_start_interruptible(&self.th, cwd, text, person, &self.hist_ends, stop_gen).await {
+        match self.ag.turn_guard_start_interruptible(&self.th, cwd, text, &self.hist_ends, stop_gen).await {
             Ok(true) => true,
             Ok(false) => false,
             Err(why) => { self.fail(why, "git", &hub_id("git", now_s(), self.ag.seq())).await; false }

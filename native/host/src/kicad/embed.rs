@@ -5359,6 +5359,21 @@ pub fn stand_in_route(pro: &str) -> (GuiRoute, mpsc::UnboundedReceiver<(String, 
     (GuiRoute { pro: pro.into(), mode: "fork".into(), sock: "/stand-in".into(), desc: String::new(), cli: String::new(), argv: String::new(), version: "10.99.0-bp.13".into(), caps: vec![], tx }, orx)
 }
 
+/// Tests: registers a stand-in GUI route in `ROUTES` for `pro` and removes it on drop.
+#[cfg(test)]
+pub struct StandInRouteGuard(String);
+#[cfg(test)]
+impl Drop for StandInRouteGuard {
+    fn drop(&mut self) { routes().lock().unwrap().remove(&self.0); }
+}
+#[cfg(test)]
+pub fn register_stand_in_route(pro: &str) -> (StandInRouteGuard, mpsc::UnboundedReceiver<(String, Value, oneshot::Sender<Value>)>) {
+    let (route, rx) = stand_in_route(pro);
+    let key = norm_pro_key(pro);
+    routes().lock().unwrap().insert(key.clone(), route);
+    (StandInRouteGuard(key), rx)
+}
+
 #[cfg(test)]
 mod tests {
     #[test] fn follow_finds_the_pane_by_its_window_across_a_reconnect() {

@@ -52,8 +52,8 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     assert_eq!(ag.world().await.setting(&super::super::snapguard::review_key(T1)), "1");
     let b = work.join("board.kicad_pcb").to_string_lossy().into_owned();
     let why = ag.write_guard(T1, &b).await.unwrap_err(); assert!(why.contains("in review mode") && why.contains("board.kicad_pcb"), "{why}");
-    let why = ag.mass_guard(T1, &b, "kiapi.common.commands.DeleteItems", &json!({"item_ids":[1, 2]})).await.unwrap_err(); assert!(why.contains("read-only"), "{why}");
-    assert!(ag.mass_guard(T1, &b, "kiapi.common.commands.GetItems", &json!({})).await.is_ok(), "reads go on");
+    let why = ag.kicad_write_guard(T1, &b, "kiapi.common.commands.DeleteItems", &json!({"item_ids":[1, 2]})).await.unwrap_err(); assert!(why.contains("read-only"), "{why}");
+    assert!(ag.kicad_write_guard(T1, &b, "kiapi.common.commands.GetItems", &json!({})).await.is_ok(), "reads go on");
     assert!(ag.files_write_guard(T1, &[".backplane/review.md"]).await.is_ok(), "the review's own report is no design file");
     // the loss is flagged with an ask to restore
     let ask = until(&hub, 0, 10, |ev| ev.iter().any(|e| is(e, "AskOpened") && e["tool"] == super::super::snapguard::RESTORE_TOOL)).await.into_iter().find(|e| is(e, "AskOpened") && e["tool"] == super::super::snapguard::RESTORE_TOOL).expect("a restore ask");
@@ -153,35 +153,125 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
-/// A mass deletion through KiCad's IPC waits for the person: deletions a dropped commit gave back do not count, a large net loss opens an
-/// approval, and a decline refuses the call.
-#[tokio::test(flavor = "multi_thread")] async fn a_mass_deletion_needs_the_persons_yes_and_a_dropped_commit_gives_its_deletions_back() {
+/// Large deletions through KiCad's IPC succeed without refusal or approval asks (including on non-person / bot / restarted turns),
+/// while git snapshots capture the pre-edit and pre-delete states so rollback is always one commit away.
+#[tokio::test(flavor = "multi_thread")] async fn large_deletions_succeed_without_refusal_and_snapshot_before_delete() {
     let bin = dir("sg4-bin"); script(&bin, "claude", DOER);
-    let (hub, ag, _home, work) = start("sg-mass", |w| { std::fs::write(w.join("board.kicad_pcb"), board(25)).unwrap(); base_log(w, 1, "") }, |_| Cli::standin(&bin)).await;
+    let full = board(25);
+    let (hub, ag, _home, work) = start("sg-mass", |w| {
+        std::fs::write(w.join("board.kicad_pcb"), &full).unwrap();
+        std::fs::write(w.join("board.kicad_pro"), "{}").unwrap();
+        base_log(w, 1, "")
+    }, |_| Cli::standin(&bin)).await;
     turn(&hub, "route the board").await;
     let b = work.join("board.kicad_pcb").to_string_lossy().into_owned();
     let ids = |n: usize| json!({"item_ids": (0..n).collect::<Vec<_>>()});
     let c = "kiapi.common.commands.";
-    ag.mass_guard(T1, &b, &format!("{c}BeginCommit"), &json!({})).await.unwrap();
-    ag.mass_guard(T1, &b, &format!("{c}DeleteItems"), &ids(9)).await.unwrap();
-    ag.mass_guard(T1, &b, &format!("{c}EndCommit"), &json!({"action":"CMA_DROP"})).await.unwrap();
-    ag.mass_guard(T1, &b, &format!("{c}DeleteItems"), &ids(9)).await.unwrap();         // 9 of 50: under the floor and a fifth
-    ag.mass_guard(T1, &b, &format!("{c}CreateItems"), &json!({"items":[1, 2, 3]})).await.unwrap(); // a reroute adds back
-    // a turn the person did not start (this guard was taken late, at the write): nobody can say yes, so it is refused at once, never waited on
     let from = len(&hub).await;
-    let why = ag.mass_guard(T1, &b, "kiapi.common.commands.DeleteItems", &json!({"item_ids": (0..10).collect::<Vec<_>>()})).await.unwrap_err();
-    assert!(why.contains("the person did not start this turn") && why.contains("Nothing was deleted"), "{why}");
-    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "AskOpened")), "no ask nobody can answer");
-    // the person's own turn: they are asked
-    ag.turn_guards.lock().unwrap().get_mut(T1).unwrap().person = true;
+
+    // Even after a turn ended (late guard / non-person / bot-style write), deleting a large share or 100% of items succeeds with no ask.
+    ag.kicad_write_guard(T1, &b, &format!("{c}BeginCommit"), &json!({})).await.unwrap();
+    ag.kicad_write_guard(T1, &b, &format!("{c}DeleteItems"), &ids(50)).await.unwrap();
+    ag.kicad_write_guard(T1, &b, &format!("{c}EndCommit"), &json!({"action":"CMA_COMMIT"})).await.unwrap();
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "AskOpened")), "large deletion must not open an approval ask");
+
+    // If uncommitted changes exist on disk after an earlier write in the same turn, a subsequent DeleteItems snapshots them before deleting.
+    let mid = board(15);
+    std::fs::write(work.join("board.kicad_pcb"), &mid).unwrap();
+    ag.kicad_write_guard(T1, &b, &format!("{c}DeleteItems"), &ids(30)).await.unwrap();
+    let g = ag.turn_guard(T1).expect("turn guard active");
+    let pre_del_ref = format!("{}-pre-delete", g.reference);
+    assert_eq!(
+        git_out(&work, &["show", &format!("{pre_del_ref}:board.kicad_pcb")]),
+        mid,
+        "pre-delete snapshot must record the uncommitted work tree before DeleteItems"
+    );
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "AskOpened")), "still no approval ask");
+    ag.shutdown();
+}
+
+/// End-to-end `kicad_edit` full rip-up / large deletion: succeeds without refusal, records a pre-edit git snapshot before deleting,
+/// commits the post-save board to main via `commit_design`, and leaves rollback one git commit away.
+#[tokio::test(flavor = "multi_thread")] async fn kicad_edit_large_deletion_succeeds_and_commits_pre_and_post_edit_snapshots() {
+    let bin = dir("sg4-kedit-bin"); script(&bin, "claude", DOER);
+    let full = board(25);
+    let reduced = "(kicad_pcb (version 20241229)\n (net 0 \"\")\n)\n".to_string();
+    let (hub, ag, _home, work) = start("sg-kedit-del", |w| {
+        std::fs::write(w.join("board.kicad_pcb"), &full).unwrap();
+        std::fs::write(w.join("board.kicad_pro"), "{}").unwrap();
+        base_log(w, 1, "")
+    }, |_| Cli::standin(&bin)).await;
+    // Run one normal turn so the project is initialized as a git repo (Backplane-owned) with an initial snapshot.
+    turn(&hub, "prepare the board").await;
+    // Simulate a dirty uncommitted edit on disk before a large kicad_edit deletion on a non-person / late-guarded turn.
+    let pre_edit_board = board(20);
+    std::fs::write(work.join("board.kicad_pcb"), &pre_edit_board).unwrap();
+
+    let pro = work.join("board.kicad_pro").to_string_lossy().into_owned();
+    let pcb = work.join("board.kicad_pcb").to_string_lossy().into_owned();
+    let dir_s = work.to_string_lossy().into_owned();
+    let (_route_guard, mut rx) = crate::files::kicad::embed::register_stand_in_route(&pro);
+    let pcb_save = pcb.clone();
+    let reduced_save = reduced.clone();
+    let server = tokio::spawn(async move {
+        let mut deleted_count = 0usize;
+        while let Some((ty, msg, reply)) = rx.recv().await {
+            let short = ty.rsplit('.').next().unwrap_or(&ty);
+            let resp = match short {
+                "GetOpenDocuments" => json!({"ok": true, "message": {"documents": [{"type": "DOCTYPE_PCB", "board_filename": "board.kicad_pcb", "project": {"name": "board", "path": dir_s}}]}}),
+                "GetItems" => {
+                    let tracks: Vec<Value> = (0..20).map(|i| json!({
+                        "id": {"value": format!("t{i}")},
+                        "start": {"x_nm": "0", "y_nm": "0"},
+                        "end": {"x_nm": "1000000", "y_nm": "0"},
+                        "width": {"value_nm": "200000"},
+                        "layer": "BL_F_Cu",
+                        "net": {"name": "GND"}
+                    })).collect();
+                    json!({"ok": true, "message": {"items": tracks}})
+                }
+                "BeginCommit" => json!({"ok": true, "message": {"id": {"value": "c1"}}}),
+                "DeleteItems" => {
+                    let ids = msg["item_ids"].as_array().cloned().unwrap_or_default();
+                    deleted_count += ids.len();
+                    let out: Vec<Value> = ids.into_iter().map(|id| json!({"id": id, "status": "IDS_OK"})).collect();
+                    json!({"ok": true, "message": {"deleted_items": out}})
+                }
+                "EndCommit" => json!({"ok": true, "message": {}}),
+                "GetDocumentModifiedState" => json!({"ok": true, "message": {"state": "DMS_MODIFIED"}}),
+                "GetChanges" => json!({"ok": true, "message": {"changes": [{"description": "Delete", "actor": "agent:t1"}]}}),
+                "SaveDocument" => {
+                    std::fs::write(&pcb_save, &reduced_save).unwrap();
+                    json!({"ok": true, "message": {}})
+                }
+                _ => json!({"ok": true, "message": {}}),
+            };
+            let _ = reply.send(resp);
+        }
+        deleted_count
+    });
+
     let from = len(&hub).await;
-    let (ag2, b2) = (ag.clone(), b.clone());
-    let call = tokio::spawn(async move { ag2.mass_guard(T1, &b2, "kiapi.common.commands.DeleteItems", &json!({"item_ids": (0..10).collect::<Vec<_>>()})).await });
-    let ev = until(&hub, from, 10, |ev| ev.iter().any(|e| is(e, "AskOpened") && e["tool"] == super::super::snapguard::MASS_TOOL)).await;
-    let ask = ev.iter().find(|e| is(e, "AskOpened") && e["tool"] == super::super::snapguard::MASS_TOOL).expect("the person is asked");
-    assert!(ask["detail"].as_str().unwrap().contains("board.kicad_pcb: 16 of its 50 items removed (32%)"), "{ask}");
-    ag.answer(ask["id"].as_str().unwrap(), "decline").await.unwrap();
-    let why = call.await.unwrap().unwrap_err(); assert!(why.contains("declined") && why.contains("nothing was deleted"), "{why}");
+    let (ok, res) = ag.tool_kicad_edit(T1, &json!({
+        "path": pcb,
+        "ops": [{"delete": {"kind": "track", "net": "GND"}}],
+        "check": false,
+        "show": false
+    })).await;
+    assert!(ok, "large kicad_edit deletion must succeed without refusal: {res}");
+    assert_eq!(res["results"][0]["deleted"], 20, "{res}");
+    assert_eq!(res["saved"], pcb, "{res}");
+    assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "AskOpened")), "kicad_edit large deletion must not open an approval ask");
+
+    // Verify git history: HEAD is the post-save design commit with the reduced board, and HEAD~1 is the pre-edit snapshot with the 20-part board.
+    assert_eq!(std::fs::read_to_string(&pcb).unwrap(), reduced);
+    assert_eq!(git_out(&work, &["show", "HEAD:board.kicad_pcb"]), reduced, "HEAD holds the saved post-delete board");
+    assert_eq!(git_out(&work, &["show", "HEAD~1:board.kicad_pcb"]), pre_edit_board, "HEAD~1 holds the pre-edit snapshot for one-commit rollback");
+    assert!(git_out(&work, &["log", "-1", "--format=%s"]).starts_with("design:"), "post-save commit is a design commit");
+    assert_eq!(git_out(&work, &["status", "--porcelain"]), "", "worktree is clean after pre-edit snapshot and post-save design commit");
+
+    drop(_route_guard);
+    assert_eq!(server.await.unwrap(), 20);
     ag.shutdown();
 }
 
@@ -299,13 +389,13 @@ done
     let del = json!({"item_ids":[1]});
     let why = ag.write_guard(T1, &b).await.unwrap_err();
     assert!(why.contains("review mode") && why.contains("switch review mode off"), "the refusal says the person can lift it: {why}");
-    assert!(ag.mass_guard(T1, &b, "kiapi.common.commands.DeleteItems", &del).await.is_err());
+    assert!(ag.kicad_write_guard(T1, &b, "kiapi.common.commands.DeleteItems", &del).await.is_err());
     // the person's press
     let from = len(&hub).await;
     assert_eq!(rpc(&hub, "thread.review", json!({"thread":T1,"on":false})).await["ok"], true);
     assert_eq!(ag.world().await.threads[T1].turn, "running", "the same turn");
     ag.write_guard(T1, &b).await.expect("the same write, allowed now");
-    ag.mass_guard(T1, &b, "kiapi.common.commands.DeleteItems", &del).await.expect("and through KiCad");
+    ag.kicad_write_guard(T1, &b, "kiapi.common.commands.DeleteItems", &del).await.expect("and through KiCad");
     let ev = log_from(&hub, from).await;
     assert!(ev.iter().any(|e| is(e, "SettingSet") && e["key"] == sg::review_key(T1) && e["value"] == "0"), "{ev:?}");
     assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("You switched review mode off"))), "logged: {ev:?}");
