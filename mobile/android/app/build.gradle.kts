@@ -51,7 +51,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = releaseCode ?: 1
-        versionName = releaseVersion ?: "0.17.0"
+        versionName = releaseVersion ?: "0.17.1"
     }
 
     val configuredRelease = if (releaseConfigured) signingConfigs.create("configuredRelease") {
