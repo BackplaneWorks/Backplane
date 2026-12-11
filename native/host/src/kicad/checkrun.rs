@@ -102,6 +102,144 @@ pub fn gerber_findings(set: &str, places: &[(String, super::gerber::compare::Pla
     }
     out
 }
+/// Convert an `iso_verify::Report` into Backplane `Finding`s (source `"outputs"` or `"gerbers"`),
+/// with exact integer nm coordinates in `detail` and board-frame mm anchors for viewer cross-probing.
+pub fn iso_findings(source: &str, set: &str, r: &super::gerber::iso_verify::Report) -> Vec<Finding> {
+    use super::gerber::{self, iso_verify};
+    let pad_ref = |pad: &str| pad.split_once('.').map(|(r, _)| r.to_string()).unwrap_or_default();
+    let mut out = vec![];
+    for s in &r.shorts {
+        let hop = iso_verify::crossing_hop(s);
+        let (detail, anchors) = match hop {
+            Some(h) => {
+                let (xm, ym) = gerber::iso_nm_mm(h.at);
+                let bl = gerber::iso_board_layer(&h.layer);
+                let claims = if h.claims.is_empty() { String::new() } else { format!(" (to copper claiming {})", h.claims) };
+                let d = format!(
+                    "Exact-geometry short across {} conductors ({}): joined at ({}, {}) nm ({xm:.3}, {ym:.3} mm) on {}{claims}.",
+                    s.hops.len() + 1,
+                    if s.checked { "chain certified" } else { "chain unverified" },
+                    h.at.x, h.at.y, h.layer
+                );
+                let ancs = vec![
+                    fd::Anchor {
+                        doc: "file".into(),
+                        text: set.to_string(),
+                        uuid: format!("iso-short:{}:{}:{}:{},{}", s.net_a, s.net_b, bl, h.at.x, h.at.y),
+                        reference: pad_ref(&s.a),
+                        pin: s.a.clone(),
+                        net: s.net_a.clone(),
+                        layer: bl.clone(),
+                        x: xm,
+                        y: ym,
+                        at: true,
+                        ..Default::default()
+                    },
+                    fd::Anchor {
+                        doc: "file".into(),
+                        text: set.to_string(),
+                        uuid: format!("iso-short-b:{}:{}", s.b, s.net_b),
+                        reference: pad_ref(&s.b),
+                        pin: s.b.clone(),
+                        net: s.net_b.clone(),
+                        layer: bl,
+                        x: xm,
+                        y: ym,
+                        at: true,
+                        ..Default::default()
+                    },
+                ];
+                (d, ancs)
+            }
+            None => (
+                format!("Exact-geometry short between {} [{}] and {} [{}].", s.a, s.net_a, s.b, s.net_b),
+                vec![fd::Anchor { doc: "file".into(), text: set.to_string(), uuid: format!("iso-short:{}:{}", s.net_a, s.net_b), reference: pad_ref(&s.a), pin: s.a.clone(), net: s.net_a.clone(), ..Default::default() }],
+            ),
+        };
+        out.push(Finding {
+            source: source.to_string(),
+            severity: "error".into(),
+            rule: "gerber_iso_short".into(),
+            title: format!("Gerber short: {} [{}] – {} [{}]", s.a, s.net_a, s.b, s.net_b),
+            detail,
+            anchors,
+            fix: format!("Inspect the Gerber copper joining {} and {}, fix the layout/export clearance or sliver, and re-export the fab outputs", s.net_a, s.net_b),
+            ..Default::default()
+        });
+    }
+    for o in &r.opens {
+        let (detail, anchors) = match (o.gap_nm, o.at) {
+            (Some(g), Some(p)) => {
+                let (xm, ym) = gerber::iso_nm_mm(p);
+                (
+                    format!("Exact-geometry open ({} copper islands): nearest {:.0} nm apart by ({}, {}) nm ({xm:.3}, {ym:.3} mm).", o.islands, g, p.x, p.y),
+                    vec![fd::Anchor {
+                        doc: "file".into(),
+                        text: set.to_string(),
+                        uuid: format!("iso-open:{}:{}:{}:{},{}", o.net, o.a, o.b, p.x, p.y),
+                        reference: pad_ref(&o.a),
+                        pin: o.a.clone(),
+                        net: o.net.clone(),
+                        x: xm,
+                        y: ym,
+                        at: true,
+                        ..Default::default()
+                    }],
+                )
+            }
+            _ => (
+                format!("Exact-geometry open ({} copper islands): {} and {} have no connecting copper/barrel path.", o.islands, o.a, o.b),
+                vec![fd::Anchor {
+                    doc: "file".into(),
+                    text: set.to_string(),
+                    uuid: format!("iso-open:{}:{}:{}", o.net, o.a, o.b),
+                    reference: pad_ref(&o.a),
+                    pin: o.a.clone(),
+                    net: o.net.clone(),
+                    ..Default::default()
+                }],
+            ),
+        };
+        out.push(Finding {
+            source: source.to_string(),
+            severity: "error".into(),
+            rule: "gerber_iso_open".into(),
+            title: format!("Gerber open on {}: {} disconnected from {}", o.net, o.a, o.b),
+            detail,
+            anchors,
+            fix: format!("Inspect net {} between {} and {} (missing trace, unplated drill/via, or clear-polarity cut) and re-export the fab outputs", o.net, o.a, o.b),
+            ..Default::default()
+        });
+    }
+    if r.pads > 0 && !r.missing.is_empty() {
+        let shown: Vec<String> = r.missing.iter().take(12).cloned().collect();
+        let more = r.missing.len().saturating_sub(shown.len());
+        out.push(Finding {
+            source: source.to_string(),
+            severity: "error".into(),
+            rule: "gerber_iso_missing_pad".into(),
+            title: format!("Gerber missing {} schematic pin pad{}", r.missing.len(), if r.missing.len() == 1 { "" } else { "s" }),
+            detail: format!("Pins in the netlist with no matching copper pad: {}{}.", shown.join(", "), if more > 0 { format!(" (+{more} more)") } else { String::new() }),
+            anchors: vec![fd::Anchor { doc: "file".into(), text: set.to_string(), uuid: format!("iso-missing:{}", shown.join(",")), ..Default::default() }],
+            fix: "Sync the PCB from the schematic (update footprint pads) and re-export Gerbers with X2 attributes enabled".into(),
+            ..Default::default()
+        });
+    }
+    if r.verdict == iso_verify::Verdict::Inconclusive {
+        let detail = if r.undecided.is_empty() { "Extraction could not certify exact connectivity on the nanometre lattice.".into() } else { r.undecided.iter().take(6).cloned().collect::<Vec<_>>().join("; ") };
+        out.push(Finding {
+            source: source.to_string(),
+            severity: "warning".into(),
+            rule: "gerber_iso_inconclusive".into(),
+            title: "Gerber netlist isomorphism check inconclusive".into(),
+            detail,
+            anchors: vec![fd::Anchor { doc: "file".into(), text: set.to_string(), uuid: "iso-inconclusive".into(), ..Default::default() }],
+            fix: "Inspect the marginal contact or clear-stroke geometry in the Gerber export and re-export cleanly".into(),
+            ..Default::default()
+        });
+    }
+    out
+}
 /// Every finding of a project: ERC, DRC, then the other sources in their order.
 /// Lane J's standing warning (a runtime without `drc-zone-guard`, a board with filled zones) while J's review has not set its own
 /// source: its finding, as J words it, so a zero-error DRC is never shown as clean. Once the review ran, its findings stand instead.
@@ -447,9 +585,18 @@ async fn tick(hub: &Arc<Hub>) -> u64 {
     };
     if pros.is_empty() { return 60_000 }
     let mut sleep = TICK_MS * 5;
-    // Gerbers vs board's differences (kicad/gerber/compare.rs), made by the plot reader, into the one list as their own source
+    // Gerbers vs board's differences (kicad/gerber/compare.rs) + exact-geometry netlist checks (iso_verify.rs), made by the plot reader, into the one list as their own source
     let diffs: Vec<super::gerber::Diffs> = std::mem::take(&mut *super::gerber::DIFFS.lock().unwrap());
-    for (set, board, places, older) in diffs { let _ = set_findings(hub, &board, "gerbers", gerber_findings(&set, &places, older), json!({"label": "Gerbers vs board"})).await; }
+    let mut iso_reports = std::mem::take(&mut *super::gerber::ISO_REPORTS.lock().unwrap());
+    for (set, board, places, older) in diffs {
+        let mut fs = vec![];
+        if let Some(pos) = iso_reports.iter().position(|x| x.0 == set && x.1 == board) {
+            let rep = iso_reports.remove(pos).2;
+            fs.extend(iso_findings("gerbers", &set, &rep));
+        }
+        fs.extend(gerber_findings(&set, &places, older));
+        let _ = set_findings(hub, &board, "gerbers", fs, json!({"label": "Gerbers vs board"})).await;
+    }
     let (free, heavy, busy) = tokio::task::spawn_blocking(|| (free_mb(), heavy_job(), busy_now())).await.unwrap_or_default();
     let remote = remote_ready(hub).await;
     for (pro, files) in pros {
@@ -1317,6 +1464,27 @@ mod tests {
         assert_eq!(fd::counts(&s).error, 1); assert!(s[1..].iter().all(|f| f.severity == "info" && f.fix == REEXPORT));
         assert_eq!(fd::row_json(&s[0])["layer"], "B.Cu"); assert!(fd::row_json(&s[0]).get("at").is_none(), "the summary opens the comparison on its worst layer");
         assert!(fd::fix_message(&s[0], "/p/a.kicad_pro").starts_with("Re-export the fab outputs"), "{}", fd::fix_message(&s[0], "/p/a.kicad_pro"));
+    }
+    #[test] fn iso_findings_carry_exact_nm_coordinates_and_board_anchors() {
+        use super::super::gerber::iso_verify::{self, synth};
+        let cases = synth::cases();
+        let c2a = cases.iter().find(|c| c.id == "2a").unwrap();
+        let b2a = iso_verify::board_from_files(&c2a.fab, &|_| String::new());
+        let r2a = iso_verify::verify_gerber_netlist_iso(&b2a, &c2a.netlist);
+        let mut fs = iso_findings("gerbers", "/p/mfg/g", &r2a);
+        fd::assign_ids(&mut fs);
+        assert_eq!(fs.len(), 1);
+        assert_eq!((fs[0].severity.as_str(), fs[0].rule.as_str()), ("error", "gerber_iso_short"));
+        assert!(fs[0].title.contains("VCC") && fs[0].title.contains("SIG1"), "{}", fs[0].title);
+        assert!(fs[0].detail.contains("(102000000, 100500000) nm"), "{}", fs[0].detail);
+        assert_eq!(fs[0].anchors[0].layer, "F.Cu");
+        assert!(fs[0].anchors[0].at && (fs[0].anchors[0].x - 102.0).abs() < 1e-6 && (fs[0].anchors[0].y + 100.5).abs() < 1e-6);
+
+        let c3b = cases.iter().find(|c| c.id == "3b").unwrap();
+        let b3b = iso_verify::board_from_files(&c3b.fab, &|_| String::new());
+        let r3b = iso_verify::verify_gerber_netlist_iso(&b3b, &c3b.netlist);
+        let fs_open = iso_findings("outputs", "mfg/g", &r3b);
+        assert!(fs_open.iter().any(|f| f.rule == "gerber_iso_open" && f.severity == "error" && f.title.contains("GND") && f.detail.contains("nm")), "{fs_open:?}");
     }
     #[test] fn the_state_word() {
         let mut x = Src::default();

@@ -200,6 +200,7 @@ pub fn compact_tools_for_frontier(
             "fab_profile",
             "design_review",
             "design_review_judged",
+            "gerber_verify",
             "order_review",
         ];
         tools.retain(|t| {
@@ -251,6 +252,7 @@ fn concise_description(name: &str, has_kicad_files: bool) -> Option<&'static str
         "told_mark" => Some("Record a topic/event key as reported to the person to prevent duplicate updates."),
         "work_run" => Some("Start a long-running or detached shell job (optional named lock); Backplane wakes you on completion."),
         "order_review" => Some("Manufacturing review: `gate` (buy thread pre-export check), `check` (state none/stale/current + verdict/issues), or `record` (save verdict ok/issues + summary after review)."),
+        "gerber_verify" => Some("Exact integer-nanometre Gerber/Excellon-to-netlist isomorphism check (spanning-forest & Farkas certificates): reports certified/failed/inconclusive verdict, exact nm coordinates, net names, short chains, open gaps, ties, and missing pads."),
         _ => None,
     }
 }

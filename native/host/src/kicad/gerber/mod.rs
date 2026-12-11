@@ -6,6 +6,9 @@
 //! file and line (`notes`).
 pub mod compare;
 pub mod excellon;
+#[cfg(test)]
+mod iso_bench;
+pub mod iso_verify;
 pub mod names;
 pub mod rs274x;
 
@@ -36,7 +39,117 @@ pub fn notes_of(path: &str) -> Vec<String> { NOTES.lock().unwrap().iter().find(|
 /// long before the board's last change the set was made (ms; 0 not before)).
 pub type Diffs = (String, String, Vec<(String, compare::Place)>, u64);
 pub static DIFFS: std::sync::Mutex<Vec<Diffs>> = std::sync::Mutex::new(Vec::new());
+/// Exact-geometry Gerber-to-netlist reports (`iso_verify`) paired with a comparison, keyed by set path.
+pub static ISO_REPORTS: std::sync::Mutex<Vec<(String, String, iso_verify::Report)>> = std::sync::Mutex::new(Vec::new());
 fn cmp_board_is(path: &str) -> bool { path.starts_with(CMP) }
+
+/// Read a Gerber set (confined to canonical `root` when provided) into `iso_verify::Board`.
+pub fn iso_board_in(path: &Path, root: Option<&Path>) -> iso_verify::Board {
+    let paths = set_files_in(path, root);
+    let mut files: Vec<(String, String)> = vec![];
+    let mut jobs: Vec<(String, String)> = vec![];
+    for p in paths {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let Ok(bytes) = std::fs::read(&p) else { continue };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        if is_job(&name) { jobs.extend(job_functions(&text)); } else { files.push((name, text)); }
+    }
+    let function_of = |name: &str| -> String {
+        jobs.iter().find(|(p, _)| p.rsplit(['/', '\\']).next() == Some(name)).map(|(_, f)| f.clone()).unwrap_or_default()
+    };
+    iso_verify::board_from_files(&files, &function_of)
+}
+
+/// Run exact-geometry Gerber-to-netlist verification on a set (confined to `root` when provided).
+/// Returns `None` when the set has no copper layers or no Gerber X2 pad attributes (`TO.P`).
+pub fn iso_check_set_in(
+    set: &Path,
+    root: Option<&Path>,
+    netlist: Option<&iso_verify::Netlist>,
+    audit: Option<bool>,
+) -> Option<(iso_verify::Board, iso_verify::Report, &'static str)> {
+    let b = iso_board_in(set, root);
+    if b.layers.is_empty() || !iso_verify::has_x2_pads(&b) { return None }
+    let own;
+    let (sch, src) = match netlist {
+        Some(s) => (s, "provided"),
+        None => { own = iso_verify::Netlist::from_attrs(&b); (&own, "x2_attrs") }
+    };
+    let x = iso_verify::extract(&b);
+    let r = iso_verify::verify_with(&b, &x, sch, audit);
+    Some((b, r, src))
+}
+
+pub fn iso_board_layer(layer: &str) -> String {
+    if layer.starts_with("barrel ") { return "hole".into() }
+    let l = layer_of_name(layer);
+    if l == "Dwgs.User" { layer.to_string() } else { l }
+}
+pub fn iso_nm_mm(p: iso_verify::Pt) -> (f64, f64) { (p.x as f64 / 1e6, -(p.y as f64) / 1e6) }
+
+/// Machine-readable JSON payload for an `iso_verify::Report` (used by `gerber_verify` and `design_review`).
+pub fn iso_report_json(r: &iso_verify::Report, set: &str, netlist_source: &str, off_grid: usize) -> serde_json::Value {
+    use serde_json::json;
+    let verdict = match r.verdict {
+        iso_verify::Verdict::Certified => "certified",
+        iso_verify::Verdict::Failed => "failed",
+        iso_verify::Verdict::Inconclusive => "inconclusive",
+    };
+    let shorts: Vec<serde_json::Value> = r.shorts.iter().map(|s| {
+        let hop = iso_verify::crossing_hop(s);
+        let crossing_nm = hop.map(|h| json!({"x": h.at.x, "y": h.at.y}));
+        let crossing_board_mm = hop.map(|h| { let (x, y) = iso_nm_mm(h.at); json!({"x": x, "y": y}) });
+        let layer = hop.map(|h| h.layer.clone()).unwrap_or_default();
+        let board_layer = hop.map(|h| iso_board_layer(&h.layer)).unwrap_or_default();
+        let hops: Vec<serde_json::Value> = s.hops.iter().map(|h| json!({
+            "node": h.node, "layer": h.layer, "at_nm": {"x": h.at.x, "y": h.at.y}, "claims": h.claims
+        })).collect();
+        json!({
+            "a": s.a, "b": s.b, "net_a": s.net_a, "net_b": s.net_b,
+            "checked": s.checked, "tie": s.tie, "conductors": s.hops.len() + 1,
+            "layer": layer, "board_layer": board_layer,
+            "crossing_nm": crossing_nm, "crossing_board_mm": crossing_board_mm,
+            "hops": hops
+        })
+    }).collect();
+    let opens: Vec<serde_json::Value> = r.opens.iter().map(|o| {
+        let at_nm = o.at.map(|p| json!({"x": p.x, "y": p.y}));
+        let at_board_mm = o.at.map(|p| { let (x, y) = iso_nm_mm(p); json!({"x": x, "y": y}) });
+        json!({
+            "net": o.net, "a": o.a, "b": o.b, "islands": o.islands,
+            "gap_nm": o.gap_nm, "at_nm": at_nm, "at_board_mm": at_board_mm
+        })
+    }).collect();
+    json!({
+        "verdict": verdict,
+        "set": set,
+        "netlist_source": netlist_source,
+        "summary": iso_verify::describe(r),
+        "exact": r.exact,
+        "forest_ok": r.forest_ok,
+        "audited": r.audited,
+        "stats": {
+            "atoms": r.atoms,
+            "barrels": r.barrels,
+            "pads": r.pads,
+            "pad_atoms": r.pad_atoms,
+            "nets_schematic": r.nets_schematic,
+            "nets_copper": r.nets_copper,
+            "pairs": r.pairs,
+            "touch": r.touch,
+            "apart": r.apart,
+            "marginal": r.marginal,
+            "off_grid": off_grid
+        },
+        "ties": r.ties,
+        "shorts": shorts,
+        "opens": opens,
+        "missing_pads": r.missing,
+        "unlisted_pads": r.unlisted,
+        "undecided": r.undecided,
+        "notes": r.notes
+    })
+}
 
 /// A set as a plot, as the board viewer draws one (kicad/plotread.rs `read` sends a Gerber path here), with its note: the set, its age
 /// against the board, what did not read; compared with the board (a CMP path), the differences marked and counted.
@@ -72,6 +185,30 @@ pub fn plot_in(path: &str, root: Option<&Path>) -> super::plotgen::Read {
             let differ = layers.iter().filter(|l| l.removed + l.added > 0).count();
             if total == 0 { note.push_str(&format!(" · vs board: the same on {} layers", layers.len())) } else { warn = true; note.push_str(&format!(" · vs board: {total} difference{} on {differ} layer{}", if total == 1 { "" } else { "s" }, if differ == 1 { "" } else { "s" })) }
             set_counts(&set, layers.iter().map(|l| (l.name.clone(), l.removed, l.added)).collect());
+            // Complement the 25 µm raster diff with exact-geometry (nm) netlist isomorphism verification when X2 pads are present.
+            let iso_rep = if let Some((_, iso_r, _)) = iso_check_set_in(sp, root, None, None) {
+                match iso_r.verdict {
+                    iso_verify::Verdict::Certified => note.push_str(" · netlist certified"),
+                    iso_verify::Verdict::Failed => {
+                        warn = true;
+                        let mut parts = vec![];
+                        if !iso_r.shorts.is_empty() { parts.push(format!("{} short{}", iso_r.shorts.len(), if iso_r.shorts.len() == 1 { "" } else { "s" })); }
+                        if !iso_r.opens.is_empty() { parts.push(format!("{} open{}", iso_r.opens.len(), if iso_r.opens.len() == 1 { "" } else { "s" })); }
+                        if !iso_r.missing.is_empty() { parts.push(format!("{} missing pad{}", iso_r.missing.len(), if iso_r.missing.len() == 1 { "" } else { "s" })); }
+                        note.push_str(&format!(" · netlist: {}", parts.join(", ")));
+                    }
+                    iso_verify::Verdict::Inconclusive => {
+                        warn = true;
+                        note.push_str(" · netlist: inconclusive");
+                    }
+                }
+                Some(iso_r)
+            } else { None };
+            {
+                let mut i = ISO_REPORTS.lock().unwrap();
+                i.retain(|x| x.0 != set);
+                if let Some(rep) = iso_rep { i.push((set.clone(), b.clone(), rep)); }
+            }
             { let mut d = DIFFS.lock().unwrap(); d.retain(|x| x.0 != set); d.push((set.clone(), b.clone(), layers.iter().flat_map(|l| l.places.iter().map(|p| (l.name.clone(), p.clone()))).collect(), older)); }
             let mut items = r.items; items.extend(marks);
             (items, super::plotgen::GERBER | super::plotgen::DIFF)
@@ -401,6 +538,53 @@ mod tests {
             let empty_stamp = set_stamp_in(&base.join("empty-dir"), Some(&proj));
             assert_eq!(set_stamp_in(&linked, Some(&proj)), empty_stamp, "set_stamp_in must not enumerate files outside root");
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+    #[test] fn plot_in_complements_compare_with_exact_iso_verification() {
+        let base = crate::plat::tmp::dir("gerber-iso-plot");
+        let proj = base.join("proj");
+        let clean = proj.join("mfg/clean");
+        let sliver = proj.join("mfg/sliver");
+        let hairline = proj.join("mfg/hairline");
+        let nox2 = proj.join("mfg/nox2");
+        for d in [&clean, &sliver, &hairline, &nox2] { std::fs::create_dir_all(d).unwrap(); }
+        std::fs::write(proj.join("b.kicad_pro"), "{}").unwrap();
+        std::fs::write(proj.join("b.kicad_pcb"), "(kicad_pcb)").unwrap();
+        let cases = iso_verify::synth::cases();
+        let write_case = |dir: &Path, id: &str| {
+            let c = cases.iter().find(|c| c.id == id).unwrap();
+            for (name, body) in &c.fab { std::fs::write(dir.join(name), body).unwrap(); }
+            c
+        };
+        let _c1a = write_case(&clean, "1a");
+        let _c2a = write_case(&sliver, "2a");
+        let c3b = write_case(&hairline, "3b");
+        std::fs::write(nox2.join("b-F_Cu.gbr"), "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.25*%\nD10*\nX0Y0D03*\nM02*\n").unwrap();
+
+        let pcb = proj.join("b.kicad_pcb").to_string_lossy().into_owned();
+        // Clean certified set: viewer note reports netlist certified, zero iso findings
+        let super::super::plotgen::Read::Plot(p_clean, _) = plot_in(&cmp_path(&clean.to_string_lossy(), &pcb), Some(&proj)) else { panic!("expected plot") };
+        assert!(p_clean.note.contains("netlist certified"), "{}", p_clean.note);
+        // 100 nm sliver short: viewer warns and ISO_REPORTS carries exact nm coordinates + net names
+        let super::super::plotgen::Read::Plot(p_sliv, _) = plot_in(&cmp_path(&sliver.to_string_lossy(), &pcb), Some(&proj)) else { panic!("expected plot") };
+        assert!(p_sliv.warn && p_sliv.note.contains("netlist: 1 short"), "warn={} note={}", p_sliv.warn, p_sliv.note);
+        let rep = ISO_REPORTS.lock().unwrap().iter().find(|x| x.0 == sliver.to_string_lossy()).map(|x| x.2.clone()).unwrap();
+        assert_eq!((rep.verdict, rep.shorts.len()), (iso_verify::Verdict::Failed, 1));
+        assert_eq!((rep.shorts[0].net_a.as_str(), rep.shorts[0].net_b.as_str()), ("VCC", "SIG1"));
+        let hop = iso_verify::crossing_hop(&rep.shorts[0]).unwrap();
+        assert_eq!((hop.at.x, hop.at.y), (102000000, 100500000));
+        assert_eq!(iso_board_layer(&hop.layer), "F.Cu");
+
+        // 20 um LPC hairline open: iso_report_json reports exact nm gap and net
+        let (b_hair, r_hair, src) = iso_check_set_in(&hairline, Some(&proj), Some(&c3b.netlist), None).unwrap();
+        assert_eq!((src, r_hair.verdict), ("provided", iso_verify::Verdict::Failed));
+        let j = iso_report_json(&r_hair, "mfg/hairline", src, b_hair.off_grid);
+        assert_eq!(j["verdict"], "failed");
+        assert_eq!(j["opens"][0]["net"], "GND");
+        assert!(j["opens"][0]["at_nm"]["x"].is_i64() && j["opens"][0]["gap_nm"].is_f64());
+
+        // Non-X2 Gerbers: skipped cleanly (no false missing-pad errors)
+        assert!(iso_check_set_in(&nox2, Some(&proj), None, None).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

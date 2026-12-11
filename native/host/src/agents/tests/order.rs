@@ -382,3 +382,74 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     assert!(!crate::plan::defs().iter().any(|d| d["description"].as_str().unwrap_or("").contains("ApprovePlan")));
     r.ag.shutdown();
 }
+#[tokio::test(flavor = "multi_thread")] async fn gerber_verify_and_design_review_expose_exact_shorts_and_opens() {
+    use crate::files::kicad::gerber::iso_verify::synth;
+    let r = rig("or-gerber-iso", "result", SESSION_OK).await; let dir = cwd(&r.ag).await;
+    r.ag.add_tools(std::sync::Arc::new(crate::review::Tools(r.hub.clone())));
+    assert!(names(&r.ag).await.contains(&"gerber_verify".to_string()));
+    std::fs::write(dir.join("a.kicad_pro"), "{}").unwrap();
+    std::fs::write(dir.join("a.kicad_pcb"), "(kicad_pcb\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(2 \"B.Cu\" signal)\n\t)\n)\n").unwrap();
+
+    let cases = synth::cases();
+    let write_case = |rel: &str, id: &str| {
+        let out = dir.join(rel); std::fs::create_dir_all(&out).unwrap();
+        let c = cases.iter().find(|c| c.id == id).unwrap();
+        for (name, body) in &c.fab { std::fs::write(out.join(name), body).unwrap(); }
+        c
+    };
+    let _c1a = write_case("mfg/clean", "1a");
+    let _c2a = write_case("mfg/sliver", "2a");
+    let c5a = write_case("mfg/swap", "5a");
+    let mut net_lines = String::new();
+    for (k, net) in c5a.netlist.nets.iter().enumerate() {
+        let pins: Vec<String> = c5a.netlist.pin_net.iter().filter(|(_, &n)| n == k).map(|((rf, p), _)| format!("{rf}.{p}")).collect();
+        if !pins.is_empty() { net_lines.push_str(&format!("{net}: {}\n", pins.join(" "))); }
+    }
+    std::fs::write(dir.join("mfg/swap/sch.net"), &net_lines).unwrap();
+    let nox2 = dir.join("mfg/nox2"); std::fs::create_dir_all(&nox2).unwrap();
+    std::fs::write(nox2.join("b-F_Cu.gbr"), "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.25*%\nD10*\nX0Y0D03*\nM02*\n").unwrap();
+
+    // 1. Clean set certifies
+    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/clean"})).await; assert!(ok, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["verdict"], "certified", "{v}");
+    assert_eq!(v["shorts"].as_array().unwrap().len(), 0);
+    assert_eq!(v["opens"].as_array().unwrap().len(), 0);
+    assert!(v["exact"] == true && v["forest_ok"] == true);
+
+    // 2. 100 nm sliver short fails with exact nm coordinates & net names
+    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/sliver", "audit": true})).await; assert!(ok, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["verdict"], "failed", "{v}");
+    assert_eq!(v["audited"], true);
+    let sh = &v["shorts"][0];
+    assert_eq!(sh["net_a"], "VCC"); assert_eq!(sh["net_b"], "SIG1");
+    assert_eq!(sh["crossing_nm"]["x"], 102000000); assert_eq!(sh["crossing_nm"]["y"], 100500000);
+    assert_eq!(sh["checked"], true);
+
+    // 3. Explicit netlist file catches schematic-vs-Gerber pin swap (shorts + opens)
+    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/swap", "netlist": "mfg/swap/sch.net"})).await; assert!(ok, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!((v["verdict"].as_str(), v["netlist_source"].as_str()), (Some("failed"), Some("file")));
+    assert_eq!(v["shorts"].as_array().unwrap().len(), 2);
+    assert_eq!(v["opens"].as_array().unwrap().len(), 2);
+
+    // 4. Non-X2 Gerbers skip cleanly rather than emitting false missing-pad errors
+    let (ok, t) = call(&r.ag, "gerber_verify", json!({"path": "mfg/nox2"})).await; assert!(ok, "{t}");
+    let v: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(v["verdict"], "skipped", "{v}");
+
+    // 5. Path traversal outside project root is rejected
+    let (ok, _) = call(&r.ag, "gerber_verify", json!({"path": "../.."})).await; assert!(!ok, "must refuse paths outside project root");
+
+    // 6. design_review (save scope) automatically runs iso_verify on mfg/'s active set
+    for old in ["mfg/clean", "mfg/swap", "mfg/nox2"] { std::fs::remove_dir_all(dir.join(old)).unwrap(); }
+    let (ok, t) = call(&r.ag, "design_review", json!({"scope": "save"})).await; assert!(ok, "{t}");
+    let dr: Value = serde_json::from_str(&t).unwrap();
+    assert_eq!(dr["verdict"], "issues", "{dr}");
+    assert_eq!(dr["gerber_iso"]["verdict"], "failed", "{dr}");
+    assert!(dr["findings"].as_array().unwrap().iter().any(|f| f["source"] == "outputs" && f["rule"] == "gerber_iso_short" && f["severity"] == "error" && f["detail"].as_str().unwrap_or("").contains("(102000000, 100500000) nm")), "{dr}");
+    let md = std::fs::read_to_string(dir.join(".backplane/review.md")).unwrap();
+    assert!(md.contains("Gerber netlist") && md.contains("Gerber short:"), "{md}");
+    r.ag.shutdown();
+}
