@@ -1,6 +1,6 @@
 [package]
 name = "bp-wasm-core"
-version = "0.16.4"
+version = "0.17.0"
 edition = "2021"
 publish = false
 description = "Pure Rust wasm32-unknown-unknown core for Backplane Browser WASM mode (KiCad PCB/Schematic 2D plots & facts, SolidCraft .sc container parser, GLB mesh decoder)."

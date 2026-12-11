@@ -1,6 +1,6 @@
 [package]
 name = "backplane-guard"
-version = "0.16.4"
+version = "0.17.0"
 edition = "2021"
 publish = false
 description = "`backplane`: keeps a Backplane hub running and restarts it on Windows, Linux and macOS, pairs devices, and is the client of Backplane's cloud relay (`backplane cloud`). Shares no code with the hub, so a broken hub build cannot break its own recovery."
