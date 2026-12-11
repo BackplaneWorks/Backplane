@@ -322,6 +322,22 @@ pub fn path_stem(s: &str) -> &str {
     }
 }
 
+/// A worktree path's main-checkout equivalent (`<main>/.backplane/worktrees/<name>/<rest>` is `<main>/<rest>`), compared normalised: the
+/// hub's kicad/canonical.rs `main_of`. Anything else as it is.
+fn main_of(p: &str) -> String {
+    let n = norm_path(p);
+    match n.find("/.backplane/worktrees/") {
+        Some(i) => { let after = &n[i + "/.backplane/worktrees/".len()..]; match after.split_once('/') { Some((_, rest)) if !rest.is_empty() => format!("{}/{rest}", &n[..i]), _ => n[..i].to_string() } }
+        None => n,
+    }
+}
+/// Whether a pane's root and the viewer's are one design's: the same folder however it is spelled, or a thread's worktree and the main
+/// checkout its hardware project's design is shown from (the hub's design_root). Windows QA F2 (0.17): KiCad opened from the worktree's
+/// board, the project became hardware, the page moved to the main checkout, and the pane left as if the person had gone to another thread.
+pub fn same_design_root(pane_root: &str, viewer_root: &str) -> bool {
+    norm_path(pane_root) == norm_path(viewer_root) || main_of(pane_root) == norm_path(viewer_root)
+}
+
 /// Whether a pane opened for `(pane_proj, pane_root, pane_pid)` belongs to the viewer showing `(viewer_key, cur_pid)`.
 pub fn belongs_to(pane_proj: &str, pane_root: &str, pane_pid: &str, viewer_key: &str, cur_pid: &str) -> bool {
     if is_far_project(pane_pid) || is_far_project(cur_pid) {
@@ -330,7 +346,7 @@ pub fn belongs_to(pane_proj: &str, pane_root: &str, pane_pid: &str, viewer_key: 
         }
     }
     if let Some(vr) = root_of(viewer_key) {
-        if !pane_root.is_empty() { return norm_path(pane_root) == norm_path(&vr) }
+        if !pane_root.is_empty() { return same_design_root(pane_root, &vr) }
     }
     if let Some(vp) = project_of(viewer_key) {
         let nr = norm_path(pane_root);
@@ -3349,7 +3365,7 @@ mod tests {
         let (proj, root) = edit_target(&serde_json::Value::Null, key, "").unwrap();
         assert_eq!(warm_target(proj, root), "/p/Day_11/Day_11.kicad_pcb");
     }
-    use super::{belongs_to, edit_target, frame_for, hub_open_step, nc, path_stem, pick, project_of, root_of, waiting, waiting_on, warm_target};
+    use super::{belongs_to, edit_target, frame_for, hub_open_step, nc, path_stem, pick, project_of, root_of, same_design_root, waiting, waiting_on, warm_target};
     use serde_json::{json, Value};
     #[test] fn an_overlay_from_a_key_in_kicad_gives_the_keyboard_back_only_where_it_was_opened() {
         use super::{loan_back, Loan};
@@ -3476,6 +3492,19 @@ mod tests {
         assert_eq!(path_stem(r"C:\bp\run.1\proj\amp.kicad_pro"), r"C:\bp\run.1\proj\amp");
         assert!(!belongs_to("/tmp/bp-kembed-xr.lVLR/editors1/proj", "", "p1", "0|/tmp/bp-kembed-xr.lVLR/other|", "p2"));
         assert!(belongs_to(r"C:\bp\proj\amp.kicad_pcb", r"C:\bp\proj", "p1", "1|c:/bp/proj|c:/bp/proj/amp.kicad_sch", "p1"));
+    }
+    /// Windows QA F2 (0.17): KiCad opened from a thread's worktree board (`E:\…\first-board\.backplane\worktrees\w`); the project became
+    /// hardware and the page moved to the main checkout (`0|E:/…/first-board|`). The pane is that page's, not another thread's.
+    #[test] fn a_pane_opened_on_the_worktree_twin_belongs_to_the_main_checkouts_page() {
+        let wt = r"E:\bpqa\home\Backplane\first-board\.backplane\worktrees\backplane-42b232ed";
+        let pcb = format!(r"{wt}\boards\ecc83\ecc83-pp.kicad_pcb");
+        assert!(belongs_to(&pcb, wt, "p1", "0|E:/bpqa/home/Backplane/first-board|", "p1"));
+        assert!(belongs_to(&pcb, wt, "p1", r"0|E:\bpqa\home\Backplane\first-board\|", "p1"), "however the root is written");
+        assert!(same_design_root("/p/first-board/.backplane/worktrees/w", "/p/first-board"));
+        assert!(same_design_root("/p/first-board/.backplane/worktrees/w/boards", "/p/first-board/boards"));
+        assert!(!same_design_root("/p/first-board/.backplane/worktrees/w", "/p/other"), "another project's main checkout");
+        assert!(!same_design_root("/p/first-board", "/p/first-board/.backplane/worktrees/w"), "main to a worktree is not the hub's move");
+        assert!(!belongs_to(&pcb, wt, "p1", "0|E:/bpqa/home/Backplane/second-board|", "p2"), "another project");
     }
     #[test] fn switching_rail_pages_in_same_project_keeps_the_editor_pane() {
         assert!(belongs_to("/p/amp/amp.kicad_pcb", "/p/amp", "p1", "1|/p/amp|/p/amp/amp.kicad_sch", "p1"), "board -> schematic");

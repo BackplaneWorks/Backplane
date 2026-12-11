@@ -2739,6 +2739,7 @@ gpui.go.forward	Go forward	進む	Ir adelante
 gpui.c.commit	Commit	コミット	Commit
 gpui.c.diff.cut	… the rest of the diff is not shown	… 差分の残りは表示されていません	… el resto del diff no se muestra
 gpui.c.loading.board	Loading the board…	基板を読み込み中…	Cargando la placa…
+gpui.c.loading.stalled	Nothing has arrived for this page after {secs} s. Retry asks for it again.	{secs}秒たってもこのページの内容が届きません。再試行でもう一度要求します。	No ha llegado nada para esta página tras {secs} s. Reintentar la vuelve a pedir.
 gpui.c.loading.schematic	Loading the schematic…	回路図を読み込み中…	Cargando el esquemático…
 gpui.c.loading.gerbers	Loading the Gerbers…	ガーバーを読み込み中…	Cargando los Gerber…
 gpui.c.opening	Opening…	開いています…	Abriendo…
@@ -7696,6 +7697,9 @@ gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cam
 
     /// gpui.dl.failed = {name}: download failed: {why}
     static func gpui_dl_failed(name: String, why: String) -> String { f("gpui.dl.failed", ["name": name, "why": why]) }
+
+    /// gpui.c.loading.stalled = Nothing has arrived for this page after {secs} s. Retry asks for it again.
+    static func gpui_c_loading_stalled(secs: String) -> String { f("gpui.c.loading.stalled", ["secs": secs]) }
 
     /// gpui.c.kicad.open.on = Open in KiCad on {machine}
     static func gpui_c_kicad_open_on(machine: String) -> String { f("gpui.c.kicad.open.on", ["machine": machine]) }

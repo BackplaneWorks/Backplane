@@ -13,16 +13,31 @@ fn dir_of(p: &str) -> &str { p.rsplit_once('/').map_or("", |x| x.0) }
 fn under(p: &str, dir: &str) -> bool { !dir.is_empty() && p.starts_with(&format!("{dir}/")) }
 
 /// `<main>/.backplane/worktrees/<name>/<rest>` split as (main, rest); None outside a worktree.
-pub fn split_worktree(p: &str) -> Option<(String, String)> {
+pub fn split_worktree(p: &str) -> Option<(String, String)> { split_worktree_in(p, cfg!(windows)) }
+fn split_worktree_in(p: &str, windows: bool) -> Option<(String, String)> {
     // on Windows a worktree's path may come with "\\" (a folder read back from the system): found in either spelling, the parts kept as given
-    let q = if cfg!(windows) { p.replace('\\', "/") } else { p.to_string() };
+    let q = if windows { p.replace('\\', "/") } else { p.to_string() };
     let i = q.find(MARK)?; let (main, after) = (&p[..i], &p[i + MARK.len()..]);
-    let rest = after.split_once(|c| c == '/' || (cfg!(windows) && c == '\\')).map_or("", |x| x.1);
+    let rest = after.split_once(|c| c == '/' || (windows && c == '\\')).map_or("", |x| x.1);
     Some((main.to_string(), rest.to_string()))
 }
 /// A path's main-folder equivalent: a worktree path with the `worktrees/<name>` step removed.
-pub fn main_of(p: &str) -> String {
-    match split_worktree(p) { Some((m, r)) if !r.is_empty() => format!("{m}/{r}"), Some((m, _)) => m, None => p.to_string() }
+pub fn main_of(p: &str) -> String { main_of_in(p, cfg!(windows)) }
+/// `main_of` with the platform given (the Windows spelling is tested on every platform). On Windows the remainder is written with the
+/// separator the main folder's own spelling uses: `E:\p\.backplane\worktrees\w\boards\b.kicad_pro` is `E:\p\boards\b.kicad_pro`, never
+/// `E:\p/boards\b.kicad_pro` (Windows QA F2, 0.17: the embedded KiCad's project read back mixed, and every path compared against it had to
+/// guess). A path given in one spelling comes back in that spelling.
+fn main_of_in(p: &str, windows: bool) -> String {
+    match split_worktree_in(p, windows) {
+        Some((m, r)) if !r.is_empty() => {
+            if !windows { return format!("{m}/{r}") }
+            let sep = if m.contains('\\') && !m.contains('/') { '\\' } else { '/' };
+            let r = r.replace(if sep == '\\' { '/' } else { '\\' }, &sep.to_string());
+            format!("{m}{sep}{r}")
+        }
+        Some((m, _)) => m,
+        None => p.to_string(),
+    }
 }
 /// The canonical files a working folder's KiCad work belongs to: the main folder's, always.
 pub fn for_cwd(cwd: &str) -> Files { project::read(&main_of(cwd)) }
@@ -482,6 +497,20 @@ pub fn bring_back(main: &str, wt: &str, thread: &str, stamp: &str) -> Result<(St
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Windows QA F2 (0.17): a worktree board named with "\" came back as `E:\p/boards\b\b.kicad_pro`.
+    #[test] fn a_windows_worktree_path_maps_to_main_in_one_spelling() {
+        let back = r"E:\bpqa\home\first-board\.backplane\worktrees\backplane-42b232ed\boards\ecc83\ecc83-pp.kicad_pcb";
+        assert_eq!(main_of_in(back, true), r"E:\bpqa\home\first-board\boards\ecc83\ecc83-pp.kicad_pcb");
+        let fwd = "E:/bpqa/home/first-board/.backplane/worktrees/backplane-42b232ed/boards/ecc83/ecc83-pp.kicad_pcb";
+        assert_eq!(main_of_in(fwd, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pcb");
+        // a forward-slash root with a file part read back from the system: the main folder's spelling wins
+        let mixed = r"E:/bpqa/home/first-board/.backplane/worktrees/w\boards\ecc83\ecc83-pp.kicad_pro";
+        assert_eq!(main_of_in(mixed, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pro");
+        assert_eq!(main_of_in(r"E:\p\.backplane\worktrees\w", true), r"E:\p", "the worktree itself is the main folder");
+        assert_eq!(main_of_in(r"E:\p\boards\b.kicad_pcb", true), r"E:\p\boards\b.kicad_pcb", "outside a worktree: as given");
+        // elsewhere a "\" is a file name's own character, not a separator
+        assert_eq!(main_of_in("/p/.backplane/worktrees/w/boards/a.kicad_pcb", false), "/p/boards/a.kicad_pcb");
+    }
     #[test] fn altium_files_are_design_documents() {
         for f in ["hw/Board.PcbDoc", "Top.SchDoc", "x.PrjPcb", "lib/parts.SchLib", "lib/parts.PcbLib", "out.OutJob"] { assert!(is_design(f), "{f}") }
         for f in ["History/Board.PcbDoc.zip", "hw/History/Top~1.SchDoc", "__Previews/Top.SchDocPreview"] { assert!(!is_design(f), "{f}") }

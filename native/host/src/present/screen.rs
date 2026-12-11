@@ -1587,10 +1587,15 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
     // The connection's watch set follows the thread shown: on a selection (the thread is not the one this session last drew: a first request, a return from
     // another thread whose page may have replaced the set) a stored layout of several tiles sends its set whole; the hub keeps what stays.
     if action.is_empty() && !thread.is_empty() {
-        if text(&session["drafts"],"@view.on")!=thread && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("kicad.watch.set"))) {
+        let stayed=text(&session["drafts"],"@view.on")==thread;
+        if !stayed && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("kicad.watch.set"))) {
             if let Some((c,rid))=super::viewer::selection_set(st,hub,&session) { cmds.push(c); session["rid"]=json!(rid); }
         }
         session["drafts"]["@view.on"]=json!(thread);
+        // the page on show was watched from a folder the thread's design is no longer shown from (it became a hardware project: viewer::rewatch_moved)
+        if stayed && text(&session,"sel")==thread && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("\"kicad.watch"))) {
+            if let Some(o)=super::viewer::rewatch_moved(st,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
+        }
     }
     let (shown_thread, out_picker_agents)=if thread.is_empty() { (Value::Null, None) }else{
         if !p["window"].is_object() { return refused("window.missing") }
