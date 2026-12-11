@@ -6095,6 +6095,8 @@ push.ui.scope.phone.note	These switches apply only to this phone. Categories bel
 push.ui.scope.all	All my phones	すべてのスマートフォン	Todos mis teléfonos
 gpui.detach.window.title	{what} — Viewer · Backplane	{what} — ビューア · Backplane	{what} — Visor · Backplane
 gpui.detach.window.title.none	Viewer · Backplane	ビューア · Backplane	Visor · Backplane
+gpui.window.title	{what} — Backplane	{what} — Backplane	{what} — Backplane
+gpui.window.title.none	Backplane	Backplane	Backplane
 gpui.detach.dock	Dock back	メインに戻す	Volver a acoplar
 gpui.detach.dock.tip	Dock the viewer back into the main window	ビューアをメインウィンドウに戻す	Volver a acoplar el visor en la ventana principal
 gpui.detach.dock.where	Put the viewer back beside the thread in the main window	ビューアをメインウィンドウのスレッドの横に戻す	Devolver el visor junto al hilo en la ventana principal
@@ -10073,6 +10075,9 @@ gpui.files.ed.unsaved.changes	● Unsaved changes	● 未保存の変更	● Cam
 
     /// gpui.detach.window.title = {what} — Viewer · Backplane
     static func gpui_detach_window_title(what: String) -> String { f("gpui.detach.window.title", ["what": what]) }
+
+    /// gpui.window.title = {what} — Backplane
+    static func gpui_window_title(what: String) -> String { f("gpui.window.title", ["what": what]) }
 
     /// gpui.machines.provider.ready = {provider} is signed in for Uberbot. Other agents are optional.
     static func gpui_machines_provider_ready(provider: String) -> String { f("gpui.machines.provider.ready", ["provider": provider]) }
