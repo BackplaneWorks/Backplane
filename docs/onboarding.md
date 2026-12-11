@@ -1,6 +1,6 @@
 # Setting up Backplane
 
-This guide follows the setup Backplane runs the first time you open it on a computer, on Linux, macOS and Windows. It has five steps. Every step can be skipped, and setup resumes where you left it. Phones have no setup: they pair with a computer's hub and open your uberbot.
+This guide follows the setup Backplane runs the first time you open it on a computer, on Linux, macOS and Windows. It has seven steps and Done. Every step can be skipped, and setup resumes where you left it. Phones have no setup: they pair with a computer's hub and open your uberbot.
 
 ## Install
 
@@ -48,7 +48,7 @@ The destination must be empty or missing, so run this before the first launch.
 
 ## What setup does
 
-Setup opens after the hub starts. The list on the left shows the six steps and Done, and the line above each step's title counts them (1 of 6 to 6 of 6; Done has no number). A filled square is done, a dash is skipped and an empty square is still to do.
+Setup opens after the hub starts. The list on the left shows the seven steps and Done, and the line above each step's title counts them (1 of 8 to 7 of 8; Done has no number). A filled square is done, a dash is skipped and an empty square is still to do.
 
 | Control | What it does |
 | --- | --- |
@@ -68,7 +68,11 @@ Where your data is kept, with Choose another, and the anonymous-usage switch. Th
 
 When this computer has Backplane 0.14 data, Welcome also offers to copy it: Count reads the 0.14 log and changes nothing, Import copies projects, threads, bots, rooms and settings, and Import with keys also copies the vault and your Claude and Codex sign-ins. The 0.14 folder is only read.
 
-## 2. Agents
+## 2. Sign in
+
+How will you sign in? Two cards of equal weight: **Backplane Enterprise** (your organization's providers, policy and settings, already set up; Sign in opens your browser and the screen updates when you finish there) or **Local** (your own provider logins, no account needed). With Enterprise, the steps your organization manages are skipped for you; signing out brings them back.
+
+## 3. Agents
 
 Backplane runs command-line agents on the machine with the hub. You need one. The step is one list: Claude Code, Codex, Antigravity and Grok Build, with More agents folded under them (Muse Code, OpenCode, Pi, Oh My Pi). Each row says Install, Connect, or who it is connected as.
 
@@ -97,12 +101,12 @@ Press Install. Codex needs no Node: Backplane downloads Codex's standalone relea
 
 These agents sign in within a terminal, and Backplane cannot check that sign-in; the row shows the command with Copy. An agent that is not signed in says so in its first reply.
 
-## 3. Design tools
+## 4. Design tools
 
 Rows for **KiCad**, **SolidCraft**, and **FreeCAD**: found with version, Install, or Locate it. The step is done once KiCad and Git run; SolidCraft and FreeCAD are for mechanical parts and never hold it open.
 
 - **KiCad**: Setup installs Backplane KiCad by itself when no KiCad is found and a package exists for the computer: Linux x64, macOS on Apple silicon and Windows x64. It checks the download against the pinned checksum and the release's list, unpacks it in a staging folder and moves it into `<home>/kicad/<version>` (`%LOCALAPPDATA%\Backplane\kicad\<version>` on Windows), with no administrator password. The row shows the progress and ends with the version; a failure shows its reason and Try again. Where no package exists (Linux ARM64, Intel Macs) the row says so and offers the stock download. With stock KiCad found, one press installs Backplane KiCad beside it. Releases: <https://github.com/BackplaneWorks/Backplane_KiCad/releases>. Stock KiCad 9 or later is enough to plot and export; agents edit a board in a running KiCad only with Backplane KiCad.
-- **SolidCraft**: Backplane's embedded desktop CAD editor and headless 3D/MCP engine (`v0.56.0`, Apache-2.0/MIT). One press installs the pinned release into `<home>/solidcraft/<version>` after checking both the pinned digest and `SHA256SUMS.txt`. Linux (x64, ARM64) and Windows (x64) install both `solidcraft` (embedded CAD pane) and `solidcraft-cli` (MCP + headless snapshots/evaluation). On macOS, Backplane installs `solidcraft-cli` automatically for agent MCP and headless renders while the GUI opens only if installed separately. Missing SolidCraft never blocks setup and can also be installed later from Settings › CAD or directly from an empty CAD pane.
+- **SolidCraft**: Backplane's embedded desktop CAD editor and headless 3D/MCP engine (`v0.56.0`, Apache-2.0/MIT). One press installs the pinned release into `<home>/solidcraft/<version>` after checking both the pinned digest and `SHA256SUMS.txt`. Linux (x64, ARM64) and Windows (x64) install both `solidcraft` (embedded CAD pane) and `solidcraft-cli` (MCP + headless snapshots/evaluation). On macOS, one press installs `solidcraft-cli` (about 227 MB) for agent MCP and headless renders; the CAD window opens only if SolidCraft is installed separately. Missing SolidCraft never blocks setup and can also be installed later from Settings › CAD or directly from an empty CAD pane.
 - **FreeCAD**: Installs with one press through winget on Windows when it is there, and opens its download page otherwise.
 
 | System | KiCad | FreeCAD |
@@ -114,7 +118,11 @@ Rows for **KiCad**, **SolidCraft**, and **FreeCAD**: found with version, Install
 
 If a tool is somewhere else, give the full path to `kicad-cli` or `freecadcmd` under Locate KiCad or Locate FreeCAD, then press Use this path.
 
-## 4. Where your uberbot lives
+## 5. Your assistant
+
+Name your main assistant (your uberbot) and pick its cat and colour. Say hello makes it; once it exists, Save renames or recolours it.
+
+## 6. Always-on
 
 Always-on keeps your uberbot, reminders, bots and phone alerts running while this computer sleeps. Hardware and code still run here. Three options:
 
@@ -124,7 +132,7 @@ Always-on keeps your uberbot, reminders, bots and phone alerts running while thi
 
 docs/ALWAYS-ON.md has the design. In this build the last two are being finished; the step says so.
 
-## 5. First project
+## 7. First project
 
 A project is a folder, usually with a KiCad project in it. Give a folder that exists, or a new path, and press Create. In a git repository, each thread works in its own worktree. Then type a first message and press Start: it opens a thread with an agent in that project.
 
@@ -152,8 +160,8 @@ Open Settings, Setup. It lists each step as done, skipped or not done, with Go b
 
 ## For developers
 
-The steps are in `native/host/src/present/onboard.rs`; step 4's rows and presses are in `present/onboard_alwayson.rs`. To add a system, add an entry to `PLATFORMS` and a default home in `native/gpui/src/launch.rs`, then add its install commands to each `Agent`. The tests check the words of every entry. Windows is not in the list yet because there is no Windows machine to test on. `settings/onboard.rs` runs the checks and keeps them in the setting `onboard.checks`. The GPUI client draws setup in `native/gpui/src/screens/onboard.rs`, and the first window is `screens/first.rs`. Phones draw no setup: `onboard.view` answers no step, and `onboard.act` only carries out the 0.14 import card's buttons. The keys sheet is `native/gpui/src/screens/keysheet.rs`, from `keys::TABLE`.
+The steps are in `native/host/src/present/onboard.rs`; the Sign in step is `present/onboard_cloud.rs`, Your assistant is `present/onboard_uber.rs`, and Always-on's rows and presses are in `present/onboard_alwayson.rs`. To add a system, add an entry to `PLATFORMS` and a default home in `native/gpui/src/launch.rs`, then add its install commands to each `Agent`. The tests check the words of every entry. Windows is not in the list yet because there is no Windows machine to test on. `settings/onboard.rs` runs the checks and keeps them in the setting `onboard.checks`. The GPUI client draws setup in `native/gpui/src/screens/onboard.rs`, and the first window is `screens/first.rs`. Phones draw no setup: `onboard.view` answers no step, and `onboard.act` only carries out the 0.14 import card's buttons. The keys sheet is `native/gpui/src/screens/keysheet.rs`, from `keys::TABLE`.
 
 All text follows the [unslop skill](https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md). The test `every_word_follows_unslop` checks each string on each system.
 
-`test/onboarding/run.sh` runs the first launch from a blank home in a private X server, with stand-in agents and real keys, and walks the five steps.
+`test/onboarding/run.sh` runs the first launch from a blank home in a private X server, with stand-in agents and real keys, and walks the seven steps and Done.
