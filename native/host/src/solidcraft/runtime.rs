@@ -188,7 +188,7 @@ pub async fn publish(hub: &Arc<Hub>) -> Runtime {
     *path_setting().lock().unwrap() = set.clone();
     let r = tokio::task::spawn_blocking(move || find(&home)).await.unwrap_or_default();
     let mut v = r.to_json(); v["offer"] = offer(here(), &parent(&hub.cfg.home)); v["set"] = json!(set);
-    hub.set_info("solidcraft.runtime", &v.to_string()).await;
+    hub.set_info("solidcraft.runtime", &v.to_string()).await; hub.bump_views();
     r
 }
 pub fn start(hub: &Arc<Hub>) {
@@ -296,8 +296,12 @@ pub async fn fetch(base: &str, parent: &Path, p: &'static Pin, mut say: impl FnM
     let _ = std::fs::remove_file(&pkg); let _ = std::fs::remove_dir(parent.join(".partial"));
     Ok(dir)
 }
+/// Info `solidcraft.install` as it moves. An info key is not in the log, so open views are told to ask again (`bump_views`), as KiCad's install
+/// does: setup's Design tools row and Settings follow each step to `done` or `failed`, and never wait on something else to redraw them (they stayed on
+/// "Downloading: 44 of 166 MB" minutes after SolidCraft was in place, until the KiCad install moved the page).
 async fn say_state(hub: &Arc<Hub>, state: &str, note: &str, done: u64, total: u64) {
     hub.set_info("solidcraft.install", &json!({"state": state, "note": note, "version": VERSION, "done": done, "total": total}).to_string()).await;
+    hub.bump_views();
 }
 /// `editor.solidcraft.install {consent:true}`: starts the install and returns at once; info `solidcraft.install` follows it
 /// (`running` with bytes, then `done` or `failed` with why), and `solidcraft.runtime` says the programs when it is done.
@@ -443,6 +447,32 @@ mod tests {
         let out = std::process::Command::new(r.cli.unwrap()).arg("--version").env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").output().unwrap();
         assert!(String::from_utf8_lossy(&out.stdout).contains(VERSION));
         assert!(!parent.join(".partial").exists() && std::fs::read_dir(&parent).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with(".install-")), "nothing left behind");
+    }
+    #[tokio::test]
+    async fn every_step_of_an_install_and_its_end_redraw_the_open_views() {
+        let home = crate::plat::tmp::dir("sc-say");
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.0.0".into(), commit: "abc1234".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let mut told = hub.subscribe();
+        let (mb44, mb166) = (44u64 << 20, 166u64 << 20);
+        let r0 = hub.revision().await;
+        say_state(&hub, "running", "Downloading", mb44, mb166).await;
+        let r1 = hub.revision().await;
+        assert!(r1 > r0, "a step moves the views' revision");
+        assert!(told.try_recv().is_ok(), "and every view connection is told to ask again");
+        // the end: the row the view draws from it leaves the byte count behind
+        publish(&hub).await;
+        say_state(&hub, "done", "", mb166, mb166).await;
+        assert!(hub.revision().await > r1, "done is pushed: setup's row cannot stay on its last byte count");
+        let info = hub.log_info();
+        assert_eq!(serde_json::from_str::<Value>(info["solidcraft.install"].as_str().unwrap()).unwrap()["state"], "done");
+        let row = crate::present::onboard::solidcraft_row(&info);
+        assert!(!row["note"].as_str().unwrap().contains("Downloading"), "{row}");
+        assert!(row.get("progress").is_none(), "no bar once done: {row}");
+        // failed is pushed the same way
+        let r2 = hub.revision().await;
+        say_state(&hub, "failed", "The download stopped (no answer)", 0, mb166).await;
+        assert!(hub.revision().await > r2);
     }
     #[test]
     fn a_set_path_names_a_folder() {
