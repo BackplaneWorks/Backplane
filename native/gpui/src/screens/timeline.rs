@@ -1248,6 +1248,16 @@ fn list_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: 
     col.into_any_element()
 }
 
+pub(crate) fn table_shell(light: bool, key: &str) -> Stateful<Div> {
+    div().id(SharedString::from(format!("tbl-{key}"))).overflow_x_scroll().border_1().border_color(theme::color(light, "line")).flex().flex_col().text_size(crate::scale::tpx(12.5))
+}
+pub(crate) fn table_row_shell(light: bool) -> Div {
+    div().flex().border_b_1().border_color(theme::color(light, "line"))
+}
+pub(crate) fn table_cell_shell() -> Div {
+    div().flex_1().min_w(px(60.)).px_2().py_1()
+}
+
 pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, key: &str, media: Option<Media<'_>>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let is_doc = matches!(media, Some(Media::Doc(_)));
@@ -1311,12 +1321,12 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
                 let els = (0..cols).map(|i| {
                     let spans = cells.get(i).cloned().unwrap_or_default();
                     let spans = if bold { spans.into_iter().map(|mut s| { s.style.bold = true; s }).collect() } else { spans };
-                    div().flex_1().min_w(px(60.)).px_2().py_1().child(text(reg, light, spans, Kind::Body)).into_any_element()
+                    table_cell_shell().child(text(reg, light, spans, Kind::Body)).into_any_element()
                 }).collect::<Vec<_>>();
                 reg.borrow_mut().table_row(false);
-                div().flex().border_b_1().border_color(c("line")).children(els)
+                table_row_shell(light).children(els)
             };
-            let mut t = div().id(SharedString::from(format!("tbl-{key}"))).overflow_x_scroll().border_1().border_color(c("line")).flex().flex_col().text_size(crate::scale::tpx(12.5));
+            let mut t = table_shell(light, key);
             if !head.is_empty() { t = t.child(row(head, true).bg(c("raise"))); }
             for r in rows.iter().take(500) { t = t.child(row(r, false)); }
             if rows.len() > 500 { t = t.child(div().px_2().py_1().text_color(c("dim")).child(crate::i18n::tf("gpui.timeline.more.rows", &[("n", (rows.len() - 500).into())]))); }

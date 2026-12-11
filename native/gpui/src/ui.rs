@@ -892,7 +892,7 @@ impl Backplane {
             inner.with_animation(SharedString::from(format!("arrive-{id}")), Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()),
                 |el, d| el.opacity(d).mt(px(10. * (1. - d)))).into_any_element()
         } else { inner.into_any_element() };
-        let start_cap = (ei == 0
+        let start_cap: Option<AnyElement> = (ei == 0
             && crate::string(&self.data["thread"], "historyOlder").is_empty()
             && len >= 40
             && self.screens.paging.is_none()
@@ -901,9 +901,9 @@ impl Backplane {
                 div().w_full().pt_2().pb_3().flex().justify_center().child(
                     div().id("thread-start").px_3().py_1().border_1().border_color(c("line")).bg(c("panel"))
                         .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Beginning of thread")),
-                )
+                ).into_any_element()
             });
-        div().w_full().flex().flex_col().items_center().children(start_cap).child(inner).into_any_element()
+        timeline_list_item(start_cap, inner)
     }
     /// The Crew pane body, a cached part of its own (part.rs) so moving cats only repaint this small pane
     /// instead of rebuilding the 40-project sidebar list on every animation tick.
@@ -2001,7 +2001,7 @@ impl Render for Backplane {
                     .when(page_list, |d| d.child(canvas({ let reg = self.screens.reg.clone(); move |_, _, _| {
                         reg.borrow_mut().resolve_by(|id| id.strip_prefix("home-readme-").and_then(|s| s.parse::<usize>().ok()).map(|i| i + 1));
                     } }, |_, _, _, _| {}).absolute().size_0()))
-                    .when(has_home && !page_list, |d| d.child(div().id("home").track_scroll(&self.screens.home_scroll).overflow_y_scroll().flex_1().min_h_0().flex().flex_col().items_center().child(div().w_full().flex_none().max_w(px(930.)).p_4().flex().flex_col().gap_3().children(home_els))))
+                    .when(has_home && !page_list, |d| d.child(div().id("home").track_scroll(&self.screens.home_scroll).overflow_y_scroll().flex_1().min_h_0().child(timeline_center_shell().child(div().w_full().min_w_0().max_w(px(930.)).p_4().child(div().w_full().flex().flex_col().gap_3().children(home_els))))))
                     // a list: only the rows on screen are drawn, however much of the thread is held, and it keeps the reader's place as rows land above them
                     .when(!has_home && !bot_room && !has_swarm, |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col().child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx))
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
@@ -2211,6 +2211,28 @@ impl Render for Ghost { fn render(&mut self, _: &mut Window, _: &mut Context<Sel
 
 /// The width a project page's README is laid out to: the list's, in the page's 930 px column less its padding.
 pub fn page_doc_w(l: &ListState) -> f32 { (f32::from(l.viewport_bounds().size.width).min(930.) - 32.).max(300.) }
+
+/// Centered horizontal row container for a timeline item (`div().w_full().flex().justify_center()`).
+/// Keeps `timeline_row_shell` (`w_full().min_w_0().max_w(930)`) on the horizontal main axis where
+/// Taffy 0.9.0 clamps `max_w(930)` before computing cross-axis (height) layout.
+/// Never place `timeline_row_shell` directly inside `flex().flex_col().items_center()`: Taffy's
+/// `determine_flex_base_size` passes unclamped `child.size.width` (100% of viewport) while measuring
+/// flex-base height, causing tall wrapped messages/tables on viewports > 930px to report a truncated
+/// list-item height and bleed over subsequent rows.
+pub(crate) fn timeline_center_shell() -> Div {
+    div().w_full().flex().justify_center()
+}
+
+/// Outer list-item wrapper for a centered timeline row, with an optional top cap (e.g. "Beginning of thread").
+/// Stacks a top cap above `timeline_center_shell()` inside a plain block `div().w_full()` so Taffy never
+/// measures `timeline_row_shell` as a column-flex child.
+pub(crate) fn timeline_list_item(start_cap: Option<AnyElement>, inner: AnyElement) -> AnyElement {
+    let centered = timeline_center_shell().child(inner);
+    match start_cap {
+        Some(cap) => div().w_full().child(cap).child(centered).into_any_element(),
+        None => centered.into_any_element(),
+    }
+}
 
 /// Centered 930 px timeline row shell. `min_w_0` prevents the outer `flex().justify_center()` row from running
 /// an automatic `MinContent` width pass over the row (which measures wrapped text unwrapped and poisons Taffy's
@@ -3022,6 +3044,320 @@ mod home_tests {
                 }
             }
             other => panic!("expected ordered list, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tall_markdown_table_timeline_rows_have_zero_vertical_overlap() {
+        use gpui::{
+            AvailableSpace, FlexDirection, InteractiveElement, Pixels, Refineable, Size,
+            StatefulInteractiveElement, Style, Styled, TestLayoutNode, compute_test_layout, div,
+            px, size,
+        };
+        use crate::screens::timeline::{table_cell_shell, table_row_shell, table_shell};
+
+        // Refine a GPUI Div/Stateful<Div>'s StyleRefinement onto Style::default(), matching GPUI's layout path.
+        fn style_of(mut el: impl Styled) -> Style {
+            let mut s = Style::default();
+            s.refine(el.style());
+            s
+        }
+
+        // Realistic wrapped-text leaf measure callback matching GPUI TextLayout::layout wrapping.
+        fn wrapped_text(tag: Option<&str>, text_len_chars: usize, char_w: f32, line_h: f32) -> TestLayoutNode {
+            let natural_w = text_len_chars as f32 * char_w;
+            TestLayoutNode::Leaf {
+                tag: tag.map(str::to_string),
+                style: Style::default(),
+                measure: Box::new(move |known: Size<Option<Pixels>>, avail: Size<AvailableSpace>| {
+                    let wrap_w = known.width.or(match avail.width {
+                        AvailableSpace::Definite(w) => Some(w),
+                        AvailableSpace::MinContent => Some(px(char_w * 8.)),
+                        AvailableSpace::MaxContent => None,
+                    });
+                    match wrap_w {
+                        Some(w) if f32::from(w) > 0. => {
+                            let w_f = f32::from(w);
+                            let lines = (natural_w / w_f).ceil().max(1.);
+                            let used_w = if lines <= 1. { natural_w.min(w_f) } else { w_f };
+                            size(px(used_w.ceil()), px(lines * line_h))
+                        }
+                        _ => size(px(natural_w.ceil()), px(line_h)),
+                    }
+                }),
+            }
+        }
+
+        fn build_table_node(cols: usize, rows: usize) -> TestLayoutNode {
+            let mut row_nodes = Vec::with_capacity(rows + 1);
+            for r in 0..=rows {
+                let mut cell_nodes = Vec::with_capacity(cols);
+                for c in 0..cols {
+                    let chars = if r == 0 {
+                        12
+                    } else if c == 0 {
+                        2
+                    } else if c + 1 == cols {
+                        220 // long wrapped description column like the bug report
+                    } else {
+                        44 // wrapped title / branch column
+                    };
+                    cell_nodes.push(TestLayoutNode::Container {
+                        tag: None,
+                        style: style_of(table_cell_shell()),
+                        children: vec![wrapped_text(None, chars, 7.2, 18.0)],
+                    });
+                }
+                row_nodes.push(TestLayoutNode::Container {
+                    tag: None,
+                    style: style_of(table_row_shell(true)),
+                    children: cell_nodes,
+                });
+            }
+            TestLayoutNode::Container {
+                tag: Some("table".into()),
+                style: style_of(table_shell(true, "m0-0")),
+                children: row_nodes,
+            }
+        }
+
+        fn build_table_message_row(cols: usize, rows: usize, with_start_cap: bool, buggy_flex_col: bool) -> TestLayoutNode {
+            let assistant_col = TestLayoutNode::Container {
+                tag: Some("msg0-col".into()),
+                style: style_of(div().w_full().py_2().flex().flex_col().gap_2()),
+                children: vec![
+                    TestLayoutNode::Container {
+                        tag: Some("msg0-top".into()),
+                        style: style_of(div().w_full().h(px(1.))),
+                        children: vec![],
+                    },
+                    build_table_node(cols, rows),
+                    wrapped_text(Some("msg0-after-table"), 48, 7.5, 20.0),
+                    TestLayoutNode::Container {
+                        tag: Some("msg0-foot".into()),
+                        style: style_of(div().w_full().h(px(1.))),
+                        children: vec![],
+                    },
+                ],
+            };
+            let inner = TestLayoutNode::Container {
+                tag: Some("row-shell".into()),
+                style: style_of(super::timeline_row_shell(false, true)),
+                children: vec![assistant_col],
+            };
+            let cap = with_start_cap.then(|| TestLayoutNode::Container {
+                tag: Some("start-cap".into()),
+                style: style_of(div().w_full().pt_2().pb_3().flex().justify_center()),
+                children: vec![TestLayoutNode::Container {
+                    tag: None,
+                    style: style_of(div().px_3().py_1().border_1()),
+                    children: vec![wrapped_text(None, 19, 6.5, 16.0)],
+                }],
+            });
+            if buggy_flex_col {
+                let mut kids = Vec::new();
+                if let Some(c) = cap { kids.push(c); }
+                kids.push(inner);
+                TestLayoutNode::Container {
+                    tag: None,
+                    style: style_of(div().w_full().flex().flex_col().items_center()),
+                    children: kids,
+                }
+            } else {
+                let centered = TestLayoutNode::Container {
+                    tag: None,
+                    style: style_of(super::timeline_center_shell()),
+                    children: vec![inner],
+                };
+                match cap {
+                    Some(c) => TestLayoutNode::Container {
+                        tag: None,
+                        style: style_of(div().w_full()),
+                        children: vec![c, centered],
+                    },
+                    None => centered,
+                }
+            }
+        }
+
+        fn build_followup_row(tag: &str, chars: usize) -> TestLayoutNode {
+            let body = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(div().w_full().py_2().flex().flex_col().gap_2()),
+                children: vec![
+                    TestLayoutNode::Container {
+                        tag: Some(format!("{tag}-top")),
+                        style: style_of(div().w_full().h(px(1.))),
+                        children: vec![],
+                    },
+                    wrapped_text(None, chars, 7.5, 20.0),
+                    TestLayoutNode::Container {
+                        tag: Some(format!("{tag}-foot")),
+                        style: style_of(div().w_full().h(px(1.))),
+                        children: vec![],
+                    },
+                ],
+            };
+            let inner = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(super::timeline_row_shell(false, true)),
+                children: vec![body],
+            };
+            TestLayoutNode::Container {
+                tag: None,
+                style: style_of(super::timeline_center_shell()),
+                children: vec![inner],
+            }
+        }
+
+        // Verify the production outer shell uses horizontal Row flex (not Column flex) so Taffy clamps max_w(930) first.
+        let center_style = style_of(super::timeline_center_shell());
+        assert_eq!(center_style.flex_direction, FlexDirection::Row, "timeline_center_shell must stay FlexDirection::Row");
+
+        // 1. Regression guard across wide, medium, exact-930, and narrow viewports, with and without start_cap,
+        //    and with both 4-column and wide 15-column tables.
+        for &(vw, cols, with_cap) in &[
+            (1600.0_f32, 4usize, false),
+            (1600.0, 4, true),
+            (1200.0, 4, false),
+            (930.0, 4, false),
+            (600.0, 4, false),
+            (1600.0, 15, false),
+            (600.0, 15, false),
+        ] {
+            let avail = size(AvailableSpace::Definite(px(vw)), AvailableSpace::MinContent);
+            let (r0, m0) = compute_test_layout(build_table_message_row(cols, 8, with_cap, false), avail, px(16.));
+            let (r1, m1) = compute_test_layout(build_followup_row("msg1", 90), avail, px(16.));
+            let (r2, m2) = compute_test_layout(build_followup_row("msg2", 240), avail, px(16.));
+
+            let msg0_foot_bot = m0["msg0-foot"].bounds.bottom();
+            assert!(
+                r0.bounds.size.height >= msg0_foot_bot - r0.bounds.top(),
+                "vw={vw} cols={cols} cap={with_cap}: item0 reported height {:?} < painted foot bottom {:?}",
+                r0.bounds.size.height,
+                msg0_foot_bot - r0.bounds.top(),
+            );
+            if with_cap {
+                let cap_bot = m0["start-cap"].bounds.bottom();
+                let msg0_top = m0["msg0-top"].bounds.top();
+                assert!(cap_bot <= msg0_top, "vw={vw}: start_cap bottom {cap_bot:?} overlapped row0 top {msg0_top:?}");
+            }
+
+            // Stack items sequentially exactly as gpui::List::prepaint_items does (item_origin.y += item.size.height).
+            let y1 = r0.bounds.size.height;
+            let y2 = y1 + r1.bounds.size.height;
+            let msg1_top = y1 + m1["msg1-top"].bounds.top();
+            let msg1_foot_bot = y1 + m1["msg1-foot"].bounds.bottom();
+            let msg2_top = y2 + m2["msg2-top"].bounds.top();
+            assert!(
+                msg0_foot_bot <= msg1_top,
+                "vw={vw} cols={cols} cap={with_cap}: msg0 foot ({msg0_foot_bot:?}) overlapped msg1 top ({msg1_top:?})"
+            );
+            assert!(
+                msg1_foot_bot <= msg2_top,
+                "vw={vw} cols={cols} cap={with_cap}: msg1 foot ({msg1_foot_bot:?}) overlapped msg2 top ({msg2_top:?})"
+            );
+        }
+
+        // 2. Incoming card (max_w(720)) containing a tall 4-column table also has zero vertical bleed.
+        {
+            let avail = size(AvailableSpace::Definite(px(1600.)), AvailableSpace::MinContent);
+            let body_col = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(div().w_full().min_w_0().flex().flex_col().gap_2()),
+                children: vec![
+                    build_table_node(4, 8),
+                    TestLayoutNode::Container {
+                        tag: Some("inc-foot".into()),
+                        style: style_of(div().w_full().h(px(1.))),
+                        children: vec![],
+                    },
+                ],
+            };
+            let card = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(super::incoming_card_shell(true)),
+                children: vec![body_col],
+            };
+            let row = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(div().w_full().py_2()),
+                children: vec![card],
+            };
+            let inner = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(super::timeline_row_shell(false, true)),
+                children: vec![row],
+            };
+            let root = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(super::timeline_center_shell()),
+                children: vec![inner],
+            };
+            let (r, m) = compute_test_layout(root, avail, px(16.));
+            assert!(
+                r.bounds.size.height >= m["inc-foot"].bounds.bottom(),
+                "incoming card table overflowed list item: root_h={:?} < inc_foot={:?}",
+                r.bounds.size.height,
+                m["inc-foot"].bounds.bottom(),
+            );
+        }
+
+        // 3. Sensitivity check: the regressed `flex().flex_col().items_center()` wrapper DOES trigger
+        //    the Taffy 0.9.0 height underestimation bug on wide viewports (> 930px), confirming this test catches it.
+        {
+            let avail = size(AvailableSpace::Definite(px(1600.)), AvailableSpace::MinContent);
+            let (buggy_root, buggy_map) = compute_test_layout(build_table_message_row(4, 8, false, true), avail, px(16.));
+            let overflow = buggy_map["msg0-foot"].bounds.bottom() - buggy_root.bounds.size.height;
+            assert!(
+                overflow > px(400.),
+                "expected flex_col().items_center() counter-example to reproduce >400px Taffy overflow, got {overflow:?}"
+            );
+        }
+
+        // 4. Scroll containers (#home, #sub-steps) using timeline_center_shell() + block max_w(930) report
+        //    full content_size.height at 1600px viewport so bottom content stays reachable by scrolling.
+        {
+            let mut items = Vec::new();
+            for _ in 0..20 {
+                items.push(wrapped_text(None, 220, 7.5, 20.0));
+            }
+            items.push(TestLayoutNode::Container {
+                tag: Some("scroll-end".into()),
+                style: style_of(div().w_full().h(px(1.))),
+                children: vec![],
+            });
+            let col = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(div().w_full().flex().flex_col().gap_2()),
+                children: items,
+            };
+            let shell = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(div().w_full().min_w_0().max_w(px(930.)).px_4().pb_4()),
+                children: vec![col],
+            };
+            let centered = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(super::timeline_center_shell()),
+                children: vec![shell],
+            };
+            let scroll = TestLayoutNode::Container {
+                tag: None,
+                style: style_of(div().id("sub-steps").size_full().overflow_y_scroll()),
+                children: vec![centered],
+            };
+            let (r, m) = compute_test_layout(
+                scroll,
+                size(AvailableSpace::Definite(px(1600.)), AvailableSpace::Definite(px(400.))),
+                px(16.),
+            );
+            assert!(
+                r.content_size.height >= m["scroll-end"].bounds.bottom(),
+                "scroll container content_size {:?} truncated before scroll-end {:?}",
+                r.content_size.height,
+                m["scroll-end"].bounds.bottom(),
+            );
         }
     }
 }

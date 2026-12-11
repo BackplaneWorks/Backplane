@@ -53,7 +53,7 @@ impl Backplane {
         }
         let mut top = div().w_full().max_w(px(930.)).px_4().pt_3().pb_2().flex().flex_col().gap_1().child(head);
         for l in [string(&v, "meta"), string(&v, "where")].into_iter().filter(|l| !l.is_empty()) { top = top.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(l)); }
-        let mut col = div().w_full().max_w(px(930.)).px_4().pb_4().flex().flex_col().gap_1();
+        let mut col = div().w_full().flex().flex_col().gap_1();
         if v.is_null() { col = col.child(div().py_2().text_color(c("dim")).child(crate::i18n::trs("Loading…"))); }
         let more = v["more"].as_u64().unwrap_or(0);
         if more > 0 { col = col.child(div().py_1().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::tf("gpui.subview.more", &[("more", more.into())]))); }
@@ -91,7 +91,7 @@ impl Backplane {
         if n != self.screens.panels.sub_seen { if self.screens.panels.sub_seen == 0 || at_end { h.scroll_to_bottom(); } self.screens.panels.sub_seen = n; }
         div().id("subview").size_full().flex().flex_col()
             .child(div().w_full().flex().justify_center().border_b_1().border_color(c("line")).child(top))
-            .child(div().id("sub-steps").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h).flex().flex_col().items_center().child(col))
+            .child(div().id("sub-steps").flex_1().min_h_0().overflow_y_scroll().track_scroll(&h).child(crate::ui::timeline_center_shell().child(div().w_full().min_w_0().max_w(px(930.)).px_4().pb_4().child(col))))
             .into_any_element()
     }
 }
