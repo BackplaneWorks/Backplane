@@ -655,6 +655,15 @@ export class ChatView {
 
     this.listEl = document.createElement("div");
     this.listEl.className = "bp-timeline-list";
+    // When inline images finish decoding, keep bottom-follow pinned to the true end
+    // (or preserve the current viewport anchor if scrolled up).
+    this.listEl.addEventListener("load", () => {
+      if (this.pinnedToBottom) {
+        this.scrollToBottom();
+      } else {
+        this.scheduleScrollReconcile();
+      }
+    }, true);
 
     this.topSpacerEl = document.createElement("div");
     this.topSpacerEl.className = "bp-virtual-spacer";
@@ -1767,8 +1776,8 @@ export class ChatView {
     );
     this.lastWindow = win;
 
-    this.topSpacerEl.style.height = `${Math.round(win.topPx)}px`;
-    this.bottomSpacerEl.style.height = `${Math.round(win.bottomPx)}px`;
+    this.topSpacerEl.style.height = `${win.topPx}px`;
+    this.bottomSpacerEl.style.height = `${win.bottomPx}px`;
 
     this.liveNodes.clear();
     const desired: HTMLElement[] = [this.topSpacerEl];
@@ -1802,12 +1811,13 @@ export class ChatView {
       }
     }
 
-    // Record real rendered heights for mounted rows and preserve exact 0-px visual anchor.
+    // Record exact rendered heights (subpixel when layout available) and preserve 0-px visual anchor.
     let heightDeltaAboveAnchor = 0;
     const anchorIdx = anchor ? this.resolveAnchorRowIndex(anchor) : -1;
     if (vh > 0) {
       for (const m of mountedRows) {
-        const oh = m.el.offsetHeight;
+        const rectH = typeof m.el.getBoundingClientRect === "function" ? m.el.getBoundingClientRect().height : 0;
+        const oh = rectH > 0 ? rectH : m.el.offsetHeight;
         if (oh > 0) {
           const prevH = heights[m.idx];
           this.rowHeights.set(m.key, oh);
@@ -1826,8 +1836,14 @@ export class ChatView {
         if (scrollRect.height > 0 && elRect.height > 0) {
           const newOffset = elRect.top - scrollRect.top;
           const drift = newOffset - anchor.viewportOffset;
-          if (Math.abs(drift) > 0.25) {
-            this.scrollEl.scrollTop = Math.max(0, Math.round(this.scrollEl.scrollTop + drift));
+          if (Math.abs(drift) > 0.05) {
+            this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + drift);
+            // Second-pass correction for subpixel scrollTop clamping
+            const checkOffset = anchorMounted.el.getBoundingClientRect().top - this.scrollEl.getBoundingClientRect().top;
+            const rem = checkOffset - anchor.viewportOffset;
+            if (Math.abs(rem) > 0.25) {
+              this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + rem);
+            }
           }
         } else if (heightDeltaAboveAnchor !== 0) {
           this.scrollEl.scrollTop = Math.max(0, this.scrollEl.scrollTop + heightDeltaAboveAnchor);

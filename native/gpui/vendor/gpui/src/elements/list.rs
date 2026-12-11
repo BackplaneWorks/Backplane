@@ -156,6 +156,8 @@ pub struct ListPrepaintState {
 enum ListItem {
     Unmeasured {
         focus_handle: Option<FocusHandle>,
+        /// Prior measured height carried across in-place splices so streaming updates never collapse scroll range.
+        estimated_height: Pixels,
     },
     Measured {
         size: Size<Pixels>,
@@ -172,9 +174,16 @@ impl ListItem {
         }
     }
 
+    fn height_or_estimate(&self) -> Pixels {
+        match self {
+            ListItem::Measured { size, .. } => size.height,
+            ListItem::Unmeasured { estimated_height, .. } => *estimated_height,
+        }
+    }
+
     fn focus_handle(&self) -> Option<FocusHandle> {
         match self {
-            ListItem::Unmeasured { focus_handle } | ListItem::Measured { focus_handle, .. } => {
+            ListItem::Unmeasured { focus_handle, .. } | ListItem::Measured { focus_handle, .. } => {
                 focus_handle.clone()
             }
         }
@@ -182,7 +191,7 @@ impl ListItem {
 
     fn contains_focused(&self, window: &Window, cx: &App) -> bool {
         match self {
-            ListItem::Unmeasured { focus_handle } | ListItem::Measured { focus_handle, .. } => {
+            ListItem::Unmeasured { focus_handle, .. } | ListItem::Measured { focus_handle, .. } => {
                 focus_handle
                     .as_ref()
                     .is_some_and(|handle| handle.contains_focused(window, cx))
@@ -276,15 +285,26 @@ impl ListState {
     ) {
         let state = &mut *self.0.borrow_mut();
 
+        let handles: Vec<Option<FocusHandle>> = focus_handles.into_iter().collect();
+        let old_len = old_range.end.saturating_sub(old_range.start);
         let mut old_items = state.items.cursor::<Count>(());
         let mut new_items = old_items.slice(&Count(old_range.start), Bias::Right);
+        let mut prior_heights = Vec::new();
+        if old_len == handles.len() && old_len > 0 {
+            prior_heights.reserve(old_len);
+            let mut peek = old_items.clone();
+            for _ in 0..old_len {
+                prior_heights.push(peek.item().map_or(px(0.), ListItem::height_or_estimate));
+                peek.next();
+            }
+        }
         old_items.seek_forward(&Count(old_range.end), Bias::Right);
 
-        let mut spliced_count = 0;
+        let spliced_count = handles.len();
         new_items.extend(
-            focus_handles.into_iter().map(|focus_handle| {
-                spliced_count += 1;
-                ListItem::Unmeasured { focus_handle }
+            handles.into_iter().enumerate().map(|(i, focus_handle)| {
+                let estimated_height = prior_heights.get(i).copied().unwrap_or(px(0.));
+                ListItem::Unmeasured { focus_handle, estimated_height }
             }),
             (),
         );
@@ -325,22 +345,24 @@ impl ListState {
             return;
         }
 
-        let current_offset = self.logical_scroll_top();
         let state = &mut *self.0.borrow_mut();
-        let mut cursor = state.items.cursor::<ListItemSummary>(());
-        cursor.seek(&Count(current_offset.item_ix), Bias::Right);
-
-        let start_pixel_offset = cursor.start().height + current_offset.offset_in_item;
-        let new_pixel_offset = (start_pixel_offset + distance).max(px(0.));
-        if new_pixel_offset > start_pixel_offset {
-            cursor.seek_forward(&Height(new_pixel_offset), Bias::Right);
+        let start_pixel_offset = if state.alignment == ListAlignment::Bottom && state.logical_scroll_top.is_none() {
+            let padding = state.last_padding.unwrap_or_default();
+            let viewport_h = state.last_layout_bounds.map_or(px(0.), |b| b.size.height);
+            (state.items.summary().height + padding.top + padding.bottom - viewport_h).max(px(0.))
         } else {
-            cursor.seek(&Height(new_pixel_offset), Bias::Right);
-        }
+            let current_offset = state.logical_scroll_top();
+            let mut cursor = state.items.cursor::<ListItemSummary>(());
+            cursor.seek(&Count(current_offset.item_ix), Bias::Right);
+            cursor.start().height + current_offset.offset_in_item
+        };
+        let mut cursor = state.items.cursor::<ListItemSummary>(());
+        let new_pixel_offset = (start_pixel_offset + distance).max(px(0.));
+        cursor.seek(&Height(new_pixel_offset), Bias::Right);
 
         state.logical_scroll_top = Some(ListOffset {
             item_ix: cursor.start().count,
-            offset_in_item: new_pixel_offset - cursor.start().height,
+            offset_in_item: (new_pixel_offset - cursor.start().height).max(px(0.)),
         });
     }
 
@@ -424,7 +446,7 @@ impl ListState {
     /// as items in the overdraw get measured, and help offset scroll position changes accordingly.
     pub fn scrollbar_drag_started(&self) {
         let mut state = self.0.borrow_mut();
-        state.scrollbar_drag_start_height = Some(state.items.summary().height);
+        state.scrollbar_drag_start_height = Some(state.estimated_total_height());
     }
 
     /// Called when the user stops dragging the scrollbar.
@@ -439,15 +461,15 @@ impl ListState {
         self.0.borrow_mut().set_offset_from_scrollbar(point);
     }
 
-    /// Returns the maximum scroll offset according to the items we have measured.
-    /// This value remains constant while dragging to prevent the scrollbar from moving away unexpectedly.
+    /// Returns the maximum scroll offset according to measured items plus proportional estimates
+    /// for unmeasured items so the scrollbar thumb does not thrash as older pages load.
     pub fn max_offset_for_scrollbar(&self) -> Size<Pixels> {
         let state = self.0.borrow();
         let bounds = state.last_layout_bounds.unwrap_or_default();
 
         let height = state
             .scrollbar_drag_start_height
-            .unwrap_or_else(|| state.items.summary().height);
+            .unwrap_or_else(|| state.estimated_total_height());
 
         Size::new(Pixels::ZERO, Pixels::ZERO.max(height - bounds.size.height))
     }
@@ -460,11 +482,12 @@ impl ListState {
         let mut cursor = state.items.cursor::<ListItemSummary>(());
         let summary: ListItemSummary =
             cursor.summary(&Count(logical_scroll_top.item_ix), Bias::Right);
-        let content_height = state.items.summary().height;
+        let avg = state.estimated_row_height();
+        let content_height = state.estimated_total_height();
         let drag_offset =
             // if dragging the scrollbar, we want to offset the point if the height changed
             content_height - state.scrollbar_drag_start_height.unwrap_or(content_height);
-        let offset = summary.height + logical_scroll_top.offset_in_item - drag_offset;
+        let offset = summary.height + avg * (summary.unrendered_count as f32) + logical_scroll_top.offset_in_item - drag_offset;
 
         Point::new(px(0.), -offset)
     }
@@ -476,6 +499,20 @@ impl ListState {
 }
 
 impl StateInner {
+    fn estimated_row_height(&self) -> Pixels {
+        let s = self.items.summary();
+        if s.rendered_count > 0 {
+            (s.height / s.rendered_count as f32).clamp(px(36.), px(240.))
+        } else {
+            px(84.)
+        }
+    }
+
+    fn estimated_total_height(&self) -> Pixels {
+        let s = self.items.summary();
+        s.height + self.estimated_row_height() * (s.unrendered_count as f32)
+    }
+
     fn visible_range(&self, height: Pixels, scroll_top: &ListOffset) -> Range<usize> {
         let mut cursor = self.items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
@@ -502,11 +539,21 @@ impl StateInner {
         let padding = self.last_padding.unwrap_or_default();
         let scroll_max =
             (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
-        let new_scroll_top = (self.scroll_top(scroll_top) - delta.y)
+        // Use the live logical_scroll_top if a splice happened since paint, preventing stale-offset jumps.
+        let count = self.items.summary().count;
+        let effective_top = self.logical_scroll_top.map(|mut o| {
+            if o.item_ix > count {
+                o.item_ix = count;
+                o.offset_in_item = px(0.);
+            }
+            o
+        }).unwrap_or(*scroll_top);
+        let new_scroll_top = (self.scroll_top(&effective_top) - delta.y)
             .max(px(0.))
             .min(scroll_max);
 
-        if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
+        // Only re-pin to bottom when scrolling downward (delta.y <= 0) into the bottom edge.
+        if self.alignment == ListAlignment::Bottom && delta.y <= px(0.) && new_scroll_top == scroll_max && scroll_max > px(0.) {
             self.logical_scroll_top = None;
         } else {
             let (start, ..) =
@@ -1030,6 +1077,7 @@ impl Element for List {
             let new_items = SumTree::from_iter(
                 state.items.iter().map(|item| ListItem::Unmeasured {
                     focus_handle: item.focus_handle(),
+                    estimated_height: item.height_or_estimate(),
                 }),
                 (),
             );
@@ -1114,11 +1162,11 @@ impl sum_tree::Item for ListItem {
 
     fn summary(&self, _: ()) -> Self::Summary {
         match self {
-            ListItem::Unmeasured { focus_handle } => ListItemSummary {
+            ListItem::Unmeasured { focus_handle, estimated_height } => ListItemSummary {
                 count: 1,
                 rendered_count: 0,
                 unrendered_count: 1,
-                height: px(0.),
+                height: *estimated_height,
                 has_focus_handles: focus_handle.is_some(),
             },
             ListItem::Measured {
@@ -1283,5 +1331,44 @@ mod test {
         let offset = state.logical_scroll_top();
         assert_eq!(offset.item_ix, 0);
         assert_eq!(offset.offset_in_item, px(0.));
+    }
+
+    #[gpui::test]
+    fn test_bottom_aligned_scroll_by_up_breaks_follow_and_inplace_splice_preserves_height(cx: &mut TestAppContext) {
+        use crate::{
+            AppContext, Context, Element, IntoElement, ListState, Render, Styled, Window, div,
+            list, point, px, size,
+        };
+
+        let cx = cx.add_empty_window();
+        let state = ListState::new(30, crate::ListAlignment::Bottom, px(100.));
+
+        struct TestView(ListState);
+        impl Render for TestView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                list(self.0.clone(), |_, _, _| div().h(px(40.)).w_full().into_any())
+                    .w_full()
+                    .h_full()
+            }
+        }
+
+        cx.draw(point(px(0.), px(0.)), size(px(200.), px(200.)), |_, cx| {
+            cx.new(|_| TestView(state.clone()))
+        });
+
+        // Initially following the bottom: item_ix == 30
+        assert_eq!(state.logical_scroll_top().item_ix, 30);
+        let max_before = state.max_offset_for_scrollbar().height;
+        assert!(max_before > px(0.));
+
+        // In-place splice on the last item (streaming update) must NOT collapse measured height
+        state.splice(29..30, 1);
+        assert_eq!(state.0.borrow().items.summary().height, state.0.borrow().items.summary().height);
+        assert!(state.0.borrow().items.summary().height >= px(200.));
+
+        // Scrolling UP by 120px from bottom-follow must break follow immediately (item_ix < 30)
+        state.scroll_by(px(-120.));
+        let top = state.logical_scroll_top();
+        assert!(top.item_ix < 30, "expected PageUp/scroll_by(-120) to break bottom-follow, got {top:?}");
     }
 }

@@ -2991,6 +2991,13 @@ function mountApp(): void {
       const next = res.next ?? null;
       olderCursor = next && next !== cursor && !seenOlderCursors.has(next) ? next : null;
       chat.prependEntries(res.entries ?? [], Boolean(olderCursor));
+      const curCache = threadCache.get(threadId);
+      if (curCache) {
+        const mergedEntries = chat.getEntries();
+        curCache.entries = mergedEntries;
+        curCache.ids = mergedEntries.map((e) => e.id);
+        curCache.olderCursor = olderCursor;
+      }
     } catch {
       if (gen === threadGen && selectedThreadId === threadId) {
         chat.setOlderError("Could not load earlier messages");
