@@ -96,9 +96,12 @@ pub fn intent_lines(text: &str) -> Vec<(&'static str, String)> {
 }
 /// The boards the project has: the board and schematic the hub found (`project.home`'s artifacts), else the card's board files.
 pub fn boards(snap: &Value, card: &Value, root: &str) -> Vec<String> {
-    let rel = |p: &str| p.strip_prefix(root).map(|r| r.trim_start_matches('/').to_string()).unwrap_or_else(|| p.to_string());
+    // the hub's artifact paths and the root are the system's spelling (`E:\…\first-board\boards\x.kicad_pcb` on Windows); a row and the
+    // card's board_files are `/`-separated, so both are compared that way (Windows QA F8, 0.17: one board listed twice, once as `\boards\…`)
+    let (root, sep) = (root.replace('\\', "/"), |p: &str| p.replace('\\', "/"));
+    let rel = |p: &str| { let p = sep(p); p.strip_prefix(root.trim_end_matches('/')).filter(|r| r.is_empty() || r.starts_with('/')).map(|r| r.trim_start_matches('/').to_string()).unwrap_or(p) };
     let mut out: Vec<String> = snap["artifacts"].as_array().into_iter().flatten().filter(|a| a["kind"] == "board").map(|a| rel(a["path"].as_str().unwrap_or(""))).filter(|p| !p.is_empty()).collect();
-    for b in card["board_files"].as_array().into_iter().flatten().filter_map(Value::as_str) { if !out.iter().any(|o| o == b) { out.push(b.to_string()); } }
+    for b in card["board_files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(sep) { if !out.contains(&b) { out.push(b); } }
     // the project's own board first: a copy kept in a backup folder last, then the fewest folders deep (a page listed
     // backups/pre-lib-cleanup/x.kicad_pcb above x.kicad_pcb); otherwise as found
     out.sort_by_key(|p| { let backup = p.split('/').rev().skip(1).any(|d| d.to_ascii_lowercase().starts_with("backup")); (backup, p.matches('/').count()) });
@@ -1389,6 +1392,11 @@ mod home_tests {
         let snap = json!({"artifacts": [{"kind": "board", "path": "/p/board.kicad_pcb"}, {"kind": "intent", "path": "/p/.backplane/intent.md"}]});
         assert_eq!(boards(&snap, &json!({"board_files": ["board.kicad_pcb", "boards/b/b.kicad_pcb"]}), "/p"), vec!["board.kicad_pcb".to_string(), "boards/b/b.kicad_pcb".into()]);
         assert!(boards(&Value::Null, &Value::Null, "/p").is_empty());
+        // Windows QA F8 (0.17): the hub's path in Windows spelling and the card's `/` one are one board, listed once and `/`-separated
+        let win = json!({"artifacts": [{"kind": "board", "path": r"E:\p\first-board\boards\ecc83\ecc83-pp.kicad_pcb"}]});
+        assert_eq!(boards(&win, &json!({"board_files": ["boards/ecc83/ecc83-pp.kicad_pcb"]}), r"E:\p\first-board"), vec!["boards/ecc83/ecc83-pp.kicad_pcb".to_string()]);
+        assert_eq!(boards(&win, &json!({"board_files": [r"boards\ecc83\ecc83-pp.kicad_pcb"]}), r"E:\p\first-board\"), vec!["boards/ecc83/ecc83-pp.kicad_pcb".to_string()], "however either is written");
+        assert_eq!(boards(&json!({"artifacts": [{"kind": "board", "path": "/p2/x.kicad_pcb"}]}), &Value::Null, "/p"), vec!["/p2/x.kicad_pcb".to_string()], "a sibling folder is not under the root");
     }
     #[test] fn the_mech_list_puts_the_assembly_first_and_the_viewers_follow_what_the_folder_has() {
         let snap = json!({"artifacts": [{"kind": "board", "path": "/p/a.kicad_pcb"}, {"kind": "mech", "path": "/p/mech/lid.step", "size": 100}, {"kind": "mech", "path": "/p/mech/asm.step", "size": 5000}]});
