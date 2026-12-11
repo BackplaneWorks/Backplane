@@ -64,20 +64,13 @@ In review mode:
 
 ## Mass deletions
 
-- Through KiCad's IPC, `mass_guard` counts a document's net items deleted in the turn. `DeleteItems` counts against, `CreateItems`
-  counts back (a reroute nets out), and a commit dropped with `CMA_DROP` gives its deletions back. Past a fifth of the document's items,
-  and at least 10, the call waits for the person's approval (an approval ask). The agent cannot answer it, and a decline refuses the
-  call.
-  - In a turn the person did not start (a bot's, a delegated subthread's, a wake, a queued or relayed message), nobody can answer, so
-    the call is refused at once and no ask is opened.
-  - In the person's own turn it waits at most 5 minutes (`MASS_WAIT`); then the ask closes and the call is refused.
-  - While it waits, no KiCad request is sent and this call takes no document lock. A lock the turn's earlier writes took stays held
-    until the turn ends, as always.
-  - The denominator is the saved file's item count at the turn's first write (Hubble_DK, 2.5 MB: about 4 ms). The person's unsaved
-    edits can shift it a little, but only the turn's own IPC deletions are ever counted as the agent's.
+- KiCad IPC writes (`kicad_write_guard`) never refuse or block on approval for large deletions (including schematic redraws, full PCB
+  rip-ups, and bot-launched or auto-restarted turns). Instead, Backplane ensures git snapshot commits exist before the turn, before the
+  first write (`<n>-edit`), before subsequent `DeleteItems` calls (`<n>-pre-delete`), and on every `SaveDocument` (`commit_design`), so
+  rollback is always one git commit away.
 - At the turn's end, `turn_guard_end` compares every board and schematic in the snapshot with the disk (`count_items`: footprints,
-  tracks, vias, zones, drawings; placed symbols, wires, labels...). A loss past the same line, or a document deleted, opens the restore
-  ask, whatever tool did it.
+  tracks, vias, zones, drawings; placed symbols, wires, labels...). A loss past a fifth of the document's items (and at least 10), or a
+  document deleted, opens the non-blocking restore ask, whatever tool did it.
 
 ## Restore to before a turn
 
@@ -123,6 +116,7 @@ Git older than 2.31 counts as missing. Afterwards the hub finds it without a res
 Git's `cmd` folder on the hub's PATH, and the shell lookup tries again after a miss. Snapshots need no `user.name`/`user.email`; they
 are Backplane's own.
 
-Tests: `agents/tests/snapguard.rs` (#1163's scenario, an existing repository with uncommitted work, an edit then `/restore`, the
-mass-deletion ask), `files/snapshot.rs` and `agents/snapguard.rs` units, `present/onboard.rs` and `settings/tools_install.rs` for
+Tests: `agents/tests/snapguard.rs` (#1163's scenario, an existing repository with uncommitted work, an edit then `/restore`, large
+deletions succeeding with pre-edit/post-save git commits), `files/snapshot.rs` and `agents/snapguard.rs` units, `present/onboard.rs`
+and `settings/tools_install.rs` for
 setup.

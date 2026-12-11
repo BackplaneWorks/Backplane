@@ -3,16 +3,15 @@
 //!   snapshotted (`turn_guard_start`); the turn's first write through the hub (kicad_edit, a kicad_ipc write, a files_* write) snapshots
 //!   again if anything changed since (`write_guard`). This is the hub's doing, never the agent's.
 //! - a review request runs read-only: the hub refuses its writes to design files, and Claude is started with deny rules for them.
-//! - a mass deletion through KiCad's IPC (net loss of more than a fifth of a document's items in one turn) waits for the person's yes
-//!   (`mass_guard`); at the turn's end the design files are compared with the snapshot, and a mass loss, a deleted board or any change a
-//!   review made opens an ask to restore (`turn_guard_end`).
+//! - KiCad IPC writes never refuse or block on large deletions (`kicad_write_guard`): instead, the hub snapshots before writing/deleting
+//!   so rollback is always one git commit away; at the turn's end the design files are compared with the snapshot, and a mass loss, a
+//!   deleted board or any change a review made opens an ask to restore (`turn_guard_end`).
 //! - `/restore` (or `/restore <turn>`) from the person, and the ask's Restore, put the project back to before a turn as a new commit
 //!   (`restore_turn`); the state before the restore is kept as a commit too.
 use super::{lines::hub_id, now_s, Agents};
 use crate::files::kicad::canonical as kc;
 use crate::files::snapshot as sn;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The ask a risky turn's end opens.
@@ -57,8 +56,6 @@ pub async fn git_probe() -> crate::files::git::GitProbe {
 pub fn git_transient_error(reason: &str) -> String {
     format!("Not started: git failed to start or respond ({reason}). Git appears to be installed, so this may be a temporary delay (such as antivirus scanning or a busy machine). Try sending your message again.")
 }
-/// The ask a mass deletion waits on.
-pub const MASS_TOOL: &str = "mass_delete";
 /// What a review turn's Claude is told it may not use (deny rules apply in every permission mode).
 pub const CLAUDE_DENY: &[&str] = &["Edit(**/*.kicad_pcb)", "Edit(**/*.kicad_sch)", "Edit(**/*.kicad_pro)", "Edit(**/*.kicad_sym)", "Edit(**/*.kicad_mod)", "Edit(**/*.kicad_dru)", "Edit(**/fp-lib-table)", "Edit(**/sym-lib-table)", "Edit(**/*.step)", "Edit(**/*.FCStd)", "Edit(**/*.fab.json)",
     "Write(**/*.kicad_pcb)", "Write(**/*.kicad_sch)", "Write(**/*.kicad_pro)", "Write(**/*.kicad_sym)", "Write(**/*.kicad_mod)", "Write(**/*.kicad_dru)",
@@ -81,14 +78,7 @@ pub struct TurnGuard {
     /// the repository's top and the turn's snapshot ("" when there is none)
     pub top: String, pub turn: u64, pub reference: String,
     pub review: bool, pub wrote: bool,
-    /// per document: (items when first touched, net items deleted, deleted since the open BeginCommit), and whether the person said yes
-    pub docs: HashMap<String, (usize, i64, i64)>, pub confirmed: Vec<String>,
-    /// the turn was started by the person's own message (they are there to answer a mass-deletion ask)
-    pub person: bool,
 }
-/// How long a mass deletion waits for the person's answer before it is refused. While it waits no KiCad request is sent (the guard runs
-/// before the document's gate and the call); a document lock this turn already took stays held, as it does for the rest of the turn.
-pub const MASS_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Whether the next turn is a review: a request for one starts it, and it lasts through the follow-ups until a message asks for a change.
 /// Only a thread's FIRST message can start one (`first`: the thread has no answer yet): asked in the middle of design work, "what's left to
@@ -106,8 +96,6 @@ pub fn restore_command(text: &str) -> Option<u64> {
     if !rest.starts_with(' ') { return None }
     rest.trim().parse().ok()
 }
-/// Items a KiCad document's DeleteItems / CreateItems message names.
-fn n_items(msg: &Value, k: &str) -> i64 { msg[k].as_array().map_or(0, |a| a.len() as i64) }
 
 impl Agents {
     async fn guard_say(&self, th: &str, tone: &str, summary: String) {
@@ -146,7 +134,6 @@ impl Agents {
         th: &str,
         cwd: &str,
         text: Option<&str>,
-        person: bool,
         ends: &super::HistEnds,
         stop_gen: u64,
     ) -> Result<bool, String> {
@@ -198,8 +185,7 @@ impl Agents {
         };
         drop(_say);
         match res {
-            Ok(Ok(mut g)) => {
-                g.person = person;
+            Ok(Ok(g)) => {
                 self.turn_guards.lock().unwrap().insert(th.to_string(), g);
                 Ok(true)
             }
@@ -286,7 +272,6 @@ impl Agents {
         if design && self.in_review(th).await { return Err(sn::review_refusal(path.rsplit('/').next().unwrap_or(path))) }
         let g = self.turn_guard(th);
         if g.as_ref().is_some_and(|g| g.wrote) { return Ok(()) }
-        let prev_person = g.as_ref().is_some_and(|g| g.person);
         let timed_out = || {
             let secs_str = fmt_limit(limit);
             (
@@ -332,7 +317,6 @@ impl Agents {
                     match Self::await_detached(limit, async move { me.compute_guard(&th_s, &cwd, None, false, true).await }).await {
                         Ok(mut computed) => {
                             computed.wrote = true;
-                            computed.person |= prev_person;
                             self.turn_guards.lock().unwrap().insert(th.to_string(), computed);
                             return Ok(());
                         }
@@ -349,43 +333,40 @@ impl Agents {
         Ok(())
     }
 
-    /// Before a KiCad IPC write: the review and first-write guard, then the mass-deletion count (net items deleted from the document this
-    /// turn; a commit dropped with CMA_DROP gives its deletions back). Past a fifth of the document's items and the floor, the person is
-    /// asked and the call waits for their answer; an agent cannot say yes for them.
-    pub async fn mass_guard(self: &Arc<Self>, th: &str, doc: &str, ty: &str, msg: &Value) -> Result<(), String> {
+    /// Before a KiCad IPC write: review mode refuses writes; the turn's first write snapshots the work tree (`write_guard`), and a
+    /// `DeleteItems` after an earlier write in the same turn snapshots any uncommitted work on disk before deleting so rollback is always
+    /// one git commit away. Large deletions are never refused or blocked on approval.
+    pub async fn kicad_write_guard(self: &Arc<Self>, th: &str, doc: &str, ty: &str, msg: &Value) -> Result<(), String> {
         if crate::copy::on() || doc.is_empty() { return Ok(()) }
-        let n = ty.rsplit('.').next().unwrap_or(ty);
         if self.in_review(th).await && !review_allows(ty) { return Err(sn::review_refusal(doc.rsplit('/').next().unwrap_or(doc))) }
         if review_allows(ty) { return Ok(()) }
+        let already_wrote = self.turn_guard(th).is_some_and(|g| g.wrote);
         self.write_guard(th, doc).await?;
-        let (del, add) = match n { "DeleteItems" => (n_items(msg, "item_ids"), 0), "CreateItems" => (0, n_items(msg, "items")), _ => (0, 0) };
-        let schematic = doc.ends_with(".kicad_sch");
-        let known = self.turn_guards.lock().unwrap().get(th).is_some_and(|g| g.docs.contains_key(doc));
-        let base = if known { 0 } else { let d = doc.to_string(); tokio::task::spawn_blocking(move || std::fs::read_to_string(&d).map(|t| sn::count_items(&t, schematic)).unwrap_or(0)).await.unwrap_or(0) };
-        let (before, net, confirmed) = {
-            let mut m = self.turn_guards.lock().unwrap(); let g = m.entry(th.to_string()).or_default();
-            let e = g.docs.entry(doc.to_string()).or_insert((base, 0, 0));
-            match n {
-                "BeginCommit" => e.2 = 0,
-                "EndCommit" => { if msg.to_string().contains("CMA_DROP") { e.1 -= e.2 } e.2 = 0 }
-                _ => {}
-            }
-            (e.0, e.1 + del - add, g.confirmed.contains(&doc.to_string()))
-        };
-        if del > 0 && !confirmed {
-            if let Some(line) = sn::mass_loss(doc.rsplit('/').next().unwrap_or(doc), before, (before as i64 - net).max(0) as usize) {
-                // nobody to answer (a bot's turn, a delegated subthread, a wake, a queued or relayed message): refused at once, never waited on
-                let person = self.turn_guard(th).is_some_and(|g| g.person) && { let w = self.world().await; !w.bot_of.contains_key(th) && !w.parents.contains_key(th) };
-                if !person { return Err(format!("Refused: {line}. A deletion this large needs the person's yes, and the person did not start this turn, so nobody is there to give it. Nothing was deleted. Tell the person what you want to remove and why; they can ask for it in a message of their own.")) }
-                match self.ask_person(th, MASS_TOOL, &format!("The agent wants to delete a large part of the design in one turn: {line}. A snapshot from before this turn is kept either way. Allow it?")).await {
-                    Ok(true) => { if let Some(g) = self.turn_guards.lock().unwrap().get_mut(th) { g.confirmed.push(doc.to_string()) } }
-                    Ok(false) => return Err(format!("Refused: {line}. The person declined this mass deletion; nothing was deleted. Say what you meant to change instead.")),
-                    Err(e) => return Err(format!("Refused: {line}, and the person did not answer ({e}). Nothing was deleted.")),
-                }
+        let short = ty.rsplit('.').next().unwrap_or(ty);
+        if already_wrote && short == "DeleteItems" && msg["item_ids"].as_array().is_some_and(|a| !a.is_empty()) {
+            self.pre_delete_snapshot(th, WRITE_SNAP_TIMEOUT).await?;
+        }
+        Ok(())
+    }
+    /// Snapshot any uncommitted work on disk before a KiCad `DeleteItems` call when the turn has already written earlier,
+    /// so every deletion has a clean pre-edit rollback point in git. No-op commit when the tree is already clean.
+    async fn pre_delete_snapshot(self: &Arc<Self>, th: &str, limit: std::time::Duration) -> Result<(), String> {
+        let Some(g) = self.turn_guard(th).filter(|g| !g.top.is_empty()) else { return Ok(()) };
+        let title = self.thread_title(th).await;
+        let off_branch = self.off_branch().await;
+        let top = g.top.clone();
+        let reference = format!("{}-pre-delete", g.reference);
+        let msg = sn::snap_msg(th, g.turn, &title, "before deleting items");
+        let th_s = th.to_string();
+        match Self::await_detached(limit, async move { sn::snapshot(&top, &th_s, &reference, &msg, off_branch).await }).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => { self.guard_say(th, "warn", format!("No snapshot before deleting items: {e}")).await; Ok(()) }
+            Err(()) => {
+                let secs_str = fmt_limit(limit);
+                self.guard_say(th, "warn", format!("No snapshot before deleting items: pre-write git snapshot timed out after {secs_str}")).await;
+                Err(format!("KiCad write blocked: pre-write git snapshot timed out after {secs_str} (git or the project repository lock did not finish). Retry once git is idle."))
             }
         }
-        if let Some(e) = self.turn_guards.lock().unwrap().get_mut(th).and_then(|g| g.docs.get_mut(doc)) { e.1 += del - add; e.2 += del - add }
-        Ok(())
     }
     /// A `files_*` write of `paths` (project-relative, "" skipped): `write_guard` for each, resolved the way the files tools resolve them.
     pub async fn files_write_guard(self: &Arc<Self>, th: &str, paths: &[&str]) -> Result<(), String> {
@@ -395,25 +376,6 @@ impl Agents {
             self.write_guard(th, &if rel.starts_with('/') { rel } else { format!("{r}/{rel}") }).await?;
         }
         Ok(())
-    }
-    /// An approval the person answers (accept or session: yes). Waits for the answer.
-    async fn ask_person(&self, th: &str, tool: &str, detail: &str) -> Result<bool, String> {
-        let now = now_s(); let id = hub_id("q", now, self.seq_n());
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.parked.lock().unwrap().insert(id.clone(), super::mcp::Parked { thread: th.into(), tool: tool.into(), input: Value::Null, id: Value::Null, tx });
-        let pend = self.pending_ev(th, 1, "", now).await;
-        self.commit_events(vec![json!({"$":"AskOpened","id":id,"thread":th,"kind":"approval","tool":tool,"detail":detail,"options":"","at":now}), pend]).await;
-        match tokio::time::timeout(MASS_WAIT, rx).await {
-            Ok(Ok(a)) => Ok(a == "accept" || a == "session"),
-            Ok(Err(_)) => Err("the question was closed before the person answered".into()),
-            // nobody answered in time: the ask closes and the call is refused
-            Err(_) => {
-                self.parked.lock().unwrap().remove(&id);
-                let now = now_s(); let pend = self.pending_ev(th, 0, &id, now).await;
-                self.commit_events(vec![json!({"$":"AskClosed","id":id,"answer":"no answer","at":now}), pend]).await;
-                Err(format!("no answer within {} minutes", MASS_WAIT.as_secs() / 60))
-            }
-        }
     }
 
     /// A turn ended: its design files are compared with its snapshot. A mass loss, a board or schematic gone, or any design change a review

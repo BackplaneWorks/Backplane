@@ -99,8 +99,8 @@ impl Agents {
     pub async fn kicad_call_on(self: &Arc<Self>, thread: &str, path: &str, ty: &str, msg: Value, beside: bool) -> Result<Value, String> {
         use crate::files::kicad::ipc;
         if let Some(why) = ipc::approval_refused(ty, &msg) { return Err(why) }
-        // #1163, before the gate and any save: a review refuses writes, the turn's first write is snapshotted, a mass deletion waits for the person (snapguard.rs)
-        self.mass_guard(thread, &kc::doc_of(&kc::route(path)), ty, &msg).await?;
+        // #1163, before the gate and any save: review mode refuses writes and writes/deletions are snapshotted to git first (snapguard.rs)
+        self.kicad_write_guard(thread, &kc::doc_of(&kc::route(path)), ty, &msg).await?;
         let routed = self.kicad_gate_take(thread, path, ty).await?;
         // an agent stops only a run it started (the person stops any, in KiCad): the runs each thread started are kept by project and id
         let short = ty.rsplit('.').next().unwrap_or(""); let run_key = |id: &Value| format!("{}|{}", ipc::pro_of(&routed), id.as_str().map(String::from).unwrap_or_else(|| id.to_string()));
