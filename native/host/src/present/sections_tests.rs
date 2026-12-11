@@ -1350,3 +1350,85 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
         ["message-square", "user", "circle-x", "circle-pause", "radio", "clock", "", "circle"]);
     assert_eq!((clean_summary("Thread summary: Added the port numbers"), clean_summary("  Summary: x "), clean_summary("Plain")), ("Added the port numbers".into(), "x".into(), "Plain".into()));
 }
+
+#[test] fn sections_jump_and_cached_merged_parity_and_bench_8k() {
+    use crate::present::merged::{merged_projects_in, CachedMerged};
+    let mut st = State::new();
+    let n_projs = 84usize;
+    let n_threads_per = 100usize; // 8,400 threads
+    let now = 1_750_000_000u64;
+    for pi in 0..n_projs {
+        let pid = format!("p{pi:02}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:02}"),"root":format!("/home/user/work/p{pi:02}"),"at":now - 10_000_000}));
+        for ti in 0..n_threads_per {
+            let tid = format!("t{pi:02}_{ti:03}");
+            let act = if ti < 15 { now - (ti as u64) * 3600 } else { now - 20 * 86400 - (ti as u64) * 600 };
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {pi:02}-{ti:03}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":act}));
+            let turn_st = if pi < 3 && ti == 0 { "running" } else { "completed" };
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":turn_st,"at":act}));
+        }
+    }
+    // Add task folders on active projects and 20k filler settings to exercise BTreeMap lookup paths.
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.folder.def.f1","value":r#"{"p":"here/p00","at":100}"#,"at":100}));
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.folder.name.f1","value":"Sprint 1","at":100}));
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.folder.of.t00_001","value":"f1","at":100}));
+    for pi in 0..10 {
+        for ti in 0..10 {
+            let tid = format!("t{pi:02}_{ti:03}");
+            st.apply(&json!({"$":"SettingSet","key":format!("autosettle.output.{tid}"),"value":"out1","at":now - 100}));
+            if ti > 0 {
+                st.apply(&json!({"$":"SettingSet","key":format!("autosettle.read.{tid}"),"value":"out1","at":now - 90}));
+            }
+        }
+    }
+    // Ended swarms to verify deferred JSON materialization in `jump`
+    for si in 0..40 {
+        st.apply(&json!({"$":"RoomSet","id":format!("sw-{si}"),"name":format!("Swarm {si}"),"members":"","kind":"swarm","project":format!("p{:02}", si % 20),"state":"done","at":now - 86400 * 5 - si as u64}));
+    }
+    for i in 0..20_000 {
+        st.apply(&json!({"$":"SettingSet","key":format!("tok.t.filler{i:05}"),"value":"1/10/10/0/0/100/100","at":1}));
+    }
+
+    let merged = merged_projects_in(&st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &|_| String::new(), &|_| String::new());
+    let cm = CachedMerged::from_merged(&merged, &st, &[]);
+    let hydrated = cm.hydrate(&st, &[]);
+    assert_eq!(merged.len(), hydrated.len());
+    for (a, b) in merged.iter().zip(&hydrated) {
+        assert_eq!(a.key, b.key);
+        assert_eq!(a.threads.len(), b.threads.len());
+        for (ta, tb) in a.threads.iter().zip(&b.threads) {
+            assert_eq!((ta.id.as_ref(), ta.title.as_ref(), ta.activity), (tb.id.as_ref(), tb.title.as_ref(), tb.activity));
+        }
+    }
+
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "t00_000" };
+    // Parity: build_and_jump_cached_with_groups vs standalone build + jump
+    let (s_comb, j_comb, _) = build_and_jump_cached_with_groups(&st, &hydrated, &Value::Null, &c, None, None);
+    let s_solo = build(&st, &merged, &Value::Null, &c);
+    let j_solo = jump(&st, &merged, &c);
+    assert_eq!(s_comb, s_solo, "combined sections must match standalone build");
+    assert_eq!(j_comb, j_solo, "combined jump must match standalone jump");
+
+    let iters = 10u32;
+    let t_cm0 = std::time::Instant::now();
+    for _ in 0..iters {
+        let cm2 = CachedMerged::from_merged(&merged, &st, &[]);
+        let _h = cm2.hydrate(&st, &[]);
+    }
+    let cm_ms = t_cm0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+
+    let t_sec0 = std::time::Instant::now();
+    for _ in 0..iters {
+        let _ = build_and_jump_cached_with_groups(&st, &hydrated, &Value::Null, &c, Some(Value::Null), Some(Value::Null));
+    }
+    let sec_ms = t_sec0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+
+    let t_both0 = std::time::Instant::now();
+    for _ in 0..iters {
+        let _ = build_and_jump_cached_with_groups(&st, &hydrated, &Value::Null, &c, None, None);
+    }
+    let both_ms = t_both0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+    let jump_ms = (both_ms - sec_ms).max(0.0);
+    eprintln!("SECTIONS_JUMP_8K_BENCH (8400 threads, 84 projs, 40 swarms, 20k settings): CachedMerged(from+hydrate)={cm_ms:.2}ms sections={sec_ms:.2}ms jump={jump_ms:.2}ms both={both_ms:.2}ms");
+}

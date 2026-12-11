@@ -13,15 +13,50 @@ pub struct Ent { pub id: String, pub msg: bool, pub role: String, pub akind: Str
 
 /// the rows the page holds (the helper draws the newest 32), oldest first; None for a row this port does not draw
 pub fn ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
-    let mut raw: Vec<(String, Ent)> = Vec::new();
-    let mut counts: HashMap<String, usize> = HashMap::new();
+    #[inline]
+    fn cell_owned(r: &Value, i: usize) -> String {
+        match r.get(i) {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        }
+    }
+    #[inline]
+    fn cell_eq(r: &Value, i: usize, want: &str) -> bool {
+        match r.get(i) {
+            Some(Value::String(s)) => s == want,
+            Some(Value::Number(n)) => n.to_string() == want,
+            _ => want.is_empty(),
+        }
+    }
+    #[inline]
+    fn cell_u64(r: &Value, i: usize) -> Option<u64> {
+        match r.get(i) {
+            Some(Value::Number(n)) => n.as_u64(),
+            Some(Value::String(s)) => s.parse().ok(),
+            _ => None,
+        }
+    }
+    let cap = rows.len().min(32);
+    let mut raw: Vec<(String, Ent)> = Vec::with_capacity(cap);
+    let mut counts: HashMap<String, usize> = HashMap::with_capacity(cap);
     for r in rows.iter().take(32) {
-        let c: Vec<String> = (0..10).map(|i| match r.get(i) { Some(Value::String(s)) => s.clone(), Some(Value::Number(n)) => n.to_string(), _ => String::new() }).collect();
-        if c[3] != thread { continue } // a row this thread sent into another thread: not shown here (a gap in a key, not a refused screen); one another thread sent here is
+        if !cell_eq(r, 3, thread) { continue } // a row this thread sent into another thread: not shown here (a gap in a key, not a refused screen); one another thread sent here is
         // (its `src`): a subthread's, a bot's or the uberbot's message is a message of this thread, and it is what cut into the turn
-        let msg = match c[5].as_str() { "msg" => true, "act" => false, _ => return None };
-        *counts.entry(c[2].clone()).or_insert(0) += 1;
-        raw.push((c[0].clone(), Ent { id: c[2].clone(), msg, role: c[6].clone(), akind: c[7].clone(), text: if msg { crate::settings::order::pay_shown(&c[8]) } else { c[8].clone() }, at: c[9].parse().ok()? }));
+        let msg = match r.get(5).and_then(Value::as_str) { Some("msg") => true, Some("act") => false, _ => return None };
+        let at = cell_u64(r, 9)?;
+        let id = cell_owned(r, 2);
+        *counts.entry(id.clone()).or_insert(0) += 1;
+        let text = if msg {
+            match r.get(8) {
+                Some(Value::String(s)) => crate::settings::order::pay_shown(s),
+                Some(Value::Number(n)) => crate::settings::order::pay_shown(&n.to_string()),
+                _ => String::new(),
+            }
+        } else {
+            cell_owned(r, 8)
+        };
+        raw.push((cell_owned(r, 0), Ent { id, msg, role: cell_owned(r, 6), akind: cell_owned(r, 7), text, at }));
     }
     raw.reverse();
     let v = raw.into_iter().enumerate().map(|(idx, (seq, mut e))| {
@@ -904,6 +939,189 @@ pub fn thread_object_checked_with_session(st: &State, hub: &str, thread: &str, p
 pub fn thread_object_checked_with_session_and_info(st: &State, hub: &str, thread: &str, params: &Value, session: &Value, hub_info: &Value, draft: &str) -> Result<Value,&'static str> {
     thread_object_checked_with_session_and_info_defer(st, hub, thread, params, session, hub_info, draft, false).map(|(v, _)| v)
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RowsFingerprint {
+    len: usize,
+    bytes: usize,
+    h1: u64,
+    h2: u64,
+}
+
+fn fingerprint_rows(rows: &[Value], backend_before: bool) -> RowsFingerprint {
+    use std::hash::{Hash, Hasher};
+    let mut h1 = std::collections::hash_map::DefaultHasher::new();
+    let mut h2: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut bytes: usize = 0;
+    #[inline]
+    fn mix_u64(h2: &mut u64, v: u64) {
+        for b in v.to_le_bytes() {
+            *h2 ^= b as u64;
+            *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    #[inline]
+    fn mix_bytes(h2: &mut u64, s: &[u8]) {
+        for &b in s {
+            *h2 ^= b as u64;
+            *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+        }
+        *h2 ^= 0xff;
+        *h2 = h2.wrapping_mul(0x0100_0000_01b3);
+    }
+    backend_before.hash(&mut h1);
+    mix_u64(&mut h2, u64::from(backend_before));
+    rows.len().hash(&mut h1);
+    mix_u64(&mut h2, rows.len() as u64);
+    for r in rows {
+        if let Some(arr) = r.as_array() {
+            arr.len().hash(&mut h1);
+            mix_u64(&mut h2, arr.len() as u64);
+            for cell in arr {
+                match cell {
+                    Value::String(s) => {
+                        1u8.hash(&mut h1);
+                        s.hash(&mut h1);
+                        mix_bytes(&mut h2, s.as_bytes());
+                        bytes += s.len();
+                    }
+                    Value::Number(n) => {
+                        2u8.hash(&mut h1);
+                        if let Some(u) = n.as_u64() {
+                            u.hash(&mut h1);
+                            mix_u64(&mut h2, u);
+                        } else if let Some(i) = n.as_i64() {
+                            i.hash(&mut h1);
+                            mix_u64(&mut h2, i as u64);
+                        } else {
+                            let s = n.to_string();
+                            s.hash(&mut h1);
+                            mix_bytes(&mut h2, s.as_bytes());
+                            bytes += s.len();
+                        }
+                    }
+                    _ => {
+                        0u8.hash(&mut h1);
+                        mix_u64(&mut h2, 0);
+                    }
+                }
+            }
+        }
+    }
+    RowsFingerprint { len: rows.len(), bytes, h1: h1.finish(), h2 }
+}
+
+fn collect_fold_opens(session: &Value) -> Vec<String> {
+    let mut out: Vec<String> = session.get("info")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| k.starts_with("fold:") && v.as_str() == Some("1"))
+        .map(|(k, _)| k.clone())
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TimelineCacheKey {
+    thread: String,
+    hub: String,
+    rows_fp: RowsFingerprint,
+    think_on: bool,
+    bot: bool,
+    zone: Option<Rule>,
+    running: bool,
+    waiting: bool,
+    end: u8,
+    unread: String,
+    now_day: Option<u64>,
+    fold_opens: Vec<String>,
+    fold_override: Option<String>,
+    ack_all_at: u64,
+    repo: String,
+    unbound: bool,
+    rel_roots: Vec<String>,
+}
+
+struct CachedTimeline {
+    key: TimelineCacheKey,
+    entries: Vec<Value>,
+    push_summary: Option<Value>,
+    why: String,
+    newest_id: Option<String>,
+    watched_settings: Vec<(String, String)>,
+    watched_titles: Vec<(String, String)>,
+    has_refs_or_skills: bool,
+    ref_sidebar_rev: u64,
+    has_timed_io: bool,
+    built_at: std::time::Instant,
+}
+
+const TIMELINE_CACHE_CAP: usize = 16;
+const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+static TIMELINE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<std::sync::Arc<CachedTimeline>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(TIMELINE_CACHE_CAP)));
+
+fn timeline_cache_get(key: &TimelineCacheKey, st: &State) -> Option<std::sync::Arc<CachedTimeline>> {
+    let mut guard = TIMELINE_CACHE.lock().ok()?;
+    let idx = guard.iter().position(|e| {
+        if e.key != *key { return false; }
+        if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
+        if e.has_refs_or_skills && (e.ref_sidebar_rev != st.sidebar_rev || e.built_at.elapsed() >= TIMELINE_IO_TTL) { return false; }
+        for (sk, sv) in &e.watched_settings {
+            if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
+                return false;
+            }
+        }
+        for (tid, title) in &e.watched_titles {
+            if st.threads.get(tid).map(|t| t.title.as_str()).unwrap_or("") != title.as_str() {
+                return false;
+            }
+        }
+        true
+    })?;
+    let last = guard.len() - 1;
+    if idx != last {
+        let item = guard.remove(idx);
+        guard.push(item);
+    }
+    guard.last().map(std::sync::Arc::clone)
+}
+
+fn timeline_cache_put(entry: std::sync::Arc<CachedTimeline>) {
+    let evicted = TIMELINE_CACHE.lock().ok().and_then(|mut guard| {
+        if let Some(pos) = guard.iter().position(|e| e.key == entry.key) {
+            let old = guard.remove(pos);
+            guard.push(entry);
+            Some(old)
+        } else {
+            guard.push(entry);
+            if guard.len() > TIMELINE_CACHE_CAP {
+                Some(guard.remove(0))
+            } else {
+                None
+            }
+        }
+    });
+    if let Some(v) = evicted {
+        if std::sync::Arc::strong_count(&v) == 1 {
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn_blocking(move || drop(v));
+                return;
+            }
+        }
+        drop(v);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_timeline_cache_for_test() {
+    if let Ok(mut guard) = TIMELINE_CACHE.lock() {
+        guard.clear();
+    }
+}
+
 pub fn thread_object_checked_with_session_and_info_defer(
     st: &State,
     hub: &str,
@@ -919,62 +1137,203 @@ pub fn thread_object_checked_with_session_and_info_defer(
     let page = params.get("page").ok_or("page.missing")?;
     if page["thread"].as_str() != Some(thread) { return Err("page.owner") }
     let rows=page["rows"].as_array().ok_or("page.rows-missing")?;
-    let es = ents(rows, thread).ok_or("row.malformed-or-foreign")?;
-    if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
+    let t = st.threads.get(thread).ok_or("thread.missing")?;
+    let is_chat = t.project == crate::sidebar::CHATS;
     // Mob.think.hide: a thought (tone "thinking") shows only while the setting `think` is on
     let think_on = st.settings.get("agent.thinking").map_or(false, |v| v == "on");
-    let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
-    let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
     // Bot.private: in a bot's conversation the hub's reports and notes to the bot are not rows
     let bot = st.bot_threads_has(thread);
-    let backend = if bot { backend_replies_for_page(rows, thread, &es, page["backendBefore"] == true) } else { Default::default() };
-    let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
     let zone = person_zone(st);
-    let running = st.threads.get(thread).map_or(false, |t| t.turn == Turn::Running);
+    let running = t.turn == Turn::Running;
     let now_ms = params["now"].as_u64().unwrap_or(0);
-    let mark = |msg: &str| -> u8 { if st.settings.get(&format!("stopped.{msg}")).map_or(false, |v| v == "1") { 1 } else if st.settings.get(&format!("failed.{msg}")).map_or(false, |v| v == "1") { 3 } else { 0 } };
-    let turn = st.threads.get(thread).map(|t| t.turn);
-    let end = match turn { Some(Turn::Interrupted) => 1, Some(Turn::Failed) => 3, _ => 0 };
+    let end = match t.turn { Turn::Interrupted => 1, Turn::Failed => 3, _ => 0 };
     let subs = super::panels::subs_at(st, thread, &params["subLog"], now_ms / 1000);
     // Signal.out: the turn ended but the thread waits on work it started (a subagent, a background shell, a watched job, a delegated task)
     let waiting = subs["live"].as_u64().unwrap_or(0) > 0 || st.pebble.has_active_task(thread);
-    let unread = st.settings.get(&format!("wait.{thread}")).map(String::as_str).unwrap_or("");
-    // the person's messages on their way in (the hub took them; the agent logs each when it takes it, after an account check or behind a turn):
-    // at the end, in the order sent, as the person's own rows (a reply with its "In reply to" chip), "not read yet" while a turn runs
-    let (es, unread) = with_incoming(es, unread, &params["incoming"]);
-    let unread = unread.as_str();
-    let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
-    // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
-    for e in entries.iter_mut() {
-        if e["kind"] == "incoming" {
-            if let Some(from) = e["from"].as_str().filter(|f| !f.is_empty()) {
-                if let Some(t) = st.threads.get(from).filter(|t| !t.title.is_empty()) {
-                    if e["category"] == "thread" && e["label"] == "From subthread" {
-                        e["label"] = json!(format!("From {}", t.title));
-                    } else if e["category"] == "task" && e["meta"].as_str().is_some_and(|m| !m.is_empty()) {
-                        e["fromTitle"] = json!(t.title);
+    let unread_raw = st.settings.get(&format!("wait.{thread}")).map(String::as_str).unwrap_or("");
+    let ack_all_at: u64 = st.settings.get(&super::mailpush::ack_all_key(thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
+    // `#123` and `OWNER/REPO#123` in the messages' text link to GitHub's issues, in the project's repository on GitHub, or the default one for a project with none and a bot's conversation (md/issues.rs)
+    let repo = if bot || is_chat { String::new() } else { st.projects.get(&t.project).and_then(|p| md::issues::repo_of(&crate::mirror::origin_of_root(&p.root))).unwrap_or_default() };
+    let unbound = bot || is_chat || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
+    let proj_root = if unbound { "" } else { st.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.as_str()).unwrap_or("") };
+    let mut rel_roots: Vec<&str> = Vec::new();
+    if !t.worktree.is_empty() { rel_roots.push(t.worktree.as_str()); }
+    if !proj_root.is_empty() && !rel_roots.contains(&proj_root) { rel_roots.push(proj_root); }
+    fn has_file_link(nodes: &[Value]) -> bool {
+        nodes.iter().any(|n| {
+            (n.get("tag").and_then(Value::as_str) == Some("a")
+                && n.get("file").and_then(Value::as_bool) == Some(true)
+                && n.get("ref").is_none())
+                || n.get("kids").and_then(Value::as_array).is_some_and(|k| has_file_link(k))
+        })
+    }
+    let filter_blocks = |b: &mut Vec<Value>| -> bool {
+        if !has_file_link(b) { return false }
+        if unbound || proj_root.is_empty() {
+            md::links::filter_file_links(b, &|_| false);
+            false
+        } else if !thread.contains('~') {
+            md::links::filter_file_links(b, &|href| md::links::rel_exists_in_roots_cached(&rel_roots, href));
+            true
+        } else {
+            false
+        }
+    };
+
+    let has_incoming = params["incoming"].as_array().is_some_and(|a| !a.is_empty());
+    let cache_key = if !has_incoming {
+        let backend_before = bot && page["backendBefore"] == true;
+        let now_day = zone.as_ref().map(|z| z.wall(now_ms / 1000) / 86400);
+        let fold_override = (params["action"] == "fold").then(|| params["value"].as_str().unwrap_or("").to_string());
+        Some(TimelineCacheKey {
+            thread: thread.to_string(),
+            hub: hub.to_string(),
+            rows_fp: fingerprint_rows(rows, backend_before),
+            think_on,
+            bot,
+            zone: zone.clone(),
+            running,
+            waiting,
+            end,
+            unread: unread_raw.to_string(),
+            now_day,
+            fold_opens: collect_fold_opens(session),
+            fold_override,
+            ack_all_at,
+            repo: repo.clone(),
+            unbound,
+            rel_roots: rel_roots.iter().map(|s| (*s).to_string()).collect(),
+        })
+    } else {
+        None
+    };
+
+    let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
+    let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
+
+    let (mut entries, push_summary, why, newest_id) = if let Some(cached) = cache_key.as_ref().and_then(|k| timeline_cache_get(k, st)) {
+        (cached.entries.clone(), cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
+    } else {
+        let es = ents(rows, thread).ok_or("row.malformed-or-foreign")?;
+        if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
+        let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
+        let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
+        let backend = if bot { backend_replies_for_page(rows, thread, &es, page["backendBefore"] == true) } else { Default::default() };
+        let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
+        let watched_settings: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
+        let record_setting = |k: String| -> String {
+            let v = st.settings.get(&k).cloned().unwrap_or_default();
+            watched_settings.borrow_mut().push((k, v.clone()));
+            v
+        };
+        let mark = |msg: &str| -> u8 {
+            let sv = record_setting(format!("stopped.{msg}"));
+            if sv == "1" { return 1 }
+            let fv = record_setting(format!("failed.{msg}"));
+            if fv == "1" { 3 } else { 0 }
+        };
+        // the person's messages on their way in (the hub took them; the agent logs each when it takes it, after an account check or behind a turn):
+        // at the end, in the order sent, as the person's own rows (a reply with its "In reply to" chip), "not read yet" while a turn runs
+        let (es, unread) = with_incoming(es, unread_raw, &params["incoming"]);
+        let unread = unread.as_str();
+        let mut entries = entries_w(&es, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end).ok_or("rows.unsupported")?;
+        // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
+        let mut watched_titles: Vec<(String, String)> = Vec::new();
+        for e in entries.iter_mut() {
+            if e["kind"] == "incoming" {
+                if let Some(from) = e["from"].as_str().filter(|f| !f.is_empty()) {
+                    let title = st.threads.get(from).map(|t| t.title.as_str()).unwrap_or("");
+                    watched_titles.push((from.to_string(), title.to_string()));
+                    if !title.is_empty() {
+                        if e["category"] == "thread" && e["label"] == "From subthread" {
+                            e["label"] = json!(format!("From {title}"));
+                        } else if e["category"] == "task" && e["meta"].as_str().is_some_and(|m| !m.is_empty()) {
+                            e["fromTitle"] = json!(title);
+                        }
                     }
                 }
             }
         }
-    }
-    let ack_all_at: u64 = st.settings.get(&super::mailpush::ack_all_key(thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let is_id_acked = |id: &str| {
-        st.settings.get(&super::mailpush::ack_key(id)).is_some_and(|v| !v.is_empty() && v != "0")
+        let is_id_acked = |id: &str| {
+            let v = record_setting(super::mailpush::ack_key(id));
+            !v.is_empty() && v != "0"
+        };
+        super::mailpush::fold_bursts(&mut entries, ack_all_at, &is_id_acked, super::mailpush::BURST_FOLD_SECS);
+        let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
+        // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
+        let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
+        let mut has_timed_io = false;
+        for e in entries.iter_mut() {
+            if e.get("files").is_some() || e["text"].as_str().is_some_and(|s| s.contains('/')) {
+                has_timed_io = true;
+            }
+            let has_hash = e["text"].as_str().map_or(true, |t| t.contains('#'));
+            if let Some(Value::Array(b)) = e.get_mut("blocks") {
+                if has_hash { md::issues::link_nodes(b, &repo); }
+                if filter_blocks(b) { has_timed_io = true; }
+            }
+            // a push card's own blocks (mailpush.rs `with_blocks`), as the reply's
+            if let Some(items) = e.get_mut("push").and_then(|p| p.get_mut("items")).and_then(Value::as_array_mut) {
+                for it in items { for (_, key) in super::mailpush::BLOCK_KEYS { if let Some(Value::Array(b)) = it.get_mut(key) { if has_hash { md::issues::link_nodes(b, &repo); } if filter_blocks(b) { has_timed_io = true; } } } }
+            }
+        }
+        // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
+        for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
+            let raw = record_setting(crate::agents::halt::key(thread, &id));
+            if let Some(c) = (!raw.is_empty()).then(|| serde_json::from_str::<Value>(&raw).ok()).flatten() { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }
+        crate::agents::halt::drop_echoes(&mut entries);
+        // the thread's skills and ref index, looked up once and only when a message names one
+        let mut has_refs_or_skills = false;
+        for e in entries.iter_mut() {
+            if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
+            if e["kind"] == "user" {
+                let text = e["text"].as_str().unwrap_or("").to_string();
+                let mut refs = if crate::session::composer::mention::has_ref_sigil(&text) {
+                    has_refs_or_skills = true;
+                    ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text)
+                } else { vec![] };
+                if crate::session::composer::mention::has_skill_word(&text) {
+                    has_refs_or_skills = true;
+                    refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text));
+                }
+                if !refs.is_empty() { e["refs"] = Value::Array(refs); }
+            }
+        }
+        if let Some(key) = cache_key {
+            let mut ws = watched_settings.into_inner();
+            ws.sort_unstable();
+            ws.dedup();
+            watched_titles.sort_unstable();
+            watched_titles.dedup();
+            timeline_cache_put(std::sync::Arc::new(CachedTimeline {
+                key,
+                entries: entries.clone(),
+                push_summary: push_summary.clone(),
+                why: why.clone(),
+                newest_id: newest_id.clone(),
+                watched_settings: ws,
+                watched_titles,
+                has_refs_or_skills,
+                ref_sidebar_rev: st.sidebar_rev,
+                has_timed_io,
+                built_at: std::time::Instant::now(),
+            }));
+        }
+        (entries, push_summary, why, newest_id)
     };
-    super::mailpush::fold_bursts(&mut entries, ack_all_at, &is_id_acked, super::mailpush::BURST_FOLD_SECS);
-    let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
     // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
     if running {
         // the reply being streamed (the hub's live text), as it is written: a reply of its own above "Working", replaced by its message when that lands
         let live = params["liveText"].as_str().unwrap_or("");
-        if !live.trim().is_empty() { entries.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": md_fresh(live), "images": [], "stamp": "", "streaming": true})) }
-        entries.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}))
+        if !live.trim().is_empty() {
+            let mut blocks = md_fresh(live);
+            if live.contains('#') { md::issues::link_nodes(&mut blocks, &repo); }
+            filter_blocks(&mut blocks);
+            entries.push(json!({"id": format!("@stream:{thread}"), "kind": "assistant", "text": live, "blocks": blocks, "images": [], "stamp": "", "streaming": true}));
+        }
+        entries.push(json!({"id": format!("@working:{thread}"), "kind": "assistant", "text": "Working", "blocks": md_blocks("Working"), "images": [], "stamp": ""}));
     }
-    // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
-    let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
     let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, hub_info["models"].as_str(), zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
-    let t = st.threads.get(thread).ok_or("thread.missing")?;
     static STATIC_MAP: std::sync::LazyLock<serde_json::Map<String, Value>> = std::sync::LazyLock::new(|| serde_json::from_str(STATIC).expect("thread_static.json"));
     let mut o: serde_json::Map<String, Value> = STATIC_MAP.clone();
     // the viewer panel the thread has open (Board, Schematic, 3D; other pages are not ported)
@@ -999,7 +1358,6 @@ pub fn thread_object_checked_with_session_and_info_defer(
     o.insert("id".into(), json!(format!("{hub}|{thread}")));
     if let Some(ps) = push_summary { o.insert("pushSummary".into(), ps); }
     o.insert("title".into(), json!(t.title));
-    let is_chat = t.project == crate::sidebar::CHATS;
     // the header's crumb names the project (and opens its page): its raw id and title
     o.insert("project".into(), json!({"id": t.project, "title": if is_chat { crate::sidebar::CHATS_TITLE } else { st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("") }}));
     o.insert("branch".into(), json!(if is_chat { "" } else { t.branch.as_str() }));
@@ -1008,62 +1366,6 @@ pub fn thread_object_checked_with_session_and_info_defer(
         o.insert("canChild".into(), json!(false));
     }
     o.insert("readingSeen".into(), json!(newest_id.as_deref().unwrap_or("-")));
-    // a sent message's references (@bot >thread %project #room &model) as cards the client draws under it
-    let mut entries = entries;
-    // `#123` and `OWNER/REPO#123` in the messages' text link to GitHub's issues, in the project's repository on GitHub, or the default one for a project with none and a bot's conversation (md/issues.rs)
-    let repo = if st.bot_threads_has(thread) || is_chat { String::new() } else { st.projects.get(&t.project).and_then(|p| md::issues::repo_of(&crate::mirror::origin_of_root(&p.root))).unwrap_or_default() };
-    let unbound = bot || is_chat || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
-    let proj_root = if unbound { "" } else { st.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.as_str()).unwrap_or("") };
-    let mut rel_roots: Vec<&str> = Vec::new();
-    if !t.worktree.is_empty() { rel_roots.push(t.worktree.as_str()); }
-    if !proj_root.is_empty() && !rel_roots.contains(&proj_root) { rel_roots.push(proj_root); }
-    fn has_file_link(nodes: &[Value]) -> bool {
-        nodes.iter().any(|n| {
-            (n.get("tag").and_then(Value::as_str) == Some("a")
-                && n.get("file").and_then(Value::as_bool) == Some(true)
-                && n.get("ref").is_none())
-                || n.get("kids").and_then(Value::as_array).is_some_and(|k| has_file_link(k))
-        })
-    }
-    let filter_blocks = |b: &mut Vec<Value>| {
-        if !has_file_link(b) { return }
-        if unbound || proj_root.is_empty() {
-            md::links::filter_file_links(b, &|_| false);
-        } else if !thread.contains('~') {
-            md::links::filter_file_links(b, &|href| md::links::rel_exists_in_roots_cached(&rel_roots, href));
-        }
-    };
-    {
-        for e in entries.iter_mut() {
-            let has_hash = e["text"].as_str().map_or(true, |t| t.contains('#'));
-            if let Some(Value::Array(b)) = e.get_mut("blocks") {
-                if has_hash { md::issues::link_nodes(b, &repo); }
-                filter_blocks(b);
-            }
-            // a push card's own blocks (mailpush.rs `with_blocks`), as the reply's
-            if let Some(items) = e.get_mut("push").and_then(|p| p.get_mut("items")).and_then(Value::as_array_mut) {
-                for it in items { for (_, key) in super::mailpush::BLOCK_KEYS { if let Some(Value::Array(b)) = it.get_mut(key) { if has_hash { md::issues::link_nodes(b, &repo); } filter_blocks(b); } } }
-            }
-        }
-    }
-    // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
-    for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
-        if let Some(c) = st.settings.get(&crate::agents::halt::key(thread, &id)).and_then(|c| serde_json::from_str::<Value>(c).ok()) { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }
-    crate::agents::halt::drop_echoes(&mut entries);
-    // the thread's skills and ref index, looked up once and only when a message names one
-    let mut ref_idx: Option<crate::session::composer::mention::RefIndex<'_>> = None;
-    let mut skill_scope: Option<crate::session::composer::mention::SkillScope> = None;
-    for e in entries.iter_mut() {
-        if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
-        if e["kind"] == "user" {
-            let text = e["text"].as_str().unwrap_or("").to_string();
-            let mut refs = if crate::session::composer::mention::has_ref_sigil(&text) {
-                ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text)
-            } else { vec![] };
-            if crate::session::composer::mention::has_skill_word(&text) { refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text)); }
-            if !refs.is_empty() { e["refs"] = Value::Array(refs); }
-        }
-    }
     o.insert("entries".into(), Value::Array(entries));
     // the agent's to-do list and its background work (null while there is none; the client opens and shuts them)
     o.insert("todos".into(), super::panels::todos(st, thread));
@@ -1784,5 +2086,118 @@ mod tests {
         let ids2: Vec<&str> = obj2["entries"].as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).collect();
         assert!(!ids2.contains(&"c-reply"), "genuine backend reply must still be hidden: {ids2:?}");
         assert!(ids2.contains(&"tell:2000-1"), "tell: push card must remain visible: {ids2:?}");
+    }
+
+    #[test] fn timeline_cache_parity_invalidation_and_bench() {
+        let mut st = State::default();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"Widget","root":"/home/user/widget","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Perf test thread","env":"local","branch":"main","worktree":"","provider":"claude","model":"","at":1})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-src","project":"p1","title":"Helper lane","env":"local","branch":"main","worktree":"","provider":"claude","model":"","at":1})));
+
+        // Build a realistic 32-row markdown-heavy page (newest first) with user msgs, tool runs, incoming card, and long replies.
+        let mut rows: Vec<Value> = Vec::new();
+        let base_at = 1_700_000_000u64;
+        for turn in (0..8u64).rev() {
+            let seq_base = turn * 4 + 1;
+            let at_base = base_at + turn * 60;
+            let reply_text = format!(
+                "## Turn {turn} Summary\n\nUpdated `native/host/src/present/thread.rs` for issue #{n}.\n\n- Added **exact-keyed caching** for `present.timeline`\n- Verified parity across folds, settings, and streaming\n\n```rust\nfn turn_{turn}(x: usize) -> usize {{ x * 2 + {turn} }}\n```\n",
+                n = 100 + turn
+            );
+            rows.push(json!([(seq_base + 3).to_string(), (seq_base + 3).to_string(), format!("a-{turn}"), "t1", "", "msg", "assistant", "", reply_text, (at_base + 30).to_string()]));
+            rows.push(json!([(seq_base + 2).to_string(), (seq_base + 2).to_string(), format!("act-{turn}-2"), "t1", "", "act", "tool", "shell", format!("cargo test turn_{turn}"), (at_base + 20).to_string()]));
+            rows.push(json!([(seq_base + 1).to_string(), (seq_base + 1).to_string(), format!("act-{turn}-1"), "t1", "", "act", "tool", "read", "src/present/thread.rs", (at_base + 10).to_string()]));
+            if turn == 3 {
+                rows.push(json!([seq_base.to_string(), seq_base.to_string(), "t:t-src:m3", "t1", "t-src", "msg", "user", "", "[message from subthread] finished check #103", at_base.to_string()]));
+            } else {
+                rows.push(json!([seq_base.to_string(), seq_base.to_string(), format!("u-{turn}"), "t1", "", "msg", "user", "", format!("Please check turn {turn} and #10{turn}"), at_base.to_string()]));
+            }
+        }
+        assert_eq!(rows.len(), 32);
+
+        let now_ms = (base_at + 600) * 1000;
+        let params = json!({
+            "page": {"thread": "t1", "rows": rows, "backendBefore": false},
+            "session": {"sel": "t1", "info": {}},
+            "now": now_ms,
+        });
+
+        // 1. Cold vs Warm exact JSON parity
+        clear_timeline_cache_for_test();
+        let cold = thread_object(&st, "h", "t1", &params, "").unwrap();
+        let warm = thread_object(&st, "h", "t1", &params, "").unwrap();
+        assert_eq!(cold, warm, "warm TimelineCache hit must match cold output identically");
+
+        // 2. Same-day clock advance hits cache and matches cold output
+        let mut p_later = params.clone();
+        p_later["now"] = json!(now_ms + 45_000);
+        let warm_later = thread_object(&st, "h", "t1", &p_later, "").unwrap();
+        clear_timeline_cache_for_test();
+        let cold_later = thread_object(&st, "h", "t1", &p_later, "").unwrap();
+        assert_eq!(warm_later, cold_later, "same-day now advance must match cold output");
+
+        // 3. Next calendar day invalidates cache (stamps switch from HH:MM to Day DD Mon HH:MM)
+        let mut p_next_day = params.clone();
+        p_next_day["now"] = json!(now_ms + 86_400_000);
+        let next_day_cached = thread_object(&st, "h", "t1", &p_next_day, "").unwrap();
+        clear_timeline_cache_for_test();
+        let next_day_cold = thread_object(&st, "h", "t1", &p_next_day, "").unwrap();
+        assert_eq!(next_day_cached, next_day_cold, "day rollover must invalidate TimelineCache");
+        assert_ne!(next_day_cached["entries"][0]["stamp"], warm["entries"][0]["stamp"]);
+
+        // 4. Fold toggle invalidates cache
+        let _ = thread_object(&st, "h", "t1", &params, "").unwrap(); // populate
+        let mut p_fold = params.clone();
+        p_fold["session"]["info"]["fold:act-0-1"] = json!("1");
+        let fold_cached = thread_object(&st, "h", "t1", &p_fold, "").unwrap();
+        clear_timeline_cache_for_test();
+        let fold_cold = thread_object(&st, "h", "t1", &p_fold, "").unwrap();
+        assert_eq!(fold_cached, fold_cold, "fold toggle must invalidate TimelineCache");
+        assert!(fold_cached["entries"].as_array().unwrap().len() > warm["entries"].as_array().unwrap().len());
+
+        // 5. Watched setting (`stopped.<msg>`) invalidates cache
+        let _ = thread_object(&st, "h", "t1", &params, "").unwrap(); // populate
+        assert!(st.apply(&json!({"$":"SettingSet","key":"stopped.u-7","value":"1","at":base_at + 601})));
+        let stopped_cached = thread_object(&st, "h", "t1", &params, "").unwrap();
+        clear_timeline_cache_for_test();
+        let stopped_cold = thread_object(&st, "h", "t1", &params, "").unwrap();
+        assert_eq!(stopped_cached, stopped_cold, "stopped.<msg> change must invalidate TimelineCache");
+
+        // 6. Incoming sender thread rename invalidates cache
+        let _ = thread_object(&st, "h", "t1", &params, "").unwrap(); // populate
+        assert!(st.apply(&json!({"$":"ThreadRenamed","id":"t-src","title":"Renamed helper","at":base_at + 602})));
+        let renamed_cached = thread_object(&st, "h", "t1", &params, "").unwrap();
+        clear_timeline_cache_for_test();
+        let renamed_cold = thread_object(&st, "h", "t1", &params, "").unwrap();
+        assert_eq!(renamed_cached, renamed_cold, "incoming sender title rename must invalidate TimelineCache");
+
+        // 7. Streaming `liveText` appends cheaply on top of cached base entries with exact parity
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":base_at + 603})));
+        let mut p_stream1 = params.clone();
+        p_stream1["liveText"] = json!("Streaming chunk 1 with **bold** and #108");
+        let mut p_stream2 = params.clone();
+        p_stream2["liveText"] = json!("Streaming chunk 1 with **bold** and #108 — plus chunk 2!");
+        clear_timeline_cache_for_test();
+        let s1_cold = thread_object(&st, "h", "t1", &p_stream1, "").unwrap();
+        let s2_warm = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
+        clear_timeline_cache_for_test();
+        let s2_cold = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
+        assert_eq!(s2_warm, s2_cold, "streaming liveText update over cached base entries must match cold output");
+        assert_ne!(s1_cold["entries"], s2_warm["entries"]);
+
+        // 8. Cold vs Warm benchmark (20 iterations)
+        let iters = 20u32;
+        let t_cold0 = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_timeline_cache_for_test();
+            let _ = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
+        }
+        let cold_ms = t_cold0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+        let t_warm0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = thread_object(&st, "h", "t1", &p_stream2, "").unwrap();
+        }
+        let warm_ms = t_warm0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
+        eprintln!("TIMELINE_CACHE_BENCH (32-row md page, streaming): cold={cold_ms:.2}ms warm={warm_ms:.2}ms ({:.2}x)", cold_ms / warm_ms.max(0.001));
     }
 }

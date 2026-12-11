@@ -318,15 +318,19 @@ impl CachedMerged {
             far.iter().position(|(_, f)| std::ptr::eq(*f, s)).map(|i| (i + 1) as u16)
         };
         let projects = list.iter().map(|p| {
-            let threads = p.threads.iter().map(|t| CachedMergedThread {
-                state_idx: t.src.and_then(&state_idx_of),
-                machine: t.machine.as_ref().to_string(),
-                id: t.id.as_ref().to_string(),
-                title: t.title.as_ref().to_string(),
-                activity: t.activity,
-                pinned: t.pinned,
-                archived: t.archived,
-                status: t.status.as_ref().to_string(),
+            let threads = p.threads.iter().map(|t| {
+                let state_idx = t.src.and_then(&state_idx_of);
+                CachedMergedThread {
+                    state_idx,
+                    machine: t.machine.as_ref().to_string(),
+                    id: t.id.as_ref().to_string(),
+                    // Live threads borrow `th.title` directly during `hydrate`, avoiding ~8k String clones on JoinKey misses.
+                    title: if state_idx.is_some() { String::new() } else { t.title.as_ref().to_string() },
+                    activity: t.activity,
+                    pinned: t.pinned,
+                    archived: t.archived,
+                    status: t.status.as_ref().to_string(),
+                }
             }).collect();
             let settings_of = p.settings_of.as_ref().and_then(|(s, id)| state_idx_of(s).map(|idx| (idx, id.clone())));
             CachedMergedProject {
@@ -358,10 +362,11 @@ impl CachedMerged {
             for t in &p.threads {
                 let src = t.state_idx.and_then(&state_of);
                 let thread = src.and_then(|s| s.threads.get(&t.id));
+                let title = thread.map_or(Cow::Borrowed(t.title.as_str()), |th| Cow::Borrowed(th.title.as_str()));
                 threads.push(MergedThread {
                     machine: Cow::Borrowed(t.machine.as_str()),
                     id: Cow::Borrowed(t.id.as_str()),
-                    title: Cow::Borrowed(t.title.as_str()),
+                    title,
                     activity: t.activity,
                     pinned: t.pinned,
                     archived: t.archived,

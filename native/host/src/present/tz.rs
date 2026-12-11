@@ -2,11 +2,11 @@
 //! and read the wall clock at a UTC instant. Same arithmetic as tz, including its saturating subtraction (`M.Snooze.local`/`utc`).
 //! Only what the time stamps need: no `Tz.at` (the instant of a wall time), no abbreviations.
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Sg { east: bool, n: u64 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Day { M(u64, u64, u64), J(u64), N(u64) }
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Rule { std: Sg, dst: Option<Sg>, start: (Day, Sg), end: (Day, Sg) }
 
 impl Rule {
