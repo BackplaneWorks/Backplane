@@ -6249,6 +6249,7 @@ gpui.files.ed.find	Find	検索	Buscar
 gpui.files.ed.nohead	Git holds no earlier version of this file: everything is new	git にこのファイルの以前の版はありません。すべて新規です	Git no tiene una versión anterior de este archivo: todo es nuevo
 gpui.files.ed.trash	Move to Trash	ゴミ箱に移動	Mover a la papelera
 gpui.files.ed.trashed	Moved to the Trash	ゴミ箱に移動しました	Movido a la papelera
+gpui.files.ed.unlisted	That folder could not be listed	このフォルダーを一覧表示できませんでした	No se pudo listar esa carpeta
 gpui.files.ed.nochanges	No changes since the last commit	前回のコミットから変更はありません	Sin cambios desde el último commit
 gpui.files.ed.open.folder	Open in Folder	フォルダで開く	Abrir en la carpeta
 gpui.files.ed.open.default	Open with Default App	既定のアプリで開く	Abrir con la app predeterminada
