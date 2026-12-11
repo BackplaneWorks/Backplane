@@ -856,3 +856,104 @@ async fn ask_on(h: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: Value) -> (V
     let mv_req: Value = serde_json::from_str(mv_out.cmds[0]["text"].as_str().unwrap()).unwrap();
     assert_eq!((mv_req["m"].as_str(), &mv_req["p"]), (Some("thread.move_project"), &json!({"thread": cid, "project": "pdest"})));
 }
+
+#[tokio::test] async fn entries_upto_matches_legacy_page_loop_and_is_fast_on_large_threads() {
+    // Reference implementation matching the old hub.page loop + per-row hydrate_row.
+    async fn legacy_entries_upto(hub: &Arc<Hub>, th: &str, max: usize) -> Vec<super::Line> {
+        let mut out = vec![];
+        let mut before = 0u64;
+        loop {
+            let (page, rows) = match hub.page(th, before, 32).await {
+                Ok(p) => {
+                    let rows: Vec<_> = p.rows.iter()
+                        .filter(|r| p.ids.contains(&r.ord.to_string()) && r.thread == th)
+                        .filter_map(|r| crate::model::Model::hydrate_row(&hub.store, crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }, false).ok())
+                        .collect();
+                    (p, rows)
+                }
+                Err(_) => break,
+            };
+            for r in rows {
+                out.push(super::Line { id: r.id, msg: r.kind == "msg", role: r.role, kind: r.akind, text: r.text });
+            }
+            if out.len() >= max { break; }
+            match page.ids.last().and_then(|l| l.parse::<u64>().ok()) {
+                Some(l) if page.ids.len() == 32 && l > 1 => before = l,
+                _ => break,
+            }
+        }
+        out.truncate(max);
+        out
+    }
+
+    let h = hub("entries-parity").await;
+    h.commit(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Big","provider":"claude","at":1})).await.unwrap();
+    h.commit(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Other","provider":"claude","at":2})).await.unwrap();
+
+    // Populate 1,200 entries on t1: user/assistant messages, long >600-char activity summaries,
+    // cross-thread sent messages from t1 to t2 (must be excluded from t1), and a deleted message.
+    let mut evs = Vec::with_capacity(1220);
+    let long_act = "a".repeat(650);
+    for i in 0..1200u64 {
+        let at = 10 + i;
+        if i % 5 == 0 {
+            evs.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("u{i}"),"role":"user","text":format!("user prompt {i}"),"at":at}));
+        } else if i % 5 == 1 {
+            evs.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("a{i}"),"role":"assistant","text":format!("assistant reply {i}"),"at":at}));
+        } else if i % 5 == 2 {
+            evs.push(json!({"$":"ActivityLogged","thread":"t1","act":format!("act{i}"),"tone":"tool","kind":"Bash","summary":format!("{i}:{long_act}"),"at":at}));
+        } else {
+            evs.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":"assistant","text":format!("msg {i}"),"at":at}));
+        }
+        if i % 100 == 0 {
+            // Sent from t1 to t2: appears in t1's `sent` index, must NOT appear in t1's entries_of.
+            evs.push(json!({"$":"MessagePosted","thread":"t2","msg":format!("t:t1:s{i}"),"role":"user","text":format!("from t1 {i}"),"at":at}));
+        }
+    }
+    evs.push(json!({"$":"MessageDeleted","thread":"t1","msg":"u10","at":2000}));
+    h.commit_many(&evs).await.unwrap();
+
+    // Cold-cache benchmark: measure new batched entries_of before any cache warming.
+    let t0 = std::time::Instant::now();
+    let all = super::entries_of(&h, "t1").await.entries;
+    let entries_cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(all.len(), 1199, "1200 own entries minus 1 deleted");
+    assert!(all.iter().any(|l| !l.msg && l.text.len() > 600), "uncut activity text preserved");
+
+    // Cold-cache reference benchmark on an identical fresh hub for apples-to-apples comparison.
+    let h_ref = hub("entries-legacy-bench").await;
+    h_ref.commit(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Big","provider":"claude","at":1})).await.unwrap();
+    h_ref.commit(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Other","provider":"claude","at":2})).await.unwrap();
+    h_ref.commit_many(&evs).await.unwrap();
+    let t_leg = std::time::Instant::now();
+    let leg_all = legacy_entries_upto(&h_ref, "t1", usize::MAX).await;
+    let legacy_cold_ms = t_leg.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(leg_all.len(), all.len());
+
+    // Parity check for unbounded and bounded limits.
+    for max in [1usize, 10, 128, 500, usize::MAX] {
+        let got = super::entries_upto(&h, "t1", max).await.entries;
+        let want = legacy_entries_upto(&h, "t1", max).await;
+        assert_eq!(got.len(), want.len(), "len mismatch for max={max}");
+        for (idx, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!((&g.id, g.msg, &g.role, &g.kind, &g.text), (&w.id, w.msg, &w.role, &w.kind, &w.text), "mismatch at idx={idx} max={max}");
+        }
+    }
+
+    // Same-provider model change should skip entries hydration entirely.
+    let t1 = std::time::Instant::now();
+    let (_, r_same) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"claude","model":"sonnet"})).await;
+    let same_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(r_same["ok"], true, "{r_same}");
+
+    // Cross-provider switch (seen == 0 -> full handoff).
+    let t2 = std::time::Instant::now();
+    let (e_switch, r_switch) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"codex","model":"gpt-5"})).await;
+    let switch_ms = t2.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(r_switch["ok"], true, "{r_switch}");
+    let handoff = e_switch.iter().find(|e| e["$"] == "TurnQueued").expect("handoff queued");
+    assert!(handoff["text"].as_str().unwrap().contains("earlier items left out"), "handoff has omitted count");
+    eprintln!("BENCH entries_of_cold(1199)={entries_cold_ms:.2}ms vs legacy_cold(1199)={legacy_cold_ms:.2}ms ({:.1}x) thread.provider(same)={same_ms:.2}ms thread.provider(switch)={switch_ms:.2}ms", legacy_cold_ms / entries_cold_ms.max(0.01));
+    assert!(entries_cold_ms < 250.0, "entries_of too slow: {entries_cold_ms:.2}ms");
+    assert!(switch_ms < 250.0, "thread.provider(switch) too slow: {switch_ms:.2}ms");
+}

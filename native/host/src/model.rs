@@ -207,6 +207,54 @@ impl DiskModel {
         }
         None
     }
+    /// Batch lookup of multiple exact setting keys, reading each `settings_idx` disk block at most once.
+    pub(crate) fn setting_seqs(&self, keys: &[String], out: &mut BTreeMap<String, u32>) {
+        if self.settings_idx.is_empty() || keys.is_empty() { return }
+        let mut by_block: Vec<(usize, &str)> = Vec::with_capacity(keys.len());
+        for key in keys {
+            let bi = match self.settings_idx.binary_search_by(|(k, _)| k.as_ref().cmp(key.as_str())) {
+                Ok(i) => i,
+                Err(0) => continue,
+                Err(i) => i - 1,
+            };
+            by_block.push((bi, key.as_str()));
+        }
+        if by_block.is_empty() { return }
+        by_block.sort_unstable();
+        by_block.dedup();
+        let mut buf = Vec::new();
+        let mut idx = 0usize;
+        while idx < by_block.len() {
+            let bi = by_block[idx].0;
+            let mut end_idx = idx + 1;
+            while end_idx < by_block.len() && by_block[end_idx].0 == bi {
+                end_idx += 1;
+            }
+            let start = self.settings_idx[bi].1;
+            let end = if bi + 1 < self.settings_idx.len() { self.settings_idx[bi + 1].1 } else { self.settings_end };
+            buf.resize((end - start) as usize, 0);
+            if self.file.read_exact_at(&mut buf, start).is_ok() {
+                let mut p = 0usize;
+                let mut ki = idx;
+                while p + 6 <= buf.len() && ki < end_idx {
+                    let klen = u16::from_le_bytes([buf[p], buf[p + 1]]) as usize;
+                    p += 2;
+                    if p + klen + 4 > buf.len() { break }
+                    let Ok(k) = std::str::from_utf8(&buf[p..p + klen]) else { break };
+                    let seq = crate::ckpt::le32(&buf, p + klen);
+                    p += klen + 4;
+                    while ki < end_idx && by_block[ki].1 < k {
+                        ki += 1;
+                    }
+                    if ki < end_idx && by_block[ki].1 == k {
+                        out.insert(k.to_string(), seq);
+                        ki += 1;
+                    }
+                }
+            }
+            idx = end_idx;
+        }
+    }
     pub(crate) fn settings_with_prefix(&self, prefix: &str, out: &mut BTreeMap<String, u32>) {
         if self.settings_idx.is_empty() { return }
         let mut bi = match self.settings_idx.binary_search_by(|(k, _)| k.as_ref().cmp(prefix)) {
@@ -398,15 +446,21 @@ impl SettingsSnapshot {
                 None => { out.remove(&k); }
             }
         }
+        let mut disk_misses: Vec<String> = Vec::new();
         for (k, ram) in self.exact_ram {
             match ram {
                 Some(Some(s)) => { out.insert(k, s); }
                 Some(None) => { out.remove(&k); }
                 None => {
-                    if let Some(s) = self.disk.as_ref().and_then(|d| d.setting_seq(&k)) {
-                        out.insert(k, s);
+                    if self.disk.is_some() {
+                        disk_misses.push(k);
                     }
                 }
+            }
+        }
+        if !disk_misses.is_empty() {
+            if let Some(d) = &self.disk {
+                d.setting_seqs(&disk_misses, &mut out);
             }
         }
         out
@@ -1312,6 +1366,16 @@ mod tests {
         assert!(!got.contains_key("p.10"), "cleared key must be absent");
         assert_eq!(got.get("exact.one"), expected_exact.as_ref());
         assert!(!got.contains_key("exact.missing"));
+        // Verify batch DiskModel::setting_seqs matches per-key setting_seq across many keys and blocks.
+        let probe_keys: Vec<String> = (0..40).step_by(3).map(|i| format!("p.{i:02}"))
+            .chain(["exact.one".to_string(), "exact.missing".to_string(), "a.before.all".to_string(), "z.after.all".to_string()])
+            .collect();
+        let disk = Model::load(&s).expect("reload").disk.expect("disk model");
+        let mut batch_out = BTreeMap::new();
+        disk.setting_seqs(&probe_keys, &mut batch_out);
+        for k in &probe_keys {
+            assert_eq!(batch_out.get(k).copied(), disk.setting_seq(k), "setting_seqs parity mismatch for {k}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
