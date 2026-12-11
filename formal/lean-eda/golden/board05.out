@@ -1,0 +1,6 @@
+return 0 PASS
+moat 1 FAIL 1:0 3:0
+loop 2 FAIL area2=157 0:2
+moat 3 PASS
+moat 4 FAIL 0:2
+return 5 PASS

@@ -1,0 +1,28 @@
+sheet 0 6 10
+swire 0 0 0 30 10 30 0
+swire 0 1 1 30 20 0 50
+swire 0 2 2 40 50 10 50
+slabel 0 0 3 1 50 40
+slabel 0 1 4 1 50 20
+slabel 0 2 5 0 50 40
+sbox 0 0 30 40 39 42
+sheet 1 6 10
+swire 1 2 2 10 50 -20 50
+swire 1 1 1 0 20 -30 50
+swire 1 0 0 0 10 0 0
+slabel 1 0 3 1 20 40
+slabel 1 1 4 1 20 20
+slabel 1 2 5 0 20 40
+sbox 1 0 30 40 39 42
+sheet 2 6 10
+swire 2 2 2 10 50 -20 50
+swire 2 0 0 0 10 0 0
+slabel 2 0 3 1 20 40
+slabel 2 1 4 1 20 20
+slabel 2 2 5 0 20 40
+sbox 2 0 30 40 39 42
+refine 0 0 1
+refine 1 0 2
+refine 2 2 1
+schgeom 3 0
+schgeom 4 2

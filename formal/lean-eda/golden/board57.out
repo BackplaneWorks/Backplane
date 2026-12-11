@@ -1,0 +1,6 @@
+loop 0 FAIL area2=0 1:0 1:1 1:2
+moat 1 FAIL 0:1 2:0
+return 2 FAIL 1
+return 3 FAIL 4
+return 4 PASS
+loop 5 FAIL area2=6 2:0 2:1 2:2

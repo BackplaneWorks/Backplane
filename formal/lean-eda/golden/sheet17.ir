@@ -1,0 +1,13 @@
+sheet 0 1 10
+spin 0 0 0 0 0 30 0
+sjunc 0 10 30
+sheet 1 1 10
+spin 1 0 0 0 0 40 20
+sjunc 1 20 50
+sheet 2 1 10
+sjunc 2 20 50
+refine 0 0 1
+refine 1 0 2
+refine 2 2 1
+schgeom 3 0
+schgeom 4 2

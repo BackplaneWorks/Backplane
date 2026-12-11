@@ -1,0 +1,40 @@
+imp 0 FAIL 0 1 2
+isqrt 1 21547
+pdn 2 PASS value=14 cut=14 cert=flow
+amp 3 3500
+ival 4 none
+ival 5 none
+stack 6 PASS lo=-74 hi=16
+thermal 7 PASS tj6=-29913564
+divider 8 PASS
+ival 9 -74 -50
+ival 10 -162 189
+amp 11 11400
+pdn 12 FAIL value=0 cut=0 cert=cut
+pdn 13 FAIL value=0 cut=0 cert=none
+amp 14 11400
+decap 15 PASS d=0 sc=0 sp=0
+creep 16 PASS bound=37
+ival 17 -23 38
+decap 18 FAIL d=7 sc=9 sp=4
+skew 19 FAIL lo=94787 hi=94808
+ival 20 none
+amp 21 1000
+creep3 22 FAIL bound=72
+pdn 23 FAIL value=2 cut=2 cert=none
+amp 24 6800
+stack 25 FAIL lo=0 hi=0
+divider 26 FAIL
+stack 27 PASS lo=0 hi=0
+ival 28 -95 -24
+stack 29 FAIL lo=-70 hi=-5
+ival 30 -100 -76
+stack 31 PASS lo=-45 hi=-42
+skew 32 FAIL lo=-40632 hi=-13541
+isqrt 33 1974577716
+stack 34 FAIL lo=-59 hi=99
+decap 35 PASS d=0 sc=0 sp=0
+ival 36 -223 -37
+isqrt 37 35532
+skew 38 PASS lo=0 hi=0
+decap 39 FAIL unreachable

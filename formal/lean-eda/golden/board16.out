@@ -1,0 +1,6 @@
+keepout3d 0 PASS
+moat 1 FAIL 0:0 0:2 1:2
+moat 2 PASS
+moat 3 FAIL 0:0 0:2 1:2 2:0
+stitch 4 PASS
+loop 5 FAIL area2=88 0:5 1:2 1:3

@@ -1,0 +1,29 @@
+sheet 0 5 10
+spin 0 0 0 0 1 40 10
+spin 0 1 0 1 0 0 40
+spin 0 2 1 0 0 10 20
+slabel 0 0 3 0 30 50
+slabel 0 1 4 1 40 20
+spower 0 0 1 10 40 10 39
+spower 0 1 1 10 40 10 39
+sheet 1 5 10
+spin 1 1 0 1 0 -10 50
+spin 1 2 1 0 0 0 30
+spin 1 0 0 0 1 30 20
+slabel 1 0 3 0 20 60
+slabel 1 1 4 1 30 30
+spower 1 0 1 10 40 10 39
+spower 1 1 1 10 40 10 39
+sheet 2 5 10
+spin 2 1 0 1 0 0 30
+spin 2 2 1 0 0 -10 50
+spin 2 0 0 0 1 30 20
+slabel 2 0 3 0 20 60
+slabel 2 1 4 1 30 30
+spower 2 0 1 10 40 10 39
+spower 2 1 1 10 40 10 39
+refine 0 0 1
+refine 1 0 2
+refine 2 2 1
+schgeom 3 0
+schgeom 4 2

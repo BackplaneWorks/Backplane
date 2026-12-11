@@ -1,0 +1,40 @@
+ival 0 none
+ival 1 -667 299
+divider 2 FAIL
+imp 3 FAIL 1 2
+thermal 4 PASS tj6=36426130
+ival 5 3 79
+imp 6 FAIL 1 2
+ival 7 -74 -24
+skew 8 PASS lo=0 hi=0
+ival 9 none
+ival 10 -594 220
+ival 11 -20 67
+stack 12 FAIL lo=-41 hi=7
+thermal 13 PASS tj6=96118400
+isqrt 14 18813
+thermal 15 PASS tj6=21293761
+thermal 16 PASS tj6=-39418240
+isqrt 17 1119826670
+ival 18 -7 4
+imp 19 FAIL 0
+thermal 20 PASS tj6=5146688
+amp 21 5000
+isqrt 22 19382
+decap 23 FAIL unreachable
+thermal 24 PASS tj6=33672650
+ival 25 -208 215
+skew 26 FAIL lo=-7866 hi=7866
+divider 27 FAIL
+ival 28 -756 828
+stack 29 FAIL lo=-66 hi=99
+ival 30 19 241
+skew 31 PASS lo=-3496 hi=-3495
+ival 32 none
+skew 33 FAIL lo=34944 hi=39339
+skew 34 PASS lo=-4371 hi=-4368
+thermal 35 PASS tj6=47430550
+divider 36 FAIL
+ival 37 none
+isqrt 38 41901
+ival 39 -999 222

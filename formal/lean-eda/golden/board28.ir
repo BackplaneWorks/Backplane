@@ -1,0 +1,16 @@
+track 0 1 1 3 -3 6 5 -1
+track 1 0 0 -14 -3 -6 1 4
+track 2 2 0 -3 4 3 7 0
+track 3 0 0 4 4 11 -9 0
+via 0 2 5 10 2 0 2
+via 1 1 -4 7 5 2 3
+via 2 2 -14 -10 0 2 3
+fill 0 0 1 -6 0 -11 7 0 8
+fill 1 1 1
+fill 2 0 2 -1 7 8 7 8 9 -1 9
+stitch 0 0 2 6
+stitch 1 1 1 1
+moat 2 0 2 6 -14 10 10
+return 3 0 1 2 2
+return 4 2 0 2 1
+moat 5 0 0 -7 -4 9 3

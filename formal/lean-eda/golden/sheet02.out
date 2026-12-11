@@ -1,0 +1,5 @@
+refine 0 PASS
+refine 1 PASS
+refine 2 PASS
+schgeom 3 FAIL 0:1:0
+schgeom 4 PASS

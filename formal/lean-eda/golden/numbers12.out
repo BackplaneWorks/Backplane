@@ -1,0 +1,40 @@
+decap 0 FAIL unreachable
+pdn 1 FAIL value=0 cut=0 cert=cut
+isqrt 2 44663
+creep 3 FAIL bound=23
+pdn 4 FAIL value=0 cut=7 cert=none
+pdn 5 FAIL value=0 cut=1 cert=none
+creep3 6 FAIL bound=58
+ival 7 none
+stack 8 PASS lo=-18 hi=20
+creep 9 PASS bound=54
+stack 10 FAIL lo=-198 hi=-126
+decap 11 FAIL unreachable
+ival 12 -671 965
+skew 13 FAIL lo=-32913 hi=-32907
+pdn 14 FAIL value=0 cut=17 cert=none
+thermal 15 PASS tj6=98899282
+divider 16 FAIL
+ival 17 none
+isqrt 18 468841616
+ival 19 -19 51
+divider 20 FAIL
+pdn 21 FAIL value=0 cut=0 cert=cut
+ival 22 none
+skew 23 PASS lo=-8 hi=8
+stack 24 FAIL lo=18 hi=215
+thermal 25 PASS tj6=84565904
+decap 26 FAIL unreachable
+isqrt 27 35419
+amp 28 4300
+ival 29 -19 15
+pdn 30 FAIL value=4 cut=4 cert=cut
+creep3 31 FAIL bound=21
+amp 32 11400
+imp 33 FAIL 2
+ival 34 none
+amp 35 11400
+ival 36 none
+isqrt 37 12274
+amp 38 8400
+pdn 39 FAIL value=8 cut=8 cert=cut

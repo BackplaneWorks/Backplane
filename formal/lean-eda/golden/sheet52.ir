@@ -1,0 +1,53 @@
+sheet 0 9 10
+swire 0 0 0 40 10 40 10
+swire 0 1 1 20 50 50 20
+swire 0 2 2 0 40 30 40
+swire 0 3 3 40 30 50 30
+spin 0 4 0 0 1 10 50
+spin 0 5 0 1 0 30 20
+slabel 0 0 6 0 20 0
+slabel 0 1 7 0 50 50
+slabel 0 2 8 0 50 10
+sjunc 0 0 30
+sjunc 0 20 50
+sbox 0 0 10 50 20 57
+sbox 0 1 30 20 42 27
+sbox 0 2 30 30 32 42
+spower 0 0 1 10 50 10 50
+sheet 1 9 10
+swire 1 3 3 50 10 60 10
+swire 1 2 2 10 20 40 20
+swire 1 1 1 30 30 60 0
+swire 1 0 0 50 -10 50 -10
+spin 1 5 0 1 0 40 0
+spin 1 4 0 0 1 20 30
+slabel 1 0 6 0 30 -20
+slabel 1 1 7 0 60 30
+slabel 1 2 8 0 60 -10
+sjunc 1 10 10
+sjunc 1 30 30
+sbox 1 0 10 50 20 57
+sbox 1 1 30 20 42 27
+sbox 1 2 30 30 32 42
+spower 1 0 1 10 50 10 50
+sheet 2 9 10
+swire 2 3 3 50 10 60 10
+swire 2 2 2 10 20 40 20
+swire 2 1 1 30 30 60 0
+swire 2 0 0 50 -10 50 -10
+spin 2 5 0 1 0 40 0
+spin 2 4 0 0 1 20 30
+slabel 2 0 6 0 30 -20
+slabel 2 1 7 0 60 30
+slabel 2 2 8 0 60 -10
+sjunc 2 10 10
+sjunc 2 30 30
+sbox 2 0 10 50 20 57
+sbox 2 1 30 20 42 27
+sbox 2 2 30 30 32 42
+spower 2 0 1 10 50 10 50
+refine 0 0 1
+refine 1 0 2
+refine 2 2 1
+schgeom 3 0
+schgeom 4 2

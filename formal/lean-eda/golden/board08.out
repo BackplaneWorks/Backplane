@@ -1,0 +1,6 @@
+stitch 0 PASS
+moat 1 FAIL 2:0
+stitch 2 PASS
+moat 3 FAIL 2:0 2:1 3:0
+stitch 4 PASS
+loop 5 PASS area2=-56

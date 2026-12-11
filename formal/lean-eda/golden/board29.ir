@@ -1,0 +1,9 @@
+pad 0 0 1 2 -7 13 -2 14
+pad 1 0 2 2 1 2 13 14
+fill 0 1 2
+keepout3d 0
+moat 1 0 0 -13 9 5 10
+stitch 2 0 2 12
+stitch 3 0 2 7
+loop 4 59 1 0 1 0 -2 -5 5 0 -5 14 4 -4
+return 5 1 0 1 0

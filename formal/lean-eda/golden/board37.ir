@@ -1,0 +1,14 @@
+track 0 2 0 -6 -14 -14 5 0
+track 1 2 2 0 8 2 -8 4
+track 2 1 0 -9 10 14 -13 5
+track 3 2 0 -7 7 -14 -5 -1
+track 4 2 0 8 6 6 -11 3
+via 0 1 -11 -7 3 0 1
+via 1 0 3 -12 1 0 0
+fill 0 1 2
+moat 0 2 4 -14 -8 14 4
+moat 1 0 2 -5 2 2 9
+stitch 2 2 0 8
+return 3 2 2 0 1
+stitch 4 0 2 4
+keepout3d 5

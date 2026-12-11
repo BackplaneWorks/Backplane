@@ -1,0 +1,40 @@
+skew 0 PASS lo=-7369 hi=0
+amp 1 11400
+skew 2 FAIL lo=-73690 hi=-58928
+isqrt 3 41873
+decap 4 FAIL unreachable
+skew 5 FAIL lo=-7369 hi=7369
+ival 6 -93 -11
+ival 7 none
+thermal 8 PASS tj6=-40649060
+stack 9 FAIL lo=-181 hi=-29
+decap 10 PASS d=0 sc=1 sp=1
+divider 11 FAIL
+thermal 12 PASS tj6=-60658009
+ival 13 -152 -38
+imp 14 FAIL 2
+thermal 15 PASS tj6=40720750
+decap 16 FAIL unreachable
+creep 17 PASS bound=53
+skew 18 FAIL lo=24165 hi=40285
+ival 19 -1014 1287
+divider 20 FAIL
+thermal 21 FAIL tj6=96853376
+decap 22 FAIL unreachable
+skew 23 FAIL lo=51562 hi=66321
+ival 24 none
+skew 25 PASS lo=-4134 hi=-2752
+stack 26 FAIL lo=0 hi=0
+ival 27 -812 -78
+imp 28 FAIL 2
+stack 29 FAIL lo=3 hi=129
+stack 30 FAIL lo=-72 hi=-66
+ival 31 -62 27
+stack 32 FAIL lo=-14 hi=89
+skew 33 PASS lo=4816 hi=5512
+stack 34 PASS lo=-37 hi=50
+divider 35 PASS
+amp 36 5000
+imp 37 FAIL 0 1
+divider 38 FAIL
+amp 39 8400
