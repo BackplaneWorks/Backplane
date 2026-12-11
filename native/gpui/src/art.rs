@@ -367,18 +367,20 @@ fn cat_tick(window: &mut Window, cx: &mut App) {
 }
 /// A cat, `size` px square. Only a moving mood asks for another frame (at CAT_STEP), so an idle window never repaints.
 pub fn cat(rig: Option<Arc<Rig>>, mood: &str, size: f32, started: std::time::Instant, name: String) -> AnyElement {
-    cat_with_dy(rig, mood, size, started, name, 0.0)
+    cat_with_dy(rig, mood, size, started, name, 0.0, false)
 }
-/// A cat, `size` px square, shifted vertically by `dy_px` inside its canvas (no layout shift).
-pub fn cat_with_dy(rig: Option<Arc<Rig>>, mood: &str, size: f32, started: std::time::Instant, name: String, dy_px: f32) -> AnyElement {
+/// A cat, `size` px square, shifted vertically by `dy_px` inside its canvas (no layout shift). A `held` cat keeps its first pose even when its mood
+/// moves, and asks for no frame: a bot that has waited on the person past its hops (screens/sidetabs.rs `attention_moves`) costs nothing while it waits.
+pub fn cat_with_dy(rig: Option<Arc<Rig>>, mood: &str, size: f32, started: std::time::Instant, name: String, dy_px: f32, held: bool) -> AnyElement {
     let away = mood == "away";
     match rig {
         Some(rig) => canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, window: &mut Window, cx| {
             report(&name, b, window.scale_factor());
-            let ms = if rig.moving { started.elapsed().as_secs_f32() * 1000.0 } else { 0.0 };
+            let moving = rig.moving && !held;
+            let ms = if moving { started.elapsed().as_secs_f32() * 1000.0 } else { 0.0 };
             let fx = Fx { dy: dy_px * (64.0 / size.max(1.0)), ..Fx::NONE };
             paint_cat_fx(window, b, &rig, ms, size, if away { 0.5 } else { 1.0 }, fx);
-            if rig.moving { cat_tick(window, cx); }
+            if moving { cat_tick(window, cx); }
         }).size(px(size)).into_any_element(),
         None => div().size(px(size)).into_any_element(),
     }
