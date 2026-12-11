@@ -661,6 +661,19 @@ fn quit_later(cx: &mut App) { cx.spawn(async move |cx| { let _ = cx.update(|cx| 
 /// X11 WM_CLASS and Wayland app_id for every Backplane window; matches `StartupWMClass=backplane` in `deploy/backplane.desktop`.
 pub(crate) const APP_ID: &str = "backplane";
 
+/// A new window's place: centred in the part of the screen a window may use (no menu bar, Dock or taskbar under it, F3), and with `fit`
+/// shrunk to fit there; never above or left of it, so the title bar stays in reach. An asked size (`BACKPLANE_GPUI_SIZE`) is not shrunk.
+pub(crate) fn place_in(visible: Bounds<Pixels>, want: Size<Pixels>, fit: bool) -> Bounds<Pixels> {
+    let sz = if fit { size(want.width.min(visible.size.width), want.height.min(visible.size.height)) } else { want };
+    let mut b = Bounds::centered_at(visible.center(), sz);
+    b.origin.x = b.origin.x.max(visible.origin.x);
+    b.origin.y = b.origin.y.max(visible.origin.y);
+    b
+}
+/// `place_in` on the primary display (the whole screen when the platform does not say what is free of its bars).
+pub(crate) fn centered_window(want: Size<Pixels>, fit: bool, cx: &App) -> Bounds<Pixels> {
+    cx.primary_display().map_or_else(|| Bounds::centered(None, want, cx), |d| place_in(d.visible_bounds(), want, fit))
+}
 /// Build `WindowOptions` with Backplane's `app_id`, windowed bounds, and titlebar title.
 pub(crate) fn window_options(bounds: Bounds<Pixels>, title: impl Into<SharedString>) -> WindowOptions {
     WindowOptions {
@@ -806,8 +819,9 @@ fn main()->anyhow::Result<()> {
         cx.on_window_closed(|cx|if cx.windows().is_empty(){quit_later(cx);}).detach();
         // BACKPLANE_GPUI_SIZE=WxH: the window's size in logical px (the size-matrix e2e; docs/e2e/SIZES.md)
         let (ww,wh)=std::env::var("BACKPLANE_GPUI_SIZE").ok().and_then(|v|{let (w,h)=v.split_once('x')?;Some((w.trim().parse::<f32>().ok()?,h.trim().parse::<f32>().ok()?))}).unwrap_or((1400.,900.));
-        let bounds=Bounds::centered(None,size(px(ww),px(wh)),cx);
-        let opts=window_options(bounds,"Backplane GPUI · experimental"); // i18n-ok: initial window title, replaced once the project loads
+        let fit=std::env::var_os("BACKPLANE_GPUI_SIZE").is_none();let bounds=centered_window(size(px(ww),px(wh)),fit,cx);
+        // i18n-ok: the start's window title, until the hub says where the window is (screens/detach.rs main_title); Linux keeps it, its e2e scripts and dev-reload.sh find the window by it
+        let opts=window_options(bounds,if cfg!(target_os="linux") {"Backplane GPUI · experimental"} else {"Backplane"});
         if let Some(spec)=config.solid_demo.clone() { // --solid-demo TRIS|FILE[,STEPS]: the 3D page alone on a synthetic model or a frame file (measurement, check mode)
             let mut it=spec.split(',');let source=it.next().unwrap_or("100000").to_string();let steps=it.next().and_then(|t|t.parse().ok()).unwrap_or(200);
             cx.open_window(opts,move|_,cx|cx.new(|cx|viewers::demo::Demo::new(cx,&source,steps,started))).unwrap_or_else(window_failed);
@@ -856,7 +870,7 @@ fn coalesce_events(events: Vec<Event>) -> Vec<Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_ID, window_options};
+    use super::{APP_ID, place_in, window_options};
     use gpui::{Bounds, WindowBounds, point, px, size};
     use std::path::{Path, PathBuf};
 
@@ -869,6 +883,22 @@ mod tests {
                 out.push(path);
             }
         }
+    }
+
+    #[test]
+    fn the_first_window_sits_where_the_menu_bar_and_dock_leave_room() {
+        // a 1920x1080 screen with a 25 pt menu bar and a 70 pt Dock: the default 1400x900 window is centred in what is left, its bottom row clear of the Dock
+        let visible = Bounds { origin: point(px(0.), px(25.)), size: size(px(1920.), px(985.)) };
+        let b = place_in(visible, size(px(1400.), px(900.)), true);
+        assert_eq!((b.origin.x, b.origin.y, b.size.width, b.size.height), (px(260.), px(67.5), px(1400.), px(900.)));
+        assert!(b.origin.y + b.size.height <= px(1010.), "above the Dock");
+        // a small screen: the default size shrinks to what is free, the title bar never under the menu bar
+        let small = Bounds { origin: point(px(0.), px(25.)), size: size(px(1280.), px(720.)) };
+        let s = place_in(small, size(px(1400.), px(900.)), true);
+        assert_eq!((s.origin.x, s.origin.y, s.size.width, s.size.height), (px(0.), px(25.), px(1280.), px(720.)));
+        // an asked size is kept as asked (the size-matrix e2e), still not above the free area
+        let k = place_in(small, size(px(1600.), px(1000.)), false);
+        assert_eq!((k.size.width, k.size.height, k.origin.y), (px(1600.), px(1000.), px(25.)));
     }
 
     #[test]

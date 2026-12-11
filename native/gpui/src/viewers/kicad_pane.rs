@@ -4391,7 +4391,7 @@ impl crate::Backplane {
         let (app, light) = (cx.entity().downgrade(), self.light());
         let checks = self.screens.mgmt.checks.clone();
         let title = window_title(&pane.read(cx).project);
-        let opts = crate::window_options(Bounds::centered(None, size(px(1400.), px(900.)), cx), title);
+        let opts = crate::window_options(crate::centered_window(size(px(1400.), px(900.)), true, cx), title);
         match cx.open_window(opts, move |window, cx| {
             let app2 = app.clone();
             window.on_window_should_close(cx, move |window, cx| { let popped = top_of(window).unwrap_or(0); if let Some(a) = app2.upgrade() { a.update(cx, |a, cx| a.kicad_popin_closing(popped, cx)); } true });

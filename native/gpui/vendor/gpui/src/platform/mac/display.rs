@@ -114,4 +114,30 @@ impl PlatformDisplay for MacDisplay {
             }
         }
     }
+
+    fn visible_bounds(&self) -> Bounds<Pixels> {
+        // the screen's frame less the menu bar and the Dock (NSScreen.visibleFrame), as an inset of `bounds`, whose origin is this display's
+        // top left; AppKit's frames grow upwards from the bottom left
+        let whole = self.bounds();
+        unsafe {
+            let screens = NSScreen::screens(nil);
+            let key: id = NSString::alloc(nil).init_str("NSScreenNumber");
+            for i in 0..cocoa::foundation::NSArray::count(screens) {
+                let screen = cocoa::foundation::NSArray::objectAtIndex(screens, i);
+                let number = NSScreen::deviceDescription(screen).objectForKey_(key);
+                if number == nil { continue }
+                let n: CGDirectDisplayID = msg_send![number, unsignedIntegerValue];
+                if n != self.0 { continue }
+                let (f, v) = (NSScreen::frame(screen), NSScreen::visibleFrame(screen));
+                let top = (f.origin.y + f.size.height) - (v.origin.y + v.size.height);
+                let left = v.origin.x - f.origin.x;
+                if v.size.width <= 0. || v.size.height <= 0. { break }
+                return Bounds {
+                    origin: crate::point(px(left as f32), px(top as f32)),
+                    size: size(px(v.size.width as f32), px(v.size.height as f32)),
+                };
+            }
+        }
+        whole
+    }
 }

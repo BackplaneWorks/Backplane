@@ -2883,7 +2883,7 @@ impl Backplane {
         }
         let (app, light) = (cx.entity().downgrade(), self.light());
         let title = window_title(&pane.read(cx).root);
-        let opts = crate::window_options(Bounds::centered(None, size(px(1280.), px(860.)), cx), title);
+        let opts = crate::window_options(crate::centered_window(size(px(1280.), px(860.)), true, cx), title);
         let pane_win = pane.clone();
         match cx.open_window(opts, move |window, cx| {
             let app2 = app.clone();
