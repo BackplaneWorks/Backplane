@@ -61,19 +61,38 @@ fn is_canonical(main: &str, mapped: &str) -> bool {
 }
 /// Resolve a requested KiCad path: canonical twins named from a worktree land on main's copy.
 pub fn route(requested: &str) -> String {
-    let Some((main, rest)) = split_worktree(requested) else { return requested.to_string() };
-    let mapped = main_of(requested);
-    if mapped != requested && ((is_design(&rest) && hardware_cached(&main)) || is_canonical(&main, &mapped)) { mapped } else { requested.to_string() }
+    routed_in(requested, cfg!(windows)).map_or_else(|| requested.to_string(), |(_, mapped)| mapped)
+}
+/// The main checkout and its path, only when this request routes there.
+fn routed_in(requested: &str, windows: bool) -> Option<(String, String)> {
+    let (main, rest) = split_worktree_in(requested, windows)?;
+    let mapped = main_of_in(requested, windows);
+    (mapped != requested && ((is_design(&rest) && hardware_cached(&main)) || is_canonical(&main, &mapped))).then_some((main, mapped))
+}
+/// main_of inserts the main folder's separator. The file tools take a relative path
+/// with forward slashes. Only convert a suffix introduced by a Windows separator.
+fn direct_rel(suffix: &str) -> String {
+    if let Some(rel) = suffix.strip_prefix('\\') { return rel.replace('\\', "/") }
+    suffix.trim_start_matches('/').to_string()
 }
 /// Direct-file tools work root+relative: (root, relative) to act on, routed the same way.
-pub fn direct(root: &str, rel: &str) -> (String, String) {
+pub fn direct(root: &str, rel: &str) -> (String, String) { direct_in(root, rel, cfg!(windows)) }
+fn direct_in(root: &str, rel: &str, windows: bool) -> (String, String) {
     let abs = if rel.starts_with('/') { rel.to_string() } else { format!("{root}/{rel}") };
-    let routed = route(&abs);
-    if routed == abs { return (root.to_string(), rel.to_string()) }
-    match split_worktree(&abs) {
-        Some((main, _)) => { let rel2 = routed[main.len()..].trim_start_matches('/').to_string(); (main, rel2) }
-        None => (root.to_string(), rel.to_string()),
+    let Some((main, routed)) = routed_in(&abs, windows) else { return (root.to_string(), rel.to_string()) };
+    // Files must still refuse a backslash in the caller's path. Altium uses the routed
+    // root independently of the Files path check.
+    if !crate::files::fm::files_safe(rel) { return (main, rel.to_string()) }
+    if windows {
+        // Only the stored folder can supply Windows separators. Join the original file
+        // name once, even when the worktree folder already ends in a separator.
+        if let Some((_, dir)) = split_worktree_in(root, true) {
+            return (main, crate::files::fm::join(dir.replace('\\', "/").trim_matches('/'), rel))
+        }
     }
+    // Unix, or a worktree named in the relative path itself: keep the mapped suffix.
+    let path = direct_rel(&routed[main.len()..]);
+    (main, path)
 }
 /// Is this relative path a canonical document (or its companion) of `root`'s project?
 pub fn is_canonical_rel(root: &str, rel: &str) -> bool {
@@ -503,6 +522,8 @@ mod tests {
         assert_eq!(main_of_in(back, true), r"E:\bpqa\home\first-board\boards\ecc83\ecc83-pp.kicad_pcb");
         let fwd = "E:/bpqa/home/first-board/.backplane/worktrees/backplane-42b232ed/boards/ecc83/ecc83-pp.kicad_pcb";
         assert_eq!(main_of_in(fwd, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pcb");
+        // A system folder with a slash-separated tool path also keeps the main folder's spelling.
+        assert_eq!(main_of_in(r"E:\p/.backplane/worktrees/w/boards/b.kicad_pcb", true), r"E:\p\boards\b.kicad_pcb");
         // a forward-slash root with a file part read back from the system: the main folder's spelling wins
         let mixed = r"E:/bpqa/home/first-board/.backplane/worktrees/w\boards\ecc83\ecc83-pp.kicad_pro";
         assert_eq!(main_of_in(mixed, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pro");
@@ -510,6 +531,15 @@ mod tests {
         assert_eq!(main_of_in(r"E:\p\boards\b.kicad_pcb", true), r"E:\p\boards\b.kicad_pcb", "outside a worktree: as given");
         // elsewhere a "\" is a file name's own character, not a separator
         assert_eq!(main_of_in("/p/.backplane/worktrees/w/boards/a.kicad_pcb", false), "/p/boards/a.kicad_pcb");
+    }
+    #[test] fn direct_file_routes_return_a_relative_path_for_native_windows_roots() {
+        let root = r"E:\p";
+        let board = main_of_in(r"E:\p\.backplane\worktrees\w/boards/main/main.kicad_pcb", true);
+        let rel = direct_rel(board.strip_prefix(root).unwrap());
+        assert_eq!(rel, "boards/main/main.kicad_pcb");
+        assert!(crate::files::fm::files_safe(&rel));
+        assert!(!crate::files::fm::files_safe(&direct_rel(r"\boards\..\outside.kicad_pcb")));
+        assert_eq!(direct_rel(r"/boards/a\b.kicad_pcb"), r"boards/a\b.kicad_pcb");
     }
     #[test] fn altium_files_are_design_documents() {
         for f in ["hw/Board.PcbDoc", "Top.SchDoc", "x.PrjPcb", "lib/parts.SchLib", "lib/parts.PcbLib", "out.OutJob"] { assert!(is_design(f), "{f}") }
@@ -542,6 +572,52 @@ mod tests {
         (r, main.clone(), format!("{main}/.backplane/worktrees/lane"))
     }
 
+    #[test] fn a_direct_read_can_open_a_sheet_found_only_on_main() {
+        let (_r, main, wt) = fixture("direct");
+        let (root, rel) = direct(&wt, "boards/main/sub.kicad_sch");
+        assert_eq!(root, main);
+        assert_eq!(rel, "boards/main/sub.kicad_sch");
+        assert_eq!(crate::files::ops::read_text(std::path::Path::new(&root), &rel, 64).unwrap(), "(sub)");
+    }
+
+    #[test] fn a_windows_worktree_folder_can_be_nested_or_end_in_a_separator() {
+        use crate::plat::tmp::sl;
+        let (_r, main, wt) = fixture("direct-folders");
+        let sheet = "boards/main/sub.kicad_sch";
+        let native = format!(r"{main}\.backplane\worktrees\lane");
+        for (root, wt) in [(main.clone(), native), (sl(&main), sl(&wt))] {
+            for (tail, file) in [(r"\", sheet), ("/", sheet), (r"\boards\main", "sub.kicad_sch"), (r"\boards/main\/", "sub.kicad_sch")] {
+                let (base, rel) = direct_in(&format!("{wt}{tail}"), file, true);
+                assert_eq!(base, root);
+                assert_eq!(rel, sheet, "{wt}{tail}");
+                assert_eq!(crate::files::ops::read_text(std::path::Path::new(&base), &rel, 64).unwrap(), "(sub)");
+            }
+            assert_eq!(direct_in(&wt, "boards//main/sub.kicad_sch", true).1, "boards//main/sub.kicad_sch");
+            let code = format!(r"{wt}\firmware\");
+            assert_eq!(direct_in(&code, "src/main.c", true), (code, "src/main.c".into()));
+        }
+        assert_eq!(direct_in(&format!(r"{wt}/boards\main"), "sub.kicad_sch", false), (main, r"boards\main/sub.kicad_sch".into()));
+    }
+
+    #[test] fn routing_to_main_never_makes_an_invalid_files_path_valid() {
+        use crate::plat::tmp::sl;
+        let (r, main, wt) = fixture("direct-input");
+        // Even a slash-spelled main must refuse the same sheet named with caller-supplied backslashes.
+        for (root, wt) in [(main.clone(), wt.clone()), (sl(&main), sl(&wt))] {
+            for file in [r"\boards\main\sub.kicad_sch", r"boards\main\sub.kicad_sch", r"boards/main\sub.kicad_sch", "boards/../sub.kicad_sch"] {
+                let (base, rel) = direct_in(&wt, file, true);
+                assert_eq!(base, root);
+                assert_eq!(rel, file);
+                assert!(!crate::files::fm::files_safe(&rel));
+                assert!(crate::files::ops::read_text(std::path::Path::new(&base), &rel, 64).is_err());
+            }
+            assert_eq!(direct_in(&wt, r"boards\Top.SchDoc", true).0, root, "Altium takes the main checkout");
+        }
+        let (base, rel) = direct_in(&sl(&wt), r"\boards\main\new.kicad_sch", true);
+        assert!(crate::files::ops::write(std::path::Path::new(&base), &rel, b"(new)").is_err());
+        assert!(!r.join("boards/main/new.kicad_sch").exists());
+    }
+
     #[test] fn subfolder_boards_project_is_canonical_from_the_worktree() {
         let (_r, main, wt) = fixture("sub");
         let f = for_cwd(&wt); use crate::plat::tmp::sl;
@@ -556,19 +632,18 @@ mod tests {
     }
 
     #[test] fn a_worktree_named_canonical_path_routes_to_main_for_both_routes() {
-        let (_r, main, wt) = fixture("route");
-        // the IPC route gets an absolute path
-        assert_eq!(route(&format!("{wt}/boards/main/main.kicad_pcb")), format!("{main}/boards/main/main.kicad_pcb"));
-        assert_eq!(route(&format!("{wt}/boards/main/main.kicad_pro")), format!("{main}/boards/main/main.kicad_pro"));
-        // a referenced sheet in the canonical folder rides along; the companion metadata too
-        assert_eq!(route(&format!("{wt}/boards/main/sub.kicad_sch")), format!("{main}/boards/main/sub.kicad_sch"));
-        assert_eq!(route(&format!("{wt}/boards/main/main.kicad_pcb.backplane.json")), format!("{main}/boards/main/main.kicad_pcb.backplane.json"));
+        let (r, main, wt) = fixture("route");
+        // IPC returns an absolute path in the main folder's spelling, including sheets and companions.
+        let boards = r.join("boards").join("main");
+        for file in ["main.kicad_pcb", "main.kicad_pro", "sub.kicad_sch", "main.kicad_pcb.backplane.json"] {
+            assert_eq!(route(&format!("{wt}/boards/main/{file}")), boards.join(file).to_str().unwrap());
+        }
         // already-main and non-worktree paths are untouched
         assert_eq!(route(&format!("{main}/boards/main/main.kicad_pcb")), format!("{main}/boards/main/main.kicad_pcb"));
         // any design file named in a worktree is main's (a board experiment is a labelled copy on main too);
         // code is the worktree's own
-        assert_eq!(route(&format!("{wt}/experiment/copy.kicad_pcb")), format!("{main}/experiment/copy.kicad_pcb"));
-        assert_eq!(route(&format!("{wt}/mech/case.py")), format!("{main}/mech/case.py"));
+        assert_eq!(route(&format!("{wt}/experiment/copy.kicad_pcb")), r.join("experiment").join("copy.kicad_pcb").to_str().unwrap());
+        assert_eq!(route(&format!("{wt}/mech/case.py")), r.join("mech").join("case.py").to_str().unwrap());
         assert_eq!(route(&format!("{wt}/firmware/src/main.c")), format!("{wt}/firmware/src/main.c"));
         // the direct-file route gets root+relative and must land in the same place
         assert_eq!(direct(&wt, "boards/main/main.kicad_pcb"), (main.clone(), "boards/main/main.kicad_pcb".to_string()));
@@ -582,7 +657,6 @@ mod tests {
         let name = doc_lock(doc);
         assert!(crate::agents::lockrec::name_ok(&name) && name.starts_with("kicad-main-pcb-") && is_doc_lock(&name), "{name}");
         assert_ne!(doc_lock("/proj/boards/main/main.kicad_sch"), name, "a board and its schematic are two documents, two locks");
-        assert_eq!(doc_lock("/p/boards/main/main.kicad_pcb"), "kicad-main-pcb-9942661e", "test/e2e/kicad_main.py names it the same way");
         let mut l = Lock::default();
         l.acquire(Party { id: "t-holder".into(), kind: "thread".into(), thread: "t-holder".into(), ..Default::default() });
         l.ready = true;
@@ -591,6 +665,19 @@ mod tests {
         assert!(write_blocked(&l, "t-holder", &name, doc).is_none());
         let free = write_blocked(&Lock::default(), "t-waiter", &name, doc).expect("writes hold the lock first");
         assert!(free.contains(&name) && free.contains("lock_acquire"), "{free}");
+    }
+
+    #[test] fn the_document_lock_matches_kicad_main_py() {
+        // test/e2e/kicad_main.py hashes the canonical key, including the current drive on Windows.
+        let board = "/p/boards/main/main.kicad_pcb";
+        let expected = if cfg!(windows) {
+            let key = same_file(board);
+            assert!(std::path::Path::new(&key).is_absolute() && key == windows_key(&key), "{key}");
+            // The first eight hex digits of Python's digest, independent of kserve::digest.
+            let salt = key.chars().fold(7u32, |h, c| h.wrapping_mul(31).wrapping_add(c as u32));
+            format!("kicad-main-pcb-{salt:08x}")
+        } else { "kicad-main-pcb-9942661e".to_string() };
+        assert_eq!(doc_lock(board), expected);
     }
 
     #[test] fn design_files_are_told_from_code_by_type() {
@@ -634,7 +721,7 @@ mod tests {
     }
 
     #[tokio::test] async fn a_mixed_repo_keeps_the_board_on_main_and_the_firmware_in_the_worktree() {
-        let (_r, main) = mixed("mixed");
+        let (repo, main) = mixed("mixed");
         let wt = format!("{main}/.backplane/worktrees/lane");
         git(&main, &["worktree", "add", "-q", "-b", "backplane/lane", &wt]);
         // the code worktree carries no design files, and git there sees nothing changed
@@ -664,7 +751,7 @@ mod tests {
         // nothing more to record
         assert_eq!(commit_design(&main, "x", &[], true, false).await.unwrap(), Recorded::default());
         // a design path the thread names from its worktree is main's
-        assert_eq!(route(&format!("{wt}/boards/main/main.kicad_pcb")), format!("{main}/boards/main/main.kicad_pcb"));
+        assert_eq!(route(&format!("{wt}/boards/main/main.kicad_pcb")), repo.join("boards").join("main").join("main.kicad_pcb").to_str().unwrap());
         assert_eq!(design_root(&wt), main);
     }
 
