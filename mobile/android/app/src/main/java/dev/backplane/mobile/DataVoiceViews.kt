@@ -21,6 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -40,12 +44,18 @@ private fun JSONArray?.objs(): List<JSONObject> = if (this == null) emptyList() 
 @Composable
 internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Unit) {
     // a tap starts or stops; held (0.4 s), it is hold-to-talk: `held(true)` when the hold begins, `held(false)` when it is let go
-    val hold = Modifier.pointerInput(on) { detectTapGestures(
-        onTap = { press() },
-        onLongPress = { held(true) },
-        onPress = { tryAwaitRelease(); held(false) },
-    ) }
-    Box(Modifier.size(40.dp).clip(dShape).background(if (on) dcs.error else dcs.surfaceVariant).border(BorderStroke(1.dp, if (on) dcs.error else dcs.outlineVariant), dShape).then(hold).testTag("thread.mic"), contentAlignment = Alignment.Center) {
+    val hold = Modifier.semantics(mergeDescendants = true) { onClick { press(); true } }
+        .onKeyEvent {
+            if (it.key != Key.Enter && it.key != Key.NumPadEnter && it.key != Key.DirectionCenter && it.key != Key.Spacebar) false
+            else { if (it.type == KeyEventType.KeyUp) press(); true }
+        }.focusable().pointerInput(on) {
+            detectTapGestures(
+                onTap = { press() },
+                onLongPress = { held(true) },
+                onPress = { tryAwaitRelease(); held(false) },
+            )
+        }
+    Box(Modifier.size(48.dp).clip(dShape).background(if (on) dcs.error else dcs.surfaceVariant).border(BorderStroke(1.dp, if (on) dcs.error else dcs.outlineVariant), dShape).then(hold).testTag("thread.mic"), contentAlignment = Alignment.Center) {
         Icon(if (on) Icons.Default.Stop else Icons.Default.Mic, Msg.android_dictate, tint = if (on) dcs.onError else dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
 }
@@ -54,7 +64,7 @@ internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Uni
 @Composable
 internal fun AlwaysPill() {
     val stops = DataVoice.always; val paused = DataVoice.alwaysPaused.isNotEmpty()
-    Row(Modifier.heightIn(min = 40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (stops) dcs.error else dcs.outlineVariant), dShape).clickable { DataVoice.alwaysToggle() }.padding(horizontal = 8.dp).testTag("voice.always"),
+    Row(Modifier.heightIn(min = 48.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (stops) dcs.error else dcs.outlineVariant), dShape).clickable { DataVoice.alwaysToggle() }.padding(horizontal = 8.dp).testTag("voice.always"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         DDot(if (!stops) dcs.outlineVariant else if (paused) dcs.onSurfaceVariant else dcs.error, 8)
         DMono(if (!stops) Msg.settings_voice_always else if (paused) Msg.voice_always_pill_paused else Msg.voice_always_pill_listening, dcs.onSurfaceVariant, 12)
@@ -64,40 +74,67 @@ internal fun AlwaysPill() {
 
 @Composable
 private fun VChip(label: String, primary: Boolean = false, tag: String, press: () -> Unit) {
-    Box(Modifier.heightIn(min = 36.dp).clip(dShape).background(if (primary) dcs.primary else dcs.surfaceVariant).border(BorderStroke(1.dp, if (primary) dcs.primary else dcs.outlineVariant), dShape).clickable(onClick = press).padding(horizontal = 10.dp).testTag(tag), contentAlignment = Alignment.Center) {
+    Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(dShape).background(if (primary) dcs.primary else dcs.surfaceVariant).border(BorderStroke(1.dp, if (primary) dcs.primary else dcs.outlineVariant), dShape).clickable(onClick = press).padding(horizontal = 10.dp).testTag(tag), contentAlignment = Alignment.Center) {
         DMono(Tr.t(label), if (primary) dcs.onPrimary else dcs.onSurface, 12)
     }
 }
 
-/** What the hub's `view` shows above the composer: a note, the strip (status and level, never the words), the fixes as chips, the word to clarify. */
+/** Keep Stop and the short-lived Undo / Keep talking actions out of the scrolling fixes. */
+@Composable
+internal fun VoiceControls(tid: String) {
+    val p = DataVoice.pending?.takeIf { it.tid == tid }
+    val counting = DataVoice.countdown == tid
+    val v = DataVoice.views[tid]
+    val on = v?.optBoolean("on") == true
+    if (!on && !counting && p == null) return
+    val tag = if (counting) "voice.countdown" else if (p != null) "voice.pending" else "voice.strip"
+    BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp).testTag(tag)) {
+        val narrow = maxWidth < 280.dp
+        // A long translation still leaves space for the sending / cleared status.
+        val limit = (maxWidth - if (on) 120.dp else 68.dp).coerceAtLeast(48.dp)
+        Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            DDot(if (counting || p?.cmd == "send") dcs.primary else dcs.error, 8)
+            val label = when {
+                counting -> Msg.voice_eot_sending
+                p != null -> if (p.cmd == "send") Msg.voice_cmd_sending else Msg.voice_cmd_cleared
+                else -> Tr.t(v?.optString("status").orEmpty())
+            }
+            // Measure Stop before any translated label, including Keep talking.
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                DMono(label, dcs.onSurfaceVariant, 12, Modifier.weight(1f).testTag("voice.status"))
+                if (counting || p != null) {
+                    Box(Modifier.widthIn(max = limit)) {
+                        if (counting) VChip(Msg.voice_eot_hold, true, "voice.hold") { DataVoice.hold() }
+                        else VChip(Msg.voice_cmd_undo, true, "voice.undo") { DataVoice.undo() }
+                    }
+                } else Box(Modifier.width(72.dp).height(4.dp).background(dcs.outlineVariant).testTag("voice.level")) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(DataVoice.level / 100f).background(dcs.primary))
+                }
+            }
+            if (on) {
+                val stopVoice = { DataVoice.stop(tid) }
+                val stop = v?.optString("stop").orEmpty().ifEmpty { Msg.composer_stop }
+                if (narrow || counting || p != null) Box(Modifier.size(48.dp).clickable(onClick = stopVoice).testTag("voice.stop"), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Stop, Tr.t(stop), tint = dcs.error)
+                } else VChip(stop, tag = "voice.stop", press = stopVoice)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VoiceStrip(tid: String) {
-    val p = DataVoice.pending?.takeIf { it.tid == tid }; val said = DataVoice.said?.takeIf { it.first == tid }?.second; val counting = DataVoice.countdown == tid
-    val v = DataVoice.views[tid] ?: if (p != null || said != null || counting) JSONObject() else return
-    val on = v.optBoolean("on"); val note = v.optString("note")
+    val said = DataVoice.said?.takeIf { it.first == tid }?.second
+    val v = DataVoice.views[tid] ?: if (said != null) JSONObject() else return
+    val note = v.optString("note")
     val fixes = v.optJSONArray("fixes").objs(); val ask = v.optJSONObject("ask")
-    if (!on && note.isEmpty() && fixes.isEmpty() && ask == null && p == null && said == null && !counting) return
+    if (note.isEmpty() && fixes.isEmpty() && ask == null && said == null) return
     Column(Modifier.fillMaxWidth().testTag("voice"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (counting) Row(Modifier.fillMaxWidth().testTag("voice.countdown"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DDot(dcs.primary, 8)
-            Text(Msg.voice_eot_sending, Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
-            VChip(Msg.voice_eot_hold, true, "voice.hold") { DataVoice.hold() }
-        } else if (p != null) Row(Modifier.fillMaxWidth().testTag("voice.pending"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DDot(if (p.cmd == "send") dcs.primary else dcs.error, 8)
-            Text(if (p.cmd == "send") Msg.voice_cmd_sending else Msg.voice_cmd_cleared, Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
-            VChip(Msg.voice_cmd_undo, true, "voice.undo") { DataVoice.undo() }
-        } else if (said != null) Text(said, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("voice.said"))
+        if (said != null) Text(said, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, modifier = Modifier.testTag("voice.said"))
         if (note.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Tr.t(note), Modifier.weight(1f).testTag("voice.note"), color = if (v.optBoolean("bad")) dcs.error else dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
             VChip(Msg.common_close, tag = "voice.close") { DataVoice.act(tid, "voice-err", "") }
-        }
-        if (on) Row(Modifier.fillMaxWidth().testTag("voice.strip"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DDot(dcs.error, 8)
-            Text(Tr.t(v.optString("status")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1, modifier = Modifier.testTag("voice.status"))
-            Box(Modifier.width(72.dp).height(4.dp).background(dcs.outlineVariant).testTag("voice.level")) { Box(Modifier.fillMaxHeight().fillMaxWidth(DataVoice.level / 100f).background(dcs.primary)) }
-            Spacer(Modifier.weight(1f))
-            VChip(v.optString("stop").ifEmpty { Msg.composer_stop }, tag = "voice.stop") { DataVoice.stop(tid) }
         }
         if (fixes.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             fixes.forEachIndexed { i, f -> VChip(f.optString("label"), tag = "voice.fix.$i") { DataVoice.act(tid, f.optString("action"), f.optString("value")) } }
