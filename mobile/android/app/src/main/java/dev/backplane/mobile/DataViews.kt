@@ -2465,11 +2465,12 @@ private fun FolderScreen(ask: CloneAsk?, back: () -> Unit, added: (String) -> Un
     val can = DataClient.has("clone")
     // on Clone from git when /project named a repository, or while a clone this phone started runs
     var clone by remember { mutableStateOf(can && (ask != null || Clones.jobs[Clones.following]?.running == true)) }
+    val shares = LocalShares.current
     ShareOrigin { clone }
     var err by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         DBar(Msg.android_project_add, back)
-        if (can) ModeSwitch(clone) { clone = it }
+        if (can) ModeSwitch(clone) { shares.onOriginChange(clone, it); clone = it }
         if (can && clone) Box(Modifier.weight(1f)) { CloneBody(ask, cloned) }
         else Box(Modifier.weight(1f)) {
             FolderBrowser(null, Msg.android_folder_use, "folders.use", err) { cur -> scope.launch { try { added(DataClient.addProject(cur).id) } catch (e: Exception) { err = e.message ?: "" } } }
