@@ -541,7 +541,7 @@ impl Bots {
             let tags: Vec<String> = p.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
             let tags = super::gate::tags_of(&tags); if !tags.is_empty() { heard.fields.insert("tags".into(), json!(tags)); }
             let words = crate::agents::refs::mention_text(text, true);
-            let ms = super::gate::mentions(&words, &super::swarm::names(&w, &room)); if !ms.is_empty() { heard.fields.insert("mentions".into(), json!(ms)); }
+            let ms = super::swarm::mentioned_members(&w, &room, &words); if !ms.is_empty() { heard.fields.insert("mentions".into(), json!(ms)); }
             if room.paused() && !room.ended() { extra.insert(0, room.set_ev(now, |x| { x.state = String::new(); x.reason = String::new() }));
                 extra.extend(self.resume_facts(&w, &room, true, now)) } // a swarm: what Resume does too (held posts released, the pause's facts gone)
             let (ev, pending) = self.post_plan(&w, now, "", "you", "", &rr, text, 0, &mid, extra, heard);

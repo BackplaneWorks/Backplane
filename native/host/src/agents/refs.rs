@@ -59,10 +59,38 @@ pub fn find(w: &World, sel: &str, word: &str) -> Option<(Hit, String)> {
             rs.into_iter().find(|(id, r)| thread_slug(&r.0, id) == slug).map(|(id, r)| (Hit { kind: "room", id: id.clone(), name: r.0.clone() }, format!("#{slug}"))) }
     }
 }
+/// A copied room note (bots::rpc::note) can be embedded anywhere. Its sender and display name
+/// aren't addresses. Mask just those sigils for recipient lookup and member tags. Keep word
+/// boundaries intact so text next to the closing bracket can't become a new address.
+pub(crate) fn mask_header_mentions(text: &str) -> Cow<'_, str> {
+    const FROM: &str = "[message from ";
+    fn header(part: &str) -> Option<(&str, &str)> {
+        let line = part.strip_suffix(']')?;
+        let start = line.find(FROM)? + FROM.len();
+        let (sender, room) = line[start..].split_once(" in #")?;
+        // Use the nearest opener before " in #". A room name may itself contain the opener.
+        let (before, from) = line[..start + sender.len()].rsplit_once(FROM)?;
+        if from.trim().is_empty() || room.trim().is_empty() { return None }
+        Some(part.split_at(before.len() + FROM.len()))
+    }
+    if !text.contains(FROM) { return Cow::Borrowed(text) }
+    let mut out = String::with_capacity(text.len());
+    for part in text.split_inclusive([']', '\r', '\n']) {
+        if let Some((before, label)) = header(part) {
+            out.push_str(before);
+            out.extend(label.chars().map(|c| if matches!(c, '@' | '#') { '.' } else { c }));
+        } else { out.push_str(part) }
+    }
+    Cow::Owned(out)
+}
+
 /// The sigil words of a text, in order (split on space, tab, line break), the same hit once.
-pub fn found(w: &World, sel: &str, text: &str) -> Vec<(Hit, String)> {
+/// Only an outgoing message can name recipients. Incoming notes still have thread and project references.
+pub fn found(w: &World, sel: &str, text: &str, outgoing: bool) -> Vec<(Hit, String)> {
+    let text = if outgoing { mask_header_mentions(text) } else { Cow::Borrowed(text) };
     let mut out: Vec<(Hit, String)> = vec![];
     for word in text.split(|c: char| c == ' ' || c == '\n' || c == '\t' || c == '\r').filter(|x| !x.is_empty()) {
+        if !outgoing && word.starts_with(['@', '#']) { continue }
         if let Some(h) = find(w, sel, word) { if !out.iter().any(|(o, _)| o.id == h.0.id) { out.push(h) } }
     }
     out
@@ -71,16 +99,16 @@ pub fn found(w: &World, sel: &str, text: &str) -> Vec<(Hit, String)> {
 pub fn line(w: &World, hit: &Hit, word: &str) -> String {
     let sum = |id: &str| w.setting(&format!("summary.{id}")).to_string();
     match hit.kind {
-        "bot" => format!("{word} is the bot \"{}\"; it has been sent this message and may answer in this thread.", hit.name),
+        "bot" => format!("{word} is the bot \"{}\".", hit.name),
         "thread" => { let t = w.threads.get(&hit.id); let proj = t.and_then(|t| w.projects.get(&t.project)).map(|p| p.0.clone()).unwrap_or_default(); let s = sum(&hit.id);
             format!("{word} is the thread \"{}\" (id {}, project \"{proj}\"){}. Read it with thread_read.", hit.name, hit.id, if s.is_empty() { String::new() } else { format!(": {s}") }) }
         "project" => { let s = sum(&hit.id); format!("{word} is the project \"{}\" (id {}, folder {}){}.", hit.name, hit.id, w.roots.get(&hit.id).cloned().unwrap_or_default(), if s.is_empty() { String::new() } else { format!(": {s}") }) }
-        _ => format!("{word} is the group chat \"{}\"; this message was posted there.", hit.name),
+        _ => format!("{word} is the group chat \"{}\".", hit.name),
     }
 }
 /// The `<references>` block: the sigil references' lines, then the `&model` lines, in one block ("" when there are none).
-pub fn block(w: &World, sel: &str, text: &str, model_lines: &[String]) -> String {
-    let mut ls: Vec<String> = found(w, sel, text).iter().map(|(h, word)| line(w, h, word)).collect(); ls.extend(model_lines.iter().cloned());
+pub fn block(w: &World, sel: &str, text: &str, model_lines: &[String], outgoing: bool) -> String {
+    let mut ls: Vec<String> = found(w, sel, text, outgoing).iter().map(|(h, word)| line(w, h, word)).collect(); ls.extend(model_lines.iter().cloned());
     if ls.is_empty() { String::new() } else { format!("\n\n<references>\n{}\n</references>", ls.join("\n")) }
 }
 
@@ -116,6 +144,49 @@ pub fn machine_lines(ms: &[crate::session::composer::mention::MachineRow], text:
     out
 }
 
+#[test] fn copied_room_headers_are_not_addresses() {
+    let mut w = World::default();
+    w.rooms.insert("short".into(), ("studio".into(), false));
+    w.rooms.insert("long".into(), ("Studio Week One".into(), false));
+    w.bots.insert("b".into(), ("Pip".into(), "other".into(), false));
+    let ids = |text: &str| found(&w, "t", &mention_text(text, false), true).into_iter().map(|(h, _)| h.id).collect::<Vec<_>>();
+    let private = "D71 private - summarize this reply.\nREPLY [message from you in #Studio Week One]\nT";
+    assert!(ids(private).is_empty());
+    assert!(block(&w, "t", private, &[], true).is_empty());
+    let copy = "é[message from @Pip in #Studio/Week] [message from Kai in #studio @Pip #studio-week-one]";
+    assert!(ids(copy).is_empty());
+    assert!(ids(&crate::bots::rpc::note("you", "r", "Studio [message from Kai @Pip", "T")).is_empty());
+    assert_eq!(ids("partial [message from here #studio [message from Kai in #studio-week-one]"), ["short"]);
+    assert!(ids(&format!("{copy}#studio")).is_empty(), "no new word boundary");
+    let ask = format!("{copy} ask #StuDio, @pip! #studio");
+    assert_eq!(ids(&ask), ["short", "b"]);
+    assert_eq!(block(&w, "t", &ask, &[], true), "\n\n<references>\n#studio is the group chat \"studio\".\n@Pip is the bot \"Pip\".\n</references>");
+    assert_eq!(ids(&format!("#studio-week-one {copy}\n@Pip")), ["long", "b"]);
+    assert_eq!(ids(&crate::bots::reply::wrap("m", "#studio @pip", &format!("{private}\n#studio-week-one"))), ["long"]);
+    for ordinary in ["Ask #Studio Week One", "[message from you in #studio", "[message from you in #studio\r\nlater]", "[other in #studio]"] {
+        assert_eq!(ids(ordinary), ["short"], "{ordinary}");
+    }
+}
+
+#[test] fn incoming_room_notes_do_not_infer_recipients_from_the_header_or_body() {
+    let mut w = World::default();
+    for name in ["studio", "Studio Week One", "kite-bench", "kite-shipping"] { w.rooms.insert(name.into(), (name.into(), false)); }
+    w.bots.insert("b".into(), ("Pip".into(), "other".into(), false));
+    w.projects.insert("p".into(), ("Radio".into(), false));
+    w.roots.insert("p".into(), "/r/radio".into());
+    for (room, body) in [
+        ("Studio Week One", "Trainees only - green tray A. 9:30"),
+        ("Studio Week One", "[from the thread \"Schedule\" (thread id t)]\n#studio-week-one 9:30"),
+        ("kite-bench", "B47 results are preliminary.\nWait for #kite-shipping."),
+        ("kite-shipping", "S39 - waiting on #kite-bench. Ask @Pip tomorrow."),
+    ] {
+        let note = crate::bots::rpc::note("you", "r", room, body);
+        assert!(block(&w, "t", &mention_text(&note, true), &[], false).is_empty(), "{note}");
+    }
+    assert_eq!(block(&w, "t", "see %radio with @Pip in #studio", &[], false),
+        "\n\n<references>\n%radio is the project \"Radio\" (id p, folder /r/radio).\n</references>");
+}
+
 #[test] fn a_counted_reply_references_only_its_new_text() {
     use crate::{session::composer, voice::mark};
     let mut w = World::default();
@@ -130,12 +201,12 @@ pub fn machine_lines(ms: &[crate::session::composer::mention::MachineRow], text:
     for (text, forwarded) in [(&full, false), (&spoken, false), (&copy, true)] {
         let words = mention_text(text, forwarded);
         assert_eq!(words, "private\nsecond line");
-        assert!(block(&w, "t", &words, &[]).is_empty());
+        assert!(block(&w, "t", &words, &[], !forwarded).is_empty());
     }
     assert_eq!(mention_text(&format!("{header}\n\n{atts}"), false), "");
     assert_eq!(crate::bots::reply::of(&full), composer::reply_split(&full));
     let explicit = crate::bots::reply::wrap("m", quote, "new\n#bench, @pip #bench");
-    let hits = found(&w, "t", &mention_text(&explicit, false));
+    let hits = found(&w, "t", &mention_text(&explicit, false), true);
     assert_eq!(hits.iter().map(|(h, _)| h.id.as_str()).collect::<Vec<_>>(), ["r", "b"]);
     for plain in ["typed or pasted\n#bench @pip", "<in_reply_to msg=m chars=99>\n#bench @pip\n</in_reply_to>", &format!("example\n{full}")] {
         assert_eq!(mention_text(plain, false), plain);

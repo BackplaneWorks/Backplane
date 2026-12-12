@@ -104,6 +104,9 @@ fn member_meta(w: &World, room: &str, member: &str) -> Value { serde_json::from_
 pub fn names(w: &World, room: &Room) -> Vec<(String, String)> {
     room.members.iter().map(|m| { let n = if m.starts_with(THREAD) { member_meta(w, &room.id, m)["name"].as_str().unwrap_or("peer").to_string() } else { w.bot(m).map(|b| b.name.clone()).unwrap_or_else(|| m.clone()) }; (m.clone(), n) }).collect()
 }
+pub(super) fn mentioned_members(w: &World, room: &Room, text: &str) -> Vec<String> {
+    gate::mentions(&crate::agents::refs::mask_header_mentions(text), &names(w, room))
+}
 fn tags_arg(a: &Value) -> Vec<String> {
     match a.get("tags") { Some(Value::Array(v)) => v.iter().filter_map(Value::as_str).map(str::to_string).collect(), Some(Value::String(s)) => s.split([',', ' ']).filter(|x| !x.is_empty()).map(str::to_string).collect(), _ => vec![] }
 }
@@ -195,7 +198,7 @@ impl Bots {
         let mid = self.id("p", now);
         let (post_evs, pending, ms, pause_plan, done_which) = {
             let w = self.world_read().await;
-            let ms: Vec<String> = match &rec { Some(r) => gate::mentions(&text, &names(&w, r)).into_iter().filter(|m| m != &who.member).collect(), None => vec![] };
+            let ms: Vec<String> = match &rec { Some(r) => mentioned_members(&w, r, &text).into_iter().filter(|m| m != &who.member).collect(), None => vec![] };
             if !ms.is_empty() { f.insert("mentions".into(), json!(ms)); }
             let (post_evs, pending) = self.post_plan(&w, now, &who.thread, &who.name, if who.bot { &who.member } else { "" }, rr, &text, who.hop, &mid, before, Heard { live: held.is_none(), fields: f });
             let pause_plan = if let (Verdict::Pause(why), Some(r)) = (&v, &rec) {
