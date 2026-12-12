@@ -231,11 +231,21 @@ async fn ask(ws: &mut Ws, id: u64, m: &str, p: Value) -> Value {
     hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"answer","role":"user","text":reply,"at":1700000042})).await.unwrap();
     let after = ask(&mut ws, 2, "search", json!({"q":"second"})).await;
     assert_eq!(after["result"]["threads"][0]["preview"], body);
+    let upload = crate::bots::reply::wrap("answer", body, "Latest revision\n\n[attachment: /private/attachments/t2/k9f-quartz.pdf]\n[attachment: /private/scan.png]");
+    let only = crate::bots::reply::wrap("upload", &upload, "[attachment: /b.txt]");
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"upload","role":"user","text":upload,"at":1700000043})).await.unwrap();
+    hub.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"only","role":"user","text":only,"at":1700000044})).await.unwrap();
     let source = json!({"msg":"d20","role":"assistant","text":quote,"at":1700000041000u64});
     let answer = json!({"msg":"answer","role":"user","text":body,"at":1700000042000u64});
+    let pdf = json!({"msg":"upload","role":"user","text":"Latest revision quartz.pdf","at":1700000043000u64});
+    let revision = json!({"msg":"upload","role":"user","text":"Latest revision","at":1700000043000u64});
+    let file = json!({"msg":"only","role":"user","text":"b.txt","at":1700000044000u64});
     for (q, newest) in [
         ("orchard", vec![&source]), ("chars", vec![]), ("in_reply_to", vec![]), ("orchard visit", vec![]),
         ("f", vec![]), ("fi", vec![&answer, &source]), ("visit", vec![&answer]),
+        ("q", vec![]), ("QU", vec![&pdf]), ("revision quartz.pdf", vec![&pdf]), ("revision", vec![&revision]),
+        ("b.txt", vec![&file]), ("quartz b.txt", vec![]), ("visit quartz", vec![]),
+        ("private", vec![]), ("k9f", vec![]), ("scan.png", vec![]), ("attachment", vec![]),
     ] {
         let home = ask(&mut ws, 3, "search", json!({"q":q})).await;
         let find = ask(&mut ws, 4, "find", json!({"thread":"t2","q":q})).await;
@@ -762,6 +772,9 @@ impl crate::api::RpcHandler for PushState {
     assert_eq!(super::attached_files(t), vec![json!({"name":"data sheet.pdf","path":"/h/attachments/t1/k9f-data sheet.pdf"}), json!({"name":"notes.csv","path":"/p/notes.csv"}), json!({"name":"demo.mp4","path":"/h/attachments/t1/v2-demo.mp4"})]);
     assert!(super::attached_files("hi\n\n[attachment: /a/x.jpg]").is_empty(), "pictures come as attachments");
     assert!(super::attached_files("no lines here").is_empty());
+    let win = r"  [attachment: C:\private\attachments\t1\k9f-rev-b.pdf]  ";
+    assert_eq!(super::attached_files(win)[0]["name"], "rev-b.pdf");
+    assert_eq!(shown_text(win), "");
     assert_eq!(shown_text(t), "read this");
     assert!(super::mime_ok("video/mp4") && super::mime_ok("video/quicktime") && super::mime_ok("video/webm") && super::mime_ok("video/x-m4v"));
     assert_eq!((super::mime_of("clip.mp4"), super::mime_of("clip.MOV"), super::mime_of("clip.webm"), super::mime_of("clip.m4v")), ("video/mp4", "video/quicktime", "video/webm", "video/x-m4v"));
