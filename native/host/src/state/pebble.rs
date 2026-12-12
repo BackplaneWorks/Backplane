@@ -1367,19 +1367,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn short_search_merges_project_and_title_hits_before_limiting() {
+    fn short_search_index() -> PebbleIndex {
         let mut index = PebbleIndex::new();
-        for (id, title) in [("p1", "Harbor"), ("p2", "Lab")] {
+        for (id, title) in [("p1", "Harbor"), ("p2", "Øresund"), ("p3", "Lab")] {
             index.upsert_project(id, &Project { title: title.into(), root: String::new(), created: 1, removed: false });
         }
         for (id, project, title, at, archived) in [
-            ("hatch", "p1", "Hatch", 10, false),
+            ("hatch", "p1", "Hatch Ø8", 10, false),
             ("dock", "p1", "Dock", 10, false),
             ("handle", "p2", "Handle", 20, false),
-            ("harness", "p2", "Harness", 30, false),
+            ("harness", "p3", "Øresund Harness", 30, false),
             ("plans", "p1", "Plans", 40, true),
-            ("charts", "p2", "Charts", 50, true),
+            ("charts", "p2", "Øresund Charts", 50, true),
         ] {
             let thread = Thread {
                 project: project.into(), title: title.into(), created: at, activity: at,
@@ -1387,15 +1386,37 @@ mod tests {
             };
             index.upsert_thread(id, &thread, false);
         }
+        index
+    }
 
+    fn search_ids<'a>(index: &'a PebbleIndex, q: &str, archived: bool, limit: usize) -> Vec<&'a str> {
+        index.search_threads_with_project(q, archived, limit)
+            .into_iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn short_search_merges_project_and_title_hits_before_limiting() {
+        let index = short_search_index();
         for q in ["h", "ha"] {
-            let ids = |archived, limit| index.search_threads_with_project(q, archived, limit)
-                .into_iter().map(|s| s.id.as_str()).collect::<Vec<_>>();
-            assert_eq!(ids(false, usize::MAX), ["harness", "handle", "dock", "hatch"]);
-            assert_eq!(ids(true, usize::MAX), ["charts", "plans", "harness", "handle", "dock", "hatch"]);
-            assert_eq!(ids(false, 2), ["harness", "handle"]);
-            assert!(ids(false, 0).is_empty());
+            assert_eq!(search_ids(&index, q, false, usize::MAX), ["harness", "handle", "dock", "hatch"]);
+            assert_eq!(search_ids(&index, q, true, usize::MAX), ["charts", "plans", "harness", "handle", "dock", "hatch"]);
+            assert_eq!(search_ids(&index, q, false, 2), ["harness", "handle"]);
+            assert!(search_ids(&index, q, false, 0).is_empty());
         }
+    }
+
+    #[test]
+    fn short_search_tracks_two_byte_matches_across_project_rename() {
+        let mut index = short_search_index();
+        // "ø" is two bytes. Only the project supplies handle, between two title hits.
+        assert_eq!(search_ids(&index, "ø", false, usize::MAX), ["harness", "handle", "hatch"]);
+        assert_eq!(search_ids(&index, "ø", false, 2), ["harness", "handle"]);
+        assert_eq!(search_ids(&index, "ør", false, usize::MAX), ["harness", "handle"]);
+        assert_eq!(search_ids(&index, "ø", true, usize::MAX), ["charts", "harness", "handle", "hatch"]);
+
+        // Charts matched both ways and still matches by title after the rename.
+        index.upsert_project("p2", &Project { title: "Sound".into(), root: String::new(), created: 1, removed: false });
+        assert_eq!(search_ids(&index, "ø", true, usize::MAX), ["charts", "harness", "hatch"]);
     }
 
     #[test]
